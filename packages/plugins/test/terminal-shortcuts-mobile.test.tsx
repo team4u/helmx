@@ -56,7 +56,10 @@ const {
   dispatchSendBoxText,
   extractAtMentionContext,
   extractSendBoxModifiedInput,
+  formatKeybindingStepsSummary,
   formatShortcutSteps,
+  isCompactShortcutKbd,
+  isShortcutSummaryRedundant,
   parseDesktopShortcutPinned,
   parsePreferencesDoc,
   runTerminalShortcut,
@@ -77,7 +80,9 @@ const {
   resolvePanResetModeForInput,
 } = await import('../src/terminal/client/mobile-helpers.ts')
 const { MobileVirtualKeyboard } = await import('../src/terminal/client/MobileVirtualKeyboard.tsx')
-const { MobileControls } = await import('../src/terminal/client/MobileControls.tsx')
+const { MobileControls, MobileShortcutDeck } = await import(
+  '../src/terminal/client/MobileControls.tsx'
+)
 const { SendBox } = await import('../src/terminal/client/SendBox.tsx')
 const {
   DesktopShortcutPopover,
@@ -403,7 +408,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     assert.deepEqual(defaults.mobileToolbarIds, [...DEFAULT_MOBILE_TOOLBAR_IDS])
     assert.equal(parseDesktopShortcutPinned(true), true)
     assert.equal(parseDesktopShortcutPinned('invalid'), undefined)
-    assert.equal(formatShortcutSteps(DEFAULT_SHORTCUTS[1]!.steps), 'y 40ms ↵')
+    assert.equal(formatShortcutSteps(DEFAULT_SHORTCUTS[1]!.steps), 'y → 40ms → ↵')
 
     // Abortable runTerminalShortcut with 40ms implicit delay
     const sent: string[] = []
@@ -1698,6 +1703,295 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.ok(savedIds.includes('ctrl-l'))
     } finally {
       await tbMounted.unmount()
+    }
+  })
+
+  test('formatKeybindingStepsSummary coalesces adjacent text, detects redundant summaries, and all shortcut surfaces avoid horizontal overflow', TIMEOUT, async () => {
+    // 1. Coalescing adjacent text steps & lone whitespace handling
+    assert.equal(
+      formatKeybindingStepsSummary([
+        { kind: 'text', value: '/' },
+        { kind: 'text', value: 'm' },
+        { kind: 'text', value: 'o' },
+        { kind: 'text', value: 'd' },
+        { kind: 'text', value: 'e' },
+        { kind: 'text', value: 'l' },
+        { kind: 'key', value: 'Enter' },
+      ]),
+      '/model → ↵',
+    )
+    assert.equal(
+      formatKeybindingStepsSummary([
+        { kind: 'text', value: '/model' },
+        { kind: 'text', value: ' ' },
+        { kind: 'text', value: 'c' },
+        { kind: 'key', value: 'Down' },
+        { kind: 'key', value: 'Enter' },
+        { kind: 'text', value: '你来review上面的方案' },
+        { kind: 'key', value: 'Enter' },
+      ]),
+      '/model c → ↓ → ↵ → 你来review上面的方案 → ↵',
+    )
+    assert.equal(formatKeybindingStepsSummary([{ kind: 'text', value: ' ' }]), 'Space')
+    assert.equal(formatKeybindingStepsSummary([]), '')
+
+    // 2. Redundancy & compact Kbd classification
+    assert.equal(isShortcutSummaryRedundant('/RESUME', '/resume'), true)
+    assert.equal(isShortcutSummaryRedundant('/new', '/new'), true)
+    assert.equal(isShortcutSummaryRedundant('Any', '   '), true)
+    assert.equal(isShortcutSummaryRedundant('RE', '/model c → ↓ → ↵'), false)
+
+    assert.equal(isCompactShortcutKbd([{ kind: 'key', value: 'C-l' }], 'Ctrl+L'), true)
+    assert.equal(isCompactShortcutKbd([{ kind: 'key', value: 'Enter' }], '↵'), true)
+    assert.equal(isCompactShortcutKbd([{ kind: 'text', value: 'yes' }], 'yes'), true)
+    assert.equal(isCompactShortcutKbd([{ kind: 'text', value: '/compact' }], '/compact'), false)
+    assert.equal(
+      isCompactShortcutKbd(
+        [
+          { kind: 'text', value: 'y' },
+          { kind: 'key', value: 'Enter' },
+        ],
+        'y → ↵',
+      ),
+      false,
+    )
+
+    const longMacro = {
+      id: 'kb-long-review',
+      label: 'RE',
+      icon: 'sparkles',
+      showInDesktop: true,
+      steps: [
+        { kind: 'text' as const, value: '/model' },
+        { kind: 'text' as const, value: ' ' },
+        { kind: 'text' as const, value: 'c' },
+        { kind: 'key' as const, value: 'Down' },
+        { kind: 'key' as const, value: 'Enter' },
+        { kind: 'text' as const, value: '你来review上面的方案并给出详细修改建议' },
+        { kind: 'key' as const, value: 'Enter' },
+      ],
+    }
+    const redundantMacro = {
+      id: 'kb-resume',
+      label: '/RESUME',
+      icon: 'play',
+      showInDesktop: true,
+      steps: [{ kind: 'text' as const, value: '/resume' }],
+    }
+    const compactCombo = {
+      id: 'kb-ctrl-l',
+      label: 'CTRL + L',
+      icon: 'zap',
+      showInDesktop: true,
+      steps: [{ kind: 'key' as const, value: 'C-l' }],
+    }
+    const customPrefs = {
+      keybindings: [longMacro, redundantMacro, compactCombo],
+      mobileToolbarIds: ['kb:kb-long-review', 'kb:kb-resume', 'kb:kb-ctrl-l'],
+      updatedAt: 1,
+    }
+    const harness = createHarness({
+      locale: 'zh-CN',
+      docs: {
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PREFERENCES_DOC}`]: customPrefs,
+      },
+    })
+
+    // 3. MobileShortcutDeck: no <Kbd> for long macros or redundant single-text; <Kbd> only for compact non-redundant combos
+    const deckMounted = await mountInHost(
+      React.createElement(MobileShortcutDeck, {
+        keybindings: customPrefs.keybindings,
+        runningId: null,
+        onRunKeybinding: () => {},
+        onClose: () => {},
+      }),
+      harness,
+    )
+    try {
+      const longItem = deckMounted.container.querySelector(
+        '[data-testid="terminal-shortcut-deck-item-kb-long-review"]',
+      ) as HTMLButtonElement | null
+      const redundantItem = deckMounted.container.querySelector(
+        '[data-testid="terminal-shortcut-deck-item-kb-resume"]',
+      ) as HTMLButtonElement | null
+      const compactItem = deckMounted.container.querySelector(
+        '[data-testid="terminal-shortcut-deck-item-kb-ctrl-l"]',
+      ) as HTMLButtonElement | null
+      assert.ok(longItem !== null)
+      assert.ok(redundantItem !== null)
+      assert.ok(compactItem !== null)
+
+      assert.ok(longItem.querySelector('kbd') === null)
+      assert.equal(
+        longItem.getAttribute('title'),
+        'RE — /model c → ↓ → ↵ → 你来review上面的方案并给出详细修改建议 → ↵',
+      )
+
+      assert.ok(redundantItem.querySelector('kbd') === null)
+      assert.equal(redundantItem.getAttribute('title'), '/RESUME')
+
+      const compactKbd = compactItem.querySelector('kbd')
+      assert.ok(compactKbd !== null)
+      assert.equal(compactKbd.textContent, 'Ctrl+L')
+      assert.equal(compactItem.getAttribute('title'), 'CTRL + L — Ctrl+L')
+    } finally {
+      await deckMounted.unmount()
+    }
+
+    // 4. DesktopShortcutPopover (pinned panel): long macro uses .popover-item-meta (no <Kbd>),
+    //    redundant omits meta & <Kbd>, short key combo uses trailing <Kbd>
+    const popMounted = await mountInHost(
+      React.createElement(DesktopShortcutPopover, {
+        pinned: true,
+        onSendSequence: () => {},
+        preferencesOverride: customPrefs,
+      }),
+      harness,
+    )
+    try {
+      const panel = popMounted.container.querySelector(
+        '[data-testid="terminal-shortcut-pinned-panel"]',
+      )
+      assert.ok(panel !== null)
+      const items = [...panel.querySelectorAll('.term-shortcut-popover-list button.popover-item')]
+      assert.equal(items.length, 3)
+
+      const longPop = items[0]!
+      const redundantPop = items[1]!
+      const compactPop = items[2]!
+
+      assert.ok(longPop.querySelector('kbd') === null)
+      const longMeta = longPop.querySelector('.popover-item-meta')
+      assert.ok(longMeta !== null)
+      assert.equal(
+        longMeta.textContent,
+        '/model c → ↓ → ↵ → 你来review上面的方案并给出详细修改建议 → ↵',
+      )
+      assert.equal(
+        longPop.getAttribute('title'),
+        'RE — /model c → ↓ → ↵ → 你来review上面的方案并给出详细修改建议 → ↵',
+      )
+
+      assert.ok(redundantPop.querySelector('kbd') === null)
+      assert.ok(redundantPop.querySelector('.popover-item-meta') === null)
+      assert.equal(redundantPop.getAttribute('title'), '/RESUME')
+
+      assert.ok(compactPop.querySelector('.popover-item-meta') === null)
+      const compactPopKbd = compactPop.querySelector('.popover-item-trailing kbd')
+      assert.ok(compactPopKbd !== null)
+      assert.equal(compactPopKbd.textContent, 'Ctrl+L')
+      assert.equal(compactPop.getAttribute('title'), 'CTRL + L — Ctrl+L')
+    } finally {
+      await popMounted.unmount()
+    }
+
+    // 5. KeybindingManagerDrawer: .term-kb-summary for long macros, .term-kb-step-chip-label & .term-kb-step-bar-label in editor
+    const mgrMounted = await mountInHost(
+      React.createElement(KeybindingManagerDrawer, {
+        open: true,
+        inline: true,
+        onClose: () => {},
+        preferencesOverride: customPrefs,
+      }),
+      harness,
+    )
+    try {
+      const drawer = mgrMounted.container.querySelector(
+        '[data-testid="terminal-keybinding-manager-drawer"]',
+      )
+      assert.ok(drawer !== null)
+
+      const rows = [...drawer.querySelectorAll('.helmx-list-row')]
+      assert.equal(rows.length, 3)
+
+      // Long macro row: uses .term-kb-summary, not <Kbd>
+      assert.ok(rows[0]!.querySelector('kbd') === null)
+      const longSummaryEl = rows[0]!.querySelector('.term-kb-summary')
+      assert.ok(longSummaryEl !== null)
+      assert.equal(
+        longSummaryEl.textContent,
+        '/model c → ↓ → ↵ → 你来review上面的方案并给出详细修改建议 → ↵',
+      )
+
+      // Redundant row: omits both <Kbd> and .term-kb-summary
+      assert.ok(rows[1]!.querySelector('kbd') === null)
+      assert.ok(rows[1]!.querySelector('.term-kb-summary') === null)
+
+      // Compact combo row: renders <Kbd>
+      const rowKbd = rows[2]!.querySelector('kbd')
+      assert.ok(rowKbd !== null)
+      assert.equal(rowKbd.textContent, 'Ctrl+L')
+
+      // Click Edit on long macro -> verify timeline chip label & selected step bar label
+      const editBtns = [...rows[0]!.querySelectorAll('button')]
+      const editBtn = editBtns.find((b) => b.getAttribute('aria-label') === '编辑')
+      assert.ok(editBtn !== undefined)
+      await act(async () => {
+        editBtn.click()
+      })
+
+      const timeline = drawer.querySelector('[data-testid="terminal-kb-timeline"]')
+      assert.ok(timeline !== null)
+      const chips = [...timeline.querySelectorAll('button.term-kb-step-chip')]
+      assert.equal(chips.length, longMacro.steps.length)
+      const longTextChip = chips[5]!
+      const chipLabel = longTextChip.querySelector('.term-kb-step-chip-label')
+      assert.ok(chipLabel !== null)
+      assert.equal(longTextChip.getAttribute('title'), '你来review上面的方案并给出详细修改建议')
+
+      // Select long step -> verify .term-kb-step-bar-label
+      await act(async () => {
+        longTextChip.click()
+      })
+      const barLabel = drawer.querySelector('.term-kb-step-bar .term-kb-step-bar-label')
+      assert.ok(barLabel !== null)
+      assert.ok((barLabel.textContent ?? '').startsWith('#6 · '))
+      assert.equal(
+        barLabel.getAttribute('title'),
+        '#6 · 你来review上面的方案并给出详细修改建议',
+      )
+    } finally {
+      await mgrMounted.unmount()
+    }
+
+    // 6. MobileToolbarManagerDrawer: uses .term-kb-summary for active macro rows & omits redundant meta
+    const tbMgrMounted = await mountInHost(
+      React.createElement(MobileToolbarManagerDrawer, {
+        open: true,
+        inline: true,
+        onClose: () => {},
+        preferencesOverride: customPrefs,
+      }),
+      harness,
+    )
+    try {
+      const tbDrawer = tbMgrMounted.container.querySelector(
+        '[data-testid="terminal-toolbar-manager-drawer"]',
+      )
+      assert.ok(tbDrawer !== null)
+      const activeRows = [...tbDrawer.querySelectorAll('.helmx-list-row')]
+      assert.equal(activeRows.length, 3)
+
+      const firstSummary = activeRows[0]!.querySelector('.term-kb-summary')
+      assert.ok(firstSummary !== null)
+      assert.equal(
+        firstSummary.getAttribute('title'),
+        '/model c → ↓ → ↵ → 你来review上面的方案并给出详细修改建议 → ↵',
+      )
+      // Redundant active item (`/RESUME` -> `/resume`) omits meta
+      assert.ok(activeRows[1]!.querySelector('.term-kb-summary') === null)
+      // Non-redundant active item (`CTRL + L` -> `Ctrl+L`) uses .term-kb-summary
+      const thirdSummary = activeRows[2]!.querySelector('.term-kb-summary')
+      assert.ok(thirdSummary !== null)
+      assert.equal(thirdSummary.textContent, 'Ctrl+L')
+
+      // Custom macro chip sets title tooltip
+      const macroChip = [...tbDrawer.querySelectorAll('button.term-toolbar-mgr-chip')].find(
+        (b) => b.getAttribute('title') === '/RESUME',
+      )
+      assert.ok(macroChip !== undefined)
+    } finally {
+      await tbMgrMounted.unmount()
     }
   })
 })

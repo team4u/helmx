@@ -48,6 +48,8 @@ import {
   createKeybindingRunner,
   formatKeybindingStepsSummary,
   hasActiveMobileModifier,
+  isCompactShortcutKbd,
+  isShortcutSummaryRedundant,
   parseMobileBottomPanel,
   parsePreferencesDoc,
   resolveMobileToolbarItem,
@@ -163,11 +165,15 @@ export function MobileShortcutDeck({
             {keybindings.map((kb) => {
               const isRunning = runningId === kb.id
               const summary = formatKeybindingStepsSummary(kb.steps)
+              const redundant = isShortcutSummaryRedundant(kb.label, summary)
+              const showKbd = !redundant && isCompactShortcutKbd(kb.steps, summary)
+              const tooltip = redundant ? kb.label : `${kb.label} — ${summary}`
               return (
                 <button
                   key={kb.id}
                   type="button"
                   disabled={disabled}
+                  title={tooltip}
                   className={`term-shortcut-deck-item${isRunning ? ' term-shortcut-deck-item--running' : ''}`}
                   data-testid={`terminal-shortcut-deck-item-${kb.id}`}
                   onPointerDown={preventFocusEvent}
@@ -183,7 +189,7 @@ export function MobileShortcutDeck({
                     />
                     <span className="term-shortcut-deck-item-label">{kb.label}</span>
                   </span>
-                  {summary !== '' ? <Kbd size="sm">{summary}</Kbd> : null}
+                  {showKbd ? <Kbd size="sm">{summary}</Kbd> : null}
                 </button>
               )
             })}

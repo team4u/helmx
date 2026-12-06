@@ -69,6 +69,8 @@ import {
   createKeybindingRunner,
   formatKeybindingStep,
   formatKeybindingStepsSummary,
+  isCompactShortcutKbd,
+  isShortcutSummaryRedundant,
   keyboardEventToKeyStep,
   parseDesktopShortcutPinned,
   parsePreferencesDoc,
@@ -297,11 +299,14 @@ export function DesktopShortcutPopover({
             {filteredBindings.map((kb) => {
               const isRunning = runningId === kb.id
               const summary = formatKeybindingStepsSummary(kb.steps)
+              const redundant = isShortcutSummaryRedundant(kb.label, summary)
+              const compactKbd = !redundant && isCompactShortcutKbd(kb.steps, summary)
               return (
                 <PopoverItem
                   key={kb.id}
                   disabled={disabled}
                   active={isRunning}
+                  title={redundant ? kb.label : `${kb.label} — ${summary}`}
                   icon={
                     isRunning ? (
                       <HelmxIcon name="loader" size={14} className="term-shortcut-running-spin" />
@@ -309,10 +314,11 @@ export function DesktopShortcutPopover({
                       resolveShortcutIcon(kb.icon)
                     )
                   }
+                  meta={!compactKbd && !redundant ? summary : undefined}
                   trailing={
                     isRunning ? (
                       <Badge tone="accent">{t(TERMINAL_INPUT_COPY.runningMacro)}</Badge>
-                    ) : summary !== '' ? (
+                    ) : compactKbd ? (
                       <Kbd size="sm">{summary}</Kbd>
                     ) : undefined
                   }
@@ -826,62 +832,75 @@ export function KeybindingManagerDrawer({
                   />
                 ) : (
                   <List label={t(TERMINAL_INPUT_COPY.kbManagerTitle)}>
-                    {filteredList.map(({ kb, originalIndex }) => (
-                      <ListRow
-                        key={kb.id}
-                        leading={<HelmxIcon name={resolveShortcutIcon(kb.icon)} size={14} />}
-                        title={kb.label}
-                        meta={<Kbd size="sm">{formatKeybindingStepsSummary(kb.steps)}</Kbd>}
-                        trailing={
-                          kb.showInDesktop === false ? (
-                            <Badge tone="neutral">Mobile</Badge>
-                          ) : undefined
-                        }
-                        onSelect={() => openEditEditor(kb)}
-                        actions={
-                          <>
-                            <IconButton
-                              variant="ghost"
-                              size="xs"
-                              icon="arrow-up"
-                              label={t(TERMINAL_INPUT_COPY.kbMoveUp)}
-                              disabled={
-                                listSearch.trim() !== '' || originalIndex === 0 || saving
-                              }
-                              onClick={() => void handleMoveBinding(originalIndex, -1)}
-                            />
-                            <IconButton
-                              variant="ghost"
-                              size="xs"
-                              icon="arrow-down"
-                              label={t(TERMINAL_INPUT_COPY.kbMoveDown)}
-                              disabled={
-                                listSearch.trim() !== '' ||
-                                originalIndex === prefs.keybindings.length - 1 ||
-                                saving
-                              }
-                              onClick={() => void handleMoveBinding(originalIndex, 1)}
-                            />
-                            <IconButton
-                              variant="ghost"
-                              size="xs"
-                              icon="edit"
-                              label={t(TERMINAL_INPUT_COPY.kbEdit)}
-                              disabled={saving}
-                              onClick={() => openEditEditor(kb)}
-                            />
-                            <IconButton
-                              variant="ghost"
-                              size="xs"
-                              icon="trash-2"
-                              label={t(TERMINAL_INPUT_COPY.kbDelete)}
-                              disabled={saving}
-                              onClick={() => setDeleteTarget(kb)}
-                            />
-                          </>
-                        }
-                      />
-                    ))}
+                    {filteredList.map(({ kb, originalIndex }) => {
+                      const summary = formatKeybindingStepsSummary(kb.steps)
+                      const redundant = isShortcutSummaryRedundant(kb.label, summary)
+                      const compactKbd = !redundant && isCompactShortcutKbd(kb.steps, summary)
+                      return (
+                        <ListRow
+                          key={kb.id}
+                          leading={<HelmxIcon name={resolveShortcutIcon(kb.icon)} size={14} />}
+                          title={kb.label}
+                          meta={
+                            compactKbd ? (
+                              <Kbd size="sm">{summary}</Kbd>
+                            ) : !redundant ? (
+                              <span className="term-kb-summary mono" title={summary}>
+                                {summary}
+                              </span>
+                            ) : undefined
+                          }
+                          trailing={
+                            kb.showInDesktop === false ? (
+                              <Badge tone="neutral">Mobile</Badge>
+                            ) : undefined
+                          }
+                          onSelect={() => openEditEditor(kb)}
+                          actions={
+                            <>
+                              <IconButton
+                                variant="ghost"
+                                size="xs"
+                                icon="arrow-up"
+                                label={t(TERMINAL_INPUT_COPY.kbMoveUp)}
+                                disabled={
+                                  listSearch.trim() !== '' || originalIndex === 0 || saving
+                                }
+                                onClick={() => void handleMoveBinding(originalIndex, -1)}
+                              />
+                              <IconButton
+                                variant="ghost"
+                                size="xs"
+                                icon="arrow-down"
+                                label={t(TERMINAL_INPUT_COPY.kbMoveDown)}
+                                disabled={
+                                  listSearch.trim() !== '' ||
+                                  originalIndex === prefs.keybindings.length - 1 ||
+                                  saving
+                                }
+                                onClick={() => void handleMoveBinding(originalIndex, 1)}
+                              />
+                              <IconButton
+                                variant="ghost"
+                                size="xs"
+                                icon="edit"
+                                label={t(TERMINAL_INPUT_COPY.kbEdit)}
+                                disabled={saving}
+                                onClick={() => openEditEditor(kb)}
+                              />
+                              <IconButton
+                                variant="ghost"
+                                size="xs"
+                                icon="trash-2"
+                                label={t(TERMINAL_INPUT_COPY.kbDelete)}
+                                disabled={saving}
+                                onClick={() => setDeleteTarget(kb)}
+                              />
+                            </>
+                          }
+                        />
+                      )
+                    })}
                   </List>
                 )}
               </Stack>
@@ -990,60 +1009,77 @@ export function KeybindingManagerDrawer({
                     {steps.length === 0 ? (
                       <span className="text-muted">{t(TERMINAL_INPUT_COPY.kbStepsEmpty)}</span>
                     ) : (
-                      steps.map((step, idx) => (
-                        <Fragment key={`${idx}-${step.kind}-${step.value}`}>
-                          {idx > 0 ? (
-                            <span className="term-kb-step-arrow" aria-hidden="true">
-                              →
-                            </span>
-                          ) : null}
-                          <button
-                            type="button"
-                            className={`term-kb-step-chip${selectedStepIdx === idx ? ' term-kb-step-chip--selected' : ''}${step.kind === 'delay' ? ' term-kb-step-chip--delay' : ''}`}
-                            aria-pressed={selectedStepIdx === idx}
-                            onClick={() =>
-                              setSelectedStepIdx(selectedStepIdx === idx ? null : idx)
-                            }
-                          >
-                            {formatKeybindingStep(step)}
-                          </button>
-                        </Fragment>
-                      ))
+                      steps.map((step, idx) => {
+                        const formatted = formatKeybindingStep(step)
+                        const chipTitle =
+                          step.kind === 'text' && step.value.length > 20 ? step.value : formatted
+                        return (
+                          <Fragment key={`${idx}-${step.kind}-${step.value}`}>
+                            {idx > 0 ? (
+                              <span className="term-kb-step-arrow" aria-hidden="true">
+                                →
+                              </span>
+                            ) : null}
+                            <button
+                              type="button"
+                              className={`term-kb-step-chip${selectedStepIdx === idx ? ' term-kb-step-chip--selected' : ''}${step.kind === 'delay' ? ' term-kb-step-chip--delay' : ''}`}
+                              aria-pressed={selectedStepIdx === idx}
+                              title={chipTitle}
+                              onClick={() =>
+                                setSelectedStepIdx(selectedStepIdx === idx ? null : idx)
+                              }
+                            >
+                              <span className="term-kb-step-chip-label">{formatted}</span>
+                            </button>
+                          </Fragment>
+                        )
+                      })
                     )}
                   </div>
 
-                  {selectedStepIdx !== null && steps[selectedStepIdx] ? (
-                    <div className="term-kb-step-bar">
-                      <span className="mono">
-                        #{selectedStepIdx + 1} · {formatKeybindingStep(steps[selectedStepIdx]!)}
-                      </span>
-                      <div className="term-kb-inline-row">
-                        <IconButton
-                          variant="ghost"
-                          size="xs"
-                          icon="arrow-left"
-                          label={t(TERMINAL_INPUT_COPY.kbMoveLeft)}
-                          disabled={selectedStepIdx === 0}
-                          onClick={() => handleMoveSelectedStep(-1)}
-                        />
-                        <IconButton
-                          variant="ghost"
-                          size="xs"
-                          icon="arrow-right"
-                          label={t(TERMINAL_INPUT_COPY.kbMoveRight)}
-                          disabled={selectedStepIdx === steps.length - 1}
-                          onClick={() => handleMoveSelectedStep(1)}
-                        />
-                        <IconButton
-                          variant="ghost"
-                          size="xs"
-                          icon="trash-2"
-                          label={t(TERMINAL_INPUT_COPY.kbDelete)}
-                          onClick={handleDeleteSelectedStep}
-                        />
-                      </div>
-                    </div>
-                  ) : null}
+                  {selectedStepIdx !== null && steps[selectedStepIdx]
+                    ? (() => {
+                        const selectedStep = steps[selectedStepIdx]!
+                        const formattedSelected = formatKeybindingStep(selectedStep)
+                        const barText = `#${selectedStepIdx + 1} · ${formattedSelected}`
+                        const barTitle =
+                          selectedStep.kind === 'text' && selectedStep.value.length > 20
+                            ? `#${selectedStepIdx + 1} · ${selectedStep.value}`
+                            : barText
+                        return (
+                          <div className="term-kb-step-bar">
+                            <span className="mono term-kb-step-bar-label" title={barTitle}>
+                              {barText}
+                            </span>
+                            <div className="term-kb-inline-row term-kb-step-bar-actions">
+                              <IconButton
+                                variant="ghost"
+                                size="xs"
+                                icon="arrow-left"
+                                label={t(TERMINAL_INPUT_COPY.kbMoveLeft)}
+                                disabled={selectedStepIdx === 0}
+                                onClick={() => handleMoveSelectedStep(-1)}
+                              />
+                              <IconButton
+                                variant="ghost"
+                                size="xs"
+                                icon="arrow-right"
+                                label={t(TERMINAL_INPUT_COPY.kbMoveRight)}
+                                disabled={selectedStepIdx === steps.length - 1}
+                                onClick={() => handleMoveSelectedStep(1)}
+                              />
+                              <IconButton
+                                variant="ghost"
+                                size="xs"
+                                icon="trash-2"
+                                label={t(TERMINAL_INPUT_COPY.kbDelete)}
+                                onClick={handleDeleteSelectedStep}
+                              />
+                            </div>
+                          </div>
+                        )
+                      })()
+                    : null}
                 </Stack>
               </Card>
 
@@ -1392,6 +1428,7 @@ export function MobileToolbarManagerDrawer({
                       resolved?.kind === 'keybinding' && resolved.keybinding
                         ? formatKeybindingStepsSummary(resolved.keybinding.steps)
                         : id
+                    const metaRedundant = isShortcutSummaryRedundant(displayLabel, meta)
                     return (
                       <div
                         key={id}
@@ -1417,7 +1454,13 @@ export function MobileToolbarManagerDrawer({
                             />
                           }
                           title={displayLabel}
-                          meta={<span className="mono">{meta}</span>}
+                          meta={
+                            !metaRedundant ? (
+                              <span className="term-kb-summary mono" title={meta}>
+                                {meta}
+                              </span>
+                            ) : undefined
+                          }
                           trailing={
                             <div className="term-kb-inline-row">
                               <IconButton
@@ -1531,6 +1574,7 @@ export function MobileToolbarManagerDrawer({
                         key={toolbarId}
                         type="button"
                         aria-pressed={active}
+                        title={kb.label}
                         className={`term-toolbar-mgr-chip${active ? ' term-toolbar-mgr-chip--active' : ''}`}
                         onClick={() => toggleItem(toolbarId)}
                       >

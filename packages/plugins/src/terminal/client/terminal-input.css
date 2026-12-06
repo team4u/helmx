@@ -492,6 +492,7 @@
 
 .term-shortcut-deck-item {
   height: 36px;
+  max-width: 100%;
   padding: 0 10px;
   display: flex;
   align-items: center;
@@ -506,7 +507,19 @@
   cursor: pointer;
   touch-action: manipulation;
   min-width: 0;
+  overflow: hidden;
   box-sizing: border-box;
+}
+
+.term-shortcut-deck-item .helmx-kbd {
+  display: inline-block;
+  max-width: 72px;
+  line-height: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  flex-shrink: 0;
 }
 
 .term-shortcut-deck-item:disabled {
@@ -528,7 +541,12 @@
   overflow: hidden;
 }
 
+.term-shortcut-deck-item-main > svg {
+  flex-shrink: 0;
+}
+
 .term-shortcut-deck-item-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -747,6 +765,7 @@
 
 .term-shortcut-popover-list {
   max-height: 300px;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: var(--space-1);
   display: flex;
@@ -771,6 +790,7 @@
   -webkit-backdrop-filter: blur(14px);
   box-shadow: var(--shadow-lg);
   overflow: hidden;
+  overflow-x: hidden;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -818,11 +838,23 @@
   gap: 4px;
 }
 
+.term-kb-summary {
+  flex: 1 1 0%;
+  width: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
 .term-kb-timeline {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
+  min-width: 0;
   min-height: 40px;
   padding: var(--space-2);
   border-radius: var(--radius-sm);
@@ -835,7 +867,9 @@
   align-items: center;
   gap: 4px;
   height: 24px;
+  max-width: 200px;
   padding: 0 8px;
+  overflow: hidden;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border);
   background: var(--bg-elevated);
@@ -843,6 +877,13 @@
   font-family: var(--font-mono);
   font-size: 11.5px;
   cursor: pointer;
+}
+
+.term-kb-step-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .term-kb-step-chip--selected {
@@ -867,10 +908,25 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
+  min-width: 0;
   padding-top: var(--space-1);
   border-top: 1px solid var(--line-2);
   font-size: 12px;
   color: var(--fg-secondary);
+}
+
+.term-kb-step-bar-label {
+  flex: 1 1 0%;
+  width: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.term-kb-step-bar-actions {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
 }
 
 .term-kb-key-grid {
@@ -926,7 +982,9 @@
   align-items: center;
   gap: 4px;
   height: var(--control-h-sm);
+  max-width: 100%;
   padding: 0 8px;
+  overflow: hidden;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border);
   background: var(--bg-elevated);
@@ -934,6 +992,18 @@
   font-family: var(--font-mono);
   font-size: 12px;
   cursor: pointer;
+  box-sizing: border-box;
+}
+
+.term-toolbar-mgr-chip > svg {
+  flex-shrink: 0;
+}
+
+.term-toolbar-mgr-chip > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .term-toolbar-mgr-chip--active {

@@ -913,6 +913,7 @@ export function formatKeybindingStep(step: TerminalKeybindingStep): string {
     return `raw:${step.value.slice(0, 16)}`
   }
   if (step.kind === 'text') {
+    if (step.value.trim() === '') return 'Space'
     return step.value.length > 20 ? `${step.value.slice(0, 19)}...` : step.value
   }
   if (Object.hasOwn(NAMED_KEY_DISPLAY, step.value)) {
@@ -929,7 +930,41 @@ export function formatKeybindingStep(step: TerminalKeybindingStep): string {
 
 export function formatKeybindingStepsSummary(steps: readonly TerminalKeybindingStep[]): string {
   if (steps.length === 0) return ''
-  return steps.map((step) => formatKeybindingStep(step)).join(' ')
+  const segments: string[] = []
+  let pendingText = ''
+  const flushText = (): void => {
+    if (pendingText === '') return
+    segments.push(pendingText.trim() === '' ? 'Space' : pendingText)
+    pendingText = ''
+  }
+  for (const step of steps) {
+    if (step.kind === 'text') {
+      pendingText += step.value
+      continue
+    }
+    flushText()
+    segments.push(formatKeybindingStep(step))
+  }
+  flushText()
+  return segments.join(' → ')
+}
+
+export function isShortcutSummaryRedundant(label: string, summary: string): boolean {
+  const trimmedSummary = summary.trim()
+  if (trimmedSummary === '') return true
+  return label.trim().toLowerCase() === trimmedSummary.toLowerCase()
+}
+
+export function isCompactShortcutKbd(
+  steps: readonly TerminalKeybindingStep[],
+  summary: string,
+): boolean {
+  if (steps.length !== 1 || summary.length === 0) return false
+  const first = steps[0]!
+  if (first.kind !== 'text') {
+    return summary.length <= 10
+  }
+  return summary.length <= 6
 }
 
 export function formatShortcutSteps(steps: readonly TerminalShortcutStep[]): string {
