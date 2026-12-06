@@ -245,10 +245,17 @@ export function SendBox({
     }
   }, [hasActiveMods, processBeforeInput])
 
+  // One-shot auto-focus guard so `<Activity mode="hidden" -> "visible">` effect replays
+  // never steal focus or re-open the mobile keyboard when switching back to a kept-alive tab.
+  const didAutoFocusRef = useRef(false)
   useEffect(() => {
-    if (autoFocus) {
-      textareaRef.current?.focus()
+    if (!autoFocus) {
+      didAutoFocusRef.current = false
+      return
     }
+    if (didAutoFocusRef.current) return
+    didAutoFocusRef.current = true
+    textareaRef.current?.focus()
   }, [autoFocus])
 
   // Auto-grow textarea smoothly between 30px (single line) and 120px, matching TERN.

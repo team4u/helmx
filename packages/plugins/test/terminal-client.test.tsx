@@ -5400,4 +5400,315 @@ describe('builtin:terminal client frontend', () => {
       resetWebglLeaseRegistryForTest()
     }
   })
+
+  test('TerminalSidebar marks terminal switch and create triggers with data-sidebar-nav-close="true" (leaving group collapse open) and closes mobile sidebar after confirming terminal close', TIMEOUT, async () => {
+    const { ctors } = createFakeXtermCtors()
+    let mobileCloseCalls = 0
+    const harness = createHarness({
+      locale: 'en',
+      docs: {
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: {
+          items: [
+            {
+              id: 'term-sb-1',
+              nodeId: 'local',
+              cwd: '/workspace/a',
+              title: 'Alpha',
+              presetId: 'shell',
+              generation: 1,
+              createdAt: 1000,
+              desiredState: 'open',
+            },
+            {
+              id: 'term-sb-2',
+              nodeId: 'local',
+              cwd: '/workspace/b',
+              title: 'Beta',
+              presetId: 'shell',
+              generation: 1,
+              createdAt: 2000,
+              desiredState: 'open',
+            },
+          ],
+        },
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: {
+          attentionCount: 0,
+          attentionTone: null,
+          hasWorking: false,
+          items: [],
+        },
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: [] },
+      },
+    })
+
+    ensureHappyDom({ react: React })
+    const sidebarSlot = document.createElement('div')
+    sidebarSlot.className = 'sidebar-plugin-slot'
+    document.body.appendChild(sidebarSlot)
+
+    const mounted = await mountInHost(
+      React.createElement(TerminalWorkspaceScreen, {
+        params: { id: 'term-sb-1' },
+        inlineDrawer: true,
+        wsOptionsOverride: {
+          requestTicket: async () => 'tkt-sb',
+          webSocketFactory: (url) => new FakeWebSocket(url),
+        },
+        xtermCtors: ctors,
+      }),
+      harness,
+      {
+        hosted: true,
+        sidebarSlot,
+        closeMobileSidebar: () => {
+          mobileCloseCalls += 1
+        },
+      },
+    )
+
+    try {
+      const rowButtons = [...sidebarSlot.querySelectorAll<HTMLButtonElement>('.term-sidebar-row-main')]
+      assert.equal(rowButtons.length, 2)
+      for (const btn of rowButtons) {
+        assert.equal(btn.getAttribute('data-sidebar-nav-close'), 'true')
+      }
+
+      const groupToggle = sidebarSlot.querySelector<HTMLButtonElement>('.term-node-group-toggle')
+      assert.ok(groupToggle !== null)
+      assert.equal(groupToggle.getAttribute('data-sidebar-nav-close'), null)
+
+      const nodeAddBtn = sidebarSlot.querySelector<HTMLButtonElement>('.term-node-group-head button:not(.term-node-group-toggle)')
+      assert.ok(nodeAddBtn !== null)
+      assert.equal(nodeAddBtn.getAttribute('data-sidebar-nav-close'), 'true')
+
+      // Closing a terminal from the sidebar opens ConfirmDialog without closing the sidebar yet,
+      // and confirming close calls closeMobileSidebar().
+      const closeRowBtn = sidebarSlot.querySelector<HTMLButtonElement>('button[aria-label="Close Terminal"]')
+      assert.ok(closeRowBtn !== null)
+      assert.equal(closeRowBtn.getAttribute('data-sidebar-nav-close'), null)
+      await act(async () => {
+        closeRowBtn.click()
+      })
+      assert.equal(mobileCloseCalls, 0)
+
+      const confirmBtn = [...mounted.container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (btn) => (btn.textContent ?? '').trim() === 'Close Terminal' && btn.className.includes('btn-danger'),
+      )
+      assert.ok(confirmBtn !== undefined)
+      await act(async () => {
+        confirmBtn.click()
+      })
+      assert.ok(harness.actionCalls.some((call) => call.actionId === 'close'))
+      assert.equal(mobileCloseCalls, 1)
+
+      // Empty sidebar state also marks its "+ New Terminal" CTA with data-sidebar-nav-close="true".
+      const emptyHarness = createHarness({
+        locale: 'en',
+        docs: {
+          [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: { items: [] },
+          [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: {
+            attentionCount: 0,
+            attentionTone: null,
+            hasWorking: false,
+            items: [],
+          },
+          [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: [] },
+        },
+      })
+      await mounted.rerender(
+        React.createElement(TerminalWorkspaceScreen, {
+          params: {},
+          inlineDrawer: true,
+          wsOptionsOverride: {
+            requestTicket: async () => 'tkt-sb-empty',
+            webSocketFactory: (url) => new FakeWebSocket(url),
+          },
+          xtermCtors: ctors,
+        }),
+        emptyHarness,
+      )
+      const emptyCreateBtn = sidebarSlot.querySelector<HTMLButtonElement>('.term-sidebar-groups button')
+      assert.ok(emptyCreateBtn !== null)
+      assert.equal(emptyCreateBtn.getAttribute('data-sidebar-nav-close'), 'true')
+    } finally {
+      await mounted.unmount().catch(() => {})
+      sidebarSlot.remove()
+    }
+  })
+
+  test('Mobile SendBox auto-focuses only on explicit keybar toggle, never when switching terminals or waking a kept-alive tab', TIMEOUT, async () => {
+    const { ctors } = createFakeXtermCtors()
+    const harness = createHarness({
+      locale: 'en',
+      docs: {
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: {
+          items: [
+            {
+              id: 'term-sw-1',
+              nodeId: 'local',
+              cwd: '/workspace/one',
+              title: 'One',
+              presetId: 'shell',
+              generation: 1,
+              createdAt: 1000,
+              desiredState: 'open',
+            },
+            {
+              id: 'term-sw-2',
+              nodeId: 'local',
+              cwd: '/workspace/two',
+              title: 'Two',
+              presetId: 'shell',
+              generation: 1,
+              createdAt: 2000,
+              desiredState: 'open',
+            },
+          ],
+        },
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: {
+          attentionCount: 0,
+          attentionTone: null,
+          hasWorking: false,
+          items: [],
+        },
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: [] },
+      },
+    })
+
+    ensureHappyDom({ react: React })
+    const sockets: FakeWebSocket[] = []
+    const wsOptionsOverride = {
+      requestTicket: async () => 'tkt-sw',
+      webSocketFactory: (url: string) => {
+        const ws = new FakeWebSocket(url)
+        sockets.push(ws)
+        return ws
+      },
+    }
+
+    const renderScreen = (id: string) =>
+      React.createElement(TerminalWorkspaceScreen, {
+        params: { id },
+        inlineDrawer: true,
+        wsOptionsOverride,
+        xtermCtors: ctors,
+      })
+
+    const mounted = await mountInHost(renderScreen('term-sw-1'), harness)
+
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+      assert.ok(sockets.length >= 1)
+      await act(async () => {
+        sockets[sockets.length - 1]!.emitOpen()
+        sockets[sockets.length - 1]!.emitJson({ type: 'ok' })
+      })
+
+      // Terminal canvas opts into host mobile drawer right-swipe via data-swipe-allow="true"
+      const xtermContainer = mounted.container.querySelector<HTMLElement>(
+        '[data-testid="terminal-xterm-container"]',
+      )
+      assert.ok(xtermContainer !== null)
+      assert.equal(xtermContainer.getAttribute('data-swipe-allow'), 'true')
+
+      // 1. Explicitly open SendBox via keybar toggle -> textarea is focused.
+      const toggle1 = mounted.container.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-keybar-sendbox-toggle"]',
+      )
+      assert.ok(toggle1 !== null)
+      await act(async () => {
+        toggle1.click()
+      })
+      const sendBoxInput1 = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(sendBoxInput1 !== null)
+      assert.ok(document.activeElement === sendBoxInput1)
+
+      // 2. Switch to another terminal while `mobile-bottom-panel` stays persisted as `'sendbox'`:
+      //    SendBox stays visible, but MUST NOT auto-focus (avoids popping the mobile soft keyboard).
+      sendBoxInput1.blur()
+      await mounted.rerender(renderScreen('term-sw-2'))
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+      await act(async () => {
+        sockets[sockets.length - 1]!.emitOpen()
+        sockets[sockets.length - 1]!.emitJson({ type: 'ok' })
+      })
+      const sendBoxInput2 = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(sendBoxInput2 !== null)
+      assert.ok(document.activeElement !== sendBoxInput2)
+    } finally {
+      await mounted.unmount().catch(() => {})
+    }
+
+    // 3. Returning to a kept-alive tab (<Activity mode="hidden" -> "visible">) also MUST NOT re-focus SendBox.
+    const keptTerminal = {
+      id: 'term-ka-1',
+      nodeId: 'local',
+      cwd: '/workspace/ka',
+      title: 'Kept',
+      presetId: 'shell',
+      generation: 1,
+      createdAt: 1000,
+      desiredState: 'open' as const,
+      processState: 'running' as const,
+      agentSignal: { kind: 'idle' as const },
+      unreadAttention: false,
+      attachedClients: 1,
+    }
+    const kaHarness = createHarness({ locale: 'en' })
+    const renderKept = (active: boolean) =>
+      React.createElement(
+        KeepAliveBoundary,
+        { active },
+        React.createElement(TerminalViewport, {
+          terminal: keptTerminal,
+          active,
+          compact: false,
+          wsOptionsOverride,
+          xtermCtors: ctors,
+        }),
+      )
+    const kaMounted = await mountInHost(renderKept(true), kaHarness)
+
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+      await act(async () => {
+        sockets[sockets.length - 1]!.emitOpen()
+        sockets[sockets.length - 1]!.emitJson({ type: 'ok' })
+      })
+      const toggle = kaMounted.container.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-keybar-sendbox-toggle"]',
+      )
+      assert.ok(toggle !== null)
+      await act(async () => {
+        toggle.click()
+      })
+      const kaInput = kaMounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(kaInput !== null)
+      assert.ok(document.activeElement === kaInput)
+
+      kaInput.blur()
+      await kaMounted.rerender(renderKept(false))
+      await kaMounted.rerender(renderKept(true))
+      const kaInputAfterWake = kaMounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(kaInputAfterWake !== null)
+      assert.ok(document.activeElement !== kaInputAfterWake)
+    } finally {
+      await kaMounted.unmount().catch(() => {})
+      resetWebglLeaseRegistryForTest()
+    }
+  })
 })

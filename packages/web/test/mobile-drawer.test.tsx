@@ -189,6 +189,39 @@ test('DOM guards: Radix overlays block swipe (tooltips do not) and horizontal/in
       true,
     )
 
+    // 显式放行 data-swipe-allow：允许放行内部 canvas 与 touch-action:none，但内部表单与 data-swipe-ignore 仍豁免
+    const allowRoot = document.createElement('div')
+    allowRoot.setAttribute('data-swipe-allow', 'true')
+    const innerCanvas = document.createElement('canvas')
+    const innerIgnored = document.createElement('div')
+    innerIgnored.setAttribute('data-swipe-ignore', '')
+    const innerTextarea = document.createElement('textarea')
+    allowRoot.appendChild(innerCanvas)
+    allowRoot.appendChild(innerIgnored)
+    allowRoot.appendChild(innerTextarea)
+    shell.appendChild(allowRoot)
+    assert.equal(
+      isSwipeExcludedTarget(innerCanvas, shell, () => ({ overflowX: 'visible', touchAction: 'none' })),
+      false,
+      'data-swipe-allow="true" allows swipe on nested canvas / touch-action:none surface',
+    )
+    assert.equal(
+      isSwipeExcludedTarget(innerIgnored, shell, () => ({ overflowX: 'visible', touchAction: 'none' })),
+      true,
+      'data-swipe-ignore inside data-swipe-allow still excludes swipe',
+    )
+    assert.equal(
+      isSwipeExcludedTarget(innerTextarea, shell, () => ({ overflowX: 'visible', touchAction: 'none' })),
+      true,
+      'textarea inside data-swipe-allow still excludes swipe',
+    )
+    allowRoot.setAttribute('data-swipe-allow', 'false')
+    assert.equal(
+      isSwipeExcludedTarget(innerCanvas, shell, () => ({ overflowX: 'visible', touchAction: 'none' })),
+      true,
+      'data-swipe-allow="false" does not opt in',
+    )
+
     // 选区辅助校验
     assert.equal(
       hasActiveTextSelection({ getSelection: () => ({ isCollapsed: false, toString: () => 'selected' }) as Selection }),

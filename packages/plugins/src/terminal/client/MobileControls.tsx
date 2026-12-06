@@ -279,6 +279,9 @@ export function MobileControls({
   const [internalModifiers, setInternalModifiers] =
     useState<MobileModifierState>(INITIAL_MOBILE_MODIFIERS)
   const [runningShortcutId, setRunningShortcutId] = useState<string | null>(null)
+  // Auto-focus mobile SendBox only when explicitly opened via the keybar toggle,
+  // never when restored from persisted session state across terminal switches.
+  const [autoFocusSendBox, setAutoFocusSendBox] = useState(false)
 
   const effectiveModifiers: MobileModifierState = useMemo(() => {
     if (modifiersProp !== undefined) return modifiersProp
@@ -507,7 +510,15 @@ export function MobileControls({
     [disabled],
   )
 
+  useEffect(() => {
+    if (autoFocusSendBox) {
+      setAutoFocusSendBox(false)
+    }
+  }, [autoFocusSendBox])
+
   const togglePanel = (target: Exclude<MobileBottomPanel, 'none'>): void => {
+    const openingSendBox = target === 'sendbox' && activePanel !== 'sendbox'
+    setAutoFocusSendBox(openingSendBox)
     setActivePanel((prev) => (prev === target ? 'none' : target))
   }
 
@@ -560,7 +571,7 @@ export function MobileControls({
           onConsumeOnceModifiers={consumeOnceModifiers}
           onClearModifiers={clearAllModifiers}
           onClose={() => setActivePanel('none')}
-          autoFocus
+          autoFocus={autoFocusSendBox}
         />
       ) : null}
 

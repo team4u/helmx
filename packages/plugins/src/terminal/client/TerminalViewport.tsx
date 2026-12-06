@@ -1779,6 +1779,7 @@ export function TerminalViewport({
           className={`term-xterm-container${mobileLockedHeight ? ' term-xterm-container--locked' : ''}${touchSelecting ? ' term-touch-selecting' : ''}`}
           style={mobileLockedHeight ? { height: `${mobileLockedHeight}px` } : undefined}
           data-testid="terminal-xterm-container"
+          data-swipe-allow={!selectMode && !touchSelecting ? 'true' : undefined}
           onClick={() => {
             if (!xtermNativeKeyboardDisabled && !touchSelectingRef.current) {
               managerRef.current?.focus()

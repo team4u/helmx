@@ -164,7 +164,7 @@ export function hasActiveTextSelection(win: Pick<Window, 'getSelection'> | null 
   return !selection.isCollapsed && String(selection).trim().length > 0
 }
 
-const EXCLUDED_TAG_NAMES = new Set(['PRE', 'TABLE', 'INPUT', 'TEXTAREA', 'SELECT', 'CANVAS'])
+const HARD_EXCLUDED_TAG_NAMES = new Set(['PRE', 'TABLE', 'INPUT', 'TEXTAREA', 'SELECT'])
 const EXCLUDED_CLASSES = ['composer-pills', 'helmx-table-wrap']
 
 export interface SwipeComputedStyleLike {
@@ -185,8 +185,9 @@ function defaultGetStyle(el: Element): SwipeComputedStyleLike {
 
 /**
  * 判断触摸起点是否位于需要无条件豁免手势的元素内：
- * - 显式表单/代码/表格/画布/可编辑区/tablist/data-swipe-ignore；
- * - touch-action 为 none 或 pan-x（自带自定义触控拖拽或横向滑动）；
+ * - 显式表单/代码/表格/可编辑区/tablist/data-swipe-ignore 无条件豁免；
+ * - 画布（CANVAS）或 touch-action 为 none/pan-x 默认豁免，但宿主/插件可在自身已放行水平滑动的容器
+ *   （如终端画布）上声明 `data-swipe-allow="true"` 显式放行（容器内的表单、data-swipe-ignore 与横向滚动区仍豁免）；
  * - 实际存在横向溢出的滚动容器（overflow-x: auto|scroll 且 scrollWidth > clientWidth + 1），
  *   无论 scrollLeft 是否回滚到头，均整块豁免以防边界惯性误弹侧栏。
  */
@@ -202,8 +203,9 @@ export function isSwipeExcludedTarget(
         ? ((target as { parentElement: Element | null }).parentElement ?? null)
         : null
 
+  let hasSoftExclusion = false
   while (node !== null && node !== boundary) {
-    if (EXCLUDED_TAG_NAMES.has(node.tagName)) return true
+    if (HARD_EXCLUDED_TAG_NAMES.has(node.tagName)) return true
     if ((node as HTMLElement).isContentEditable === true) return true
     if (node.getAttribute('role') === 'tablist') return true
     if (node.hasAttribute('data-swipe-ignore')) return true
@@ -212,9 +214,6 @@ export function isSwipeExcludedTarget(
     }
 
     const style = getStyle(node)
-    const touchAction = style.touchAction.trim().toLowerCase()
-    if (touchAction === 'none' || touchAction.includes('pan-x')) return true
-
     const overflowX = style.overflowX.trim().toLowerCase()
     if (
       (overflowX === 'auto' || overflowX === 'scroll') &&
@@ -222,7 +221,19 @@ export function isSwipeExcludedTarget(
     ) {
       return true
     }
+
+    const touchAction = style.touchAction.trim().toLowerCase()
+    if (node.tagName === 'CANVAS' || touchAction === 'none' || touchAction.includes('pan-x')) {
+      hasSoftExclusion = true
+    }
+
+    if (
+      node.hasAttribute('data-swipe-allow') &&
+      node.getAttribute('data-swipe-allow') !== 'false'
+    ) {
+      hasSoftExclusion = false
+    }
     node = node.parentElement
   }
-  return false
+  return hasSoftExclusion
 }

@@ -192,6 +192,7 @@ function TerminalSidebar({
                 variant="secondary"
                 size="sm"
                 icon="plus"
+                data-sidebar-nav-close="true"
                 onClick={() => onOpenCreate()}
               >
                 {t(TERMINAL_COPY.newTerminal)}
@@ -226,6 +227,7 @@ function TerminalSidebar({
                     size="xs"
                     icon="plus"
                     label={t(TERMINAL_COPY.nodeSlotNew)}
+                    data-sidebar-nav-close="true"
                     onClick={() => onOpenCreate(nodeId)}
                   />
                 </div>
@@ -244,6 +246,7 @@ function TerminalSidebar({
                           <button
                             type="button"
                             className="term-sidebar-row-main"
+                            data-sidebar-nav-close="true"
                             aria-current={isActive ? 'page' : undefined}
                             onClick={() => onSelectTerminal(item.id)}
                           >
@@ -305,7 +308,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const { plugins } = usePlugins()
   const screenScope = useScreenParams()
   const tabHost = useScreenTabHost()
-  const { hosted: sidebarHosted } = useScreenSidebarHosted()
+  const { hosted: sidebarHosted, closeMobileSidebar } = useScreenSidebarHosted()
 
   const changesPluginActive = useMemo(
     () => isPluginActive(plugins, 'builtin:changes'),
@@ -601,18 +604,28 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     try {
       await ctx.callAction('close', { id: target.id })
       setPendingCloseItem(null)
+      setSidebarPopoverOpen(false)
       setRecentOpenedAt((prev) => pruneRecentOpenedAt(prev, target.id))
       if (tabHost.multiDocHosted && target.id === paramId) {
         ctx.closeScreen?.(buildTerminalScreenTarget({ id: target.id }), { force: true })
       } else if (target.id === paramId) {
         updateParams({ id: undefined })
       }
+      closeMobileSidebar?.()
     } catch (err) {
       ctx.notify(formatErrorMessage(err), 'error')
     } finally {
       setClosing(false)
     }
-  }, [pendingCloseItem, ctx, tabHost.multiDocHosted, paramId, updateParams, setRecentOpenedAt])
+  }, [
+    pendingCloseItem,
+    ctx,
+    tabHost.multiDocHosted,
+    paramId,
+    updateParams,
+    setRecentOpenedAt,
+    closeMobileSidebar,
+  ])
 
   const handleConfirmRename = useCallback(async (): Promise<void> => {
     if (!renamingItem) return
