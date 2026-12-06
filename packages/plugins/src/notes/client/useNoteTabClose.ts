@@ -2,8 +2,9 @@
  * Dirty-tab close confirmation for the notes library (`builtin:notes`): close requests
  * first auto-flush every dirty target, fall back to a `<ConfirmDialog>` request when a save
  * is known-failed or still dirty afterwards, and `executeTabClose` performs the close —
- * clearing autosave timers / Milkdown editors, resetting discarded drafts and reclaiming
- * uploaded-but-unreferenced assets. Keep-alive and `beforeunload` stay in the model hook.
+ * clearing autosave timers, resetting discarded drafts and reclaiming
+ * uploaded-but-unreferenced assets (`<KeepAliveBoundary>` owns editor teardown).
+ * Keep-alive and `beforeunload` stay in the model hook.
  */
 import { useCallback, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import {
@@ -35,7 +36,6 @@ export interface UseNoteTabCloseInput {
   mountedRef: RefObject<boolean>
   flushSave: (notePath: string) => Promise<boolean>
   clearAutoSaveTimer: (notePath: string) => void
-  destroyEditorForPath: (notePath: string) => void
   cleanupUnusedAssetsSilently: (
     candidates: Iterable<string>,
     excludeTabKey: string,
@@ -66,7 +66,6 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
     mountedRef,
     flushSave,
     clearAutoSaveTimer,
-    destroyEditorForPath,
     cleanupUnusedAssetsSilently,
     stagedRemovedAssetsByPathRef,
     sessionUploadedAssetsByPathRef,
@@ -158,7 +157,6 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
         if (!surviving.has(tab.key)) {
           closedPaths.push(tab.key)
           clearAutoSaveTimer(tab.key)
-          destroyEditorForPath(tab.key)
           const filtered = collectAssetsToReclaimForTab(tab.key)
           if (filtered.length > 0) {
             assetsToReclaim.push({ notePath: tab.key, paths: filtered })
@@ -175,7 +173,6 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
       applyTabStateAndSyncUrl,
       clearAutoSaveTimer,
       collectAssetsToReclaimForTab,
-      destroyEditorForPath,
       cleanupUnusedAssetsSilently,
       resetClosedSessions,
       tabStateRef,
@@ -221,7 +218,6 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
     const dirty = isNoteSessionDirty(sess)
     if (!dirty) {
       clearAutoSaveTimer(tabKey)
-      destroyEditorForPath(tabKey)
       const assetsToReclaim = collectAssetsToReclaimForTab(tabKey)
       if (assetsToReclaim.length > 0) {
         void cleanupUnusedAssetsSilently(assetsToReclaim, tabKey)
@@ -238,7 +234,6 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
     const latest = sessionsRef.current[tabKey]
     if (ok && !isNoteSessionDirty(latest)) {
       clearAutoSaveTimer(tabKey)
-      destroyEditorForPath(tabKey)
       const assetsToReclaim = collectAssetsToReclaimForTab(tabKey)
       if (assetsToReclaim.length > 0) {
         void cleanupUnusedAssetsSilently(assetsToReclaim, tabKey)
@@ -251,7 +246,6 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
     cleanupUnusedAssetsSilently,
     clearAutoSaveTimer,
     collectAssetsToReclaimForTab,
-    destroyEditorForPath,
     flushSave,
     mountedRef,
     multiDocHosted,
@@ -326,7 +320,6 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
     if (req === null) return
     if (multiDocHosted && req.kind === 'single') {
       clearAutoSaveTimer(req.key)
-      destroyEditorForPath(req.key)
       const assetsToReclaim = collectAssetsToReclaimForTab(req.key)
       resetClosedSessions([req.key])
       if (assetsToReclaim.length > 0) {
@@ -341,7 +334,6 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
     clearAutoSaveTimer,
     closeHostTab,
     collectAssetsToReclaimForTab,
-    destroyEditorForPath,
     executeTabClose,
     multiDocHosted,
     pendingClose,

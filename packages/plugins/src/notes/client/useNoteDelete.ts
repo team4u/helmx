@@ -64,7 +64,6 @@ export interface UseNoteDeleteInput {
   tabStateRef: RefObject<TabStripState>
   applyTabStateAndSyncUrl: (next: TabStripState, options?: { push?: boolean }) => void
   clearAutoSaveTimer: (notePath: string) => void
-  destroyEditorForPath: (notePath: string) => void
   assetCache: VaultAssetBlobCache
   collectOtherOpenDraftAssets: (excludeTabKey: string) => Set<string>
   stagedRemovedAssetsByPathRef: RefObject<Map<string, Set<string>>>
@@ -93,7 +92,6 @@ export function useNoteDelete(input: UseNoteDeleteInput): NoteDeleteApi {
     tabStateRef,
     applyTabStateAndSyncUrl,
     clearAutoSaveTimer,
-    destroyEditorForPath,
     assetCache,
     collectOtherOpenDraftAssets,
     stagedRemovedAssetsByPathRef,
@@ -243,7 +241,6 @@ export function useNoteDelete(input: UseNoteDeleteInput): NoteDeleteApi {
           sessionUploadedAssetsByPathRef.current.delete(targetTabKey)
           clearAutoSaveTimer(targetTabKey)
           ctx.notify(notesDeletedNotice(target.title, locale, deletedAssets.length), 'info')
-          destroyEditorForPath(targetTabKey)
           invalidateNotesVaultIndex(targetVaultId)
           void fetchIndex({ silent: true, vaultId: targetVaultId, force: true })
           if (multiDocHosted) {
@@ -277,7 +274,6 @@ export function useNoteDelete(input: UseNoteDeleteInput): NoteDeleteApi {
     ctx,
     locale,
     multiDocHosted,
-    destroyEditorForPath,
     applyTabStateAndSyncUrl,
     fetchIndex,
     sessionUploadedAssetsByPathRef,

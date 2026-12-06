@@ -7,8 +7,8 @@
  *   collapsible read-only `### 原始记录` `MarkdownView` (`belowEditorSlot`), unclosed-YAML
  *   Source-mode lock (`forceSourceFallback` + `warningSlot`), and transient upload status (`footerSlot`);
  * - Wires Vault asset uploads (`onUploadFiles` -> `POST /assets`), authenticated image
- *   previews (`resolveImageSrc`), `Mod+Click` note links (`onLinkClick`), `Cmd/Ctrl+S`
- *   (`onSave`), and `<Activity>` keep-alive teardown (`registerEditorCleanup`).
+ *   previews (`resolveImageSrc`), `Mod+Click` note links (`onLinkClick`), and `Cmd/Ctrl+S`
+ *   (`onSave`); `<KeepAliveBoundary>` keep-alive teardown is handled inside `<MarkdownEditor>`.
  *
  * Fast Refresh compliant: exports only React components and TS types.
  */
@@ -95,13 +95,6 @@ export interface NoteWysiwygEditorProps {
   onStageRemoveAsset?: (assetPath: string) => void
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
   onRewriteSelection?: (request: NoteRewriteRequest) => Promise<string>
-  /**
-   * Optional screen-level teardown hook for React `<Activity>` keep-alive:
-   * when provided, hiding the editor via `<Activity mode="hidden">` preserves
-   * the live Milkdown instance & Undo/Redo history while the parent guarantees
-   * `destroy()` on tab close, edit exit, eviction, or screen unmount.
-   */
-  registerEditorCleanup?: (cleanup: (() => void) | null) => void
   loader?: MarkdownEditorLoader
 }
 
@@ -200,7 +193,6 @@ export function NoteWysiwygEditor({
   onStageRemoveAsset,
   onSearchNotes,
   onRewriteSelection,
-  registerEditorCleanup,
   loader,
 }: NoteWysiwygEditorProps): ReactNode {
   const locale = usePluginLocale()
@@ -946,7 +938,6 @@ export function NoteWysiwygEditor({
           resolveImageSrc={resolveImageSrc}
           onUploadFiles={onUploadAsset !== undefined ? handleUploadFiles : undefined}
           uploading={uploading}
-          registerEditorCleanup={registerEditorCleanup}
           loader={loader}
         />
         <NoteLinkCompleter

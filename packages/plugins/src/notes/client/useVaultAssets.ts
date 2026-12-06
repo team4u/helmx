@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react'
 import type { HelmxLocale, PluginClientContext } from '@helmx/protocol/browser'
 import type { MarkdownViewProps } from '@helmx/plugin-client'
-import type { TabStripState } from '@helmx/ui'
+import { useKeepAliveCleanup, type TabStripState } from '@helmx/ui'
 import { NOTES_DEFAULT_VAULT_ID, parseNoteTabKey, vaultActionParam } from './models.ts'
 import {
   VaultAssetBlobCache,
@@ -72,16 +72,26 @@ export interface VaultAssetsApi {
 export function useVaultAssets(input: UseVaultAssetsInput): VaultAssetsApi {
   const { ctx, locale, tabStateRef, sessionsRef, activeVaultIdRef } = input
 
-  // Authenticated Vault attachment blob cache (ref-counted, bounded LRU, disposed on unmount).
+  // Authenticated Vault attachment blob cache (ref-counted, bounded LRU; preserved across
+  // `<KeepAliveBoundary>` hide/show and deterministically disposed on true unmount or ctx swap).
   const assetCache = useMemo(
     () => new VaultAssetBlobCache((routePath, init) => ctx.fetchRoute(routePath, init)),
     [ctx],
   )
+  const prevAssetCacheRef = useRef(assetCache)
   useEffect(() => {
-    return () => {
-      assetCache.disposeAll()
+    if (prevAssetCacheRef.current !== assetCache) {
+      prevAssetCacheRef.current.disposeAll()
+      prevAssetCacheRef.current = assetCache
     }
   }, [assetCache])
+  useKeepAliveCleanup(() => {
+    if (prevAssetCacheRef.current !== assetCache) {
+      prevAssetCacheRef.current.disposeAll()
+      prevAssetCacheRef.current = assetCache
+    }
+    assetCache.disposeAll()
+  })
 
   const stagedRemovedAssetsByPathRef = useRef<Map<string, Set<string>>>(new Map())
   const sessionUploadedAssetsByPathRef = useRef<Map<string, Set<string>>>(new Map())

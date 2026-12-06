@@ -82,7 +82,6 @@ export interface NoteBodySurfaceProps {
   onDownloadAsset?: (assetPath: string, filename?: string) => Promise<void>
   onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
   onStageRemoveAsset?: (assetPath: string) => void
-  registerEditorCleanup?: (cleanup: (() => void) | null) => void
   editorLoader?: MarkdownEditorLoader
 }
 
@@ -121,7 +120,6 @@ export function NoteBodySurface({
   onDownloadAsset,
   onUploadAsset,
   onStageRemoveAsset,
-  registerEditorCleanup,
   editorLoader,
 }: NoteBodySurfaceProps): ReactNode {
   const t = usePluginTranslator()
@@ -392,7 +390,6 @@ export function NoteBodySurface({
           onStageRemoveAsset={onStageRemoveAsset}
           onSearchNotes={onSearchNotes}
           onRewriteSelection={onRewriteSelection}
-          registerEditorCleanup={registerEditorCleanup}
           loader={editorLoader}
         />
       </div>

@@ -2,7 +2,7 @@
  * Stateful view-model hook for `NotesLibraryScreen` (`builtin:notes`): the composition
  * root of the notes library. It owns the shared primitives every sub-hook builds on
  * (active vault, tab strip state + `tabStateRef`, per-note session map + `patchSession`,
- * URL `path` sync, Milkdown editor cleanup registry) and the per-note editing lifecycle
+ * URL `path` sync) and the per-note editing lifecycle
  * (create / start edit / complete edit / draft autosave wiring / reload), then composes
  * the self-contained sub-hooks:
  * - `useVaultAssets` (blob cache, upload/download, orphan asset reclaim ledgers),
@@ -15,7 +15,7 @@
  * - `useNoteAssistant` (AI entry points), `useNoteHistory` (git history drawer).
  * Cross-cluster orchestration effects (manual refresh, silent `meta.rev` refresh, node
  * reconnect resume, per-vault tab strip swap) stay here because they need outputs of
- * several sub-hooks. Bounded `<Activity>` keep-alive and the `beforeunload` guard also
+ * several sub-hooks. Bounded `<KeepAliveBoundary>` keep-alive and the `beforeunload` guard also
  * live here since they bridge tab state and sessions.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
@@ -238,7 +238,6 @@ export interface NotesLibraryModel {
   downloadAsset: (assetPath: string, filename?: string, vaultId?: string) => Promise<void>
   uploadAssetForNote: (tabKey: string, file: File) => Promise<UploadedVaultAsset>
   stageRemoveAssetForNote: (tabKey: string, assetPath: string) => void
-  getRegisterEditorCleanup: (tabKey: string) => (cleanup: (() => void) | null) => void
 }
 
 export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibraryModel {
@@ -417,64 +416,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       }
     },
     [syncUrlPath],
-  )
-
-  // --- Milkdown editor cleanup registry ---
-  // Per-note cleanup registry so `<Activity mode="hidden">` preserves live Milkdown Undo/Redo
-  // history while tab close / edit exit / eviction / unmount always destroy cleanly.
-  const editorCleanupsRef = useRef<Map<string, () => void>>(new Map())
-
-  const destroyEditorForPath = useCallback((notePath: string): void => {
-    const fn = editorCleanupsRef.current.get(notePath)
-    if (fn !== undefined) {
-      editorCleanupsRef.current.delete(notePath)
-      try {
-        fn()
-      } catch {
-        // Ignore teardown errors.
-      }
-    }
-  }, [])
-
-  const destroyAllEditors = useCallback((): void => {
-    const cleanups = [...editorCleanupsRef.current.values()]
-    editorCleanupsRef.current.clear()
-    for (const fn of cleanups) {
-      try {
-        fn()
-      } catch {
-        // Ignore teardown errors.
-      }
-    }
-  }, [])
-
-  useEffect(() => {
-    if (multiDocHosted) return
-    return () => {
-      destroyAllEditors()
-    }
-  }, [multiDocHosted, destroyAllEditors])
-
-  const registerCleanupFnCacheRef = useRef<
-    Map<string, (cleanup: (() => void) | null) => void>
-  >(new Map())
-
-  const getRegisterEditorCleanup = useCallback(
-    (notePath: string): ((cleanup: (() => void) | null) => void) => {
-      let cached = registerCleanupFnCacheRef.current.get(notePath)
-      if (cached === undefined) {
-        cached = (cleanup: (() => void) | null) => {
-          if (cleanup === null) {
-            editorCleanupsRef.current.delete(notePath)
-          } else {
-            editorCleanupsRef.current.set(notePath, cleanup)
-          }
-        }
-        registerCleanupFnCacheRef.current.set(notePath, cached)
-      }
-      return cached
-    },
-    [],
   )
 
   const [creating, setCreating] = useState(false)
@@ -707,7 +648,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     return getNoteBasenameTitle(relPath)
   }, [])
 
-  // --- Bounded `<Activity>` keep-alive ---
+  // --- Bounded `<KeepAliveBoundary>` keep-alive ---
   // Protected keys: all tabs currently editing or dirty.
   const protectedKeepAliveKeys = useMemo<ReadonlySet<string>>(() => {
     const set = new Set<string>()
@@ -740,7 +681,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     [tabState.tabs, keptAliveKeys],
   )
 
-  // Clean up Milkdown editor instances & stale sessions when tabs are closed or evicted.
+  // Clean up autosave timers & stale sessions when tabs are closed.
   useEffect(() => {
     const openKeys = new Set(tabState.tabs.map((t) => t.key))
     for (const saved of tabStateByVaultRef.current.values()) {
@@ -756,12 +697,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         clearAutoSaveTimer(timerPath)
       }
     }
-    for (const editorPath of [...editorCleanupsRef.current.keys()]) {
-      const session = sessionsRef.current[editorPath]
-      if (!keptAliveKeys.has(editorPath) || session?.editing !== true) {
-        destroyEditorForPath(editorPath)
-      }
-    }
     let changed = false
     const next: Record<string, NoteTabSession> = {}
     for (const [p, sess] of Object.entries(sessionsRef.current)) {
@@ -770,14 +705,13 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       } else {
         changed = true
         readReqSeqByPathRef.current.delete(p)
-        registerCleanupFnCacheRef.current.delete(p)
       }
     }
     if (changed) {
       sessionsRef.current = next
       setSessionsByPath(next)
     }
-  }, [tabState.tabs, keptAliveKeys, destroyEditorForPath, clearAutoSaveTimer])
+  }, [tabState.tabs, clearAutoSaveTimer])
 
   // Browser `beforeunload` protection whenever ANY open tab has unsaved edits.
   const hasAnyDirtyTab = useMemo(
@@ -911,7 +845,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     mountedRef,
     flushSave,
     clearAutoSaveTimer,
-    destroyEditorForPath,
     cleanupUnusedAssetsSilently,
     stagedRemovedAssetsByPathRef,
     sessionUploadedAssetsByPathRef,
@@ -936,7 +869,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     tabStateRef,
     applyTabStateAndSyncUrl,
     clearAutoSaveTimer,
-    destroyEditorForPath,
     assetCache,
     collectOtherOpenDraftAssets,
     stagedRemovedAssetsByPathRef,
@@ -1339,7 +1271,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         )
 
         clearAutoSaveTimer(notePath)
-        destroyEditorForPath(notePath)
         patchSession(notePath, (existing) => ({
           ...existing,
           editing: false,
@@ -1382,7 +1313,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       cleanupUnusedAssetsSilently,
       clearAutoSaveTimer,
       ctx,
-      destroyEditorForPath,
       fetchIndex,
       fetchNote,
       flushSave,
@@ -1632,6 +1562,5 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     downloadAsset,
     uploadAssetForNote,
     stageRemoveAssetForNote,
-    getRegisterEditorCleanup,
   }
 }
