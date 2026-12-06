@@ -939,6 +939,48 @@
   line-height: 1.75;
 }
 
+/* 笔记阅读器正文内的跨库深链保持自然行内超链接排版，允许长标题正常折行 */
+.notes-markdown-body a.attachment-chip.helmx-target-link {
+  display: inline;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  font-size: inherit;
+  color: var(--prose-link);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--prose-link) 38%, transparent);
+  text-underline-offset: 3px;
+  vertical-align: baseline;
+  white-space: normal;
+  overflow: visible;
+}
+
+.notes-markdown-body a.attachment-chip.helmx-target-link > svg {
+  display: inline;
+  vertical-align: -0.12em;
+  margin-right: 3px;
+}
+
+.notes-markdown-body a.attachment-chip.helmx-target-link > span {
+  white-space: normal;
+  overflow: visible;
+}
+
+@media (hover: hover) {
+  .notes-markdown-body a.attachment-chip.helmx-target-link:hover {
+    background: transparent;
+    border-color: transparent;
+    color: var(--prose-link);
+    text-decoration: underline;
+    text-decoration-color: var(--prose-link);
+  }
+}
+
+.notes-markdown-body a.attachment-chip.helmx-target-link:active {
+  background: transparent;
+}
+
 .notes-raw-record {
   border-top: 1px solid var(--border);
   padding-top: 12px;

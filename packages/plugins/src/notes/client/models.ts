@@ -67,7 +67,10 @@ export interface NoteTagCount {
 }
 
 export interface NotesIndexResult {
+  vault?: string
+  nodeId?: string
   vaultDir: string
+  target?: string
   notes: NoteSummary[]
   tree: NoteTreeNode[]
   tags: NoteTagCount[]
@@ -92,7 +95,10 @@ export interface NoteSourceConversation {
 }
 
 export interface NoteReadResult {
+  vault?: string
+  nodeId?: string
   path: string
+  target?: string
   title: string
   content: string
   totalLines: number
@@ -111,7 +117,9 @@ export interface NoteReadResult {
 
 export interface NoteSearchHit {
   vault: string
+  nodeId?: string
   path: string
+  target?: string
   title: string
   tags: string[]
   excerpt: string
@@ -152,7 +160,10 @@ export interface RewriteSelectionResult {
 }
 
 export interface NoteSaveResult {
+  vault?: string
+  nodeId?: string
   path: string
+  target?: string
   /** Server-side normalized (title-source contract) and redacted content actually written to disk. */
   content: string
   sha256: string

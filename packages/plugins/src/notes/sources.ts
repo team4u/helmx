@@ -468,6 +468,14 @@ export function parseNoteReferenceIdWithLines(rawRefId: string): ParsedNoteRefer
   }
 }
 
+/** Build the Notes Library deep-link screen target for a Vault root, omitting `vault` when default. */
+export function buildVaultDeepLinkTarget(vaultId: string = NOTES_DEFAULT_VAULT_ID): string {
+  if (vaultId === NOTES_DEFAULT_VAULT_ID) {
+    return `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`
+  }
+  return `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?vault=${encodeURIComponent(vaultId)}`
+}
+
 /** Build the Notes Library deep-link screen target, omitting `vault` when default. */
 export function buildNoteDeepLinkTarget(relPath: string, vaultId: string = NOTES_DEFAULT_VAULT_ID): string {
   if (vaultId === NOTES_DEFAULT_VAULT_ID) {

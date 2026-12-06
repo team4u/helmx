@@ -36,7 +36,7 @@ export interface ScannedNoteRecord extends NoteSummary {
   searchBody?: string
 }
 
-export interface ScannedVaultResult extends NotesIndexResult {
+export interface ScannedVaultResult extends Omit<NotesIndexResult, 'vault' | 'nodeId' | 'target'> {
   allNotes: ScannedNoteRecord[]
 }
 
@@ -548,12 +548,15 @@ export interface ReadVaultNoteOptions {
   signal?: AbortSignal
 }
 
+export type RawNoteReadResult = Omit<NoteReadResult, 'vault' | 'nodeId' | 'target'>
+export type RawNoteSaveResult = Omit<NoteSaveResult, 'vault' | 'nodeId' | 'target'>
+
 /** Read and parse a single Markdown note inside any local or remote Vault via `ScopedNodeFs`. */
 export async function readVaultNoteWithFs(
   fs: ScopedNodeFs,
   rawPath: string,
   options: ReadVaultNoteOptions = {},
-): Promise<NoteReadResult> {
+): Promise<RawNoteReadResult> {
   const relPath = normalizeNoteRelPath(rawPath)
   const offset = validatePositiveIntParam('offset', options.offset)
   const limit = validatePositiveIntParam('limit', options.limit)
@@ -616,7 +619,7 @@ export async function saveVaultNoteWithFs(
   fs: ScopedNodeFs,
   input: { path: string; content: string; expectedSha256?: string },
   deps: { redact: (text: string) => string; signal?: AbortSignal },
-): Promise<NoteSaveResult> {
+): Promise<RawNoteSaveResult> {
   const relPath = normalizeNoteRelPath(input.path)
   const normalizedContent = normalizeNoteTitleSource(input.content)
   const byteSize = Buffer.byteLength(normalizedContent, 'utf-8')
@@ -663,7 +666,7 @@ export async function writeUniqueMarkdownNoteWithFs(
     emptySlugFallback?: string
   },
   deps: { redact: (text: string) => string; signal?: AbortSignal },
-): Promise<NoteReadResult> {
+): Promise<RawNoteReadResult> {
   const fullContent = normalizeNoteTitleSource(options.fullContent)
   const byteSize = Buffer.byteLength(fullContent, 'utf-8')
   if (byteSize > NOTES_MAX_FILE_BYTES) {
@@ -737,7 +740,7 @@ export async function createVaultNoteWithFs(
     defaultToRoot?: boolean
     signal?: AbortSignal
   },
-): Promise<NoteReadResult> {
+): Promise<RawNoteReadResult> {
   const now = deps.now ? deps.now() : new Date()
   const requestedFolder =
     input.folder !== undefined ? normalizeNoteFolderRelPath(input.folder) : ''

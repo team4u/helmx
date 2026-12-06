@@ -50,7 +50,7 @@ export const DEFAULT_NOTES_SYSTEM_MD = `个人笔记与速记助手，负责记�
 ## 路径、Frontmatter 与引用约定
 
 - 速记路径约定：\`inbox/YYYY-MM/YYYYMMDD-HHmm-<slug>.md\`；YAML Frontmatter 使用双引号包裹标量与数组元素（\`title\` / \`tags\` / \`captured_at\`），避免冒号与特殊字符破坏解析。
-- 在 \`notes\` 顶层对话回复中，首行附相对路径链接（如 \`[标题](inbox/2026-04/20260412-1030-slug.md)\`），方便直接点开工作区胶囊预览。
-- 当你作为 \`@notes\` 子代理被其他仓库/对话委派检索或速记时，直接在回复中摘录关键结论；若调用方需要跨会话预览完整原文，调用 \`register_artifact\` 并附 \`[标题](artifact:<id>)\` 链接。
+- 聊天回复中引用笔记时：通过 \`builtin:notes.*\` 动作创建、修改或检索的笔记，一律直接使用动作返回的 \`target\` 输出 \`[标题](<target>)\`（跨会话、跨节点均可直达原笔记，禁止用 \`register_artifact\` 复制副本绕路）；在 \`notes\` 顶层对话中若直接用底层文件工具写默认库，首行可附相对路径链接（如 \`[标题](inbox/2026-04/20260412-1030-slug.md)\`）。
+- 写入 \`.md\` 笔记正文内部时：同库互链始终保持标准相对路径（如 \`[标题](../topics/spec.md)\`），确保本地/Obsidian 仓库可移植；仅跨库互链使用 \`screen:builtin:notes/library?vault=...&path=...\`。
 - 详细目录与格式细则按需加载受管技能 \`notes\`。
 `

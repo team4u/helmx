@@ -17,6 +17,11 @@ export const conversationMessages = {
   'conv.attachment.clickToPreview': { en: 'Click to preview: {label}', 'zh-CN': '点击预览：{label}' },
   'conv.attachment.clickToPreviewArtifact': { en: 'Click to preview artifact', 'zh-CN': '点击预览产物' },
   'conv.attachment.clickToPreviewWorkspaceFile': { en: 'Click to preview file: {path}', 'zh-CN': '点击预览文件：{path}' },
+  'conv.attachment.clickToOpenTarget': { en: 'Click to open ({target})', 'zh-CN': '点击打开（{target}）' },
+  'conv.attachment.targetUnavailable': {
+    en: 'Unavailable: plugin or view is disabled ({target})',
+    'zh-CN': '不可用：插件未启用或视图不存在（{target}）',
+  },
   'conv.attachment.fallbackLabel': { en: 'Artifacts', 'zh-CN': '产物' },
   'conv.attachment.workspaceFileFallback': { en: 'File', 'zh-CN': '文件' },
   'conv.attachment.disallowedFileLabel': { en: 'Local file (unavailable)', 'zh-CN': '本地文件（不可访问）' },

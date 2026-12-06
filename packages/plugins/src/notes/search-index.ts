@@ -28,7 +28,7 @@ import {
 } from './contracts.js'
 import { parseNoteMarkdown } from './frontmatter.js'
 import { extractStandardMarkdownNoteLinks } from './markdown-links.js'
-import { normalizeVaultIdParam } from './sources.js'
+import { buildNoteDeepLinkTarget, normalizeVaultIdParam } from './sources.js'
 import { normalizeNoteRelPath } from './vault.js'
 
 export const NOTES_SEARCH_INDEX_FILENAME = 'notes-index.sqlite' as const
@@ -1226,10 +1226,13 @@ const REMOTE_VAULT_SYNC_TTL_MS = 5_000
 export function redactSearchHit(
   hit: NotesSearchHit,
   redact: (text: string) => string,
+  nodeId: string = 'local',
 ): SearchNoteHit {
   return {
     vault: hit.vault,
+    nodeId,
     path: hit.path,
+    target: buildNoteDeepLinkTarget(hit.path, hit.vault),
     title: compactOneLine(redact(hit.title)) ?? redact(hit.path),
     tags: hit.tags.map((tag) => redact(tag)),
     excerpt: redact(hit.excerpt),

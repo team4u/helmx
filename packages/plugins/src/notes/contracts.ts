@@ -143,7 +143,10 @@ export interface EditNoteInput {
 }
 
 export interface EditNoteResult {
+  vault: string
+  nodeId: string
   path: string
+  target: string
   sha256: string
   modifiedAt: number
   size: number
@@ -192,7 +195,10 @@ export interface NoteTagCount {
 }
 
 export interface NotesIndexResult {
+  vault: string
+  nodeId: string
   vaultDir: string
+  target: string
   notes: NoteSummary[]
   tree: NoteTreeNode[]
   tags: NoteTagCount[]
@@ -217,7 +223,10 @@ export interface NoteSourceConversation {
 }
 
 export interface NoteReadResult {
+  vault: string
+  nodeId: string
   path: string
+  target: string
   title: string
   content: string
   totalLines: number
@@ -235,7 +244,10 @@ export interface NoteReadResult {
 }
 
 export interface NoteSaveResult {
+  vault: string
+  nodeId: string
   path: string
+  target: string
   /** Server-side normalized (title-source contract) and redacted content actually written to disk. */
   content: string
   sha256: string
@@ -287,7 +299,9 @@ export interface SearchNotesInput {
 
 export interface SearchNoteHit {
   vault: string
+  nodeId: string
   path: string
+  target: string
   title: string
   tags: string[]
   excerpt: string
@@ -310,6 +324,7 @@ export interface CaptureConversationInput {
 
 export interface CaptureConversationResult {
   vault: string
+  nodeId: string
   path: string
   title: string
   target: string
@@ -605,10 +620,13 @@ export const INDEX_INPUT_SCHEMA = {
 
 export const INDEX_OUTPUT_SCHEMA = {
   type: 'object',
-  required: ['vaultDir', 'notes', 'tree', 'tags'],
+  required: ['vault', 'nodeId', 'vaultDir', 'target', 'notes', 'tree', 'tags'],
   additionalProperties: false,
   properties: {
-    vaultDir: { type: 'string', description: 'Effective local Vault root directory path' },
+    vault: { type: 'string', description: 'Resolved Vault ID ("default" or external vault ID)' },
+    nodeId: { type: 'string', description: 'Compute node ID hosting this Vault ("local" or registered remote node ID)' },
+    vaultDir: { type: 'string', description: 'Effective Vault root directory path on its host node' },
+    target: { type: 'string', description: 'Declarative deep-link navigation target to open this Vault in the Notes Library' },
     notes: {
       type: 'array',
       items: NOTE_SUMMARY_SCHEMA,
@@ -695,7 +713,10 @@ export const NOTE_SOURCE_CONVERSATION_SCHEMA = {
 export const READ_OUTPUT_SCHEMA = {
   type: 'object',
   required: [
+    'vault',
+    'nodeId',
     'path',
+    'target',
     'title',
     'content',
     'totalLines',
@@ -709,7 +730,10 @@ export const READ_OUTPUT_SCHEMA = {
   ],
   additionalProperties: false,
   properties: {
+    vault: { type: 'string', description: 'Vault ID containing the note ("default" or external vault ID)' },
+    nodeId: { type: 'string', description: 'Compute node ID hosting this Vault ("local" or registered remote node ID)' },
     path: { type: 'string', description: 'Vault-relative POSIX path' },
+    target: { type: 'string', description: 'Declarative deep-link navigation target to open this note directly' },
     title: { type: 'string', description: 'Resolved note display title' },
     content: {
       type: 'string',
@@ -876,10 +900,13 @@ export const EDIT_INPUT_SCHEMA = {
 
 export const EDIT_OUTPUT_SCHEMA = {
   type: 'object',
-  required: ['path', 'sha256', 'modifiedAt', 'size', 'totalLines', 'appliedEdits'],
+  required: ['vault', 'nodeId', 'path', 'target', 'sha256', 'modifiedAt', 'size', 'totalLines', 'appliedEdits'],
   additionalProperties: false,
   properties: {
+    vault: { type: 'string', description: 'Vault ID containing the edited note' },
+    nodeId: { type: 'string', description: 'Compute node ID hosting this Vault' },
     path: { type: 'string', description: 'Edited Vault-relative POSIX path' },
+    target: { type: 'string', description: 'Declarative deep-link navigation target to open the edited note directly' },
     sha256: { type: 'string', description: 'Updated SHA-256 content digest' },
     modifiedAt: { type: 'number', description: 'Updated modified timestamp in epoch milliseconds' },
     size: { type: 'integer', description: 'Updated file size in UTF-8 bytes' },
@@ -909,10 +936,13 @@ export const SAVE_INPUT_SCHEMA = {
 // removed; `save` responds with the normalized `content` so callers replace their local draft.
 export const SAVE_OUTPUT_SCHEMA = {
   type: 'object',
-  required: ['path', 'content', 'sha256', 'modifiedAt', 'size'],
+  required: ['vault', 'nodeId', 'path', 'target', 'content', 'sha256', 'modifiedAt', 'size'],
   additionalProperties: false,
   properties: {
+    vault: { type: 'string', description: 'Vault ID containing the saved note' },
+    nodeId: { type: 'string', description: 'Compute node ID hosting this Vault' },
     path: { type: 'string', description: 'Saved Vault-relative POSIX path' },
+    target: { type: 'string', description: 'Declarative deep-link navigation target to open the saved note directly' },
     content: {
       type: 'string',
       description:
@@ -1039,11 +1069,13 @@ export const SEARCH_INPUT_SCHEMA = {
 
 export const SEARCH_NOTE_HIT_SCHEMA = {
   type: 'object',
-  required: ['vault', 'path', 'title', 'tags', 'excerpt', 'snippet', 'modifiedAt', 'score'],
+  required: ['vault', 'nodeId', 'path', 'target', 'title', 'tags', 'excerpt', 'snippet', 'modifiedAt', 'score'],
   additionalProperties: false,
   properties: {
     vault: { type: 'string', description: 'Vault ID containing the matching note' },
+    nodeId: { type: 'string', description: 'Compute node ID hosting the Vault' },
     path: { type: 'string', description: 'Vault-relative POSIX path of the matching note' },
+    target: { type: 'string', description: 'Declarative deep-link navigation target to open the matching note directly' },
     title: { type: 'string', description: 'Resolved display title of the matching note' },
     tags: { type: 'array', items: { type: 'string' }, description: 'Normalized frontmatter tags' },
     excerpt: { type: 'string', description: 'Plain-text note excerpt' },
@@ -1095,10 +1127,11 @@ export const CAPTURE_CONVERSATION_INPUT_SCHEMA = {
 
 export const CAPTURE_CONVERSATION_OUTPUT_SCHEMA = {
   type: 'object',
-  required: ['vault', 'path', 'title', 'target', 'conversationId'],
+  required: ['vault', 'nodeId', 'path', 'title', 'target', 'conversationId'],
   additionalProperties: false,
   properties: {
     vault: { type: 'string', description: 'Target Vault ID where the captured note was saved' },
+    nodeId: { type: 'string', description: 'Compute node ID hosting the target Vault' },
     path: { type: 'string', description: 'Vault-relative POSIX path of the newly created note' },
     title: { type: 'string', description: 'Resolved display title of the captured note' },
     target: { type: 'string', description: 'Deep-link screen target to open the captured note' },

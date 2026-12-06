@@ -108,6 +108,32 @@
   }
 }
 
+/* 站内声明式导航目标链接：聊天气泡内呈现紧凑芯片，携带真实 #/... Hash 保留原生复制与新标签页打开 */
+.msg-ai-body a.attachment-chip.helmx-target-link {
+  color: var(--fg-secondary);
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+@media (hover: hover) {
+  .msg-ai-body a.attachment-chip.helmx-target-link:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    color: var(--fg);
+    text-decoration: none;
+  }
+}
+
+.msg-ai-body a.attachment-chip.helmx-target-link:active {
+  background: var(--bg-active);
+}
+
+.msg-ai-body .helmx-target-link--unavailable {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 /* GFM 脚注上标行高隔离与脚注区排版 */
 .msg-ai-body sup {
   font-size: 0.75em;

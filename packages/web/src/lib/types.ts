@@ -30,7 +30,15 @@ import type {
   ToolViewSpec,
   WorkbenchPanelSpec,
 } from '@helmx/protocol/browser'
-import { isCoreNamespace, matchesConversationScope, parsePluginUiContribution } from '@helmx/protocol/browser'
+import {
+  SCREEN_PARAM_KEY_PATTERN,
+  isCoreNamespace,
+  isPrototypeParamKey,
+  matchesConversationScope,
+  parseNavigationTarget,
+  parsePluginUiContribution,
+  parseScreenTargetQuery,
+} from '@helmx/protocol/browser'
 import type { ModelDescriptor } from './api.js'
 import type { SessionDocKey } from './session-docs.js'
 import { parseTargetValue } from './target-path-model.js'
@@ -48,13 +56,7 @@ export type ThemePreference = 'system' | 'light' | 'dark'
 export type LocalePreference = 'auto' | HelmxLocale
 export type FocusedPanel = 'primary' | 'split'
 
-/** Screen param key: non-empty, limited to letters/digits/dot/underscore/hyphen (a stable sub-key inside the URL query namespace). */
-export const SCREEN_PARAM_KEY_PATTERN = /^[A-Za-z0-9._-]+$/
-
-/** Reserved names among URL param keys: refused on plain objects (prototype-pollution guard). */
-const PROTOTYPE_PARAM_KEY_RE = /^(?:__proto__|constructor|prototype)$/
-
-export const isPrototypeParamKey = (key: string): boolean => PROTOTYPE_PARAM_KEY_RE.test(key)
+export { SCREEN_PARAM_KEY_PATTERN, isPrototypeParamKey, parseScreenTargetQuery }
 
 export type ModelsCenterTab = 'providers' | 'defaults'
 export type PluginsCenterTab = 'plugins' | 'core'
@@ -239,83 +241,32 @@ export function resolveTargetString(
   }
   const center = CENTER_TARGET_KINDS.find((kind) => target === kind || target.startsWith(`${kind}:`))
   if (center !== undefined) return resolveCenterTargetString(center, target)
-  if (target.startsWith('agent:')) {
-    const profileId = target.slice('agent:'.length).trim()
-    return profileId === '' ? null : { kind: 'agent', profileId }
+  const parsed = parseNavigationTarget(target)
+  if (parsed === null || parsed.kind === 'artifact') return null
+  if (parsed.kind === 'agent') {
+    return { kind: 'agent', profileId: parsed.profileId }
   }
-  if (target.startsWith('conversation:profile:')) {
-    const profileId = target.slice('conversation:profile:'.length).trim()
+  if (parsed.kind === 'conversation_profile') {
     // Resident conversations first: those without parentConversationId are the
     // long-lived conversations created directly by plugins/users; derived
     // Workers (with a parent chain) are not included — no tag-name hardcoding.
-    const resident = conversations.filter((c) => c.profileId === profileId && c.parentConversationId === undefined)
-    const matched = resident[0] ?? conversations.find((c) => c.profileId === profileId)
+    const resident = conversations.filter((c) => c.profileId === parsed.profileId && c.parentConversationId === undefined)
+    const matched = resident[0] ?? conversations.find((c) => c.profileId === parsed.profileId)
     return matched ? { kind: 'conversation', conversationId: matched.id } : null
   }
-  if (target.startsWith('conversation:tag:')) {
-    const tag = target.slice('conversation:tag:'.length).trim()
-    const matched = conversations.find((c) => c.tags.includes(tag))
+  if (parsed.kind === 'conversation_tag') {
+    const matched = conversations.find((c) => c.tags.includes(parsed.tag))
     return matched ? { kind: 'conversation', conversationId: matched.id } : null
   }
-  if (target.startsWith('conversation:')) {
-    const idNum = Number(target.slice('conversation:'.length).trim())
-    if (Number.isInteger(idNum) && idNum > 0) {
-      return { kind: 'conversation', conversationId: idNum }
-    }
-    return null
+  if (parsed.kind === 'conversation') {
+    return { kind: 'conversation', conversationId: parsed.conversationId }
   }
-  if (target.startsWith('screen:')) {
-    const rest = target.slice('screen:'.length).trim()
-    const queryIdx = rest.indexOf('?')
-    const pathPart = queryIdx === -1 ? rest : rest.slice(0, queryIdx)
-    const slashIdx = pathPart.lastIndexOf('/')
-    if (slashIdx <= 0 || slashIdx === pathPart.length - 1) return null
-    const params = queryIdx === -1 ? undefined : parseScreenTargetQuery(rest.slice(queryIdx + 1))
-    if (params === null) return null
-    return {
-      kind: 'screen',
-      pluginId: pathPart.slice(0, slashIdx),
-      screenId: pathPart.slice(slashIdx + 1),
-      ...(params === undefined ? {} : { params }),
-    }
+  return {
+    kind: 'screen',
+    pluginId: parsed.pluginId,
+    screenId: parsed.screenId,
+    ...(parsed.params === undefined ? {} : { params: parsed.params }),
   }
-  return null
-}
-
-/**
- * Strictly parses a `k1=v1&k2=v2` query string into Screen params:
- * - keys must match SCREEN_PARAM_KEY_PATTERN (rejecting prototype keys such as
- *   __proto__ / constructor);
- * - values may contain any character but must not be empty; invalid
- *   percent-encoding (decodeURIComponent throwing) invalidates the whole string;
- * - duplicate keys invalidate the whole string (never silently pick one);
- *   returning undefined means no effective params.
- * Returning null means the query string is invalid and the caller must treat
- * the whole target as invalid.
- */
-export function parseScreenTargetQuery(rawQuery: string): Record<string, string> | undefined | null {
-  if (rawQuery === '') return undefined
-  const seen = new Set<string>()
-  const params: Record<string, string> = {}
-  for (const pair of rawQuery.split('&')) {
-    if (pair === '') return null
-    const eqIdx = pair.indexOf('=')
-    const rawKey = eqIdx === -1 ? pair : pair.slice(0, eqIdx)
-    const rawValue = eqIdx === -1 ? '' : pair.slice(eqIdx + 1)
-    if (eqIdx === -1 || rawKey === '' || rawValue === '') return null
-    if (!SCREEN_PARAM_KEY_PATTERN.test(rawKey) || isPrototypeParamKey(rawKey)) return null
-    if (seen.has(rawKey)) return null
-    let value: string
-    try {
-      value = decodeURIComponent(rawValue)
-    } catch {
-      return null
-    }
-    if (value === '') return null
-    seen.add(rawKey)
-    params[rawKey] = value
-  }
-  return Object.keys(params).length === 0 ? undefined : params
 }
 
 export function isSameResolvedTarget(a: ResolvedTarget | null, b: ResolvedTarget | null): boolean {

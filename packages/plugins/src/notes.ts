@@ -122,6 +122,7 @@ import { createNotesIndexSync, makeNotesIndexReadNoteHook, redactSearchHit } fro
 import {
   assertNoVaultOverlapOnNode,
   buildNoteDeepLinkTarget,
+  buildVaultDeepLinkTarget,
   deriveVaultIdFromPath,
   normalizeNodeIdParam,
   parseNoteReferenceIdWithLines,
@@ -619,7 +620,10 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
             }
           }
           return {
+            vault: target.id,
+            nodeId: target.nodeId,
             vaultDir: scanned.vaultDir,
+            target: buildVaultDeepLinkTarget(target.id),
             notes: scanned.notes,
             tree: scanned.tree,
             tags: scanned.tags,
@@ -648,15 +652,18 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           if (input.vault !== undefined && input.vault.trim() !== '') {
             await registry.resolveVaultTarget(input.vault)
           }
-          await indexSync.syncAllVaults(context.signal)
+          const vaults = await indexSync.syncAllVaults(context.signal)
           if (context.signal?.aborted) return { hits: [] }
+          const vaultNodeMap = new Map(vaults.map((v) => [v.id, v.nodeId]))
           const hits = indexSync.get().search({
             query: rawQuery,
             ...(input.vault !== undefined ? { vault: input.vault } : {}),
             ...(input.tag !== undefined ? { tag: input.tag } : {}),
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
           })
-          return { hits: hits.map((hit) => redactSearchHit(hit, redact)) }
+          return {
+            hits: hits.map((hit) => redactSearchHit(hit, redact, vaultNodeMap.get(hit.vault) ?? 'local')),
+          }
         },
       })
 
@@ -696,7 +703,10 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           }
           const sourceConversation = extractSourceConversationFromFields(note.extraFields)
           return {
+            vault: target.id,
+            nodeId: target.nodeId,
             ...note,
+            target: buildNoteDeepLinkTarget(note.path, target.id),
             backlinks,
             ...(sourceConversation !== undefined ? { sourceConversation } : {}),
           }
@@ -758,7 +768,10 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           autoCommit.schedule(target.id, [result.path])
           bumpMetaRev()
           return {
+            vault: target.id,
+            nodeId: target.nodeId,
             path: result.path,
+            target: buildNoteDeepLinkTarget(result.path, target.id),
             sha256: result.sha256,
             modifiedAt: result.modifiedAt,
             size: result.size,
@@ -801,7 +814,13 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           })
           autoCommit.schedule(target.id, [result.path])
           bumpMetaRev()
-          return { ...result, backlinks: [] }
+          return {
+            vault: target.id,
+            nodeId: target.nodeId,
+            ...result,
+            target: buildNoteDeepLinkTarget(result.path, target.id),
+            backlinks: [],
+          }
         },
       })
 
@@ -836,7 +855,12 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           })
           autoCommit.schedule(target.id, [result.path])
           bumpMetaRev()
-          return result
+          return {
+            vault: target.id,
+            nodeId: target.nodeId,
+            ...result,
+            target: buildNoteDeepLinkTarget(result.path, target.id),
+          }
         },
       })
 
@@ -998,6 +1022,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
 
           return {
             vault: target.id,
+            nodeId: target.nodeId,
             path: created.path,
             title: created.title,
             target: buildNoteDeepLinkTarget(created.path, target.id),

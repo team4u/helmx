@@ -4,10 +4,21 @@ import Markdown, { defaultUrlTransform, type Components, type Options } from 're
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
 import type { CodeLineRange } from './syntax-code-model.js'
+import {
+  formatNavigationTargetHash,
+  parseNavigationTarget,
+  type ParsedNavigationTarget,
+} from '@helmx/protocol/browser'
 import { HelmxIcon, type HelmxIconName } from '@helmx/ui'
 import { parseArtifactUrl } from '@helmx/plugin-client'
 import type { MarkdownViewProps } from '@helmx/plugin-client'
-import { useConversationSummary, useConversationTreeWorkspaces, useStoreActions } from '../lib/store-context.js'
+import {
+  useConversationSummary,
+  useConversationTreeWorkspaces,
+  useOptionalGroupedUi,
+  useOptionalPlugins,
+  useStoreActions,
+} from '../lib/store-context.js'
 import { LazyMount } from '../ui/LazyMount.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { WebMessageKey } from '../i18n/catalog.js'
@@ -637,6 +648,130 @@ interface StreamingMarkdownBlockProps {
   breaks: boolean
 }
 
+type NonArtifactNavigationTarget = Exclude<ParsedNavigationTarget, { kind: 'artifact' }>
+
+/**
+ * Isolated leaf renderer for declarative Helmx navigation targets (`screen:`,
+ * `conversation:`, `agent:`) inside Markdown. Subscribes to plugin UI metadata
+ * locally so `MarkdownView`'s memoized `components` map stays stable across
+ * streaming renders and plugin catalog updates.
+ */
+function HelmxTargetLink({
+  target,
+  rawHref,
+  onLinkClickRef,
+  children,
+}: {
+  target: NonArtifactNavigationTarget
+  rawHref: string
+  onLinkClickRef: RefObject<MarkdownViewProps['onLinkClick']>
+  children: ReactNode
+}): ReactNode {
+  const { openTarget } = useStoreActions()
+  const groupedUi = useOptionalGroupedUi()
+  const plugins = useOptionalPlugins()
+  const { t } = useWebLocale()
+
+  let iconName = 'file-text'
+  let unavailable = false
+
+  if (target.kind === 'screen') {
+    const catalogReady =
+      (plugins !== undefined && plugins.length > 0) ||
+      (groupedUi !== undefined && groupedUi.screens.length > 0)
+    const matchedScreen = groupedUi?.screens.find(
+      (entry) => entry.pluginId === target.pluginId && entry.spec.id === target.screenId,
+    )
+    if (catalogReady && matchedScreen === undefined) {
+      unavailable = true
+    } else if (matchedScreen !== undefined) {
+      const wsTabs = matchedScreen.spec.workspaceTabs
+      const requiredKeys = wsTabs?.requiredKeyParams ?? wsTabs?.keyParams
+      const hasDocParams =
+        target.params !== undefined &&
+        (requiredKeys !== undefined && requiredKeys.length > 0
+          ? requiredKeys.every((key) => {
+              const value = target.params?.[key]
+              return typeof value === 'string' && value !== ''
+            })
+          : Object.keys(target.params).length > 0)
+      const baseScreenTarget = `screen:${target.pluginId}/${target.screenId}`
+      const matchingSidebar = groupedUi?.sidebarItems.find(
+        (item) => item.pluginId === target.pluginId && item.spec.target === baseScreenTarget,
+      )
+      iconName =
+        (hasDocParams ? wsTabs?.itemIcon : undefined) ??
+        matchedScreen.spec.icon ??
+        matchingSidebar?.spec.icon ??
+        'file-text'
+    }
+  } else if (target.kind === 'agent') {
+    iconName = 'bot'
+  } else {
+    iconName = 'message-square'
+  }
+
+  if (unavailable) {
+    return (
+      <span
+        className="attachment-chip helmx-target-link helmx-target-link--unavailable"
+        role="link"
+        aria-disabled="true"
+        title={t('conv.attachment.targetUnavailable', { target: rawHref })}
+      >
+        <HelmxIcon name={iconName} size={11} />
+        <span>{children}</span>
+      </span>
+    )
+  }
+
+  const hashHref = formatNavigationTargetHash(target)
+  if (hashHref === null) {
+    return (
+      <button
+        type="button"
+        className="attachment-chip helmx-target-link"
+        title={t('conv.attachment.clickToOpenTarget', { target: rawHref })}
+        onClick={(event) => {
+          if (event.metaKey || event.ctrlKey) {
+            openTarget(rawHref, { tabMode: 'pinned', history: 'push' })
+          } else {
+            openTarget(rawHref, { split: true })
+          }
+        }}
+      >
+        <HelmxIcon name={iconName} size={11} />
+        <span>{children}</span>
+      </button>
+    )
+  }
+
+  return (
+    <a
+      href={hashHref}
+      className="attachment-chip helmx-target-link"
+      title={t('conv.attachment.clickToOpenTarget', { target: rawHref })}
+      onClick={(event) => {
+        if (event.button !== 0 || event.shiftKey || event.altKey) return
+        const cb = onLinkClickRef.current
+        if (cb !== undefined && !event.defaultPrevented) {
+          cb(rawHref, event)
+        }
+        if (event.defaultPrevented) return
+        event.preventDefault()
+        if (event.metaKey || event.ctrlKey) {
+          openTarget(rawHref, { tabMode: 'pinned', history: 'push' })
+        } else {
+          openTarget(rawHref, { split: true })
+        }
+      }}
+    >
+      <HelmxIcon name={iconName} size={11} />
+      <span>{children}</span>
+    </a>
+  )
+}
+
 const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
   block,
   headingOffset,
@@ -746,6 +881,20 @@ export const MarkdownView = memo(function MarkdownView({
               <HelmxIcon name="file-text" size={11} />
               <span>{children}</span>
             </button>
+          </InsideMarkdownLinkContext.Provider>
+        )
+      }
+      const navTarget = parseNavigationTarget(href)
+      if (navTarget !== null && navTarget.kind !== 'artifact') {
+        return (
+          <InsideMarkdownLinkContext.Provider value={true}>
+            <HelmxTargetLink
+              target={navTarget}
+              rawHref={href!.trim()}
+              onLinkClickRef={onLinkClickRef}
+            >
+              {children}
+            </HelmxTargetLink>
           </InsideMarkdownLinkContext.Provider>
         )
       }

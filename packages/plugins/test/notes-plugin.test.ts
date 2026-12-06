@@ -582,7 +582,10 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     //    hidden files & escaping symlinks excluded
     const idx = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', {})) as NotesIndexResult
     assert.ok(sameRealPath(idx.vaultDir, vaultDir))
-    assert.deepEqual(Object.keys(idx).sort(), ['notes', 'tags', 'tree', 'vaultDir'])
+    assert.deepEqual(Object.keys(idx).sort(), ['nodeId', 'notes', 'tags', 'target', 'tree', 'vault', 'vaultDir'])
+    assert.equal(idx.vault, NOTES_DEFAULT_VAULT_ID)
+    assert.equal(idx.nodeId, 'local')
+    assert.equal(idx.target, 'screen:builtin:notes/library')
     assert.deepEqual(
       idx.notes.map((n) => n.path),
       [
@@ -2183,6 +2186,9 @@ test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git histor
       path: 'specs/win-note.md',
     })) as NoteReadResult
     assert.equal(winRead.title, 'Windows Remote Note')
+    assert.equal(winRead.vault, 'win-docs')
+    assert.equal(winRead.nodeId, 'win-box')
+    assert.equal(winRead.target, 'screen:builtin:notes/library?vault=win-docs&path=specs%2Fwin-note.md')
 
     // 2) Same path on two DIFFERENT nodes is ALLOWED, while overlapping path on SAME nodeId is 409 notes_vault_overlap
     await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', {
@@ -2210,6 +2216,9 @@ test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git histor
       vault: 'remote-kb',
     })) as NotesIndexResult
     assert.ok(remoteIndex.notes.some((n) => n.path === 'topics/cluster.md'))
+    assert.equal(remoteIndex.vault, 'remote-kb')
+    assert.equal(remoteIndex.nodeId, 'remote-box')
+    assert.equal(remoteIndex.target, 'screen:builtin:notes/library?vault=remote-kb')
 
     const created = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
       vault: 'remote-kb',
@@ -2217,6 +2226,10 @@ test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git histor
       title: 'Remote Runbook',
       content: '# Remote Runbook\n\nInitial runbook.',
     })) as NoteReadResult
+    const expectedRemoteTarget = `screen:builtin:notes/library?vault=remote-kb&path=${encodeURIComponent(created.path)}`
+    assert.equal(created.vault, 'remote-kb')
+    assert.equal(created.nodeId, 'remote-box')
+    assert.equal(created.target, expectedRemoteTarget)
     assert.equal(parseNoteMarkdown(created.content, created.path).body, 'Initial runbook.', 'remote create must drop the leading H1 equal to the frontmatter title')
     const saved = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
       vault: 'remote-kb',
@@ -2224,6 +2237,9 @@ test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git histor
       content: `---\ntitle: "Remote Runbook"\n---\n\n# Remote Runbook\n\nStep 2.\n`,
       expectedSha256: created.sha256,
     })) as NoteSaveResult
+    assert.equal(saved.vault, 'remote-kb')
+    assert.equal(saved.nodeId, 'remote-box')
+    assert.equal(saved.target, expectedRemoteTarget)
     assert.notEqual(saved.sha256, created.sha256)
     assert.equal(
       await readFile(path.join(remotePosixVault, created.path), 'utf-8'),
@@ -2231,6 +2247,47 @@ test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git histor
       'remote save must persist exactly the returned normalized content',
     )
     assert.equal(saved.content, '---\ntitle: "Remote Runbook"\n---\n\nStep 2.\n', 'remote save must drop the duplicate H1 and keep the rest')
+    const edited = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'edit', {
+      vault: 'remote-kb',
+      path: created.path,
+      append: 'Step 3.',
+      expectedSha256: saved.sha256,
+    })) as EditNoteResult
+    assert.equal(edited.vault, 'remote-kb')
+    assert.equal(edited.nodeId, 'remote-box')
+    assert.equal(edited.target, expectedRemoteTarget)
+
+    // Verify search & complete_notes return identical canonical target + nodeId for remote and default local vaults
+    const remoteSearch = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'search', {
+      query: 'Remote Runbook',
+      vault: 'remote-kb',
+    })) as SearchNotesResult
+    const matchedHit = remoteSearch.hits.find((h) => h.path === created.path)
+    assert.ok(matchedHit !== undefined, 'search must find newly created remote note')
+    assert.equal(matchedHit.vault, 'remote-kb')
+    assert.equal(matchedHit.nodeId, 'remote-box')
+    assert.equal(matchedHit.target, expectedRemoteTarget)
+
+    const completed = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'complete_notes', {
+      query: 'Remote Runbook',
+    })) as { items: ComposerCompletionItem[] }
+    const completedItem = completed.items.find((item) => item.reference?.target === expectedRemoteTarget)
+    assert.ok(completedItem !== undefined, 'complete_notes reference.target must match action target verbatim')
+
+    const localCreated = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
+      title: '本地速记',
+      content: '默认库直链校验',
+    })) as NoteReadResult
+    assert.equal(localCreated.vault, NOTES_DEFAULT_VAULT_ID)
+    assert.equal(localCreated.nodeId, 'local')
+    assert.equal(
+      localCreated.target,
+      `screen:builtin:notes/library?path=${encodeURIComponent(localCreated.path)}`,
+    )
+    const localIndex = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', {})) as NotesIndexResult
+    assert.equal(localIndex.vault, NOTES_DEFAULT_VAULT_ID)
+    assert.equal(localIndex.nodeId, 'local')
+    assert.equal(localIndex.target, 'screen:builtin:notes/library')
     await assertRejectsCode(
       () =>
         kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {

@@ -71,7 +71,7 @@
 
 ### 公开动作、认证附件路由与动态 CLI（`visibility: 'public'`，`exposeToPrompt: false`）
 
-本插件不暴露直投模型工具，以下 21 个公开动作均按需通过 `run_action`、HTTP `/api/actions/builtin:notes/<id>`、Web「笔记库」与动态 CLI 调用（保留路径安全与 CAS 乐观锁不变量）：
+本插件不暴露直投模型工具，以下 21 个公开动作均按需通过 `run_action`、HTTP `/api/actions/builtin:notes/<id>`、Web「笔记库」与动态 CLI 调用（保留路径安全与 CAS 乐观锁不变量；`create` / `read` / `edit` / `save` / `capture_conversation`、`search` 命中项及 `index` 顶层均由服务端单源返回 `vault`、`nodeId` 与可直接用于聊天 Markdown 的 `target` 深链）：
 
 | 动作 ID | 动态 CLI | 幂等 | 说明 |
 | :--- | :--- | :--- | :--- |

@@ -39,7 +39,7 @@ interface NormalizedEditParams {
   expectedSha256?: string
 }
 
-export interface EditVaultNoteInternalResult extends EditNoteResult {
+export interface EditVaultNoteInternalResult extends Omit<EditNoteResult, 'vault' | 'nodeId' | 'target'> {
   /** Persisted normalized & redacted content (used internally to update FTS5/backlinks; omitted from action wire output). */
   content: string
 }
