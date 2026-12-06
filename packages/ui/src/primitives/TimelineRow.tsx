@@ -10,6 +10,10 @@
  * Info-dense cards opt in with `stacked` (`data-stacked`): in `<= 450px` containers they keep
  * `secondary` and stack title line → `secondary` line → summary line instead; desktop stays
  * single-line either way.
+ *
+ * Right rhythm (CSS): status light → `navigation` ↗ → `actions` icons are spaced edge-to-edge
+ * (`--timeline-row-trailing-gap`, 8px desktop / 10px touch), so `actions` must stay icon-only
+ * 12px buttons; the ↗ affordance shares the ghost action icon color.
  */
 import { useId, type ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'

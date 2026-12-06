@@ -16,6 +16,10 @@
  * responds to its own available width instead of relying on a host ancestor that
  * happens to declare `container-type`. A row cannot be its own container (a
  * container is never its own descendant), which is why the wrapper exists.
+ *
+ * Right rhythm: status light → open ↗ → action icons are spaced edge-to-edge at
+ * `--timeline-row-trailing-gap` (8px desktop / 10px touch). The ↗ affordance shares the ghost
+ * action icon color, and the disclosure chevron stays muted gray when expanded (never accent).
  */
 .helmx-timeline-row-container {
   container-type: inline-size;
@@ -28,7 +32,11 @@
   --timeline-row-height: 26px;
   --timeline-row-inset: 8px;
   --timeline-row-gap: 7px;
+  --timeline-row-trailing-gap: 8px;
   --timeline-row-action-target: var(--control-h-xs);
+  /* One-side padding of a 12px icon inside the action target (5px / 10px), so icon edge-to-edge
+   * spacing can be derived from the button box. */
+  --timeline-row-action-pad: calc((var(--timeline-row-action-target) - 12px) / 2);
   --timeline-row-action-radius: var(--control-radius-xs);
   display: flex;
   align-items: center;
@@ -123,8 +131,9 @@
   flex: none;
 }
 
+/* Result: elapsed → light uses the same right rhythm as light → ↗ / first action icon. */
 .helmx-timeline-row-result {
-  padding-inline-end: 3px;
+  gap: var(--timeline-row-trailing-gap);
 }
 
 .helmx-timeline-row-secondary {
@@ -176,7 +185,10 @@
  */
 .helmx-timeline-row-actions,
 .helmx-timeline-row-action { display: flex; flex: none; align-items: center; gap: var(--timeline-row-gap); }
-.helmx-timeline-row-actions { margin-inline-start: var(--timeline-row-gap); }
+/* The body ends at the ↗ icon edge; subtract the first button's inner padding so the icon
+   edge-to-edge distance equals `--timeline-row-trailing-gap` (3px desktop / 0px touch). Sibling
+   action boxes touch (icon edges 10px / 20px apart): real hit areas never overlap. */
+.helmx-timeline-row-actions { margin-inline-start: calc(var(--timeline-row-trailing-gap) - var(--timeline-row-action-pad)); gap: 0; }
 /* An empty slot (e.g. PluginSlot returning null after a plugin is disabled) leaves no phantom
    wrapper gap or margin: only containers holding a real control take space. */
 .helmx-timeline-row-actions:not(:has(button, a, [role='button'])),
@@ -202,14 +214,20 @@
   outline-offset: -1px;
 }
 
-.helmx-timeline-row-chevron,
-.helmx-timeline-row-link {
+.helmx-timeline-row-chevron {
   flex: none;
   color: var(--fg-muted);
   opacity: 0.35;
   transition: opacity 120ms ease;
 }
-.helmx-timeline-row [aria-expanded='true'] .helmx-timeline-row-chevron { color: var(--accent); opacity: 1; }
+/* Open affordance (non-interactive, inside the navigation body): same color as the ghost action icons. */
+.helmx-timeline-row-link {
+  flex: none;
+  color: var(--fg-secondary);
+  opacity: 1;
+  transition: color 120ms ease;
+}
+.helmx-timeline-row [aria-expanded='true'] .helmx-timeline-row-chevron { color: var(--fg-muted); opacity: 1; }
 .helmx-timeline-row[data-error] .helmx-timeline-row-icon { color: var(--err); opacity: 1; }
 .helmx-timeline-row[data-error] .helmx-timeline-row-summary { color: var(--err); }
 .helmx-timeline-row :is(button.helmx-timeline-row-body, button.helmx-timeline-row-disclosure) { cursor: pointer; }
@@ -224,7 +242,8 @@
   .helmx-timeline-row :is(button.helmx-timeline-row-body, button.helmx-timeline-row-disclosure):hover {
     background: var(--bg-hover);
   }
-  .helmx-timeline-row button:hover :is(.helmx-timeline-row-chevron, .helmx-timeline-row-link) { opacity: 1; }
+  .helmx-timeline-row button:hover .helmx-timeline-row-chevron { opacity: 1; }
+  .helmx-timeline-row button:hover .helmx-timeline-row-link { color: var(--fg); }
 }
 
 /* Narrow pane (<= 450px of the row's own container): stay on one clean line by tightening
@@ -269,7 +288,7 @@
   }
   .helmx-timeline-row[data-stacked] .helmx-timeline-row-link {
     order: 1;
-    margin-inline-start: var(--timeline-row-gap);
+    margin-inline-start: var(--timeline-row-trailing-gap);
   }
   .helmx-timeline-row[data-stacked] .helmx-timeline-row-secondary {
     display: flex;
@@ -290,11 +309,12 @@
   }
 }
 
-/* Touch: real 32px rows and 32px action targets (no pseudo-element hit areas). */
+/* Touch: real 32px rows and 32px action targets (no pseudo-element hit areas), wider right rhythm. */
 @media (pointer: coarse) {
   .helmx-timeline-row {
     --timeline-row-height: var(--control-h-md);
     --timeline-row-action-target: var(--control-h-md);
     --timeline-row-action-radius: var(--control-radius-md);
+    --timeline-row-trailing-gap: 10px;
   }
 }

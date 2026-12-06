@@ -1,4 +1,10 @@
-/* Unified ExecutionCard & ModelBadge primitives (@helmx/ui). */
+/*
+ * Unified ExecutionCard & ModelBadge primitives (@helmx/ui).
+ *
+ * Header right rhythm: status light → open ↗ → action icons are spaced edge-to-edge at
+ * `--exec-card-trailing-gap` (8px desktop / 10px touch). The ↗ affordance shares the ghost
+ * action icon color, and the disclosure chevron stays muted gray when expanded (never accent).
+ */
 
 .helmx-model-badge {
   max-width: 220px;
@@ -28,8 +34,12 @@
   --exec-card-pad-x: 10px;
   --exec-card-pad-y: 6px;
   --exec-card-gap: 6px;
-  --exec-card-action-gap: 4px;
+  --exec-card-trailing-gap: 8px;
   --exec-card-action-target: var(--control-h-xs);
+  /* One-side padding of a 12px icon inside the action target (5px / 10px), so icon edge-to-edge
+   * spacing can be derived from the button box. */
+  --exec-card-action-pad: calc((var(--exec-card-action-target) - 12px) / 2);
+  --exec-card-action-gap: 2px;
   container-type: inline-size;
   display: flex;
   flex-direction: column;
@@ -55,9 +65,15 @@
 .helmx-exec-card-header {
   display: flex;
   align-items: center;
-  gap: var(--exec-card-gap);
+  /* No uniform gap: main ends at its last icon (light / ↗) and the actions margin is derived from
+   * `--exec-card-trailing-gap` instead; only the split disclosure keeps `--exec-card-gap` to main. */
+  gap: 0;
   padding: var(--exec-card-pad-y) var(--exec-card-pad-x);
   min-width: 0;
+}
+
+.helmx-exec-card-disclosure + .helmx-exec-card-main {
+  margin-inline-start: var(--exec-card-gap);
 }
 
 .helmx-exec-card-container > .helmx-exec-card-header {
@@ -97,7 +113,7 @@
 }
 
 .helmx-exec-card [aria-expanded='true'] .helmx-exec-card-chevron {
-  color: var(--accent);
+  color: var(--fg-muted);
   opacity: 1;
 }
 
@@ -138,7 +154,6 @@ button.helmx-exec-card-main:focus-visible {
   align-items: center;
   justify-content: center;
   flex: none;
-  padding-inline: 2px;
 }
 
 .helmx-exec-card-title {
@@ -174,7 +189,7 @@ button.helmx-exec-card-main:focus-visible {
   margin-inline-start: auto;
   display: inline-flex;
   align-items: center;
-  gap: var(--exec-card-gap);
+  gap: var(--exec-card-trailing-gap);
   flex: none;
 }
 
@@ -185,15 +200,19 @@ button.helmx-exec-card-main:focus-visible {
   white-space: nowrap;
 }
 
+/* Non-interactive open affordance inside the main trigger; same color as the ghost action icons. */
 .helmx-exec-card-link {
   flex: none;
-  color: var(--fg-muted);
-  opacity: 0.55;
+  color: var(--fg-secondary);
+  opacity: 1;
 }
 
 .helmx-exec-card-actions {
   display: inline-flex;
   align-items: center;
+  /* Main ends at the ↗ (or light) icon edge; subtract the first button's inner padding so the
+   * icon edge-to-edge distance equals `--exec-card-trailing-gap` (3px desktop / 0px touch). */
+  margin-inline-start: calc(var(--exec-card-trailing-gap) - var(--exec-card-action-pad));
   gap: var(--exec-card-action-gap);
   flex: none;
 }
@@ -272,9 +291,11 @@ button.helmx-exec-card-main:focus-visible {
   button.helmx-exec-card-main:hover .helmx-exec-card-title {
     color: var(--accent);
   }
-  button.helmx-exec-card-main:hover .helmx-exec-card-link,
   button.helmx-exec-card-main:hover .helmx-exec-card-chevron {
     opacity: 1;
+  }
+  button.helmx-exec-card-main:hover .helmx-exec-card-link {
+    color: var(--fg);
   }
 }
 
@@ -297,11 +318,12 @@ button.helmx-exec-card-main:focus-visible {
   }
 }
 
-/* Touch devices: real 32px hit targets & wider spacing between sibling actions */
+/* Touch devices: real 32px hit targets, wider edge-to-edge rhythm, sibling action boxes touch (0 gap). */
 @media (pointer: coarse) {
   .helmx-exec-card {
     --exec-card-action-target: var(--control-h-md);
-    --exec-card-action-gap: 6px;
+    --exec-card-trailing-gap: 10px;
+    --exec-card-action-gap: 0;
   }
   .helmx-exec-card-actions .btn-icon-xs {
     width: var(--control-h-md);

@@ -11,6 +11,8 @@
  *   narrow panes; the `status` zone spaces several items (badge + light) with the row gap;
  * - Four action shapes: display-only, disclosure-only, navigation-only, disclosure +
  *   navigation (sibling buttons, never nested);
+ * - Right rhythm: light → ↗ → action icons spaced edge-to-edge (`--timeline-row-trailing-gap`),
+ *   the ↗ affordance shares the ghost action icon color, and the expanded chevron stays gray;
  * - Actions container owns one size / focus language for every control inside,
  *   including slot-injected buttons.
  */
@@ -567,13 +569,49 @@ test('TimelineRow CSS: narrow container stays single-line for default rows, hide
   assert.doesNotMatch(narrow, /\.helmx-timeline-row-status/, 'narrow pane never hides status')
   assert.deepEqual(ellipsisOwners(css), ['.helmx-timeline-row-summary'], 'exactly one selector owns text-overflow: ellipsis — the summary')
   assert.match(css, /\.helmx-timeline-row\[data-error\] \.helmx-timeline-row-icon \{ color: var\(--err\); opacity: 1; \}/, 'error icon restores full-opacity err color')
-  // Hover affordances live inside @media (hover: hover) (hygiene) and restore the row hover highlight
-  // plus the chevron / external-link opacity lift.
+  // Hover affordances live inside @media (hover: hover) (hygiene) and restore the row hover highlight,
+  // lift the chevron opacity and the ↗ color (never its opacity).
   const hover = /@media \(hover: hover\) \{([\s\S]*?)\n\}/.exec(css)?.[1]
   assert.ok(hover !== undefined, 'hover media block exists')
   assert.match(hover, /\.helmx-timeline-row :is\(button\.helmx-timeline-row-body, button\.helmx-timeline-row-disclosure\):hover \{\s*background: var\(--bg-hover\);/, 'row hover highlight restored')
-  assert.match(hover, /\.helmx-timeline-row button:hover :is\(\.helmx-timeline-row-chevron, \.helmx-timeline-row-link\) \{ opacity: 1; \}/, 'chevron / link hover opacity restored')
+  assert.match(hover, /\.helmx-timeline-row button:hover \.helmx-timeline-row-chevron \{ opacity: 1; \}/, 'chevron hover opacity restored')
+  assert.match(hover, /\.helmx-timeline-row button:hover \.helmx-timeline-row-link \{ color: var\(--fg\); \}/, 'link hover lifts the color, not the opacity')
   assert.match(css, /@media \(pointer: coarse\) \{[\s\S]*?--timeline-row-height: var\(--control-h-md\);[\s\S]*?--timeline-row-action-target: var\(--control-h-md\);/, 'touch uses 32px rows and 32px real action targets')
+})
+
+test('TimelineRow CSS: right rhythm — light → ↗ → action icons edge-to-edge, ↗ shares the ghost icon color, expanded chevron stays gray', { timeout: 60_000 }, () => {
+  const css = rowCss()
+  const blocks = cssBlocks(css)
+  const root = blocks.find((b) => b.selector === '.helmx-timeline-row')!
+  assert.equal(root.decls['--timeline-row-trailing-gap'], '8px', 'right rhythm token is 8px on desktop')
+  assert.equal(
+    root.decls['--timeline-row-action-pad'],
+    'calc((var(--timeline-row-action-target) - 12px) / 2)',
+    'one-side icon padding derives from the action target (5px desktop / 10px touch)',
+  )
+  const result = blocks.find((b) => b.selector === '.helmx-timeline-row-result' && b.decls['gap'] !== undefined)!
+  assert.equal(result.decls['gap'], 'var(--timeline-row-trailing-gap)', 'elapsed → light uses the right rhythm')
+  assert.equal(result.decls['padding-inline-end'], undefined, 'result carries no extra inline padding: light → ↗ edge-to-edge equals the trailing gap')
+  const link = blocks.find((b) => b.selector === '.helmx-timeline-row-link')!
+  assert.ok(link.decls['color'] === 'var(--fg-secondary)' && link.decls['opacity'] === '1', 'open affordance shares the ghost action icon color at full opacity')
+  assert.doesNotMatch(link.decls['transition'] ?? '', /opacity/, 'link no longer transitions opacity')
+  const actions = blocks.find((b) => b.selector === '.helmx-timeline-row-actions' && b.decls['margin-inline-start'] !== undefined)!
+  assert.equal(
+    actions.decls['margin-inline-start'],
+    'calc(var(--timeline-row-trailing-gap) - var(--timeline-row-action-pad))',
+    'actions subtract the first button inner padding (3px desktop / 0px touch) so icon edges sit at the trailing gap',
+  )
+  assert.equal(actions.decls['gap'], '0', 'sibling action boxes touch (icon edges 10px desktop / 20px touch)')
+  const expanded = blocks.find((b) => b.selector === ".helmx-timeline-row [aria-expanded='true'] .helmx-timeline-row-chevron")!
+  assert.ok(expanded.decls['color'] === 'var(--fg-muted)' && expanded.decls['opacity'] === '1', 'expanded chevron stays muted gray')
+  assert.doesNotMatch(expanded.decls['color'] ?? '', /--accent/, 'expanded chevron never turns accent blue')
+  // Stacked rules live inside the second `@container (max-width: 450px)` block: parse that block's body.
+  const stackedLink = cssBlocks(narrowPaneBlocks(css)[1]!).find((b) => b.selector === `${STACKED_ROOT} .helmx-timeline-row-link`)!
+  assert.equal(stackedLink.decls['margin-inline-start'], 'var(--timeline-row-trailing-gap)', 'stacked narrow pane keeps the same light → ↗ rhythm')
+  assert.match(css, /@media \(pointer: coarse\) \{[\s\S]*?--timeline-row-trailing-gap: 10px;/, 'touch widens the right rhythm to 10px')
+  // Hit areas never overlap: no negative inline margins and no pseudo-element hit areas.
+  assert.doesNotMatch(css, /margin-inline(?:-start|-end)?:\s*-\d/, 'no negative inline margins between hit areas')
+  assert.doesNotMatch(css, /::(?:before|after)/, 'no pseudo-element hit areas in the row stylesheet')
 })
 
 test('TimelineRow CSS: narrow container stacks only opt-in `stacked` rows — title line, then secondary line, then summary line', { timeout: 60_000 }, () => {

@@ -1198,9 +1198,14 @@ function assertRowStructure(host: HTMLElement, expected: { title: string; elapse
   assert.equal((rowCss.match(/text-overflow:\s*ellipsis/g) ?? []).length, 1, '行样式表仅 summary 使用 ellipsis')
   assert.match(rowCss, /\.helmx-timeline-row-body \{[^}]*gap: var\(--timeline-row-gap\);/, '行体保留 leading 到标题与结果区的标准间隙')
   assert.match(rowCss, /\.helmx-timeline-row-icon \{[^}]*color: var\(--fg-muted\);[^}]*opacity: 0\.65;/, '状态/业务图标保持柔和淡色')
-  // hover 反馈由公共行提供（hygiene 要求位于 @media (hover: hover) 内）
+  // hover 反馈由公共行提供（hygiene 要求位于 @media (hover: hover) 内）：chevron 提升不透明度，打开 ↗ 提升颜色
   assert.match(rowCss, /@media \(hover: hover\) \{\s*\.helmx-timeline-row :is\(button\.helmx-timeline-row-body, button\.helmx-timeline-row-disclosure\):hover \{\s*background: var\(--bg-hover\);/, '行 hover 高亮')
-  assert.match(rowCss, /@media \(hover: hover\) \{[\s\S]*?\.helmx-timeline-row button:hover :is\(\.helmx-timeline-row-chevron, \.helmx-timeline-row-link\) \{ opacity: 1; \}/, 'hover 提升 chevron / link 不透明度')
+  assert.match(rowCss, /@media \(hover: hover\) \{[\s\S]*?\.helmx-timeline-row button:hover \.helmx-timeline-row-chevron \{ opacity: 1; \}/, 'hover 提升 chevron 不透明度')
+  assert.match(rowCss, /@media \(hover: hover\) \{[\s\S]*?\.helmx-timeline-row button:hover \.helmx-timeline-row-link \{ color: var\(--fg\); \}/, 'hover 提升打开图标颜色而非不透明度')
+  // 右侧节奏：打开 ↗ 与动作图标同色（--fg-secondary，全不透明），折叠箭头展开后保持灰色不变蓝
+  assert.match(rowCss, /\.helmx-timeline-row-link \{[^}]*color: var\(--fg-secondary\);[^}]*opacity: 1;/, '打开图标与动作图标同色')
+  assert.match(rowCss, /\.helmx-timeline-row \[aria-expanded='true'\] \.helmx-timeline-row-chevron \{ color: var\(--fg-muted\); opacity: 1; \}/, '展开后的 chevron 保持灰色')
+  assert.doesNotMatch(rowCss, /aria-expanded='true'\] \.helmx-timeline-row-chevron \{[^}]*--accent/, '展开后的 chevron 不得变为 accent 蓝')
   const hostCss = readHostStyles()
   assert.doesNotMatch(hostCss, /\.helmx-timeline-row-trailing\s*\{[^}]*display:\s*none/, '耗时在任何容器宽度下都不隐藏')
   assert.doesNotMatch(hostCss, /\.helmx-timeline-row-trailing\s*\{[^}]*max-inline-size/, '耗时不受 max-width 封顶')

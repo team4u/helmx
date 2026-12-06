@@ -8,7 +8,9 @@
  *   compact white hairline surface;
  * - Container cards (multi-step workflow runs) add `containerHeader` for clear parent-child hierarchy;
  * - Narrow containers (`<= 420px`) keep the title uncramped by flowing `idTag` and `timing` into
- *   the Meta row; touch pointers (`pointer: coarse`) enlarge buttons to 32px real hit targets.
+ *   the Meta row; touch pointers (`pointer: coarse`) enlarge buttons to 32px real hit targets;
+ * - Header right rhythm (`ExecutionCard.css`): status light → `navigation` ↗ → `actions` icons are
+ *   spaced edge-to-edge (`--exec-card-trailing-gap`), so `actions` must stay icon-only 12px buttons.
  */
 import { useId, type ReactNode } from 'react'
 import { hasRenderable } from '../has-renderable.js'

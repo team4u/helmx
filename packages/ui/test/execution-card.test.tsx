@@ -2,11 +2,14 @@
  * Shared `@helmx/ui` `<ModelBadge>` and `<ExecutionCard>` primitive unit tests:
  * - ModelBadge: renders short model name + non-off thinkingLevel, omits empty/'off' thinkingLevel, carries full tooltip;
  * - ExecutionCard: 4 interaction shapes (display-only, disclosure-only, navigation-only, split disclosure + navigation),
- *   strict sibling-button a11y (zero nested buttons), containerHeader / nested / tone attributes, Meta / Live / Children slots.
+ *   strict sibling-button a11y (zero nested buttons), containerHeader / nested / tone attributes, Meta / Live / Children slots;
+ * - ExecutionCard CSS: header right rhythm (light → ↗ → action icons edge-to-edge), ↗ shares the ghost
+ *   action icon color, expanded chevron stays gray, real 22px / 32px hit areas never overlap.
  */
 import './helpers/register-happy-dom.js'
 import { resetHappyDom } from './helpers/dom-harness.js'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import React from 'react'
 
@@ -144,4 +147,65 @@ test('ExecutionCard: split disclosure + navigation renders two sibling buttons (
   } finally {
     await unmount()
   }
+})
+
+function cardCss(): string {
+  return readFileSync(new URL('../src/primitives/ExecutionCard.css', import.meta.url), 'utf8')
+}
+
+/** Declarations of the first rule whose selector matches exactly (`selector → decls`, comments stripped). */
+function ruleDecls(css: string, selector: string): Record<string, string> {
+  const body = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const raw = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(body)?.[1] ?? ''
+  const decls: Record<string, string> = {}
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf(':')
+    if (idx > 0) decls[part.slice(0, idx).trim()] = part.slice(idx + 1).trim()
+  }
+  return decls
+}
+
+test('ExecutionCard CSS: header right rhythm — light → ↗ → action icons edge-to-edge, ↗ shares the ghost icon color, expanded chevron stays gray', { timeout: 60_000 }, () => {
+  const css = cardCss()
+  const root = ruleDecls(css, '.helmx-exec-card')
+  assert.equal(root['--exec-card-trailing-gap'], '8px', 'right rhythm token is 8px on desktop')
+  assert.equal(
+    root['--exec-card-action-pad'],
+    'calc((var(--exec-card-action-target) - 12px) / 2)',
+    'one-side icon padding derives from the action target (5px desktop / 10px touch)',
+  )
+  assert.equal(root['--exec-card-action-gap'], '2px', 'sibling action boxes keep 2px (icon edges 12px) on desktop')
+  // The header drops its uniform gap; only the split disclosure keeps --exec-card-gap to the main trigger.
+  assert.equal(ruleDecls(css, '.helmx-exec-card-header')['gap'], '0', 'header no longer spaces main and actions uniformly')
+  assert.equal(
+    ruleDecls(css, '.helmx-exec-card-disclosure + .helmx-exec-card-main')['margin-inline-start'],
+    'var(--exec-card-gap)',
+    'split disclosure keeps the 6px gap to the main trigger',
+  )
+  assert.equal(ruleDecls(css, '.helmx-exec-card-trail')['gap'], 'var(--exec-card-trailing-gap)', 'timing / light / ↗ share the right rhythm')
+  assert.equal(ruleDecls(css, '.helmx-exec-card-status')['padding-inline'], undefined, 'light carries no extra inline padding (edge-to-edge equals the trailing gap)')
+  const actions = ruleDecls(css, '.helmx-exec-card-actions')
+  assert.equal(
+    actions['margin-inline-start'],
+    'calc(var(--exec-card-trailing-gap) - var(--exec-card-action-pad))',
+    'actions subtract the first button inner padding so icon edges sit at the trailing gap (3px desktop / 0px touch)',
+  )
+  assert.equal(actions['gap'], 'var(--exec-card-action-gap)', 'sibling action boxes are spaced by the action gap token')
+  // ↗ is a non-interactive affordance inside main: same color as .btn-ghost icons, full opacity.
+  const link = ruleDecls(css, '.helmx-exec-card-link')
+  assert.ok(link['color'] === 'var(--fg-secondary)' && link['opacity'] === '1', 'open affordance shares the ghost action icon color')
+  const hover = /@media \(hover: hover\) \{([\s\S]*?)\n\}/.exec(css)?.[1]
+  assert.ok(hover !== undefined, 'hover media block exists')
+  assert.match(hover, /button\.helmx-exec-card-main:hover \.helmx-exec-card-link \{\s*color: var\(--fg\);\s*\}/, 'hover lifts the ↗ color, not its opacity')
+  assert.match(hover, /button\.helmx-exec-card-main:hover \.helmx-exec-card-chevron \{\s*opacity: 1;\s*\}/, 'hover still lifts the chevron opacity')
+  // Expanded chevron: muted gray (slightly firmer than the 0.72 collapsed state), never accent.
+  const expanded = ruleDecls(css, ".helmx-exec-card [aria-expanded='true'] .helmx-exec-card-chevron")
+  assert.ok(expanded['color'] === 'var(--fg-muted)' && expanded['opacity'] === '1', 'expanded chevron keeps the muted gray')
+  assert.doesNotMatch(expanded['color'] ?? '', /--accent/, 'expanded chevron never turns accent blue')
+  // Touch: 10px rhythm, sibling 32px boxes touch (0 gap) while every target stays a real 32px box.
+  assert.match(css, /@media \(pointer: coarse\) \{[\s\S]*?--exec-card-action-target: var\(--control-h-md\);[\s\S]*?--exec-card-trailing-gap: 10px;[\s\S]*?--exec-card-action-gap: 0;/, 'touch uses 32px targets, a 10px rhythm and touching action boxes')
+  // Hit areas never overlap: no negative inline margins and no pseudo-element hit areas.
+  assert.doesNotMatch(css, /margin-inline(?:-start|-end)?:\s*-\d/, 'no negative inline margins between hit areas')
+  assert.doesNotMatch(css, /::(?:before|after)/, 'no pseudo-element hit areas in the card stylesheet')
 })
