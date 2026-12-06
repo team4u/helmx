@@ -16,7 +16,6 @@ export const TERMINAL_IDENTITY_DOC = 'identity' as const
 export const TERMINAL_SESSIONS_DOC = 'sessions' as const
 export const TERMINAL_PRESETS_DOC = 'presets' as const
 export const TERMINAL_SUMMARY_DOC = 'summary' as const
-export const TERMINAL_PREFERENCES_DOC = 'preferences' as const
 
 export const MAX_TERMINALS = 100
 export const MAX_PRESETS = 50
@@ -70,11 +69,7 @@ export const MAX_TERMINAL_COLS = 500
 export const MIN_TERMINAL_ROWS = 4
 export const MAX_TERMINAL_ROWS = 200
 
-export const MAX_KEYBINDINGS = 64
-export const MAX_KEYBINDING_STEPS = 32
-export const MAX_MOBILE_TOOLBAR_IDS = 32
 export const MAX_STEP_DELAY_MS = 5_000
-export const MAX_STEP_TEXT_LENGTH = 512
 
 /** Valid CLI model identifier passed to preset `modelFlag`. */
 export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/
@@ -236,108 +231,6 @@ export interface TerminalWorkspaceFileItem {
   name: string
   dir: string
   icon: string
-}
-
-export type TerminalKeybindingStepKind = 'key' | 'text' | 'delay' | 'raw'
-
-export interface TerminalKeybindingStep {
-  kind: TerminalKeybindingStepKind
-  value: string
-  delayMs?: number
-}
-
-export interface TerminalKeybinding {
-  id: string
-  label: string
-  steps: TerminalKeybindingStep[]
-  showInDesktop?: boolean
-  builtin?: boolean
-}
-
-export interface TerminalPreferencesDoc {
-  keybindings: TerminalKeybinding[]
-  mobileToolbarIds: string[]
-  updatedAt: number
-}
-
-export const DEFAULT_TERMINAL_KEYBINDINGS: readonly TerminalKeybinding[] = Object.freeze([
-  Object.freeze({
-    id: 'kb-shift-tab',
-    label: 'Shift+Tab',
-    steps: [{ kind: 'key' as const, value: 'BTab' }],
-    showInDesktop: true,
-    builtin: true,
-  }),
-  Object.freeze({
-    id: 'kb-yes-enter',
-    label: 'y+↵',
-    steps: [
-      { kind: 'text' as const, value: 'y' },
-      { kind: 'delay' as const, value: '', delayMs: 40 },
-      { kind: 'key' as const, value: 'Enter' },
-    ],
-    showInDesktop: true,
-    builtin: true,
-  }),
-  Object.freeze({
-    id: 'kb-down-enter',
-    label: '↓+↵',
-    steps: [
-      { kind: 'key' as const, value: 'Down' },
-      { kind: 'delay' as const, value: '', delayMs: 40 },
-      { kind: 'key' as const, value: 'Enter' },
-    ],
-    showInDesktop: true,
-    builtin: true,
-  }),
-  Object.freeze({
-    id: 'kb-esc',
-    label: 'Esc',
-    steps: [{ kind: 'key' as const, value: 'Escape' }],
-    showInDesktop: true,
-    builtin: true,
-  }),
-  Object.freeze({
-    id: 'kb-compact',
-    label: '/compact',
-    steps: [
-      { kind: 'text' as const, value: '/compact' },
-      { kind: 'delay' as const, value: '', delayMs: 40 },
-      { kind: 'key' as const, value: 'Enter' },
-    ],
-    showInDesktop: true,
-    builtin: true,
-  }),
-  Object.freeze({
-    id: 'kb-enter',
-    label: 'Enter',
-    steps: [{ kind: 'key' as const, value: 'Enter' }],
-    showInDesktop: false,
-    builtin: true,
-  }),
-])
-
-export const DEFAULT_MOBILE_TOOLBAR_IDS: readonly string[] = Object.freeze([
-  'esc',
-  'tab',
-  'ctrl',
-  'ctrl-c',
-  'kb:kb-shift-tab',
-  'kb:kb-yes-enter',
-  'up',
-  'down',
-  'left',
-  'right',
-  'enter',
-])
-
-export const DEFAULT_TERMINAL_PREFERENCES_DOC: TerminalPreferencesDoc = {
-  keybindings: DEFAULT_TERMINAL_KEYBINDINGS.map((kb) => ({
-    ...kb,
-    steps: kb.steps.map((s) => ({ ...s })),
-  })),
-  mobileToolbarIds: [...DEFAULT_MOBILE_TOOLBAR_IDS],
-  updatedAt: 0,
 }
 
 export interface TerminalSessionsDoc {
@@ -525,11 +418,15 @@ export type TerminalServerControlMessage =
   | {
       type: 'seq'
       seq: number
+      sync?: boolean
     }
   | {
       type: 'desynced'
       reason: string
       seq: number
+    }
+  | {
+      type: 'pong'
     }
 
 /** Browser -> Server JSON control frames (binary frames are treated as raw input bytes). */
@@ -541,6 +438,7 @@ export type TerminalClientControlMessage =
   | { type: 'redraw' }
   | { type: 'resync' }
   | { type: 'reconnect' }
+  | { type: 'ping' }
 
 // ---------------------------------------------------------------------------
 // JSON Schemas for all 13 public actions (plain English descriptions only)
@@ -1421,102 +1319,6 @@ export const LIST_WORKSPACE_FILES_OUTPUT_SCHEMA = {
         },
       },
       description: 'Ranked workspace file suggestions for SendBox @ autocomplete',
-    },
-  },
-} as const
-
-// 16 & 17. preferences_get / preferences_save
-const KEYBINDING_STEP_SCHEMA = {
-  type: 'object',
-  required: ['kind', 'value'],
-  additionalProperties: false,
-  properties: {
-    kind: {
-      type: 'string',
-      enum: ['key', 'text', 'delay', 'raw'],
-      description: 'Step execution kind (allowlisted named key, literal text, delay, or raw sequence)',
-    },
-    value: {
-      type: 'string',
-      description: 'Named key, text payload, raw sequence, or empty string for delay steps',
-    },
-    delayMs: {
-      type: 'integer',
-      minimum: 0,
-      maximum: MAX_STEP_DELAY_MS,
-      description: 'Delay duration in milliseconds (0 to 5000)',
-    },
-  },
-} as const
-
-const KEYBINDING_SCHEMA = {
-  type: 'object',
-  required: ['id', 'label', 'steps'],
-  additionalProperties: false,
-  properties: {
-    id: { type: 'string', description: 'Unique keybinding identifier' },
-    label: { type: 'string', description: 'Short display label for the keycap or shortcut button' },
-    steps: {
-      type: 'array',
-      minItems: 1,
-      maxItems: MAX_KEYBINDING_STEPS,
-      items: KEYBINDING_STEP_SCHEMA,
-      description: 'Ordered macro execution steps',
-    },
-    showInDesktop: {
-      type: 'boolean',
-      description: 'Whether this shortcut is displayed in the desktop shortcut popover',
-    },
-    builtin: {
-      type: 'boolean',
-      description: 'Whether this shortcut originated from built-in defaults',
-    },
-  },
-} as const
-
-export const PREFERENCES_GET_INPUT_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  properties: {},
-} as const
-
-export const PREFERENCES_SAVE_INPUT_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    keybindings: {
-      type: 'array',
-      maxItems: MAX_KEYBINDINGS,
-      items: KEYBINDING_SCHEMA,
-      description: 'Updated list of server-synced terminal macro keybindings',
-    },
-    mobileToolbarIds: {
-      type: 'array',
-      maxItems: MAX_MOBILE_TOOLBAR_IDS,
-      items: { type: 'string' },
-      description: 'Ordered mobile toolbar button and custom macro IDs (for example esc or kb:kb-shift-tab)',
-    },
-  },
-} as const
-
-export const PREFERENCES_OUTPUT_SCHEMA = {
-  type: 'object',
-  required: ['keybindings', 'mobileToolbarIds', 'updatedAt'],
-  additionalProperties: false,
-  properties: {
-    keybindings: {
-      type: 'array',
-      items: KEYBINDING_SCHEMA,
-      description: 'Server-synced terminal macro keybindings',
-    },
-    mobileToolbarIds: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'Ordered mobile toolbar button and custom macro IDs',
-    },
-    updatedAt: {
-      type: 'number',
-      description: 'Last update timestamp in epoch milliseconds',
     },
   },
 } as const

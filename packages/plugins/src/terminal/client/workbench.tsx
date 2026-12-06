@@ -1,6 +1,8 @@
 /**
  * Conversation right-stage Workbench Terminal panel (`workbenchPanel` id `'terminal'`,
  * `layout: 'full-bleed'`, `preferredWidth: 'wide'`):
+ * - Single compact `.term-workbench-bar` header (terminal `<Select>` switcher + `[SendBox]` +
+ *   `[...]` `<TerminalMoreMenu>` + quick launch presets — ZERO duplicate `.term-viewport-bar`);
  * - Automatically filters terminals bound to the active conversation `(nodeId, cwd)` or `conversationId`;
  * - Offers one-click quick launch for available presets right in the conversation's `(nodeId, cwd)`;
  * - Uses `@helmx/ui` Radix `<Select>` to switch between workspace terminals and persists selection
@@ -9,12 +11,13 @@
  */
 import './xterm.css'
 import './terminal.css'
-import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
   Button,
   ConfirmDialog,
   EmptyState,
+  IconButton,
   Select,
   usePersistedState,
   type SelectOption,
@@ -27,6 +30,7 @@ import {
 } from '@helmx/plugin-client'
 import {
   TERMINAL_COPY,
+  TERMINAL_DEFAULT_FONT_SIZE,
   TERMINAL_PRESETS_DOC,
   TERMINAL_SESSIONS_DOC,
   TERMINAL_SUMMARY_DOC,
@@ -40,14 +44,29 @@ import {
   type TerminalCreateResult,
   type TerminalRuntimeDetail,
 } from './types.ts'
+import { TERMINAL_INPUT_COPY } from './keybindings.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
-import { TerminalViewport } from './TerminalViewport.tsx'
+import {
+  TerminalMoreMenu,
+  TerminalViewport,
+  type TerminalViewportController,
+  type TerminalViewportUiState,
+} from './TerminalViewport.tsx'
 
 export interface TerminalWorkbenchPanelProps extends Partial<WorkbenchPanelProps> {
   inlineDrawer?: boolean
   wsOptionsOverride?: Partial<TerminalWsClientOptions>
   xtermCtors?: XtermAddonConstructors
+}
+
+const DEFAULT_VIEWPORT_UI_STATE: TerminalViewportUiState = {
+  desktopSendBoxOpen: false,
+  searchOpen: false,
+  fontSize: TERMINAL_DEFAULT_FONT_SIZE,
+  desktopNotifications: false,
+  keybarVisibility: 'auto',
+  keybarChecked: false,
 }
 
 function parseSelectedTerminalId(raw: unknown): string | undefined {
@@ -86,6 +105,10 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   const [launchingPresetId, setLaunchingPresetId] = useState<string | null>(null)
   const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null)
   const [closing, setClosing] = useState(false)
+  const [viewportState, setViewportState] = useState<TerminalViewportUiState>(
+    DEFAULT_VIEWPORT_UI_STATE,
+  )
+  const viewportControllerRef = useRef<TerminalViewportController | null>(null)
 
   const sessions = useMemo(() => parseSessionsDoc(rawSessions), [rawSessions])
   const { byId: summaryById } = useMemo(() => parseSummaryDoc(rawSummary), [rawSummary])
@@ -162,6 +185,16 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
     [ctx, targetNodeId, targetCwd, conversationId, setSelectedId],
   )
 
+  const handleRestartActive = useCallback((): void => {
+    if (!activeTerminal) return
+    void ctx
+      .callAction('restart', {
+        id: activeTerminal.id,
+        expectedGeneration: activeTerminal.generation,
+      })
+      .catch((err) => ctx.notify(formatErrorMessage(err), 'error'))
+  }, [activeTerminal, ctx])
+
   const handleConfirmClose = useCallback(async (): Promise<void> => {
     if (!confirmCloseId) return
     setClosing(true)
@@ -197,20 +230,49 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
             {targetCwd ? ` · ${targetCwd}` : ''}
           </span>
         )}
-        <div className="term-workbench-quick">
-          {quickPresets.map((preset) => (
-            <Button
-              key={preset.id}
-              variant={preset.id === 'shell' ? 'secondary' : 'ghost'}
-              size="xs"
-              icon={resolvePresetIcon(preset.id, presets)}
-              pending={launchingPresetId === preset.id}
-              disabled={launchingPresetId !== null}
-              onClick={() => void handleQuickLaunch(preset.id)}
-            >
-              {preset.name}
-            </Button>
-          ))}
+
+        <div className="term-workbench-actions">
+          <div className="term-workbench-quick">
+            {quickPresets.map((preset) => (
+              <Button
+                key={preset.id}
+                variant={preset.id === 'shell' ? 'secondary' : 'ghost'}
+                size="xs"
+                icon={resolvePresetIcon(preset.id, presets)}
+                pending={launchingPresetId === preset.id}
+                disabled={launchingPresetId !== null}
+                onClick={() => void handleQuickLaunch(preset.id)}
+              >
+                {preset.name}
+              </Button>
+            ))}
+          </div>
+
+          {activeTerminal ? (
+            <div className="term-workbench-controls">
+              <IconButton
+                variant="ghost"
+                size="sm"
+                icon="message-square"
+                active={viewportState.desktopSendBoxOpen}
+                aria-pressed={viewportState.desktopSendBoxOpen}
+                label={t(TERMINAL_INPUT_COPY.toggleSendBox)}
+                data-testid="terminal-desktop-sendbox-toggle"
+                onClick={() => viewportControllerRef.current?.toggleSendBox()}
+              />
+              <TerminalMoreMenu
+                terminal={activeTerminal}
+                viewportState={viewportState}
+                controllerRef={viewportControllerRef}
+                inline={props.inlineDrawer}
+                onOpenFullScreen={() =>
+                  ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id }))
+                }
+                onRestart={handleRestartActive}
+                onRequestClose={() => setConfirmCloseId(activeTerminal.id)}
+              />
+            </div>
+          ) : null}
         </div>
       </div>
 
@@ -222,6 +284,8 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
             active={true}
             compact
             inlineDrawer={props.inlineDrawer}
+            controllerRef={viewportControllerRef}
+            onViewportStateChange={setViewportState}
             onRuntimeUpdate={(detail) => {
               setRuntimeById((prev) => {
                 const next = new Map(prev)
@@ -229,18 +293,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
                 return next
               })
             }}
-            onRestart={() => {
-              void ctx
-                .callAction('restart', {
-                  id: activeTerminal.id,
-                  expectedGeneration: activeTerminal.generation,
-                })
-                .catch((err) => ctx.notify(formatErrorMessage(err), 'error'))
-            }}
-            onRequestClose={() => setConfirmCloseId(activeTerminal.id)}
-            onOpenFullScreen={() =>
-              ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id }))
-            }
+            onRestart={handleRestartActive}
             wsOptionsOverride={props.wsOptionsOverride}
             xtermCtors={props.xtermCtors}
           />

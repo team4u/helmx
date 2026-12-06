@@ -94,11 +94,11 @@ const SIGNAL_SOURCE_PRIORITY: Record<TerminalAgentSignalSource, number> = {
 }
 
 // Compiled agent-specific detection regexes (grounded in herdr manifests)
-const AGY_SPINNER_WORKING_RE =
-  /^\s*[\u2800-\u28FF]+\s+\p{Alphabetic}[\p{Alphabetic}0-9_-]*ing\b/u
+const AGY_SPINNER_WORKING_RE = /^\s*[\u2800-\u28FF]+\s+\S/
 const AGY_TASKS_WORKING_RE = /·\s*[1-9]\d*\s+task/i
-const SPINNER_GLYPH_RE = /[\u2800-\u28FF\u25D0-\u25D3\u002A\u00B7\u2722\u2736\u273B\u273D•◦]/
-const PROGRESS_HINT_RE = /\(\s*\d+[smh]\b|\b\d+%|…|\.\.\./
+
+const PENDING_IDLE_CONFIRMATIONS = 3
+const PENDING_IDLE_CAP_MS = 1_800
 
 const CLAUDE_TITLE_WORKING_RE = /^[\u2800-\u28FF\u25D0-\u25D3] /
 const CLAUDE_TITLE_IDLE_RE = /^\u2733 /
@@ -453,7 +453,8 @@ export function classifyAgentScreen(
   const nonEmpty = input.screenLines
     .map((line) => stripAnsiAndControl(line, false))
     .filter((line) => line.trim().length > 0)
-  const recent = nonEmpty.slice(-20)
+  // Full visible pane scan (`whole_recent`, up to 60 non-empty lines) matching herdr manifests.
+  const recent = nonEmpty.slice(-60)
   const recentLower = recent.join('\n').toLowerCase()
   const bottom12 = nonEmpty.slice(-12)
   const bottom8 = nonEmpty.slice(-8)
@@ -527,18 +528,13 @@ export function classifyAgentScreen(
       }
     }
 
-    if (recentLower.includes('esc to interrupt')) {
-      const hasSpinnerOrProgress = bottom8.some(
-        (line) => SPINNER_GLYPH_RE.test(line) || PROGRESS_HINT_RE.test(line),
-      )
-      if (hasSpinnerOrProgress) {
-        const line = findMatchingLineSummary(bottom8, 'esc to interrupt')
-        return {
-          kind: 'working',
-          source: 'output_heuristic',
-          confidence: 'medium',
-          ...(line !== undefined ? { summary: line } : {}),
-        }
+    const escInterruptLine = findMatchingLineSummary(bottom8, 'esc to interrupt')
+    if (escInterruptLine !== undefined) {
+      return {
+        kind: 'working',
+        source: 'output_heuristic',
+        confidence: 'medium',
+        summary: escInterruptLine,
       }
     }
 
@@ -757,11 +753,14 @@ export interface TerminalStateMachineOptions {
   blockedPatterns?: readonly string[]
   debounceMs?: number
   pendingIdleMs?: number
+  pendingIdleConfirmations?: number
+  pendingIdleCapMs?: number
   sendGraceMs?: number
   silenceMs?: number
   timers?: Partial<StateMachineTimers>
   getTailLines: (count: number) => string[]
   onChange?: (snapshot: TerminalStateSnapshot, discreteChanged: boolean) => void
+  onPendingIdleChange?: (active: boolean) => void
 }
 
 export class TerminalStateMachine {
@@ -769,9 +768,12 @@ export class TerminalStateMachine {
   readonly #blockedPatterns: readonly string[]
   readonly #debounceMs: number
   readonly #pendingIdleMs: number
+  readonly #pendingIdleConfirmationsRequired: number
+  readonly #pendingIdleCapMs: number
   readonly #sendGraceMs: number
   readonly #timers: StateMachineTimers
   readonly #onChange?: (snapshot: TerminalStateSnapshot, discreteChanged: boolean) => void
+  readonly #onPendingIdleChange?: (active: boolean) => void
   readonly #oscParser = new OscBellParser()
 
   #processState: TerminalProcessState = 'starting'
@@ -792,7 +794,8 @@ export class TerminalStateMachine {
   #pendingSignal: TerminalAgentSignal | undefined
   #debounceTimer: unknown
   #pendingIdleCandidate: TerminalAgentSignal | undefined
-  #pendingIdleTimer: unknown
+  #pendingIdleStartedAt = 0
+  #pendingIdleConfirmations = 0
   #sendGraceUntil = 0
   #sendGraceTimer: unknown
   #disposed = false
@@ -802,6 +805,10 @@ export class TerminalStateMachine {
     this.#blockedPatterns = options.blockedPatterns ?? []
     this.#debounceMs = options.debounceMs ?? STATE_DEBOUNCE_MS
     this.#pendingIdleMs = options.pendingIdleMs ?? PENDING_IDLE_CONFIRM_MS
+    this.#pendingIdleConfirmationsRequired =
+      options.pendingIdleConfirmations ?? PENDING_IDLE_CONFIRMATIONS
+    this.#pendingIdleCapMs =
+      options.pendingIdleCapMs ?? Math.max(PENDING_IDLE_CAP_MS, this.#pendingIdleMs)
     this.#sendGraceMs = options.sendGraceMs ?? SEND_STARTUP_GRACE_MS
     this.#timers = {
       now: options.timers?.now ?? DEFAULT_TIMERS.now,
@@ -809,6 +816,7 @@ export class TerminalStateMachine {
       clearTimer: options.timers?.clearTimer ?? DEFAULT_TIMERS.clearTimer,
     }
     this.#onChange = options.onChange
+    this.#onPendingIdleChange = options.onPendingIdleChange
     this.#agentSignal = {
       kind: 'unknown',
       source: 'none',
@@ -823,6 +831,11 @@ export class TerminalStateMachine {
       detectAgentKindFromCommand(this.#foregroundCommand) ??
       this.#detectedRuntimeAgent
     )
+  }
+
+  /** True while `PendingIdle` active screen re-confirmation is waiting for consecutive non-working captures. */
+  isPendingIdleActive(): boolean {
+    return this.#pendingIdleCandidate !== undefined
   }
 
   /** True during the post-send startup grace window before new activity occurs. */
@@ -1171,10 +1184,10 @@ export class TerminalStateMachine {
       return
     }
 
-    // `idle_hint`: require `PendingIdle` confirmation (~1.2s) when leaving `working`.
+    // `idle_hint`: require consecutive active screen re-confirmations when leaving `working`.
     if (this.#agentSignal.kind === 'working') {
       this.#clearDebounceTimer()
-      this.#schedulePendingIdle(candidate)
+      this.#confirmPendingIdleCapture(candidate, now)
       return
     }
 
@@ -1227,30 +1240,40 @@ export class TerminalStateMachine {
     }
   }
 
-  #schedulePendingIdle(candidate: TerminalAgentSignal): void {
-    this.#pendingIdleCandidate = candidate
-    if (this.#pendingIdleMs <= 0) {
+  #confirmPendingIdleCapture(candidate: TerminalAgentSignal, now: number): void {
+    if (this.#pendingIdleMs <= 0 || this.#pendingIdleConfirmationsRequired <= 1) {
       this.#clearPendingIdleTimer()
       this.#applySignal(candidate)
       return
     }
-    // Preserve the original timer so continuous non-working evidence commits at `pendingIdleMs`.
-    if (this.#pendingIdleTimer !== undefined) return
-    this.#pendingIdleTimer = this.#timers.setTimer(() => {
-      this.#pendingIdleTimer = undefined
-      const committed = this.#pendingIdleCandidate
-      this.#pendingIdleCandidate = undefined
-      if (committed !== undefined && !this.#disposed && this.#processState === 'running') {
-        this.#applySignal(committed)
-      }
-    }, this.#pendingIdleMs)
+
+    // First non-working capture enters PendingIdle; never blindly commit via passive setTimeout.
+    if (this.#pendingIdleCandidate === undefined) {
+      this.#pendingIdleCandidate = candidate
+      this.#pendingIdleStartedAt = now
+      this.#pendingIdleConfirmations = 1
+      this.#onPendingIdleChange?.(true)
+      return
+    }
+
+    this.#pendingIdleCandidate = candidate
+    this.#pendingIdleConfirmations += 1
+    if (
+      this.#pendingIdleConfirmations >= this.#pendingIdleConfirmationsRequired ||
+      now - this.#pendingIdleStartedAt >= this.#pendingIdleCapMs
+    ) {
+      this.#clearPendingIdleTimer()
+      this.#applySignal(candidate)
+    }
   }
 
   #clearPendingIdleTimer(): void {
+    const wasActive = this.#pendingIdleCandidate !== undefined
     this.#pendingIdleCandidate = undefined
-    if (this.#pendingIdleTimer !== undefined) {
-      this.#timers.clearTimer(this.#pendingIdleTimer)
-      this.#pendingIdleTimer = undefined
+    this.#pendingIdleStartedAt = 0
+    this.#pendingIdleConfirmations = 0
+    if (wasActive) {
+      this.#onPendingIdleChange?.(false)
     }
   }
 

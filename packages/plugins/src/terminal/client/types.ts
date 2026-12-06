@@ -244,7 +244,7 @@ export type TerminalServerControlFrame =
   | TerminalResetFrame
   | TerminalStatusFrame
   | TerminalRuntimeFrame
-  | { type: 'seq'; seq: number }
+  | { type: 'seq'; seq: number; sync?: boolean }
   | { type: 'desynced'; reason: string; seq: number }
   | { type: 'output'; seq: number; data?: string; encoding?: 'utf8' | 'base64' }
   | { type: 'error'; code?: string; message?: string }
@@ -334,30 +334,7 @@ export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
 
 export const DEFAULT_FALLBACK_PRESETS: readonly TerminalPreset[] = BUILTIN_DEFAULT_PRESETS
 
-// ---------------------------------------------------------------------------
-// Mobile toolbar key definitions (persisted via usePersistedState)
-// ---------------------------------------------------------------------------
-
-export interface MobileQuickKey {
-  id: string
-  label: string
-  sequence: string
-  modifier?: 'ctrl' | 'alt'
-  repeatable?: boolean
-  custom?: boolean
-}
-
-export const DEFAULT_MOBILE_QUICK_KEYS: readonly MobileQuickKey[] = [
-  { id: 'esc', label: 'Esc', sequence: '\x1b' },
-  { id: 'tab', label: 'Tab', sequence: '\t' },
-  { id: 'ctrl', label: 'Ctrl', sequence: '', modifier: 'ctrl' },
-  { id: 'ctrl-c', label: 'Ctrl+C', sequence: '\x03' },
-  { id: 'arrow-up', label: '↑', sequence: '\x1b[A', repeatable: true },
-  { id: 'arrow-down', label: '↓', sequence: '\x1b[B', repeatable: true },
-  { id: 'arrow-left', label: '←', sequence: '\x1b[D', repeatable: true },
-  { id: 'arrow-right', label: '→', sequence: '\x1b[C', repeatable: true },
-  { id: 'enter', label: 'Enter', sequence: '\r' },
-]
+export type KeybarVisibilityOverride = 'auto' | 'show' | 'hide'
 
 // ---------------------------------------------------------------------------
 // Defensive doc & payload parsers
@@ -995,27 +972,9 @@ export function parsePersistedBoolean(raw: unknown): boolean | undefined {
   return typeof raw === 'boolean' ? raw : undefined
 }
 
-export function parsePersistedMobileKeys(raw: unknown): MobileQuickKey[] | undefined {
-  if (!Array.isArray(raw)) return undefined
-  const out: MobileQuickKey[] = []
-  for (const item of raw) {
-    if (!isRecord(item)) continue
-    const id = typeof item['id'] === 'string' ? item['id'].trim() : ''
-    const label = typeof item['label'] === 'string' ? item['label'].trim() : ''
-    const sequence = typeof item['sequence'] === 'string' ? item['sequence'] : ''
-    if (id === '' || label === '') continue
-    const modifier =
-      item['modifier'] === 'ctrl' || item['modifier'] === 'alt' ? item['modifier'] : undefined
-    out.push({
-      id,
-      label: label.slice(0, 16),
-      sequence,
-      ...(modifier !== undefined ? { modifier } : {}),
-      ...(item['repeatable'] === true ? { repeatable: true } : {}),
-      ...(item['custom'] === true ? { custom: true } : {}),
-    })
-  }
-  return out.length > 0 ? out : undefined
+export function parsePersistedKeybarVisibility(raw: unknown): KeybarVisibilityOverride | undefined {
+  if (raw === 'auto' || raw === 'show' || raw === 'hide') return raw
+  return undefined
 }
 
 export function parsePersistedCollapsedNodes(raw: unknown): Record<string, boolean> | undefined {
@@ -1103,6 +1062,11 @@ export const TERMINAL_COPY = {
   exitSelectMode: { en: 'Exit selection mode', 'zh-CN': '退出选区模式' },
   emptyOutput: { en: '(No terminal output yet)', 'zh-CN': '（暂无终端输出）' },
   fontSize: { en: 'Font Size', 'zh-CN': '字体大小' },
+  fontSizeIncrease: { en: 'Increase Font Size', 'zh-CN': '放大字体' },
+  fontSizeDecrease: { en: 'Decrease Font Size', 'zh-CN': '缩小字体' },
+  fontSizeReset: { en: 'Reset Font Size', 'zh-CN': '重置字号' },
+  showBottomKeybar: { en: 'Show Bottom Keybar', 'zh-CN': '显示底部按键栏' },
+  scrollToBottom: { en: 'Scroll to bottom', 'zh-CN': '回到底部' },
   virtualKeyboard: { en: 'Virtual Keyboard', 'zh-CN': '内置键盘' },
   customizeKeys: { en: 'Customize Keys', 'zh-CN': '自定义按键' },
   resetKeys: { en: 'Reset Defaults', 'zh-CN': '恢复默认' },

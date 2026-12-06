@@ -23,8 +23,12 @@ export const TERMINAL_TICKET_ENDPOINT = `/api/plugins/${encodeURIComponent(TERMI
 export const TERMINAL_WS_PATH = `/ws/plugins/${encodeURIComponent(TERMINAL_PLUGIN_ID)}/${encodeURIComponent(TERMINAL_CHANNEL_ID)}`
 
 export const DEFAULT_RECONNECT_DELAYS_MS: readonly number[] = [1000, 2000, 5000, 15000]
+export const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000
+export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 10_000
+export const DEFAULT_VISIBILITY_PROBE_IDLE_MS = 10_000
 
 const NON_RETRYABLE_CLOSE_CODES = new Set([4003, 4004, 4009, 4401, 4403, 4404])
+const HEARTBEAT_TIMEOUT_CLOSE_CODE = 4000
 const RESYNC_DEBOUNCE_MS = 250
 
 export interface ChannelTicketCapableContext {
@@ -64,6 +68,12 @@ export interface TerminalWsClientOptions {
   reconnectDelaysMs?: readonly number[]
   /** Debounce window for seq-gap resync triggers. */
   resyncDebounceMs?: number
+  /** Heartbeat ping interval in ms (defaults to 25000; 0 disables periodic pings). */
+  heartbeatIntervalMs?: number
+  /** Timeout waiting for pong/server activity after sending a ping (defaults to 10000). */
+  heartbeatTimeoutMs?: number
+  /** Minimum idle duration before sending a probe ping on tab visibility restore (defaults to 10000). */
+  visibilityProbeIdleMs?: number
   onPhaseChange?: (phase: TerminalConnectionPhase, reason?: string) => void
   onReset?: (frame: TerminalResetFrame) => void
   onBinaryData?: (bytes: Uint8Array) => void
@@ -174,6 +184,10 @@ export class TerminalWsClient {
   private reconnectAttempt = 0
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private resyncTimer: ReturnType<typeof setTimeout> | null = null
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private heartbeatTimeoutTimer: ReturnType<typeof setTimeout> | null = null
+  private visibilityCleanup: (() => void) | null = null
+  private lastActivityAt = 0
   private lastSeq: number | null = null
   private pendingResize: { cols: number; rows: number } | null = null
   private pendingFocus: boolean | null = null
@@ -250,6 +264,7 @@ export class TerminalWsClient {
     this.connectGen += 1
     this.clearReconnectTimer()
     this.clearResyncTimer()
+    this.stopHeartbeat()
     this.teardownSocket(1000, 'client_disposed')
     this.setPhase('closed')
   }
@@ -310,6 +325,7 @@ export class TerminalWsClient {
       if (this.disposed || gen !== this.connectGen || this.ws !== ws) return
       this.ws = null
       this.authenticated = false
+      this.stopHeartbeat()
       const code = event?.code ?? 1006
       const reason = event?.reason || undefined
       if (NON_RETRYABLE_CLOSE_CODES.has(code)) {
@@ -321,6 +337,7 @@ export class TerminalWsClient {
   }
 
   private handleMessage(data: unknown): void {
+    this.markActivity()
     if (data instanceof Uint8Array) {
       this.options.onBinaryData?.(data)
       return
@@ -351,6 +368,8 @@ export class TerminalWsClient {
         this.reconnectAttempt = 0
         this.statusPhase = 'ready'
         this.statusReason = undefined
+        this.markActivity()
+        this.startHeartbeat()
         this.setPhase('connected')
         if (this.pendingResize !== null) {
           this.sendControl({
@@ -371,7 +390,13 @@ export class TerminalWsClient {
         break
 
       case 'seq':
-        this.trackSequence(frame.seq)
+        if (frame.sync === true || this.statusPhase === 'hydrating') {
+          if (Number.isFinite(frame.seq)) {
+            this.lastSeq = Math.max(this.lastSeq ?? 0, frame.seq)
+          }
+        } else {
+          this.trackSequence(frame.seq)
+        }
         break
 
       case 'desynced':
@@ -483,6 +508,7 @@ export class TerminalWsClient {
     const ws = this.ws
     this.ws = null
     this.authenticated = false
+    this.stopHeartbeat()
     if (!ws) return
     ws.onopen = null
     ws.onmessage = null
@@ -492,6 +518,68 @@ export class TerminalWsClient {
       ws.close(code, reason)
     } catch {
       /* ignore */
+    }
+  }
+
+  private markActivity(): void {
+    this.lastActivityAt = Date.now()
+    if (this.heartbeatTimeoutTimer !== null) {
+      clearTimeout(this.heartbeatTimeoutTimer)
+      this.heartbeatTimeoutTimer = null
+    }
+  }
+
+  private sendHeartbeatPing(): void {
+    if (this.disposed || !this.authenticated || !this.ws || this.ws.readyState !== 1) return
+    if (!this.sendControl({ type: 'ping' })) return
+    if (this.heartbeatTimeoutTimer !== null) return
+    const timeoutMs = this.options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS
+    if (timeoutMs <= 0) return
+    const socket = this.ws
+    this.heartbeatTimeoutTimer = setTimeout(() => {
+      this.heartbeatTimeoutTimer = null
+      if (this.disposed || this.ws !== socket) return
+      // Detach dead/half-open socket immediately and schedule reconnect instead of waiting for TCP FIN.
+      this.teardownSocket(HEARTBEAT_TIMEOUT_CLOSE_CODE, 'heartbeat_timeout')
+      this.scheduleReconnect('heartbeat_timeout')
+    }, timeoutMs)
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat()
+    const intervalMs = this.options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS
+    if (intervalMs > 0) {
+      this.heartbeatTimer = setInterval(() => {
+        this.sendHeartbeatPing()
+      }, intervalMs)
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      const idleThreshold = this.options.visibilityProbeIdleMs ?? DEFAULT_VISIBILITY_PROBE_IDLE_MS
+      const onVisibilityChange = (): void => {
+        if (this.disposed || !this.authenticated) return
+        if (document.visibilityState === 'visible' && Date.now() - this.lastActivityAt > idleThreshold) {
+          this.sendHeartbeatPing()
+        }
+      }
+      document.addEventListener('visibilitychange', onVisibilityChange)
+      this.visibilityCleanup = () => {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
+    }
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer !== null) {
+      clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer = null
+    }
+    if (this.heartbeatTimeoutTimer !== null) {
+      clearTimeout(this.heartbeatTimeoutTimer)
+      this.heartbeatTimeoutTimer = null
+    }
+    if (this.visibilityCleanup !== null) {
+      this.visibilityCleanup()
+      this.visibilityCleanup = null
     }
   }
 

@@ -27,10 +27,8 @@ import {
 } from '@helmx/protocol'
 import {
   TERMINAL_PLUGIN_ID,
-  TERMINAL_PREFERENCES_DOC,
   TERMINAL_SUMMARY_DOC,
   type TerminalCompletionItem,
-  type TerminalPreferencesDoc,
   type TerminalPresetModelsResult,
   type TerminalProbeNodeResult,
   type TerminalReadResult,
@@ -331,35 +329,6 @@ test(
         cwd: workDir,
         presetId: 'shell',
         model: 'gemini-4-neon-high',
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-    )
-
-    // Server-synced preferences doc + `preferences_get` / `preferences_save` actions
-    const prefsInitial = (await kernel.plugins.invokeAction(
-      TERMINAL_PLUGIN_ID,
-      'preferences_get',
-      {},
-    )) as TerminalPreferencesDoc
-    assert.equal(prefsInitial.keybindings.length, 6)
-    assert.equal(prefsInitial.mobileToolbarIds.length, 11)
-
-    const prefsSaved = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preferences_save', {
-      mobileToolbarIds: ['esc', 'kb:kb-shift-tab', 'enter'],
-    })) as TerminalPreferencesDoc
-    assert.deepEqual(prefsSaved.mobileToolbarIds, ['esc', 'kb:kb-shift-tab', 'enter'])
-    const prefsDocPublic = kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_PREFERENCES_DOC)
-    assert.deepEqual((prefsDocPublic.value as TerminalPreferencesDoc).mobileToolbarIds, [
-      'esc',
-      'kb:kb-shift-tab',
-      'enter',
-    ])
-
-    await assert.rejects(
-      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preferences_save', {
-        keybindings: [
-          { id: 'bad', label: 'Bad', steps: [{ kind: 'key', value: 'InvalidKey' }] },
-        ],
       }),
       (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
     )

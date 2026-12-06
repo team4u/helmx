@@ -1,12 +1,14 @@
 /**
- * Quick Input `SendBox` with `@` Workspace File Completion (`SendBox.tsx`):
- * - Works cleanly on BOTH desktop (collapsible bottom bar) and mobile (inline panel above toolbar);
- * - Multi-line auto-growing `<textarea>` with strict IME `isComposing` guard;
- * - Explicit Send (`\x1b[200~...\x1b[201~` + 40ms + `\r`) and Insert-only (no trailing `\r`) actions,
- *   plus honest multi-line warning when bracketed paste mode is disabled;
- * - Typing `@` (at start or after whitespace) triggers debounced (`120ms`) `list_workspace_files`
- *   autocomplete with keyboard navigation (`ArrowUp`/`ArrowDown`/`Enter`/`Tab`/`Escape`) via
- *   `@helmx/ui` `useListKeyboardNav` and `<PopoverHeader>` + `<PopoverItem>`.
+ * Quiet Surface Composer-grade Quick Input `SendBox` with `@` Workspace File Completion:
+ * - Mirrors Helmx's Conversation `Composer` aesthetic (unified pill-rounded card, calm focus
+ *   border, borderless sans textarea, integrated footer with `@ 文件` trigger, `仅插入`, and
+ *   iconic 30x30px circular solid `arrow-up` Send button);
+ * - Desktop (`mode="desktop"`): zero-reflow floating overlay dock anchored inside the terminal
+ *   canvas (`pointer-events: none` wrapper + `max-width: 820px` inner) so toggling NEVER resizes
+ *   xterm or triggers tmux reflow; `Escape` dismisses cleanly and returns focus to xterm;
+ * - Mobile (`mode="mobile"`): inline panel directly above the precision 7x2 keybar;
+ * - Multi-line auto-growing `<textarea>` with strict IME `isComposing` guard, bracketed-paste
+ *   sanitization + 40ms submit delay, and restrained `min(420px, 100%)` `@` file autocomplete.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './terminal-input.css'
@@ -22,6 +24,7 @@ import {
 import {
   Button,
   Callout,
+  HelmxIcon,
   IconButton,
   PopoverHeader,
   PopoverItem,
@@ -54,7 +57,7 @@ export interface SendBoxProps {
 }
 
 const MIN_TEXTAREA_HEIGHT_PX = 36
-const MAX_TEXTAREA_HEIGHT_PX = 120
+const MAX_TEXTAREA_HEIGHT_PX = 160
 const DEFAULT_MENTION_DEBOUNCE_MS = 120
 const MENTION_RESULT_LIMIT = 15
 
@@ -93,7 +96,7 @@ export function SendBox({
     }
   }, [autoFocus])
 
-  // Auto-grow textarea between 36px and 120px.
+  // Auto-grow textarea between 36px and 160px.
   useEffect(() => {
     const el = textareaRef.current
     if (!el) return
@@ -165,6 +168,30 @@ export function SendBox({
     },
     [mention, text],
   )
+
+  const handleInsertAtTrigger = useCallback((): void => {
+    if (disabled || !terminalId) return
+    const el = textareaRef.current
+    const start = el?.selectionStart ?? text.length
+    const end = el?.selectionEnd ?? text.length
+    const before = text.slice(0, start)
+    const after = text.slice(end)
+    const needsLeadingSpace = before.length > 0 && !/\s$/.test(before)
+    const insertion = needsLeadingSpace ? ' @' : '@'
+    const nextValue = `${before}${insertion}${after}`
+    const nextCursor = before.length + insertion.length
+    setText(nextValue)
+    setPendingMultiLineSubmit(null)
+    setMention(extractAtMentionContext(nextValue, nextCursor))
+    if (el) {
+      el.focus()
+      try {
+        el.setSelectionRange(nextCursor, nextCursor)
+      } catch {
+        // Ignore selection range errors on detached inputs.
+      }
+    }
+  }, [disabled, terminalId, text])
 
   const mentionsOpen = mention !== null && Boolean(terminalId)
 
@@ -251,6 +278,12 @@ export function SendBox({
       }
     }
 
+    if (e.key === 'Escape' && onClose) {
+      e.preventDefault()
+      onClose()
+      return
+    }
+
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       void executeDispatch(true)
@@ -261,146 +294,172 @@ export function SendBox({
 
   return (
     <div
-      className={`term-sendbox-root${mode === 'desktop' ? ' term-sendbox-root--desktop' : ''}${className ? ` ${className}` : ''}`}
+      className={`term-sendbox-root term-sendbox-root--${mode}${className ? ` ${className}` : ''}`}
       data-testid="terminal-sendbox"
       data-mode={mode}
     >
-      {mentionsOpen ? (
-        <div
-          className="term-sendbox-mentions"
-          role="listbox"
-          aria-label={t(TERMINAL_INPUT_COPY.mentionsHeader)}
-          data-testid="terminal-sendbox-mentions"
-        >
-          <PopoverHeader
-            title={t(TERMINAL_INPUT_COPY.mentionsHeader)}
-            subtitle={mention.query ? `@${mention.query}` : '@'}
-            divider
-          />
-          <div className="term-sendbox-mentions-list">
-            {mentionLoading ? (
-              <div className="term-sendbox-mentions-status">
-                {t(TERMINAL_INPUT_COPY.mentionsLoading)}
-              </div>
-            ) : mentionError ? (
-              <div className="term-sendbox-mentions-status">
-                {t(TERMINAL_INPUT_COPY.mentionsUnavailable)}
-              </div>
-            ) : mentionItems.length === 0 ? (
-              <div className="term-sendbox-mentions-status">
-                {t(TERMINAL_INPUT_COPY.mentionsEmpty)}
-              </div>
-            ) : (
-              mentionItems.map((item, idx) => (
-                <PopoverItem
-                  key={item.path}
-                  ref={listNav.getItemRef(idx)}
-                  role="option"
-                  aria-selected={listNav.activeIndex === idx}
-                  active={listNav.activeIndex === idx}
-                  icon={item.icon || 'file'}
-                  meta={item.dir !== '' ? item.dir : undefined}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => selectMentionItem(item)}
-                >
-                  <span className="mono">{item.path}</span>
-                </PopoverItem>
-              ))
-            )}
+      <div className="term-sendbox-inner">
+        {mentionsOpen ? (
+          <div
+            className="term-sendbox-mentions"
+            role="listbox"
+            aria-label={t(TERMINAL_INPUT_COPY.mentionsHeader)}
+            data-testid="terminal-sendbox-mentions"
+          >
+            <PopoverHeader
+              title={t(TERMINAL_INPUT_COPY.mentionsHeader)}
+              subtitle={mention.query ? `@${mention.query}` : '@'}
+              divider
+            />
+            <div className="term-sendbox-mentions-list">
+              {mentionLoading ? (
+                <div className="term-sendbox-mentions-status">
+                  {t(TERMINAL_INPUT_COPY.mentionsLoading)}
+                </div>
+              ) : mentionError ? (
+                <div className="term-sendbox-mentions-status">
+                  {t(TERMINAL_INPUT_COPY.mentionsUnavailable)}
+                </div>
+              ) : mentionItems.length === 0 ? (
+                <div className="term-sendbox-mentions-status">
+                  {t(TERMINAL_INPUT_COPY.mentionsEmpty)}
+                </div>
+              ) : (
+                mentionItems.map((item, idx) => (
+                  <PopoverItem
+                    key={item.path}
+                    ref={listNav.getItemRef(idx)}
+                    role="option"
+                    aria-selected={listNav.activeIndex === idx}
+                    active={listNav.activeIndex === idx}
+                    icon={item.icon || 'file'}
+                    meta={item.dir !== '' ? item.dir : undefined}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => selectMentionItem(item)}
+                  >
+                    <span className="mono">{item.path}</span>
+                  </PopoverItem>
+                ))
+              )}
+            </div>
           </div>
-        </div>
-      ) : null}
+        ) : null}
 
-      {pendingMultiLineSubmit !== null ? (
-        <Callout tone="warn">
-          <div className="term-sendbox-warn-row">
-            <span>{t(TERMINAL_INPUT_COPY.sendBoxMultiLineWarn)}</span>
-            <div className="term-sendbox-warn-actions">
+        {pendingMultiLineSubmit !== null ? (
+          <Callout tone="warn">
+            <div className="term-sendbox-warn-row">
+              <span>{t(TERMINAL_INPUT_COPY.sendBoxMultiLineWarn)}</span>
+              <div className="term-sendbox-warn-actions">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setPendingMultiLineSubmit(null)}
+                >
+                  {t(TERMINAL_INPUT_COPY.cancel)}
+                </Button>
+                <Button
+                  variant="primary"
+                  size="xs"
+                  onClick={() => void executeDispatch(pendingMultiLineSubmit, true)}
+                >
+                  {t(TERMINAL_INPUT_COPY.sendBoxSendAnyway)}
+                </Button>
+              </div>
+            </div>
+          </Callout>
+        ) : null}
+
+        <div className="term-sendbox-card">
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={text}
+            disabled={disabled}
+            onChange={handleChange}
+            onKeyDown={handleKeyDown}
+            onFocus={onFocus}
+            onCompositionStart={() => {
+              composingRef.current = true
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false
+              lastCompositionEndRef.current = Date.now()
+            }}
+            autoCapitalize="off"
+            autoCorrect="off"
+            autoComplete="off"
+            spellCheck={false}
+            enterKeyHint="send"
+            aria-label={t(TERMINAL_INPUT_COPY.sendBoxTitle)}
+            placeholder={
+              disabled
+                ? t(TERMINAL_INPUT_COPY.sendBoxPlaceholderDisabled)
+                : t(TERMINAL_INPUT_COPY.sendBoxPlaceholder)
+            }
+            className="term-sendbox-textarea"
+            data-testid="terminal-sendbox-input"
+          />
+
+          <div className="term-sendbox-footer">
+            <div className="term-sendbox-footer-left">
+              {terminalId ? (
+                <button
+                  type="button"
+                  className="helmx-toolbar-pill"
+                  disabled={disabled}
+                  aria-label={t(TERMINAL_INPUT_COPY.sendBoxMentionAria)}
+                  data-testid="terminal-sendbox-at-btn"
+                  onPointerDown={(e) => e.preventDefault()}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={handleInsertAtTrigger}
+                >
+                  <HelmxIcon name="at-sign" size={12} />
+                  <span>{t(TERMINAL_INPUT_COPY.sendBoxMentionTrigger)}</span>
+                </button>
+              ) : null}
+              {mode === 'desktop' ? (
+                <span className="term-sendbox-hint">{t(TERMINAL_INPUT_COPY.sendBoxHint)}</span>
+              ) : null}
+            </div>
+
+            <div className="term-sendbox-footer-right">
               <Button
                 variant="ghost"
                 size="xs"
-                onClick={() => setPendingMultiLineSubmit(null)}
+                icon="corner-down-right"
+                disabled={disabled || sending || !hasContent}
+                onPointerDown={(e) => e.preventDefault()}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void executeDispatch(false)}
               >
-                {t(TERMINAL_INPUT_COPY.cancel)}
+                {t(TERMINAL_INPUT_COPY.sendBoxInsert)}
               </Button>
-              <Button
-                variant="primary"
-                size="xs"
-                onClick={() => void executeDispatch(pendingMultiLineSubmit, true)}
+              {onClose ? (
+                <IconButton
+                  variant="ghost"
+                  size="xs"
+                  icon="x"
+                  label={t(TERMINAL_INPUT_COPY.sendBoxClose)}
+                  onPointerDown={(e) => e.preventDefault()}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={onClose}
+                />
+              ) : null}
+              <button
+                type="button"
+                className="term-sendbox-send-btn"
+                disabled={disabled || sending || !hasContent}
+                aria-label={t(TERMINAL_INPUT_COPY.sendBoxSend)}
+                title={t(TERMINAL_INPUT_COPY.sendBoxSend)}
+                data-testid="terminal-sendbox-send"
+                onPointerDown={(e) => e.preventDefault()}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void executeDispatch(true)}
               >
-                {t(TERMINAL_INPUT_COPY.sendBoxSendAnyway)}
-              </Button>
+                <HelmxIcon name={sending ? 'loader' : 'arrow-up'} size={15} />
+              </button>
             </div>
           </div>
-        </Callout>
-      ) : null}
-
-      <div className="term-sendbox-row">
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          value={text}
-          disabled={disabled}
-          onChange={handleChange}
-          onKeyDown={handleKeyDown}
-          onFocus={onFocus}
-          onCompositionStart={() => {
-            composingRef.current = true
-          }}
-          onCompositionEnd={() => {
-            composingRef.current = false
-            lastCompositionEndRef.current = Date.now()
-          }}
-          autoCapitalize="off"
-          autoCorrect="off"
-          autoComplete="off"
-          spellCheck={false}
-          enterKeyHint="send"
-          aria-label={t(TERMINAL_INPUT_COPY.sendBoxTitle)}
-          placeholder={
-            disabled
-              ? t(TERMINAL_INPUT_COPY.sendBoxPlaceholderDisabled)
-              : t(TERMINAL_INPUT_COPY.sendBoxPlaceholder)
-          }
-          className="term-sendbox-textarea"
-          data-testid="terminal-sendbox-input"
-        />
-
-        <div className="term-sendbox-actions">
-          <Button
-            variant="secondary"
-            size="sm"
-            icon="corner-down-right"
-            disabled={disabled || sending || !hasContent}
-            onPointerDown={(e) => e.preventDefault()}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => void executeDispatch(false)}
-          >
-            {t(TERMINAL_INPUT_COPY.sendBoxInsert)}
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            icon="send"
-            pending={sending}
-            disabled={disabled || !hasContent}
-            onPointerDown={(e) => e.preventDefault()}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => void executeDispatch(true)}
-          >
-            {t(TERMINAL_INPUT_COPY.sendBoxSend)}
-          </Button>
-          {onClose ? (
-            <IconButton
-              variant="ghost"
-              size="sm"
-              icon="x"
-              label={t(TERMINAL_INPUT_COPY.sendBoxClose)}
-              onPointerDown={(e) => e.preventDefault()}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={onClose}
-            />
-          ) : null}
         </div>
       </div>
     </div>

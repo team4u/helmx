@@ -32,9 +32,6 @@ import {
   CREATE_INPUT_SCHEMA,
   CREATE_OUTPUT_SCHEMA,
   DEFAULT_BRACKETED_ENTER_DELAY_MS,
-  DEFAULT_MOBILE_TOOLBAR_IDS,
-  DEFAULT_TERMINAL_KEYBINDINGS,
-  DEFAULT_TERMINAL_PREFERENCES_DOC,
   DEFAULT_TMUX_HISTORY_LIMIT,
   DEFAULT_WAIT_TIMEOUT_MS,
   LIST_INPUT_SCHEMA,
@@ -42,9 +39,6 @@ import {
   LIST_WORKSPACE_FILES_INPUT_SCHEMA,
   LIST_WORKSPACE_FILES_OUTPUT_SCHEMA,
   MAX_ENTER_DELAY_MS,
-  MAX_KEYBINDINGS,
-  MAX_KEYBINDING_STEPS,
-  MAX_MOBILE_TOOLBAR_IDS,
   MAX_PRESETS,
   MAX_READ_CONTEXT_LINES,
   MAX_READ_GREP_LENGTH,
@@ -55,15 +49,11 @@ import {
   MAX_SEND_STEP_TEXT_BYTES,
   MAX_SEND_TEXT_BYTES,
   MAX_STEP_DELAY_MS,
-  MAX_STEP_TEXT_LENGTH,
   MAX_TERMINALS,
   MAX_WAIT_MATCHED_LINE_LENGTH,
   MAX_WAIT_MATCH_TEXT_LENGTH,
   MAX_WAIT_TIMEOUT_MS,
   MODEL_ID_PATTERN,
-  PREFERENCES_GET_INPUT_SCHEMA,
-  PREFERENCES_OUTPUT_SCHEMA,
-  PREFERENCES_SAVE_INPUT_SCHEMA,
   PRESETS_LIST_INPUT_SCHEMA,
   PRESETS_LIST_OUTPUT_SCHEMA,
   PRESET_DELETE_INPUT_SCHEMA,
@@ -87,7 +77,6 @@ import {
   TERMINAL_IDENTITY_DOC,
   TERMINAL_PANEL_ID,
   TERMINAL_PLUGIN_ID,
-  TERMINAL_PREFERENCES_DOC,
   TERMINAL_PRESETS_DOC,
   TERMINAL_SCREEN_ID,
   TERMINAL_SESSIONS_DOC,
@@ -97,7 +86,6 @@ import {
   isAllowedNamedKey,
   type NodeTmuxCapabilities,
   type TerminalIdentityDoc,
-  type TerminalPreferencesDoc,
   type TerminalPresetsDoc,
   type TerminalServerControlMessage,
   type TerminalSession,
@@ -415,7 +403,6 @@ describe('builtin:terminal contracts & schemas', () => {
     assert.equal(TERMINAL_SESSIONS_DOC, 'sessions')
     assert.equal(TERMINAL_PRESETS_DOC, 'presets')
     assert.equal(TERMINAL_SUMMARY_DOC, 'summary')
-    assert.equal(TERMINAL_PREFERENCES_DOC, 'preferences')
 
     assert.equal(MAX_TERMINALS, 100)
     assert.equal(MAX_PRESETS, 50)
@@ -434,18 +421,7 @@ describe('builtin:terminal contracts & schemas', () => {
     assert.equal(MAX_WAIT_TIMEOUT_MS, 300_000)
     assert.equal(MAX_WAIT_MATCH_TEXT_LENGTH, 256)
     assert.equal(MAX_WAIT_MATCHED_LINE_LENGTH, 240)
-    assert.equal(MAX_KEYBINDINGS, 64)
-    assert.equal(MAX_KEYBINDING_STEPS, 32)
-    assert.equal(MAX_MOBILE_TOOLBAR_IDS, 32)
     assert.equal(MAX_STEP_DELAY_MS, 5_000)
-    assert.equal(MAX_STEP_TEXT_LENGTH, 512)
-    assert.equal(DEFAULT_TERMINAL_KEYBINDINGS.length, 6)
-    assert.deepEqual(
-      DEFAULT_TERMINAL_KEYBINDINGS.map((k) => k.id),
-      ['kb-shift-tab', 'kb-yes-enter', 'kb-down-enter', 'kb-esc', 'kb-compact', 'kb-enter'],
-    )
-    assert.equal(DEFAULT_MOBILE_TOOLBAR_IDS.length, 11)
-    assert.equal(DEFAULT_TERMINAL_PREFERENCES_DOC.keybindings.length, 6)
     assert.equal(MODEL_ID_PATTERN.test('gemini-4-neon-high'), true)
     assert.equal(MODEL_ID_PATTERN.test('bad;rm -rf /'), false)
 
@@ -458,7 +434,7 @@ describe('builtin:terminal contracts & schemas', () => {
     }
     assert.equal(ALLOWED_NAMED_KEYS.size, 13 + 26 + 26 + 12)
 
-    // All 17 action schemas must contain plain English descriptions (zero CJK characters).
+    // All 15 action schemas must contain plain English descriptions (zero CJK characters).
     const allSchemas = [
       LIST_INPUT_SCHEMA, LIST_OUTPUT_SCHEMA,
       PROBE_NODE_INPUT_SCHEMA, PROBE_NODE_OUTPUT_SCHEMA,
@@ -475,7 +451,6 @@ describe('builtin:terminal contracts & schemas', () => {
       COMPLETE_TERMINALS_INPUT_SCHEMA, COMPLETE_TERMINALS_OUTPUT_SCHEMA,
       PRESET_MODELS_INPUT_SCHEMA, PRESET_MODELS_OUTPUT_SCHEMA,
       LIST_WORKSPACE_FILES_INPUT_SCHEMA, LIST_WORKSPACE_FILES_OUTPUT_SCHEMA,
-      PREFERENCES_GET_INPUT_SCHEMA, PREFERENCES_SAVE_INPUT_SCHEMA, PREFERENCES_OUTPUT_SCHEMA,
     ]
     const cjkRegex = /[\u4e00-\u9fff]/
     for (const schema of allSchemas) {
@@ -933,22 +908,27 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     assert.equal(sm.snapshot.agentSignal.kind, 'working')
     assert.equal(sm.isInSendGrace(), false)
 
-    // PendingIdle ~1.2s confirmation prevents flicker between tool calls:
+    // PendingIdle requires 3 consecutive active non-working captures (NEVER commits blindly via passive timeout):
     sm.onScreenCapture(['> Ready for next prompt'])
-    advanceBy(600)
-    assert.equal(sm.snapshot.agentSignal.kind, 'working', 'must remain working during 1.2s PendingIdle')
-    // New tool spinner at 600ms cancels PendingIdle with zero flicker!
+    assert.equal(sm.isPendingIdleActive(), true)
+    advanceBy(1_500)
+    assert.equal(sm.snapshot.agentSignal.kind, 'working', 'must NEVER blindly commit idle without active re-captures')
+    // New tool spinner cancels PendingIdle with zero flicker!
     sm.onScreenCapture(['⠙ Running tests...'])
-    advanceBy(800)
+    assert.equal(sm.isPendingIdleActive(), false)
     assert.equal(sm.snapshot.agentSignal.kind, 'working', 'intervening working evidence cancels PendingIdle')
 
-    // Now continuous non-working evidence for >= 1.2s commits idle_hint and sets unreadAttention when unfocused!
+    // Now 3 consecutive non-working captures confirm idle_hint and set unreadAttention when unfocused!
     sm.onScreenCapture(['> Done', '? for shortcuts'])
-    advanceBy(1_000)
-    // Calling flushPendingTransition() must NOT bypass 1.2s PendingIdle confirmation!
+    assert.equal(sm.isPendingIdleActive(), true)
     sm.flushPendingTransition()
     assert.equal(sm.snapshot.agentSignal.kind, 'working')
     advanceBy(250)
+    sm.onScreenCapture(['> Done', '? for shortcuts'])
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    advanceBy(250)
+    sm.onScreenCapture(['> Done', '? for shortcuts'])
+    assert.equal(sm.isPendingIdleActive(), false)
     assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
     assert.equal(sm.snapshot.unreadAttention, true)
 
@@ -986,6 +966,85 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     // Bottom-8-lines boundary check: prompt buried 10 lines up must NOT trigger blocked heuristic.
     const buried = ['Do you want to proceed? [y/N]', ...Array.from({ length: 10 }, (_, i) => `log ${i}`)]
     assert.equal(matchBlockedTailHeuristic(buried), undefined)
+
+    sm.dispose()
+  })
+
+  it('classifies agy esc-to-interrupt, Chinese/tool Braille spinners, and whole_recent spinners above 25+ lines as working, and requires 3 consecutive non-working captures to leave working', TEST_TIMEOUT, () => {
+    // 1. Direct `esc to interrupt` in bottom8 classifies as working without requiring a separate spinner
+    const escOnly = classifyAgentScreen('agy', {
+      screenLines: ['Running tool output line', 'esc to interrupt'],
+    })
+    assert.equal(escOnly.kind, 'working')
+
+    // 2. Braille spinner with Chinese progress text or tool name (non-`ing`) classifies as working
+    const zhSpinner = classifyAgentScreen('agy', {
+      screenLines: ['⠋ 正在分析依赖关系...'],
+    })
+    assert.equal(zhSpinner.kind, 'working')
+
+    const toolSpinner = classifyAgentScreen('agy', {
+      screenLines: ['⠹ read_file packages/plugins/src/terminal/actor.ts'],
+    })
+    assert.equal(toolSpinner.kind, 'working')
+
+    // 3. Spinner line 28 lines above the bottom (full visible screen `whole_recent` scan) stays working
+    const longOutput = [
+      '⠙ Thinking through refactor...',
+      ...Array.from({ length: 28 }, (_, i) => `diff line ${i + 1}: +const x = ${i}`),
+    ]
+    const tallScreen = classifyAgentScreen('agy', { screenLines: longOutput })
+    assert.equal(tallScreen.kind, 'working')
+
+    // 4. Single transient non-working capture followed by working NEVER flips to idle_hint or unreadAttention
+    let now = 5_000
+    const pendingEvents: boolean[] = []
+    const sm = new TerminalStateMachine({
+      presetId: 'agy',
+      statusStrategy: 'agent-heuristic',
+      debounceMs: 0,
+      pendingIdleMs: 1_200,
+      timers: {
+        now: () => now,
+        setTimer: () => 0,
+        clearTimer: () => undefined,
+      },
+      getTailLines: () => [],
+      onPendingIdleChange: (active) => pendingEvents.push(active),
+    })
+    sm.setProcessState('running')
+    sm.setFocusedClients(0)
+
+    sm.onScreenCapture(['⠋ 正在执行构建...', 'esc to interrupt'])
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+
+    // Transient non-working capture #1 -> enters PendingIdle, stays working, unreadAttention stays false
+    now += 250
+    sm.onScreenCapture(['> Waiting...'])
+    assert.equal(sm.isPendingIdleActive(), true)
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    assert.equal(sm.snapshot.unreadAttention, false)
+
+    // Next capture is working again -> cancels PendingIdle cleanly with zero flicker
+    now += 250
+    sm.onScreenCapture(['esc to interrupt'])
+    assert.equal(sm.isPendingIdleActive(), false)
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    assert.equal(sm.snapshot.unreadAttention, false)
+    assert.deepEqual(pendingEvents, [true, false])
+
+    // 3 consecutive non-working captures commit idle_hint
+    now += 250
+    sm.onScreenCapture(['> Ready', '? for shortcuts'])
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    now += 250
+    sm.onScreenCapture(['> Ready', '? for shortcuts'])
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    now += 250
+    sm.onScreenCapture(['> Ready', '? for shortcuts'])
+    assert.equal(sm.isPendingIdleActive(), false)
+    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
+    assert.equal(sm.snapshot.unreadAttention, true)
 
     sm.dispose()
   })
@@ -1713,6 +1772,102 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     await manager.stop()
   })
 
+  it('answers ping with pong, marks hydration seq with sync:true, and skips redundant refresh-client on unchanged focus', TEST_TIMEOUT, async () => {
+    let pipeCmdSeq = 1
+    let livePipe: FakePipeHandle | undefined
+
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        livePipe = new FakePipeHandle((cmdLine, pipe) => {
+          const n = pipeCmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t120\t32\t0\t\tzsh\ttitle\t\t4242\n%end 1700000000 ${n} 1\n`,
+            )
+          } else if (cmdLine.startsWith('capture-pane')) {
+            // Interleave 3 live output chunks during hydration before capture finishes
+            pipe.pushStdout('%output %0 chunk-1\\012\n')
+            pipe.pushStdout('%output %0 chunk-2\\012\n')
+            pipe.pushStdout('%output %0 chunk-3\\012\n')
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n$ prompt\n%end 1700000000 ${n} 1\n`)
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+        return livePipe
+      },
+      async exec(_nodeId, command, args) {
+        if (command === '/bin/sh') {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout:
+              'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\nCAP_SUBSCRIPTION=0\nCAP_PAUSE_AFTER=0\nCAP_SEND_KEYS_HEX=1\n',
+          }
+        }
+        if (command === 'tmux' && args.includes('new-session')) {
+          return { stdout: '%0\n', stderr: '', exitCode: 0 }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    }
+
+    const manager = new TerminalManager({
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: 'abcdef012345', createdAt: 1 }),
+      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+      resizeDebounceMs: 10,
+    })
+    await manager.start()
+
+    const created = await manager.create({ nodeId: 'local', cwd: '/work' })
+    const termId = created.item.id
+    const wsClient = new FakeChannelClient()
+    manager.attachClient(termId, wsClient)
+
+    await waitForCondition(() =>
+      wsClient.jsonMessages.some((f) => f.type === 'status' && f.phase === 'ready'),
+    )
+
+    // 1. Hydration end emits `{ type: 'seq', seq, sync: true }`
+    const seqFrame = wsClient.jsonMessages.find((f) => f.type === 'seq')
+    assert.ok(seqFrame !== undefined && seqFrame.type === 'seq')
+    assert.equal(seqFrame.sync, true)
+
+    // 2. Heartbeat `{ type: 'ping' }` receives `{ type: 'pong' }`
+    wsClient.emitClientMessage({ type: 'ping' })
+    assert.ok(wsClient.jsonMessages.some((f) => f.type === 'pong'))
+
+    // 3. focus:true with unchanged dimensions (120x32) MUST NOT emit redundant `refresh-client -C`
+    wsClient.emitClientMessage({ type: 'resize', cols: 120, rows: 32 })
+    await new Promise((r) => setTimeout(r, 30))
+    const refreshBefore = livePipe!.writtenCommands.filter((c) => c.startsWith('refresh-client')).length
+
+    wsClient.emitClientMessage({ type: 'focus', focused: false })
+    wsClient.emitClientMessage({ type: 'focus', focused: true })
+    await new Promise((r) => setTimeout(r, 30))
+    const refreshAfterUnchangedFocus = livePipe!.writtenCommands.filter((c) =>
+      c.startsWith('refresh-client'),
+    ).length
+    assert.equal(refreshAfterUnchangedFocus, refreshBefore)
+
+    // Changing dimensions DOES emit `refresh-client -C 140x40`
+    wsClient.emitClientMessage({ type: 'resize', cols: 140, rows: 40 })
+    await waitForCondition(() =>
+      livePipe!.writtenCommands.some((c) => c.includes('refresh-client -C 140x40')),
+    )
+
+    await manager.stop()
+  })
+
   it('captures snapshotSeq synchronously at %end so trailing %output in the same chunk is replayed (no silent drop)', TEST_TIMEOUT, async () => {
     let cmdSeq = 1
     let pipeRef: FakePipeHandle | undefined
@@ -2112,90 +2267,6 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       '--model',
       'gemini-4-carbon-high',
     ])
-
-    await manager.stop()
-  })
-
-  it('persists server-synced preferences and enforces all keybinding & mobile toolbar validation bounds', TEST_TIMEOUT, async () => {
-    const preferencesDoc = createMemoryDoc<TerminalPreferencesDoc>(DEFAULT_TERMINAL_PREFERENCES_DOC)
-    const provider: TerminalPipeProvider = {
-      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
-      async openPipeProcess() {
-        throw new Error('unused')
-      },
-      async exec() {
-        return { stdout: '', stderr: '', exitCode: 0 }
-      },
-    }
-    const manager = new TerminalManager({
-      provider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
-      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-        attentionCount: 0,
-        attentionTone: 'neutral',
-        hasWorking: false,
-        terminals: [],
-      }),
-      preferencesDoc,
-    })
-    await manager.start()
-
-    const initial = manager.preferencesGet()
-    assert.equal(initial.keybindings.length, 6)
-    assert.equal(initial.mobileToolbarIds.length, 11)
-
-    // Partial save updates only mobileToolbarIds while preserving keybindings
-    const updatedToolbar = await manager.preferencesSave({
-      mobileToolbarIds: ['esc', 'kb:kb-shift-tab', 'enter'],
-    })
-    assert.deepEqual(updatedToolbar.mobileToolbarIds, ['esc', 'kb:kb-shift-tab', 'enter'])
-    assert.equal(updatedToolbar.keybindings.length, 6)
-    assert.ok(updatedToolbar.updatedAt > 0)
-    assert.ok(preferencesDoc.flushCount >= 1)
-
-    // Rejects disallowed named key, delay > 5000ms, text > 512 chars, > 64 keybindings, > 32 toolbar IDs
-    await assert.rejects(
-      manager.preferencesSave({
-        keybindings: [
-          { id: 'bad-key', label: 'Bad', steps: [{ kind: 'key', value: 'Enter; kill-server' }] },
-        ],
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-    )
-    await assert.rejects(
-      manager.preferencesSave({
-        keybindings: [
-          { id: 'bad-delay', label: 'Bad', steps: [{ kind: 'delay', value: '', delayMs: MAX_STEP_DELAY_MS + 1 }] },
-        ],
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-    )
-    await assert.rejects(
-      manager.preferencesSave({
-        keybindings: [
-          { id: 'bad-text', label: 'Bad', steps: [{ kind: 'text', value: 'a'.repeat(MAX_STEP_TEXT_LENGTH + 1) }] },
-        ],
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-    )
-    await assert.rejects(
-      manager.preferencesSave({
-        keybindings: Array.from({ length: MAX_KEYBINDINGS + 1 }, (_, i) => ({
-          id: `kb-${i}`,
-          label: `KB ${i}`,
-          steps: [{ kind: 'key' as const, value: 'Enter' }],
-        })),
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-    )
-    await assert.rejects(
-      manager.preferencesSave({
-        mobileToolbarIds: Array.from({ length: MAX_MOBILE_TOOLBAR_IDS + 1 }, (_, i) => `item-${i}`),
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-    )
 
     await manager.stop()
   })

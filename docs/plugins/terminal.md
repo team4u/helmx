@@ -6,7 +6,7 @@
 
 - **零原生依赖、免 SSH 直连远端节点**：复用 EnvFabric 专用子进程双向管道通道（`openPipeProcess` / `/ws/node-pipe`），`@helmx/node` 维持零 C++ 编译（仅 `birpc` + `ws` 两个纯 JS 依赖），关闭浏览器、Hub 重启甚至 `@helmx/node` 自升级期间，节点上的 `tmux` pane 业务进程与 PTY 持续运行。
 - **证据化状态引擎与冷静状态灯**：将客观进程态（`processState`）、带来源与置信度的观测信号（`agentSignal`）与用户未读态（`unreadAttention`）彻底拆分，面向 `agy`、`claude`、`codex` 与通用 Shell 构建分层证据化状态机；前端 100% 对齐 Conversation 状态灯语义（空闲/未知/已读退出零绿灯、零「运行中」噪声胶囊），同步透传至顶层 `WorkspaceTabBar`、`TabStrip`、侧栏、节点槽位与 Activity Rail 角标；点开终端只清未读，不篡改等待人工确认的 `needs_attention` 态。
-- **跨设备高效输入与可编程宏**：服务端持久化同步 `preferences`（多步快捷键宏与移动端工具栏编排，内置 Agent 常用宏），桌面端提供可固定浮窗快捷宏面板与可折叠 `SendBox`（支持 `@` 工作区文件补全、ESC/`0x9b` 消毒、40ms 提交延迟与仅插入模式），移动端提供严格四态互斥底部面板与 xterm 隐藏输入框硬锁。
+- **极简 Quiet Surface 视口与全端一致输入体验**：全屏与右侧工作台各自只保留一条统一顶栏（零重复头部栏），搜索栏、已复制提示与回底按钮均以零占位浮层悬停于画布四角；桌面端提供零重排悬浮 Composer 风格 `SendBox`（支持 `@ 文件` 工作区补全、ESC/`0x9b` 消毒、40ms 提交延迟、仅插入模式与 `Esc` 收起），移动端提供等宽 7×2 网格按键栏（支持单点/双击锁定 `Ctrl`、`y+↵`、`Keyboard` 内置虚拟键盘与底部安全区留白）、严格三态互斥底部面板与 xterm 隐藏输入框硬锁。
 - **与 Helmx 编排和工作台深度融合**：既可在顶层标签与 Helmx 对话、`builtin:changes` 原生左右分屏，也可在对话右侧工作台一键就地拉起、在链接抽屉中对远端 `localhost` 端口一键联动 `builtin:port-forward`、通过 `@` 注入脱敏后的终端输出上下文、在 `Mod+K` 秒搜并跳转待确认终端，或交由主力助理与 `builtin:workflow` 经五端平权 `ctx.action` 编排与交接。
 
 ## 快速上手
@@ -16,14 +16,14 @@
 1. 点击左侧 Activity Rail 的「**终端**」（路由 `#/views/builtin:terminal/workspace`），或按 `Mod+K` 执行「**新建终端**」，也可在「节点管理」节点详情页或对话右侧工作台的「**终端**」面板一键新建。
 2. 在右侧 `<DetailDrawer>` 中选择目标计算节点、工作目录（内置跨节点 `<DirectoryInput>` 浏览）、Preset（自动探测节点 `tmux >= 3.0` 能力及 `agy` / `claude` / `codex` 等二进制可用性）以及可选 **CLI 启动模型**（如 `agy` 自动经 `preset_models` 实时探测 `agy models` 并带 120s 缓存与推荐静态列表回退，支持自定义模型 ID 与强制刷新），创建后即进入实时终端视图。
 3. **桌面与平板工作流**：
-   - **快捷宏面板与抽屉**：点击视口工具栏的「快捷宏」按钮打开 `@helmx/ui` `<Popover>` 一键触发多步宏（支持固定为视口内 Quiet Surface 浮窗），点击「管理」打开右侧 `<DetailDrawer>`（`drawer=shortcuts`）录制按键组合、编排 `key` / `text` / `delay` / `raw` 多步序列并实时保存至服务端 `preferences`。
-   - **快捷输入 `SendBox`**：点击视口工具栏的「快捷输入」按钮在终端底部展开 `<SendBox>`，支持多行编辑、输入 `@` 自动补全当前终端工作区文件（调用 `list_workspace_files`）、`Insert` 仅插入不回车、以及经 bracketed-paste 消毒与 `40ms` 提交延迟的稳健发送。
-   - **完整剪贴板套件**：支持拖选超过 `4px` 自动复制并给出短暂「已复制」提示（可在插件设置开关）、智能 `Ctrl/Cmd+C`（有选区复制，无选区发送 `SIGINT`）、`Ctrl+Shift+C/V`、有选区右键即复制、OSC 52 只写复制（`1 MiB` 上限，拒绝 `?` 读取探测）以及非 HTTPS 局域网下的 `execCommand` 回退（严格恢复原焦点）。
-   - **终端链接提取与一键端口转发**：点击「提取链接」打开右侧 `<DetailDrawer>`（`UrlExtractorDrawer`），自动拼接被终端宽度软折行的多行 URL 并按最新优先去重；在远端节点识别到 `localhost` / `127.0.0.1` / `0.0.0.0` 端口且 `builtin:port-forward` 已启用时，提供「一键端口转发」直通本地。
-   - **增强搜索与可选桌面通知**：支持 `Ctrl/Cmd+Shift+F` 或按钮呼出内置搜索栏（显示 `当前 / 总数` 匹配计数、区分大小写 `Aa`、正则 `.*` 与正则错误提示）；桌面通知默认关闭，仅在用户主动点击铃铛按钮后才请求浏览器 `Notification` 权限，并在终端后台进入 `needs_attention` / 未读完成 / 收到 OSC 9/777/99 或 BEL 时提醒。
+   - **单一 46px 顶栏与 `...` 菜单**：顶栏仅保留「快捷输入」、「分屏 Diff」（`builtin:changes` 启用时）、「更多 `...`」与唯一主按钮「+ 新建终端」；`node · cwd` 路径元数据、查找、提取链接、自由选区、字号调节/重置、刷新画面、管理预设、桌面通知、显示底部按键栏与重启/关闭均收敛于 `...` 下拉菜单。
+   - **悬浮 Composer 风格 `SendBox`**：点击顶栏「快捷输入」按钮在画布底部以零重排浮层展开 `<SendBox>`（不压缩 xterm 尺寸、不触发 tmux 重排闪烁），支持多行编辑、`@ 文件` 按钮或输入 `@` 自动补全当前终端工作区文件（调用 `list_workspace_files`）、`仅插入` 不回车、圆形实心发送按钮（经 bracketed-paste 消毒与 `40ms` 提交延迟）以及按 `Esc` 收起并归还焦点。
+   - **完整剪贴板套件**：支持拖选超过 `4px` 自动复制并给出右上角轻量「已复制」浮标（可在插件设置开关）、智能 `Ctrl/Cmd+C`（有选区复制，无选区发送 `SIGINT`）、`Ctrl+Shift+C/V`、有选区右键即复制、OSC 52 只写复制（`1 MiB` 上限，拒绝 `?` 读取探测）以及非 HTTPS 局域网下的 `execCommand` 回退（严格恢复原焦点）。
+   - **终端链接提取与一键端口转发**：从 `...` 菜单进入「提取链接」打开右侧 `<DetailDrawer>`（`UrlExtractorDrawer`），自动拼接被终端宽度软折行的多行 URL 并按最新优先去重；在远端节点识别到 `localhost` / `127.0.0.1` / `0.0.0.0` 端口且 `builtin:port-forward` 已启用时，提供「一键端口转发」直通本地。
+   - **零占位悬浮搜索、回底胶囊与可选桌面通知**：支持 `Ctrl/Cmd+Shift+F` 或 `...` 菜单呼出右上角磨砂搜索浮层（关闭时占 `0px`，显示 `当前 / 总数` 匹配计数、区分大小写 `Aa`、正则 `.*` 与正则错误提示）；向上回看历史时右下角自动浮现圆形回底按钮；桌面通知默认关闭，仅在用户主动开启后请求浏览器 `Notification` 权限，并在后台进入 `needs_attention` / 未读完成 / 收到 OSC 9/777/99 或 BEL 时提醒。
 4. **移动端工作流**：
-   - **四态互斥底部输入体系**：底部工具栏按服务端同步的 `mobileToolbarIds` 渲染常用键与自定义宏（点击设置打开 `drawer=toolbar` 抽屉拖拽/上下调序），并与 `SendBox`、内置三布局虚拟键盘（QWERTY / 符号 / F1–F12 功能键，含三态 Shift 与按键预览气泡）、2 列快捷宏面板保持严格四态互斥（`'none' | 'sendbox' | 'virtual-keyboard' | 'shortcut-deck'`）。
-   - **xterm 隐藏输入框硬锁与 GPU 视口平移**：打开内置虚拟键盘或快捷宏面板时硬锁 `.xterm-helper-textarea` 防止与系统输入法抢焦点；弹出系统软键盘或内置底部面板时冻结 `FitAddon`（绝不压缩远端 `tmux` 行数）并启用 GPU `translate3d` 平滑平移，同时支持单指惯性滚屏、380ms 长按呼出纯文本自由选区层与双指捏合缩放字号。
+   - **精准 7×2 等宽网格按键栏与三态互斥底部输入**：桌面细指针默认隐藏底部按键栏（可在 `...` 菜单开启），移动端自动展示 7×2 等宽网格（第 1 行 `Esc`/`Tab`/`S-Tab`/`Ctrl`（单点一次、350ms 双击锁定）/`^C`/`y+↵`/`内置键盘`；第 2 行四向连发箭头/`↵`/`快捷输入`/`自由选区`），右侧提供折叠/展开单行条按钮，底部预留充足安全区留白，并与 `SendBox`、内置三布局虚拟键盘（QWERTY / 符号 / F1–F12，含三态 Shift 与按键预览气泡）保持严格三态互斥（`'none' | 'sendbox' | 'virtual-keyboard'`）。
+   - **xterm 隐藏输入框硬锁与 GPU 视口平移**：打开内置虚拟键盘时硬锁 `.xterm-helper-textarea` 防止与系统输入法抢焦点；弹出系统软键盘或内置虚拟键盘时冻结 `FitAddon`（绝不压缩远端 `tmux` 行数）并启用 GPU `translate3d` 平滑平移，同时支持单指惯性滚屏、380ms 长按呼出纯文本自由选区层与双指捏合缩放字号。
 
 ### 2. CLI 与受管技能
 
@@ -53,10 +53,6 @@ helmx terminal read --id <termId> --grep "ERROR" --context-lines 3
 
 # 按关键词检索终端工作区文件（与 SendBox @ 补全同源）
 helmx terminal workspace-files --id <termId> --query actor --limit 15 --json
-
-# 读取或保存服务端同步的快捷宏与移动端工具栏偏好
-helmx terminal preferences --json
-helmx terminal preferences-save --mobile-toolbar-ids '["esc","tab","ctrl","ctrl-c","up","down","enter"]'
 
 # 关闭终端并销毁隔离 tmux 会话（节点离线则写入 closing 墓碑待重连补杀）
 helmx terminal close --id <termId>
@@ -92,7 +88,7 @@ helmx terminal close --id <termId>
 
 ## 动作、通道与 CLI 速查
 
-本插件不注册模型工具，共暴露 **17 个**公开 `ctx.action`（均设 `visibility: 'public'`、`exposeToPrompt: false`）与 **1 条**交互式 WS 通道 `attach`：
+本插件不注册模型工具，共暴露 **15 个**公开 `ctx.action`（均设 `visibility: 'public'`、`exposeToPrompt: false`）与 **1 条**交互式 WS 通道 `attach`：
 
 | 动作 | CLI 命令 | 幂等 | 说明 |
 | :--- | :--- | :---: | :--- |
@@ -110,27 +106,25 @@ helmx terminal close --id <termId>
 | `preset_delete` | `helmx terminal preset-delete --id <id>` | 否 | 删除自定义 Preset 或重置内置 Preset 覆写 |
 | `preset_models` | `helmx terminal preset-models --preset-id <id> [--node-id <id>] [--refresh]` | 是 | 列出指定 Preset 的静态推荐模型与节点实时 CLI 探测模型（`agy models`，120s 缓存） |
 | `list_workspace_files` | `helmx terminal workspace-files --id <id> [--query <q>] [--limit <n>]` | 是 | 检索终端工作目录内的文件候选（驱动 `SendBox` `@` 补全，受 `restrictToCwd` 守卫） |
-| `preferences_get` | `helmx terminal preferences` | 是 | 获取服务端同步的快捷宏（`keybindings`）与移动端工具栏编排（`mobileToolbarIds`） |
-| `preferences_save` | `helmx terminal preferences-save [--keybindings <json>] [--mobile-toolbar-ids <json>]` | 否 | 校验并保存服务端同步的快捷宏与移动端工具栏偏好（跨设备实时同步） |
 | `complete_terminals` | `helmx terminal complete` | 是 | 返回 `@` 补全器结构化 `ContextReference` 候选项 |
 
 ## 存储与停用语义
 
-- **分层存储**：`identity`（私有持久化 `ownerId`）、`sessions`（公开持久化终端目录，上限 `100`）、`presets`（公开持久化预设覆写，上限 `50`）、`preferences`（公开持久化快捷宏与移动端工具栏偏好，含内置 Agent 默认宏）、`summary`（瞬态轻量公开文档，仅含角标 3 标量与每终端 5 项离散状态，零高频时间戳）。
-- **设备本地视图态**：字号、侧栏折叠、划词自动复制、可选桌面通知开关与移动端当前展开的底部面板均经 `@helmx/ui` `usePersistedState` 按 `local`/`session` 分层管理，严禁直读写裸 `localStorage`。
+- **分层存储**：`identity`（私有持久化 `ownerId`）、`sessions`（公开持久化终端目录，上限 `100`）、`presets`（公开持久化预设覆写，上限 `50`）、`summary`（瞬态轻量公开文档，仅含角标 3 标量与每终端 5 项离散状态，零高频时间戳）。
+- **设备本地视图态**：字号、侧栏折叠、划词自动复制、可选桌面通知开关、底部按键栏显隐/展开态与移动端当前展开的底部面板均经 `@helmx/ui` `usePersistedState` 按 `local`/`session` 分层管理，严禁直读写裸 `localStorage`。
 - **两段式停用**：存在 `open` 终端、活跃浏览器 WS 连接或进行中的 `wait` 时，停用插件被 `inUse()` 拦下报 `409 plugin_in_use`；使用 `--force` 停用时，插件按确定性 5 步释放资源（中止 `wait` -> 撤销 Ticket 并以 `4009 plugin_stopped` 断开 WS -> 仅关闭 `tmux -C` 客户端管道，**绝不杀节点 `tmux` Server** -> 清理定时器与事件监听 -> 落盘文档）。停用后界面入口、动作、CLI 与受管技能 `terminal` 即时消失；重新启用后 `reconcile()` 无损接回存量 `tmux` 会话。
 
 ## 源码与测试入口
 
 | 模块 | 路径 |
 | :--- | :--- |
-| 插件入口、通道、17 动作、搜索与上下文解析 | `packages/plugins/src/terminal.ts` |
-| 契约、常量与 17 动作 JSON Schema | `packages/plugins/src/terminal/contracts.ts` |
+| 插件入口、通道、15 动作、搜索与上下文解析 | `packages/plugins/src/terminal.ts` |
+| 契约、常量与 15 动作 JSON Schema | `packages/plugins/src/terminal/contracts.ts` |
 | 单例 Actor、Manager 与模型探测缓存 | `packages/plugins/src/terminal/actor.ts` |
 | `tmux -C` 字节级协议解析与纯 argv 命令构建 | `packages/plugins/src/terminal/tmux-protocol.ts`、`tmux-commands.ts` |
-| 证据化三轴状态机、尾窗缓冲与 Preset/偏好/路径守卫 | `packages/plugins/src/terminal/state-machine.ts`、`ring-buffer.ts`、`presets.ts` |
+| 证据化三轴状态机、尾窗缓冲与 Preset/路径守卫 | `packages/plugins/src/terminal/state-machine.ts`、`ring-buffer.ts`、`presets.ts` |
 | 受管技能资产 | `packages/plugins/src/terminal/skill/SKILL.md` |
-| 桌面/移动端前端组件（视口、宏/SendBox/虚拟键盘/抽屉/剪贴板链接） | `packages/plugins/src/terminal/client/` |
+| 桌面/移动端前端组件（视口、SendBox/7×2 按键栏/虚拟键盘/抽屉/剪贴板链接） | `packages/plugins/src/terminal/client/` |
 | 测试 | `packages/plugins/test/terminal-core.test.ts`、`packages/plugins/test/terminal-client.test.tsx`、`packages/plugins/test/terminal-shortcuts-mobile.test.tsx`、`packages/hub/test/terminal-e2e.integration.test.ts` |
 
 ## 相关文档

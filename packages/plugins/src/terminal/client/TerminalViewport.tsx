@@ -1,30 +1,42 @@
 /**
- * Interactive Terminal Viewport (`TerminalViewport`) and native HTML `<pre>` Text Selection Overlay:
+ * Interactive Terminal Viewport (`TerminalViewport`), unified `...` `<DropdownMenu>`
+ * (`TerminalMoreMenu`), and native HTML `<pre>` Text Selection Overlay:
+ * - Zero duplicate header chrome (NO `.term-viewport-bar`; primary `screen.tsx` and
+ *   right-stage `workbench.tsx` each own a single unified header bar);
+ * - Zero-footprint floating overlays inside the canvas (frosted top-right Search Pill,
+ *   auto-fading Copied Pill, bottom-right Scroll-to-Bottom Pill only when scrolled up,
+ *   and zero-reflow floating desktop Composer-grade `SendBox`);
  * - Mounts xterm.js INSIDE the plugin root (zero `document.body` offscreen DOM);
  * - Enforces `active && !fitFrozen && width > 0 && height > 0` ResizeObserver guard via `XtermManager`;
  * - Syncs Quiet Surface light/dark CSS tokens with ±3 WebGL atlas isolation and public `clearTextureAtlas()`;
- * - Conversation-aligned calm status presentation (`resolveTerminalStatusPresentation`): ZERO green
- *   `运行中` badge and ZERO status dot for idle/unknown/read-exited terminals;
- * - Complete clipboard suite (copy-on-select >4px drag + inline copied badge, smart Ctrl/Cmd+C,
- *   Ctrl+Shift+C/V, headless right-click copy-if-selection, OSC 52 write-only, HTTP LAN fallback);
- * - Enhanced in-terminal SearchBar (`<SearchBox>` + match count + Case Sensitive + Regex toggles);
- * - Right-side `<DetailDrawer>` URL Extractor (`UrlExtractorDrawer`) with `builtin:port-forward` integration;
- * - Opt-in Desktop Notifications (permission requested ONLY on explicit user click);
- * - Touch inertia scrolling, 380ms long-press selection trigger, 2-finger pinch zoom, and GPU `translate3d`
- *   mobile viewport pan while mobile soft keyboard is open (`fitFrozen`).
+ * - Complete clipboard suite, URL Extractor `<DetailDrawer>`, opt-in Desktop Notifications,
+ *   touch inertia scrolling, 380ms long-press selection trigger, 2-finger pinch zoom, and
+ *   GPU `translate3d` mobile viewport pan while mobile soft keyboard is open (`fitFrozen`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './terminal-input.css'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import type { ContextReference } from '@helmx/protocol/browser'
 import {
-  Badge,
   Button,
   Callout,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  HelmxIcon,
   IconButton,
   SearchBox,
-  StatusLight,
-  Tooltip,
   usePersistedState,
 } from '@helmx/ui'
 import {
@@ -42,7 +54,9 @@ import {
   buildTerminalScreenTarget,
   parsePersistedBoolean,
   parsePersistedFontSize,
+  parsePersistedKeybarVisibility,
   resolveTerminalStatusPresentation,
+  type KeybarVisibilityOverride,
   type TerminalConnectionPhase,
   type TerminalListItem,
   type TerminalRuntimeDetail,
@@ -69,15 +83,204 @@ import {
   isDesktopNotificationSupported,
   type ExtractedTerminalUrl,
 } from './clipboard-links.ts'
-import { TERMINAL_INPUT_COPY } from './keybindings.ts'
+import type { CtrlModifierMode } from './keybindings.ts'
 import { MobileControls } from './MobileControls.tsx'
 import { SendBox } from './SendBox.tsx'
-import {
-  DesktopShortcutPopover,
-  KeybindingManagerDrawer,
-  MobileToolbarManagerDrawer,
-} from './ShortcutDrawers.tsx'
 import { UrlExtractorDrawer } from './UrlExtractorDrawer.tsx'
+
+export interface TerminalViewportUiState {
+  desktopSendBoxOpen: boolean
+  searchOpen: boolean
+  fontSize: number
+  desktopNotifications: boolean
+  keybarVisibility: KeybarVisibilityOverride
+  keybarChecked: boolean
+}
+
+export interface TerminalViewportController {
+  toggleSendBox: () => void
+  openSearch: () => void
+  closeSearch: () => void
+  openUrlExtractor: () => void
+  openSelectMode: () => void
+  adjustFontSize: (delta: number) => void
+  resetFontSize: () => void
+  redraw: () => void
+  toggleNotifications: () => Promise<void>
+  toggleKeybar: () => void
+  scrollToBottom: () => void
+}
+
+function detectMobileKeybarDefault(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  try {
+    return (
+      window.matchMedia('(max-width: 860px)').matches ||
+      window.matchMedia('(pointer: coarse)').matches
+    )
+  } catch {
+    return false
+  }
+}
+
+export interface TerminalMoreMenuProps {
+  terminal?: TerminalListItem
+  viewportState: TerminalViewportUiState
+  controllerRef: RefObject<TerminalViewportController | null>
+  inline?: boolean
+  onOpenPresets?: () => void
+  onOpenFullScreen?: () => void
+  onRestart?: () => void
+  onRequestClose?: () => void
+}
+
+export function TerminalMoreMenu({
+  terminal,
+  viewportState,
+  controllerRef,
+  inline,
+  onOpenPresets,
+  onOpenFullScreen,
+  onRestart,
+  onRequestClose,
+}: TerminalMoreMenuProps): ReactNode {
+  const locale = usePluginLocale()
+  const t = usePluginTranslator()
+
+  const status = useMemo(
+    () => (terminal ? resolveTerminalStatusPresentation(terminal, locale) : null),
+    [terminal, locale],
+  )
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <IconButton
+          variant="ghost"
+          size="sm"
+          icon="more-horizontal"
+          label={t(TERMINAL_COPY.moreActions)}
+          data-testid="terminal-more-menu-trigger"
+        />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        portalled
+        inline={inline}
+        className="term-more-menu"
+        data-testid="terminal-more-menu"
+      >
+        {terminal ? (
+          <>
+            <DropdownMenuLabel
+              className="term-more-menu-meta"
+              title={`${terminal.nodeId} · ${terminal.cwd}`}
+            >
+              <span className="term-more-menu-path mono">
+                {terminal.nodeId} · {terminal.cwd}
+              </span>
+              {status !== null && status.tone !== null ? (
+                <span className="term-more-menu-status">
+                  {status.badgeLabel ?? status.tooltip}
+                </span>
+              ) : null}
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              icon="search"
+              shortcut="Cmd+F"
+              onSelect={() => controllerRef.current?.openSearch()}
+            >
+              {t(TERMINAL_COPY.search)}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              icon="globe"
+              onSelect={() => controllerRef.current?.openUrlExtractor()}
+            >
+              {t(TERMINAL_COPY.extractLinks)}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              icon="copy"
+              onSelect={() => controllerRef.current?.openSelectMode()}
+            >
+              {t(TERMINAL_COPY.selectText)}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              icon="zoom-in"
+              trailing={`${viewportState.fontSize}px`}
+              disabled={viewportState.fontSize >= TERMINAL_MAX_FONT_SIZE}
+              onSelect={() => controllerRef.current?.adjustFontSize(1)}
+            >
+              {t(TERMINAL_COPY.fontSizeIncrease)}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              icon="zoom-out"
+              disabled={viewportState.fontSize <= TERMINAL_MIN_FONT_SIZE}
+              onSelect={() => controllerRef.current?.adjustFontSize(-1)}
+            >
+              {t(TERMINAL_COPY.fontSizeDecrease)}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              icon="rotate-ccw"
+              trailing={`${TERMINAL_DEFAULT_FONT_SIZE}px`}
+              disabled={viewportState.fontSize === TERMINAL_DEFAULT_FONT_SIZE}
+              onSelect={() => controllerRef.current?.resetFontSize()}
+            >
+              {t(TERMINAL_COPY.fontSizeReset)}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              icon="refresh-cw"
+              onSelect={() => controllerRef.current?.redraw()}
+            >
+              {t(TERMINAL_COPY.redraw)}
+            </DropdownMenuItem>
+            {onOpenPresets ? (
+              <DropdownMenuItem icon="sliders" onSelect={onOpenPresets}>
+                {t(TERMINAL_COPY.managePresets)}
+              </DropdownMenuItem>
+            ) : null}
+            {onOpenFullScreen ? (
+              <DropdownMenuItem icon="external-link" onSelect={onOpenFullScreen}>
+                {t(TERMINAL_COPY.openFullScreen)}
+              </DropdownMenuItem>
+            ) : null}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              icon={viewportState.desktopNotifications ? 'bell' : 'bell-off'}
+              checked={viewportState.desktopNotifications}
+              onSelect={() => void controllerRef.current?.toggleNotifications()}
+            >
+              {t(TERMINAL_COPY.desktopNotifications)}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              icon="keyboard"
+              checked={viewportState.keybarChecked}
+              onSelect={() => controllerRef.current?.toggleKeybar()}
+            >
+              {t(TERMINAL_COPY.showBottomKeybar)}
+            </DropdownMenuItem>
+            {onRestart || onRequestClose ? <DropdownMenuSeparator /> : null}
+            {onRestart ? (
+              <DropdownMenuItem icon="rotate-cw" onSelect={onRestart}>
+                {t(TERMINAL_COPY.restart)}
+              </DropdownMenuItem>
+            ) : null}
+            {onRequestClose ? (
+              <DropdownMenuItem icon="trash-2" danger onSelect={onRequestClose}>
+                {t(TERMINAL_COPY.closeTerminal)}
+              </DropdownMenuItem>
+            ) : null}
+          </>
+        ) : onOpenPresets ? (
+          <DropdownMenuItem icon="sliders" onSelect={onOpenPresets}>
+            {t(TERMINAL_COPY.managePresets)}
+          </DropdownMenuItem>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
 
 export interface TextSelectionOverlayProps {
   text: string
@@ -222,13 +425,12 @@ export interface TerminalViewportProps {
   compact?: boolean
   /** Render drawers inline (SSR / Happy-DOM tests). */
   inlineDrawer?: boolean
+  /** Optional imperative handle ref for parent topbar/menu controls. */
+  controllerRef?: RefObject<TerminalViewportController | null>
+  /** Notifies parent topbar whenever viewport UI state (SendBox/font/notifications/keybar) changes. */
+  onViewportStateChange?: (state: TerminalViewportUiState) => void
   onRuntimeUpdate?: (detail: TerminalRuntimeDetail) => void
   onRestart?: () => void
-  onRequestClose?: () => void
-  onSplitChanges?: () => void
-  onOpenFullScreen?: () => void
-  onOpenShortcutManager?: () => void
-  onOpenToolbarManager?: () => void
   /** Injectable test overrides for WS client & xterm constructors. */
   wsOptionsOverride?: Partial<TerminalWsClientOptions>
   xtermCtors?: XtermAddonConstructors
@@ -239,18 +441,14 @@ export function TerminalViewport({
   active,
   compact = false,
   inlineDrawer,
+  controllerRef,
+  onViewportStateChange,
   onRuntimeUpdate,
   onRestart,
-  onRequestClose,
-  onSplitChanges,
-  onOpenFullScreen,
-  onOpenShortcutManager,
-  onOpenToolbarManager,
   wsOptionsOverride,
   xtermCtors,
 }: TerminalViewportProps): ReactNode {
   const ctx = usePluginContext()
-  const locale = usePluginLocale()
   const t = usePluginTranslator()
   const profiles = useHostProfiles()
 
@@ -274,6 +472,14 @@ export function TerminalViewport({
       parse: parsePersistedBoolean,
     },
   )
+  const [keybarVisibility, setKeybarVisibility] = usePersistedState<KeybarVisibilityOverride>(
+    'terminal-keybar-visibility',
+    'auto',
+    {
+      tier: 'local',
+      parse: parsePersistedKeybarVisibility,
+    },
+  )
 
   const [connectionPhase, setConnectionPhase] = useState<TerminalConnectionPhase>('connecting')
   const [statusReason, setStatusReason] = useState<string | undefined>(undefined)
@@ -291,12 +497,14 @@ export function TerminalViewport({
   const [urlDrawerOpen, setUrlDrawerOpen] = useState(false)
   const [extractedUrls, setExtractedUrls] = useState<ExtractedTerminalUrl[]>([])
   const [copiedNotice, setCopiedNotice] = useState(false)
-  const [ctrlLatched, setCtrlLatched] = useState(false)
+  const [isAtBottom, setIsAtBottom] = useState(true)
+  const [ctrlMode, setCtrlMode] = useState<CtrlModifierMode>('off')
   const [desktopSendBoxOpen, setDesktopSendBoxOpen] = useState(false)
   const [mobileKeyboardOpen, setMobileKeyboardOpen] = useState(false)
   const [mobilePanelLocked, setMobilePanelLocked] = useState(false)
-  const [localShortcutDrawerOpen, setLocalShortcutDrawerOpen] = useState(false)
-  const [localToolbarDrawerOpen, setLocalToolbarDrawerOpen] = useState(false)
+  const [pageVisible, setPageVisible] = useState<boolean>(() =>
+    typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+  )
 
   const stageRef = useRef<HTMLDivElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -305,8 +513,8 @@ export function TerminalViewport({
   const panControllerRef = useRef<MobileViewportPanController | null>(null)
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const focusedRef = useRef(false)
-  const ctrlLatchedRef = useRef(ctrlLatched)
-  ctrlLatchedRef.current = ctrlLatched
+  const ctrlModeRef = useRef<CtrlModifierMode>(ctrlMode)
+  ctrlModeRef.current = ctrlMode
   const selectModeRef = useRef(selectMode)
   selectModeRef.current = selectMode
   const copyOnSelectRef = useRef(copyOnSelect)
@@ -323,6 +531,13 @@ export function TerminalViewport({
   fontSizeRef.current = fontSize
   const tRef = useRef(t)
   tRef.current = t
+
+  const keybarChecked =
+    keybarVisibility === 'show'
+      ? true
+      : keybarVisibility === 'hide'
+        ? false
+        : detectMobileKeybarDefault()
 
   const flashCopiedNotice = useCallback((): void => {
     setCopiedNotice(true)
@@ -342,10 +557,25 @@ export function TerminalViewport({
     }
   }, [])
 
+  const isViewportVisible = active && pageVisible
+  const isViewportVisibleRef = useRef(isViewportVisible)
+  isViewportVisibleRef.current = isViewportVisible
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return
+    const onVisibilityChange = (): void => {
+      setPageVisible(document.visibilityState === 'visible')
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [])
+
   const isForegroundFocused = useCallback((): boolean => {
     const docVisible =
       typeof document === 'undefined' ? true : document.visibilityState === 'visible'
-    return docVisible && activeRef.current && focusedRef.current
+    return docVisible && activeRef.current
   }, [])
 
   const fireDesktopAlert = useCallback(
@@ -374,6 +604,10 @@ export function TerminalViewport({
     },
     [setFontSize],
   )
+
+  const handleResetFontSize = useCallback((): void => {
+    setFontSize(TERMINAL_DEFAULT_FONT_SIZE)
+  }, [setFontSize])
 
   const handleOpenSelectMode = useCallback((): void => {
     const snapshot = managerRef.current?.extractBufferText(2000) ?? ''
@@ -432,9 +666,11 @@ export function TerminalViewport({
       ctors: xtermCtors,
       onData: (data) => {
         if (wsClient.isInputLocked) return
-        if (ctrlLatchedRef.current && data.length === 1) {
+        if (ctrlModeRef.current !== 'off' && data.length === 1) {
           wsClient.sendData(applyCtrlModifier(data))
-          setCtrlLatched(false)
+          if (ctrlModeRef.current === 'once') {
+            setCtrlMode('off')
+          }
           return
         }
         wsClient.sendData(data)
@@ -444,8 +680,11 @@ export function TerminalViewport({
       },
       onFocusChange: (focused) => {
         focusedRef.current = focused
-        // Focus clears unreadAttention ONLY on the server; never mutates agentSignal.kind.
-        wsClient.sendFocus(focused)
+        // Drive server focus from viewport visibility (active && pageVisible), NEVER textarea blur!
+        // Clicking topbar, SendBox, sidebar, or opening mobile virtual keyboard must NOT drop focus to false.
+        if (focused && isViewportVisibleRef.current) {
+          wsClient.sendFocus(true)
+        }
       },
       onClipboardCopy: () => {
         flashCopiedNotice()
@@ -482,6 +721,9 @@ export function TerminalViewport({
       onWriteParsed: () => {
         panControllerRef.current?.sync(true)
       },
+      onScrollPositionChange: (atBottom) => {
+        setIsAtBottom(atBottom)
+      },
     })
     managerRef.current = manager
     manager.mount(container)
@@ -516,11 +758,15 @@ export function TerminalViewport({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [terminal.id, compact])
 
-  // Sync active state (WebGL single-lease & ResizeObserver guard + focus clearing unreadAttention).
+  // Sync active state (WebGL single-lease & ResizeObserver guard).
   useEffect(() => {
     managerRef.current?.setActive(active)
-    wsClientRef.current?.sendFocus(active)
   }, [active])
+
+  // Sync server-side focus strictly from viewport visibility (`active && pageVisible`).
+  useEffect(() => {
+    wsClientRef.current?.sendFocus(isViewportVisible)
+  }, [isViewportVisible, terminal.id, compact])
 
   // Sync Quiet Surface theme changes live (public clearTextureAtlas + ±3 RGB offset).
   useEffect(() => {
@@ -677,6 +923,75 @@ export function TerminalViewport({
     }
   }, [desktopNotifications, setDesktopNotifications, ctx, t])
 
+  const handleToggleKeybar = useCallback((): void => {
+    setKeybarVisibility(keybarChecked ? 'hide' : 'show')
+  }, [keybarChecked, setKeybarVisibility])
+
+  const handleScrollToBottom = useCallback((): void => {
+    managerRef.current?.scrollToBottom()
+  }, [])
+
+  const handleToggleSendBox = useCallback((): void => {
+    setDesktopSendBoxOpen((prev) => {
+      if (prev) {
+        managerRef.current?.focus()
+      }
+      return !prev
+    })
+  }, [])
+
+  // Bind imperative controller handle & notify parent header of state updates.
+  useEffect(() => {
+    if (!controllerRef) return
+    controllerRef.current = {
+      toggleSendBox: handleToggleSendBox,
+      openSearch: () => setSearchOpen(true),
+      closeSearch: handleCloseSearch,
+      openUrlExtractor: handleOpenUrlDrawer,
+      openSelectMode: handleOpenSelectMode,
+      adjustFontSize: handleAdjustFontSize,
+      resetFontSize: handleResetFontSize,
+      redraw: handleRedraw,
+      toggleNotifications: handleToggleNotifications,
+      toggleKeybar: handleToggleKeybar,
+      scrollToBottom: handleScrollToBottom,
+    }
+    return () => {
+      if (controllerRef) controllerRef.current = null
+    }
+  }, [
+    controllerRef,
+    handleToggleSendBox,
+    handleCloseSearch,
+    handleOpenUrlDrawer,
+    handleOpenSelectMode,
+    handleAdjustFontSize,
+    handleResetFontSize,
+    handleRedraw,
+    handleToggleNotifications,
+    handleToggleKeybar,
+    handleScrollToBottom,
+  ])
+
+  useEffect(() => {
+    onViewportStateChange?.({
+      desktopSendBoxOpen,
+      searchOpen,
+      fontSize,
+      desktopNotifications,
+      keybarVisibility,
+      keybarChecked,
+    })
+  }, [
+    onViewportStateChange,
+    desktopSendBoxOpen,
+    searchOpen,
+    fontSize,
+    desktopNotifications,
+    keybarVisibility,
+    keybarChecked,
+  ])
+
   const handleAskHelmx = useCallback(
     (selectedText: string): void => {
       const trimmed = selectedText.trim()
@@ -711,16 +1026,6 @@ export function TerminalViewport({
 
   const getXterm = useCallback(() => managerRef.current?.getTerminal() ?? null, [])
 
-  const handleOpenShortcutManager = useCallback((): void => {
-    if (onOpenShortcutManager) onOpenShortcutManager()
-    else setLocalShortcutDrawerOpen(true)
-  }, [onOpenShortcutManager])
-
-  const handleOpenToolbarManager = useCallback((): void => {
-    if (onOpenToolbarManager) onOpenToolbarManager()
-    else setLocalToolbarDrawerOpen(true)
-  }, [onOpenToolbarManager])
-
   const inputLocked =
     connectionPhase === 'reconnecting' ||
     connectionPhase === 'connecting' ||
@@ -729,11 +1034,6 @@ export function TerminalViewport({
 
   const isNodeRestarting =
     connectionPhase === 'reconnecting' && statusReason === 'node_restarting'
-
-  const status = useMemo(
-    () => resolveTerminalStatusPresentation(terminal, locale),
-    [terminal, locale],
-  )
 
   const searchCountLabel = useMemo(() => {
     if (searchQuery === '') return ''
@@ -755,230 +1055,6 @@ export function TerminalViewport({
       data-terminal-id={terminal.id}
       data-input-locked={inputLocked ? 'true' : 'false'}
     >
-      {/* Compact domain status & action header (calm when idle: ZERO dot & ZERO running badge) */}
-      <div className="term-viewport-bar">
-        <div className="term-viewport-meta">
-          {status.tone !== null ? (
-            <StatusLight
-              tone={status.tone}
-              label={status.badgeLabel ?? status.tooltip}
-              title={status.tooltip}
-            />
-          ) : null}
-          <span className="term-viewport-title" title={terminal.title}>
-            {terminal.title}
-          </span>
-          {status.badgeLabel !== undefined && status.badgeTone !== undefined ? (
-            <Tooltip content={status.tooltip}>
-              <Badge tone={status.badgeTone}>{status.badgeLabel}</Badge>
-            </Tooltip>
-          ) : null}
-          {copiedNotice ? (
-            <Badge tone="ok" icon="check" data-testid="terminal-copied-indicator">
-              {t(TERMINAL_COPY.copied)}
-            </Badge>
-          ) : null}
-          {!compact && terminal.cwd ? (
-            <span className="term-viewport-cwd mono" title={terminal.cwd}>
-              {terminal.nodeId} · {terminal.cwd}
-            </span>
-          ) : null}
-        </div>
-
-        <div className="term-viewport-actions">
-          <IconButton
-            variant="ghost"
-            size="sm"
-            icon="zoom-out"
-            label={`${t(TERMINAL_COPY.fontSize)} -`}
-            disabled={fontSize <= TERMINAL_MIN_FONT_SIZE}
-            onClick={() => handleAdjustFontSize(-1)}
-          />
-          <IconButton
-            variant="ghost"
-            size="sm"
-            icon="zoom-in"
-            label={`${t(TERMINAL_COPY.fontSize)} +`}
-            disabled={fontSize >= TERMINAL_MAX_FONT_SIZE}
-            onClick={() => handleAdjustFontSize(1)}
-          />
-          <IconButton
-            variant={desktopSendBoxOpen ? 'secondary' : 'ghost'}
-            size="sm"
-            icon="message-square"
-            active={desktopSendBoxOpen}
-            aria-pressed={desktopSendBoxOpen}
-            label={t(TERMINAL_INPUT_COPY.toggleSendBox)}
-            data-testid="terminal-desktop-sendbox-toggle"
-            onClick={() => setDesktopSendBoxOpen((prev) => !prev)}
-          />
-          <DesktopShortcutPopover
-            disabled={inputLocked}
-            onSendSequence={handleSendMobileSequence}
-            onOpenManager={handleOpenShortcutManager}
-          />
-          <IconButton
-            variant={searchOpen ? 'secondary' : 'ghost'}
-            size="sm"
-            icon="search"
-            active={searchOpen}
-            label={t(TERMINAL_COPY.search)}
-            onClick={() => {
-              if (searchOpen) handleCloseSearch()
-              else setSearchOpen(true)
-            }}
-          />
-          <IconButton
-            variant={urlDrawerOpen ? 'secondary' : 'ghost'}
-            size="sm"
-            icon="globe"
-            active={urlDrawerOpen}
-            label={t(TERMINAL_COPY.extractLinks)}
-            onClick={handleOpenUrlDrawer}
-          />
-          <IconButton
-            variant={desktopNotifications ? 'secondary' : 'ghost'}
-            size="sm"
-            icon={desktopNotifications ? 'bell' : 'bell-off'}
-            active={desktopNotifications}
-            aria-pressed={desktopNotifications}
-            label={t(TERMINAL_COPY.desktopNotifications)}
-            onClick={() => void handleToggleNotifications()}
-          />
-          <Button
-            variant="secondary"
-            size="sm"
-            icon="refresh-cw"
-            onClick={handleRedraw}
-          >
-            <span className="pane-action-label">{t(TERMINAL_COPY.redraw)}</span>
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            icon="copy"
-            onClick={handleOpenSelectMode}
-          >
-            <span className="pane-action-label">{t(TERMINAL_COPY.selectText)}</span>
-          </Button>
-          {onSplitChanges ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="file-diff"
-              onClick={onSplitChanges}
-            >
-              <span className="pane-action-label">{t(TERMINAL_COPY.splitChanges)}</span>
-            </Button>
-          ) : null}
-          {onOpenFullScreen ? (
-            <IconButton
-              variant="ghost"
-              size="sm"
-              icon="external-link"
-              label={t(TERMINAL_COPY.openFullScreen)}
-              onClick={onOpenFullScreen}
-            />
-          ) : null}
-          {terminal.processState === 'exited' && onRestart ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="rotate-cw"
-              onClick={onRestart}
-            >
-              <span className="pane-action-label">{t(TERMINAL_COPY.restart)}</span>
-            </Button>
-          ) : null}
-          {onRequestClose ? (
-            <IconButton
-              variant="ghost"
-              size="sm"
-              icon="trash-2"
-              label={t(TERMINAL_COPY.closeTerminal)}
-              onClick={onRequestClose}
-            />
-          ) : null}
-        </div>
-      </div>
-
-      {/* Enhanced in-terminal search bar (match count + Aa + .* + prev/next) */}
-      {searchOpen ? (
-        <div className="term-search-bar" data-testid="terminal-search-bar">
-          <div className="term-search-input">
-            <SearchBox
-              size="sm"
-              surface="default"
-              value={searchQuery}
-              placeholder={t(TERMINAL_COPY.searchPlaceholder)}
-              onChange={(next) => {
-                setSearchQuery(next)
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  runSearch(e.shiftKey ? 'prev' : 'next', searchQuery, false)
-                } else if (e.key === 'Escape') {
-                  e.preventDefault()
-                  handleCloseSearch()
-                }
-              }}
-            />
-          </div>
-          {searchCountLabel !== '' ? (
-            <span
-              className={`term-search-count mono${searchRegexError || searchMatch.resultCount === 0 ? ' term-search-count--warn' : ''}`}
-              data-testid="terminal-search-count"
-            >
-              {searchCountLabel}
-            </span>
-          ) : null}
-          <Button
-            variant={searchCaseSensitive ? 'secondary' : 'ghost'}
-            size="sm"
-            aria-pressed={searchCaseSensitive}
-            title={t(TERMINAL_COPY.caseSensitive)}
-            aria-label={t(TERMINAL_COPY.caseSensitive)}
-            onClick={() => setSearchCaseSensitive((prev) => !prev)}
-          >
-            <span className="mono">Aa</span>
-          </Button>
-          <Button
-            variant={searchRegex ? 'secondary' : 'ghost'}
-            size="sm"
-            aria-pressed={searchRegex}
-            title={t(TERMINAL_COPY.regexMode)}
-            aria-label={t(TERMINAL_COPY.regexMode)}
-            onClick={() => setSearchRegex((prev) => !prev)}
-          >
-            <span className="mono">.*</span>
-          </Button>
-          <IconButton
-            variant="ghost"
-            size="sm"
-            icon="chevron-up"
-            label={t(TERMINAL_COPY.prevMatch)}
-            disabled={searchQuery === '' || searchRegexError}
-            onClick={() => runSearch('prev', searchQuery, false)}
-          />
-          <IconButton
-            variant="ghost"
-            size="sm"
-            icon="chevron-down"
-            label={t(TERMINAL_COPY.nextMatch)}
-            disabled={searchQuery === '' || searchRegexError}
-            onClick={() => runSearch('next', searchQuery, false)}
-          />
-          <IconButton
-            variant="ghost"
-            size="sm"
-            icon="x"
-            label={t(TERMINAL_COPY.cancel)}
-            onClick={handleCloseSearch}
-          />
-        </div>
-      ) : null}
-
       {/* Honest status banners (node restarting / reconnecting / offline / exited) */}
       {connectionPhase === 'reconnecting' ? (
         <div className="term-banner-wrap" data-testid="terminal-reconnecting-banner">
@@ -1021,7 +1097,7 @@ export function TerminalViewport({
         </div>
       ) : null}
 
-      {/* Main xterm canvas mount (strictly inside plugin root; never document.body) */}
+      {/* Edge-to-edge xterm canvas + zero-footprint floating overlays */}
       <div className="term-canvas-host">
         <div
           ref={containerRef}
@@ -1031,6 +1107,128 @@ export function TerminalViewport({
             if (!selectMode) managerRef.current?.focus()
           }}
         />
+
+        {/* Floating Top-Right Search Pill (0px height when closed) */}
+        {searchOpen ? (
+          <div className="term-search-pill" data-testid="terminal-search-bar">
+            <div className="term-search-pill-input">
+              <SearchBox
+                size="sm"
+                surface="frameless"
+                value={searchQuery}
+                placeholder={t(TERMINAL_COPY.searchPlaceholder)}
+                onChange={(next) => {
+                  setSearchQuery(next)
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    runSearch(e.shiftKey ? 'prev' : 'next', searchQuery, false)
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault()
+                    handleCloseSearch()
+                  }
+                }}
+              />
+            </div>
+            {searchCountLabel !== '' ? (
+              <span
+                className={`term-search-count mono${searchRegexError || searchMatch.resultCount === 0 ? ' term-search-count--warn' : ''}`}
+                data-testid="terminal-search-count"
+              >
+                {searchCountLabel}
+              </span>
+            ) : null}
+            <Button
+              variant={searchCaseSensitive ? 'secondary' : 'ghost'}
+              size="xs"
+              aria-pressed={searchCaseSensitive}
+              title={t(TERMINAL_COPY.caseSensitive)}
+              aria-label={t(TERMINAL_COPY.caseSensitive)}
+              onClick={() => setSearchCaseSensitive((prev) => !prev)}
+            >
+              <span className="mono">Aa</span>
+            </Button>
+            <Button
+              variant={searchRegex ? 'secondary' : 'ghost'}
+              size="xs"
+              aria-pressed={searchRegex}
+              title={t(TERMINAL_COPY.regexMode)}
+              aria-label={t(TERMINAL_COPY.regexMode)}
+              onClick={() => setSearchRegex((prev) => !prev)}
+            >
+              <span className="mono">.*</span>
+            </Button>
+            <IconButton
+              variant="ghost"
+              size="xs"
+              icon="chevron-up"
+              label={t(TERMINAL_COPY.prevMatch)}
+              disabled={searchQuery === '' || searchRegexError}
+              onClick={() => runSearch('prev', searchQuery, false)}
+            />
+            <IconButton
+              variant="ghost"
+              size="xs"
+              icon="chevron-down"
+              label={t(TERMINAL_COPY.nextMatch)}
+              disabled={searchQuery === '' || searchRegexError}
+              onClick={() => runSearch('next', searchQuery, false)}
+            />
+            <IconButton
+              variant="ghost"
+              size="xs"
+              icon="x"
+              label={t(TERMINAL_COPY.cancel)}
+              onClick={handleCloseSearch}
+            />
+          </div>
+        ) : null}
+
+        {/* Floating Top-Right Subtle Copied Pill (1.5s auto-fade, zero layout shift) */}
+        {copiedNotice ? (
+          <div
+            className={`term-copied-pill${searchOpen ? ' term-copied-pill--below-search' : ''}`}
+            role="status"
+            data-testid="terminal-copied-indicator"
+          >
+            <HelmxIcon name="check" size={12} />
+            <span>{t(TERMINAL_COPY.copied)}</span>
+          </div>
+        ) : null}
+
+        {/* Floating Bottom-Right Scroll-to-Bottom Pill (ONLY visible when scrolled away from bottom) */}
+        {!isAtBottom && !selectMode ? (
+          <button
+            type="button"
+            className={`term-scroll-bottom-pill${desktopSendBoxOpen ? ' term-scroll-bottom-pill--above-sendbox' : ''}`}
+            aria-label={t(TERMINAL_COPY.scrollToBottom)}
+            title={t(TERMINAL_COPY.scrollToBottom)}
+            data-testid="terminal-scroll-bottom-pill"
+            onPointerDown={(e) => e.preventDefault()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleScrollToBottom}
+          >
+            <HelmxIcon name="arrow-down" size={14} />
+          </button>
+        ) : null}
+
+        {/* Zero-Reflow Floating Desktop Composer-Grade SendBox */}
+        {desktopSendBoxOpen && !selectMode ? (
+          <SendBox
+            mode="desktop"
+            terminalId={terminal.id}
+            disabled={inputLocked}
+            getXterm={getXterm}
+            onSendSequence={handleSendMobileSequence}
+            onClose={() => {
+              setDesktopSendBoxOpen(false)
+              managerRef.current?.focus()
+            }}
+            autoFocus
+          />
+        ) : null}
+
         {selectMode ? (
           <TextSelectionOverlay
             text={selectSnapshot}
@@ -1041,36 +1239,17 @@ export function TerminalViewport({
         ) : null}
       </div>
 
-      {/* Desktop collapsible quick-input SendBox with @ workspace file completion */}
-      {desktopSendBoxOpen ? (
-        <SendBox
-          mode="desktop"
-          terminalId={terminal.id}
-          disabled={inputLocked}
-          getXterm={getXterm}
-          onSendSequence={handleSendMobileSequence}
-          onClose={() => {
-            setDesktopSendBoxOpen(false)
-            managerRef.current?.focus()
-          }}
-          autoFocus
-        />
-      ) : null}
-
-      {/* Ergonomic mobile keybar & optional built-in virtual keyboard */}
+      {/* Precision 7x2 mobile keybar & optional built-in virtual keyboard (auto-hidden on desktop) */}
       <MobileControls
         disabled={inputLocked}
+        visibility={keybarVisibility}
         terminalId={terminal.id}
-        ctrlLatched={ctrlLatched}
-        onCtrlLatchedChange={setCtrlLatched}
+        ctrlMode={ctrlMode}
+        onCtrlModeChange={setCtrlMode}
         getXterm={getXterm}
         onPanelOpenChange={setMobilePanelLocked}
         onSendSequence={handleSendMobileSequence}
-        onScrollBottom={() => managerRef.current?.scrollToBottom()}
         onOpenSelectMode={handleOpenSelectMode}
-        onOpenShortcutManager={handleOpenShortcutManager}
-        onOpenToolbarManager={handleOpenToolbarManager}
-        inlineDrawer={inlineDrawer}
       />
 
       {/* Right-side URL Extractor DetailDrawer */}
@@ -1082,22 +1261,6 @@ export function TerminalViewport({
         onClose={() => setUrlDrawerOpen(false)}
         onRefresh={() => setExtractedUrls(managerRef.current?.extractUrls() ?? [])}
       />
-
-      {!onOpenShortcutManager && localShortcutDrawerOpen ? (
-        <KeybindingManagerDrawer
-          open={localShortcutDrawerOpen}
-          inline={inlineDrawer}
-          onClose={() => setLocalShortcutDrawerOpen(false)}
-        />
-      ) : null}
-
-      {!onOpenToolbarManager && localToolbarDrawerOpen ? (
-        <MobileToolbarManagerDrawer
-          open={localToolbarDrawerOpen}
-          inline={inlineDrawer}
-          onClose={() => setLocalToolbarDrawerOpen(false)}
-        />
-      ) : null}
     </div>
   )
 }

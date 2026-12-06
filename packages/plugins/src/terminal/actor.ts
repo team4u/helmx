@@ -29,7 +29,6 @@ import {
   DEFAULT_READ_CONTEXT_LINES,
   DEFAULT_READ_LINES,
   DEFAULT_TERMINAL_COLS,
-  DEFAULT_TERMINAL_PREFERENCES_DOC,
   DEFAULT_TERMINAL_ROWS,
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_CLIENT_BUFFERED_BYTES,
@@ -66,7 +65,6 @@ import {
   type TerminalCompletionItem,
   type TerminalDetailedRuntime,
   type TerminalIdentityDoc,
-  type TerminalPreferencesDoc,
   type TerminalPreset,
   type TerminalPresetModelItem,
   type TerminalPresetModelOption,
@@ -86,21 +84,18 @@ import {
   type TerminalWaitTarget,
 } from './contracts.js'
 import {
-  applyPreferencesSave,
   assertCreateAllowedByScope,
   assertTerminalAccessAllowedByScope,
   deletePresetFromDoc,
   filterTerminalsByScope,
   injectModelFlagArgs,
   mergePresets,
-  normalizePreferencesDoc,
   savePresetInDoc,
   validateCommandAndArgs,
   validateEnvMap,
   validateTerminalModel,
   validateTerminalTitle,
   type PresetSaveInput,
-  type TerminalPreferencesSaveInput,
   type TerminalScopeGuardContext,
 } from './presets.js'
 import { TerminalRingBuffer, stripAnsiAndControl } from './ring-buffer.js'
@@ -410,6 +405,8 @@ export class TerminalActor {
   #screenInspectInFlight = false
   #screenInspectThrottleTimer: ReturnType<typeof setTimeout> | undefined
   #screenInspectSettleTimer: ReturnType<typeof setTimeout> | undefined
+  #pendingIdleRecheckTimer: ReturnType<typeof setTimeout> | undefined
+  readonly #pendingIdleRecheckMs: number
   #sendRecheckTimer: ReturnType<typeof setTimeout> | undefined
   #runtimeProbeSeq = 0
   #lastProbedForeground: string | undefined
@@ -420,6 +417,10 @@ export class TerminalActor {
     this.#provider = options.provider
     this.#statusStrategy = options.preset?.statusStrategy ?? 'shell'
     this.#resizeDebounceMs = options.resizeDebounceMs ?? RESIZE_DEBOUNCE_MS
+    this.#pendingIdleRecheckMs =
+      options.pendingIdleMs !== undefined && options.pendingIdleMs > 0 && options.pendingIdleMs < 250
+        ? Math.max(15, Math.floor(options.pendingIdleMs / 2))
+        : 250
     this.#now = options.timers?.now ?? (() => Date.now())
     this.#onStateChange = options.onStateChange
     this.#onClientCountChange = options.onClientCountChange
@@ -439,6 +440,13 @@ export class TerminalActor {
         this.#broadcastRuntime()
         this.#notifyWaiters()
         this.#onStateChange(this, discreteChanged)
+      },
+      onPendingIdleChange: (active) => {
+        if (active) {
+          this.#schedulePendingIdleRecheck()
+        } else {
+          this.#clearPendingIdleRecheck()
+        }
       },
     })
   }
@@ -1460,7 +1468,7 @@ export class TerminalActor {
 
         // 4. Transition to live streaming
         client.phase = 'live'
-        this.#sendJsonToClient(client, { type: 'seq', seq: this.#seq })
+        this.#sendJsonToClient(client, { type: 'seq', seq: this.#seq, sync: true })
         this.#sendJsonToClient(client, { type: 'status', phase: 'ready' })
         this.#sendJsonToClient(client, { type: 'runtime', detail: this.getDetailedRuntime() })
       } catch {
@@ -1532,8 +1540,13 @@ export class TerminalActor {
         if (typeof msg.focused === 'boolean') {
           client.focused = msg.focused
           this.#syncFocusedCount()
-          // `window-size latest`: when a client regains focus with known dimensions, re-apply its size.
-          if (msg.focused && client.cols !== undefined && client.rows !== undefined) {
+          // `window-size latest`: only emit `refresh-client -C` when dimensions actually changed.
+          if (
+            msg.focused &&
+            client.cols !== undefined &&
+            client.rows !== undefined &&
+            (client.cols !== this.#cols || client.rows !== this.#rows)
+          ) {
             this.scheduleResize(client.cols, client.rows)
           }
         }
@@ -1548,6 +1561,9 @@ export class TerminalActor {
         if (this.#pipe === undefined) {
           void this.attach().catch(() => undefined)
         }
+        break
+      case 'ping':
+        this.#sendJsonToClient(client, { type: 'pong' })
         break
     }
   }
@@ -1635,10 +1651,36 @@ export class TerminalActor {
       clearTimeout(this.#screenInspectSettleTimer)
       this.#screenInspectSettleTimer = undefined
     }
+    this.#clearPendingIdleRecheck()
     if (this.#sendRecheckTimer !== undefined) {
       clearTimeout(this.#sendRecheckTimer)
       this.#sendRecheckTimer = undefined
     }
+  }
+
+  #clearPendingIdleRecheck(): void {
+    if (this.#pendingIdleRecheckTimer !== undefined) {
+      clearTimeout(this.#pendingIdleRecheckTimer)
+      this.#pendingIdleRecheckTimer = undefined
+    }
+  }
+
+  #schedulePendingIdleRecheck(): void {
+    if (this.#disposed || this.#pipe === undefined) return
+    if (!this.#stateMachine.isPendingIdleActive()) {
+      this.#clearPendingIdleRecheck()
+      return
+    }
+    if (this.#pendingIdleRecheckTimer !== undefined) return
+    this.#pendingIdleRecheckTimer = setTimeout(() => {
+      this.#pendingIdleRecheckTimer = undefined
+      if (this.#disposed || this.#pipe === undefined) return
+      if (!this.#stateMachine.isPendingIdleActive()) return
+      if (this.#shouldInspectScreen()) {
+        void this.#inspectScreen().catch(() => undefined)
+      }
+    }, this.#pendingIdleRecheckMs)
+    this.#pendingIdleRecheckTimer.unref?.()
   }
 
   #shouldInspectScreen(): boolean {
@@ -1703,8 +1745,9 @@ export class TerminalActor {
     this.#lastScreenInspectAt = this.#now()
     const target = this.#paneId ?? this.#session.tmuxSessionName
     try {
+      // Capture full visible pane (0..pane_height-1) matching herdr's `whole_recent` scan.
       const res = await this.#sendControlCommand(
-        buildControlCapturePaneCommand(target, { ansi: false, startLine: -20 }),
+        buildControlCapturePaneCommand(target, { ansi: false }),
       )
       if (!this.#disposed) {
         this.#stateMachine.onScreenCapture(res.lines)
@@ -1712,6 +1755,12 @@ export class TerminalActor {
       }
     } finally {
       this.#screenInspectInFlight = false
+      // Continue active 250ms re-checks ONLY while PendingIdle is awaiting confirmation; zero polling when settled!
+      if (!this.#disposed && this.#stateMachine.isPendingIdleActive()) {
+        this.#schedulePendingIdleRecheck()
+      } else {
+        this.#clearPendingIdleRecheck()
+      }
     }
   }
 
@@ -1832,7 +1881,6 @@ export interface TerminalManagerOptions {
   sessionsDoc: TerminalDocStore<TerminalSessionsDoc>
   presetsDoc: TerminalDocStore<TerminalPresetsDoc>
   summaryDoc: TerminalDocStore<TerminalSummaryDoc>
-  preferencesDoc?: TerminalDocStore<TerminalPreferencesDoc>
   debounceMs?: number
   pendingIdleMs?: number
   sendGraceMs?: number
@@ -1914,7 +1962,6 @@ export class TerminalManager {
   readonly #sessionsDoc: TerminalDocStore<TerminalSessionsDoc>
   readonly #presetsDoc: TerminalDocStore<TerminalPresetsDoc>
   readonly #summaryDoc: TerminalDocStore<TerminalSummaryDoc>
-  readonly #preferencesDoc: TerminalDocStore<TerminalPreferencesDoc>
   readonly #debounceMs?: number
   readonly #pendingIdleMs?: number
   readonly #sendGraceMs?: number
@@ -1951,16 +1998,6 @@ export class TerminalManager {
     this.#sessionsDoc = options.sessionsDoc
     this.#presetsDoc = options.presetsDoc
     this.#summaryDoc = options.summaryDoc
-    let fallbackPrefs: TerminalPreferencesDoc = normalizePreferencesDoc(
-      DEFAULT_TERMINAL_PREFERENCES_DOC,
-    )
-    this.#preferencesDoc = options.preferencesDoc ?? {
-      get: () => fallbackPrefs,
-      set: (v) => {
-        fallbackPrefs = v
-      },
-      flush: async () => undefined,
-    }
     this.#debounceMs = options.debounceMs
     this.#pendingIdleMs = options.pendingIdleMs
     this.#sendGraceMs = options.sendGraceMs
@@ -3188,21 +3225,6 @@ export class TerminalManager {
     return session
   }
 
-  /** 16. `preferences_get` */
-  preferencesGet(): TerminalPreferencesDoc {
-    return normalizePreferencesDoc(this.#preferencesDoc.get())
-  }
-
-  /** 17. `preferences_save` */
-  async preferencesSave(input: TerminalPreferencesSaveInput): Promise<TerminalPreferencesDoc> {
-    return this.#locks.enqueue('__preferences_doc__', async () => {
-      const next = applyPreferencesSave(this.#preferencesDoc.get(), input, this.#now())
-      this.#preferencesDoc.set(next)
-      await this.#preferencesDoc.flush()
-      return normalizePreferencesDoc(next)
-    })
-  }
-
   // -------------------------------------------------------------------------
   // Reconcile, nodeBusyReason, inUse, and deterministic 5-step stop()
   // -------------------------------------------------------------------------
@@ -3413,7 +3435,6 @@ export class TerminalManager {
     await Promise.all([
       this.#sessionsDoc.flush(),
       this.#presetsDoc.flush(),
-      this.#preferencesDoc.flush(),
     ])
   }
 

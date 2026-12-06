@@ -1,16 +1,17 @@
 /**
  * Full-screen Terminal Workspace (`screen:builtin:terminal/workspace`):
- * - `<Screen layout="full-bleed" sidebar={...}>` + `useScreenTabHost()` flattening individual
- *   terminals (`?id=...`) into top-level `WorkspaceTabBar` when `multiDocHosted === true`;
+ * - Single unified 46px `<Screen layout="full-bleed">` topbar (ZERO `.term-viewport-bar`):
+ *   Desktop (`> 680px`): `[SendBox]` + `[Split Diff]` (when `builtin:changes` active) + `[...]` + `[+ 新建终端]`;
+ *   Mobile (`<= 680px`): `[...]` + `[+]` (plus host `[N]` tab count), giving the title 200+ px of calm space;
  * - Sidebar grouped by compute node with 3-axis status indicator (`processState`, `agentSignal`,
  *   `unreadAttention`) and `<SearchBox surface="subtle" size="sm">`;
  * - Right-side `520~560px` `<DetailDrawer>` for creating terminals and managing CLI presets;
- * - One-click split-to-`builtin:changes` button and `<ConfirmDialog danger />` for terminal close.
+ * - `<ConfirmDialog danger />` for terminal close and `<ModalDialog>` for rename.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './xterm.css'
 import './terminal.css'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
   Badge,
@@ -41,11 +42,11 @@ import {
   usePluginLocale,
   usePluginTranslator,
   usePlugins,
-  useScreenDrawer,
   useScreenParams,
 } from '@helmx/plugin-client'
 import {
   TERMINAL_COPY,
+  TERMINAL_DEFAULT_FONT_SIZE,
   TERMINAL_PRESETS_DOC,
   TERMINAL_SESSIONS_DOC,
   TERMINAL_SUMMARY_DOC,
@@ -65,16 +66,30 @@ import {
   type TerminalPreset,
   type TerminalRuntimeDetail,
 } from './types.ts'
+import { TERMINAL_INPUT_COPY } from './keybindings.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
-import { TerminalViewport } from './TerminalViewport.tsx'
+import {
+  TerminalMoreMenu,
+  TerminalViewport,
+  type TerminalViewportController,
+  type TerminalViewportUiState,
+} from './TerminalViewport.tsx'
 import { CreateTerminalDrawer, PresetManagerDrawer } from './TerminalDrawers.tsx'
-import { KeybindingManagerDrawer, MobileToolbarManagerDrawer } from './ShortcutDrawers.tsx'
 
 export interface TerminalWorkspaceScreenProps extends Partial<ScreenProps> {
   inlineDrawer?: boolean
   wsOptionsOverride?: Partial<TerminalWsClientOptions>
   xtermCtors?: XtermAddonConstructors
+}
+
+const DEFAULT_VIEWPORT_UI_STATE: TerminalViewportUiState = {
+  desktopSendBoxOpen: false,
+  searchOpen: false,
+  fontSize: TERMINAL_DEFAULT_FONT_SIZE,
+  desktopNotifications: false,
+  keybarVisibility: 'auto',
+  keybarChecked: false,
 }
 
 interface SidebarListProps {
@@ -328,14 +343,10 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const [renamingItem, setRenamingItem] = useState<TerminalListItem | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [renaming, setRenaming] = useState(false)
-
-  const managedDrawer = useScreenDrawer({
-    param: 'drawer',
-    hasItem: (id) => id === 'shortcuts' || id === 'toolbar',
-    ...(screenScope === null && props.setParams !== undefined
-      ? { scope: { params: props.params ?? {}, setParams: props.setParams } }
-      : {}),
-  })
+  const [viewportState, setViewportState] = useState<TerminalViewportUiState>(
+    DEFAULT_VIEWPORT_UI_STATE,
+  )
+  const viewportControllerRef = useRef<TerminalViewportController | null>(null)
 
   const [collapsedNodes, setCollapsedNodes] = usePersistedState<Record<string, boolean>>(
     'sidebar-collapsed-nodes',
@@ -365,25 +376,13 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     return map
   }, [nodes, t])
 
-  // Sync standalone deep-link ?drawer=shortcuts|toolbar when unhosted without setParams
-  const unhostedInitialDrawer =
-    screenScope === null && props.setParams === undefined ? params['drawer'] : undefined
-  useEffect(() => {
-    if (unhostedInitialDrawer === 'shortcuts' || unhostedInitialDrawer === 'toolbar') {
-      managedDrawer.openItem(unhostedInitialDrawer)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [unhostedInitialDrawer])
-
   // Sync deep-link query params (?create=1, ?presets=1, ?attention=next, ?node=...)
   useEffect(() => {
     if (params['create'] === '1') {
-      managedDrawer.close()
       setCreateDrawerNodeId(params['node'])
       setCreateDrawerOpen(true)
       updateParams({ create: undefined, node: undefined })
     } else if (params['presets'] === '1') {
-      managedDrawer.close()
       setPresetsDrawerOpen(true)
       updateParams({ presets: undefined })
     } else if (params['attention'] === 'next') {
@@ -517,7 +516,6 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       onRequestClose={(item) => setPendingCloseItem(item)}
       onOpenCreate={(nodeId) => {
         setSidebarPopoverOpen(false)
-        managedDrawer.close()
         setCreateDrawerNodeId(nodeId)
         setCreateDrawerOpen(true)
       }}
@@ -545,14 +543,20 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     })
   }, [tabHost.multiDocHosted, terminals, presets, locale])
 
+  // Single unified 46px topbar actions: ZERO `node · cwd` text in `.pane-actions`.
+  // Desktop (> 680px): [SendBox] + [Split Diff]? + [...] + [+ New Terminal]
+  // Mobile (<= 680px): [...] + [+]
   const topbarActions = (
     <>
       {!sidebarHosted ? (
         <Popover open={sidebarPopoverOpen} onOpenChange={setSidebarPopoverOpen}>
           <PopoverTrigger asChild>
-            <Button variant="secondary" size="sm" icon="list-tree">
-              <span className="pane-action-label">{t(TERMINAL_COPY.screenTitle)}</span>
-            </Button>
+            <IconButton
+              variant="ghost"
+              size="sm"
+              icon="list-tree"
+              label={t(TERMINAL_COPY.screenTitle)}
+            />
           </PopoverTrigger>
           <PopoverPortal>
             <PopoverContent align="end" className="term-sidebar-popover">
@@ -561,23 +565,48 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           </PopoverPortal>
         </Popover>
       ) : null}
-      <Button
-        variant="secondary"
-        size="sm"
-        icon="sliders"
-        onClick={() => {
-          managedDrawer.close()
-          setPresetsDrawerOpen(true)
-        }}
-      >
-        <span className="pane-action-label">{t(TERMINAL_COPY.presets)}</span>
-      </Button>
+      {activeTerminal ? (
+        <>
+          <IconButton
+            variant="ghost"
+            size="sm"
+            icon="message-square"
+            active={viewportState.desktopSendBoxOpen}
+            aria-pressed={viewportState.desktopSendBoxOpen}
+            label={t(TERMINAL_INPUT_COPY.toggleSendBox)}
+            className="term-topbar-desktop-only"
+            data-testid="terminal-desktop-sendbox-toggle"
+            onClick={() => viewportControllerRef.current?.toggleSendBox()}
+          />
+          {changesPluginActive ? (
+            <IconButton
+              variant="ghost"
+              size="sm"
+              icon="file-diff"
+              label={t(TERMINAL_COPY.splitChanges)}
+              className="term-topbar-desktop-only"
+              data-testid="terminal-split-changes-btn"
+              onClick={() =>
+                ctx.openSplitScreen(buildChangesSplitTarget(activeTerminal.conversationId))
+              }
+            />
+          ) : null}
+        </>
+      ) : null}
+      <TerminalMoreMenu
+        terminal={activeTerminal}
+        viewportState={viewportState}
+        controllerRef={viewportControllerRef}
+        inline={props.inlineDrawer}
+        onOpenPresets={() => setPresetsDrawerOpen(true)}
+        onRestart={activeTerminal ? () => void handleRestart(activeTerminal) : undefined}
+        onRequestClose={activeTerminal ? () => setPendingCloseItem(activeTerminal) : undefined}
+      />
       <Button
         variant="primary"
         size="sm"
         icon="plus"
         onClick={() => {
-          managedDrawer.close()
           setCreateDrawerNodeId(undefined)
           setCreateDrawerOpen(true)
         }}
@@ -641,25 +670,10 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
               terminal={activeTerminal}
               active={tabHost.active}
               inlineDrawer={props.inlineDrawer}
+              controllerRef={viewportControllerRef}
+              onViewportStateChange={setViewportState}
               onRuntimeUpdate={handleRuntimeUpdate}
               onRestart={() => void handleRestart(activeTerminal)}
-              onRequestClose={() => setPendingCloseItem(activeTerminal)}
-              onSplitChanges={
-                changesPluginActive
-                  ? () =>
-                      ctx.openSplitScreen(buildChangesSplitTarget(activeTerminal.conversationId))
-                  : undefined
-              }
-              onOpenShortcutManager={() => {
-                setCreateDrawerOpen(false)
-                setPresetsDrawerOpen(false)
-                managedDrawer.openItem('shortcuts')
-              }}
-              onOpenToolbarManager={() => {
-                setCreateDrawerOpen(false)
-                setPresetsDrawerOpen(false)
-                managedDrawer.openItem('toolbar')
-              }}
               wsOptionsOverride={props.wsOptionsOverride}
               xtermCtors={props.xtermCtors}
             />
@@ -723,18 +737,6 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           inline={props.inlineDrawer}
           presets={presets}
           onClose={() => setPresetsDrawerOpen(false)}
-        />
-
-        <KeybindingManagerDrawer
-          open={managedDrawer.itemId === 'shortcuts'}
-          inline={props.inlineDrawer}
-          onClose={() => managedDrawer.close()}
-        />
-
-        <MobileToolbarManagerDrawer
-          open={managedDrawer.itemId === 'toolbar'}
-          inline={props.inlineDrawer}
-          onClose={() => managedDrawer.close()}
         />
 
         <ConfirmDialog

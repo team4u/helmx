@@ -9,6 +9,7 @@ import ArrowDownToLine from 'lucide-react/icons/arrow-down-to-line'
 import ArrowLeft from 'lucide-react/icons/arrow-left'
 import ArrowRight from 'lucide-react/icons/arrow-right'
 import ArrowUp from 'lucide-react/icons/arrow-up'
+import AtSign from 'lucide-react/icons/at-sign'
 import Bell from 'lucide-react/icons/bell'
 import BellOff from 'lucide-react/icons/bell-off'
 import BookOpen from 'lucide-react/icons/book-open'
@@ -51,6 +52,7 @@ import HardDrive from 'lucide-react/icons/hard-drive'
 import Home from 'lucide-react/icons/home'
 import Info from 'lucide-react/icons/info'
 import Key from 'lucide-react/icons/key'
+import Keyboard from 'lucide-react/icons/keyboard'
 import Laptop from 'lucide-react/icons/laptop'
 import Layers from 'lucide-react/icons/layers'
 import LayoutGrid from 'lucide-react/icons/layout-grid'
@@ -170,6 +172,8 @@ export type HelmxIconName =
   | 'wrench'
   | 'zap'
   | 'key'
+  | 'keyboard'
+  | 'at-sign'
   | 'lock'
   | 'layers'
   | 'loader'
@@ -283,6 +287,8 @@ const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   wrench: Wrench,
   zap: Zap,
   key: Key,
+  keyboard: Keyboard,
+  'at-sign': AtSign,
   lock: Lock,
   layers: Layers,
   loader: Loader2,

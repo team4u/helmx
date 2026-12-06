@@ -294,6 +294,7 @@ export interface XtermManagerOptions {
   onSearchResults?: (result: SearchResultsSnapshot) => void
   onOscNotification?: (payload: TerminalNotificationPayload) => void
   onWriteParsed?: () => void
+  onScrollPositionChange?: (isAtBottom: boolean) => void
   ctors?: XtermAddonConstructors
 }
 
@@ -308,6 +309,7 @@ export class XtermManager {
   private readonly onResizeCb?: (cols: number, rows: number) => void
   private readonly onFocusChangeCb?: (focused: boolean) => void
   private readonly onClipboardCopyCb?: (text: string) => void
+  private readonly onScrollPositionChangeCb?: (isAtBottom: boolean) => void
 
   private webglAddon: WebglAddon | null = null
   private webglRestoreTimer: ReturnType<typeof setTimeout> | null = null
@@ -319,6 +321,7 @@ export class XtermManager {
   private fitFrozen = false
   private copyOnSelectEnabled: boolean
   private disposed = false
+  private lastIsAtBottom = true
   private lastEmittedSize: { cols: number; rows: number } | null = null
   private readonly disposables: Array<{ dispose(): void }> = []
   private containerCleanups: Array<() => void> = []
@@ -331,6 +334,7 @@ export class XtermManager {
     this.onResizeCb = options.onResize
     this.onFocusChangeCb = options.onFocusChange
     this.onClipboardCopyCb = options.onClipboardCopy
+    this.onScrollPositionChangeCb = options.onScrollPositionChange
 
     const TerminalCtor = options.ctors?.TerminalCtor ?? DefaultTerminalCtor()
     const FitCtor = options.ctors?.FitAddonCtor ?? DefaultFitAddonCtor()
@@ -341,6 +345,7 @@ export class XtermManager {
     this.terminal = new TerminalCtor({
       fontSize: options.fontSize,
       fontFamily: resolveTerminalFontFamily(),
+      lineHeight: 1.25,
       theme: buildXtermTheme(options.theme),
       cursorBlink: true,
       scrollback: 5000,
@@ -371,8 +376,20 @@ export class XtermManager {
     if (options.onBell) {
       this.disposables.push(this.terminal.onBell(options.onBell))
     }
-    if (options.onWriteParsed && typeof this.terminal.onWriteParsed === 'function') {
-      this.disposables.push(this.terminal.onWriteParsed(options.onWriteParsed))
+    if (typeof this.terminal.onScroll === 'function') {
+      this.disposables.push(
+        this.terminal.onScroll(() => {
+          this.emitScrollPositionIfChanged()
+        }),
+      )
+    }
+    if (typeof this.terminal.onWriteParsed === 'function') {
+      this.disposables.push(
+        this.terminal.onWriteParsed(() => {
+          options.onWriteParsed?.()
+          this.emitScrollPositionIfChanged()
+        }),
+      )
     }
 
     if (
@@ -656,10 +673,27 @@ export class XtermManager {
     }
   }
 
+  isAtBottom(): boolean {
+    if (this.disposed) return true
+    const buf = this.terminal.buffer?.active
+    if (!buf) return true
+    return buf.viewportY >= buf.baseY
+  }
+
+  private emitScrollPositionIfChanged(): void {
+    if (this.disposed || !this.onScrollPositionChangeCb) return
+    const atBottom = this.isAtBottom()
+    if (atBottom !== this.lastIsAtBottom) {
+      this.lastIsAtBottom = atBottom
+      this.onScrollPositionChangeCb(atBottom)
+    }
+  }
+
   scrollToBottom(): void {
     if (this.disposed) return
     try {
       this.terminal.scrollToBottom()
+      this.emitScrollPositionIfChanged()
     } catch {
       /* ignore */
     }

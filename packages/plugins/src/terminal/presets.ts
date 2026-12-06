@@ -11,27 +11,16 @@ import {
 } from '@helmx/protocol'
 import { hasControlChar } from '../shared-helpers.js'
 import {
-  DEFAULT_MOBILE_TOOLBAR_IDS,
-  DEFAULT_TERMINAL_KEYBINDINGS,
   ENV_KEY_PATTERN,
   MAX_ARGS_COUNT,
   MAX_ARG_LENGTH,
   MAX_COMMAND_LENGTH,
   MAX_ENV_ENTRIES,
   MAX_ENV_VALUE_LENGTH,
-  MAX_KEYBINDINGS,
-  MAX_KEYBINDING_STEPS,
-  MAX_MOBILE_TOOLBAR_IDS,
   MAX_PRESETS,
-  MAX_STEP_DELAY_MS,
-  MAX_STEP_TEXT_LENGTH,
   MAX_TITLE_LENGTH,
   MODEL_ID_PATTERN,
   RESERVED_ENV_KEYS,
-  isAllowedNamedKey,
-  type TerminalKeybinding,
-  type TerminalKeybindingStep,
-  type TerminalPreferencesDoc,
   type TerminalPreset,
   type TerminalPresetModelOption,
   type TerminalPresetsDoc,
@@ -42,8 +31,6 @@ import {
 const PRESET_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
 const PROBE_BINARY_PATTERN = /^[A-Za-z0-9._-]{1,64}$/
 const MODEL_FLAG_PATTERN = /^--?[A-Za-z0-9][A-Za-z0-9-]{0,31}$/
-const KEYBINDING_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,63}$/
-const MOBILE_TOOLBAR_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,79}$/
 const MAX_PRESET_MODELS = 64
 const STATUS_STRATEGIES: ReadonlySet<string> = new Set([
   'shell',
@@ -578,238 +565,6 @@ export function deletePresetFromDoc(
   }
 
   throw new HelmxError('not_found', `Preset '${id}' not found`, 404, { id })
-}
-
-// ---------------------------------------------------------------------------
-// Server-synced preferences validation & sanitization
-// ---------------------------------------------------------------------------
-
-export interface TerminalPreferencesSaveInput {
-  keybindings?: TerminalKeybinding[]
-  mobileToolbarIds?: string[]
-}
-
-function cloneKeybinding(kb: TerminalKeybinding): TerminalKeybinding {
-  return {
-    id: kb.id,
-    label: kb.label,
-    steps: kb.steps.map((s) => ({
-      kind: s.kind,
-      value: s.value,
-      ...(s.delayMs !== undefined ? { delayMs: s.delayMs } : {}),
-    })),
-    ...(kb.showInDesktop !== undefined ? { showInDesktop: kb.showInDesktop } : {}),
-    ...(kb.builtin !== undefined ? { builtin: kb.builtin } : {}),
-  }
-}
-
-export function normalizePreferencesDoc(
-  raw: TerminalPreferencesDoc | undefined,
-): TerminalPreferencesDoc {
-  const keybindings =
-    Array.isArray(raw?.keybindings) && raw.keybindings.length > 0
-      ? raw.keybindings.map(cloneKeybinding)
-      : Array.isArray(raw?.keybindings)
-        ? []
-        : DEFAULT_TERMINAL_KEYBINDINGS.map(cloneKeybinding)
-  const mobileToolbarIds = Array.isArray(raw?.mobileToolbarIds)
-    ? [...raw.mobileToolbarIds]
-    : [...DEFAULT_MOBILE_TOOLBAR_IDS]
-  const updatedAt = typeof raw?.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0
-  return { keybindings, mobileToolbarIds, updatedAt }
-}
-
-function validateKeybindingStep(raw: TerminalKeybindingStep, index: number): TerminalKeybindingStep {
-  if (raw === null || typeof raw !== 'object') {
-    throw new HelmxError('validation_error', `steps[${index}] must be an object`, 400)
-  }
-  const { kind, value, delayMs } = raw
-  if (kind !== 'key' && kind !== 'text' && kind !== 'delay' && kind !== 'raw') {
-    throw new HelmxError(
-      'validation_error',
-      `steps[${index}].kind must be one of key, text, delay, raw`,
-      400,
-    )
-  }
-  if (typeof value !== 'string') {
-    throw new HelmxError('validation_error', `steps[${index}].value must be a string`, 400)
-  }
-
-  if (kind === 'key') {
-    if (!isAllowedNamedKey(value)) {
-      throw new HelmxError(
-        'validation_error',
-        `steps[${index}].value '${value}' is not in the allowed named-key allowlist`,
-        400,
-        { key: value },
-      )
-    }
-    return { kind: 'key', value }
-  }
-
-  if (kind === 'delay') {
-    if (
-      typeof delayMs !== 'number' ||
-      !Number.isFinite(delayMs) ||
-      !Number.isInteger(delayMs) ||
-      delayMs < 0 ||
-      delayMs > MAX_STEP_DELAY_MS
-    ) {
-      throw new HelmxError(
-        'validation_error',
-        `steps[${index}].delayMs must be an integer between 0 and ${MAX_STEP_DELAY_MS}`,
-        400,
-      )
-    }
-    return { kind: 'delay', value: '', delayMs }
-  }
-
-  // `text` or `raw`
-  if (value.length === 0 || value.length > MAX_STEP_TEXT_LENGTH) {
-    throw new HelmxError(
-      'validation_error',
-      `steps[${index}].value must be 1..${MAX_STEP_TEXT_LENGTH} characters`,
-      400,
-    )
-  }
-  if (value.includes('\0')) {
-    throw new HelmxError('validation_error', `steps[${index}].value must not contain NUL bytes`, 400)
-  }
-  if (delayMs !== undefined) {
-    if (
-      typeof delayMs !== 'number' ||
-      !Number.isFinite(delayMs) ||
-      !Number.isInteger(delayMs) ||
-      delayMs < 0 ||
-      delayMs > MAX_STEP_DELAY_MS
-    ) {
-      throw new HelmxError(
-        'validation_error',
-        `steps[${index}].delayMs must be an integer between 0 and ${MAX_STEP_DELAY_MS}`,
-        400,
-      )
-    }
-    return { kind, value, delayMs }
-  }
-  return { kind, value }
-}
-
-export function validateKeybindingsList(raw: readonly TerminalKeybinding[]): TerminalKeybinding[] {
-  if (!Array.isArray(raw)) {
-    throw new HelmxError('validation_error', 'keybindings must be an array', 400)
-  }
-  if (raw.length > MAX_KEYBINDINGS) {
-    throw new HelmxError(
-      'validation_error',
-      `keybindings exceeds maximum count of ${MAX_KEYBINDINGS}`,
-      400,
-    )
-  }
-
-  const seenIds = new Set<string>()
-  const result: TerminalKeybinding[] = []
-  for (let i = 0; i < raw.length; i += 1) {
-    const item = raw[i]
-    if (item === null || typeof item !== 'object') {
-      throw new HelmxError('validation_error', `keybindings[${i}] must be an object`, 400)
-    }
-    if (typeof item.id !== 'string' || !KEYBINDING_ID_PATTERN.test(item.id.trim())) {
-      throw new HelmxError(
-        'validation_error',
-        `Invalid keybinding id '${String(item.id)}'`,
-        400,
-      )
-    }
-    const id = item.id.trim()
-    if (seenIds.has(id)) {
-      throw new HelmxError('validation_error', `Duplicate keybinding id '${id}'`, 400, { id })
-    }
-    seenIds.add(id)
-
-    if (typeof item.label !== 'string') {
-      throw new HelmxError('validation_error', `keybindings[${i}].label must be a string`, 400)
-    }
-    const label = item.label.trim()
-    if (label.length === 0 || label.length > 64 || hasControlChar(label)) {
-      throw new HelmxError(
-        'validation_error',
-        `keybindings[${i}].label must be 1..64 printable characters`,
-        400,
-      )
-    }
-
-    if (!Array.isArray(item.steps) || item.steps.length === 0 || item.steps.length > MAX_KEYBINDING_STEPS) {
-      throw new HelmxError(
-        'validation_error',
-        `keybindings[${i}].steps must contain 1..${MAX_KEYBINDING_STEPS} steps`,
-        400,
-      )
-    }
-    const steps = item.steps.map((s: TerminalKeybindingStep, idx: number) =>
-      validateKeybindingStep(s, idx),
-    )
-    const showInDesktop =
-      typeof item.showInDesktop === 'boolean' ? item.showInDesktop : undefined
-    const builtin = typeof item.builtin === 'boolean' ? item.builtin : undefined
-
-    result.push({
-      id,
-      label,
-      steps,
-      ...(showInDesktop !== undefined ? { showInDesktop } : {}),
-      ...(builtin !== undefined ? { builtin } : {}),
-    })
-  }
-  return result
-}
-
-export function validateMobileToolbarIds(raw: readonly string[]): string[] {
-  if (!Array.isArray(raw)) {
-    throw new HelmxError('validation_error', 'mobileToolbarIds must be an array of strings', 400)
-  }
-  if (raw.length > MAX_MOBILE_TOOLBAR_IDS) {
-    throw new HelmxError(
-      'validation_error',
-      `mobileToolbarIds exceeds maximum count of ${MAX_MOBILE_TOOLBAR_IDS}`,
-      400,
-    )
-  }
-  const seen = new Set<string>()
-  const result: string[] = []
-  for (let i = 0; i < raw.length; i += 1) {
-    const entry = raw[i]
-    if (typeof entry !== 'string' || !MOBILE_TOOLBAR_ID_PATTERN.test(entry.trim())) {
-      throw new HelmxError(
-        'validation_error',
-        `Invalid mobileToolbarIds[${i}] value '${String(entry)}'`,
-        400,
-      )
-    }
-    const id = entry.trim()
-    if (seen.has(id)) continue
-    seen.add(id)
-    result.push(id)
-  }
-  return result
-}
-
-export function applyPreferencesSave(
-  current: TerminalPreferencesDoc | undefined,
-  input: TerminalPreferencesSaveInput,
-  nowMs: number,
-): TerminalPreferencesDoc {
-  const base = normalizePreferencesDoc(current)
-  const keybindings =
-    input.keybindings !== undefined ? validateKeybindingsList(input.keybindings) : base.keybindings
-  const mobileToolbarIds =
-    input.mobileToolbarIds !== undefined
-      ? validateMobileToolbarIds(input.mobileToolbarIds)
-      : base.mobileToolbarIds
-  return {
-    keybindings,
-    mobileToolbarIds,
-    updatedAt: nowMs,
-  }
 }
 
 // ---------------------------------------------------------------------------

@@ -1,7 +1,13 @@
 /**
- * Unit & Happy-DOM tests for upgraded `builtin:terminal` input, multi-step macro keybindings,
- * 4-level mutually exclusive mobile panels with `.xterm-helper-textarea` hard lock,
- * 3-layout virtual keyboard, SendBox `@` workspace file completion, and right-side `<DetailDrawer>` managers.
+ * Unit & Happy-DOM tests for `builtin:terminal` Quiet Surface input suite:
+ * - Precision 7x2 mobile keybar (`data-expanded="true"`), Ctrl single-tap (`once`) &
+ *   double-tap (`locked`), `y+↵` 40ms send, standard `Keyboard` icon, collapse toggle;
+ * - Strict 3-level mutual exclusion (`none` / `sendbox` / `virtual-keyboard`) with
+ *   `.xterm-helper-textarea` hard lock (`readOnly=true`, `inputMode='none'`, `blur()`);
+ * - 3-layout virtual keyboard (`abc` / `123` / `sym` + `fn`), 3-state Shift, Backspace repeat,
+ *   slide-off cancel;
+ * - Composer-grade floating desktop & mobile `SendBox` (`@` button + restrained mentions popover,
+ *   circular `arrow-up` Send button, `Escape` dismissal, bracketed-paste sanitization & 40ms delay).
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -39,28 +45,15 @@ registerHooks({
 
 const { TERMINAL_PLUGIN_ID } = await import('../src/terminal/client/types.ts')
 const {
-  ALLOWED_NAMED_KEYS,
-  DEFAULT_AGENT_KEYBINDINGS,
-  DEFAULT_MOBILE_TOOLBAR_IDS,
-  TERMINAL_PREFERENCES_DOC,
   applyAtMentionSelection,
-  createKeybindingRunner,
   dispatchSendBoxText,
-  encodeNamedKeyToAnsi,
   extractAtMentionContext,
-  keyboardEventToKeyStep,
-  parsePreferencesDoc,
   sanitizeBracketedPasteText,
   syncXtermTextareaMobileLock,
 } = await import('../src/terminal/client/keybindings.ts')
 const { MobileVirtualKeyboard } = await import('../src/terminal/client/MobileVirtualKeyboard.tsx')
 const { MobileControls } = await import('../src/terminal/client/MobileControls.tsx')
 const { SendBox } = await import('../src/terminal/client/SendBox.tsx')
-const {
-  DesktopShortcutPopover,
-  KeybindingManagerDrawer,
-  MobileToolbarManagerDrawer,
-} = await import('../src/terminal/client/ShortcutDrawers.tsx')
 
 const TIMEOUT = { timeout: 60_000 } as const
 const EMOJI_RE =
@@ -237,7 +230,7 @@ function setNativeControlValue(
   el.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
-describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
+describe('builtin:terminal precision 7x2 mobile keybar, virtual keyboard & Composer SendBox', () => {
   afterEach(() => {
     resetHappyDom()
   }, { timeout: 60_000 })
@@ -264,7 +257,6 @@ describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
       },
     }
 
-    // Lock: readOnly=true, inputMode='none', aria-disabled='true', blurred
     syncXtermTextareaMobileLock(fakeTerm, true)
     assert.equal(ta.readOnly, true)
     assert.equal(ta.getAttribute('inputmode'), 'none')
@@ -273,7 +265,6 @@ describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
     assert.equal(taBlurCalls, 1)
     assert.equal(termBlurCalls, 1)
 
-    // Unlock: restored readOnly=false, inputMode='text', aria-disabled removed
     syncXtermTextareaMobileLock(fakeTerm, false)
     assert.equal(ta.readOnly, false)
     assert.equal(ta.inputMode, 'text')
@@ -282,7 +273,7 @@ describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
     ta.remove()
   })
 
-  test('MobileControls enforces 4-level mutual exclusion and locks/unlocks xterm textarea', TIMEOUT, async () => {
+  test('MobileControls renders precision 7x2 grid (14 cells), Ctrl single/double-tap lock, y+Enter 40ms send, collapse toggle, and 3-level mutual exclusion with xterm lock', TIMEOUT, async () => {
     ensureHappyDom({ react: React })
     const ta = document.createElement('textarea')
     ta.className = 'xterm-helper-textarea'
@@ -298,35 +289,16 @@ describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
     }
     const sent: string[] = []
     const lockTransitions: boolean[] = []
+    let selectOpened = 0
 
-    const customPrefs = {
-      keybindings: [
-        ...DEFAULT_AGENT_KEYBINDINGS,
-        {
-          id: 'custom-status',
-          label: 'git status',
-          steps: [
-            { kind: 'text', value: 'git status' },
-            { kind: 'key', value: 'Enter' },
-          ],
-          showInDesktop: true,
-        },
-      ],
-      mobileToolbarIds: [...DEFAULT_MOBILE_TOOLBAR_IDS, 'kb:custom-status'],
-      updatedAt: 1000,
-    }
-
-    const harness = createHarness({
-      locale: 'zh-CN',
-      docs: {
-        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PREFERENCES_DOC}`]: customPrefs,
-      },
-    })
-
+    const harness = createHarness({ locale: 'zh-CN' })
     const mounted = await mountInHost(
       React.createElement(MobileControls, {
         terminalId: 'term-1',
         onSendSequence: (s) => sent.push(s),
+        onOpenSelectMode: () => {
+          selectOpened += 1
+        },
         getXterm: () => fakeTerm,
         onPanelOpenChange: (locked) => lockTransitions.push(locked),
       }),
@@ -338,64 +310,120 @@ describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
       assert.ok(root !== null)
       assert.equal(EMOJI_RE.test(root.textContent ?? ''), false)
       assert.equal(root.getAttribute('data-active-panel'), 'none')
+      assert.equal(root.getAttribute('data-expanded'), 'true')
       assert.equal(ta.readOnly, false)
 
-      // Custom macro from server preferences doc appears in toolbar
-      const customBtn = [...root.querySelectorAll('button')].find(
-        (b) => b.textContent === 'git status',
-      )
-      assert.ok(customBtn !== undefined)
+      // Precision 7x2 grid has exactly 14 equal-width cells
+      const keysWrap = root.querySelector('[data-testid="terminal-mobile-keybar-keys"]')
+      assert.ok(keysWrap !== null)
+      assert.ok(keysWrap.classList.contains('term-mobile-keybar-keys--grid'))
+      const cells = [...keysWrap.querySelectorAll('button.term-keycap')]
+      assert.equal(cells.length, 14)
 
-      // 1. Open Virtual Keyboard -> hard locks textarea + notifies onPanelOpenChange(true)
-      const vkToggle = root.querySelector('button[aria-label="内置键盘"]') as HTMLButtonElement | null
+      // Collapse toggle switches to single-row scroll strip and back
+      const collapseBtn = root.querySelector(
+        '[data-testid="terminal-keybar-collapse-toggle"]',
+      ) as HTMLButtonElement | null
+      assert.ok(collapseBtn !== null)
+      assert.equal(collapseBtn.getAttribute('aria-expanded'), 'true')
+      await act(async () => {
+        collapseBtn.click()
+      })
+      assert.equal(root.getAttribute('data-expanded'), 'false')
+      assert.ok(keysWrap.classList.contains('term-mobile-keybar-keys--scroll'))
+      await act(async () => {
+        collapseBtn.click()
+      })
+      assert.equal(root.getAttribute('data-expanded'), 'true')
+
+      // y+↵ sends 'y', waits 40ms, then sends '\r'
+      const yesEnterBtn = root.querySelector(
+        '[data-testid="terminal-keybar-yes-enter"]',
+      ) as HTMLButtonElement | null
+      assert.ok(yesEnterBtn !== null)
+      await act(async () => {
+        yesEnterBtn.click()
+      })
+      assert.deepEqual(sent, ['y'])
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 60))
+      })
+      assert.deepEqual(sent, ['y', '\r'])
+      sent.length = 0
+
+      // Select button invokes onOpenSelectMode
+      const selectBtn = root.querySelector(
+        '[data-testid="terminal-keybar-select-btn"]',
+      ) as HTMLButtonElement | null
+      assert.ok(selectBtn !== null)
+      await act(async () => {
+        selectBtn.click()
+      })
+      assert.equal(selectOpened, 1)
+
+      // 1. Open Virtual Keyboard -> hard locks textarea + renders standard Keyboard icon
+      const vkToggle = root.querySelector(
+        '[data-testid="terminal-keybar-vk-toggle"]',
+      ) as HTMLButtonElement | null
       assert.ok(vkToggle !== null)
+      assert.ok(vkToggle.querySelector('svg') !== null)
       await act(async () => {
         vkToggle.click()
       })
       assert.equal(root.getAttribute('data-active-panel'), 'virtual-keyboard')
       assert.ok(mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]') !== null)
-      assert.ok(mounted.container.querySelector('[data-testid="terminal-shortcut-deck"]') === null)
       assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox"]') === null)
       assert.equal(ta.readOnly, true)
       assert.equal(ta.inputMode, 'none')
       assert.ok(termBlurred >= 1)
       assert.deepEqual(lockTransitions, [true])
 
-      // 2. Switch directly to Shortcut Deck -> VK closes, deck opens, textarea stays locked
-      const deckToggle = root.querySelector(
-        'button[aria-label="快捷宏面板"]',
+      // Ctrl single-tap -> 'once'; double-tap within 350ms -> 'locked' with bottom lock bar
+      const ctrlBtn = root.querySelector(
+        '[data-testid="terminal-keybar-ctrl"]',
       ) as HTMLButtonElement | null
-      assert.ok(deckToggle !== null)
-      await act(async () => {
-        deckToggle.click()
-      })
-      assert.equal(root.getAttribute('data-active-panel'), 'shortcut-deck')
-      assert.ok(mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]') === null)
-      assert.ok(mounted.container.querySelector('[data-testid="terminal-shortcut-deck"]') !== null)
-      assert.equal(ta.readOnly, true)
-      assert.equal(ta.inputMode, 'none')
+      assert.ok(ctrlBtn !== null)
+      assert.equal(ctrlBtn.getAttribute('data-ctrl-mode'), 'off')
 
-      // Trigger Shift+Tab macro from shortcut deck -> sends \x1b[Z
-      const deck = mounted.container.querySelector('[data-testid="terminal-shortcut-deck"]')!
-      const shiftTabBtn = [...deck.querySelectorAll('button')].find((b) =>
-        (b.textContent ?? '').includes('Shift+Tab'),
-      )
-      assert.ok(shiftTabBtn !== undefined)
       await act(async () => {
-        shiftTabBtn.click()
+        ctrlBtn.click()
       })
-      assert.ok(sent.includes('\x1b[Z'))
+      assert.equal(ctrlBtn.getAttribute('data-ctrl-mode'), 'once')
+      assert.ok(ctrlBtn.querySelector('.term-keycap-lock-bar') === null)
 
-      // 3. Switch to SendBox -> unlocks xterm textarea, notifies onPanelOpenChange(false), closes deck
+      // Quick second tap locks Ctrl
+      await act(async () => {
+        ctrlBtn.click()
+      })
+      assert.equal(ctrlBtn.getAttribute('data-ctrl-mode'), 'locked')
+      assert.ok(ctrlBtn.querySelector('.term-keycap-lock-bar') !== null)
+
+      // Locked Ctrl persists across multiple keystrokes in Virtual Keyboard
+      const vk = mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]')!
+      const keyA = [...vk.querySelectorAll('button')].find((b) => b.textContent === 'a')!
+      const keyC = [...vk.querySelectorAll('button')].find((b) => b.textContent === 'c')!
+      await act(async () => {
+        keyA.click()
+        keyC.click()
+      })
+      assert.deepEqual(sent, ['\x01', '\x03'])
+      assert.equal(ctrlBtn.getAttribute('data-ctrl-mode'), 'locked')
+
+      // Tap locked Ctrl -> returns to 'off'
+      await act(async () => {
+        ctrlBtn.click()
+      })
+      assert.equal(ctrlBtn.getAttribute('data-ctrl-mode'), 'off')
+
+      // 2. Switch directly to SendBox -> closes VK, unlocks xterm textarea, notifies onPanelOpenChange(false)
       const sendBoxToggle = root.querySelector(
-        'button[aria-label="快捷输入"]',
+        '[data-testid="terminal-keybar-sendbox-toggle"]',
       ) as HTMLButtonElement | null
       assert.ok(sendBoxToggle !== null)
       await act(async () => {
         sendBoxToggle.click()
       })
       assert.equal(root.getAttribute('data-active-panel'), 'sendbox')
-      assert.ok(mounted.container.querySelector('[data-testid="terminal-shortcut-deck"]') === null)
       assert.ok(mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]') === null)
       assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox"]') !== null)
       assert.equal(ta.readOnly, false)
@@ -432,7 +460,7 @@ describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
       assert.equal(EMOJI_RE.test(vk.textContent ?? ''), false)
       assert.equal(vk.getAttribute('data-layout'), 'abc')
 
-      // 3-state Shift: off -> once -> emits uppercase once then returns to off
+      // 3-state Shift: off -> once -> locked -> off
       const shiftBtn = vk.querySelector('[data-testid="vk-shift-key"]') as HTMLButtonElement
       assert.equal(shiftBtn.getAttribute('data-shift-state'), 'off')
       await act(async () => {
@@ -440,7 +468,6 @@ describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
       })
       assert.equal(shiftBtn.getAttribute('data-shift-state'), 'once')
 
-      // Quick second tap locks Shift
       await act(async () => {
         shiftBtn.click()
       })
@@ -455,7 +482,6 @@ describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
       assert.deepEqual(inputs, ['A', 'A'])
       assert.equal(shiftBtn.getAttribute('data-shift-state'), 'locked')
 
-      // Third tap unlocks Shift
       await act(async () => {
         shiftBtn.click()
       })
@@ -553,7 +579,6 @@ describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
     assert.equal(clean.includes('\x7f'), false)
     assert.ok(clean.includes('\tline2\nline3'))
 
-    // Submit === true wraps in bracketed paste, sleeps 40ms, then sends \r
     const sent: string[] = []
     const sleptMs: number[] = []
     const resSubmit = await dispatchSendBoxText({
@@ -569,7 +594,6 @@ describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
     assert.deepEqual(sleptMs, [40])
     assert.deepEqual(sent, ['\x1b[200~hello[201~world\x1b[201~', '\r'])
 
-    // Submit === false ("Insert only") omits \r and skips sleep
     sent.length = 0
     sleptMs.length = 0
     const resInsert = await dispatchSendBoxText({
@@ -585,7 +609,6 @@ describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
     assert.deepEqual(sleptMs, [])
     assert.deepEqual(sent, ['\x1b[200~draft text\x1b[201~'])
 
-    // Multi-line with bracketedPasteMode === false warns before sending
     sent.length = 0
     const resWarn = await dispatchSendBoxText({
       term: { modes: { bracketedPasteMode: false } },
@@ -597,8 +620,9 @@ describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
     assert.equal(sent.length, 0)
   })
 
-  test('SendBox triggers @ workspace file completion via list_workspace_files and inserts selected @path', TIMEOUT, async () => {
+  test('Composer-grade SendBox supports @ file button, workspace file mentions, circular arrow-up Send, and Escape dismissal', TIMEOUT, async () => {
     const sent: string[] = []
+    let closeCount = 0
     const harness = createHarness({
       locale: 'en',
       onAction: async (actionId, input) => {
@@ -631,6 +655,9 @@ describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
         mode: 'desktop',
         mentionDebounceMs: 10,
         onSendSequence: (seq) => sent.push(seq),
+        onClose: () => {
+          closeCount += 1
+        },
       }),
       harness,
     )
@@ -642,19 +669,37 @@ describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
       assert.ok(textarea !== null)
       assert.equal(EMOJI_RE.test(mounted.container.textContent ?? ''), false)
 
-      // Type "inspect @act"
+      // Clicking @ file trigger inserts '@' and opens mentions popover
+      const atBtn = mounted.container.querySelector(
+        '[data-testid="terminal-sendbox-at-btn"]',
+      ) as HTMLButtonElement | null
+      assert.ok(atBtn !== null)
+      await act(async () => {
+        atBtn.click()
+      })
+      assert.equal(textarea.value, '@')
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30))
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-mentions"]') !== null)
+
+      // Escape first closes mentions popover WITHOUT closing SendBox
+      await act(async () => {
+        textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-mentions"]') === null)
+      assert.equal(closeCount, 0)
+
+      // Type "inspect @act" -> triggers filtered workspace file lookup
       await act(async () => {
         setNativeControlValue(textarea, 'inspect @act')
       })
-
-      // Wait for debounce + promise flush
       await act(async () => {
         await new Promise((r) => setTimeout(r, 35))
       })
 
       const fileCalls = harness.actionCalls.filter((c) => c.actionId === 'list_workspace_files')
-      assert.equal(fileCalls.length, 1)
-      assert.deepEqual(fileCalls[0]!.input, { id: 'term-1', query: 'act', limit: 15 })
+      assert.ok(fileCalls.some((c) => (c.input as { query?: string }).query === 'act'))
 
       const popup = mounted.container.querySelector('[data-testid="terminal-sendbox-mentions"]')
       assert.ok(popup !== null)
@@ -662,12 +707,31 @@ describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
       assert.ok(option !== null)
       assert.ok((option.textContent ?? '').includes('packages/plugins/src/terminal/actor.ts'))
 
-      // Click suggestion -> inserts @path + trailing space
       await act(async () => {
         option.click()
       })
       assert.equal(textarea.value, 'inspect @packages/plugins/src/terminal/actor.ts ')
       assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-mentions"]') === null)
+
+      // Circular solid Send button dispatches text + 40ms + \r
+      const sendBtn = mounted.container.querySelector(
+        '[data-testid="terminal-sendbox-send"]',
+      ) as HTMLButtonElement | null
+      assert.ok(sendBtn !== null)
+      assert.equal(sendBtn.disabled, false)
+      await act(async () => {
+        sendBtn.click()
+        await new Promise((r) => setTimeout(r, 60))
+      })
+      assert.equal(sent.length, 2)
+      assert.ok(sent[0]!.includes('inspect @packages/plugins/src/terminal/actor.ts '))
+      assert.equal(sent[1], '\r')
+
+      // Escape with mentions closed dismisses SendBox
+      await act(async () => {
+        textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
+      assert.equal(closeCount, 1)
 
       // Pure helper check
       const ctx = extractAtMentionContext('fix @src/in', 11)
@@ -676,247 +740,6 @@ describe('builtin:terminal shortcuts, mobile input & SendBox suite', () => {
       assert.equal(applied.nextValue, 'fix @src/index.ts ')
     } finally {
       await mounted.unmount()
-    }
-  })
-
-  test('KeybindingRunner encodes all ALLOWED_NAMED_KEYS, records chords, runs multi-step macros, and aborts on cancel', TIMEOUT, async () => {
-    // Every ALLOWED_NAMED_KEYS token encodes to a non-empty ANSI sequence
-    for (const key of ALLOWED_NAMED_KEYS) {
-      const seq = encodeNamedKeyToAnsi(key)
-      assert.ok(seq !== null && seq.length > 0, `Expected ANSI encoding for ${key}`)
-    }
-    assert.equal(encodeNamedKeyToAnsi('BTab'), '\x1b[Z')
-    assert.equal(encodeNamedKeyToAnsi('C-c'), '\x03')
-    assert.equal(encodeNamedKeyToAnsi('M-x'), '\x1bx')
-    assert.equal(encodeNamedKeyToAnsi('NotAKey'), null)
-
-    // Chord recorder
-    assert.deepEqual(keyboardEventToKeyStep({ key: 'Tab', shiftKey: true }), {
-      kind: 'key',
-      value: 'BTab',
-    })
-    assert.deepEqual(keyboardEventToKeyStep({ key: 'c', ctrlKey: true }), {
-      kind: 'key',
-      value: 'C-c',
-    })
-    assert.deepEqual(keyboardEventToKeyStep({ key: 'ArrowDown' }), {
-      kind: 'key',
-      value: 'Down',
-    })
-    assert.equal(keyboardEventToKeyStep({ key: 'Control', ctrlKey: true }), null)
-
-    // Sequential multi-step execution: text -> delay -> key
-    const sent: string[] = []
-    const delays: number[] = []
-    const states: Array<string | null> = []
-    const runner = createKeybindingRunner((s) => sent.push(s), {
-      defaultStepDelayMs: 5,
-      sleep: async (ms, signal) => {
-        delays.push(ms)
-        if (signal?.aborted) return
-        await new Promise((r) => setTimeout(r, 10))
-      },
-      onStateChange: (activeId) => states.push(activeId),
-    })
-
-    const completed = await runner.run({
-      id: 'macro-1',
-      label: 'Compact',
-      steps: [
-        { kind: 'text', value: '/compact' },
-        { kind: 'delay', value: '120', delayMs: 120 },
-        { kind: 'key', value: 'Enter' },
-      ],
-    })
-    assert.equal(completed, true)
-    assert.deepEqual(sent, ['/compact', '\r'])
-    assert.deepEqual(delays, [120])
-    assert.equal(states[0], 'macro-1')
-    assert.equal(states.at(-1), null)
-
-    // Cancel mid-flight stops remaining steps cleanly
-    const sentCancel: string[] = []
-    let releaseSleep: (() => void) | null = null
-    const cancelRunner = createKeybindingRunner((s) => sentCancel.push(s), {
-      sleep: (_ms, signal) =>
-        new Promise<void>((resolve) => {
-          releaseSleep = resolve
-          signal?.addEventListener('abort', () => resolve(), { once: true })
-        }),
-    })
-
-    const pendingPromise = cancelRunner.run({
-      id: 'macro-abort',
-      label: 'Slow',
-      steps: [
-        { kind: 'text', value: 'first' },
-        { kind: 'delay', value: '500', delayMs: 500 },
-        { kind: 'text', value: 'second-should-not-send' },
-      ],
-    })
-    await Promise.resolve()
-    assert.deepEqual(sentCancel, ['first'])
-    assert.equal(cancelRunner.isRunning(), true)
-    cancelRunner.cancel()
-    releaseSleep?.()
-    const abortedResult = await pendingPromise
-    assert.equal(abortedResult, false)
-    assert.deepEqual(sentCancel, ['first'])
-    assert.equal(cancelRunner.isRunning(), false)
-  })
-
-  test('DesktopShortcutPopover pins into floating Quiet Surface panel and dispatches macros', TIMEOUT, async () => {
-    const sent: string[] = []
-    const harness = createHarness({ locale: 'en' })
-    const mounted = await mountInHost(
-      React.createElement(DesktopShortcutPopover, {
-        onSendSequence: (s) => sent.push(s),
-        pinned: true,
-      }),
-      harness,
-    )
-
-    try {
-      const panel = mounted.container.querySelector('[data-testid="terminal-shortcut-pinned-panel"]')
-      assert.ok(panel !== null)
-      assert.equal(EMOJI_RE.test(panel.textContent ?? ''), false)
-
-      const shiftTab = [...panel.querySelectorAll('button')].find((b) =>
-        (b.textContent ?? '').includes('Shift+Tab'),
-      )
-      assert.ok(shiftTab !== undefined)
-      await act(async () => {
-        shiftTab.click()
-      })
-      assert.deepEqual(sent, ['\x1b[Z'])
-    } finally {
-      await mounted.unmount()
-    }
-  })
-
-  test('KeybindingManagerDrawer and MobileToolbarManagerDrawer render via DetailDrawer and call preferences_save', TIMEOUT, async () => {
-    const harness = createHarness({
-      locale: 'en',
-      docs: {
-        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PREFERENCES_DOC}`]: parsePreferencesDoc(undefined),
-      },
-    })
-
-    // 1. KeybindingManagerDrawer: create new macro via quick template + save -> preferences_save
-    const mountedKb = await mountInHost(
-      React.createElement(KeybindingManagerDrawer, {
-        open: true,
-        inline: true,
-        onClose: () => {},
-      }),
-      harness,
-    )
-
-    try {
-      // Rendered via right-side DetailDrawer (NOT centered modal)
-      assert.ok(mountedKb.container.querySelector('.primary-drawer-content') !== null)
-      assert.ok(mountedKb.container.querySelector('select') === null)
-      assert.ok(mountedKb.container.querySelector('input[type="search"]') === null)
-      assert.equal(EMOJI_RE.test(mountedKb.container.textContent ?? ''), false)
-
-      const newBtn = [...mountedKb.container.querySelectorAll('button')].find((b) =>
-        (b.textContent ?? '').includes('New Macro'),
-      )
-      assert.ok(newBtn !== undefined)
-      await act(async () => {
-        newBtn.click()
-      })
-
-      // Apply quick template Ctrl+C
-      const tplBtn = [...mountedKb.container.querySelectorAll('button')].find(
-        (b) => b.textContent === 'Ctrl+C',
-      )
-      assert.ok(tplBtn !== undefined)
-      await act(async () => {
-        tplBtn.click()
-      })
-
-      const saveBtn = [...mountedKb.container.querySelectorAll('button')].find(
-        (b) => b.textContent === 'Save',
-      )
-      assert.ok(saveBtn !== undefined)
-      await act(async () => {
-        saveBtn.click()
-      })
-
-      const kbSaveCalls = harness.actionCalls.filter((c) => c.actionId === 'preferences_save')
-      assert.equal(kbSaveCalls.length, 1)
-      const savedKeybindings = (kbSaveCalls[0]!.input as { keybindings?: Array<{ label: string }> })
-        .keybindings
-      assert.ok(Array.isArray(savedKeybindings))
-      assert.ok(savedKeybindings.some((k) => k.label === 'Ctrl+C'))
-
-      // Delete a macro -> gated by ConfirmDialog danger -> calls preferences_save
-      const deleteBtn = mountedKb.container.querySelector(
-        'button[aria-label="Delete"]',
-      ) as HTMLButtonElement | null
-      assert.ok(deleteBtn !== null)
-      await act(async () => {
-        deleteBtn.click()
-      })
-      const alertDialog = mountedKb.container.querySelector('[role="alertdialog"]')
-      assert.ok(alertDialog !== null)
-      const confirmDeleteBtn = [...alertDialog.querySelectorAll('button')].find(
-        (b) => b.textContent === 'Delete',
-      )
-      assert.ok(confirmDeleteBtn !== undefined)
-      await act(async () => {
-        confirmDeleteBtn.click()
-      })
-      const kbAfterDeleteCalls = harness.actionCalls.filter(
-        (c) => c.actionId === 'preferences_save',
-      )
-      assert.equal(kbAfterDeleteCalls.length, 2)
-    } finally {
-      await mountedKb.unmount()
-    }
-
-    // 2. MobileToolbarManagerDrawer: toggle key + save -> preferences_save
-    const mountedToolbar = await mountInHost(
-      React.createElement(MobileToolbarManagerDrawer, {
-        open: true,
-        inline: true,
-        onClose: () => {},
-      }),
-      harness,
-    )
-
-    try {
-      assert.ok(mountedToolbar.container.querySelector('.primary-drawer-content') !== null)
-      assert.ok(mountedToolbar.container.querySelector('select') === null)
-      assert.equal(EMOJI_RE.test(mountedToolbar.container.textContent ?? ''), false)
-
-      // Toggle 'Ctrl+L' chip to add it to mobileToolbarIds
-      const ctrlLChip = [...mountedToolbar.container.querySelectorAll('button')].find((b) =>
-        (b.textContent ?? '').includes('Ctrl+L'),
-      )
-      assert.ok(ctrlLChip !== undefined)
-      await act(async () => {
-        ctrlLChip.click()
-      })
-
-      const saveBtn = [...mountedToolbar.container.querySelectorAll('button')].find(
-        (b) => b.textContent === 'Save',
-      )
-      assert.ok(saveBtn !== undefined)
-      await act(async () => {
-        saveBtn.click()
-      })
-
-      const toolbarSaveCalls = harness.actionCalls.filter(
-        (c) => c.actionId === 'preferences_save' && 'mobileToolbarIds' in (c.input as object),
-      )
-      assert.equal(toolbarSaveCalls.length, 1)
-      const savedIds = (toolbarSaveCalls[0]!.input as { mobileToolbarIds?: string[] })
-        .mobileToolbarIds
-      assert.ok(Array.isArray(savedIds) && savedIds.includes('ctrl-l'))
-    } finally {
-      await mountedToolbar.unmount()
     }
   })
 })

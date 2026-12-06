@@ -11,7 +11,7 @@
  * - Declarative presets (`shell`, `agy`, `claude`, `codex`, plus custom CRUD);
  * - Three-axis orthogonal status model (`processState`, `agentSignal`, `unreadAttention`)
  *   projected to the lightweight global `summary` doc for Activity Rail badges;
- * - 13 public 5-surface actions (`visibility: 'public'`, `exposeToPrompt: false`)
+ * - 15 public 5-surface actions (`visibility: 'public'`, `exposeToPrompt: false`)
  *   with `Profile.restrictToCwd` enforcement, `requestId` dedup, `generation` CAS,
  *   and cancellable `wait`;
  * - 7 host & ecosystem integrations (Activity Rail badge, Workspace screen with
@@ -67,29 +67,19 @@ import {
   COMPLETE_TERMINALS_OUTPUT_SCHEMA,
   CREATE_INPUT_SCHEMA,
   CREATE_OUTPUT_SCHEMA,
-  DEFAULT_MOBILE_TOOLBAR_IDS,
   DEFAULT_READ_LINES,
-  DEFAULT_TERMINAL_KEYBINDINGS,
-  DEFAULT_TERMINAL_PREFERENCES_DOC,
   DEFAULT_WAIT_TIMEOUT_MS,
   LIST_INPUT_SCHEMA,
   LIST_OUTPUT_SCHEMA,
   LIST_WORKSPACE_FILES_INPUT_SCHEMA,
   LIST_WORKSPACE_FILES_OUTPUT_SCHEMA,
-  MAX_KEYBINDINGS,
-  MAX_KEYBINDING_STEPS,
-  MAX_MOBILE_TOOLBAR_IDS,
   MAX_PRESETS,
   MAX_READ_LINES,
   MAX_SEND_TEXT_BYTES,
   MAX_STEP_DELAY_MS,
-  MAX_STEP_TEXT_LENGTH,
   MAX_TERMINALS,
   MAX_WAIT_TIMEOUT_MS,
   MODEL_ID_PATTERN,
-  PREFERENCES_GET_INPUT_SCHEMA,
-  PREFERENCES_OUTPUT_SCHEMA,
-  PREFERENCES_SAVE_INPUT_SCHEMA,
   PRESETS_LIST_INPUT_SCHEMA,
   PRESETS_LIST_OUTPUT_SCHEMA,
   PRESET_DELETE_INPUT_SCHEMA,
@@ -113,7 +103,6 @@ import {
   TERMINAL_IDENTITY_DOC,
   TERMINAL_PANEL_ID,
   TERMINAL_PLUGIN_ID,
-  TERMINAL_PREFERENCES_DOC,
   TERMINAL_PRESETS_DOC,
   TERMINAL_SCREEN_ID,
   TERMINAL_SESSIONS_DOC,
@@ -134,10 +123,6 @@ import {
   type TerminalDesiredState,
   type TerminalDetailedRuntime,
   type TerminalIdentityDoc,
-  type TerminalKeybinding,
-  type TerminalKeybindingStep,
-  type TerminalKeybindingStepKind,
-  type TerminalPreferencesDoc,
   type TerminalPreset,
   type TerminalPresetModelItem,
   type TerminalPresetModelOption,
@@ -164,25 +149,17 @@ import {
 } from './terminal/contracts.js'
 import type {
   PresetSaveInput,
-  TerminalPreferencesSaveInput,
   TerminalScopeGuardContext,
 } from './terminal/presets.js'
 
 export {
   ALLOWED_NAMED_KEYS,
-  DEFAULT_MOBILE_TOOLBAR_IDS,
   DEFAULT_READ_LINES,
-  DEFAULT_TERMINAL_KEYBINDINGS,
-  DEFAULT_TERMINAL_PREFERENCES_DOC,
   DEFAULT_WAIT_TIMEOUT_MS,
-  MAX_KEYBINDINGS,
-  MAX_KEYBINDING_STEPS,
-  MAX_MOBILE_TOOLBAR_IDS,
   MAX_PRESETS,
   MAX_READ_LINES,
   MAX_SEND_TEXT_BYTES,
   MAX_STEP_DELAY_MS,
-  MAX_STEP_TEXT_LENGTH,
   MAX_TERMINALS,
   MAX_WAIT_TIMEOUT_MS,
   MODEL_ID_PATTERN,
@@ -191,7 +168,6 @@ export {
   TERMINAL_IDENTITY_DOC,
   TERMINAL_PANEL_ID,
   TERMINAL_PLUGIN_ID,
-  TERMINAL_PREFERENCES_DOC,
   TERMINAL_PRESETS_DOC,
   TERMINAL_SCREEN_ID,
   TERMINAL_SESSIONS_DOC,
@@ -210,10 +186,6 @@ export {
   type TerminalDesiredState,
   type TerminalDetailedRuntime,
   type TerminalIdentityDoc,
-  type TerminalKeybinding,
-  type TerminalKeybindingStep,
-  type TerminalKeybindingStepKind,
-  type TerminalPreferencesDoc,
   type TerminalPreset,
   type TerminalPresetModelItem,
   type TerminalPresetModelOption,
@@ -558,11 +530,6 @@ export function createTerminalPlugin(): PluginDefinition {
         },
         { public: true, durable: false },
       )
-      const preferencesDoc = ctx.doc<TerminalPreferencesDoc>(
-        TERMINAL_PREFERENCES_DOC,
-        DEFAULT_TERMINAL_PREFERENCES_DOC,
-        { public: true, durable: true },
-      )
 
       const workspaceFileCache = createWorkspaceFileCache()
       const provider = createHostTerminalPipeProvider(ctx)
@@ -572,7 +539,6 @@ export function createTerminalPlugin(): PluginDefinition {
         sessionsDoc,
         presetsDoc,
         summaryDoc,
-        preferencesDoc,
       })
 
       const resolveScopeGuard = async (
@@ -678,7 +644,7 @@ export function createTerminalPlugin(): PluginDefinition {
       })
 
       // ---------------------------------------------------------------------
-      // 13 Public Actions (`visibility: 'public'`, `exposeToPrompt: false`)
+      // 15 Public Actions (`visibility: 'public'`, `exposeToPrompt: false`)
       // ---------------------------------------------------------------------
 
       // 1. list
@@ -1088,42 +1054,6 @@ export function createTerminalPlugin(): PluginDefinition {
               }
             }),
           }
-        },
-      })
-
-      // 16. preferences_get
-      ctx.action<Record<string, never>, TerminalPreferencesDoc>({
-        id: 'preferences_get',
-        description: 'Get server-synced terminal keybindings and mobile toolbar preferences',
-        visibility: 'public',
-        exposeToPrompt: false,
-        idempotent: true,
-        inputSchema: PREFERENCES_GET_INPUT_SCHEMA,
-        outputSchema: PREFERENCES_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'preferences'],
-          description: 'Get server-synced terminal keybindings and mobile toolbar preferences',
-        },
-        handler() {
-          return manager.preferencesGet()
-        },
-      })
-
-      // 17. preferences_save
-      ctx.action<TerminalPreferencesSaveInput, TerminalPreferencesDoc>({
-        id: 'preferences_save',
-        description: 'Save server-synced terminal keybindings and mobile toolbar preferences',
-        visibility: 'public',
-        exposeToPrompt: false,
-        idempotent: false,
-        inputSchema: PREFERENCES_SAVE_INPUT_SCHEMA,
-        outputSchema: PREFERENCES_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'preferences-save'],
-          description: 'Save server-synced terminal keybindings and mobile toolbar preferences',
-        },
-        handler(input) {
-          return manager.preferencesSave(input)
         },
       })
 

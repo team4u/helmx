@@ -88,6 +88,7 @@ const {
 const { attachMobileViewportPan } = await import('../src/terminal/client/mobile-helpers.ts')
 const { UrlExtractorDrawer } = await import('../src/terminal/client/UrlExtractorDrawer.tsx')
 const { TerminalViewport } = await import('../src/terminal/client/TerminalViewport.tsx')
+type TerminalViewportController = import('../src/terminal/client/TerminalViewport.tsx').TerminalViewportController
 const { CreateTerminalDrawer, PresetManagerDrawer } = await import(
   '../src/terminal/client/TerminalDrawers.tsx'
 )
@@ -698,8 +699,10 @@ describe('builtin:terminal client frontend', () => {
       const screenBundleText = await readFile(join(outDir, screenEntryFile), 'utf8')
       assert.ok(screenBundleText.includes(':where([data-plugin-id=\\"builtin:terminal\\"])') || screenBundleText.includes(':where([data-plugin-id="builtin:terminal"])'))
       assert.ok(screenBundleText.includes('.term-viewport-root'))
-      assert.ok(screenBundleText.includes('.term-sendbox-root'))
-      assert.ok(screenBundleText.includes('.term-shortcut-pinned-panel'))
+      assert.ok(screenBundleText.includes('.term-sendbox-card'))
+      assert.ok(screenBundleText.includes('.term-search-pill'))
+      assert.ok(screenBundleText.includes('.term-mobile-keybar-keys--grid'))
+      assert.equal(screenBundleText.includes('.term-viewport-bar'), false)
     } finally {
       await rm(outDir, { recursive: true, force: true })
     }
@@ -817,6 +820,72 @@ describe('builtin:terminal client frontend', () => {
     assert.ok(phases.includes('connected'))
 
     client.dispose()
+  })
+
+  test('TerminalWsClient sends periodic ping/pong heartbeats, reconnects on heartbeat timeout, and never triggers false resync on hydration seq sync', TIMEOUT, async () => {
+    const sockets: FakeWebSocket[] = []
+    const resyncEvents: Array<{ expected: number; received: number }> = []
+
+    const client = new TerminalWsClient({
+      terminalId: 'term-hb',
+      requestTicket: async () => 'tkt-hb',
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url)
+        sockets.push(ws)
+        return ws
+      },
+      reconnectDelaysMs: [15],
+      resyncDebounceMs: 10,
+      heartbeatIntervalMs: 20,
+      heartbeatTimeoutMs: 45,
+      onResyncRequested: (expected, received) => resyncEvents.push({ expected, received }),
+    })
+
+    try {
+      client.connect()
+      await new Promise((r) => setTimeout(r, 10))
+      const ws1 = sockets[0]!
+      ws1.emitOpen()
+      ws1.emitJson({ type: 'ok' })
+
+      // 1. Hydration with multiple binary delta chunks followed by `{ type: 'seq', seq: 25, sync: true }`
+      //    MUST sync lastSequence without triggering false resync/reset!
+      ws1.emitJson({ type: 'status', phase: 'hydrating' })
+      ws1.emitJson({
+        type: 'reset',
+        seq: 10,
+        cols: 120,
+        rows: 32,
+        alternateOn: false,
+        cursorX: 0,
+        cursorY: 0,
+        cursorVisible: true,
+      })
+      ws1.emitBinary(new Uint8Array([0x61]))
+      ws1.emitBinary(new Uint8Array([0x62]))
+      ws1.emitBinary(new Uint8Array([0x63]))
+      ws1.emitJson({ type: 'seq', seq: 25, sync: true })
+      ws1.emitJson({ type: 'status', phase: 'ready' })
+      await new Promise((r) => setTimeout(r, 25))
+      assert.equal(client.lastSequence, 25)
+      assert.equal(resyncEvents.length, 0)
+      assert.equal(ws1.sent.some((m) => m === JSON.stringify({ type: 'resync' })), false)
+
+      // 2. Heartbeat sends `{ type: 'ping' }`; answering `{ type: 'pong' }` keeps connection open across intervals
+      await new Promise((r) => setTimeout(r, 25))
+      assert.ok(ws1.sent.some((m) => m === JSON.stringify({ type: 'ping' })))
+      ws1.emitJson({ type: 'pong' })
+      await new Promise((r) => setTimeout(r, 25))
+      ws1.emitJson({ type: 'pong' })
+      assert.equal(client.currentPhase, 'connected')
+      assert.equal(sockets.length, 1)
+
+      // 3. Unanswered ping triggers heartbeat timeout close(4000) and reconnects cleanly
+      await new Promise((r) => setTimeout(r, 95))
+      assert.ok(sockets.length >= 2 || client.currentPhase === 'reconnecting')
+    } finally {
+      client.dispose()
+    }
   })
 
   test('XtermManager enforces single WebGL lease, guards 0x0 ResizeObserver on hidden Activity, and syncs Quiet Surface theme', TIMEOUT, async () => {
@@ -940,10 +1009,12 @@ describe('builtin:terminal client frontend', () => {
       nodeOnline: true,
     }
 
+    const controllerRef = React.createRef<TerminalViewportController>()
     const mounted = await mountInHost(
       React.createElement(TerminalViewport, {
         terminal,
         active: true,
+        controllerRef,
         wsOptionsOverride: {
           requestTicket: async () => 'tkt-vp',
           webSocketFactory: (url) => {
@@ -968,6 +1039,9 @@ describe('builtin:terminal client frontend', () => {
         ws.emitOpen()
         ws.emitJson({ type: 'ok' })
       })
+
+      // Assert zero duplicate `.term-viewport-bar` header
+      assert.ok(mounted.container.querySelector('.term-viewport-bar') === null)
 
       // Assert xterm mounted inside plugin container (zero direct document.body xterm nodes)
       const xtermHost = mounted.container.querySelector('[data-testid="terminal-xterm-container"]')
@@ -994,35 +1068,35 @@ describe('builtin:terminal client frontend', () => {
       })
       assert.equal(vp?.getAttribute('data-input-locked'), 'false')
 
-      // Redraw button emits { type: 'redraw' }
-      const buttons = [...mounted.container.querySelectorAll('button')]
-      const redrawBtn = buttons.find((b) => (b.textContent ?? '').includes('刷新画面'))
-      assert.ok(redrawBtn !== undefined)
+      // Controller redraw emits { type: 'redraw' }
+      assert.ok(controllerRef.current !== null)
       await act(async () => {
-        redrawBtn.click()
+        controllerRef.current?.redraw()
       })
       assert.ok(ws.sent.some((m) => m === JSON.stringify({ type: 'redraw' })))
 
-      // Search bar opens with text input (never <input type="search">)
-      const searchBtn = buttons.find((b) => b.getAttribute('aria-label') === '查找')
-      assert.ok(searchBtn !== undefined)
+      // Floating Search Pill opens with text input (never <input type="search">) and 0px height when closed
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-search-bar"]') === null)
       await act(async () => {
-        searchBtn.click()
+        controllerRef.current?.openSearch()
       })
       const searchBar = mounted.container.querySelector('[data-testid="terminal-search-bar"]')
       assert.ok(searchBar !== null)
+      assert.ok(searchBar.classList.contains('term-search-pill'))
       assert.ok(searchBar.querySelector('input[type="search"]') === null)
       const searchInput = searchBar.querySelector('input[type="text"]') as HTMLInputElement | null
       assert.ok(searchInput !== null)
       assert.ok(tracker.terminals.length >= 1)
 
-      // Open TextSelectionOverlay -> verify <pre> snapshot & Ask Helmx
-      const selectBtn = [...mounted.container.querySelectorAll('button')].find((b) =>
-        (b.textContent ?? '').includes('自由选区'),
-      )
-      assert.ok(selectBtn !== undefined)
+      // Escape closes floating search pill cleanly
       await act(async () => {
-        selectBtn.click()
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-search-bar"]') === null)
+
+      // Open TextSelectionOverlay -> verify <pre> snapshot & Ask Helmx
+      await act(async () => {
+        controllerRef.current?.openSelectMode()
       })
       const overlay = mounted.container.querySelector('[data-testid="terminal-select-overlay"]')
       assert.ok(overlay !== null)
@@ -1046,7 +1120,7 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(standbyOpts.references?.[0]?.id, 'term-1')
       assert.ok((standbyOpts.appendText ?? '').includes('line-1: hello from tmux'))
 
-      // MobileControls: Esc key sends \x1b, toggle virtual keyboard & press 'a' with Ctrl latch
+      // MobileControls: Esc key sends \x1b, toggle virtual keyboard & press 'c' with Ctrl latch
       const mobileRoot = mounted.container.querySelector('[data-testid="terminal-mobile-controls"]')
       assert.ok(mobileRoot !== null)
       const escBtn = [...mobileRoot.querySelectorAll('button')].find((b) => b.textContent === 'Esc')
@@ -1056,7 +1130,20 @@ describe('builtin:terminal client frontend', () => {
       })
       assert.ok(ws.sent.some((m) => m === JSON.stringify({ type: 'data', data: '\x1b' })))
 
-      const vkToggle = mobileRoot.querySelector('button[aria-label="内置键盘"]') as HTMLButtonElement | null
+      // Blurring xterm textarea while viewport is still active & visible MUST NOT send focus:false
+      const focusSentBeforeBlur = ws.sent.filter((m) => m === JSON.stringify({ type: 'focus', focused: false })).length
+      const helperTa = tracker.terminals[0]?.textarea
+      assert.ok(helperTa !== null && helperTa !== undefined)
+      await act(async () => {
+        helperTa.dispatchEvent(new Event('focus'))
+        helperTa.dispatchEvent(new Event('blur'))
+      })
+      const focusSentAfterBlur = ws.sent.filter((m) => m === JSON.stringify({ type: 'focus', focused: false })).length
+      assert.equal(focusSentAfterBlur, focusSentBeforeBlur)
+
+      const vkToggle = mobileRoot.querySelector(
+        '[data-testid="terminal-keybar-vk-toggle"]',
+      ) as HTMLButtonElement | null
       assert.ok(vkToggle !== null)
       await act(async () => {
         vkToggle.click()
@@ -1064,8 +1151,10 @@ describe('builtin:terminal client frontend', () => {
       const vk = mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]')
       assert.ok(vk !== null)
 
-      const ctrlBtn = [...mobileRoot.querySelectorAll('button')].find((b) => b.textContent === 'Ctrl')
-      assert.ok(ctrlBtn !== undefined)
+      const ctrlBtn = mobileRoot.querySelector(
+        '[data-testid="terminal-keybar-ctrl"]',
+      ) as HTMLButtonElement | null
+      assert.ok(ctrlBtn !== null)
       const keyC = [...vk.querySelectorAll('button')].find((b) => b.textContent === 'c')
       assert.ok(keyC !== undefined)
       await act(async () => {
@@ -1284,23 +1373,33 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(mountedScreen.container.querySelector('input[type="search"]') === null)
       assert.equal(EMOJI_RE.test(mountedScreen.container.textContent ?? ''), false)
 
-      // Split to builtin:changes
-      const splitBtn = [...mountedScreen.container.querySelectorAll('button')].find((b) =>
-        (b.textContent ?? '').includes('分屏 Diff'),
-      )
-      assert.ok(splitBtn !== undefined)
+      // Split to builtin:changes via topbar IconButton
+      const splitBtn = mountedScreen.container.querySelector(
+        '[data-testid="terminal-split-changes-btn"]',
+      ) as HTMLButtonElement | null
+      assert.ok(splitBtn !== null)
+      assert.equal(splitBtn.getAttribute('aria-label'), '分屏 Diff')
       await act(async () => {
         splitBtn.click()
       })
       assert.deepEqual(harness.openSplitCalls, ['screen:builtin:changes/inspector?conv=42'])
 
-      // Close terminal opens ConfirmDialog(danger) and calls `close` action
-      const closeBtn = mountedScreen.container.querySelector(
-        'button[aria-label="关闭终端"]',
+      // Close terminal via `...` menu opens ConfirmDialog(danger) and calls `close` action
+      const moreTrigger = mountedScreen.container.querySelector(
+        '[data-testid="terminal-more-menu-trigger"]',
       ) as HTMLButtonElement | null
-      assert.ok(closeBtn !== null)
+      assert.ok(moreTrigger !== null)
       await act(async () => {
-        closeBtn.click()
+        moreTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      const moreMenu = mountedScreen.container.querySelector('[data-testid="terminal-more-menu"]')
+      assert.ok(moreMenu !== null)
+      const closeMenuItem = [...moreMenu.querySelectorAll('[role="menuitem"]')].find((el) =>
+        (el.textContent ?? '').includes('关闭终端'),
+      ) as HTMLElement | undefined
+      assert.ok(closeMenuItem !== undefined)
+      await act(async () => {
+        closeMenuItem.click()
       })
       const confirmCloseBtn = [...mountedScreen.container.querySelectorAll('button')].find(
         (b) => (b.textContent ?? '').trim() === '关闭终端' && b.getAttribute('aria-label') === null,
@@ -1490,10 +1589,11 @@ describe('builtin:terminal client frontend', () => {
       harness,
     )
     try {
+      assert.ok(mounted.container.querySelector('.term-viewport-bar') === null)
       assert.ok(mounted.container.querySelector('.helmx-status-light') === null)
-      const metaText = mounted.container.querySelector('.term-viewport-meta')?.textContent ?? ''
-      assert.equal(metaText.includes('运行中'), false)
-      assert.equal(metaText.includes('静默提示'), false)
+      const viewportText = mounted.container.textContent ?? ''
+      assert.equal(viewportText.includes('运行中'), false)
+      assert.equal(viewportText.includes('静默提示'), false)
     } finally {
       await mounted.unmount()
     }
@@ -1889,16 +1989,14 @@ describe('builtin:terminal client frontend', () => {
       { multiDocHosted: true, active: true },
     )
     try {
-      const splitBtn = [...mounted.container.querySelectorAll('button')].find((b) =>
-        (b.textContent ?? '').includes('分屏 Diff'),
-      )
-      assert.equal(splitBtn, undefined)
+      const splitBtn = mounted.container.querySelector('[data-testid="terminal-split-changes-btn"]')
+      assert.ok(splitBtn === null)
     } finally {
       await mounted.unmount()
     }
   })
 
-  test('TerminalWorkspaceScreen wires desktop SendBox, DesktopShortcutPopover, Keybinding/Toolbar drawers via useScreenDrawer, UrlExtractorDrawer, and typed Screen tabStatusTone', TIMEOUT, async () => {
+  test('TerminalWorkspaceScreen renders single unified 46px topbar (no .term-viewport-bar, no node·cwd in .pane-actions), floating desktop SendBox, ... menu actions, and typed Screen tabStatusTone', TIMEOUT, async () => {
     const { ctors } = createFakeXtermCtors()
     const tabMetaUpdates: ScreenTabMetaUpdate[] = []
     const harness = createHarness({
@@ -1936,50 +2034,30 @@ describe('builtin:terminal client frontend', () => {
       },
     })
 
-    // Controlled screen params harness to verify useScreenDrawer syncs `drawer=shortcuts` / `drawer=toolbar`
-    const paramPatches: Array<Record<string, string | undefined>> = []
-    let currentParams: Record<string, string> = { id: 'term-wired-1' }
-    const renderCallbacks = new Set<() => void>()
+    ensureHappyDom({ react: React })
+    const hostActionsSlot = document.createElement('div')
+    hostActionsSlot.className = 'pane-actions'
+    document.body.appendChild(hostActionsSlot)
 
-    function ControlledScreen(): React.ReactNode {
-      const [, forceTick] = React.useState(0)
-      React.useEffect(() => {
-        const cb = () => forceTick((n) => n + 1)
-        renderCallbacks.add(cb)
-        return () => {
-          renderCallbacks.delete(cb)
-        }
-      }, [])
-
-      const setParams = React.useCallback((patch: Record<string, string | undefined>) => {
-        paramPatches.push(patch)
-        const next = { ...currentParams }
-        for (const [k, v] of Object.entries(patch)) {
-          if (v === undefined || v === '') delete next[k]
-          else next[k] = v
-        }
-        currentParams = next
-        for (const cb of renderCallbacks) cb()
-      }, [])
-
-      return React.createElement(TerminalWorkspaceScreen, {
-        params: currentParams,
-        setParams,
+    const mounted = await mountInHost(
+      React.createElement(TerminalWorkspaceScreen, {
+        params: { id: 'term-wired-1' },
         inlineDrawer: true,
         wsOptionsOverride: {
           requestTicket: async () => 'tkt-wired',
           webSocketFactory: (url) => new FakeWebSocket(url),
         },
         xtermCtors: ctors,
-      })
-    }
-
-    const mounted = await mountInHost(React.createElement(ControlledScreen), harness, {
-      hosted: true,
-      multiDocHosted: true,
-      active: true,
-      onTabMetaChange: (meta) => tabMetaUpdates.push(meta),
-    })
+      }),
+      harness,
+      {
+        hosted: true,
+        headerActionsSlot: hostActionsSlot,
+        multiDocHosted: true,
+        active: true,
+        onTabMetaChange: (meta) => tabMetaUpdates.push(meta),
+      },
+    )
 
     try {
       // 1. Strongly-typed Screen tabStatusTone & tabStatusLabel pushed to host tab
@@ -1990,8 +2068,13 @@ describe('builtin:terminal client frontend', () => {
         ),
       )
 
-      // 2. Desktop SendBox toggle button opens SendBox at bottom of terminal
-      const sendBoxToggle = mounted.container.querySelector(
+      // 2. Single unified topbar: ZERO `.term-viewport-bar` and ZERO `node · cwd` inside `.pane-actions`
+      assert.ok(mounted.container.querySelector('.term-viewport-bar') === null)
+      assert.equal((hostActionsSlot.textContent ?? '').includes('/workspace/helmx'), false)
+      assert.equal((hostActionsSlot.textContent ?? '').includes('local ·'), false)
+
+      // 3. Desktop SendBox toggle opens zero-reflow floating Composer-grade SendBox inside canvas, and Escape closes it
+      const sendBoxToggle = hostActionsSlot.querySelector(
         '[data-testid="terminal-desktop-sendbox-toggle"]',
       ) as HTMLButtonElement | null
       assert.ok(sendBoxToggle !== null)
@@ -1999,62 +2082,76 @@ describe('builtin:terminal client frontend', () => {
       await act(async () => {
         sendBoxToggle.click()
       })
-      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-input"]') !== null)
+      const sendBoxEl = mounted.container.querySelector('[data-testid="terminal-sendbox"]')
+      assert.ok(sendBoxEl !== null)
+      assert.equal(sendBoxEl.getAttribute('data-mode'), 'desktop')
+      assert.ok(sendBoxEl.classList.contains('term-sendbox-root--desktop'))
+      assert.ok(sendBoxEl.querySelector('.term-sendbox-card') !== null)
+      assert.ok(sendBoxEl.querySelector('[data-testid="terminal-sendbox-at-btn"]') !== null)
+      assert.ok(sendBoxEl.querySelector('[data-testid="terminal-sendbox-send"]') !== null)
 
-      // 3. DesktopShortcutPopover trigger is mounted in viewport toolbar
-      const shortcutTrigger = mounted.container.querySelector(
-        'button[aria-label="Shortcuts"]',
-      ) as HTMLButtonElement | null
-      assert.ok(shortcutTrigger !== null)
+      const sendBoxInput = sendBoxEl.querySelector(
+        '[data-testid="terminal-sendbox-input"]',
+      ) as HTMLTextAreaElement
       await act(async () => {
-        shortcutTrigger.click()
+        sendBoxInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       })
-      const popover = document.body.querySelector(
-        '[data-testid="terminal-desktop-shortcut-popover"]',
-      )
-      assert.ok(popover !== null)
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox"]') === null)
 
-      // Click Manage inside DesktopShortcutPopover -> opens KeybindingManagerDrawer via useScreenDrawer (`drawer=shortcuts`)
-      const manageBtn = [...popover.querySelectorAll('button')].find((b) =>
-        (b.textContent ?? '').includes('Manage'),
-      )
-      assert.ok(manageBtn !== undefined)
-      await act(async () => {
-        manageBtn.click()
-      })
-      assert.equal(currentParams['drawer'], 'shortcuts')
-      assert.ok(
-        mounted.container.querySelector('[data-testid="terminal-keybinding-manager-drawer"]') !==
-          null,
-      )
+      // 4. Open `...` DropdownMenu -> verify metadata + all consolidated actions
+      const openMoreMenu = async (): Promise<Element> => {
+        const trigger = hostActionsSlot.querySelector(
+          '[data-testid="terminal-more-menu-trigger"]',
+        ) as HTMLButtonElement | null
+        assert.ok(trigger !== null)
+        await act(async () => {
+          trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        })
+        const menu = document.body.querySelector('[data-testid="terminal-more-menu"]')
+        assert.ok(menu !== null)
+        return menu
+      }
 
-      // 4. MobileToolbarManagerDrawer opens via useScreenDrawer (`drawer=toolbar`)
-      const toolbarMgrBtn = mounted.container.querySelector(
-        'button[aria-label="Customize Toolbar"]',
-      ) as HTMLButtonElement | null
-      assert.ok(toolbarMgrBtn !== null)
-      await act(async () => {
-        toolbarMgrBtn.click()
-      })
-      assert.equal(currentParams['drawer'], 'toolbar')
-      assert.ok(
-        mounted.container.querySelector('[data-testid="terminal-toolbar-manager-drawer"]') !==
-          null,
-      )
+      const menu = await openMoreMenu()
+      const menuText = menu.textContent ?? ''
+      assert.ok(menuText.includes('local · /workspace/helmx'))
+      assert.ok(menuText.includes('Find'))
+      assert.ok(menuText.includes('Links'))
+      assert.ok(menuText.includes('Select Text'))
+      assert.ok(menuText.includes('Increase Font Size'))
+      assert.ok(menuText.includes('Decrease Font Size'))
+      assert.ok(menuText.includes('Reset Font Size'))
+      assert.ok(menuText.includes('Redraw'))
+      assert.ok(menuText.includes('Manage Presets'))
+      assert.ok(menuText.includes('Desktop Notifications'))
+      assert.ok(menuText.includes('Show Bottom Keybar'))
+      assert.ok(menuText.includes('Restart'))
+      assert.ok(menuText.includes('Close Terminal'))
 
-      // 5. UrlExtractorDrawer opens from viewport Links button
-      const linksBtn = mounted.container.querySelector(
-        'button[aria-label="Links"]',
-      ) as HTMLButtonElement | null
-      assert.ok(linksBtn !== null)
+      // Select "Links" -> opens UrlExtractorDrawer
+      const linksItem = [...menu.querySelectorAll('[role="menuitem"]')].find((el) =>
+        (el.textContent ?? '').includes('Links'),
+      ) as HTMLElement | undefined
+      assert.ok(linksItem !== undefined)
       await act(async () => {
-        linksBtn.click()
+        linksItem.click()
       })
       assert.ok(mounted.container.querySelector('[data-testid="terminal-url-drawer"]') !== null)
-      assert.ok(paramPatches.some((p) => p['drawer'] === 'shortcuts'))
-      assert.ok(paramPatches.some((p) => p['drawer'] === 'toolbar'))
+
+      // Open menu again & select "Show Bottom Keybar" -> toggles keybar visibility to `show`
+      const menu2 = await openMoreMenu()
+      const keybarItem = [...menu2.querySelectorAll('[role="menuitem"]')].find((el) =>
+        (el.textContent ?? '').includes('Show Bottom Keybar'),
+      ) as HTMLElement | undefined
+      assert.ok(keybarItem !== undefined)
+      await act(async () => {
+        keybarItem.click()
+      })
+      const mobileRoot = mounted.container.querySelector('[data-testid="terminal-mobile-controls"]')
+      assert.equal(mobileRoot?.getAttribute('data-visibility'), 'show')
     } finally {
       await mounted.unmount()
+      hostActionsSlot.remove()
     }
   })
 })
