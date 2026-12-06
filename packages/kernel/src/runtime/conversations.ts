@@ -165,6 +165,12 @@ export class ConversationTracker {
     return typeof first === 'number' && Number.isSafeInteger(first) && first > 0 ? first : undefined
   }
 
+  /** Task ID of the failure still recorded in `pi.live.runFailure`; `undefined` when no residual failure exists. */
+  lastRunFailureTaskId(conversationId: number): number | undefined {
+    const taskId = this.core.mirrors.get(conversationId)?.live?.runFailure?.taskId
+    return typeof taskId === 'number' && Number.isSafeInteger(taskId) ? taskId : undefined
+  }
+
   /** Wait for all in-flight turn_settled callbacks for this conversation to finish (used by waitForIdle; scoped per conversation). */
   waitTurnSettled(conversationId: number): Promise<void> {
     return this.settlement.waitTurnSettled(conversationId)

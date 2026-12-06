@@ -275,7 +275,7 @@ export function conversationCrudCommands(): CommandSpec[] {
         const hasUpdatableField = Object.keys(next).some((k) => k !== 'conversationId')
         if (!hasUpdatableField) {
           throw new CliError(
-            'no update fields provided (--title/--model/--thinking/--profile-id/--node/--cwd/--tags/--pinned/--unread)',
+            'no update fields provided (--title/--model/--thinking/--profile-id/--node/--cwd/--tags/--pinned/--unread/--clear-error)',
             'missing_update_fields',
           )
         }

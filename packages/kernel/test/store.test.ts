@@ -14,7 +14,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { FTS_SCHEMA_VERSION, FTS_SCHEMA_VERSION_KEY, openHelmxDatabase, type HelmxDatabase } from '../src/runtime/sqlite.js'
-import { HelmxStore, convStatusOf, summaryOf, type ConvMeta } from '../src/runtime/store.js'
+import { HelmxStore, summaryOf, type ConvMeta } from '../src/runtime/store.js'
 import { parseStoredAskResult, parseStoredAskSpec } from '../src/runtime/store/ask-repo.js'
 import { SqliteMirrorQueue } from '../src/runtime/store/write-queue.js'
 import {
@@ -616,15 +616,6 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       await database.close()
       await rm(base, { recursive: true, force: true })
     }
-  })
-
-  it('convStatusOf: blocked (pending Ask) takes precedence over working', { timeout: 60_000 }, () => {
-    const meta = conv(1)
-    assert.equal(convStatusOf(meta, { run: { id: 'r' } }, 1), 'blocked')
-    assert.equal(convStatusOf(meta, { run: { id: 'r' } }, 0), 'working')
-    assert.equal(convStatusOf(meta, { runFailure: { id: 'f' } }, 0), 'error')
-    assert.equal(convStatusOf(meta, {}, 0), 'idle')
-    assert.equal(convStatusOf({ ...meta, unread: true }, {}, 0), 'done')
   })
 
   it('database.close is idempotent: repeated close never throws', { timeout: 60_000 }, async () => {

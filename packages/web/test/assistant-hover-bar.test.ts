@@ -578,9 +578,9 @@ test('HIG 尺码对齐：人类消息复制按钮、失败回合行与 Conversat
     assert.equal(humanCopyBtn.classList.contains('btn-icon-xs'), true, '人类消息复制按钮使用 btn-icon-xs 对齐同行 IconButton')
 
     const failedButtons = [...host.querySelectorAll<HTMLButtonElement>('.callout.callout-error button')]
-    assert.equal(failedButtons.length, 2, '失败回合行同时渲染立即重试与编辑重发两个操作按钮')
+    assert.equal(failedButtons.length, 3, '失败回合行同时渲染立即重试、编辑重发与忽略三个操作按钮')
     for (const btn of failedButtons) {
-      assert.equal(btn.classList.contains('btn-xs'), true, '失败回合行两个按钮均使用 btn-xs 对齐 22px')
+      assert.equal(btn.classList.contains('btn-xs'), true, '失败回合行三个按钮均使用 btn-xs 对齐 22px')
     }
 
     await act(async () => {

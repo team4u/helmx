@@ -21,6 +21,15 @@ export function statusNow(meta: ConvMeta, outcome: TurnOutcome): ConversationSta
   return meta.unread ? 'done' : 'idle'
 }
 
+/** Whether a residual `pi.live.runFailure` still counts as the conversation's `error` state: a failure the user
+ * acknowledged (`clearError`) stays silent; the next failure carries a different taskId and reports again on its own. */
+export function isReportableRunFailure(
+  meta: ConvMeta,
+  failure: LiveStateShape['runFailure'],
+): boolean {
+  return failure !== undefined && failure.reason !== 'aborted' && meta.failureAckTaskId !== failure.taskId
+}
+
 /** Semantic summary fingerprint: status/doing/pendingAskCount/lastError/timing (other fields do not participate in push dedupe). */
 export function summaryKeyOf(summary: ConversationSummary): string {
   return `${summary.status}|${summary.doing ?? ''}|${summary.pendingAskCount}|${summary.lastError ?? ''}|${summary.runStartedAt ?? ''}|${summary.runDurationMs ?? 0}|${summary.pendingAskSince ?? ''}`

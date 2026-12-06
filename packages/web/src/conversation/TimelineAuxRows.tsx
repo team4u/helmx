@@ -2,9 +2,9 @@
  * Auxiliary timeline rows extracted from ConversationTimeline:
  * ContextDivider, PluginCard, TurnErrorNotice, QueuedIdleNotice, and TimelineLiveWaitingRow.
  */
-import { useId, useState, type RefObject } from 'react'
+import { useId, useState, type ReactNode, type RefObject } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, TimelineRow } from '@helmx/ui'
+import { Button, Callout, HelmxIcon, Stack, TimelineRow } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatStopwatchMs, resolveConversationTiming } from '../lib/format.js'
@@ -152,57 +152,101 @@ export function PluginCard({
   )
 }
 
+/** 时间线提示统一排版：Callout 的「标题 / 正文 / 操作行」（文件内局部组件，不对外导出以保持 Fast Refresh 约定）。 */
+function TimelineNotice({
+  tone,
+  title,
+  role,
+  body,
+  actions,
+}: {
+  tone: 'err' | 'info'
+  title?: string
+  role: 'alert' | 'status'
+  body: ReactNode
+  actions: ReactNode
+}) {
+  return (
+    <Callout tone={tone} title={title}>
+      <Stack direction="vertical" gap="sm">
+        <div className="selectable break-word" role={role}>
+          {body}
+        </div>
+        <Stack direction="horizontal" gap="sm" wrap>
+          {actions}
+        </Stack>
+      </Stack>
+    </Callout>
+  )
+}
+
 export function TurnErrorNotice({
   conversation,
   editTarget,
   onRequestEdit,
   onContinueTurn,
+  onClearTurnError,
 }: {
   conversation: ConversationSummary
   editTarget: EditRequestTarget | undefined
   onRequestEdit: (target: EditRequestTarget) => void
   onContinueTurn: () => Promise<void>
+  onClearTurnError: () => Promise<void>
 }) {
   const { t } = useWebLocale()
   const [retrying, setRetrying] = useState(false)
+  const [ignoring, setIgnoring] = useState(false)
   return (
-    <div className="callout callout-error" role="alert" aria-label={t('conv.turnFailed.label')}>
-      <HelmxIcon name="alert-triangle" size={12} />
-      <span className="callout-text">
-        {t('conv.turnFailed.prefix')}{conversation.lastError?.trim() || t('conv.turnFailed.fallback')}
-        {' '}
-        <Button
-          variant="primary"
-          size="xs"
-          icon="rotate-cw"
-          pending={retrying}
-          title={t('conv.turnFailed.retryTitle')}
-          aria-label={t('conv.turnFailed.retryTitle')}
-          onClick={() => {
-            setRetrying(true)
-            void onContinueTurn().finally(() => setRetrying(false))
-          }}
-        >
-          {t('conv.turnFailed.retryNow')}
-        </Button>
-        {editTarget !== undefined ? (
-          <>
-            {' '}
+    <TimelineNotice
+      tone="err"
+      title={t('conv.turnFailed.label')}
+      role="alert"
+      body={conversation.lastError?.trim() || t('conv.turnFailed.fallback')}
+      actions={
+        <>
+          <Button
+            variant="secondary"
+            size="xs"
+            icon="rotate-cw"
+            pending={retrying}
+            disabled={ignoring}
+            title={t('conv.turnFailed.retryTitle')}
+            aria-label={t('conv.turnFailed.retryTitle')}
+            onClick={() => {
+              setRetrying(true)
+              void onContinueTurn().finally(() => setRetrying(false))
+            }}
+          >
+            {t('conv.turnFailed.retryNow')}
+          </Button>
+          {editTarget !== undefined ? (
             <Button
               variant="ghost"
               size="xs"
-              icon={<HelmxIcon name="edit" size={12} />}
               title={t('conv.turnFailed.editLatest')}
               aria-label={t('conv.turnFailed.editLatest')}
-              disabled={retrying}
+              disabled={retrying || ignoring}
               onClick={() => onRequestEdit(editTarget)}
             >
               {t('conv.human.editAndResend')}
             </Button>
-          </>
-        ) : null}
-      </span>
-    </div>
+          ) : null}
+          <Button
+            variant="ghost"
+            size="xs"
+            pending={ignoring}
+            disabled={retrying}
+            title={t('conv.turnFailed.ignoreTitle')}
+            onClick={() => {
+              setIgnoring(true)
+              void onClearTurnError().finally(() => setIgnoring(false))
+            }}
+          >
+            {t('conv.turnFailed.ignore')}
+          </Button>
+        </>
+      }
+    />
   )
 }
 
@@ -216,13 +260,13 @@ export function QueuedIdleNotice({
   const { t } = useWebLocale()
   const [sending, setSending] = useState(false)
   return (
-    <div className="callout" role="status" aria-label={t('conv.queued.continueTitle')}>
-      <HelmxIcon name="clock" size={12} />
-      <span className="callout-text">
-        {t('conv.queued.idleNotice', { count })}
-        {' '}
+    <TimelineNotice
+      tone="info"
+      role="status"
+      body={t('conv.queued.idleNotice', { count })}
+      actions={
         <Button
-          variant="primary"
+          variant="secondary"
           size="xs"
           icon="play"
           pending={sending}
@@ -235,8 +279,8 @@ export function QueuedIdleNotice({
         >
           {t('conv.queued.continueNow')}
         </Button>
-      </span>
-    </div>
+      }
+    />
   )
 }
 

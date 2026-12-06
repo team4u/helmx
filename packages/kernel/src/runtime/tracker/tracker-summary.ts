@@ -27,7 +27,7 @@ import { summaryOf } from '../store.js'
 import type { LiveStateShape } from '../conversation-mirror.js'
 import type { ContextUsageHost } from '../context-usage-refresh.js'
 import { ContextUsageRefresh } from '../context-usage-refresh.js'
-import { lastErrorOf, summaryKeyOf } from '../conversation-tracker-helpers.js'
+import { isReportableRunFailure, lastErrorOf, summaryKeyOf } from '../conversation-tracker-helpers.js'
 import type { TrackerCore } from './tracker-core.js'
 
 export class TrackerSummary {
@@ -66,7 +66,7 @@ export class TrackerSummary {
       status = 'blocked'
     } else if (live?.run) {
       status = 'working'
-    } else if (live?.runFailure && live.runFailure.reason !== 'aborted') {
+    } else if (live?.runFailure && isReportableRunFailure(meta, live.runFailure)) {
       status = 'error'
     } else {
       status = meta.unread ? 'done' : 'idle'
@@ -76,7 +76,8 @@ export class TrackerSummary {
         ? `${live.tools[live.tools.length - 1]?.name}: ${live.tools[live.tools.length - 1]?.status ?? 'running'}`
         : 'thinking...'
       : undefined
-    // Error diagnostic summary travels only with error status (live.runFailure clears when a new run starts, vanishing automatically).
+    // Error diagnostic summary travels only with error status (live.runFailure clears when a new run starts or is
+    // acknowledged via failureAckTaskId, vanishing automatically).
     const lastError = status === 'error' ? lastErrorOf(live, this.core.redactError) : undefined
     const lastEntryId = this.core.lastEntryIds.get(conversationId) ?? meta.lastEntryId ?? 0
     const pendingAskSince =

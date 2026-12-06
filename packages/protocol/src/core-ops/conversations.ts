@@ -196,7 +196,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     key: 'conversations.update',
     domain: 'conversations',
     id: 'update',
-    description: 'Partially update conversation metadata, profile, model, thinking level, node, or cwd',
+    description: 'Partially update conversation metadata, profile, model, thinking level, node, or cwd; or acknowledge the latest turn failure',
     inputSchema: extendCoreObjectSchema(
       REQUEST_SCHEMAS.conversationPatch,
       { conversationId: SAFE_POSITIVE_INT },

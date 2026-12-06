@@ -113,7 +113,8 @@ export interface ConversationSummary {
   /** Zero-token live action summary, e.g. 'bash: pnpm test' or 'thinking…'. */
   doing?: string
   /** Diagnostic summary of the current uncleared failure (e.g. 'model_error: <detail>'); appears only when
-   * status === 'error', and is cleared automatically when the next round starts (run restarts). */
+   * status === 'error', and is cleared automatically when the next round starts (run restarts) or explicitly
+   * acknowledged via `ConversationPatch.clearError`. */
   lastError?: string
   /** Monotonically increasing on any state/doing/Ask change (SSE watermark and CAS validation). */
   stateChangeSeq: number
@@ -185,6 +186,9 @@ export interface ConversationPatch {
   thinkingLevel?: string
   unread?: boolean
   pinned?: boolean
+  /** `true` acknowledges the latest turn failure: `status` / `lastError` stop reporting it (a later failure reports
+   * again on its own); `false` re-enables reporting while that failure is still the latest one. */
+  clearError?: boolean
 }
 
 /** Conversation list filter (shared by the `GET /api/conversations` query and `host.listConversations`).

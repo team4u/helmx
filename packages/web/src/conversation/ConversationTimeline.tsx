@@ -606,6 +606,7 @@ export function ConversationTimeline({
                 editTarget={latestRetryTarget}
                 onRequestEdit={onRequestEdit}
                 onContinueTurn={entryActions.continueTurn}
+                onClearTurnError={entryActions.clearTurnError}
               />
             ) : null}
             {showQueuedIdleNotice ? (

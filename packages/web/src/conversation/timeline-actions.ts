@@ -4,7 +4,11 @@
  * - forkFromHere：从指定 entryId 分叉新会话，成功后默认分屏打开并通知；
  *   失败显式通知，不静默、不抛出；
  * - withdrawQueuedForEdit：撤回排队输入并转入编辑——withdrawn 回填原文本，
- *   already_placed / settled 以落库 entryId 原地编辑，其余状态警告提示。
+ *   already_placed / settled 以落库 entryId 原地编辑，其余状态警告提示；
+ * - promoteQueued：将排队中的 `followUp`（如后台 agent 汇报）就地提升为 `steer`；
+ * - continueTurn：基于当前进度原地续跑（调用 /continue，不回滚历史、不新增用户消息；失败显式通知）；
+ * - clearTurnError：忽略当前回合失败（PATCH clearError，清除该会话所有报错表现；失败显式通知）；
+ * - regenerateTurn：一键原地重发最近一条可编辑人类消息。
  * 本模块只导出 hook 与纯类型（无组件），保持 .ts Fast Refresh 约定。
  */
 import { useEffect, useLayoutEffect, useRef } from 'react'
@@ -32,6 +36,8 @@ export interface TimelineEntryActions {
   promoteQueued: (subId: string) => Promise<void>
   /** 基于当前进度原地续跑（调用 /continue，不回滚历史、不新增用户消息；失败显式通知）。 */
   continueTurn: (errorTitle?: string) => Promise<void>
+  /** 忽略当前回合失败：清除该会话的报错状态、侧栏状态灯与提醒，下次失败重新出现（失败显式通知）。 */
+  clearTurnError: () => Promise<void>
   /** 一键原地重发最近一条可编辑人类消息（覆盖该条及后续回复，复用附件；失败显式通知）。 */
   regenerateTurn: (target: EditRequestTarget) => Promise<void>
 }
@@ -227,6 +233,25 @@ export function useTimelineEntryActions(
     }
   })
 
+  const clearTurnError = useStableCallback(async (): Promise<void> => {
+    try {
+      // 带上用户看到的 stateChangeSeq：服务端 CAS 会拒绝迟到的点击。否则同瞬间的自动重试若产生了新失败，
+      // 这次「忽略」会把用户从没见过的新失败一并压掉。
+      await conversationsApi.patch(conversation.id, {
+        clearError: true,
+        expectedStateSeq: conversation.stateChangeSeq,
+      })
+    } catch (err) {
+      pushNotice({
+        type: 'notification',
+        level: 'error',
+        title: t('conv.turnFailed.ignoreFailedTitle'),
+        body: err instanceof Error ? err.message : String(err),
+        target: { kind: 'conversation', conversationId: conversation.id },
+      })
+    }
+  })
+
   const regenerateTurn = useStableCallback(async (target: EditRequestTarget): Promise<void> => {
     try {
       const attachmentIds = target.attachments?.map((a) => a.id).filter(Boolean)
@@ -249,5 +274,5 @@ export function useTimelineEntryActions(
     }
   })
 
-  return { forkFromHere, withdrawQueuedForEdit, discardQueued, promoteQueued, continueTurn, regenerateTurn }
+  return { forkFromHere, withdrawQueuedForEdit, discardQueued, promoteQueued, continueTurn, clearTurnError, regenerateTurn }
 }

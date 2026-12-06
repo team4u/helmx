@@ -62,6 +62,19 @@ export interface ConversationLifecycleHost {
   readonly unmarkDeleting: (ids: readonly number[]) => void
 }
 
+/** Whether a patch carries no substantive field (title/tags/profileId/nodeId/cwd/model/thinkingLevel): display flags only. */
+function isDisplayFlagPatch(patch: ConversationPatch): boolean {
+  return (
+    patch.title === undefined &&
+    patch.tags === undefined &&
+    patch.profileId === undefined &&
+    patch.nodeId === undefined &&
+    patch.cwd === undefined &&
+    patch.model === undefined &&
+    patch.thinkingLevel === undefined
+  )
+}
+
 export class ConversationLifecycleService {
   constructor(private readonly host: ConversationLifecycleHost) {}
 
@@ -269,6 +282,7 @@ export class ConversationLifecycleService {
     if (guard !== undefined) this.host.assertMutationGuard(id, guard)
     assertBeforeCommit?.()
     const meta = requireConv(this.host.store, id)
+    if (isDisplayFlagPatch(patch)) return this.applyDisplayFlagPatch(id, meta, patch, guard)
     if (patch.profileId !== undefined) {
       const found = await this.host.profileAlignment.readProfile(patch.profileId)
       if (!found) {
@@ -347,22 +361,9 @@ export class ConversationLifecycleService {
     assertBeforeCommit?.()
     await conversation.configure(configureChange, BACKGROUND_CONTEXT)
     const latest = requireConv(this.host.store, id)
-    // Pure UI read/bookmark toggles (unread/pinned) must not advance stateChangeSeq while an AskDoc is
-    // pending, otherwise Web foreground unread clearing or sidebar pinning falsely triggers AskDoc CAS superseded.
-    // Substantive metadata/scope/execution patches (title/tags/profileId/nodeId/cwd/model/thinkingLevel) still advance it.
-    const isReadPinOnlyPatch =
-      patch.title === undefined &&
-      patch.tags === undefined &&
-      patch.model === undefined &&
-      patch.thinkingLevel === undefined &&
-      patch.profileId === undefined &&
-      patch.nodeId === undefined &&
-      patch.cwd === undefined
-    const hasPendingAsks = this.host.store.countAsksByConversation(id, 'pending') > 0
-    const nextStateChangeSeq =
-      guard === undefined && hasPendingAsks && isReadPinOnlyPatch
-        ? latest.stateChangeSeq
-        : latest.stateChangeSeq + 1
+    // Substantive patches always advance stateChangeSeq (CAS watermark); display-flag-only patches take the
+    // no-configure path above.
+    const nextStateChangeSeq = latest.stateChangeSeq + 1
     // Preserve `latest.updatedAt`: configuration/metadata PATCHes (`unread`, `pinned`, `tags`, `title`, model/cwd
     // pre-selection) advance `stateChangeSeq` per CAS rules, while `updatedAt` tracks genuine conversation/turn activity.
     const updated: ConvMeta = {
@@ -389,6 +390,41 @@ export class ConversationLifecycleService {
       this.host.tracker.scheduleContextUsageRefresh(id)
     }
     this.host.setEffectiveModelRef?.(id, effectiveDetails?.rawRef)
+    const summary = this.host.withOwnership(this.host.tracker.summaryOf(id))
+    this.host.events.publish('conversation.upsert', summary)
+    return summary
+  }
+
+  /**
+   * Display-flag-only patches (`unread` / `pinned` / `clearError`) never read a Profile, resolve a model or call SDK
+   * `configure`: acknowledging a failure must not depend on model resolution, nor write a stale baseline model over an
+   * active runtime override. Guards, the seq rule and the upsert publication match the substantive path.
+   */
+  private applyDisplayFlagPatch(
+    id: number,
+    meta: ConvMeta,
+    patch: ConversationPatch,
+    guard?: GuardedMutationExpectation,
+  ): ConversationSummary {
+    // Pure UI read/bookmark/acknowledgement flags must not advance stateChangeSeq while an AskDoc is pending,
+    // otherwise Web foreground unread clearing or sidebar pinning falsely triggers AskDoc CAS superseded.
+    const hasPendingAsks = this.host.store.countAsksByConversation(id, 'pending') > 0
+    const nextStateChangeSeq =
+      guard === undefined && hasPendingAsks ? meta.stateChangeSeq : meta.stateChangeSeq + 1
+    // Without a residual failure there is nothing to acknowledge: keep the recorded task ID (idempotent no-op).
+    const failureAckTaskId =
+      patch.clearError === undefined
+        ? meta.failureAckTaskId
+        : patch.clearError
+          ? (this.host.tracker.lastRunFailureTaskId(id) ?? meta.failureAckTaskId)
+          : undefined
+    this.host.store.upsertConv({
+      ...meta,
+      ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+      ...(patch.unread !== undefined ? { unread: patch.unread } : {}),
+      failureAckTaskId,
+      stateChangeSeq: nextStateChangeSeq,
+    })
     const summary = this.host.withOwnership(this.host.tracker.summaryOf(id))
     this.host.events.publish('conversation.upsert', summary)
     return summary

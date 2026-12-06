@@ -1,6 +1,6 @@
 /**
  * `ConversationRepo`: table-scoped mirror and SQLite persistence for `helmx_conversations`,
- * plus conversation status/summary projection helpers (`convStatusOf`, `summaryOf`).
+ * plus the conversation summary projection helper (`summaryOf`).
  */
 
 import type {
@@ -45,6 +45,9 @@ export interface ConvMeta {
   runStartedAt?: number
   /** Latest visible timeline entry ID (`0` when none; hydrated by tracker.observe/adopt and maintained in memory). */
   lastEntryId?: number
+  /** Task ID of the turn failure the user acknowledged (`clearError`); a residual `pi.live.runFailure` with this ID
+   * no longer surfaces as `error`. A later failure has a different taskId, so it reports again without any reset. */
+  failureAckTaskId?: number
   createdAt: number
   updatedAt: number
 }
@@ -81,10 +84,11 @@ export class ConversationRepo {
       completion_seq: number
       run_duration_ms: number
       run_started_at: number | null
+      failure_ack_task_id: number | null
       created_at: number
       updated_at: number
     }>(
-      'SELECT id, title, profile_id, tags, parent_conversation_id, parent_tool_call_id, owned_by, node_id, cwd, model, model_override, thinking_level, thinking_level_override, unread, pinned, state_change_seq, completion_seq, run_duration_ms, run_started_at, created_at, updated_at FROM helmx_conversations',
+      'SELECT id, title, profile_id, tags, parent_conversation_id, parent_tool_call_id, owned_by, node_id, cwd, model, model_override, thinking_level, thinking_level_override, unread, pinned, state_change_seq, completion_seq, run_duration_ms, run_started_at, failure_ack_task_id, created_at, updated_at FROM helmx_conversations',
     )) {
       if (row.owned_by !== null && row.owned_by !== 'human' && row.owned_by !== 'helmx') {
         throw new HelmxError(
@@ -114,6 +118,7 @@ export class ConversationRepo {
         completionSeq: row.completion_seq,
         runDurationMs: row.run_duration_ms,
         ...(row.run_started_at !== null ? { runStartedAt: row.run_started_at } : {}),
+        ...(row.failure_ack_task_id !== null ? { failureAckTaskId: row.failure_ack_task_id } : {}),
         createdAt: row.created_at,
         updatedAt: row.updated_at,
       })
@@ -185,9 +190,9 @@ export class ConversationRepo {
       fts.recordTitleChangeOverlay(snap.id, fts.redactTitle(snap.title))
     }
     this.queue.enqueue(async () => {
-      const upsertSql = `INSERT INTO helmx_conversations (id, title, profile_id, tags, parent_conversation_id, parent_tool_call_id, owned_by, node_id, cwd, model, model_override, thinking_level, thinking_level_override, unread, pinned, state_change_seq, completion_seq, run_duration_ms, run_started_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET title=excluded.title, profile_id=excluded.profile_id, tags=excluded.tags, parent_conversation_id=excluded.parent_conversation_id, parent_tool_call_id=excluded.parent_tool_call_id, owned_by=excluded.owned_by, node_id=excluded.node_id, cwd=excluded.cwd, model=excluded.model, model_override=excluded.model_override, thinking_level=excluded.thinking_level, thinking_level_override=excluded.thinking_level_override, unread=excluded.unread, pinned=excluded.pinned, state_change_seq=excluded.state_change_seq, completion_seq=excluded.completion_seq, run_duration_ms=excluded.run_duration_ms, run_started_at=excluded.run_started_at, updated_at=excluded.updated_at`
+      const upsertSql = `INSERT INTO helmx_conversations (id, title, profile_id, tags, parent_conversation_id, parent_tool_call_id, owned_by, node_id, cwd, model, model_override, thinking_level, thinking_level_override, unread, pinned, state_change_seq, completion_seq, run_duration_ms, run_started_at, failure_ack_task_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET title=excluded.title, profile_id=excluded.profile_id, tags=excluded.tags, parent_conversation_id=excluded.parent_conversation_id, parent_tool_call_id=excluded.parent_tool_call_id, owned_by=excluded.owned_by, node_id=excluded.node_id, cwd=excluded.cwd, model=excluded.model, model_override=excluded.model_override, thinking_level=excluded.thinking_level, thinking_level_override=excluded.thinking_level_override, unread=excluded.unread, pinned=excluded.pinned, state_change_seq=excluded.state_change_seq, completion_seq=excluded.completion_seq, run_duration_ms=excluded.run_duration_ms, run_started_at=excluded.run_started_at, failure_ack_task_id=excluded.failure_ack_task_id, updated_at=excluded.updated_at`
       const upsertParams = [
         snap.id,
         snap.title,
@@ -208,6 +213,7 @@ export class ConversationRepo {
         snap.completionSeq,
         snap.runDurationMs,
         snap.runStartedAt ?? null,
+        snap.failureAckTaskId ?? null,
         snap.createdAt,
         snap.updatedAt,
       ] as const
@@ -241,19 +247,6 @@ function cloneConv(meta: ConvMeta): ConvMeta {
     tags: [...meta.tags],
     runDurationMs: meta.runDurationMs ?? 0,
   }
-}
-
-export function convStatusOf(
-  meta: ConvMeta,
-  sdkLive: { run?: unknown; runFailure?: unknown },
-  pendingAskCount: number,
-): ConversationStatus {
-  // `blocked` (pending AskDoc) takes precedence over `working`: AskDoc is a human decision point,
-  // so awaiting human input must remain visible in the state machine even if the model is still running.
-  if (pendingAskCount > 0) return 'blocked'
-  if (sdkLive.run) return 'working'
-  if (sdkLive.runFailure) return 'error'
-  return meta.unread ? 'done' : 'idle'
 }
 
 /** Inputs of `summaryOf`: store meta plus the live-derived status fields (optional fields are omitted from the summary when unset or empty). */
