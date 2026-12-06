@@ -12,12 +12,22 @@
   background: var(--bg);
 }
 
+.term-workspace--overview {
+  height: auto;
+  min-height: 0;
+  background: transparent;
+}
+
 .term-stage-body {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
   position: relative;
+}
+
+.term-stage-body--overview {
+  flex: 0 0 auto;
 }
 
 .term-empty-stage {
@@ -256,7 +266,7 @@
 .term-xterm-container {
   position: absolute;
   inset: 0;
-  padding: 8px 10px 6px;
+  padding: 0;
   box-sizing: border-box;
   overflow: hidden;
   touch-action: none;
@@ -350,28 +360,141 @@
 /* Floating Bottom-Right Scroll-to-Bottom Pill (visible ONLY when scrolled up) */
 .term-scroll-bottom-pill {
   position: absolute;
-  right: 16px;
+  right: 14px;
   bottom: 14px;
   z-index: var(--z-floating);
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border-radius: 50%;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border);
   background: var(--pop-bg, var(--bg-elevated));
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   box-shadow: var(--shadow-sm);
-  color: var(--fg-secondary);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease, bottom 140ms ease;
 }
 
 .term-scroll-bottom-pill--above-sendbox {
   bottom: 108px;
+}
+
+.term-scroll-bottom-pill--above-link-pill {
+  bottom: 58px;
+}
+
+/* Mobile Link Tap Confirmation Pill (Quiet Surface floating bar inside canvas) */
+.term-mobile-link-pill {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  z-index: var(--z-floating);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--pop-bg, var(--bg-elevated));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-lg);
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.term-mobile-link-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--fg);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.term-mobile-link-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* --------------------------------------------------------------------------
+ * Recent Terminals Overview Stage (Single Stable SelectCard Grid)
+ * -------------------------------------------------------------------------- */
+
+.term-overview-stage {
+  width: 100%;
+  min-width: 0;
+}
+
+.term-overview-card-subtitle {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+
+.term-overview-card-context {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--fg-secondary);
+  line-height: 1.4;
+}
+
+.term-overview-card-tags {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.term-overview-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  line-height: 1.3;
+}
+
+.term-overview-card-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.term-overview-card .helmx-card-actions {
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.term-overview-card:focus-within .helmx-card-actions {
+  opacity: 1;
 }
 
 /* --------------------------------------------------------------------------
@@ -638,10 +761,18 @@
     background: var(--bg-hover);
     color: var(--fg);
   }
+
+  .term-overview-card:hover .helmx-card-actions {
+    opacity: 1;
+  }
 }
 
 @media (hover: none) {
   .term-sidebar-row-actions {
+    opacity: 1;
+  }
+
+  .term-overview-card .helmx-card-actions {
     opacity: 1;
   }
 }

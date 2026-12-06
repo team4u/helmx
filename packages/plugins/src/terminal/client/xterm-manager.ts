@@ -38,6 +38,7 @@ import {
   createWrappedUrlLinkProvider,
   decodeOsc52Payload,
   extractTerminalUrls,
+  openSafeExternalUrl,
   parseOsc9Notification,
   parseOsc777Notification,
   parseOsc99Notification,
@@ -229,6 +230,95 @@ export function resolveTerminalFontFamily(): string {
 }
 
 // ---------------------------------------------------------------------------
+// Exact Edge-to-Edge Fit Dimension Calculator (100% Public DOM APIs, ZERO `_core`)
+// ---------------------------------------------------------------------------
+
+export interface ExactDimensions {
+  cols: number
+  rows: number
+}
+
+export type ExactDimensionsTerminal = Pick<Terminal, 'cols' | 'rows'> & {
+  element?: HTMLElement | null
+}
+
+/**
+ * Computes exact terminal grid `{ cols, rows }` using strictly public DOM APIs:
+ * - Eliminates `@xterm/addon-fit`'s hardcoded `14px` native scrollbar subtraction
+ *   by subtracting only the actual CSS scrollbar width (`0px` on mobile, `4px` on desktop)
+ *   and container CSS padding;
+ * - Measures real rendered cell dimensions from `.xterm-screen`'s bounding box divided by
+ *   `term.cols` / `term.rows`, falling back cleanly to `fallbackPropose()` before first
+ *   render or inside headless DOM test environments.
+ */
+export function proposeExactDimensions(
+  term: ExactDimensionsTerminal,
+  container: HTMLElement,
+  fallbackPropose: () => ExactDimensions | undefined,
+  isMobile: boolean,
+): ExactDimensions | undefined {
+  const containerRect =
+    typeof container.getBoundingClientRect === 'function'
+      ? container.getBoundingClientRect()
+      : null
+  const rawWidth = container.clientWidth > 0 ? container.clientWidth : (containerRect?.width ?? 0)
+  const rawHeight =
+    container.clientHeight > 0 ? container.clientHeight : (containerRect?.height ?? 0)
+  if (!Number.isFinite(rawWidth) || !Number.isFinite(rawHeight) || rawWidth <= 0 || rawHeight <= 0) {
+    return undefined
+  }
+
+  let cellWidth = 0
+  let cellHeight = 0
+
+  const rootEl = term.element ?? container
+  const screenEl =
+    typeof rootEl.querySelector === 'function'
+      ? (rootEl.querySelector('.xterm-screen') as HTMLElement | null)
+      : null
+  if (
+    screenEl &&
+    typeof screenEl.getBoundingClientRect === 'function' &&
+    term.cols > 0 &&
+    term.rows > 0
+  ) {
+    const screenRect = screenEl.getBoundingClientRect()
+    if (
+      Number.isFinite(screenRect.width) &&
+      screenRect.width > 0 &&
+      Number.isFinite(screenRect.height) &&
+      screenRect.height > 0
+    ) {
+      cellWidth = screenRect.width / term.cols
+      cellHeight = screenRect.height / term.rows
+    }
+  }
+
+  if (cellWidth > 0 && cellHeight > 0) {
+    let paddingLeft = 0
+    let paddingRight = 0
+    let paddingTop = 0
+    let paddingBottom = 0
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const style = window.getComputedStyle(container)
+      paddingLeft = parseFloat(style.getPropertyValue('padding-left')) || 0
+      paddingRight = parseFloat(style.getPropertyValue('padding-right')) || 0
+      paddingTop = parseFloat(style.getPropertyValue('padding-top')) || 0
+      paddingBottom = parseFloat(style.getPropertyValue('padding-bottom')) || 0
+    }
+
+    const scrollbarWidth = isMobile ? 0 : 4
+    const availableWidth = Math.max(0, rawWidth - paddingLeft - paddingRight - scrollbarWidth)
+    const availableHeight = Math.max(0, rawHeight - paddingTop - paddingBottom)
+    const cols = Math.max(2, Math.floor(availableWidth / cellWidth))
+    const rows = Math.max(1, Math.floor(availableHeight / cellHeight))
+    return { cols, rows }
+  }
+
+  return fallbackPropose()
+}
+
+// ---------------------------------------------------------------------------
 // Interfaces for injectable constructors (testing + clean boundaries)
 // ---------------------------------------------------------------------------
 
@@ -243,6 +333,11 @@ export interface XtermAddonConstructors {
 export interface SearchResultsSnapshot {
   resultIndex: number
   resultCount: number
+}
+
+export interface ScrollbackStateSnapshot {
+  scrolledUp: boolean
+  newLines: number
 }
 
 export interface XtermManagerOptions {
@@ -271,6 +366,8 @@ export interface XtermManagerOptions {
   onOscNotification?: (payload: TerminalNotificationPayload) => void
   onWriteParsed?: () => void
   onScrollPositionChange?: (isAtBottom: boolean) => void
+  onScrollbackStateChange?: (state: ScrollbackStateSnapshot) => void
+  onMobileLinkTap?: (url: string) => void
   ctors?: XtermAddonConstructors
 }
 
@@ -289,6 +386,8 @@ export class XtermManager {
   private readonly onFocusChangeCb?: (focused: boolean) => void
   private readonly onClipboardCopyCb?: (text: string) => void
   private readonly onScrollPositionChangeCb?: (isAtBottom: boolean) => void
+  private readonly onScrollbackStateChangeCb?: (state: ScrollbackStateSnapshot) => void
+  private readonly onMobileLinkTapCb?: (url: string) => void
 
   private webglAddon: WebglAddon | null = null
   private webglRestoreTimer: ReturnType<typeof setTimeout> | null = null
@@ -307,6 +406,9 @@ export class XtermManager {
   private copyOnSelectEnabled: boolean
   private disposed = false
   private lastIsAtBottom = true
+  private lastScrollBaseY = 0
+  private lastScrolledUp = false
+  private scrollbackNewLines = 0
   private lastContainerSize: { width: number; height: number } = { width: 0, height: 0 }
   private lastEmittedSize: { cols: number; rows: number } | null = null
   private readonly disposables: Array<{ dispose(): void }> = []
@@ -324,6 +426,8 @@ export class XtermManager {
     this.onFocusChangeCb = options.onFocusChange
     this.onClipboardCopyCb = options.onClipboardCopy
     this.onScrollPositionChangeCb = options.onScrollPositionChange
+    this.onScrollbackStateChangeCb = options.onScrollbackStateChange
+    this.onMobileLinkTapCb = options.onMobileLinkTap
 
     const TerminalCtor = options.ctors?.TerminalCtor ?? DefaultTerminalCtor()
     const FitCtor = options.ctors?.FitAddonCtor ?? DefaultFitAddonCtor()
@@ -342,19 +446,60 @@ export class XtermManager {
       rescaleOverlappingGlyphs: true,
       convertEol: false,
       macOptionIsMeta: true,
+      linkHandler: {
+        activate: (event, text) => {
+          this.handleLinkActivate(event, text)
+        },
+      },
     })
 
     this.fitAddon = new FitCtor()
+    const originalPropose =
+      typeof this.fitAddon.proposeDimensions === 'function'
+        ? this.fitAddon.proposeDimensions.bind(this.fitAddon)
+        : () => undefined
+    this.fitAddon.proposeDimensions = () => {
+      if (this.container) {
+        return proposeExactDimensions(
+          this.terminal,
+          this.container,
+          originalPropose,
+          this.isMobileFn(),
+        )
+      }
+      return originalPropose()
+    }
     this.searchAddon = new SearchCtor()
-    this.webLinksAddon = new WebLinksCtor()
+    this.webLinksAddon = new WebLinksCtor((event, uri) => {
+      this.handleLinkActivate(event, uri)
+    })
 
     this.terminal.loadAddon(this.fitAddon as unknown as ITerminalAddon)
     this.terminal.loadAddon(this.searchAddon as unknown as ITerminalAddon)
 
-    // Prefer our multi-line soft-wrapped ILinkProvider when supported; fall back to WebLinksAddon otherwise.
+    // Prefer our multi-line soft-wrapped ILinkProvider when supported; wrap activate so mobile taps
+    // open the confirmation pill without requiring Ctrl/Cmd while desktop keeps Ctrl/Cmd+Click.
     if (typeof this.terminal.registerLinkProvider === 'function') {
+      const baseProvider = createWrappedUrlLinkProvider(this.terminal)
       this.disposables.push(
-        this.terminal.registerLinkProvider(createWrappedUrlLinkProvider(this.terminal)),
+        this.terminal.registerLinkProvider({
+          provideLinks: (bufferLineNumber, callback) => {
+            baseProvider.provideLinks(bufferLineNumber, (links) => {
+              if (!links || links.length === 0) {
+                callback(links)
+                return
+              }
+              callback(
+                links.map((link) => ({
+                  ...link,
+                  activate: (event, text) => {
+                    this.handleLinkActivate(event, text)
+                  },
+                })),
+              )
+            })
+          },
+        }),
       )
     } else {
       this.terminal.loadAddon(this.webLinksAddon as unknown as ITerminalAddon)
@@ -374,10 +519,11 @@ export class XtermManager {
     if (options.onBell) {
       this.disposables.push(this.terminal.onBell(options.onBell))
     }
+    this.lastScrollBaseY = this.terminal.buffer?.active?.baseY ?? 0
     if (typeof this.terminal.onScroll === 'function') {
       this.disposables.push(
         this.terminal.onScroll(() => {
-          this.emitScrollPositionIfChanged()
+          this.syncScrollbackState(false)
         }),
       )
     }
@@ -385,7 +531,14 @@ export class XtermManager {
       this.disposables.push(
         this.terminal.onWriteParsed(() => {
           options.onWriteParsed?.()
-          this.emitScrollPositionIfChanged()
+          this.syncScrollbackState(true)
+        }),
+      )
+    }
+    if (typeof this.terminal.buffer?.onBufferChange === 'function') {
+      this.disposables.push(
+        this.terminal.buffer.onBufferChange(() => {
+          this.syncScrollbackState(false)
         }),
       )
     }
@@ -693,6 +846,12 @@ export class XtermManager {
   applyReset(frame: TerminalResetFrame): void {
     if (this.disposed) return
     this.terminal.reset()
+    this.lastScrollBaseY = 0
+    if (this.lastScrolledUp || this.scrollbackNewLines !== 0) {
+      this.lastScrolledUp = false
+      this.scrollbackNewLines = 0
+      this.onScrollbackStateChangeCb?.({ scrolledUp: false, newLines: 0 })
+    }
     let seq = ''
     if (frame.alternateOn) {
       seq += '\x1b[?1049h'
@@ -770,6 +929,22 @@ export class XtermManager {
     return buf.viewportY >= buf.baseY
   }
 
+  private handleLinkActivate(event: MouseEvent | undefined, text: string): void {
+    if (this.disposed || !text) return
+    if (typeof this.terminal.hasSelection === 'function' && this.terminal.hasSelection()) {
+      return
+    }
+    if (this.isMobileFn()) {
+      if (this.onMobileLinkTapCb) {
+        this.onMobileLinkTapCb(text)
+        return
+      }
+    } else if (event && !event.ctrlKey && !event.metaKey) {
+      return
+    }
+    openSafeExternalUrl(text)
+  }
+
   private emitScrollPositionIfChanged(): void {
     if (this.disposed || !this.onScrollPositionChangeCb) return
     const atBottom = this.isAtBottom()
@@ -779,11 +954,52 @@ export class XtermManager {
     }
   }
 
+  private syncScrollbackState(trackNewLines: boolean): void {
+    if (this.disposed) return
+    const buf = this.terminal.buffer?.active
+    if (!buf) return
+    const inHistory =
+      (buf.type === undefined || buf.type === 'normal') &&
+      buf.baseY > 0 &&
+      buf.viewportY < buf.baseY
+
+    if (!inHistory) {
+      this.lastScrollBaseY = buf.baseY
+      const changed = this.lastScrolledUp || this.scrollbackNewLines !== 0
+      this.lastScrolledUp = false
+      this.scrollbackNewLines = 0
+      this.emitScrollPositionIfChanged()
+      if (changed) {
+        this.onScrollbackStateChangeCb?.({ scrolledUp: false, newLines: 0 })
+      }
+      return
+    }
+
+    const deltaLines = trackNewLines ? Math.max(0, buf.baseY - this.lastScrollBaseY) : 0
+    this.lastScrollBaseY = buf.baseY
+    const nextLines = this.lastScrolledUp ? this.scrollbackNewLines + deltaLines : deltaLines
+    const changed = !this.lastScrolledUp || this.scrollbackNewLines !== nextLines
+    this.lastScrolledUp = true
+    this.scrollbackNewLines = nextLines
+    this.emitScrollPositionIfChanged()
+    if (changed) {
+      this.onScrollbackStateChangeCb?.({ scrolledUp: true, newLines: nextLines })
+    }
+  }
+
   scrollToBottom(): void {
     if (this.disposed) return
     try {
       this.terminal.scrollToBottom()
+      const buf = this.terminal.buffer?.active
+      this.lastScrollBaseY = buf?.baseY ?? this.lastScrollBaseY
+      const changed = this.lastScrolledUp || this.scrollbackNewLines !== 0
+      this.lastScrolledUp = false
+      this.scrollbackNewLines = 0
       this.emitScrollPositionIfChanged()
+      if (changed) {
+        this.onScrollbackStateChangeCb?.({ scrolledUp: false, newLines: 0 })
+      }
     } catch {
       /* ignore */
     }

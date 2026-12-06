@@ -5,6 +5,8 @@
  * Kept in a `.ts` module to preserve strict React Fast Refresh on `.tsx` components.
  */
 
+import { copyTextPreservingFocus } from './clipboard-links.ts'
+
 export const MOBILE_HEIGHT_SETTLE_MS = 180
 
 const OS_KEYBOARD_THRESHOLD_PX = 150
@@ -360,12 +362,23 @@ export function createMobileStagePanBus(): MobileStagePanBus {
 
 export type PinchZoomDirection = 'in' | 'out'
 
+export interface XtermTouchSelectionTarget {
+  hasSelection(): boolean
+  getSelection(): string
+}
+
 export interface TouchScrollOptions {
   container: HTMLElement
   getWheelTarget: () => EventTarget | null
+  /** Optional xterm handle for 380ms long-press in-place drag selection + auto-copy. */
+  getTerm?: () => XtermTouchSelectionTarget | null
   disabled?: () => boolean
-  /** Triggered after a stationary 380ms single-finger long-press without cancelling scroll. */
+  /** Triggered after a stationary 380ms single-finger long-press when `getTerm` is not supplied. */
   onLongPress?: (point: { clientX: number; clientY: number }) => void
+  /** Called after long-press drag selection successfully copies text to clipboard. */
+  onCopied?: (text: string) => void
+  /** Injectable clipboard writer for deterministic tests (defaults to `copyTextPreservingFocus`). */
+  copyImpl?: (text: string) => Promise<boolean>
   /** Triggered on 2-finger pinch gestures to smoothly adjust terminal font size. */
   onPinchZoom?: (direction: PinchZoomDirection) => void
   /** Called when a single-finger vertical pan drag starts/ends so CSS transitions can pause. */
@@ -375,7 +388,8 @@ export interface TouchScrollOptions {
   onVerticalPanDelta?: (deltaY: number) => number
 }
 
-const LONG_PRESS_MS = 380
+export const LONG_PRESS_MS = 380
+export const LONG_PRESS_MOVE_SLOP_PX = 10
 const MOVE_SLOP_PX = 8
 const PINCH_STEP_PX = 24
 const STEP_PX = 20
@@ -390,25 +404,30 @@ function touchDistance(t1: Touch, t2: Touch): number {
 
 /**
  * Converts single-finger vertical touch drags on a terminal container into synthetic WheelEvents
- * with rAF momentum inertia scrolling, 380ms long-press selection trigger, and 2-finger pinch zoom.
+ * with rAF momentum inertia scrolling, 380ms long-press in-place drag-selection + auto-copy
+ * (when `getTerm` is supplied), and 2-finger pinch zoom.
  */
 export function attachTouchInertiaScroll(options: TouchScrollOptions): () => void {
   const {
     container,
     getWheelTarget,
+    getTerm,
     disabled,
     onLongPress,
+    onCopied,
     onPinchZoom,
     onPanStart,
     onPanEnd,
     onVerticalPanDelta,
   } = options
+  const copyFn = options.copyImpl ?? copyTextPreservingFocus
   let startX = 0
   let startY = 0
   let lastY = 0
   let lastX = 0
   let tracking = false
   let panStarted = false
+  let isSelecting = false
   let longPressFired = false
   let accumulator = 0
   let momentumRaf: number | null = null
@@ -434,6 +453,91 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     if (panStarted) {
       panStarted = false
       onPanEnd?.()
+    }
+  }
+
+  const getEventTarget = (clientX: number, clientY: number): EventTarget => {
+    if (typeof document !== 'undefined' && typeof document.elementFromPoint === 'function') {
+      try {
+        const candidate = document.elementFromPoint(clientX, clientY)
+        if (candidate && container.contains(candidate)) {
+          return candidate
+        }
+      } catch {
+        /* ignore in headless DOM */
+      }
+    }
+    return getWheelTarget() ?? container
+  }
+
+  const startTouchSelection = (point: {
+    clientX: number
+    clientY: number
+    screenX: number
+    screenY: number
+  }): void => {
+    isSelecting = true
+    longPressFired = true
+    tracking = false
+    endPan()
+    container.classList.add('term-touch-selecting')
+
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(40)
+      } catch {
+        /* ignore */
+      }
+    }
+
+    const target = getEventTarget(point.clientX, point.clientY)
+    if (typeof MouseEvent !== 'undefined') {
+      target.dispatchEvent(
+        new MouseEvent('mousedown', {
+          bubbles: true,
+          cancelable: true,
+          view: typeof window !== 'undefined' ? window : undefined,
+          detail: 1,
+          clientX: point.clientX,
+          clientY: point.clientY,
+          screenX: point.screenX,
+          screenY: point.screenY,
+          button: 0,
+          buttons: 1,
+        }),
+      )
+    }
+  }
+
+  const endTouchSelection = (clientX: number, clientY: number): void => {
+    if (!isSelecting) return
+    isSelecting = false
+    container.classList.remove('term-touch-selecting')
+
+    const target = getEventTarget(clientX, clientY)
+    if (typeof MouseEvent !== 'undefined') {
+      target.dispatchEvent(
+        new MouseEvent('mouseup', {
+          bubbles: true,
+          cancelable: true,
+          view: typeof window !== 'undefined' ? window : undefined,
+          detail: 1,
+          clientX,
+          clientY,
+          button: 0,
+          buttons: 0,
+        }),
+      )
+    }
+
+    const term = getTerm?.()
+    if (term && term.hasSelection()) {
+      const selection = term.getSelection()
+      if (selection) {
+        void copyFn(selection).then((ok) => {
+          if (ok) onCopied?.(selection)
+        })
+      }
     }
   }
 
@@ -463,6 +567,9 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     stopMomentum()
     cancelLongPress()
     endPan()
+    if (isSelecting) {
+      endTouchSelection(lastX, lastY)
+    }
     samples = []
     longPressFired = false
 
@@ -493,7 +600,18 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     lastX = touch.clientX
     accumulator = 0
 
-    if (onLongPress) {
+    if (getTerm) {
+      const pt = {
+        clientX: touch.clientX,
+        clientY: touch.clientY,
+        screenX: touch.screenX,
+        screenY: touch.screenY,
+      }
+      longPressTimer = setTimeout(() => {
+        longPressTimer = null
+        startTouchSelection(pt)
+      }, LONG_PRESS_MS)
+    } else if (onLongPress) {
       const pt = { clientX: touch.clientX, clientY: touch.clientY }
       longPressTimer = setTimeout(() => {
         longPressTimer = null
@@ -518,6 +636,9 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     if (e.touches.length === 2 && onPinchZoom) {
       cancelLongPress()
       endPan()
+      if (isSelecting) {
+        endTouchSelection(lastX, lastY)
+      }
       if (e.cancelable) e.preventDefault()
       const dist = touchDistance(e.touches[0]!, e.touches[1]!)
       if (pinchLastDist === null) {
@@ -532,13 +653,39 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
       return
     }
 
-    if (!tracking || longPressFired || e.touches.length !== 1) return
+    if (e.touches.length !== 1) return
     const touch = e.touches[0]!
-    const movedX = Math.abs(touch.clientX - startX)
-    const movedY = Math.abs(touch.clientY - startY)
-    if (movedX > MOVE_SLOP_PX || movedY > MOVE_SLOP_PX) {
+
+    if (isSelecting) {
+      lastX = touch.clientX
+      lastY = touch.clientY
+      if (e.cancelable) e.preventDefault()
+      e.stopPropagation()
+      const target = getEventTarget(touch.clientX, touch.clientY)
+      if (typeof MouseEvent !== 'undefined') {
+        target.dispatchEvent(
+          new MouseEvent('mousemove', {
+            bubbles: true,
+            cancelable: true,
+            view: typeof window !== 'undefined' ? window : undefined,
+            clientX: touch.clientX,
+            clientY: touch.clientY,
+            screenX: touch.screenX,
+            screenY: touch.screenY,
+            button: 0,
+            buttons: 1,
+          }),
+        )
+      }
+      return
+    }
+
+    if (!tracking || longPressFired) return
+    const movedDist = Math.hypot(touch.clientX - startX, touch.clientY - startY)
+    if (movedDist > LONG_PRESS_MOVE_SLOP_PX) {
       cancelLongPress()
     }
+    const movedY = Math.abs(touch.clientY - startY)
     const dy = touch.clientY - lastY
     lastY = touch.clientY
     lastX = touch.clientX
@@ -551,10 +698,17 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     emitWheel(dy, touch.clientX, touch.clientY)
   }
 
-  const onTouchEnd = (): void => {
+  const onTouchEnd = (e: TouchEvent): void => {
     cancelLongPress()
     endPan()
     pinchLastDist = null
+    if (isSelecting) {
+      const endTouch = e.changedTouches?.[0]
+      endTouchSelection(endTouch?.clientX ?? lastX, endTouch?.clientY ?? lastY)
+      tracking = false
+      longPressFired = false
+      return
+    }
     if (!tracking || longPressFired) {
       tracking = false
       longPressFired = false
@@ -595,6 +749,10 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     stopMomentum()
     cancelLongPress()
     endPan()
+    if (isSelecting) {
+      isSelecting = false
+      container.classList.remove('term-touch-selecting')
+    }
     container.removeEventListener('touchstart', onTouchStart)
     container.removeEventListener('touchmove', onTouchMove)
     container.removeEventListener('touchend', onTouchEnd)

@@ -4,6 +4,7 @@
  * Pure TypeScript module (no React components; Fast Refresh safe).
  */
 import {
+  formatTime,
   resolveLocalizedText,
   type BadgeTone,
   type HelmxIconName,
@@ -986,6 +987,174 @@ export function parsePersistedCollapsedNodes(raw: unknown): Record<string, boole
   return out
 }
 
+export const RECENT_TERMINAL_OPENED_AT_MAX_ENTRIES = 100
+
+function clampRecentOpenedAtMap(
+  entries: ReadonlyArray<readonly [string, number]>,
+): Record<string, number> {
+  const sorted = [...entries].sort((a, b) => b[1] - a[1])
+  const bounded = sorted.slice(0, RECENT_TERMINAL_OPENED_AT_MAX_ENTRIES)
+  const out: Record<string, number> = {}
+  for (const [k, v] of bounded) {
+    out[k] = v
+  }
+  return out
+}
+
+export function parsePersistedRecentOpenedAt(raw: unknown): Record<string, number> | undefined {
+  if (!isRecord(raw)) return undefined
+  const valid: Array<[string, number]> = []
+  for (const [k, v] of Object.entries(raw)) {
+    if (k !== '' && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      valid.push([k, Math.floor(v)])
+    }
+  }
+  return clampRecentOpenedAtMap(valid)
+}
+
+export function recordRecentOpenedAt(
+  prev: Readonly<Record<string, number>>,
+  id: string,
+  now = Date.now(),
+): Record<string, number> {
+  if (!id || !Number.isFinite(now) || now <= 0) return { ...prev }
+  const nextEntries: Array<[string, number]> = []
+  for (const [k, v] of Object.entries(prev)) {
+    if (k !== id && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      nextEntries.push([k, v])
+    }
+  }
+  nextEntries.push([id, Math.floor(now)])
+  return clampRecentOpenedAtMap(nextEntries)
+}
+
+export function pruneRecentOpenedAt(
+  prev: Readonly<Record<string, number>>,
+  id: string,
+): Record<string, number> {
+  if (!(id in prev)) return prev as Record<string, number>
+  const next = { ...prev }
+  delete next[id]
+  return next
+}
+
+export function resolveTerminalRecencyTimestamp(
+  item: Pick<TerminalListItem, 'id' | 'lastActivityAt' | 'createdAt'>,
+  recentOpenedAt: Readonly<Record<string, number>>,
+): number {
+  return Math.max(recentOpenedAt[item.id] ?? 0, item.lastActivityAt ?? 0, item.createdAt)
+}
+
+export function sortTerminalsByRecentActivity(
+  items: readonly TerminalListItem[],
+  recentOpenedAt: Readonly<Record<string, number>>,
+): TerminalListItem[] {
+  return [...items].sort((a, b) => {
+    const recencyDiff =
+      resolveTerminalRecencyTimestamp(b, recentOpenedAt) -
+      resolveTerminalRecencyTimestamp(a, recentOpenedAt)
+    if (recencyDiff !== 0) return recencyDiff
+    const createdDiff = b.createdAt - a.createdAt
+    if (createdDiff !== 0) return createdDiff
+    return a.id.localeCompare(b.id)
+  })
+}
+
+/**
+ * Parses `list` action payload (`{ items: TerminalViewItem[] }`) into runtime detail records
+ * for hydrating the Recent Terminals overview with `lastActivityAt`, `foregroundCommand`,
+ * `paneTitle`, `agentSignal`, `exitCode`, `errorMessage`, and `nodeOnline`.
+ */
+export function parseTerminalListRuntimeDetails(raw: unknown): TerminalRuntimeDetail[] {
+  if (!isRecord(raw) || !Array.isArray(raw['items'])) return []
+  const out: TerminalRuntimeDetail[] = []
+  for (const entry of raw['items']) {
+    if (!isRecord(entry)) continue
+    const id = typeof entry['id'] === 'string' ? entry['id'].trim() : ''
+    if (id === '') continue
+    const detail: TerminalRuntimeDetail = {
+      id,
+      processState: normalizeProcessState(entry['processState']),
+      ...(entry['agentSignal'] !== undefined
+        ? { agentSignal: parseAgentSignal(entry['agentSignal']) }
+        : {}),
+      ...(typeof entry['unreadAttention'] === 'boolean'
+        ? { unreadAttention: entry['unreadAttention'] }
+        : {}),
+      ...(typeof entry['attachedClients'] === 'number' && Number.isFinite(entry['attachedClients'])
+        ? { attachedClients: Math.max(0, Math.floor(entry['attachedClients'])) }
+        : {}),
+      ...(typeof entry['foregroundCommand'] === 'string' && entry['foregroundCommand'].trim() !== ''
+        ? { foregroundCommand: entry['foregroundCommand'] }
+        : {}),
+      ...(typeof entry['paneTitle'] === 'string' && entry['paneTitle'].trim() !== ''
+        ? { paneTitle: entry['paneTitle'] }
+        : {}),
+      ...(typeof entry['cols'] === 'number' && Number.isFinite(entry['cols'])
+        ? { cols: entry['cols'] }
+        : {}),
+      ...(typeof entry['rows'] === 'number' && Number.isFinite(entry['rows'])
+        ? { rows: entry['rows'] }
+        : {}),
+      ...(entry['exitCode'] === null ||
+      (typeof entry['exitCode'] === 'number' && Number.isFinite(entry['exitCode']))
+        ? { exitCode: entry['exitCode'] as number | null }
+        : {}),
+      ...(typeof entry['lastActivityAt'] === 'number' && Number.isFinite(entry['lastActivityAt'])
+        ? { lastActivityAt: entry['lastActivityAt'] }
+        : {}),
+      ...(typeof entry['errorMessage'] === 'string' && entry['errorMessage'].trim() !== ''
+        ? { errorMessage: entry['errorMessage'] }
+        : {}),
+      ...(typeof entry['error'] === 'string' && entry['error'].trim() !== ''
+        ? { error: entry['error'] }
+        : {}),
+      ...(typeof entry['nodeOnline'] === 'boolean' ? { nodeOnline: entry['nodeOnline'] } : {}),
+    }
+    out.push(detail)
+  }
+  return out
+}
+
+export function formatRelativeActivityTime(
+  ts: number | undefined,
+  locale: HelmxLocale,
+  now = Date.now(),
+): string {
+  if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return ''
+  const diffMs = Math.max(0, now - ts)
+  const diffSec = Math.floor(diffMs / 1000)
+  if (diffSec < 60) {
+    return resolveLocalizedText({ en: 'Just now', 'zh-CN': '刚刚' }, locale)
+  }
+  const diffMin = Math.floor(diffSec / 60)
+  if (diffMin < 60) {
+    return locale === 'zh-CN' ? `${diffMin} 分钟前` : `${diffMin}m ago`
+  }
+  const diffHours = Math.floor(diffMin / 60)
+  if (diffHours < 24) {
+    return locale === 'zh-CN' ? `${diffHours} 小时前` : `${diffHours}h ago`
+  }
+  const diffDays = Math.floor(diffHours / 24)
+  if (diffDays < 7) {
+    return locale === 'zh-CN' ? `${diffDays} 天前` : `${diffDays}d ago`
+  }
+  return formatTime(ts)
+}
+
+export function formatScrollToBottomWithCount(count: number, locale: HelmxLocale): string {
+  const safeCount = Math.max(1, Math.floor(count))
+  return locale === 'zh-CN'
+    ? `回到底部 (${safeCount} 条新输出)`
+    : `Scroll to bottom (${safeCount} new)`
+}
+
+export function formatAttachedClientsCount(count: number, locale: HelmxLocale): string {
+  const safeCount = Math.max(0, Math.floor(count))
+  if (locale === 'zh-CN') return `${safeCount} 连接`
+  return safeCount === 1 ? '1 client' : `${safeCount} clients`
+}
+
 // ---------------------------------------------------------------------------
 // Bilingual copy (ZERO Emoji)
 // ---------------------------------------------------------------------------
@@ -1197,6 +1366,17 @@ export const TERMINAL_COPY = {
   notificationBellBody: { en: 'Bell alert received', 'zh-CN': '终端触发了响铃提醒' },
   notificationNeedsAttention: { en: 'Waiting for your input', 'zh-CN': '终端正在等待你的确认' },
   notificationDone: { en: 'Task completed', 'zh-CN': '终端任务已完成' },
+  // Overview & Mobile Link Confirmation Pill
+  recentTerminals: { en: 'Recent Terminals', 'zh-CN': '最近使用的终端' },
+  allNodes: { en: 'All Nodes', 'zh-CN': '全部节点' },
+  noMatchingTerminals: { en: 'No matching terminals', 'zh-CN': '没有匹配的终端' },
+  noMatchingTerminalsHint: {
+    en: 'Try adjusting the node filter or clearing the search query.',
+    'zh-CN': '可尝试切换节点筛选或清空搜索关键词。',
+  },
+  resetFilters: { en: 'Reset Filters', 'zh-CN': '重置筛选' },
+  portForwardShort: { en: 'Port Forward', 'zh-CN': '端口映射' },
+  dismissLinkPrompt: { en: 'Dismiss link prompt', 'zh-CN': '关闭链接提示' },
 } as const satisfies Record<string, LocalizedText>
 
 export function processStateLabel(state: TerminalProcessState, locale: HelmxLocale): string {

@@ -45,6 +45,7 @@ import {
   usePluginContext,
   usePluginLocale,
   usePluginTranslator,
+  usePlugins,
 } from '@helmx/plugin-client'
 import {
   TERMINAL_COPY,
@@ -53,6 +54,9 @@ import {
   TERMINAL_MIN_FONT_SIZE,
   TERMINAL_PLUGIN_ID,
   buildTerminalScreenTarget,
+  formatErrorMessage,
+  formatScrollToBottomWithCount,
+  isPluginActive,
   parsePersistedBoolean,
   parsePersistedFontSize,
   parsePersistedKeybarVisibility,
@@ -69,6 +73,7 @@ import {
 import {
   XtermManager,
   stripTerminalQueryResponses,
+  type ScrollbackStateSnapshot,
   type SearchResultsSnapshot,
   type XtermAddonConstructors,
 } from './xterm-manager.ts'
@@ -90,6 +95,8 @@ import {
   copyTextPreservingFocus,
   dispatchDesktopNotification,
   isDesktopNotificationSupported,
+  isLocalhostHostname,
+  openSafeExternalUrl,
   type ExtractedTerminalUrl,
 } from './clipboard-links.ts'
 import {
@@ -299,6 +306,7 @@ export interface TextSelectionOverlayProps {
   text: string
   terminal: TerminalListItem
   onClose: () => void
+  onExtractLinks?: () => void
   onAskHelmx: (selectedText: string) => void
 }
 
@@ -306,6 +314,7 @@ export function TextSelectionOverlay({
   text,
   terminal,
   onClose,
+  onExtractLinks,
   onAskHelmx,
 }: TextSelectionOverlayProps): ReactNode {
   const t = usePluginTranslator()
@@ -405,6 +414,18 @@ export function TextSelectionOverlay({
           >
             {copied ? t(TERMINAL_COPY.copied) : t(TERMINAL_COPY.copy)}
           </Button>
+          {onExtractLinks ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="globe"
+              data-testid="terminal-select-extract-links-btn"
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={onExtractLinks}
+            >
+              {t(TERMINAL_COPY.extractLinks)}
+            </Button>
+          ) : null}
           <Button
             variant="primary"
             size="sm"
@@ -462,8 +483,15 @@ export function TerminalViewport({
   xtermCtors,
 }: TerminalViewportProps): ReactNode {
   const ctx = usePluginContext()
+  const locale = usePluginLocale()
   const t = usePluginTranslator()
   const profiles = useHostProfiles()
+  const { plugins } = usePlugins()
+
+  const portForwardActive = useMemo(
+    () => isPluginActive(plugins, 'builtin:port-forward'),
+    [plugins],
+  )
 
   const [fontSize, setFontSize] = usePersistedState<number>(
     'terminal-font-size',
@@ -510,7 +538,12 @@ export function TerminalViewport({
   const [urlDrawerOpen, setUrlDrawerOpen] = useState(false)
   const [extractedUrls, setExtractedUrls] = useState<ExtractedTerminalUrl[]>([])
   const [copiedNotice, setCopiedNotice] = useState(false)
-  const [isAtBottom, setIsAtBottom] = useState(true)
+  const [scrollbackState, setScrollbackState] = useState<ScrollbackStateSnapshot>({
+    scrolledUp: false,
+    newLines: 0,
+  })
+  const [pendingMobileLink, setPendingMobileLink] = useState<{ url: string } | null>(null)
+  const [forwardingMobileLink, setForwardingMobileLink] = useState(false)
   const [ctrlMode, setCtrlMode] = useState<CtrlModifierMode>('off')
   const [desktopSendBoxOpen, setDesktopSendBoxOpen] = useState(false)
   const [mobileKeyboardOpen, setMobileKeyboardOpen] = useState(false)
@@ -526,6 +559,7 @@ export function TerminalViewport({
   const stageRef = useRef<HTMLDivElement | null>(null)
   const canvasHostRef = useRef<HTMLDivElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const mobileLinkPillRef = useRef<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const managerRef = useRef<XtermManager | null>(null)
   const wsClientRef = useRef<TerminalWsClient | null>(null)
@@ -649,10 +683,85 @@ export function TerminalViewport({
     setSelectMode(true)
   }, [])
 
-  const handleOpenSelectModeRef = useRef(handleOpenSelectMode)
-  handleOpenSelectModeRef.current = handleOpenSelectMode
   const handleAdjustFontSizeRef = useRef(handleAdjustFontSize)
   handleAdjustFontSizeRef.current = handleAdjustFontSize
+
+  // Dismiss mobile link confirmation pill on Escape or tapping outside the pill.
+  useEffect(() => {
+    if (!pendingMobileLink || typeof document === 'undefined' || typeof window === 'undefined') {
+      return
+    }
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setPendingMobileLink(null)
+      }
+    }
+    const handleOutside = (event: Event): void => {
+      const pill = mobileLinkPillRef.current
+      if (!pill) return
+      const target = event.target as Node | null
+      if (target && pill.contains(target)) return
+      setPendingMobileLink(null)
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    document.addEventListener('pointerdown', handleOutside)
+    document.addEventListener('mousedown', handleOutside)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+      document.removeEventListener('pointerdown', handleOutside)
+      document.removeEventListener('mousedown', handleOutside)
+    }
+  }, [pendingMobileLink])
+
+  const pendingMobileLinkMeta = useMemo(() => {
+    if (!pendingMobileLink) return null
+    try {
+      const parsed = new URL(pendingMobileLink.url)
+      const isHttp = parsed.protocol === 'http:' || parsed.protocol === 'https:'
+      let forwardPort: number | undefined
+      if (terminal.nodeId !== 'local' && portForwardActive && isLocalhostHostname(parsed.hostname)) {
+        if (parsed.port !== '') {
+          const n = Number(parsed.port)
+          if (Number.isSafeInteger(n) && n >= 1 && n <= 65535) forwardPort = n
+        } else {
+          forwardPort = parsed.protocol === 'https:' || parsed.protocol === 'wss:' ? 443 : 80
+        }
+      }
+      return { isHttp, forwardPort }
+    } catch {
+      return { isHttp: false, forwardPort: undefined }
+    }
+  }, [pendingMobileLink, terminal.nodeId, portForwardActive])
+
+  const handleMobileLinkPortForward = useCallback(async (): Promise<void> => {
+    const port = pendingMobileLinkMeta?.forwardPort
+    if (!pendingMobileLink || port === undefined || terminal.nodeId === 'local' || !portForwardActive) {
+      return
+    }
+    setForwardingMobileLink(true)
+    try {
+      const ruleName = `${terminal.title} :${port}`.slice(0, 64)
+      await ctx.callAction(
+        'create',
+        {
+          nodeId: terminal.nodeId,
+          listenPort: port,
+          targetPort: port,
+          name: ruleName,
+        },
+        { pluginId: 'builtin:port-forward' },
+      )
+      ctx.notify(`${t(TERMINAL_COPY.portForwardCreated)}:${port}`, 'info')
+      setPendingMobileLink(null)
+    } catch (err) {
+      ctx.notify(`${t(TERMINAL_COPY.portForwardConflict)} (${formatErrorMessage(err)})`, 'warning')
+      ctx.openScreen('screen:builtin:port-forward/main')
+      setPendingMobileLink(null)
+    } finally {
+      setForwardingMobileLink(false)
+    }
+  }, [pendingMobileLink, pendingMobileLinkMeta, terminal.nodeId, terminal.title, portForwardActive, ctx, t])
 
   // Mount xterm + WS client for this terminalId (kept alive inside <Activity>, never on document.body).
   useEffect(() => {
@@ -694,6 +803,7 @@ export function TerminalViewport({
       leaseId: `${terminal.id}:${compact ? 'wb' : 'main'}`,
       fontSize: fontSizeRef.current,
       active: activeRef.current,
+      isMobile: () => isMobileLayoutRef.current,
       copyOnSelectEnabled: copyOnSelectRef.current,
       defaultNotificationTitle: tRef.current(TERMINAL_COPY.notificationBellTitle),
       ctors: xtermCtors,
@@ -757,13 +867,18 @@ export function TerminalViewport({
       onWriteParsed: () => {
         panControllerRef.current?.scheduleSync()
       },
-      onScrollPositionChange: (atBottom) => {
-        setIsAtBottom(atBottom)
+      onScrollbackStateChange: (next) => {
+        setScrollbackState(next)
+      },
+      onMobileLinkTap: (url) => {
+        setPendingMobileLink({ url })
       },
     })
     managerRef.current = manager
     manager.mount(container)
     wsClient.connect()
+    setScrollbackState({ scrolledUp: false, newLines: 0 })
+    setPendingMobileLink(null)
 
     const panController = attachMobileViewportPan(
       container,
@@ -784,9 +899,10 @@ export function TerminalViewport({
     const detachTouch = attachTouchInertiaScroll({
       container,
       getWheelTarget: () => container.querySelector('.xterm-screen'),
+      getTerm: () => managerRef.current?.getTerminal() ?? null,
       disabled: () => selectModeRef.current,
-      onLongPress: () => {
-        handleOpenSelectModeRef.current()
+      onCopied: () => {
+        flashCopiedNotice()
       },
       onPinchZoom: (dir) => {
         handleAdjustFontSizeRef.current(dir === 'in' ? 1 : -1)
@@ -1213,6 +1329,7 @@ export function TerminalViewport({
 
   const handleScrollToBottom = useCallback((): void => {
     managerRef.current?.scrollToBottom()
+    setScrollbackState({ scrolledUp: false, newLines: 0 })
     if (isMobileLayoutRef.current) {
       mobilePanBus.resetToCursor('always')
     }
@@ -1528,10 +1645,10 @@ export function TerminalViewport({
         ) : null}
 
         {/* Floating Bottom-Right Scroll-to-Bottom Pill (ONLY visible when scrolled away from bottom) */}
-        {!isAtBottom && !selectMode ? (
+        {scrollbackState.scrolledUp && !selectMode ? (
           <button
             type="button"
-            className={`term-scroll-bottom-pill${desktopSendBoxOpen ? ' term-scroll-bottom-pill--above-sendbox' : ''}`}
+            className={`term-scroll-bottom-pill${desktopSendBoxOpen ? ' term-scroll-bottom-pill--above-sendbox' : ''}${pendingMobileLink ? ' term-scroll-bottom-pill--above-link-pill' : ''}`}
             aria-label={t(TERMINAL_COPY.scrollToBottom)}
             title={t(TERMINAL_COPY.scrollToBottom)}
             data-testid="terminal-scroll-bottom-pill"
@@ -1539,8 +1656,78 @@ export function TerminalViewport({
             onMouseDown={(e) => e.preventDefault()}
             onClick={handleScrollToBottom}
           >
-            <HelmxIcon name="arrow-down" size={14} />
+            <HelmxIcon name="arrow-down-to-line" size={13} />
+            <span className="tabular-nums">
+              {scrollbackState.newLines > 0
+                ? formatScrollToBottomWithCount(scrollbackState.newLines, locale)
+                : t(TERMINAL_COPY.scrollToBottom)}
+            </span>
           </button>
+        ) : null}
+
+        {/* Mobile Link Tap Confirmation Pill (Quiet Surface floating bar inside canvas) */}
+        {pendingMobileLink && !selectMode ? (
+          <div
+            ref={mobileLinkPillRef}
+            className="term-mobile-link-pill"
+            role="dialog"
+            aria-label={t(TERMINAL_COPY.extractedLinksTitle)}
+            data-testid="terminal-mobile-link-pill"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="term-mobile-link-url mono" title={pendingMobileLink.url}>
+              {pendingMobileLink.url}
+            </span>
+            <div className="term-mobile-link-actions">
+              <Button
+                variant="secondary"
+                size="xs"
+                icon="copy"
+                onClick={() => {
+                  const targetUrl = pendingMobileLink.url
+                  setPendingMobileLink(null)
+                  void copyTextPreservingFocus(targetUrl).then((ok) => {
+                    if (ok) flashCopiedNotice()
+                  })
+                }}
+              >
+                {t(TERMINAL_COPY.copy)}
+              </Button>
+              {pendingMobileLinkMeta?.forwardPort !== undefined ? (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  icon="network"
+                  pending={forwardingMobileLink}
+                  disabled={forwardingMobileLink}
+                  onClick={() => void handleMobileLinkPortForward()}
+                >
+                  {t(TERMINAL_COPY.portForwardShort)}
+                </Button>
+              ) : null}
+              {pendingMobileLinkMeta?.isHttp ? (
+                <Button
+                  variant="primary"
+                  size="xs"
+                  icon="external-link"
+                  onClick={() => {
+                    openSafeExternalUrl(pendingMobileLink.url)
+                    setPendingMobileLink(null)
+                  }}
+                >
+                  {t(TERMINAL_COPY.openLink)}
+                </Button>
+              ) : null}
+              <IconButton
+                variant="ghost"
+                size="xs"
+                icon="x"
+                label={t(TERMINAL_COPY.dismissLinkPrompt)}
+                onClick={() => setPendingMobileLink(null)}
+              />
+            </div>
+          </div>
         ) : null}
 
         {/* Zero-Reflow Floating Desktop Composer-Grade SendBox */}
@@ -1566,6 +1753,10 @@ export function TerminalViewport({
             text={selectSnapshot}
             terminal={terminal}
             onClose={() => setSelectMode(false)}
+            onExtractLinks={() => {
+              setSelectMode(false)
+              handleOpenUrlDrawer()
+            }}
             onAskHelmx={handleAskHelmx}
           />
         ) : null}

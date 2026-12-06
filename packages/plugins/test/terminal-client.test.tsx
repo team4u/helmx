@@ -81,6 +81,7 @@ const {
   XtermManager,
   buildXtermTheme,
   getActiveWebglLeaseOwner,
+  proposeExactDimensions,
   resetWebglLeaseRegistryForTest,
   stripTerminalQueryResponses,
 } = await import('../src/terminal/client/xterm-manager.ts')
@@ -90,7 +91,11 @@ const {
   decodeOsc52Payload,
   extractTerminalUrls,
 } = await import('../src/terminal/client/clipboard-links.ts')
-const { attachMobileViewportPan } = await import('../src/terminal/client/mobile-helpers.ts')
+const {
+  LONG_PRESS_MS,
+  attachMobileViewportPan,
+  attachTouchInertiaScroll,
+} = await import('../src/terminal/client/mobile-helpers.ts')
 const { UrlExtractorDrawer } = await import('../src/terminal/client/UrlExtractorDrawer.tsx')
 const { TerminalViewport } = await import('../src/terminal/client/TerminalViewport.tsx')
 type TerminalViewportController = import('../src/terminal/client/TerminalViewport.tsx').TerminalViewportController
@@ -191,6 +196,14 @@ class FakeTerminal {
   ]
   private dataListeners: Array<(data: string) => void> = []
   private bellListeners: Array<() => void> = []
+  private scrollListeners: Array<() => void> = []
+  private writeParsedListeners: Array<() => void> = []
+  linkProviders: Array<{
+    provideLinks: (
+      lineNumber: number,
+      cb: (links: Array<{ text: string; activate: (e: MouseEvent, text: string) => void }> | undefined) => void,
+    ) => void
+  }> = []
   private oscHandlers = new Map<number, (data: string) => boolean>()
 
   parser = {
@@ -293,8 +306,22 @@ class FakeTerminal {
 
   attachCustomKeyEventHandler(): void {}
 
-  registerLinkProvider(): { dispose(): void } {
-    return { dispose: () => {} }
+  registerLinkProvider(provider?: {
+    provideLinks: (
+      lineNumber: number,
+      cb: (links: Array<{ text: string; activate: (e: MouseEvent, text: string) => void }> | undefined) => void,
+    ) => void
+  }): { dispose(): void } {
+    if (provider) {
+      this.linkProviders.push(provider)
+    }
+    return {
+      dispose: () => {
+        if (provider) {
+          this.linkProviders = this.linkProviders.filter((p) => p !== provider)
+        }
+      },
+    }
   }
 
   focus(): void {
@@ -306,6 +333,7 @@ class FakeTerminal {
 
   scrollToBottom(): void {
     this.scrollBottomCount += 1
+    this.buffer.active.viewportY = this.buffer.active.baseY
   }
 
   onData(cb: (data: string) => void): { dispose(): void } {
@@ -326,8 +354,34 @@ class FakeTerminal {
     }
   }
 
+  onScroll(cb: () => void): { dispose(): void } {
+    this.scrollListeners.push(cb)
+    return {
+      dispose: () => {
+        this.scrollListeners = this.scrollListeners.filter((l) => l !== cb)
+      },
+    }
+  }
+
+  onWriteParsed(cb: () => void): { dispose(): void } {
+    this.writeParsedListeners.push(cb)
+    return {
+      dispose: () => {
+        this.writeParsedListeners = this.writeParsedListeners.filter((l) => l !== cb)
+      },
+    }
+  }
+
   emitUserInput(data: string): void {
     for (const cb of [...this.dataListeners]) cb(data)
+  }
+
+  emitScroll(): void {
+    for (const cb of [...this.scrollListeners]) cb()
+  }
+
+  emitWriteParsed(): void {
+    for (const cb of [...this.writeParsedListeners]) cb()
   }
 
   dispose(): void {
@@ -2683,6 +2737,603 @@ describe('builtin:terminal client frontend', () => {
     } finally {
       mgr.dispose()
       el.remove()
+    }
+  })
+
+  test('proposeExactDimensions computes full-bleed cols/rows using public DOM metrics with mobile 0px vs desktop 4px scrollbar width and headless fallback', TIMEOUT, async () => {
+    ensureHappyDom({ react: React })
+    const container = document.createElement('div')
+    const screen = document.createElement('div')
+    screen.className = 'xterm-screen'
+    container.appendChild(screen)
+    document.body.appendChild(container)
+
+    try {
+      // Container is 800x480 with 0 padding; rendered screen is 640x384 at 80x24 -> cell = 8x16px
+      Object.defineProperty(container, 'clientWidth', { configurable: true, get: () => 800 })
+      Object.defineProperty(container, 'clientHeight', { configurable: true, get: () => 480 })
+      container.style.padding = '0px'
+      screen.getBoundingClientRect = () =>
+        ({
+          width: 640,
+          height: 384,
+          top: 0,
+          left: 0,
+          right: 640,
+          bottom: 384,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect
+
+      const term = { cols: 80, rows: 24, element: container }
+
+      // 1. Mobile (scrollbarWidth = 0, zero padding): floor(800 / 8) = 100 cols, floor(480 / 16) = 30 rows
+      const mobileDims = proposeExactDimensions(term, container, () => ({ cols: 50, rows: 10 }), true)
+      assert.deepEqual(mobileDims, { cols: 100, rows: 30 })
+
+      // 2. Desktop (scrollbarWidth = 4, zero padding): floor((800 - 4) / 8) = 99 cols (never subtracts stock 14px -> 98)
+      const desktopDims = proposeExactDimensions(term, container, () => ({ cols: 50, rows: 10 }), false)
+      assert.deepEqual(desktopDims, { cols: 99, rows: 30 })
+
+      // 3. Non-zero container padding is subtracted cleanly
+      container.style.padding = '16px 8px'
+      const paddedMobile = proposeExactDimensions(term, container, () => ({ cols: 50, rows: 10 }), true)
+      assert.deepEqual(paddedMobile, { cols: 98, rows: 28 })
+
+      // 4. Before first render (0x0 screen rect in headless DOM) -> cleanly falls back to fallbackPropose()
+      screen.getBoundingClientRect = () =>
+        ({ width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+      const fallback = proposeExactDimensions(term, container, () => ({ cols: 77, rows: 22 }), false)
+      assert.deepEqual(fallback, { cols: 77, rows: 22 })
+    } finally {
+      container.remove()
+    }
+  })
+
+  test('attachTouchInertiaScroll triggers 380ms long-press drag-selection (mousedown/mousemove/mouseup), vibrates 40ms, auto-copies selection, and cancels when moved >10px', TIMEOUT, async () => {
+    ensureHappyDom({ react: React })
+    const container = document.createElement('div')
+    const screen = document.createElement('div')
+    screen.className = 'xterm-screen'
+    container.appendChild(screen)
+    document.body.appendChild(container)
+
+    const mouseEvents: Array<{ type: string; clientX: number; clientY: number; button: number; buttons: number }> = []
+    for (const type of ['mousedown', 'mousemove', 'mouseup'] as const) {
+      screen.addEventListener(type, (ev) => {
+        const me = ev as MouseEvent
+        mouseEvents.push({
+          type,
+          clientX: me.clientX,
+          clientY: me.clientY,
+          button: me.button,
+          buttons: me.buttons,
+        })
+      })
+    }
+
+    const vibrated: number[] = []
+    const origVibrate = navigator.vibrate
+    Object.defineProperty(navigator, 'vibrate', {
+      configurable: true,
+      value: (pattern: number) => {
+        vibrated.push(pattern)
+        return true
+      },
+    })
+
+    const copiedTexts: string[] = []
+    const notifiedCopied: string[] = []
+    let currentSelection = ''
+
+    const detach = attachTouchInertiaScroll({
+      container,
+      getWheelTarget: () => screen,
+      getTerm: () => ({
+        hasSelection: () => currentSelection.length > 0,
+        getSelection: () => currentSelection,
+      }),
+      copyImpl: async (text) => {
+        copiedTexts.push(text)
+        return true
+      },
+      onCopied: (text) => notifiedCopied.push(text),
+    })
+
+    const makeTouchEvent = (
+      type: string,
+      touches: Array<{ clientX: number; clientY: number }>,
+      changedTouches = touches,
+    ): TouchEvent => {
+      const ev = new Event(type, { bubbles: true, cancelable: true }) as unknown as TouchEvent
+      Object.defineProperty(ev, 'touches', {
+        value: touches.map((p) => ({ ...p, screenX: p.clientX, screenY: p.clientY })),
+      })
+      Object.defineProperty(ev, 'changedTouches', {
+        value: changedTouches.map((p) => ({ ...p, screenX: p.clientX, screenY: p.clientY })),
+      })
+      return ev
+    }
+
+    try {
+      assert.equal(LONG_PRESS_MS, 380)
+
+      // 1. Moving > 10px before 380ms cancels long-press selection (zero mousedown)
+      container.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 50, clientY: 50 }]))
+      container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 65, clientY: 50 }]))
+      await new Promise((r) => setTimeout(r, 410))
+      container.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 65, clientY: 50 }]))
+      assert.equal(mouseEvents.length, 0)
+
+      // 2. Stationary hold >= 380ms -> mousedown (button 0, buttons 1) + vibrate(40) -> drag mousemove -> touchend mouseup + auto-copy
+      container.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 100, clientY: 120 }]))
+      await new Promise((r) => setTimeout(r, 410))
+      assert.equal(vibrated[0], 40)
+      assert.equal(mouseEvents.length, 1)
+      assert.deepEqual(mouseEvents[0], {
+        type: 'mousedown',
+        clientX: 100,
+        clientY: 120,
+        button: 0,
+        buttons: 1,
+      })
+
+      const moveEv = makeTouchEvent('touchmove', [{ clientX: 180, clientY: 125 }])
+      container.dispatchEvent(moveEv)
+      assert.equal(moveEv.defaultPrevented, true)
+      assert.equal(mouseEvents.length, 2)
+      assert.deepEqual(mouseEvents[1], {
+        type: 'mousemove',
+        clientX: 180,
+        clientY: 125,
+        button: 0,
+        buttons: 1,
+      })
+
+      currentSelection = 'selected-command-output'
+      container.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 180, clientY: 125 }]))
+      await Promise.resolve()
+      assert.equal(mouseEvents.length, 3)
+      assert.deepEqual(mouseEvents[2], {
+        type: 'mouseup',
+        clientX: 180,
+        clientY: 125,
+        button: 0,
+        buttons: 0,
+      })
+      assert.deepEqual(copiedTexts, ['selected-command-output'])
+      assert.deepEqual(notifiedCopied, ['selected-command-output'])
+    } finally {
+      detach()
+      Object.defineProperty(navigator, 'vibrate', { configurable: true, value: origVibrate })
+      container.remove()
+    }
+  })
+
+  test('TerminalViewport shows mobile link confirmation pill (Open/Copy/Port Forward/Dismiss), scroll-to-bottom unread line counter, and TextSelectionOverlay Extract Links button', TIMEOUT, async () => {
+    ensureHappyDom({ react: React })
+    const origInnerWidth = window.innerWidth
+    const origMatchMedia = window.matchMedia
+    const origOpen = window.open
+    const openedUrls: Array<{ url: string; target?: string; features?: string }> = []
+
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    window.matchMedia = ((query: string) =>
+      ({
+        matches: query.includes('860px') || query.includes('coarse'),
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      }) as unknown as MediaQueryList) as typeof window.matchMedia
+    window.open = ((url?: string | URL, target?: string, features?: string) => {
+      openedUrls.push({ url: String(url ?? ''), target, features })
+      return null
+    }) as typeof window.open
+
+    const { ctors, tracker } = createFakeXtermCtors()
+    const harness = createHarness({ locale: 'zh-CN' })
+    const controllerRef = React.createRef<TerminalViewportController | null>()
+
+    const remoteTerm = {
+      id: 'term-remote-mobile',
+      nodeId: 'gpu-1',
+      cwd: '/workspace/app',
+      title: 'dev-server',
+      presetId: 'shell',
+      generation: 1,
+      createdAt: 1000,
+      desiredState: 'open' as const,
+      processState: 'running' as const,
+      agentSignal: { kind: 'unknown' as const, source: 'none' as const, confidence: 'low' as const, updatedAt: 0 },
+      unreadAttention: false,
+      attachedClients: 1,
+      nodeOnline: true,
+    }
+
+    const mounted = await mountInHost(
+      React.createElement(TerminalViewport, {
+        terminal: remoteTerm,
+        active: true,
+        inlineDrawer: true,
+        controllerRef,
+        wsOptionsOverride: {
+          requestTicket: async () => 'tkt-mobile',
+          webSocketFactory: (url) => new FakeWebSocket(url),
+        },
+        xtermCtors: ctors,
+      }),
+      harness,
+    )
+
+    try {
+      const fakeTerm = tracker.terminals[tracker.terminals.length - 1]!
+      fakeTerm.bufferLines.length = 0
+      fakeTerm.bufferLines.push({
+        text: 'Local server ready at http://localhost:5173/dashboard',
+        isWrapped: false,
+      })
+
+      // 1. Mobile link tap activates confirmation pill WITHOUT immediately calling window.open
+      assert.ok(fakeTerm.linkProviders.length > 0)
+      let detectedLinks: Array<{ text: string; activate: (e: MouseEvent, text: string) => void }> = []
+      fakeTerm.linkProviders[0]!.provideLinks(1, (links) => {
+        detectedLinks = links ?? []
+      })
+      assert.equal(detectedLinks.length, 1)
+      assert.equal(detectedLinks[0]!.text, 'http://localhost:5173/dashboard')
+
+      await act(async () => {
+        detectedLinks[0]!.activate(new MouseEvent('click'), detectedLinks[0]!.text)
+      })
+      assert.equal(openedUrls.length, 0)
+
+      const linkPill = mounted.container.querySelector('[data-testid="terminal-mobile-link-pill"]')
+      assert.ok(linkPill !== null)
+      const pillText = linkPill.textContent ?? ''
+      assert.ok(pillText.includes('http://localhost:5173/dashboard'))
+      assert.ok(pillText.includes('复制'))
+      assert.ok(pillText.includes('端口映射'))
+      assert.ok(pillText.includes('打开'))
+
+      // Clicking "端口映射" creates a port-forward rule on remote node gpu-1:5173
+      const forwardBtn = [...linkPill.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('端口映射'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(forwardBtn !== undefined)
+      await act(async () => {
+        forwardBtn.click()
+        await Promise.resolve()
+      })
+      const pfCall = harness.actionCalls.find(
+        (c) => c.pluginId === 'builtin:port-forward' && c.actionId === 'create',
+      )
+      assert.ok(pfCall !== undefined)
+      assert.deepEqual(pfCall.input, {
+        nodeId: 'gpu-1',
+        listenPort: 5173,
+        targetPort: 5173,
+        name: 'dev-server :5173',
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-mobile-link-pill"]') === null)
+
+      // Re-open pill and click "打开" -> calls window.open and dismisses pill
+      await act(async () => {
+        detectedLinks[0]!.activate(new MouseEvent('click'), detectedLinks[0]!.text)
+      })
+      const linkPill2 = mounted.container.querySelector('[data-testid="terminal-mobile-link-pill"]')
+      assert.ok(linkPill2 !== null)
+      const openBtn = [...linkPill2.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('打开'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(openBtn !== undefined)
+      await act(async () => {
+        openBtn.click()
+      })
+      assert.equal(openedUrls.length, 1)
+      assert.equal(openedUrls[0]!.url, 'http://localhost:5173/dashboard')
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-mobile-link-pill"]') === null)
+
+      // Re-open pill and press Escape -> dismisses pill
+      await act(async () => {
+        detectedLinks[0]!.activate(new MouseEvent('click'), detectedLinks[0]!.text)
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-mobile-link-pill"]') !== null)
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-mobile-link-pill"]') === null)
+
+      // 2. Scroll-to-bottom pill shows unread new-lines count while scrolled up and resets on click
+      fakeTerm.buffer.active.baseY = 20
+      fakeTerm.buffer.active.viewportY = 5
+      await act(async () => {
+        fakeTerm.emitScroll()
+      })
+      const scrollPill1 = mounted.container.querySelector(
+        '[data-testid="terminal-scroll-bottom-pill"]',
+      ) as HTMLButtonElement | null
+      assert.ok(scrollPill1 !== null)
+      assert.ok((scrollPill1.textContent ?? '').includes('回到底部'))
+      assert.equal((scrollPill1.textContent ?? '').includes('新输出'), false)
+
+      fakeTerm.buffer.active.baseY = 27
+      await act(async () => {
+        fakeTerm.emitWriteParsed()
+      })
+      assert.ok((scrollPill1.textContent ?? '').includes('回到底部 (7 条新输出)'))
+
+      await act(async () => {
+        scrollPill1.click()
+      })
+      assert.equal(fakeTerm.scrollBottomCount, 1)
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-scroll-bottom-pill"]') === null)
+
+      // 3. TextSelectionOverlay "提取链接" button exits select mode and opens UrlExtractorDrawer directly
+      await act(async () => {
+        controllerRef.current?.openSelectMode()
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-select-overlay"]') !== null)
+      const extractBtn = mounted.container.querySelector(
+        '[data-testid="terminal-select-extract-links-btn"]',
+      ) as HTMLButtonElement | null
+      assert.ok(extractBtn !== null)
+      assert.ok((extractBtn.textContent ?? '').includes('提取链接'))
+      await act(async () => {
+        extractBtn.click()
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-select-overlay"]') === null)
+      const urlDrawer = mounted.container.querySelector('[data-testid="terminal-url-drawer"]')
+      assert.ok(urlDrawer !== null)
+      assert.ok((urlDrawer.textContent ?? '').includes('http://localhost:5173/dashboard'))
+    } finally {
+      await mounted.unmount()
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+      window.matchMedia = origMatchMedia
+      window.open = origOpen
+    }
+  })
+
+  test('TerminalOverviewStage hydrates via list action, sorts by max(recentOpenedAt, lastActivityAt, createdAt), prevents duplicate SearchBox when sidebarHosted, and supports SelectCard actions & click-to-open', TIMEOUT, async () => {
+    const { ctors } = createFakeXtermCtors()
+    const sessionsDoc = {
+      items: [
+        {
+          id: 'term-old',
+          nodeId: 'local',
+          cwd: '/workspace/legacy',
+          title: 'legacy-shell',
+          presetId: 'shell',
+          generation: 1,
+          createdAt: 1000,
+          desiredState: 'open',
+        },
+        {
+          id: 'term-active',
+          nodeId: 'gpu-1',
+          cwd: '/workspace/helmx',
+          title: 'agy · helmx',
+          presetId: 'agy',
+          model: 'gemini-4-neon-high',
+          generation: 1,
+          createdAt: 1500,
+          desiredState: 'open',
+        },
+        {
+          id: 'term-recent-open',
+          nodeId: 'local',
+          cwd: '/workspace/docs',
+          title: 'docs-claude',
+          presetId: 'claude',
+          generation: 1,
+          createdAt: 1200,
+          desiredState: 'open',
+        },
+      ],
+    }
+    const summaryDoc = {
+      attentionCount: 1,
+      attentionTone: 'warn',
+      hasWorking: true,
+      items: [
+        {
+          id: 'term-old',
+          processState: 'running',
+          signalKind: 'needs_attention',
+          unreadAttention: true,
+          attachedClients: 0,
+        },
+        {
+          id: 'term-active',
+          processState: 'running',
+          signalKind: 'working',
+          unreadAttention: false,
+          attachedClients: 2,
+        },
+        {
+          id: 'term-recent-open',
+          processState: 'running',
+          signalKind: 'unknown',
+          unreadAttention: false,
+          attachedClients: 0,
+        },
+      ],
+    }
+
+    const harness = createHarness({
+      locale: 'zh-CN',
+      docs: {
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: sessionsDoc,
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: summaryDoc,
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: [] },
+      },
+      onAction: (actionId) => {
+        if (actionId === 'list') {
+          return {
+            items: [
+              {
+                id: 'term-old',
+                processState: 'running',
+                agentSignal: {
+                  kind: 'needs_attention',
+                  source: 'hook',
+                  confidence: 'high',
+                  summary: 'Waiting for approval',
+                  updatedAt: 2000,
+                },
+                unreadAttention: true,
+                attachedClients: 0,
+                lastActivityAt: 2000,
+                nodeOnline: true,
+              },
+              {
+                id: 'term-active',
+                processState: 'running',
+                agentSignal: {
+                  kind: 'working',
+                  source: 'tmux_meta',
+                  confidence: 'medium',
+                  updatedAt: 9000,
+                },
+                unreadAttention: false,
+                attachedClients: 2,
+                foregroundCommand: 'pnpm test',
+                lastActivityAt: 9000,
+                nodeOnline: true,
+              },
+              {
+                id: 'term-recent-open',
+                processState: 'running',
+                agentSignal: {
+                  kind: 'unknown',
+                  source: 'none',
+                  confidence: 'low',
+                  updatedAt: 0,
+                },
+                unreadAttention: false,
+                attachedClients: 0,
+                lastActivityAt: 3000,
+                nodeOnline: true,
+              },
+            ],
+          }
+        }
+        return { ok: true }
+      },
+    })
+
+    // Pre-seed recentOpenedAt so term-recent-open (12000) outranks term-active (lastActivityAt 9000) and term-old (2000)
+    harness.uiStore.set(
+      { owner: `plugin:${TERMINAL_PLUGIN_ID}`, key: 'recent-terminal-opened-at' },
+      { 'term-recent-open': 12000 },
+      { tier: 'local' },
+    )
+
+    ensureHappyDom({ react: React })
+    const hostSidebarSlot = document.createElement('div')
+    const hostToolbarSlot = document.createElement('div')
+    document.body.appendChild(hostSidebarSlot)
+    document.body.appendChild(hostToolbarSlot)
+
+    const mounted = await mountInHost(
+      React.createElement(TerminalWorkspaceScreen, {
+        params: {},
+        inlineDrawer: true,
+        wsOptionsOverride: {
+          requestTicket: async () => 'tkt-overview',
+          webSocketFactory: (url) => new FakeWebSocket(url),
+        },
+        xtermCtors: ctors,
+      }),
+      harness,
+      {
+        hosted: true,
+        multiDocHosted: true,
+        active: true,
+        sidebarSlot: hostSidebarSlot,
+        toolbarSlot: hostToolbarSlot,
+      },
+    )
+
+    try {
+      await act(async () => {
+        await Promise.resolve()
+        await new Promise((r) => setTimeout(r, 10))
+      })
+
+      // 1. P0 list action hydration ran on Overview mount
+      assert.ok(harness.actionCalls.some((c) => c.actionId === 'list'))
+
+      // 2. Dynamic Screen layout switched to 'contained' in overview mode
+      const screenEl = mounted.container.querySelector('.screen-container')
+      assert.equal(screenEl?.getAttribute('data-screen-layout'), 'contained')
+
+      // 3. Zero duplicate SearchBox when sidebarHosted === true: toolbarSlot has node pills only, NO input
+      assert.equal(hostToolbarSlot.querySelectorAll('input').length, 0)
+      assert.equal(hostSidebarSlot.querySelectorAll('input').length, 1)
+      assert.ok((hostToolbarSlot.textContent ?? '').includes('全部节点'))
+      assert.ok((hostToolbarSlot.textContent ?? '').includes('dev-host'))
+      assert.ok((hostToolbarSlot.textContent ?? '').includes('gpu-box'))
+
+      // 4. Cards sorted by max(recentOpenedAt, lastActivityAt, createdAt) descending
+      const cards = [...mounted.container.querySelectorAll('[data-testid="terminal-overview-card"]')]
+      assert.deepEqual(
+        cards.map((c) => c.getAttribute('data-terminal-id')),
+        ['term-recent-open', 'term-active', 'term-old'],
+      )
+
+      // 5. Hydrated runtime fields + tone + sibling actions anatomy (zero nested <button>)
+      const activeCard = cards[1]!
+      assert.ok((activeCard.textContent ?? '').includes('pnpm test'))
+      assert.ok((activeCard.textContent ?? '').includes('gemini-4-neon-high'))
+      assert.ok((activeCard.textContent ?? '').includes('2 连接'))
+
+      const attentionCard = cards[2]!
+      assert.ok(attentionCard.classList.contains('helmx-select-card-warn'))
+      assert.ok((attentionCard.textContent ?? '').includes('Waiting for approval'))
+
+      // Sibling actions (Rename / Close) live outside .helmx-select-card-trigger
+      const trigger = activeCard.querySelector('.helmx-select-card-trigger') as HTMLButtonElement | null
+      assert.ok(trigger !== null)
+      const renameBtn = activeCard.querySelector('button[aria-label="重命名"]') as HTMLButtonElement | null
+      const closeBtn = activeCard.querySelector('button[aria-label="关闭终端"]') as HTMLButtonElement | null
+      assert.ok(renameBtn !== null && closeBtn !== null)
+      assert.equal(trigger.contains(renameBtn), false)
+      assert.equal(trigger.contains(closeBtn), false)
+
+      // Clicking Rename opens modal without opening the terminal screen
+      await act(async () => {
+        renameBtn.click()
+      })
+      assert.equal(harness.openScreenCalls.length, 0)
+      const renameInput = mounted.container.querySelector('input[placeholder="输入终端标题"]')
+      assert.ok(renameInput !== null)
+      const cancelRenameBtn = [...mounted.container.querySelectorAll('button')].find(
+        (b) => (b.textContent ?? '').trim() === '取消',
+      ) as HTMLButtonElement | undefined
+      assert.ok(cancelRenameBtn !== undefined)
+      await act(async () => {
+        cancelRenameBtn.click()
+      })
+
+      // 6. Clicking a card opens that terminal via ctx.openScreen
+      await act(async () => {
+        trigger.click()
+      })
+      assert.deepEqual(harness.openScreenCalls, ['screen:builtin:terminal/workspace?id=term-active'])
+
+      // 7. Zero Emoji and zero native <select> / <input type="search">
+      assert.equal(EMOJI_RE.test(mounted.container.textContent ?? ''), false)
+      assert.ok(mounted.container.querySelector('select') === null)
+      assert.ok(mounted.container.querySelector('input[type="search"]') === null)
+    } finally {
+      await mounted.unmount()
+      hostSidebarSlot.remove()
+      hostToolbarSlot.remove()
     }
   })
 })

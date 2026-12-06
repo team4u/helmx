@@ -11,9 +11,14 @@
 .xterm {
   cursor: text;
   position: relative;
+  padding: 0;
+  height: 100%;
+  width: 100%;
   user-select: none;
   -ms-user-select: none;
   -webkit-user-select: none;
+  -webkit-font-smoothing: subpixel-antialiased;
+  -moz-osx-font-smoothing: auto;
 }
 
 .xterm.focus,
@@ -58,13 +63,33 @@
 
 .xterm .xterm-viewport {
   background-color: #1e1e1e;
-  overflow-y: scroll;
+  overflow-y: auto;
+  scrollbar-width: thin;
   cursor: default;
   position: absolute;
   right: 0;
   left: 0;
   top: 0;
   bottom: 0;
+}
+
+.xterm .xterm-viewport::-webkit-scrollbar {
+  width: 4px;
+}
+
+.xterm .xterm-screen,
+.xterm .xterm-viewport {
+  touch-action: none;
+}
+
+@media (max-width: 860px), (pointer: coarse) {
+  .xterm .xterm-viewport {
+    scrollbar-width: none;
+  }
+
+  .xterm .xterm-viewport::-webkit-scrollbar {
+    width: 0;
+  }
 }
 
 .xterm .xterm-screen {

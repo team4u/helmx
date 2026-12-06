@@ -27,8 +27,13 @@ import {
   PopoverPortal,
   PopoverTrigger,
   Screen,
+  ScreenToolbar,
   SearchBox,
   StatusLight,
+  TabCount,
+  Tabs,
+  TabsList,
+  TabsTrigger,
   TabStrip,
   usePersistedState,
   useScreenSidebarHosted,
@@ -56,9 +61,13 @@ import {
   formatErrorMessage,
   isPluginActive,
   parsePersistedCollapsedNodes,
+  parsePersistedRecentOpenedAt,
   parsePresetsDoc,
   parseSessionsDoc,
   parseSummaryDoc,
+  parseTerminalListRuntimeDetails,
+  pruneRecentOpenedAt,
+  recordRecentOpenedAt,
   resolvePresetIcon,
   resolveTerminalStatusPresentation,
   synthesizeTerminalList,
@@ -75,6 +84,7 @@ import {
   type TerminalViewportController,
   type TerminalViewportUiState,
 } from './TerminalViewport.tsx'
+import { TerminalOverviewStage } from './TerminalOverviewStage.tsx'
 import { CreateTerminalDrawer, PresetManagerDrawer } from './TerminalDrawers.tsx'
 
 export interface TerminalWorkspaceScreenProps extends Partial<ScreenProps> {
@@ -334,6 +344,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     () => new Map(),
   )
   const [searchQuery, setSearchQuery] = useState('')
+  const [selectedNodeFilter, setSelectedNodeFilter] = useState('all')
   const [sidebarPopoverOpen, setSidebarPopoverOpen] = useState(false)
   const [createDrawerNodeId, setCreateDrawerNodeId] = useState<string | undefined>(undefined)
   const [createDrawerOpen, setCreateDrawerOpen] = useState(false)
@@ -354,6 +365,14 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     {
       tier: 'local',
       parse: parsePersistedCollapsedNodes,
+    },
+  )
+  const [recentOpenedAt, setRecentOpenedAt] = usePersistedState<Record<string, number>>(
+    'recent-terminal-opened-at',
+    {},
+    {
+      tier: 'local',
+      parse: parsePersistedRecentOpenedAt,
     },
   )
 
@@ -413,6 +432,72 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     return tabHost.multiDocHosted ? undefined : terminals[0]
   }, [paramId, terminals, tabHost.multiDocHosted])
 
+  const isOverviewMode = activeTerminal === undefined && terminals.length > 0
+
+  const touchRecentTerminal = useCallback(
+    (id: string): void => {
+      if (!id) return
+      setRecentOpenedAt((prev) => recordRecentOpenedAt(prev, id))
+    },
+    [setRecentOpenedAt],
+  )
+
+  // Track recent activation timestamp whenever an active terminal opens or switches.
+  useEffect(() => {
+    const activeId = activeTerminal?.id
+    if (!activeId) return
+    touchRecentTerminal(activeId)
+  }, [activeTerminal?.id, touchRecentTerminal])
+
+  // Hydrate rich runtime fields (`lastActivityAt`, `foregroundCommand`, `paneTitle`, `agentSignal`,
+  // `exitCode`, `errorMessage`, `nodeOnline`) via `list` whenever Overview mounts or discrete docs change.
+  useEffect(() => {
+    if (!isOverviewMode) return
+    let cancelled = false
+    void ctx
+      .callAction('list', {})
+      .then((res) => {
+        if (cancelled) return
+        const details = parseTerminalListRuntimeDetails(res)
+        if (details.length === 0) return
+        setRuntimeById((prev) => {
+          const next = new Map(prev)
+          for (const detail of details) {
+            const existing = next.get(detail.id)
+            next.set(detail.id, existing ? { ...existing, ...detail } : detail)
+          }
+          return next
+        })
+      })
+      .catch(() => {
+        // Keep rendering calm overview from sessions + summary docs on transient errors.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isOverviewMode, rawSessions, rawSummary, ctx])
+
+  const distinctNodeCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const item of terminals) {
+      counts.set(item.nodeId, (counts.get(item.nodeId) ?? 0) + 1)
+    }
+    return Array.from(counts.entries()).sort(([a], [b]) => {
+      if (a === 'local') return -1
+      if (b === 'local') return 1
+      return a.localeCompare(b)
+    })
+  }, [terminals])
+
+  useEffect(() => {
+    if (
+      selectedNodeFilter !== 'all' &&
+      !distinctNodeCounts.some(([nodeId]) => nodeId === selectedNodeFilter)
+    ) {
+      setSelectedNodeFilter('all')
+    }
+  }, [selectedNodeFilter, distinctNodeCounts])
+
   const handleRuntimeUpdate = useCallback((detail: TerminalRuntimeDetail): void => {
     setRuntimeById((prev) => {
       const next = new Map(prev)
@@ -424,25 +509,27 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const handleSelectTerminal = useCallback(
     (id: string): void => {
       setSidebarPopoverOpen(false)
+      touchRecentTerminal(id)
       if (tabHost.multiDocHosted) {
         ctx.openScreen(buildTerminalScreenTarget({ id }))
       } else {
         updateParams({ id }, { push: true })
       }
     },
-    [tabHost.multiDocHosted, ctx, updateParams],
+    [tabHost.multiDocHosted, ctx, updateParams, touchRecentTerminal],
   )
 
   const handleCreated = useCallback(
     (terminalId: string): void => {
       setCreateDrawerOpen(false)
+      touchRecentTerminal(terminalId)
       if (tabHost.multiDocHosted) {
         ctx.openScreen(buildTerminalScreenTarget({ id: terminalId }), { tabMode: 'pinned' })
       } else {
         updateParams({ id: terminalId }, { push: true })
       }
     },
-    [tabHost.multiDocHosted, ctx, updateParams],
+    [tabHost.multiDocHosted, ctx, updateParams, touchRecentTerminal],
   )
 
   const handleRestart = useCallback(
@@ -466,6 +553,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     try {
       await ctx.callAction('close', { id: target.id })
       setPendingCloseItem(null)
+      setRecentOpenedAt((prev) => pruneRecentOpenedAt(prev, target.id))
       if (tabHost.multiDocHosted && target.id === paramId) {
         ctx.closeScreen?.(buildTerminalScreenTarget({ id: target.id }), { force: true })
       } else if (target.id === paramId) {
@@ -476,7 +564,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     } finally {
       setClosing(false)
     }
-  }, [pendingCloseItem, ctx, tabHost.multiDocHosted, paramId, updateParams])
+  }, [pendingCloseItem, ctx, tabHost.multiDocHosted, paramId, updateParams, setRecentOpenedAt])
 
   const handleConfirmRename = useCallback(async (): Promise<void> => {
     if (!renamingItem) return
@@ -616,9 +704,56 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     </>
   )
 
+  const showOverviewNodeTabs = distinctNodeCounts.length >= 2
+  const showOverviewToolbarSearch = !sidebarHosted
+  const overviewToolbar =
+    isOverviewMode && (showOverviewNodeTabs || showOverviewToolbarSearch) ? (
+      <ScreenToolbar
+        actions={
+          showOverviewToolbarSearch ? (
+            <SearchBox
+              variant="toolbar"
+              size="sm"
+              value={searchQuery}
+              placeholder={t(TERMINAL_COPY.searchTerminals)}
+              onChange={setSearchQuery}
+            />
+          ) : undefined
+        }
+      >
+        {showOverviewNodeTabs ? (
+          <Tabs
+            variant="pills"
+            size="sm"
+            value={selectedNodeFilter}
+            onValueChange={setSelectedNodeFilter}
+          >
+            <TabsList scrollable>
+              <TabsTrigger value="all">
+                {t(TERMINAL_COPY.allNodes)}
+                <TabCount>{terminals.length}</TabCount>
+              </TabsTrigger>
+              {distinctNodeCounts.map(([nodeId, count]) => {
+                const nodeLabel =
+                  nodeNames.get(nodeId) ??
+                  (nodeId === 'local' ? t(TERMINAL_COPY.localNode) : nodeId)
+                return (
+                  <TabsTrigger key={nodeId} value={nodeId}>
+                    {nodeLabel}
+                    <TabCount>{count}</TabCount>
+                  </TabsTrigger>
+                )
+              })}
+            </TabsList>
+          </Tabs>
+        ) : null}
+      </ScreenToolbar>
+    ) : undefined
+
   return (
     <Screen
-      layout="full-bleed"
+      layout={isOverviewMode ? 'contained' : 'full-bleed'}
+      toolbar={overviewToolbar}
       className="term-screen"
       title={activeTerminal ? activeTerminal.title : t(TERMINAL_COPY.screenTitle)}
       sidebar={sidebarElement}
@@ -648,7 +783,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       }
       actions={topbarActions}
     >
-      <div className="term-workspace">
+      <div className={`term-workspace${isOverviewMode ? ' term-workspace--overview' : ''}`}>
         {!tabHost.multiDocHosted && tabStripItems.length > 0 ? (
           <TabStrip
             variant="panel"
@@ -663,7 +798,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           />
         ) : null}
 
-        <div className="term-stage-body">
+        <div className={`term-stage-body${isOverviewMode ? ' term-stage-body--overview' : ''}`}>
           {activeTerminal !== undefined ? (
             <TerminalViewport
               key={activeTerminal.id}
@@ -699,26 +834,24 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
               />
             </div>
           ) : (
-            <div className="term-empty-stage">
-              <EmptyState
-                icon="terminal"
-                title={t(TERMINAL_COPY.selectTerminalTitle)}
-                hint={t(TERMINAL_COPY.selectTerminalDesc)}
-                action={
-                  <Button
-                    variant="primary"
-                    size="md"
-                    icon="plus"
-                    onClick={() => {
-                      setCreateDrawerNodeId(undefined)
-                      setCreateDrawerOpen(true)
-                    }}
-                  >
-                    {t(TERMINAL_COPY.newTerminal)}
-                  </Button>
-                }
-              />
-            </div>
+            <TerminalOverviewStage
+              items={terminals}
+              presets={presets}
+              nodeNames={nodeNames}
+              recentOpenedAt={recentOpenedAt}
+              selectedNodeFilter={selectedNodeFilter}
+              searchQuery={searchQuery}
+              onSelectTerminal={handleSelectTerminal}
+              onRequestRename={(item) => {
+                setRenamingItem(item)
+                setRenameDraft(item.title)
+              }}
+              onRequestClose={(item) => setPendingCloseItem(item)}
+              onResetFilters={() => {
+                setSelectedNodeFilter('all')
+                setSearchQuery('')
+              }}
+            />
           )}
         </div>
 
