@@ -34,6 +34,7 @@ import { resolveLocalizedText, useUiLocale } from '../ui-locale-context.js'
 import { Button, IconButton } from './Button.js'
 import { useFieldControlProps } from './field-context.js'
 import { Input, Textarea } from './Input.js'
+import { useKeepAliveBoundary, type KeepAliveBoundaryHandle } from './keep-alive-context.js'
 import { LoadingState } from './LoadingState.js'
 import { Popover, PopoverContent, PopoverPortal, PopoverTrigger } from './Popover.js'
 import { SegmentedControl } from './Tabs.js'
@@ -121,7 +122,6 @@ export interface MarkdownEditorProps {
   onEditorKeyDown?: (event: KeyboardEvent, ctx: MarkdownEditorKeyContext) => boolean | void
   onCursorContextChange?: (ctx: MarkdownEditorCursorContext) => void
   onReady?: () => void
-  registerEditorCleanup?: (cleanup: (() => void) | null) => void
   loader?: MarkdownEditorLoader
 }
 
@@ -281,13 +281,13 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       onEditorKeyDown,
       onCursorContextChange,
       onReady,
-      registerEditorCleanup,
       loader,
     },
     ref,
   ) {
     const locale = useUiLocale()
     const editorHost = useMarkdownEditorHost()
+    const keepAliveBoundary = useKeepAliveBoundary()
     const editorHostRef = useRef(editorHost)
     editorHostRef.current = editorHost
 
@@ -352,6 +352,12 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     })
     const dragDepthRef = useRef<number>(0)
     const editorRef = useRef<MarkdownWysiwygEditorInstance | null>(null)
+    const activeAbortControllerRef = useRef<AbortController | null>(null)
+    const keepAliveRegistrationRef = useRef<{
+      boundary: KeepAliveBoundaryHandle
+      unregister: () => void
+      touch: () => void
+    } | null>(null)
     const mountedHostRef = useRef<HTMLDivElement | null>(null)
     const mountedConfigKeyRef = useRef<string>('')
     const mountedLoaderRef = useRef<MarkdownEditorLoader | null>(null)
@@ -386,8 +392,6 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     onCursorContextChangeRef.current = onCursorContextChange
     const onReadyRef = useRef(onReady)
     onReadyRef.current = onReady
-    const registerEditorCleanupRef = useRef(registerEditorCleanup)
-    registerEditorCleanupRef.current = registerEditorCleanup
     const enableSlotInserterRef = useRef(enableTemplateSlotInserter)
     enableSlotInserterRef.current = enableTemplateSlotInserter
     const quickPickOpenRef = useRef(quickPickOpen)
@@ -406,7 +410,16 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       [controlledMode, forceSourceFallback],
     )
 
+    const unregisterKeepAlive = useCallback((): void => {
+      const reg = keepAliveRegistrationRef.current
+      keepAliveRegistrationRef.current = null
+      reg?.unregister()
+    }, [])
+
     const destroyLiveEditor = useCallback((): void => {
+      const ac = activeAbortControllerRef.current
+      activeAbortControllerRef.current = null
+      ac?.abort()
       const inst = editorRef.current
       editorRef.current = null
       mountedHostRef.current = null
@@ -414,11 +427,33 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       mountedLoaderRef.current = null
       lastEmittedValueRef.current = null
       setCodePreviewSlots([])
-      registerEditorCleanupRef.current?.(null)
+      unregisterKeepAlive()
       if (inst !== null) {
         inst.destroy()
       }
-    }, [])
+    }, [unregisterKeepAlive])
+
+    const registerOrTouchKeepAlive = useCallback(
+      (boundary: KeepAliveBoundaryHandle | null): void => {
+        if (boundary === null) {
+          unregisterKeepAlive()
+          return
+        }
+        const existing = keepAliveRegistrationRef.current
+        if (existing !== null && existing.boundary === boundary) {
+          existing.touch()
+          return
+        }
+        existing?.unregister()
+        const reg = boundary.registerCleanup(destroyLiveEditor)
+        keepAliveRegistrationRef.current = {
+          boundary,
+          unregister: reg.unregister,
+          touch: reg.touch,
+        }
+      },
+      [destroyLiveEditor, unregisterKeepAlive],
+    )
 
     const getCurrentCursorContext = useCallback((): MarkdownEditorCursorContext => {
       if (effectiveModeRef.current === 'wysiwyg' && editorRef.current !== null) {
@@ -861,11 +896,12 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         setActiveState(editorRef.current.getActiveState())
         setEditorLoading(false)
         setEditorReadySeq((seq) => seq + 1)
-        registerEditorCleanupRef.current?.(destroyLiveEditor)
+        registerOrTouchKeepAlive(keepAliveBoundary)
         return () => {
-          if (registerEditorCleanupRef.current === undefined) {
-            destroyLiveEditor()
+          if (keepAliveBoundary !== null && keepAliveBoundary.isHidden() && container.isConnected) {
+            return
           }
+          destroyLiveEditor()
         }
       }
 
@@ -966,11 +1002,12 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
           }
 
           localInstance = instance
+          activeAbortControllerRef.current = abortController
           editorRef.current = instance
           mountedHostRef.current = container
           mountedConfigKeyRef.current = runtimeSchemaKey
           mountedLoaderRef.current = activeLoader
-          registerEditorCleanupRef.current?.(destroyLiveEditor)
+          registerOrTouchKeepAlive(keepAliveBoundary)
           setActiveState(instance.getActiveState())
           setEditorLoading(false)
           setEditorReadySeq((seq) => seq + 1)
@@ -991,22 +1028,18 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
           abortController.abort()
           return
         }
-        if (registerEditorCleanupRef.current === undefined) {
-          abortController.abort()
-          if (editorRef.current === localInstance) {
-            editorRef.current = null
-            mountedHostRef.current = null
-            mountedConfigKeyRef.current = ''
-            mountedLoaderRef.current = null
-          }
-          localInstance.destroy()
-          localInstance = null
+        if (keepAliveBoundary !== null && keepAliveBoundary.isHidden() && container.isConnected) {
+          return
         }
+        if (editorRef.current === localInstance) {
+          destroyLiveEditor()
+        }
+        localInstance = null
       }
       // Runtime prop updates (`placeholder`, `highlightTemplateSlots`, `canEdit`, ARIA attrs, `value`)
       // are synced imperatively in dedicated effects so Milkdown never remounts on prop updates.
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [effectiveMode, runtimeSchemaKey, loader, destroyLiveEditor])
+    }, [effectiveMode, runtimeSchemaKey, loader, keepAliveBoundary, destroyLiveEditor, registerOrTouchKeepAlive])
 
     // Flush deferred focus and notify host once `editorLoading` clears and `.helmx-md-host--hidden` is removed from DOM.
     useEffect(() => {

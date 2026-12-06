@@ -305,6 +305,10 @@ export type {
 } from './primitives/AlertDialog.js'
 
 // ---- Core form, feedback, card, list & layout primitives ----
+export { KeepAliveBoundary } from './primitives/KeepAliveBoundary.js'
+export type { KeepAliveBoundaryProps } from './primitives/KeepAliveBoundary.js'
+export { useKeepAliveBoundary, useKeepAliveCleanup } from './primitives/keep-alive-context.js'
+export type { KeepAliveBoundaryHandle } from './primitives/keep-alive-context.js'
 export { ViewBoundary } from './primitives/ViewBoundary.js'
 export type { ViewBoundaryProps } from './primitives/ViewBoundary.js'
 export { StatusLight } from './primitives/StatusLight.js'

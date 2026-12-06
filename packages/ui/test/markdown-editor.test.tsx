@@ -26,6 +26,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import {
   Field,
+  KeepAliveBoundary,
   MarkdownEditor,
   MarkdownEditorHostProvider,
   UiLocaleProvider,
@@ -884,6 +885,178 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     } finally {
       styleEl.remove()
     }
+  })
+
+  test('KeepAliveBoundary preserves live Milkdown instance and Undo history across hide -> show and destroys deterministically when boundary unmounts while hidden', TIMEOUT, async () => {
+    const realRuntime = await preloadMarkdownEditorRuntime()
+    let createCalls = 0
+    let destroyCalls = 0
+    const instrumentedLoader = createMarkdownEditorLoader(async () => ({
+      ...realRuntime,
+      createMarkdownWysiwygEditor: async (opts) => {
+        createCalls += 1
+        const inst = await realRuntime.createMarkdownWysiwygEditor(opts)
+        return {
+          ...inst,
+          destroy: () => {
+            destroyCalls += 1
+            inst.destroy()
+          },
+        }
+      },
+    }))
+
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+    let latestMd = 'Original paragraph'
+    let setActiveFn!: (active: boolean) => void
+    let setMountedFn!: (mounted: boolean) => void
+
+    function KeepAliveEditorHarness() {
+      const [active, setActive] = React.useState(true)
+      const [mounted, setMounted] = React.useState(true)
+      const [val, setVal] = React.useState(latestMd)
+      latestMd = val
+      setActiveFn = setActive
+      setMountedFn = setMounted
+      if (!mounted) return null
+      return (
+        <KeepAliveBoundary active={active}>
+          <MarkdownEditor
+            ref={editorRef}
+            variant="document"
+            value={val}
+            onChange={(next) => {
+              latestMd = next
+              setVal(next)
+            }}
+            loader={instrumentedLoader}
+          />
+        </KeepAliveBoundary>
+      )
+    }
+
+    const { host } = mount(<KeepAliveEditorHarness />)
+    await waitForCondition(
+      () => host.querySelector('.helmx-md-prosemirror') !== null && editorRef.current !== null,
+      'initial Milkdown mount inside KeepAliveBoundary',
+    )
+    assert.equal(createCalls, 1)
+    assert.equal(destroyCalls, 0)
+
+    const initialPm = host.querySelector<HTMLElement>('.helmx-md-prosemirror')!
+    await act(async () => {
+      editorRef.current!.applyMarkdownEdit('Edited before hiding')
+      await Promise.resolve()
+    })
+    assert.equal(latestMd, 'Edited before hiding')
+
+    // Hide via <KeepAliveBoundary active={false}>: live Milkdown instance stays intact!
+    act(() => {
+      setActiveFn(false)
+    })
+    assert.equal(destroyCalls, 0)
+    assert.equal(host.querySelectorAll('.helmx-md-mount').length, 1)
+    assert.ok(initialPm.isConnected)
+
+    // Wake back to visible: exact same ProseMirror DOM & Undo history preserved without recreating!
+    act(() => {
+      setActiveFn(true)
+    })
+    const wokenPm = host.querySelector<HTMLElement>('.helmx-md-prosemirror')
+    assert.ok(wokenPm === initialPm, 'KeepAliveBoundary must reuse the exact same ProseMirror DOM across hide -> show')
+    assert.equal(createCalls, 1)
+    assert.equal(destroyCalls, 0)
+
+    const undoBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Undo"]')
+    assert.ok(undoBtn !== null)
+    await act(async () => {
+      undoBtn.click()
+      await Promise.resolve()
+    })
+    assert.equal(latestMd, 'Original paragraph', 'ProseMirror Undo history must survive KeepAliveBoundary hide -> show')
+
+    // Hide again, then unmount the boundary itself (tab close / LRU eviction) -> deterministic teardown!
+    act(() => {
+      setActiveFn(false)
+    })
+    assert.equal(destroyCalls, 0)
+
+    act(() => {
+      setMountedFn(false)
+    })
+    assert.equal(destroyCalls, 1)
+    assert.equal(host.querySelectorAll('.helmx-md-mount').length, 0)
+  })
+
+  test('switching mode to source while visible inside KeepAliveBoundary destroys Milkdown immediately and unregisters cleanly', TIMEOUT, async () => {
+    const realRuntime = await preloadMarkdownEditorRuntime()
+    let createCalls = 0
+    let destroyCalls = 0
+    const instrumentedLoader = createMarkdownEditorLoader(async () => ({
+      ...realRuntime,
+      createMarkdownWysiwygEditor: async (opts) => {
+        createCalls += 1
+        const inst = await realRuntime.createMarkdownWysiwygEditor(opts)
+        return {
+          ...inst,
+          destroy: () => {
+            destroyCalls += 1
+            inst.destroy()
+          },
+        }
+      },
+    }))
+
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+    let setActiveFn!: (active: boolean) => void
+    let setMountedFn!: (mounted: boolean) => void
+
+    function ModeSwitchHarness() {
+      const [active, setActive] = React.useState(true)
+      const [mounted, setMounted] = React.useState(true)
+      const [val, setVal] = React.useState('Source switch content')
+      setActiveFn = setActive
+      setMountedFn = setMounted
+      if (!mounted) return null
+      return (
+        <KeepAliveBoundary active={active}>
+          <MarkdownEditor
+            ref={editorRef}
+            variant="document"
+            value={val}
+            onChange={setVal}
+            loader={instrumentedLoader}
+          />
+        </KeepAliveBoundary>
+      )
+    }
+
+    const { host } = mount(<ModeSwitchHarness />)
+    await waitForCondition(
+      () => host.querySelector('.helmx-md-prosemirror') !== null && editorRef.current !== null,
+      'WYSIWYG mount before switching to source',
+    )
+    assert.equal(createCalls, 1)
+    assert.equal(destroyCalls, 0)
+
+    // Switch to source while visible -> Milkdown destroyed immediately & unregistered from boundary.
+    act(() => {
+      editorRef.current!.setMode('source')
+    })
+    assert.equal(destroyCalls, 1)
+    assert.equal(host.querySelectorAll('.helmx-md-mount').length, 0)
+    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')
+    assert.ok(ta !== null)
+    assert.equal(ta.value, 'Source switch content')
+
+    // Hiding and unmounting the boundary afterwards must not double-destroy.
+    act(() => {
+      setActiveFn(false)
+    })
+    act(() => {
+      setMountedFn(false)
+    })
+    assert.equal(destroyCalls, 1)
   })
 
   test('pins Insert variable trigger outside scrollable toolbar controls and prevents QuickPick modifier hijack or mid-slot open', TIMEOUT, async () => {
