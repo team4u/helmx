@@ -84,10 +84,13 @@
   opacity: 0.65;
 }
 
-/* Content: single-line; title never shrinks, summary is the ellipsis zone. */
+/* Content: single-line; title never shrinks, summary is the ellipsis zone.
+   Status is a flex group too: callers may put several items in it (badge + StatusLight) and the
+   zone spaces them with the row gap. */
 .helmx-timeline-row-content,
 .helmx-timeline-row-result,
 .helmx-timeline-row-badges,
+.helmx-timeline-row-status,
 .helmx-timeline-row-actions {
   display: flex;
   min-width: 0;

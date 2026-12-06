@@ -10,8 +10,8 @@
  * - blocked: waiting for approval/input (solid warn dot);
  * - done: settled successfully / online / connected (solid ok dot);
  * - failed: settled with error (solid err dot);
- * - aborted: stopped before settling — NOT plain gray: a hollow warn diamond,
- *   clearly distinct from blocked's solid dot and done/failed's solid dots;
+ * - aborted: stopped before settling — NOT plain gray: a hollow warn ring, same round shape as
+ *   every light, distinct from blocked's solid warn dot by its hollow center;
  * - pending: not started / skipped / unknown (hollow neutral ring);
  * - idle: offline / disconnected / disabled / resting (small muted dot).
  */

@@ -101,14 +101,13 @@
   border: 0;
 }
 
-/* 已中止：空心菱形（warn 描边） */
+/* 已中止：空心 warn 圆环（与 blocked 实心圆靠空心区分；全站状态灯统一圆形） */
 .status-dot-aborted {
   background: transparent;
   border: 1.5px solid var(--warn);
   box-sizing: border-box;
-  border-radius: 1.5px;
-  transform: rotate(45deg);
-  box-shadow: none;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--warn-bg);
 }
 
 /* 未开始/跳过/未知：空心中性环 */

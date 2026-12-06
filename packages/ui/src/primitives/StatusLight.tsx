@@ -14,7 +14,7 @@
  * when `label` is provided (a static image-like indicator, not a chatty live
  * region); hover titles are never the only channel. Tones reuse the host
  * `.status-dot` vocabulary and differ in shape beyond color (pulse / hollow
- * ring / aborted diamond).
+ * ring / solid dot).
  */
 import { isValidElement, useId, type ReactNode } from 'react'
 import { joinClass } from '../join-class.js'
