@@ -2019,7 +2019,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('CreateTerminalDrawer & PresetManagerDrawer parse KEY=VALUE env text into create/preset_save payloads, reject malformed lines without submitting, and back-fill preset env', TIMEOUT, async () => {
+  test('CreateTerminalDrawer & PresetManagerDrawer parse KEY=VALUE env text into create/preset_save payloads, reject malformed lines without submitting, and keep private preset env blank', TIMEOUT, async () => {
     const harness = createHarness({ locale: 'zh-CN' })
     const presets = parsePresetsDoc({
       items: [
@@ -2150,7 +2150,8 @@ describe('builtin:terminal client frontend', () => {
       await act(async () => {
         presetRow.click()
       })
-      assert.ok(findEnvTextarea(mountedPresets.container).value === 'A_URL=https://x/?a=1\nB_TAIL=2')
+      // Public preset DTOs never carry private launch environment values.
+      assert.equal(findEnvTextarea(mountedPresets.container).value, '')
 
       await setTextarea(
         findEnvTextarea(mountedPresets.container),

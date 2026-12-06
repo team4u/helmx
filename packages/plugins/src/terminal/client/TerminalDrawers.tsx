@@ -40,7 +40,6 @@ import {
 } from '@helmx/plugin-client'
 import {
   TERMINAL_COPY,
-  formatEnvText,
   formatEnvTextError,
   formatErrorMessage,
   formatLineTextError,
@@ -631,7 +630,7 @@ function presetToDraft(preset: TerminalPreset): PresetDraft {
     modelFlag: preset.modelFlag ?? '',
     defaultModel: preset.defaultModel ?? '',
     modelsText: formatPresetModelsText(preset.models),
-    envText: formatEnvText(preset.env),
+    envText: '',
     isNew: false,
     builtin: preset.builtin === true,
   }
