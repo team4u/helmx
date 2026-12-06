@@ -92,6 +92,9 @@ export async function collectNodeHealth(targetDir?: string): Promise<NodeHealthS
 }
 
 async function withinBudget<T>(operation: Promise<T>, timeoutMs: number, expired: T): Promise<T> {
+  // Attach a passive rejection handler so if `timeoutMs` wins the race first and `operation`
+  // rejects later (e.g. socket closes after budget expiry), it never surfaces as unhandledRejection.
+  operation.catch(() => undefined);
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
@@ -253,6 +256,9 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
       const outcome = withinBudget<HeartbeatOutcome>(
         (async (): Promise<HeartbeatOutcome> => {
           const beat = await collectNodeHealth(dataDir).catch(() => undefined);
+          if (closed || generation !== gen || !gen.registered) {
+            return { kind: 'error' };
+          }
           const input: NodeHeartbeatInput = {
             ...(beat !== undefined ? { health: beat } : {}),
             ...(sendingCommit ? { upgradeCommit: commit } : {}),
@@ -361,7 +367,13 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
         },
         onGeneralError: (error, functionName) => {
           log(`RPC send failed (${functionName ?? 'unknown'}): ${error instanceof Error ? error.message : String(error)}`);
-          onGone('RPC transport failed');
+          // Defer teardown off birpc's synchronous catch frame so birpc's finally block removes
+          // the failed call from _rpcPromiseMap before $close() runs (otherwise $close() rejects
+          // birpc's unreturned internal promise), while returning true absorbs post-close reply
+          // send errors inside birpc's onMessage handler.
+          queueMicrotask(() => {
+            onGone('RPC transport failed');
+          });
           return true;
         },
         ...createSocketBirpcEvents(socket, (message) => {
@@ -423,6 +435,7 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
       clearTimeout(connectTimeout);
       void (async () => {
         const health = await collectNodeHealth(dataDir).catch(() => undefined);
+        if (closed || generation !== gen) return;
         const ack = await withinBudget<RegisterOutcome>(
           hubRpc
             .register({

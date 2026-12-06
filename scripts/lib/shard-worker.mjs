@@ -26,6 +26,10 @@ import { spec } from 'node:test/reporters';
 const ROOT_SUMMARY_DIAGNOSTIC_RE = /^(tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\s/;
 /** Default silence window before the stall watchdog warns; manifest `stallWarnMs` overrides (0 disables). */
 const DEFAULT_STALL_WARN_MS = 120_000;
+/** Default hard silence cap before aborting a hung shard (strictly above the longest 120s legitimate test). */
+const DEFAULT_STALL_ABORT_MS = 150_000;
+/** Faster abort cap once all top-level tests have finished and only handle drain remains (> 60s after-hook limit). */
+const DEFAULT_DRAIN_ABORT_MS = 75_000;
 const RESTORED_CONSOLE_METHODS = ['error', 'warn', 'log'];
 /** Per-value cap for `expected` / `actual` in dumped failure details (spec summary prints them uncapped). */
 const MAX_DUMP_VALUE_CHARS = 2_000;
@@ -146,6 +150,32 @@ async function writeEvent(reporter, event) {
   }
 }
 
+function summarizeActiveHandles() {
+  try {
+    const getHandles = /** @type {(() => unknown[]) | undefined} */ (
+      Reflect.get(process, '_getActiveHandles')
+    );
+    if (typeof getHandles !== 'function') return 'unavailable';
+    const handles = getHandles.call(process);
+    if (!Array.isArray(handles) || handles.length === 0) return 'none';
+    /** @type {Map<string, number>} */
+    const counts = new Map();
+    for (const handle of handles) {
+      const name =
+        handle && typeof handle === 'object' && handle.constructor?.name
+          ? String(handle.constructor.name)
+          : typeof handle;
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([name, count]) => `${name}×${count}`)
+      .join(', ');
+  } catch {
+    return 'unavailable';
+  }
+}
+
 async function main() {
   const manifestPath = process.argv[2];
   if (!manifestPath) {
@@ -162,6 +192,8 @@ async function main() {
     timingOutputPath = null,
     testTimeoutMs = 20_000,
     stallWarnMs = DEFAULT_STALL_WARN_MS,
+    stallAbortMs = DEFAULT_STALL_ABORT_MS,
+    drainAbortMs = DEFAULT_DRAIN_ABORT_MS,
   } = manifest;
 
   const useIpcQueue = ipcQueue === true && typeof process.send === 'function';
@@ -178,22 +210,34 @@ async function main() {
     resetDomFn = mod.resetSharedHappyDom;
   }
 
-  // Stall watchdog: armed per file (covering module load too, before any test event exists) and
-  // re-armed on each warning so a hung file keeps logging until run-tests.mjs kills the tree.
-  //
-  // node:test's root test only finalizes when the event loop drains, so a file whose failed tests
-  // leak a ref'ed handle never reaches the spec reporter's end-of-shard `failing tests` summary.
-  // The watchdog therefore dumps the failures already recorded for the stalled file (once per
-  // batch) on stderr, so a shard killed by the suite timeout still names the assertion that failed.
+  // Two-stage stall watchdog:
+  // 1. Warn after `stallWarnMs` of silence and dump any already-recorded failures once;
+  // 2. Abort fail-fast with exit code 124 (plus active ref'ed handle summary) after `drainAbortMs`
+  //    when all top-level tests finished and only leaked handles block event-loop drain, or after
+  //    `stallAbortMs` for any other hung file — preventing a single leaked handle from blocking
+  //    the whole suite for the 10-minute `DEFAULT_SUITE_TIMEOUT_MS`.
   let stallTimer = null;
-  let stallAnchorMs = 0;
+  let lastEventAtMs = 0;
+  let lastWarnAtMs = 0;
   let stallLabel = '';
   let lastEventType = 'none';
+  let inFlightTopLevel = 0;
+  let sawAnyTopLevelFinish = false;
   let fileFailures = [];
   let fileFailuresDumped = 0;
-  const touchProgress = (type) => {
-    stallAnchorMs = performance.now();
+  const touchProgress = (type, data) => {
+    const now = performance.now();
+    lastEventAtMs = now;
+    lastWarnAtMs = now;
     lastEventType = type;
+    if ((data?.nesting ?? 0) === 0) {
+      if (type === 'test:start') {
+        inFlightTopLevel += 1;
+      } else if (type === 'test:pass' || type === 'test:fail') {
+        inFlightTopLevel = Math.max(0, inFlightTopLevel - 1);
+        sawAnyTopLevelFinish = true;
+      }
+    }
   };
   const disarmStallWatchdog = () => {
     if (stallTimer) clearInterval(stallTimer);
@@ -215,22 +259,45 @@ async function main() {
     disarmStallWatchdog();
     stallLabel = label;
     lastEventType = 'none';
+    inFlightTopLevel = 0;
+    sawAnyTopLevelFinish = false;
     fileFailures = [];
     fileFailuresDumped = 0;
-    if (!(stallWarnMs > 0)) return;
+    const positiveThresholds = [stallWarnMs, stallAbortMs, drainAbortMs].filter((ms) => ms > 0);
+    if (positiveThresholds.length === 0) return;
     touchProgress('file-start');
+    const tickMs = Math.max(25, Math.min(Math.min(...positiveThresholds), 5_000));
     stallTimer = setInterval(() => {
-      const idleMs = Math.round(performance.now() - stallAnchorMs);
-      // Fixed-cadence tick: events may have kept flowing since it was armed, so only a full
-      // silence window counts as a stall (otherwise a healthy >stallWarnMs file is misreported).
-      if (idleMs < stallWarnMs) return;
-      console.error(
-        `[shard-worker] stall: no test event for ${idleMs}ms while running ${stallLabel} ` +
-          `(last event: ${lastEventType}); if this repeats until the suite timeout, this file is hung`,
-      );
-      dumpStalledFileFailures();
-      touchProgress('stall-warning');
-    }, stallWarnMs);
+      const now = performance.now();
+      const silentMs = Math.round(now - lastEventAtMs);
+      if (stallWarnMs > 0 && silentMs >= stallWarnMs && now - lastWarnAtMs >= stallWarnMs) {
+        console.error(
+          `[shard-worker] stall: no test event for ${silentMs}ms while running ${stallLabel} ` +
+            `(last event: ${lastEventType}); if this repeats until abort/timeout, this file is hung`,
+        );
+        dumpStalledFileFailures();
+        lastWarnAtMs = now;
+      }
+      const inDrainPhase = sawAnyTopLevelFinish && inFlightTopLevel <= 0;
+      const effectiveAbortMs =
+        inDrainPhase && drainAbortMs > 0
+          ? stallAbortMs > 0
+            ? Math.min(stallAbortMs, drainAbortMs)
+            : drainAbortMs
+          : stallAbortMs > 0
+            ? stallAbortMs
+            : 0;
+      if (effectiveAbortMs > 0 && silentMs >= effectiveAbortMs) {
+        dumpStalledFileFailures();
+        const phase = inDrainPhase ? 'post-test-drain' : 'in-test';
+        console.error(
+          `[shard-worker] abort: hung for ${silentMs}ms while running ${stallLabel} ` +
+            `(last event: ${lastEventType}, phase: ${phase}, active handles: ${summarizeActiveHandles()}); exiting 124`,
+        );
+        disarmStallWatchdog();
+        process.exit(124);
+      }
+    }, tickMs);
     stallTimer.unref?.();
   };
 
@@ -328,7 +395,7 @@ async function main() {
         });
 
         for await (const ev of stream) {
-          touchProgress(ev.type);
+          touchProgress(ev.type, ev.data);
           if (ev.type === 'test:summary') {
             sawSummary = true;
             if (!ev.data?.success) {
