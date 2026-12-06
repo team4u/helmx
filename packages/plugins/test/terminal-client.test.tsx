@@ -1086,11 +1086,14 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(searchBar.querySelector('input[type="search"]') === null)
       const searchInput = searchBar.querySelector('input[type="text"]') as HTMLInputElement | null
       assert.ok(searchInput !== null)
+      assert.ok(document.activeElement === searchInput)
       assert.ok(tracker.terminals.length >= 1)
 
-      // Escape closes floating search pill cleanly
+      // Immediate Escape on the auto-focused search input closes floating search pill cleanly
       await act(async () => {
-        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        ;(document.activeElement as HTMLElement).dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        )
       })
       assert.ok(mounted.container.querySelector('[data-testid="terminal-search-bar"]') === null)
 

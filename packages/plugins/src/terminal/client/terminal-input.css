@@ -207,9 +207,15 @@
   border-top: 1px solid var(--border);
 }
 
-@media (min-width: 861px) and (pointer: fine) {
+@media (min-width: 861px) {
   .term-mobile-controls--auto {
     display: none;
+  }
+}
+
+@media (min-width: 861px) and (pointer: coarse) {
+  .term-mobile-controls--auto {
+    display: flex;
   }
 }
 

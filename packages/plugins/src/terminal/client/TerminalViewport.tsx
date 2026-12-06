@@ -508,6 +508,7 @@ export function TerminalViewport({
 
   const stageRef = useRef<HTMLDivElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
   const managerRef = useRef<XtermManager | null>(null)
   const wsClientRef = useRef<TerminalWsClient | null>(null)
   const panControllerRef = useRef<MobileViewportPanController | null>(null)
@@ -697,7 +698,7 @@ export function TerminalViewport({
         }
       },
       onOpenSearch: () => {
-        setSearchOpen(true)
+        handleOpenSearch()
       },
       onZoom: (dir) => {
         if (dir === 'reset') {
@@ -871,6 +872,23 @@ export function TerminalViewport({
     runSearch('next', searchQuery, true)
   }, [searchOpen, searchQuery, runSearch])
 
+  const handleOpenSearch = useCallback((): void => {
+    setSearchOpen(true)
+    const input = searchInputRef.current
+    if (input) {
+      input.focus()
+      input.select()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!searchOpen) return
+    const input = searchInputRef.current
+    if (!input) return
+    input.focus()
+    input.select()
+  }, [searchOpen])
+
   const handleCloseSearch = useCallback((): void => {
     setSearchOpen(false)
     setSearchQuery('')
@@ -945,7 +963,7 @@ export function TerminalViewport({
     if (!controllerRef) return
     controllerRef.current = {
       toggleSendBox: handleToggleSendBox,
-      openSearch: () => setSearchOpen(true),
+      openSearch: handleOpenSearch,
       closeSearch: handleCloseSearch,
       openUrlExtractor: handleOpenUrlDrawer,
       openSelectMode: handleOpenSelectMode,
@@ -962,6 +980,7 @@ export function TerminalViewport({
   }, [
     controllerRef,
     handleToggleSendBox,
+    handleOpenSearch,
     handleCloseSearch,
     handleOpenUrlDrawer,
     handleOpenSelectMode,
@@ -1115,6 +1134,7 @@ export function TerminalViewport({
               <SearchBox
                 size="sm"
                 surface="frameless"
+                inputRef={searchInputRef}
                 value={searchQuery}
                 placeholder={t(TERMINAL_COPY.searchPlaceholder)}
                 onChange={(next) => {
