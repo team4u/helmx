@@ -19,6 +19,7 @@ import './terminal-input.css'
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -38,7 +39,9 @@ import {
   HelmxIcon,
   IconButton,
   SearchBox,
+  useKeepAliveBoundary,
   usePersistedState,
+  type KeepAliveBoundaryHandle,
 } from '@helmx/ui'
 import {
   useHostProfiles,
@@ -112,6 +115,8 @@ import {
 import { MobileControls } from './MobileControls.tsx'
 import { SendBox } from './SendBox.tsx'
 import { UrlExtractorDrawer } from './UrlExtractorDrawer.tsx'
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
 export interface TerminalViewportUiState {
   desktopSendBoxOpen: boolean
@@ -537,6 +542,9 @@ export function TerminalViewport({
   const t = usePluginTranslator()
   const profiles = useHostProfiles()
   const { plugins } = usePlugins()
+  const keepAliveBoundary = useKeepAliveBoundary()
+  const keepAliveBoundaryRef = useRef(keepAliveBoundary)
+  keepAliveBoundaryRef.current = keepAliveBoundary
 
   const portForwardActive = useMemo(
     () => isPluginActive(plugins, 'builtin:port-forward'),
@@ -615,6 +623,16 @@ export function TerminalViewport({
   const managerRef = useRef<XtermManager | null>(null)
   const wsClientRef = useRef<TerminalWsClient | null>(null)
   const panControllerRef = useRef<MobileViewportPanController | null>(null)
+  const mountedHostRef = useRef<HTMLDivElement | null>(null)
+  const mountedKeyRef = useRef<string>('')
+  const disposeRuntimeRef = useRef<() => void>(() => {})
+  const keepAliveRegRef = useRef<{
+    boundary: KeepAliveBoundaryHandle
+    unregister: () => void
+    touch: () => void
+  } | null>(null)
+  const lastSyncedThemeRef = useRef<string | null>(null)
+  const lastFocusSyncRef = useRef<{ ws: TerminalWsClient; focused: boolean } | null>(null)
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lockedStageSizeRef = useRef<LockedStageSize | null>(null)
   lockedStageSizeRef.current = lockedStageSize
@@ -701,11 +719,42 @@ export function TerminalViewport({
     const onVisibilityChange = (): void => {
       setPageVisible(document.visibilityState === 'visible')
     }
+    onVisibilityChange()
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [])
+
+  const unregisterKeepAlive = useCallback((): void => {
+    const reg = keepAliveRegRef.current
+    keepAliveRegRef.current = null
+    reg?.unregister()
+  }, [])
+
+  const registerOrTouchKeepAlive = useCallback(
+    (boundary: KeepAliveBoundaryHandle | null): void => {
+      if (boundary === null) {
+        unregisterKeepAlive()
+        return
+      }
+      const existing = keepAliveRegRef.current
+      if (existing !== null && existing.boundary === boundary) {
+        existing.touch()
+        return
+      }
+      existing?.unregister()
+      const reg = boundary.registerCleanup(() => {
+        disposeRuntimeRef.current()
+      })
+      keepAliveRegRef.current = {
+        boundary,
+        unregister: reg.unregister,
+        touch: reg.touch,
+      }
+    },
+    [unregisterKeepAlive],
+  )
 
   const isForegroundFocused = useCallback((): boolean => {
     const docVisible =
@@ -830,10 +879,30 @@ export function TerminalViewport({
     }
   }, [pendingMobileLink, pendingMobileLinkMeta, terminal.nodeId, terminal.title, portForwardActive, ctx, t])
 
-  // Mount xterm + WS client for this terminalId (kept alive inside <Activity>, never on document.body).
+  // Mount xterm + WS client for this terminalId (preserved across `<Activity mode="hidden">` via
+  // `KeepAliveBoundary`, never moved to `document.body`, and disposed deterministically on real unmount).
   useEffect(() => {
     const container = containerRef.current
     if (!container) return
+
+    const runtimeKey = `${terminal.id}:${compact ? '1' : '0'}`
+    if (
+      managerRef.current !== null &&
+      wsClientRef.current !== null &&
+      mountedHostRef.current === container &&
+      mountedKeyRef.current === runtimeKey
+    ) {
+      registerOrTouchKeepAlive(keepAliveBoundary)
+      return () => {
+        if (keepAliveBoundary !== null && keepAliveBoundary.isHidden() && container.isConnected) {
+          return
+        }
+        disposeRuntimeRef.current()
+      }
+    }
+
+    // Dispose any stale runtime before mounting a fresh identity/mode.
+    disposeRuntimeRef.current()
 
     const wsClient = new TerminalWsClient({
       terminalId: terminal.id,
@@ -965,6 +1034,7 @@ export function TerminalViewport({
         fireDesktopAlert(payload.title, payload.body)
       },
       onWriteParsed: () => {
+        if (!activeRef.current || keepAliveBoundaryRef.current?.isHidden() === true) return
         panControllerRef.current?.scheduleSync()
       },
       onScrollbackStateChange: (next) => {
@@ -975,6 +1045,7 @@ export function TerminalViewport({
       },
     })
     managerRef.current = manager
+    lastSyncedThemeRef.current = ctx.theme
     manager.mount(container)
     wsClient.connect()
     setScrollbackState({ scrolledUp: false, newLines: 0 })
@@ -1028,23 +1099,47 @@ export function TerminalViewport({
       onVerticalPanDelta: (dy) => panController.consumeVerticalDelta(dy),
     })
 
-    return () => {
+    let runtimeDisposed = false
+    const disposeRuntime = (): void => {
+      if (runtimeDisposed) return
+      runtimeDisposed = true
       detachTouch()
       syntheticDataBatchRef.current = null
       panController.dispose()
-      panControllerRef.current = null
+      if (panControllerRef.current === panController) panControllerRef.current = null
       wsClient.dispose()
       manager.dispose()
       if (wsClientRef.current === wsClient) wsClientRef.current = null
       if (managerRef.current === manager) managerRef.current = null
+      if (mountedHostRef.current === container) mountedHostRef.current = null
+      if (mountedKeyRef.current === runtimeKey) mountedKeyRef.current = ''
+      if (disposeRuntimeRef.current === disposeRuntime) disposeRuntimeRef.current = () => {}
+      if (lastFocusSyncRef.current?.ws === wsClient) lastFocusSyncRef.current = null
+      unregisterKeepAlive()
     }
-    // Re-create only when terminal identity changes; theme/fontSize/active/prefs sync via dedicated effects.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [terminal.id, compact])
 
-  // Sync active state (WebGL single-lease & ResizeObserver guard).
-  useEffect(() => {
+    mountedHostRef.current = container
+    mountedKeyRef.current = runtimeKey
+    disposeRuntimeRef.current = disposeRuntime
+    registerOrTouchKeepAlive(keepAliveBoundary)
+
+    return () => {
+      if (keepAliveBoundary !== null && keepAliveBoundary.isHidden() && container.isConnected) {
+        return
+      }
+      disposeRuntime()
+    }
+    // Re-create only when terminal identity or compact mode changes; theme/fontSize/active/prefs sync via dedicated effects.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [terminal.id, compact, keepAliveBoundary, registerOrTouchKeepAlive, unregisterKeepAlive])
+
+  // Sync active state pre-paint (WebGL single-lease, bottom-pin scroll restore, canvas repaint & ResizeObserver guard).
+  // Cleanup calls `setActive(false)` so `<Activity mode="hidden">` deactivates immediately without interfering with `dispose()`.
+  useIsomorphicLayoutEffect(() => {
     managerRef.current?.setActive(active)
+    return () => {
+      managerRef.current?.setActive(false)
+    }
   }, [active])
 
   useEffect(() => {
@@ -1055,12 +1150,31 @@ export function TerminalViewport({
   }, [xtermNativeKeyboardDisabled, mobileActivePanel, keybarVisibility, terminal.id, compact])
 
   // Sync server-side focus strictly from viewport visibility (`active && pageVisible`).
+  // Cleanup drops server focus to `false` immediately when `<Activity mode="hidden">` hides the
+  // subtree while keeping the WebSocket alive (preserving background status-light notifications).
   useEffect(() => {
-    wsClientRef.current?.sendFocus(isViewportVisible)
+    const ws = wsClientRef.current
+    if (ws && (lastFocusSyncRef.current?.ws !== ws || lastFocusSyncRef.current.focused !== isViewportVisible)) {
+      lastFocusSyncRef.current = { ws, focused: isViewportVisible }
+      ws.sendFocus(isViewportVisible)
+    }
+    return () => {
+      const currentWs = wsClientRef.current
+      if (
+        currentWs &&
+        (lastFocusSyncRef.current?.ws !== currentWs || lastFocusSyncRef.current.focused !== false)
+      ) {
+        lastFocusSyncRef.current = { ws: currentWs, focused: false }
+        currentWs.sendFocus(false)
+      }
+    }
   }, [isViewportVisible, terminal.id, compact])
 
-  // Re-sync dark canvas tokens and clear WebGL glyph atlas when host shell theme changes.
+  // Re-sync dark canvas tokens and clear WebGL glyph atlas only when host shell theme actually
+  // changes (never on initial mount or `<Activity mode="visible">` wake with unchanged theme).
   useEffect(() => {
+    if (lastSyncedThemeRef.current === ctx.theme) return
+    lastSyncedThemeRef.current = ctx.theme
     managerRef.current?.refreshTheme()
   }, [ctx.theme])
 
@@ -1650,6 +1764,7 @@ export function TerminalViewport({
       <div
         ref={canvasHostRef}
         className="term-canvas-host"
+        data-activity-scroll="manual"
         onPointerDown={(e) => {
           blurMobileSendBoxIfFocused(e.target)
         }}
