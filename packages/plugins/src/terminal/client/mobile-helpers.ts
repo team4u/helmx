@@ -370,6 +370,17 @@ export interface TouchSelectionModifiers {
 const XTERM_MAC_PLATFORMS = new Set(['Macintosh', 'MacIntel', 'MacPPC', 'Mac68K'])
 
 /**
+ * Returns true when xterm.js has active mouse-reporting mode enabled on the terminal root
+ * (e.g. interactive TUIs like `agy`, `claude`, `vim`, `htop`).
+ */
+export function isMouseReportingActive(container: HTMLElement): boolean {
+  return (
+    container.classList.contains('enable-mouse-events') ||
+    container.querySelector('.xterm.enable-mouse-events') !== null
+  )
+}
+
+/**
  * Resolves the exact `@xterm/xterm` force-selection modifier for long-press touch drag:
  * - Normal shell (no `.enable-mouse-events`): `{ shiftKey: false, altKey: false }`
  *   (avoids xterm's `_handleIncrementalClick` when `shiftKey` is set outside mouse-reporting mode).
@@ -380,10 +391,7 @@ export function resolveTouchSelectionModifiers(
   container: HTMLElement,
   platform?: string,
 ): TouchSelectionModifiers {
-  const mouseReportingActive =
-    container.classList.contains('enable-mouse-events') ||
-    container.querySelector('.xterm.enable-mouse-events') !== null
-  if (!mouseReportingActive) {
+  if (!isMouseReportingActive(container)) {
     return { shiftKey: false, altKey: false }
   }
   const p = platform ?? (typeof navigator !== 'undefined' ? navigator.platform : '')
@@ -428,13 +436,41 @@ export type TouchInertiaScrollOptions = TouchScrollOptions
 export const LONG_PRESS_MS = 320
 export const MOVE_SLOP_PX = 8
 export const LONG_PRESS_MOVE_SLOP_PX = MOVE_SLOP_PX
+/** Distance (px) per discrete SGR mouse-wheel tick in mouse-reporting TUIs (~2.75–3 row heights for 1:1 speed). */
+export const TUI_MOUSE_WHEEL_STEP_PX = 44
+export const MIN_FLICK_VELOCITY_PX_MS = 0.28
+export const MAX_FLICK_VELOCITY_PX_MS = 2.6
+export const STOP_FLICK_VELOCITY_PX_MS = 0.04
+/** Pausing finger still longer than 50ms before lift cancels momentum inertia (zero ghost fling). */
+export const FLICK_HOLD_STALE_MS = 50
+export const NORMAL_FLICK_FRICTION = 0.94
+export const TUI_FLICK_FRICTION = 0.88
+
 const DIRECTION_LOCK_PX = 6
 const PINCH_STEP_PX = 24
-const STEP_PX = 20
 const VELOCITY_WINDOW_MS = 100
-const MIN_FLICK_VELOCITY = 0.35
-const STOP_VELOCITY = 0.05
-const FRICTION = 0.92
+const MIN_FLICK_DT_MS = 8
+
+/**
+ * Computes exact end-of-gesture vertical flick velocity (px/ms) from recent `{ y, t }` touch samples.
+ * Returns `0` when fewer than 2 samples exist, the user paused longer than `FLICK_HOLD_STALE_MS`,
+ * the time span is under 8ms, or velocity falls below `MIN_FLICK_VELOCITY_PX_MS`; otherwise clamps
+ * to `[-MAX_FLICK_VELOCITY_PX_MS, MAX_FLICK_VELOCITY_PX_MS]`.
+ */
+export function computeFlickVelocity(
+  samples: readonly { y: number; t: number }[],
+  now: number,
+): number {
+  if (samples.length < 2) return 0
+  const last = samples[samples.length - 1]!
+  if (now - last.t > FLICK_HOLD_STALE_MS) return 0
+  const first = samples[0]!
+  const dt = last.t - first.t
+  if (dt < MIN_FLICK_DT_MS) return 0
+  const raw = (last.y - first.y) / dt
+  if (Math.abs(raw) < MIN_FLICK_VELOCITY_PX_MS) return 0
+  return Math.max(-MAX_FLICK_VELOCITY_PX_MS, Math.min(MAX_FLICK_VELOCITY_PX_MS, raw))
+}
 
 function touchDistance(t1: Touch, t2: Touch): number {
   return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY)
@@ -465,6 +501,7 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
   let startY = 0
   let lastY = 0
   let lastX = 0
+  let lastTouchTime = 0
   let tracking = false
   let panStarted = false
   let isSelecting = false
@@ -472,11 +509,12 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
   let longPressFired = false
   let scrollDirection: 'vertical' | 'horizontal' | null = null
   let selectionModifiers: TouchSelectionModifiers = { shiftKey: false, altKey: false }
-  let accumulator = 0
+  let pixelRemainder = 0
+  let tuiStepAccumulator = 0
   let momentumRaf: number | null = null
   let longPressTimer: ReturnType<typeof setTimeout> | null = null
   let pinchLastDist: number | null = null
-  let samples: Array<{ dy: number; t: number }> = []
+  let samples: Array<{ y: number; t: number }> = []
   let savedTextareaState: {
     textarea: HTMLTextAreaElement
     readOnly: boolean
@@ -560,6 +598,8 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     tracking = false
     scrollDirection = null
     samples = []
+    pixelRemainder = 0
+    tuiStepAccumulator = 0
     endPan()
     selectionModifiers = resolveTouchSelectionModifiers(container)
     container.classList.add('term-touch-selecting')
@@ -641,26 +681,58 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
   const emitWheel = (deltaY: number, clientX: number, clientY: number): void => {
     if (isSelecting || wasSelecting) return
     const remaining = onVerticalPanDelta ? onVerticalPanDelta(deltaY) : deltaY
-    if (Math.abs(remaining) < 0.25) return
-    accumulator += remaining
+    if (Math.abs(remaining) < 0.01) return
     const target = getWheelTarget()
     if (!target || typeof WheelEvent === 'undefined') return
-    while (Math.abs(accumulator) >= STEP_PX) {
-      const wheelDelta = accumulator > 0 ? -100 : 100
-      runSynthetic(() => {
-        target.dispatchEvent(
-          new WheelEvent('wheel', {
-            deltaY: wheelDelta,
-            deltaMode: WheelEvent.DOM_DELTA_PIXEL,
-            bubbles: true,
-            cancelable: true,
-            clientX,
-            clientY,
-          }),
-        )
-      })
-      accumulator += accumulator > 0 ? -STEP_PX : STEP_PX
+
+    if (isMouseReportingActive(container)) {
+      pixelRemainder = 0
+      if (tuiStepAccumulator !== 0 && Math.sign(remaining) !== Math.sign(tuiStepAccumulator)) {
+        tuiStepAccumulator = 0
+      }
+      tuiStepAccumulator += remaining
+      const deltaLineMode = typeof WheelEvent.DOM_DELTA_LINE === 'number' ? WheelEvent.DOM_DELTA_LINE : 1
+      while (Math.abs(tuiStepAccumulator) >= TUI_MOUSE_WHEEL_STEP_PX) {
+        const wheelDelta = tuiStepAccumulator > 0 ? -1 : 1
+        runSynthetic(() => {
+          target.dispatchEvent(
+            new WheelEvent('wheel', {
+              deltaY: wheelDelta,
+              deltaMode: deltaLineMode,
+              bubbles: true,
+              cancelable: true,
+              clientX,
+              clientY,
+            }),
+          )
+        })
+        tuiStepAccumulator +=
+          tuiStepAccumulator > 0 ? -TUI_MOUSE_WHEEL_STEP_PX : TUI_MOUSE_WHEEL_STEP_PX
+      }
+      return
     }
+
+    tuiStepAccumulator = 0
+    if (pixelRemainder !== 0 && Math.sign(remaining) !== Math.sign(pixelRemainder)) {
+      pixelRemainder = 0
+    }
+    pixelRemainder += remaining
+    const wholePx = Math.trunc(pixelRemainder)
+    if (wholePx === 0) return
+    pixelRemainder -= wholePx
+    const deltaPixelMode = typeof WheelEvent.DOM_DELTA_PIXEL === 'number' ? WheelEvent.DOM_DELTA_PIXEL : 0
+    runSynthetic(() => {
+      target.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: -wholePx,
+          deltaMode: deltaPixelMode,
+          bubbles: true,
+          cancelable: true,
+          clientX,
+          clientY,
+        }),
+      )
+    })
   }
 
   const onTouchStart = (e: TouchEvent): void => {
@@ -698,7 +770,9 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     startY = touch.clientY
     lastY = touch.clientY
     lastX = touch.clientX
-    accumulator = 0
+    lastTouchTime = performance.now()
+    pixelRemainder = 0
+    tuiStepAccumulator = 0
 
     if (getTerm) {
       const pt = {
@@ -793,14 +867,20 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     if (movedDist > MOVE_SLOP_PX) {
       cancelLongPress()
     }
+    const prevY = lastY
     const dy = touch.clientY - lastY
     lastY = touch.clientY
     lastX = touch.clientX
+    const now = performance.now()
 
     if (scrollDirection === null && (deltaX > DIRECTION_LOCK_PX || deltaY > DIRECTION_LOCK_PX)) {
       scrollDirection = deltaY >= deltaX ? 'vertical' : 'horizontal'
+      if (scrollDirection === 'vertical' && samples.length === 0) {
+        samples.push({ y: prevY, t: lastTouchTime })
+      }
     }
     if (scrollDirection !== 'vertical') {
+      lastTouchTime = now
       return
     }
 
@@ -811,8 +891,7 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
       panStarted = true
       onPanStart?.()
     }
-    const now = performance.now()
-    samples.push({ dy, t: now })
+    samples.push({ y: touch.clientY, t: now })
     const cutoff = now - VELOCITY_WINDOW_MS
     while (samples.length > 0 && samples[0]!.t < cutoff) samples.shift()
     emitWheel(dy, touch.clientX, touch.clientY)
@@ -848,15 +927,17 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
       return
     }
     tracking = false
-    if (samples.length < 2 || typeof requestAnimationFrame !== 'function') return
-    const first = samples[0]!
-    const last = samples[samples.length - 1]!
-    const dt = last.t - first.t
-    if (dt <= 0) return
-    let totalDy = 0
-    for (const s of samples) totalDy += s.dy
-    let velocity = totalDy / dt // px/ms
-    if (Math.abs(velocity) < MIN_FLICK_VELOCITY) return
+    if (typeof requestAnimationFrame !== 'function') {
+      samples = []
+      return
+    }
+    let velocity = computeFlickVelocity(samples, performance.now())
+    samples = []
+    if (velocity === 0) return
+
+    const friction = isMouseReportingActive(container)
+      ? TUI_FLICK_FRICTION
+      : NORMAL_FLICK_FRICTION
 
     let prevTime = performance.now()
     const step = (now: number): void => {
@@ -867,8 +948,8 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
       const elapsed = Math.min(32, Math.max(1, now - prevTime))
       prevTime = now
       emitWheel(velocity * elapsed, lastX, lastY)
-      velocity *= Math.pow(FRICTION, elapsed / 16)
-      if (Math.abs(velocity) > STOP_VELOCITY) {
+      velocity *= Math.pow(friction, elapsed / 16)
+      if (Math.abs(velocity) > STOP_FLICK_VELOCITY_PX_MS) {
         momentumRaf = requestAnimationFrame(step)
       } else {
         momentumRaf = null
