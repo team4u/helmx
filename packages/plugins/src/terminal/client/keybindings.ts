@@ -18,7 +18,17 @@ export const TERMINAL_PREFERENCES_DOC = 'preferences' as const
 export const DEFAULT_SHORTCUT_STEP_DELAY_MS = 40
 export const DEFAULT_KEYBINDING_STEP_DELAY_MS = DEFAULT_SHORTCUT_STEP_DELAY_MS
 export const DEFAULT_SENDBOX_SUBMIT_DELAY_MS = 40
+export const MIN_SENDBOX_HEIGHT = 30
+export const MAX_SENDBOX_HEIGHT = 120
 export const MODIFIER_DOUBLE_TAP_MS = 350
+
+/** Clamps SendBox textarea auto-grow height between single-line `30px` and max `120px`. */
+export function clampSendBoxHeight(scrollHeight: number): number {
+  if (!Number.isFinite(scrollHeight) || scrollHeight <= 0) {
+    return MIN_SENDBOX_HEIGHT
+  }
+  return Math.min(Math.max(scrollHeight, MIN_SENDBOX_HEIGHT), MAX_SENDBOX_HEIGHT)
+}
 export const CTRL_DOUBLE_TAP_MS = MODIFIER_DOUBLE_TAP_MS
 export const MAX_KEYBINDING_STEPS = 32
 export const MIN_DELAY_MS = 10
@@ -1423,22 +1433,24 @@ export const TERMINAL_INPUT_COPY = {
   // SendBox
   sendBoxTitle: { en: 'Quick Input', 'zh-CN': '快捷输入栏' },
   sendBoxPlaceholder: {
-    en: 'Type command or @ to mention workspace files...',
-    'zh-CN': '输入命令或文本，输入 @ 自动补全工作区文件...',
+    en: 'Type command or text, @ to mention files…',
+    'zh-CN': '输入命令或文本，输入 @ 引用文件…',
   },
   sendBoxPlaceholderDisabled: {
     en: 'Reconnecting... draft is preserved',
     'zh-CN': '正在重连，可继续草拟输入...',
   },
   sendBoxSend: { en: 'Send', 'zh-CN': '发送' },
-  sendBoxInsert: { en: 'Insert', 'zh-CN': '仅插入' },
-  sendBoxClose: { en: 'Hide quick input', 'zh-CN': '收起输入栏' },
-  sendBoxMentionTrigger: { en: 'File', 'zh-CN': '文件' },
-  sendBoxMentionAria: { en: 'Mention workspace file', 'zh-CN': '引用工作区文件' },
-  sendBoxHint: {
-    en: 'Enter to send · Shift+Enter for newline',
-    'zh-CN': 'Enter 发送 · Shift+Enter 换行',
+  sendBoxSendDesc: {
+    en: 'Paste text and press Enter',
+    'zh-CN': '粘贴文本并立即回车执行',
   },
+  sendBoxInsert: { en: 'Insert', 'zh-CN': '仅插入' },
+  sendBoxInsertDesc: {
+    en: 'Insert into terminal without pressing Enter',
+    'zh-CN': '仅粘贴到终端，不发送回车',
+  },
+  sendBoxSendOptions: { en: 'Send options', 'zh-CN': '发送选项' },
   sendBoxMultiLineWarn: {
     en: 'Bracketed paste is off; multi-line input may execute immediately.',
     'zh-CN': '当前终端未启用括号粘贴模式，多行文本可能立即逐行执行。',

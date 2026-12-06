@@ -6,8 +6,9 @@
  *   `.xterm-helper-textarea` hard lock (`readOnly=true`, `inputMode='none'`, `blur()`);
  * - 3-layout virtual keyboard (`abc` / `123` / `sym` + `fn`), 3-state Shift, Backspace repeat,
  *   slide-off cancel;
- * - Composer-grade floating desktop & mobile `SendBox` (`@` button + restrained mentions popover,
- *   circular `arrow-up` Send button, `Escape` dismissal, bracketed-paste sanitization & 40ms delay).
+ * - Single-row Composer-grade floating desktop & mobile `SendBox` (`@` placeholder + restrained
+ *   mentions popover, Composer-style split-send pill with `Send` + `Insert` dropdown, `Escape`
+ *   dismissal, bracketed-paste sanitization & 40ms delay).
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -48,10 +49,13 @@ const {
   DEFAULT_MOBILE_TOOLBAR_IDS,
   DEFAULT_SHORTCUTS,
   INITIAL_MOBILE_MODIFIERS,
+  MAX_SENDBOX_HEIGHT,
+  MIN_SENDBOX_HEIGHT,
   TERMINAL_PREFERENCES_DOC,
   advanceMobileModifierMode,
   applyAtMentionSelection,
   applyMobileModifiersToInput,
+  clampSendBoxHeight,
   consumeOneShotModifiers,
   dispatchSendBoxText,
   extractAtMentionContext,
@@ -1288,11 +1292,11 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     assert.equal(sent.length, 0)
   })
 
-  test('Composer-grade SendBox supports @ file button, workspace file mentions, circular arrow-up Send, and Escape dismissal', TIMEOUT, async () => {
+  test('Single-row SendBox omits standalone @/close/insert buttons, triggers @ file mentions via typing, and supports split-send dropdown (Send vs Insert)', TIMEOUT, async () => {
     const sent: string[] = []
     let closeCount = 0
     const harness = createHarness({
-      locale: 'en',
+      locale: 'zh-CN',
       onAction: async (actionId, input) => {
         if (actionId === 'list_workspace_files') {
           const q = (input as { query?: string }).query ?? ''
@@ -1337,15 +1341,30 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.ok(textarea !== null)
       assert.equal(EMOJI_RE.test(mounted.container.textContent ?? ''), false)
 
-      // Clicking @ file trigger inserts '@' and opens mentions popover
-      const atBtn = mounted.container.querySelector(
-        '[data-testid="terminal-sendbox-at-btn"]',
+      // Single-row compact layout: NO footer, ZERO standalone @ button, ZERO close × button, ZERO standalone 仅插入 button
+      assert.ok(mounted.container.querySelector('.term-sendbox-row') !== null)
+      assert.ok(mounted.container.querySelector('.term-sendbox-footer') === null)
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-at-btn"]') === null)
+      assert.ok(mounted.container.querySelector('button[aria-label="收起输入栏"]') === null)
+      assert.ok(mounted.container.querySelector('button[aria-label="Hide quick input"]') === null)
+      assert.equal(mounted.container.querySelectorAll('.term-sendbox-row button').length, 2)
+      assert.ok(textarea.placeholder.includes('@'))
+
+      const sendBtn = mounted.container.querySelector(
+        '[data-testid="terminal-sendbox-send"]',
       ) as HTMLButtonElement | null
-      assert.ok(atBtn !== null)
+      const splitMenuTrigger = mounted.container.querySelector(
+        '[data-testid="terminal-sendbox-send-menu"]',
+      ) as HTMLButtonElement | null
+      assert.ok(sendBtn !== null)
+      assert.ok(splitMenuTrigger !== null)
+      assert.equal(sendBtn.disabled, true)
+      assert.equal(splitMenuTrigger.disabled, true)
+
+      // Typing '@' triggers workspace file autocomplete
       await act(async () => {
-        atBtn.click()
+        setNativeControlValue(textarea, '@')
       })
-      assert.equal(textarea.value, '@')
       await act(async () => {
         await new Promise((r) => setTimeout(r, 30))
       })
@@ -1381,12 +1400,9 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(textarea.value, 'inspect @packages/plugins/src/terminal/actor.ts ')
       assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-mentions"]') === null)
 
-      // Circular solid Send button dispatches text + 40ms + \r
-      const sendBtn = mounted.container.querySelector(
-        '[data-testid="terminal-sendbox-send"]',
-      ) as HTMLButtonElement | null
-      assert.ok(sendBtn !== null)
+      // Primary split-send button dispatches text + 40ms + \r (`enter: true`)
       assert.equal(sendBtn.disabled, false)
+      assert.equal(splitMenuTrigger.disabled, false)
       await act(async () => {
         sendBtn.click()
         await new Promise((r) => setTimeout(r, 60))
@@ -1394,8 +1410,61 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(sent.length, 2)
       assert.ok(sent[0]!.includes('inspect @packages/plugins/src/terminal/actor.ts '))
       assert.equal(sent[1], '\r')
+      assert.equal(textarea.value, '')
+      sent.length = 0
 
-      // Escape with mentions closed dismisses SendBox
+      // Split dropdown trigger reveals "发送" and "仅插入"; clicking "仅插入" dispatches WITHOUT \r (`enter: false`)
+      await act(async () => {
+        setNativeControlValue(textarea, 'git status --short')
+      })
+      assert.equal(splitMenuTrigger.disabled, false)
+      await act(async () => {
+        splitMenuTrigger.dispatchEvent(
+          new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }),
+        )
+      })
+      const dropdown = document.body.querySelector('[data-testid="terminal-sendbox-send-dropdown"]')
+      assert.ok(dropdown !== null)
+      const menuSend = dropdown.querySelector(
+        '[data-testid="terminal-sendbox-menu-send"]',
+      ) as HTMLElement | null
+      const menuInsert = dropdown.querySelector(
+        '[data-testid="terminal-sendbox-menu-insert"]',
+      ) as HTMLElement | null
+      assert.ok(menuSend !== null)
+      assert.ok(menuInsert !== null)
+      assert.ok((menuSend.textContent ?? '').includes('发送'))
+      assert.ok((menuInsert.textContent ?? '').includes('仅插入'))
+
+      await act(async () => {
+        menuInsert.click()
+        await new Promise((r) => setTimeout(r, 60))
+      })
+      assert.deepEqual(sent, ['\x1b[200~git status --short\x1b[201~'])
+      assert.equal(textarea.value, '')
+      sent.length = 0
+
+      // Clicking "发送" inside the split dropdown dispatches WITH \r (`enter: true`)
+      await act(async () => {
+        setNativeControlValue(textarea, 'pwd')
+      })
+      await act(async () => {
+        splitMenuTrigger.dispatchEvent(
+          new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }),
+        )
+      })
+      const menuSendAgain = document.body.querySelector(
+        '[data-testid="terminal-sendbox-menu-send"]',
+      ) as HTMLElement | null
+      assert.ok(menuSendAgain !== null)
+      await act(async () => {
+        menuSendAgain.click()
+        await new Promise((r) => setTimeout(r, 60))
+      })
+      assert.deepEqual(sent, ['\x1b[200~pwd\x1b[201~', '\r'])
+      assert.equal(textarea.value, '')
+
+      // Escape with mentions closed dismisses SendBox on desktop
       await act(async () => {
         textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       })
@@ -1406,6 +1475,79 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.deepEqual(ctx, { start: 4, end: 11, query: 'src/in' })
       const applied = applyAtMentionSelection('fix @src/in', ctx!, 'src/index.ts')
       assert.equal(applied.nextValue, 'fix @src/index.ts ')
+    } finally {
+      await mounted.unmount()
+    }
+  })
+
+  test('clampSendBoxHeight and SendBox textarea auto-grow smoothly from 30px to 120px and snap back on send', TIMEOUT, async () => {
+    assert.equal(MIN_SENDBOX_HEIGHT, 30)
+    assert.equal(MAX_SENDBOX_HEIGHT, 120)
+    assert.equal(clampSendBoxHeight(0), 30)
+    assert.equal(clampSendBoxHeight(-10), 30)
+    assert.equal(clampSendBoxHeight(Number.NaN), 30)
+    assert.equal(clampSendBoxHeight(22), 30)
+    assert.equal(clampSendBoxHeight(30), 30)
+    assert.equal(clampSendBoxHeight(74), 74)
+    assert.equal(clampSendBoxHeight(120), 120)
+    assert.equal(clampSendBoxHeight(240), 120)
+
+    const sent: string[] = []
+    const harness = createHarness({ locale: 'zh-CN' })
+    const mounted = await mountInHost(
+      React.createElement(SendBox, {
+        terminalId: 'term-1',
+        mode: 'mobile',
+        onSendSequence: (seq) => sent.push(seq),
+      }),
+      harness,
+    )
+
+    try {
+      const textarea = mounted.container.querySelector(
+        '[data-testid="terminal-sendbox-input"]',
+      ) as HTMLTextAreaElement
+      assert.ok(textarea !== null)
+
+      let mockScrollHeight = 28
+      Object.defineProperty(textarea, 'scrollHeight', {
+        get: () => mockScrollHeight,
+        configurable: true,
+      })
+
+      // Starts at single-line 30px with overflow-y hidden
+      assert.equal(textarea.style.height, '30px')
+      assert.equal(textarea.style.overflowY, 'hidden')
+
+      // Grows upward smoothly as text increases within 30..120px
+      mockScrollHeight = 76
+      await act(async () => {
+        setNativeControlValue(textarea, 'line 1\nline 2\nline 3')
+      })
+      assert.equal(textarea.style.height, '76px')
+      assert.equal(textarea.style.overflowY, 'hidden')
+
+      // Caps at 120px and switches overflow-y to auto when exceeding MAX_SENDBOX_HEIGHT
+      mockScrollHeight = 180
+      await act(async () => {
+        setNativeControlValue(textarea, 'line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7')
+      })
+      assert.equal(textarea.style.height, '120px')
+      assert.equal(textarea.style.overflowY, 'auto')
+
+      // Sending clears draft and snaps cleanly back to single-line 30px + overflow-y hidden
+      mockScrollHeight = 28
+      const sendBtn = mounted.container.querySelector(
+        '[data-testid="terminal-sendbox-send"]',
+      ) as HTMLButtonElement
+      await act(async () => {
+        sendBtn.click()
+        await new Promise((r) => setTimeout(r, 60))
+      })
+      assert.equal(sent.length, 2)
+      assert.equal(textarea.value, '')
+      assert.equal(textarea.style.height, '30px')
+      assert.equal(textarea.style.overflowY, 'hidden')
     } finally {
       await mounted.unmount()
     }

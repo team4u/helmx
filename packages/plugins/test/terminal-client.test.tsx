@@ -2405,8 +2405,12 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(sendBoxEl.getAttribute('data-mode'), 'desktop')
       assert.ok(sendBoxEl.classList.contains('term-sendbox-root--desktop'))
       assert.ok(sendBoxEl.querySelector('.term-sendbox-card') !== null)
-      assert.ok(sendBoxEl.querySelector('[data-testid="terminal-sendbox-at-btn"]') !== null)
+      assert.ok(sendBoxEl.querySelector('.term-sendbox-row') !== null)
+      assert.ok(sendBoxEl.querySelector('.term-sendbox-footer') === null)
+      assert.ok(sendBoxEl.querySelector('[data-testid="terminal-sendbox-at-btn"]') === null)
+      assert.ok(sendBoxEl.querySelector('[data-testid="terminal-sendbox-split-send"]') !== null)
       assert.ok(sendBoxEl.querySelector('[data-testid="terminal-sendbox-send"]') !== null)
+      assert.ok(sendBoxEl.querySelector('[data-testid="terminal-sendbox-send-menu"]') !== null)
 
       const sendBoxInput = sendBoxEl.querySelector(
         '[data-testid="terminal-sendbox-input"]',

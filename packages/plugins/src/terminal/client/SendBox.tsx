@@ -1,18 +1,18 @@
 /**
- * Quiet Surface Composer-grade Quick Input `SendBox` with `@` Workspace File Completion
- * and `tern`-style active 3-modifier (`Ctrl`/`Alt`/`Shift`) `beforeinput` passthrough:
- * - Mirrors Helmx's Conversation `Composer` aesthetic (unified pill-rounded card, calm focus
- *   border, borderless sans textarea, integrated footer with `@ 文件` trigger, `仅插入`, and
- *   iconic 30x30px circular solid `arrow-up` Send button);
+ * Quiet Surface Composer-grade Single-Row Quick Input `SendBox` with `@` Workspace File
+ * Completion and `tern`-style active 3-modifier (`Ctrl`/`Alt`/`Shift`) `beforeinput` passthrough:
+ * - Mirrors Helmx's Conversation `Composer` aesthetic (compact single-row pill card, calm focus
+ *   border, borderless auto-growing sans textarea, and Composer-style `.term-sendbox-split-send`
+ *   pill button with primary Send + dropdown for Send / Insert);
  * - Desktop (`mode="desktop"`): zero-reflow floating overlay dock anchored inside the terminal
  *   canvas (`pointer-events: none` wrapper + `max-width: 820px` inner) so toggling NEVER resizes
  *   xterm or triggers tmux reflow; `Escape` dismisses cleanly and returns focus to xterm;
- * - Mobile (`mode="mobile"`): inline panel directly above the flow mobile keybar;
+ * - Mobile (`mode="mobile"`): slim inline bar directly above the flow mobile keybar;
  * - When `activeModifiers` has any active (`once` / `locked`) modifier, intercepts single-key
  *   `beforeinput` (`insertText`, `deleteContentBackward`, `insertLineBreak`), `keydown`, and
  *   IME-bypass `onChange` diffs with a `30ms` dedup guard, prevents draft pollution, applies
  *   `applyMobileModifiersToInput`, calls `onModifierIntercept(seq)`, and consumes `once` modifiers;
- * - Multi-line auto-growing `<textarea>` with strict IME `isComposing` guard, bracketed-paste
+ * - Auto-growing `<textarea>` (`30px`..`120px`) with strict IME `isComposing` guard, bracketed-paste
  *   sanitization + 40ms submit delay, and restrained `min(420px, 100%)` `@` file autocomplete.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
@@ -30,17 +30,24 @@ import {
 import {
   Button,
   Callout,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   HelmxIcon,
-  IconButton,
+  Kbd,
   PopoverHeader,
   PopoverItem,
   useListKeyboardNav,
 } from '@helmx/ui'
 import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import {
+  MAX_SENDBOX_HEIGHT,
+  MIN_SENDBOX_HEIGHT,
   TERMINAL_INPUT_COPY,
   applyAtMentionSelection,
   applyMobileModifiersToInput,
+  clampSendBoxHeight,
   dispatchSendBoxText,
   extractAtMentionContext,
   extractSendBoxModifiedInput,
@@ -76,8 +83,6 @@ export interface SendBoxProps {
   onClearModifiers?: () => void
 }
 
-const MIN_TEXTAREA_HEIGHT_PX = 36
-const MAX_TEXTAREA_HEIGHT_PX = 160
 const DEFAULT_MENTION_DEBOUNCE_MS = 120
 const MENTION_RESULT_LIMIT = 15
 /** Deduplication window (ms) preventing duplicate dispatch across keydown / beforeinput / change. */
@@ -246,16 +251,15 @@ export function SendBox({
     }
   }, [autoFocus])
 
-  // Auto-grow textarea between 36px and 160px.
+  // Auto-grow textarea smoothly between 30px (single line) and 120px, matching TERN.
   useEffect(() => {
     const el = textareaRef.current
     if (!el) return
     el.style.height = 'auto'
-    const nextHeight = Math.min(
-      Math.max(el.scrollHeight || MIN_TEXTAREA_HEIGHT_PX, MIN_TEXTAREA_HEIGHT_PX),
-      MAX_TEXTAREA_HEIGHT_PX,
-    )
-    el.style.height = `${nextHeight}px`
+    const rawScrollHeight = el.scrollHeight
+    const clamped = clampSendBoxHeight(rawScrollHeight)
+    el.style.height = `${clamped}px`
+    el.style.overflowY = rawScrollHeight > MAX_SENDBOX_HEIGHT ? 'auto' : 'hidden'
   }, [text])
 
   // Debounced `@` workspace file completion query.
@@ -319,30 +323,6 @@ export function SendBox({
     [mention, text],
   )
 
-  const handleInsertAtTrigger = useCallback((): void => {
-    if (disabled || !terminalId) return
-    const el = textareaRef.current
-    const start = el?.selectionStart ?? text.length
-    const end = el?.selectionEnd ?? text.length
-    const before = text.slice(0, start)
-    const after = text.slice(end)
-    const needsLeadingSpace = before.length > 0 && !/\s$/.test(before)
-    const insertion = needsLeadingSpace ? ' @' : '@'
-    const nextValue = `${before}${insertion}${after}`
-    const nextCursor = before.length + insertion.length
-    setText(nextValue)
-    setPendingMultiLineSubmit(null)
-    setMention(extractAtMentionContext(nextValue, nextCursor))
-    if (el) {
-      el.focus()
-      try {
-        el.setSelectionRange(nextCursor, nextCursor)
-      } catch {
-        // Ignore selection range errors on detached inputs.
-      }
-    }
-  }, [disabled, terminalId, text])
-
   const mentionsOpen = mention !== null && Boolean(terminalId)
 
   const listNav = useListKeyboardNav({
@@ -375,6 +355,11 @@ export function SendBox({
           setText('')
           setMention(null)
           setPendingMultiLineSubmit(null)
+          const el = textareaRef.current
+          if (el) {
+            el.style.height = `${MIN_SENDBOX_HEIGHT}px`
+            el.style.overflowY = 'hidden'
+          }
         }
       } finally {
         setSending(false)
@@ -509,6 +494,7 @@ export function SendBox({
   }
 
   const hasContent = text.length > 0
+  const dispatchDisabled = disabled || sending || !hasContent
 
   return (
     <div
@@ -618,96 +604,112 @@ export function SendBox({
             </div>
           ) : null}
 
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            value={text}
-            disabled={disabled}
-            onChange={handleChange}
-            onKeyDown={handleKeyDown}
-            onBeforeInput={handleBeforeInput}
-            onFocus={onFocus}
-            onCompositionStart={() => {
-              composingRef.current = true
-            }}
-            onCompositionEnd={() => {
-              composingRef.current = false
-              lastCompositionEndRef.current = Date.now()
-            }}
-            autoCapitalize="off"
-            autoCorrect="off"
-            autoComplete="off"
-            spellCheck={false}
-            enterKeyHint="send"
-            aria-label={t(TERMINAL_INPUT_COPY.sendBoxTitle)}
-            placeholder={
-              disabled
-                ? t(TERMINAL_INPUT_COPY.sendBoxPlaceholderDisabled)
-                : t(TERMINAL_INPUT_COPY.sendBoxPlaceholder)
-            }
-            className="term-sendbox-textarea"
-            data-testid="terminal-sendbox-input"
-          />
+          <div className="term-sendbox-row">
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={text}
+              disabled={disabled}
+              onChange={handleChange}
+              onKeyDown={handleKeyDown}
+              onBeforeInput={handleBeforeInput}
+              onFocus={onFocus}
+              onCompositionStart={() => {
+                composingRef.current = true
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false
+                lastCompositionEndRef.current = Date.now()
+              }}
+              autoCapitalize="off"
+              autoCorrect="off"
+              autoComplete="off"
+              spellCheck={false}
+              enterKeyHint="send"
+              aria-label={t(TERMINAL_INPUT_COPY.sendBoxTitle)}
+              placeholder={
+                disabled
+                  ? t(TERMINAL_INPUT_COPY.sendBoxPlaceholderDisabled)
+                  : t(TERMINAL_INPUT_COPY.sendBoxPlaceholder)
+              }
+              className="term-sendbox-textarea"
+              data-testid="terminal-sendbox-input"
+            />
 
-          <div className="term-sendbox-footer">
-            <div className="term-sendbox-footer-left">
-              {terminalId ? (
+            <DropdownMenu>
+              <div
+                className="term-sendbox-split-send"
+                data-disabled={dispatchDisabled ? '' : undefined}
+                data-testid="terminal-sendbox-split-send"
+              >
                 <button
                   type="button"
-                  className="helmx-toolbar-pill"
-                  disabled={disabled}
-                  aria-label={t(TERMINAL_INPUT_COPY.sendBoxMentionAria)}
-                  data-testid="terminal-sendbox-at-btn"
+                  className="term-sendbox-split-main"
+                  disabled={dispatchDisabled}
+                  aria-label={t(TERMINAL_INPUT_COPY.sendBoxSend)}
+                  title={t(TERMINAL_INPUT_COPY.sendBoxSend)}
+                  data-testid="terminal-sendbox-send"
                   onPointerDown={(e) => e.preventDefault()}
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={handleInsertAtTrigger}
+                  onClick={() => void executeDispatch(true)}
                 >
-                  <HelmxIcon name="at-sign" size={12} />
-                  <span>{t(TERMINAL_INPUT_COPY.sendBoxMentionTrigger)}</span>
+                  <HelmxIcon
+                    name={sending ? 'loader' : 'arrow-up'}
+                    size={14}
+                    className={sending ? 'term-shortcut-running-spin' : undefined}
+                  />
                 </button>
-              ) : null}
-              {mode === 'desktop' ? (
-                <span className="term-sendbox-hint">{t(TERMINAL_INPUT_COPY.sendBoxHint)}</span>
-              ) : null}
-            </div>
-
-            <div className="term-sendbox-footer-right">
-              <Button
-                variant="ghost"
-                size="xs"
-                icon="corner-down-right"
-                disabled={disabled || sending || !hasContent}
-                onPointerDown={(e) => e.preventDefault()}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => void executeDispatch(false)}
+                <div className="term-sendbox-split-divider" />
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    className="term-sendbox-split-trigger"
+                    disabled={dispatchDisabled}
+                    aria-label={t(TERMINAL_INPUT_COPY.sendBoxSendOptions)}
+                    title={t(TERMINAL_INPUT_COPY.sendBoxSendOptions)}
+                    data-testid="terminal-sendbox-send-menu"
+                    onMouseDown={(e) => e.preventDefault()}
+                  >
+                    <HelmxIcon name="chevron-down" size={12} />
+                  </button>
+                </DropdownMenuTrigger>
+              </div>
+              <DropdownMenuContent
+                portalled
+                align="end"
+                side="top"
+                sideOffset={6}
+                className="term-sendbox-split-menu"
+                data-testid="terminal-sendbox-send-dropdown"
+                onCloseAutoFocus={(e) => {
+                  if (!textareaRef.current || disabled) return
+                  e.preventDefault()
+                  textareaRef.current.focus()
+                }}
               >
-                {t(TERMINAL_INPUT_COPY.sendBoxInsert)}
-              </Button>
-              {onClose ? (
-                <IconButton
-                  variant="ghost"
-                  size="xs"
-                  icon="x"
-                  label={t(TERMINAL_INPUT_COPY.sendBoxClose)}
-                  onPointerDown={(e) => e.preventDefault()}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={onClose}
-                />
-              ) : null}
-              <button
-                type="button"
-                className="term-sendbox-send-btn"
-                disabled={disabled || sending || !hasContent}
-                aria-label={t(TERMINAL_INPUT_COPY.sendBoxSend)}
-                title={t(TERMINAL_INPUT_COPY.sendBoxSend)}
-                data-testid="terminal-sendbox-send"
-                onPointerDown={(e) => e.preventDefault()}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => void executeDispatch(true)}
-              >
-                <HelmxIcon name={sending ? 'loader' : 'arrow-up'} size={15} />
-              </button>
-            </div>
+                <DropdownMenuItem
+                  icon="arrow-up"
+                  description={t(TERMINAL_INPUT_COPY.sendBoxSendDesc)}
+                  shortcut={
+                    <Kbd size="sm" desktopOnly>
+                      Enter
+                    </Kbd>
+                  }
+                  data-testid="terminal-sendbox-menu-send"
+                  onSelect={() => void executeDispatch(true)}
+                >
+                  {t(TERMINAL_INPUT_COPY.sendBoxSend)}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  icon="corner-down-right"
+                  description={t(TERMINAL_INPUT_COPY.sendBoxInsertDesc)}
+                  data-testid="terminal-sendbox-menu-insert"
+                  onSelect={() => void executeDispatch(false)}
+                >
+                  {t(TERMINAL_INPUT_COPY.sendBoxInsert)}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
       </div>
