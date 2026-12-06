@@ -103,6 +103,14 @@
   flex-shrink: 0;
 }
 
+.term-sidebar-overview-row {
+  flex-shrink: 0;
+}
+
+.term-sidebar-overview-count {
+  margin-left: auto;
+}
+
 .term-sidebar-groups {
   flex: 1 1 auto;
   min-height: 0;

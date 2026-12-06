@@ -14,7 +14,7 @@
 ### 1. Web 桌面与移动端使用
 
 1. 点击左侧 Activity Rail 的「**终端**」（路由 `#/views/builtin:terminal/workspace`），或按 `Mod+K` 执行「**新建终端**」，也可在「节点管理」节点详情页或对话右侧工作台的「**终端**」面板一键新建。
-2. 在右侧 `<DetailDrawer>` 中选择目标计算节点、工作目录（内置跨节点 `<DirectoryInput>` 浏览）、Preset（自动探测节点 `tmux >= 3.0` 能力及 `agy` / `claude` / `codex` 等二进制可用性）以及可选 **CLI 启动模型**（如 `agy` 自动经 `preset_models` 实时探测 `agy models` 并带 120s 缓存与推荐静态列表回退，支持自定义模型 ID 与强制刷新），创建后即进入实时终端视图。
+2. 在右侧 `<DetailDrawer>` 中选择目标计算节点、工作目录（内置跨节点 `<DirectoryInput>` 浏览）、Preset（自动探测节点 `tmux >= 3.0` 能力及 `agy` / `claude` / `codex` 等二进制可用性）以及可选 **CLI 启动模型**（如 `agy` 自动经 `preset_models` 实时探测 `agy models` 并带 120s 缓存与推荐静态列表回退，支持自定义模型 ID 与强制刷新），还可选填**启动环境变量**（每行一条 `KEY=VALUE`，仅限非机密变量；变量名与保留变量由服务端校验，格式错误时前端直接提示不提交），创建后即进入实时终端视图。
 3. **桌面与平板工作流**：
    - **单一 46px 顶栏与 `...` 菜单**：顶栏仅保留「快捷输入」、「分屏 Diff」（`builtin:changes` 启用时）、「更多 `...`」与唯一主按钮「+ 新建终端」；`node · cwd` 路径元数据、查找、提取链接、自由选区、字号调节/重置、刷新画面、管理预设、桌面通知、显示底部按键栏与重启/关闭均收敛于 `...` 下拉菜单。
    - **悬浮 Composer 风格 `SendBox`**：点击顶栏「快捷输入」按钮在画布底部以零重排浮层展开 `<SendBox>`（不压缩 xterm 尺寸、不触发 tmux 重排闪烁），支持多行编辑、`@ 文件` 按钮或输入 `@` 自动补全当前终端工作区文件（调用 `list_workspace_files`）、`仅插入` 不回车、圆形实心发送按钮（经 bracketed-paste 消毒与 `40ms` 提交延迟）以及按 `Esc` 收起并归还焦点。
@@ -107,7 +107,7 @@ helmx terminal close --id <termId>
 | `rename` | `helmx terminal rename --id <id> --title <str>` | 否 | 修改终端标题（`1..120` 可打印字符） |
 | `close` | `helmx terminal close --id <id>` | 否 | 销毁远端 `tmux` 会话并移除记录；仅在确认远端会话已不存在或 `kill-session` 成功后才删除，节点离线或未确认时保留 `closing` 墓碑由 `reconcile` 重试（`tombstoned: true`） |
 | `presets_list` | `helmx terminal presets` | 是 | 列出全部生效的内置与自定义 Preset（公开投影不含 `command`/`args`/`env`） |
-| `preset_save` | `helmx terminal preset-save --id <id> --name <name>` | 否 | 新增或覆写声明式 CLI Preset（支持 `modelFlag`、`defaultModel`）；`command`/`args`/`env` 私有存储且不回显，已存在预设省略即保留原值；禁止在对话作用域内调用 |
+| `preset_save` | `helmx terminal preset-save --id <id> --name <name>` | 否 | 新增或覆写声明式 CLI Preset（支持 `modelFlag`、`defaultModel`、`models`、`env`）；`command`/`args`/`env` 私有存储且不回显，已存在预设省略即保留原值；禁止在对话作用域内调用 |
 | `preset_delete` | `helmx terminal preset-delete --id <id>` | 否 | 删除自定义 Preset 或重置内置 Preset 覆写；禁止在对话作用域内调用 |
 | `preset_models` | `helmx terminal preset-models --preset-id <id> [--node-id <id>] [--refresh]` | 是 | 列出指定 Preset 的静态推荐模型与节点实时 CLI 探测模型（`agy models`，120s 缓存） |
 | `list_workspace_files` | `helmx terminal workspace-files --id <id> [--query <q>] [--limit <n>]` | 是 | 检索终端工作目录内的文件候选（驱动 `SendBox` `@` 补全，受 `restrictToCwd` 守卫） |

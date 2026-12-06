@@ -2019,6 +2019,304 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
+  test('CreateTerminalDrawer & PresetManagerDrawer parse KEY=VALUE env text into create/preset_save payloads, reject malformed lines without submitting, and back-fill preset env', TIMEOUT, async () => {
+    const harness = createHarness({ locale: 'zh-CN' })
+    const presets = parsePresetsDoc({
+      items: [
+        {
+          id: 'my-agent',
+          name: 'My Agent',
+          command: 'my-agent',
+          env: { B_TAIL: '2', A_URL: 'https://x/?a=1' },
+        },
+      ],
+    })
+    const findEnvTextarea = (root: HTMLElement): HTMLTextAreaElement => {
+      const el = root.querySelector(
+        'textarea[placeholder="KEY=VALUE，每行一条"]',
+      ) as HTMLTextAreaElement | null
+      assert.ok(el !== null)
+      return el
+    }
+    const setTextarea = async (el: HTMLTextAreaElement, value: string): Promise<void> => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
+      await act(async () => {
+        setter?.call(el, value)
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    const clickButton = async (root: HTMLElement, label: string): Promise<void> => {
+      const btn = [...root.querySelectorAll('button')].find(
+        (b) => (b.textContent ?? '').trim() === label,
+      )
+      assert.ok(btn !== undefined)
+      await act(async () => {
+        btn.click()
+        await Promise.resolve()
+      })
+    }
+    const countAction = (actionId: string): number =>
+      harness.actionCalls.filter((c) => c.actionId === actionId).length
+
+    // 1. Create drawer: blank lines skipped, FIRST `=` splits (value may contain `=`), empty value
+    //    kept, duplicate key -> last wins; hint copy warns against secrets.
+    const mountedCreate = await mountInHost(
+      React.createElement(CreateTerminalDrawer, {
+        open: true,
+        inline: true,
+        nodes: harness.hostPort.getNodes?.(),
+        presets,
+        initialNodeId: 'local',
+        initialCwd: '/workspace/proj',
+        onClose: () => {},
+        onCreated: () => {},
+      }),
+      harness,
+    )
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+      assert.ok((mountedCreate.container.textContent ?? '').includes('仅填写非机密变量'))
+      await setTextarea(
+        findEnvTextarea(mountedCreate.container),
+        '\n  NODE_ENV=production\n\nAPI_URL=https://example.com/a=b\nEMPTY=\nDUP=first\nDUP=second  \n',
+      )
+      await clickButton(mountedCreate.container, '创建')
+      const createCall = harness.actionCalls.find((c) => c.actionId === 'create')
+      assert.ok(createCall !== undefined)
+      assert.deepEqual((createCall.input as { env?: unknown }).env, {
+        NODE_ENV: 'production',
+        API_URL: 'https://example.com/a=b',
+        EMPTY: '',
+        DUP: 'second',
+      })
+    } finally {
+      await mountedCreate.unmount()
+    }
+
+    // 2. Create drawer: a line without `=` blocks submission with a line-numbered error; fixing it submits.
+    const mountedBadCreate = await mountInHost(
+      React.createElement(CreateTerminalDrawer, {
+        open: true,
+        inline: true,
+        nodes: harness.hostPort.getNodes?.(),
+        presets,
+        initialNodeId: 'local',
+        initialCwd: '/workspace/proj',
+        onClose: () => {},
+        onCreated: () => {},
+      }),
+      harness,
+    )
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+      const createCallsBefore = countAction('create')
+      await setTextarea(findEnvTextarea(mountedBadCreate.container), 'FOO=bar\nnot an assignment')
+      await clickButton(mountedBadCreate.container, '创建')
+      assert.equal(countAction('create'), createCallsBefore)
+      const errText = mountedBadCreate.container.textContent ?? ''
+      assert.ok(errText.includes('环境变量格式错误'))
+      assert.ok(errText.includes('第 2 行'))
+      assert.ok(errText.includes('not an assignment'))
+
+      await setTextarea(findEnvTextarea(mountedBadCreate.container), 'FOO=bar\nBAZ=qux')
+      await clickButton(mountedBadCreate.container, '创建')
+      const fixedCreate = harness.actionCalls.filter((c) => c.actionId === 'create').at(-1)
+      assert.ok(fixedCreate !== undefined)
+      assert.deepEqual((fixedCreate.input as { env?: unknown }).env, { FOO: 'bar', BAZ: 'qux' })
+      assert.equal((mountedBadCreate.container.textContent ?? '').includes('环境变量格式错误'), false)
+    } finally {
+      await mountedBadCreate.unmount()
+    }
+
+    // 3. Preset editor: existing preset env back-fills key-sorted text; saving sends parsed `env`.
+    const mountedPresets = await mountInHost(
+      React.createElement(PresetManagerDrawer, {
+        open: true,
+        inline: true,
+        presets,
+        onClose: () => {},
+      }),
+      harness,
+    )
+    try {
+      const presetRow = [...mountedPresets.container.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('My Agent'),
+      )
+      assert.ok(presetRow !== undefined)
+      await act(async () => {
+        presetRow.click()
+      })
+      assert.ok(findEnvTextarea(mountedPresets.container).value === 'A_URL=https://x/?a=1\nB_TAIL=2')
+
+      await setTextarea(
+        findEnvTextarea(mountedPresets.container),
+        'A_URL=https://x/?a=1\nB_TAIL=2\nNEW=x=y',
+      )
+      await clickButton(mountedPresets.container, '保存')
+      const editSave = harness.actionCalls.find((c) => c.actionId === 'preset_save')
+      assert.ok(editSave !== undefined)
+      assert.equal((editSave.input as { id?: string }).id, 'my-agent')
+      assert.deepEqual((editSave.input as { env?: unknown }).env, {
+        A_URL: 'https://x/?a=1',
+        B_TAIL: '2',
+        NEW: 'x=y',
+      })
+
+      // 4. New preset: empty key (`=value`) blocks save with a line-numbered error; fixing it saves `env`.
+      const saveCallsBefore = countAction('preset_save')
+      await clickButton(mountedPresets.container, '新增预设')
+      const inputSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
+      const idInput = mountedPresets.container.querySelector(
+        'input[placeholder="my-cli"]',
+      ) as HTMLInputElement | null
+      const nameInput = mountedPresets.container.querySelector(
+        'input[placeholder="My CLI Agent"]',
+      ) as HTMLInputElement | null
+      assert.ok(idInput !== null && nameInput !== null)
+      await act(async () => {
+        inputSetter?.call(idInput, 'tool-x')
+        idInput.dispatchEvent(new Event('input', { bubbles: true }))
+        inputSetter?.call(nameInput, 'Tool X')
+        nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await setTextarea(findEnvTextarea(mountedPresets.container), '=value\nOK=1')
+      await clickButton(mountedPresets.container, '保存')
+      assert.equal(countAction('preset_save'), saveCallsBefore)
+      const presetErrText = mountedPresets.container.textContent ?? ''
+      assert.ok(presetErrText.includes('环境变量格式错误'))
+      assert.ok(presetErrText.includes('第 1 行'))
+
+      await setTextarea(findEnvTextarea(mountedPresets.container), 'OK=1')
+      await clickButton(mountedPresets.container, '保存')
+      const newSave = harness.actionCalls.filter((c) => c.actionId === 'preset_save').at(-1)
+      assert.ok(newSave !== undefined)
+      assert.equal((newSave.input as { id?: string }).id, 'tool-x')
+      assert.deepEqual((newSave.input as { env?: unknown }).env, { OK: '1' })
+      assert.equal(EMOJI_RE.test(mountedPresets.container.textContent ?? ''), false)
+    } finally {
+      await mountedPresets.unmount()
+    }
+  })
+
+  test('PresetManagerDrawer back-fills static models as `id | label` lines after Default Model, submits parsed models in typed order, and blocks saving on an empty-id line with a line-numbered error', TIMEOUT, async () => {
+    const harness = createHarness({ locale: 'zh-CN' })
+    const presets = parsePresetsDoc({
+      items: [
+        {
+          id: 'p1',
+          name: 'P1',
+          modelFlag: '--model',
+          models: [
+            { id: 'm1', label: 'm1' },
+            { id: 'm2', label: 'Model | Two' },
+          ],
+        },
+      ],
+    })
+    const findModelsTextarea = (root: HTMLElement): HTMLTextAreaElement => {
+      const el = root.querySelector('textarea[placeholder="model-id | 显示名"]') as HTMLTextAreaElement | null
+      assert.ok(el !== null)
+      return el
+    }
+    const setTextarea = async (el: HTMLTextAreaElement, value: string): Promise<void> => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
+      await act(async () => {
+        setter?.call(el, value)
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    const clickButton = async (root: HTMLElement, label: string): Promise<void> => {
+      const btn = [...root.querySelectorAll('button')].find(
+        (b) => (b.textContent ?? '').trim() === label,
+      )
+      assert.ok(btn !== undefined)
+      await act(async () => {
+        btn.click()
+        await Promise.resolve()
+      })
+    }
+    const presetSaveCalls = () => harness.actionCalls.filter((c) => c.actionId === 'preset_save')
+
+    const mounted = await mountInHost(
+      React.createElement(PresetManagerDrawer, {
+        open: true,
+        inline: true,
+        presets,
+        onClose: () => {},
+      }),
+      harness,
+    )
+    // A successful save clears the draft, so the list row must be re-queried before each edit.
+    const openPresetEditor = async (): Promise<void> => {
+      const row = [...mounted.container.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('P1'),
+      )
+      assert.ok(row !== undefined)
+      await act(async () => {
+        row.click()
+      })
+    }
+    try {
+      await openPresetEditor()
+
+      // 1. Back-fill: label === id collapses to the bare id; a label containing `|` survives; server order kept.
+      const modelsTextarea = findModelsTextarea(mounted.container)
+      assert.ok(modelsTextarea.value === 'm1\nm2 | Model | Two')
+      assert.ok((mounted.container.textContent ?? '').includes('需填写「模型参数名」后才生效'))
+      // The field sits right after the Default Model input.
+      const defaultModelInput = mounted.container.querySelector('input[placeholder="gemini-3-pro"]')
+      assert.ok(defaultModelInput !== null)
+      assert.ok(
+        (defaultModelInput.compareDocumentPosition(modelsTextarea) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      )
+
+      // 2. Edits submit in typed order: renamed label, bare id (label falls back to id), blank line skipped.
+      await setTextarea(modelsTextarea, 'm2 | Renamed\nm3\n\nm1 | m1')
+      await clickButton(mounted.container, '保存')
+      const editedSave = presetSaveCalls().at(-1)
+      assert.ok(editedSave !== undefined)
+      assert.equal((editedSave.input as { id?: string }).id, 'p1')
+      assert.deepEqual((editedSave.input as { models?: unknown }).models, [
+        { id: 'm2', label: 'Renamed' },
+        { id: 'm3', label: 'm3' },
+        { id: 'm1', label: 'm1' },
+      ])
+
+      // 3. An empty-id line (`| label`) blocks saving with a line-numbered error; fixing it submits.
+      await openPresetEditor()
+      const reopenedTextarea = findModelsTextarea(mounted.container)
+      const savesBefore = presetSaveCalls().length
+      await setTextarea(reopenedTextarea, 'm1\n| label')
+      await clickButton(mounted.container, '保存')
+      assert.equal(presetSaveCalls().length, savesBefore)
+      const presetErrText = mounted.container.textContent ?? ''
+      assert.ok(presetErrText.includes('模型列表格式错误'))
+      assert.ok(presetErrText.includes('(第 2 行): | label'))
+
+      await setTextarea(reopenedTextarea, 'm1 | One')
+      await clickButton(mounted.container, '保存')
+      const fixedSave = presetSaveCalls().at(-1)
+      assert.ok(fixedSave !== undefined)
+      assert.deepEqual((fixedSave.input as { models?: unknown }).models, [{ id: 'm1', label: 'One' }])
+      assert.equal((mounted.container.textContent ?? '').includes('模型列表格式错误'), false)
+
+      // 4. Clearing the list omits `models` entirely so a full-overwrite `preset_save` drops it.
+      await openPresetEditor()
+      await setTextarea(findModelsTextarea(mounted.container), '')
+      await clickButton(mounted.container, '保存')
+      const clearedSave = presetSaveCalls().at(-1)
+      assert.ok(clearedSave !== undefined)
+      assert.equal('models' in (clearedSave.input as object), false)
+      assert.equal(EMOJI_RE.test(mounted.container.textContent ?? ''), false)
+    } finally {
+      await mounted.unmount()
+    }
+  })
+
   test('extractTerminalUrls stitches soft-wrapped multi-line URLs and UrlExtractorDrawer gates Port Forward on active plugin and remote node', TIMEOUT, async () => {
     const fakeBufferTerm = {
       buffer: {
@@ -5479,8 +5777,12 @@ describe('builtin:terminal client frontend', () => {
     )
 
     try {
+      const allBtn = sidebarSlot.querySelector<HTMLButtonElement>('[data-testid="terminal-sidebar-all-btn"]')
+      assert.ok(allBtn !== null, 'TerminalSidebar exposes All Terminals overview entry')
+      assert.equal(allBtn.getAttribute('data-sidebar-nav-close'), 'true')
+
       const rowButtons = [...sidebarSlot.querySelectorAll<HTMLButtonElement>('.term-sidebar-row-main')]
-      assert.equal(rowButtons.length, 2)
+      assert.equal(rowButtons.length, 3)
       for (const btn of rowButtons) {
         assert.equal(btn.getAttribute('data-sidebar-nav-close'), 'true')
       }

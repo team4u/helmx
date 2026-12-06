@@ -1,9 +1,11 @@
 /**
  * Right-side drawers (`520~560px` Quiet Surface `<DetailDrawer>`) for `builtin:terminal`:
  * - `CreateTerminalDrawer`: Node Radix `<Select>`, `<DirectoryInput nodeId={...} />`,
- *   auto-probed Preset picker showing node-installed availability, and optional custom title.
+ *   auto-probed Preset picker showing node-installed availability, optional custom title and
+ *   optional `KEY=VALUE` startup environment variables.
  * - `PresetManagerDrawer`: Full CRUD for custom CLI presets (`preset_save` / `preset_delete`),
- *   gated with `<ConfirmDialog danger />`.
+ *   including `KEY=VALUE` preset environment variables and a static `model-id | label` model
+ *   list, gated with `<ConfirmDialog danger />`.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
@@ -38,9 +40,15 @@ import {
 } from '@helmx/plugin-client'
 import {
   TERMINAL_COPY,
+  formatEnvText,
+  formatEnvTextError,
   formatErrorMessage,
+  formatLineTextError,
+  formatPresetModelsText,
   formatTmuxVersionBadge,
+  parseEnvText,
   parsePresetModelsResult,
+  parsePresetModelsText,
   parseProbeNodeResult,
   resolvePresetIcon,
   type TerminalCreateInput,
@@ -102,6 +110,7 @@ export function CreateTerminalDrawer({
   const [modelsLoading, setModelsLoading] = useState(false)
   const [modelsResult, setModelsResult] = useState<TerminalPresetModelsResult | null>(null)
   const [title, setTitle] = useState('')
+  const [envText, setEnvText] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [probing, setProbing] = useState(false)
@@ -130,6 +139,7 @@ export function CreateTerminalDrawer({
     setNodeId(defaultNodeId)
     setCwd(initialCwd ?? '')
     setTitle('')
+    setEnvText('')
     setSubmitError(null)
     setPresetId(firstPreset?.id ?? 'shell')
     setModelChoice(firstPreset?.defaultModel ?? MODEL_DEFAULT_SENTINEL)
@@ -309,6 +319,13 @@ export function CreateTerminalDrawer({
 
   const handleSubmit = async (): Promise<void> => {
     if (!canCreate) return
+    // Malformed env lines block submission instead of being dropped; the server still owns
+    // variable-name / reserved-key validation and reports it through `formatErrorMessage`.
+    const parsedEnv = parseEnvText(envText)
+    if (!parsedEnv.ok) {
+      setSubmitError(formatEnvTextError(parsedEnv.error, locale))
+      return
+    }
     setSubmitting(true)
     setSubmitError(null)
     try {
@@ -318,6 +335,7 @@ export function CreateTerminalDrawer({
         presetId,
         ...(resolvedModel !== '' ? { model: resolvedModel } : {}),
         ...(title.trim() !== '' ? { title: title.trim() } : {}),
+        ...(Object.keys(parsedEnv.env).length > 0 ? { env: parsedEnv.env } : {}),
         ...(conversationId !== undefined ? { conversationId } : {}),
         requestId: `web-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       }
@@ -533,6 +551,17 @@ export function CreateTerminalDrawer({
             </Field>
           ) : null}
 
+          <Field label={t(TERMINAL_COPY.fieldEnv)} hint={t(TERMINAL_COPY.fieldEnvHint)}>
+            <Textarea
+              mono
+              rows={3}
+              value={envText}
+              disabled={submitting}
+              placeholder={t(TERMINAL_COPY.fieldEnvPlaceholder)}
+              onChange={(e) => setEnvText(e.target.value)}
+            />
+          </Field>
+
           <Field label={t(TERMINAL_COPY.fieldTitle)}>
             <Input
               value={title}
@@ -562,6 +591,8 @@ interface PresetDraft {
   blockedPatternsText: string
   modelFlag: string
   defaultModel: string
+  modelsText: string
+  envText: string
   isNew: boolean
   builtin: boolean
 }
@@ -578,6 +609,8 @@ function emptyPresetDraft(): PresetDraft {
     blockedPatternsText: '',
     modelFlag: '',
     defaultModel: '',
+    modelsText: '',
+    envText: '',
     isNew: true,
     builtin: false,
   }
@@ -597,6 +630,8 @@ function presetToDraft(preset: TerminalPreset): PresetDraft {
     blockedPatternsText: (preset.blockedPatterns ?? []).join('\n'),
     modelFlag: preset.modelFlag ?? '',
     defaultModel: preset.defaultModel ?? '',
+    modelsText: formatPresetModelsText(preset.models),
+    envText: formatEnvText(preset.env),
     isNew: false,
     builtin: preset.builtin === true,
   }
@@ -616,6 +651,7 @@ export function PresetManagerDrawer({
   onClose,
 }: PresetManagerDrawerProps): ReactNode {
   const ctx = usePluginContext()
+  const locale = usePluginLocale()
   const t = usePluginTranslator()
 
   const [draft, setDraft] = useState<PresetDraft | null>(null)
@@ -658,6 +694,18 @@ export function PresetManagerDrawer({
     const cleanId = draft.id.trim()
     const cleanName = draft.name.trim()
     if (cleanId === '' || cleanName === '') return
+    // Same parser as the create drawer; a malformed line blocks saving instead of being dropped.
+    const parsedEnv = parseEnvText(draft.envText)
+    if (!parsedEnv.ok) {
+      setError(formatEnvTextError(parsedEnv.error, locale))
+      return
+    }
+    // Same contract for the static model list: an empty-id line blocks saving instead of being dropped.
+    const parsedModels = parsePresetModelsText(draft.modelsText)
+    if (!parsedModels.ok) {
+      setError(formatLineTextError(parsedModels.error, locale, TERMINAL_COPY.presetModelsInvalid))
+      return
+    }
     setSaving(true)
     setError(null)
     try {
@@ -680,6 +728,9 @@ export function PresetManagerDrawer({
         ...(blockedPatterns.length > 0 ? { blockedPatterns } : {}),
         ...(draft.modelFlag.trim() !== '' ? { modelFlag: draft.modelFlag.trim() } : {}),
         ...(draft.defaultModel.trim() !== '' ? { defaultModel: draft.defaultModel.trim() } : {}),
+        // `preset_save` is a full overwrite, so omitting `models` clears the list.
+        ...(parsedModels.models.length > 0 ? { models: parsedModels.models } : {}),
+        ...(Object.keys(parsedEnv.env).length > 0 ? { env: parsedEnv.env } : {}),
       })
       setDraft(null)
     } catch (err) {
@@ -870,6 +921,16 @@ export function PresetManagerDrawer({
                   onChange={(e) => setDraft({ ...draft, argsText: e.target.value })}
                 />
               </Field>
+              <Field label={t(TERMINAL_COPY.presetEnv)} hint={t(TERMINAL_COPY.fieldEnvHint)}>
+                <Textarea
+                  mono
+                  rows={3}
+                  value={draft.envText}
+                  disabled={saving}
+                  placeholder={t(TERMINAL_COPY.fieldEnvPlaceholder)}
+                  onChange={(e) => setDraft({ ...draft, envText: e.target.value })}
+                />
+              </Field>
               {!draft.isNew ? <HelperText>{t(TERMINAL_COPY.presetLaunchKeep)}</HelperText> : null}
               <Field label={t(TERMINAL_COPY.presetProbeBinary)}>
                 <Input
@@ -896,6 +957,16 @@ export function PresetManagerDrawer({
                   disabled={saving}
                   placeholder="gemini-3-pro"
                   onChange={(e) => setDraft({ ...draft, defaultModel: e.target.value })}
+                />
+              </Field>
+              <Field label={t(TERMINAL_COPY.presetModels)} hint={t(TERMINAL_COPY.presetModelsHint)}>
+                <Textarea
+                  mono
+                  rows={3}
+                  value={draft.modelsText}
+                  disabled={saving}
+                  placeholder={t(TERMINAL_COPY.presetModelsPlaceholder)}
+                  onChange={(e) => setDraft({ ...draft, modelsText: e.target.value })}
                 />
               </Field>
               <Field label={t(TERMINAL_COPY.presetStrategy)}>

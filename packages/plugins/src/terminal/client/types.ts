@@ -573,6 +573,94 @@ export function parsePresetsDoc(raw: unknown): TerminalPreset[] {
   return Array.from(byId.values())
 }
 
+// ---------------------------------------------------------------------------
+// Line-oriented text <-> structured helpers (shared by Create & Preset drawers)
+// ---------------------------------------------------------------------------
+
+/** A rejected line in a multi-line editor (`KEY=VALUE` env or `model-id | label` models). */
+export interface TerminalLineTextError {
+  /** 1-based line number of the offending entry. */
+  line: number
+  /** Trimmed offending line for display. */
+  raw: string
+}
+
+export type TerminalEnvTextParseResult =
+  | { ok: true; env: Record<string, string> }
+  | { ok: false; error: TerminalLineTextError }
+
+/**
+ * Parses user-entered `KEY=VALUE` lines (one per line) into an env map.
+ * Blank lines are skipped; the value is everything after the FIRST `=` (may contain `=` or be
+ * empty); duplicate keys keep the last occurrence. A line without `=` or with an empty key is
+ * rejected instead of silently dropped so the user never loses a variable they meant to set.
+ * Variable-name validity and reserved keys stay a server-side concern (`validateEnvMap`).
+ */
+export function parseEnvText(text: string): TerminalEnvTextParseResult {
+  const env: Record<string, string> = {}
+  const lines = text.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!.trim()
+    if (raw === '') continue
+    const eq = raw.indexOf('=')
+    const key = eq === -1 ? raw : raw.slice(0, eq).trim()
+    if (eq === -1 || key === '') {
+      return { ok: false, error: { line: i + 1, raw } }
+    }
+    env[key] = raw.slice(eq + 1).trim()
+  }
+  return { ok: true, env }
+}
+
+/** Inverse of `parseEnvText`: key-sorted `KEY=VALUE` lines for back-filling editor text. */
+export function formatEnvText(env: Record<string, string> | undefined): string {
+  if (!env) return ''
+  return Object.keys(env)
+    .sort()
+    .map((key) => `${key}=${env[key] ?? ''}`)
+    .join('\n')
+}
+
+export type TerminalPresetModelsTextParseResult =
+  | { ok: true; models: Array<{ id: string; label: string }> }
+  | { ok: false; error: TerminalLineTextError }
+
+/**
+ * Parses preset model list lines (`model-id` or `model-id | Display name`) into static model
+ * options. Splitting happens at the FIRST `|` so labels may contain `|`; a label that is blank
+ * after trimming falls back to the id. Blank lines are skipped; order and duplicate ids are
+ * passed through for the server, which keeps the first occurrence. A line whose id is empty is
+ * rejected instead of silently dropped so the user never loses an entry they meant to keep.
+ * `MODEL_ID_PATTERN`, the entry cap, and label validation stay server-side concerns
+ * (`validatePresetSaveInput`).
+ */
+export function parsePresetModelsText(text: string): TerminalPresetModelsTextParseResult {
+  const models: Array<{ id: string; label: string }> = []
+  const lines = text.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!.trim()
+    if (raw === '') continue
+    const bar = raw.indexOf('|')
+    const id = (bar === -1 ? raw : raw.slice(0, bar)).trim()
+    if (id === '') {
+      return { ok: false, error: { line: i + 1, raw } }
+    }
+    const label = bar === -1 ? id : raw.slice(bar + 1).trim()
+    models.push({ id, label: label === '' ? id : label })
+  }
+  return { ok: true, models }
+}
+
+/** Inverse of `parsePresetModelsText`: server order kept; bare `id` when the label equals the id. */
+export function formatPresetModelsText(
+  models: readonly TerminalPresetModelOption[] | undefined,
+): string {
+  if (!models) return ''
+  return models
+    .map((m) => (m.label !== '' && m.label !== m.id ? `${m.id} | ${m.label}` : m.id))
+    .join('\n')
+}
+
 export function parseProbeNodeResult(nodeId: string, raw: unknown): TerminalProbeNodeResult {
   if (!isRecord(raw)) {
     return { nodeId, supported: false, tmuxAvailable: false, presets: [] }
@@ -1298,6 +1386,13 @@ export const TERMINAL_COPY = {
   fieldPreset: { en: 'Preset', 'zh-CN': '启动预设' },
   fieldTitle: { en: 'Title (optional)', 'zh-CN': '标题（可选）' },
   fieldTitlePlaceholder: { en: 'Auto-generated from preset and folder', 'zh-CN': '留空则按预设与目录自动命名' },
+  fieldEnv: { en: 'Startup Environment Variables (optional)', 'zh-CN': '启动环境变量（可选）' },
+  fieldEnvPlaceholder: { en: 'KEY=VALUE, one per line', 'zh-CN': 'KEY=VALUE，每行一条' },
+  fieldEnvHint: {
+    en: 'Non-secret variables only. Never enter tokens, passwords, or keys: values are persisted in plain text with the preset or terminal record and appear in action results.',
+    'zh-CN': '仅填写非机密变量，不要放 Token、密码、Key 等机密信息：这些值会随预设或终端记录明文持久化，并出现在动作返回值中。',
+  },
+  fieldEnvInvalid: { en: 'Invalid environment variable line, expected KEY=VALUE', 'zh-CN': '环境变量格式错误，每行需为 KEY=VALUE' },
   probingNode: { en: 'Probing tmux & CLI availability...', 'zh-CN': '正在探测节点 tmux 与 CLI 可用性...' },
   nodeUnsupported: {
     en: 'This node does not support persistent tmux terminals (POSIX with tmux >= 3.0 required).',
@@ -1363,6 +1458,17 @@ export const TERMINAL_COPY = {
   modelsStaticSource: { en: 'Preset', 'zh-CN': '预设' },
   presetModelFlag: { en: 'Model Flag', 'zh-CN': '模型参数名' },
   presetDefaultModel: { en: 'Default Model', 'zh-CN': '默认模型' },
+  presetEnv: { en: 'Environment Variables (one per line)', 'zh-CN': '环境变量（每行一条）' },
+  presetModels: { en: 'Model List (one per line)', 'zh-CN': '模型列表（每行一条）' },
+  presetModelsPlaceholder: { en: 'model-id | Display name', 'zh-CN': 'model-id | 显示名' },
+  presetModelsHint: {
+    en: 'Fallback recommendations used when CLI probing fails or the node is offline. Only effective when Model Flag is set.',
+    'zh-CN': 'CLI 探测失败或节点离线时使用的回退推荐列表；需填写「模型参数名」后才生效。',
+  },
+  presetModelsInvalid: {
+    en: 'Invalid model list line, expected model-id or model-id | Display name',
+    'zh-CN': '模型列表格式错误，每行需为 model-id 或 model-id | 显示名',
+  },
   // Clipboard & URL Extractor
   extractLinks: { en: 'Links', 'zh-CN': '提取链接' },
   extractedLinksTitle: { en: 'Extracted Links', 'zh-CN': '终端链接' },
@@ -1420,6 +1526,7 @@ export const TERMINAL_COPY = {
   notificationNeedsAttention: { en: 'Waiting for your input', 'zh-CN': '终端正在等待你的确认' },
   notificationDone: { en: 'Task completed', 'zh-CN': '终端任务已完成' },
   // Overview & Mobile Link Confirmation Pill
+  allTerminals: { en: 'All Terminals', 'zh-CN': '全部终端' },
   recentTerminals: { en: 'Recent Terminals', 'zh-CN': '最近使用的终端' },
   allNodes: { en: 'All Nodes', 'zh-CN': '全部节点' },
   noMatchingTerminals: { en: 'No matching terminals', 'zh-CN': '没有匹配的终端' },
@@ -1489,4 +1596,19 @@ export function formatErrorMessage(err: unknown): string {
 export function formatTmuxVersionBadge(version: string): string {
   const trimmed = version.trim()
   return /^tmux\b/i.test(trimmed) ? trimmed : `tmux ${trimmed}`
+}
+
+/** Localized `head (line N): raw` diagnostic for a rejected multi-line editor line. */
+export function formatLineTextError(
+  error: TerminalLineTextError,
+  locale: HelmxLocale,
+  head: LocalizedText,
+): string {
+  const where = locale === 'zh-CN' ? `第 ${error.line} 行` : `line ${error.line}`
+  return `${resolveLocalizedText(head, locale)} (${where}): ${error.raw}`
+}
+
+/** Localized diagnostic for a rejected `KEY=VALUE` line, e.g. `... (line 2): FOO BAR`. */
+export function formatEnvTextError(error: TerminalLineTextError, locale: HelmxLocale): string {
+  return formatLineTextError(error, locale, TERMINAL_COPY.fieldEnvInvalid)
 }

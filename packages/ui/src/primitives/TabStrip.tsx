@@ -53,6 +53,13 @@ export type { TabStripItem }
 
 export type TabStripVariant = 'workspace' | 'panel'
 
+/** Optional read-only semantic group rendered inside the `[▾ N]` overflow popover. */
+export interface TabStripOverflowGroup {
+  id: string
+  label: string
+  itemKeys: ReadonlyArray<string>
+}
+
 export interface TabStripLabels {
   close?: string
   closeOthers?: string
@@ -86,6 +93,10 @@ export interface TabStripProps {
   trailing?: ReactNode
   /** Optional MRU key ordering forwarded to the compact mobile `<TabSwitcherDialog>`. */
   mruKeys?: ReadonlyArray<string>
+  /** Optional read-only semantic groups rendered inside the `[▾ N]` overflow popover when >= threshold & >= 2 groups. */
+  overflowGroups?: ReadonlyArray<TabStripOverflowGroup>
+  /** Minimum open tab count required to show group headers in the `[▾ N]` overflow popover (default `4`). */
+  overflowGroupThreshold?: number
   /** Optional secondary action sections forwarded to the compact `<TabSwitcherDialog>`. */
   compactSections?: ReadonlyArray<TabSwitcherSection>
   /** Localized labels (defaults in English). */
@@ -272,6 +283,8 @@ export function TabStrip({
   leading,
   trailing,
   mruKeys,
+  overflowGroups,
+  overflowGroupThreshold = 4,
   compactSections,
   labels,
   visible = true,
@@ -554,6 +567,96 @@ export function TabStrip({
       </>
     ) : undefined
 
+  const resolvedOverflowGroups = useMemo(() => {
+    if (
+      overflowGroups === undefined ||
+      overflowGroups.length === 0 ||
+      items.length < overflowGroupThreshold
+    ) {
+      return null
+    }
+    const itemByKey = new Map(items.map((item) => [item.key, item] as const))
+    const assigned = new Set<string>()
+    const buckets: Array<{ id: string; label: string; items: TabStripItem[] }> = []
+    for (const group of overflowGroups) {
+      const groupItems: TabStripItem[] = []
+      for (const key of group.itemKeys) {
+        if (assigned.has(key)) continue
+        const found = itemByKey.get(key)
+        if (found !== undefined) {
+          assigned.add(key)
+          groupItems.push(found)
+        }
+      }
+      if (groupItems.length > 0) {
+        buckets.push({ id: group.id, label: group.label, items: groupItems })
+      }
+    }
+    if (buckets.length < 2) return null
+    const leftover = items.filter((item) => !assigned.has(item.key))
+    if (leftover.length > 0) {
+      buckets.push({ id: '__ungrouped', label: resolvedLabels.allTabs, items: leftover })
+    }
+    return buckets
+  }, [overflowGroups, overflowGroupThreshold, items, resolvedLabels.allTabs])
+
+  const renderPopoverRow = (item: TabStripItem): ReactNode => {
+    const isActive = item.key === activeKey
+    const closable = item.fixed !== true && onClose !== undefined
+    const popoverLeading =
+      item.statusTone !== undefined || item.icon !== undefined ? (
+        <span className="helmx-tab-strip-popover-leading">
+          {item.statusTone !== undefined && (
+            <StatusLight
+              tone={item.statusTone}
+              size="sm"
+              decorative
+              title={item.statusLabel}
+              className="helmx-tab-strip-status"
+            />
+          )}
+          {item.icon !== undefined && <HelmxIcon name={item.icon} size={13} />}
+        </span>
+      ) : undefined
+
+    return (
+      <div key={item.key} className="helmx-tab-strip-popover-row">
+        <PopoverItem
+          active={isActive}
+          selected={isActive}
+          className="helmx-tab-strip-popover-item"
+          icon={popoverLeading}
+          trailing={
+            item.dirty ? <span className="helmx-tab-strip-dirty" aria-hidden="true" /> : undefined
+          }
+          onClick={() => {
+            onActivate(item.key)
+            setOverflowOpen(false)
+          }}
+        >
+          <span
+            className={joinClass(
+              'helmx-tab-strip-popover-label',
+              item.preview ? 'is-preview' : undefined,
+            )}
+          >
+            {item.label}
+          </span>
+        </PopoverItem>
+        {closable && (
+          <IconButton
+            icon="x"
+            size="xs"
+            variant="ghost"
+            label={`${resolvedLabels.close} ${item.label}`}
+            className="helmx-tab-strip-popover-close"
+            onClick={() => onClose(item.key)}
+          />
+        )}
+      </div>
+    )
+  }
+
   return (
     <div
       className={joinClass('helmx-tab-strip', VARIANT_CLASS[variant], className)}
@@ -784,64 +887,25 @@ export function TabStrip({
                     divider
                   />
                   <div className="helmx-tab-strip-popover-list">
-                    {items.map((item) => {
-                      const isActive = item.key === activeKey
-                      const closable = item.fixed !== true && onClose !== undefined
-                      const popoverLeading =
-                        item.statusTone !== undefined || item.icon !== undefined ? (
-                          <span className="helmx-tab-strip-popover-leading">
-                            {item.statusTone !== undefined && (
-                              <StatusLight
-                                tone={item.statusTone}
-                                size="sm"
-                                decorative
-                                title={item.statusLabel}
-                                className="helmx-tab-strip-status"
-                              />
-                            )}
-                            {item.icon !== undefined && <HelmxIcon name={item.icon} size={13} />}
-                          </span>
-                        ) : undefined
-
-                      return (
-                        <div key={item.key} className="helmx-tab-strip-popover-row">
-                          <PopoverItem
-                            active={isActive}
-                            selected={isActive}
-                            className="helmx-tab-strip-popover-item"
-                            icon={popoverLeading}
-                            trailing={
-                              item.dirty ? (
-                                <span className="helmx-tab-strip-dirty" aria-hidden="true" />
-                              ) : undefined
-                            }
-                            onClick={() => {
-                              onActivate(item.key)
-                              setOverflowOpen(false)
-                            }}
+                    {resolvedOverflowGroups !== null
+                      ? resolvedOverflowGroups.map((group) => (
+                          <div
+                            key={group.id}
+                            className="helmx-tab-strip-popover-group"
+                            data-group-id={group.id}
                           >
-                            <span
-                              className={joinClass(
-                                'helmx-tab-strip-popover-label',
-                                item.preview ? 'is-preview' : undefined,
-                              )}
-                            >
-                              {item.label}
-                            </span>
-                          </PopoverItem>
-                          {closable && (
-                            <IconButton
-                              icon="x"
-                              size="xs"
-                              variant="ghost"
-                              label={`${resolvedLabels.close} ${item.label}`}
-                              className="helmx-tab-strip-popover-close"
-                              onClick={() => onClose(item.key)}
-                            />
-                          )}
-                        </div>
-                      )
-                    })}
+                            <div className="helmx-tab-strip-popover-group-header">
+                              <span className="helmx-tab-strip-popover-group-label">
+                                {group.label}
+                              </span>
+                              <span className="helmx-tab-strip-popover-group-count tabular-nums">
+                                {group.items.length}
+                              </span>
+                            </div>
+                            {group.items.map(renderPopoverRow)}
+                          </div>
+                        ))
+                      : items.map(renderPopoverRow)}
                   </div>
                 </PopoverContent>
               </Popover>

@@ -283,6 +283,72 @@ export function isDocScreenTarget(
   })
 }
 
+/** Whether a canonical workspace tab key represents one of the five settings centers. */
+export function isSettingsTabKey(key: string): boolean {
+  if (!key.startsWith('settings:')) return false
+  return VALID_SETTINGS_CENTERS.has(key.slice('settings:'.length))
+}
+
+/** Whether a canonical workspace tab key is the base directory page of a multi-doc (`workspaceTabs`) screen. */
+export function isMultiDocBaseTabKey(
+  key: string,
+  screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+): boolean {
+  if (screens === undefined || !key.startsWith('screen:')) return false
+  const parsed = parseScreenTabKey(key)
+  if (parsed === null || (parsed.params !== undefined && Object.keys(parsed.params).length > 0)) {
+    return false
+  }
+  const matched = screens.find(
+    (entry) => entry.pluginId === parsed.pluginId && entry.spec.id === parsed.screenId,
+  )
+  return matched?.spec.workspaceTabs !== undefined
+}
+
+/** Whether `childKey` is a document tab belonging to the multi-doc base directory `baseKey`. */
+export function isChildDocOfBaseTabKey(
+  childKey: string,
+  baseKey: string,
+  screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+): boolean {
+  if (!isMultiDocBaseTabKey(baseKey, screens) || !childKey.startsWith('screen:')) return false
+  const base = parseScreenTabKey(baseKey)
+  const child = parseScreenTabKey(childKey)
+  if (base === null || child === null) return false
+  if (child.pluginId !== base.pluginId || child.screenId !== base.screenId) return false
+  return child.params !== undefined && Object.keys(child.params).length > 0
+}
+
+/**
+ * Whether `target` is an auto-replaceable navigation target (settings centers and
+ * multi-doc screen base directory pages) that stays in scoped preview on mobile
+ * instead of accumulating pinned tabs, while conversations, multi-doc documents,
+ * overview, and single-page views remain protected.
+ */
+export function isAutoReplaceableNavTarget(
+  target: ResolvedTarget,
+  screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+): boolean {
+  if (
+    target.kind === 'profiles' ||
+    target.kind === 'models' ||
+    target.kind === 'skills' ||
+    target.kind === 'nodes' ||
+    target.kind === 'plugins'
+  ) {
+    return true
+  }
+  if (target.kind === 'screen' && screens !== undefined) {
+    const wsSpec = screens.find(
+      (entry) => entry.pluginId === target.pluginId && entry.spec.id === target.screenId,
+    )?.spec.workspaceTabs
+    if (wsSpec !== undefined && !isDocScreenTarget(target, wsSpec)) {
+      return true
+    }
+  }
+  return false
+}
+
 /** Map any primary `ResolvedTarget` to its canonical stable workspace tab key. */
 export function targetToWorkspaceTabKey(
   target: ResolvedTarget,
@@ -1328,9 +1394,56 @@ export function rekeyPreCatalogScreenTabs(
   }
 }
 
+function replaceTabAtIndexInPlace(
+  strip: TabStripState,
+  replaceIdx: number,
+  replacement: TabStripItem,
+): TabStripState {
+  const replacedKey = strip.tabs[replaceIdx]!.key
+  const nextTabs = strip.tabs.slice()
+  nextTabs[replaceIdx] = replacement
+  const nextMru =
+    replacement.fixed === true
+      ? strip.mru.filter((k) => k !== replacedKey && k !== replacement.key)
+      : [replacement.key, ...strip.mru.filter((k) => k !== replacedKey && k !== replacement.key)]
+  return {
+    tabs: nextTabs,
+    activeKey: replacement.key,
+    mru: nextMru,
+  }
+}
+
+function insertTabAfterActiveWithoutReplacingPreview(
+  strip: TabStripState,
+  item: TabStripItem,
+): TabStripState {
+  let lastFixed = -1
+  for (let i = 0; i < strip.tabs.length; i++) {
+    if (strip.tabs[i]!.fixed === true) lastFixed = i
+  }
+  const minIndex = lastFixed + 1
+  const activeIdx = strip.tabs.findIndex((t) => t.key === strip.activeKey)
+  const insertIdx = activeIdx === -1 ? strip.tabs.length : Math.max(activeIdx + 1, minIndex)
+  const nextTabs = [...strip.tabs.slice(0, insertIdx), item, ...strip.tabs.slice(insertIdx)]
+  const nextMru =
+    item.fixed === true
+      ? strip.mru.filter((k) => k !== item.key)
+      : [item.key, ...strip.mru.filter((k) => k !== item.key)]
+  return {
+    tabs: nextTabs,
+    activeKey: item.key,
+    mru: nextMru,
+  }
+}
+
 /**
  * Sync the URL-hash `primaryTarget` into the workspace tab strip:
  * - opens new targets in `'preview'` mode by default (reusing any clean italic preview slot);
+ * - replaces an unpinned multi-doc base directory tab (`screen:P/S`) in-place when navigating
+ *   into a child document (`screen:P/S?...`) of the same screen, regardless of preview/pinned mode;
+ * - when `scopedPreview` is true (mobile auto-replaceable nav targets), replaces only clean
+ *   unpinned tabs in the same replaceable family (`settings:*` <-> `settings:*`, multi-doc base
+ *   <-> multi-doc base) without disturbing working tabs;
  * - auto-pins conversations that are actively `working` or `blocked` (`pendingAskCount > 0`);
  * - atomically replaces `agent:<profileId>` with `c/<id>` (pinned) on standby first-message commit;
  * - updates remembered `sp.*` params / draft env / center drawer coordinates in `targetByKey`.
@@ -1342,6 +1455,7 @@ export function syncWorkspacePrimaryTarget(
   options?: {
     committedFromStandbyProfileId?: string
     mode?: 'preview' | 'pinned'
+    scopedPreview?: boolean
     dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>
   },
 ): WorkspaceTabsControllerState {
@@ -1396,12 +1510,71 @@ export function syncWorkspacePrimaryTarget(
     }
   }
 
-  let nextStrip = openTab(state.strip, item, { mode })
+  let nextStrip: TabStripState
+  let replacedKey: string | null = null
+
+  const activeIdx = state.strip.tabs.findIndex((t) => t.key === state.strip.activeKey)
+  const activeTab = activeIdx !== -1 ? state.strip.tabs[activeIdx] : undefined
+  const replacingBaseDirectory =
+    activeTab !== undefined &&
+    activeTab.fixed !== true &&
+    activeTab.preview === true &&
+    activeTab.dirty !== true &&
+    isChildDocOfBaseTabKey(key, activeTab.key, catalog.groupedUi.screens)
+
+  if (replacingBaseDirectory) {
+    replacedKey = activeTab.key
+    const existingChildIdx = state.strip.tabs.findIndex((t) => t.key === key)
+    if (existingChildIdx === -1) {
+      const nextChild: TabStripItem = {
+        ...item,
+        preview: mode === 'preview' && item.dirty !== true,
+      }
+      nextStrip = replaceTabAtIndexInPlace(state.strip, activeIdx, nextChild)
+    } else {
+      const withoutBase = closeTab(state.strip, activeTab.key)
+      nextStrip = openTab(withoutBase, item, { mode })
+    }
+  } else if (options?.scopedPreview === true && mode === 'preview') {
+    const existingIdx = state.strip.tabs.findIndex((t) => t.key === key)
+    if (existingIdx !== -1) {
+      nextStrip = openTab(state.strip, item, { mode: 'preview' })
+    } else {
+      const newPreviewItem: TabStripItem = { ...item, preview: item.dirty !== true }
+      let familyReplaceIdx = -1
+      if (isSettingsTabKey(key)) {
+        familyReplaceIdx = state.strip.tabs.findIndex(
+          (t) => t.fixed !== true && t.preview === true && t.dirty !== true && isSettingsTabKey(t.key),
+        )
+      } else if (isMultiDocBaseTabKey(key, catalog.groupedUi.screens)) {
+        familyReplaceIdx = state.strip.tabs.findIndex(
+          (t) =>
+            t.fixed !== true &&
+            t.preview === true &&
+            t.dirty !== true &&
+            isMultiDocBaseTabKey(t.key, catalog.groupedUi.screens),
+        )
+      }
+      if (familyReplaceIdx !== -1) {
+        replacedKey = state.strip.tabs[familyReplaceIdx]!.key
+        nextStrip = replaceTabAtIndexInPlace(state.strip, familyReplaceIdx, newPreviewItem)
+      } else {
+        nextStrip = insertTabAfterActiveWithoutReplacingPreview(state.strip, newPreviewItem)
+      }
+    }
+  } else {
+    nextStrip = openTab(state.strip, item, { mode })
+  }
+
   nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels, options?.dynamicMetaByKey)
 
   const nextTargets: Record<string, ResolvedTarget> = {
     ...state.targetByKey,
     [key]: target,
+  }
+  if (replacedKey !== null && replacedKey !== key) {
+    delete nextTargets[replacedKey]
+    nextSuppressed = nextSuppressed.filter((k) => k !== replacedKey)
   }
 
   return finalizeControllerState(
@@ -1877,4 +2050,148 @@ export function resolveWorkspaceTabSubtitle(
     if (screenLabel !== '') return screenLabel
   }
   return undefined
+}
+
+/** Deduplicated subtitle for grouped `<TabSwitcherDialog>` rows (omits redundant app name prefix). */
+export function resolveWorkspaceTabGroupedSubtitle(
+  key: string,
+  catalog: WorkspaceTabsCatalog,
+): string | undefined {
+  if (key.startsWith('screen:')) {
+    const parsed = parseScreenTabKey(key)
+    if (parsed === null || parsed.params === undefined || Object.keys(parsed.params).length === 0) {
+      return undefined
+    }
+    const matched = catalog.groupedUi.screens.find(
+      (entry) => entry.pluginId === parsed.pluginId && entry.spec.id === parsed.screenId,
+    )
+    if (matched?.spec.workspaceTabs !== undefined) {
+      const titleParam = matched.spec.workspaceTabs.titleParam
+      const rawPath = titleParam !== undefined ? parsed.params[titleParam] : undefined
+      return rawPath !== undefined ? extractScreenTitleParamParentDir(rawPath) : undefined
+    }
+  }
+  return resolveWorkspaceTabSubtitle(key, catalog)
+}
+
+export interface WorkspaceTabGroupDescriptor {
+  id: string
+  label: string
+  icon: HelmxIconName
+  /** Base directory target for multi-doc (`workspaceTabs`) plugin screens. */
+  directoryTarget?: ResolvedTarget
+}
+
+export interface WorkspaceTabGroupBucket extends WorkspaceTabGroupDescriptor {
+  itemKeys: string[]
+}
+
+/**
+ * Derive the declarative semantic group for any workspace tab key (zero plugin-ID hardcoding):
+ * - `conversations`: `c/<id>` & `agent:<profileId>`
+ * - `screen:<pluginId>/<screenId>`: any plugin screen declaring `ScreenSpec.workspaceTabs`
+ * - `views`: `overview` & single-page plugin screens without `workspaceTabs`
+ * - `settings`: the five host system centers (`settings:*`)
+ */
+export function resolveWorkspaceTabGroup(
+  key: string,
+  catalog: Pick<WorkspaceTabsCatalog, 'groupedUi' | 'locale' | 't'>,
+): WorkspaceTabGroupDescriptor {
+  if (key.startsWith('c/') || key.startsWith('agent:')) {
+    return {
+      id: 'conversations',
+      label: catalog.t('shell.tabs.groupConversations'),
+      icon: 'message-square',
+    }
+  }
+  if (key.startsWith('settings:')) {
+    return {
+      id: 'settings',
+      label: catalog.t('shell.tabs.groupSettings'),
+      icon: 'settings',
+    }
+  }
+  if (key.startsWith('screen:')) {
+    const parsed = parseScreenTabKey(key)
+    if (parsed !== null) {
+      const matched = catalog.groupedUi.screens.find(
+        (entry) => entry.pluginId === parsed.pluginId && entry.spec.id === parsed.screenId,
+      )
+      if (matched?.spec.workspaceTabs !== undefined) {
+        const screenLabel = resolveLocalizedText(matched.spec.label, catalog.locale).trim()
+        return {
+          id: screenBaseKey(parsed.pluginId, parsed.screenId),
+          label: screenLabel || `${parsed.pluginId}/${parsed.screenId}`,
+          icon: (matched.spec.icon?.trim() || 'layout-grid') as HelmxIconName,
+          directoryTarget: {
+            kind: 'screen',
+            pluginId: parsed.pluginId,
+            screenId: parsed.screenId,
+          },
+        }
+      }
+    }
+  }
+  return {
+    id: 'views',
+    label: catalog.t('shell.tabs.groupViews'),
+    icon: 'layout-grid',
+  }
+}
+
+/**
+ * Partition open workspace tabs into MRU-ordered semantic groups (most recently active group first,
+ * and MRU-ordered keys within each group) for `<TabSwitcherDialog>` and `<TabStrip>` overflow lists.
+ */
+export function buildWorkspaceTabGroups(
+  tabs: ReadonlyArray<TabStripItem>,
+  mruKeys: ReadonlyArray<string>,
+  catalog: Pick<WorkspaceTabsCatalog, 'groupedUi' | 'locale' | 't'>,
+): WorkspaceTabGroupBucket[] {
+  if (tabs.length === 0) return []
+  const rankByKey = new Map<string, number>()
+  for (let i = 0; i < mruKeys.length; i++) {
+    const k = mruKeys[i]!
+    if (!rankByKey.has(k)) rankByKey.set(k, i)
+  }
+  const baseOffset = rankByKey.size
+  for (let i = 0; i < tabs.length; i++) {
+    const k = tabs[i]!.key
+    if (!rankByKey.has(k)) rankByKey.set(k, baseOffset + i)
+  }
+
+  const buckets = new Map<
+    string,
+    { bucket: WorkspaceTabGroupBucket; minRank: number; firstSeen: number }
+  >()
+  tabs.forEach((tab, index) => {
+    const descriptor = resolveWorkspaceTabGroup(tab.key, catalog)
+    const rank = rankByKey.get(tab.key) ?? baseOffset + index
+    const existing = buckets.get(descriptor.id)
+    if (existing !== undefined) {
+      existing.bucket.itemKeys.push(tab.key)
+      if (rank < existing.minRank) existing.minRank = rank
+    } else {
+      buckets.set(descriptor.id, {
+        bucket: {
+          ...descriptor,
+          itemKeys: [tab.key],
+        },
+        minRank: rank,
+        firstSeen: index,
+      })
+    }
+  })
+
+  const entries = Array.from(buckets.values())
+  for (const entry of entries) {
+    entry.bucket.itemKeys.sort(
+      (a, b) => (rankByKey.get(a) ?? Number.MAX_SAFE_INTEGER) - (rankByKey.get(b) ?? Number.MAX_SAFE_INTEGER),
+    )
+  }
+  entries.sort((a, b) => {
+    if (a.minRank !== b.minRank) return a.minRank - b.minRank
+    return a.firstSeen - b.firstSeen
+  })
+  return entries.map((entry) => entry.bucket)
 }

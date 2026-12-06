@@ -375,6 +375,44 @@
   overscroll-behavior: contain;
 }
 
+.helmx-tab-strip-popover-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line-2);
+}
+
+.helmx-tab-strip-popover-group:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+.helmx-tab-strip-popover-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 8px;
+  font-size: var(--control-font-xs);
+  font-weight: 500;
+  color: var(--fg-muted);
+}
+
+.helmx-tab-strip-popover-group-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.helmx-tab-strip-popover-group-count {
+  opacity: 0.8;
+  flex-shrink: 0;
+}
+
 .helmx-tab-strip-popover-row {
   display: flex;
   align-items: center;
