@@ -1,11 +1,14 @@
 /**
- * Three-axis orthogonal terminal state machine, OSC/BEL & Hook signal parsers,
- * 3s silence + bottom-8-lines heuristic, 400ms transition debounce, and
- * low-frequency `TerminalSummaryDoc` projector.
+ * Evidence-based three-axis orthogonal terminal state machine, agent-specific
+ * rendered-screen & OSC title classifiers (grounded in `herdr` manifests for
+ * `agy`, `claude`, and `codex`), OSC/BEL & Hook signal parsers, `PendingIdle`
+ * confirmation, `send` startup grace, and low-frequency `TerminalSummaryDoc`
+ * projector.
  *
  * Orthogonal invariants:
  * 1. `processState`: objective OS process lifecycle (`starting | running | exited | offline | error`).
  * 2. `agentSignal`: observed signal with explicit `source`, `confidence`, and sanitized `summary <= 160`.
+ *    Arbitrary `%output` bytes NEVER flip a terminal to `working`.
  * 3. `unreadAttention`: pure user attention/unread state — focusing clears ONLY `unreadAttention`,
  *    NEVER mutates `agentSignal.kind`.
  * 4. `TerminalSummaryDoc`: contains ONLY 3 badge scalars + 5 discrete fields per terminal
@@ -13,7 +16,8 @@
  */
 import {
   MAX_SUMMARY_LENGTH,
-  SILENCE_HEURISTIC_MS,
+  PENDING_IDLE_CONFIRM_MS,
+  SEND_STARTUP_GRACE_MS,
   STATE_DEBOUNCE_MS,
   type TerminalAgentSignal,
   type TerminalAgentSignalKind,
@@ -26,27 +30,58 @@ import {
 } from './contracts.js'
 import { stripAnsiAndControl } from './ring-buffer.js'
 
+export type DetectedAgentKind = 'agy' | 'claude' | 'codex'
+
 const HOOK_ALLOWED_KINDS: ReadonlySet<string> = new Set([
   'working',
   'needs_attention',
   'idle_hint',
 ])
 
+/** Recognized interactive POSIX/modern shells (matched after stripping leading `-` and path). */
+export const INTERACTIVE_SHELL_COMMANDS: ReadonlySet<string> = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'fish',
+  'dash',
+  'ash',
+  'ksh',
+  'tcsh',
+  'csh',
+  'nu',
+  'nushell',
+  'elvish',
+  'pwsh',
+])
+
+const RUNTIME_WRAPPER_COMMANDS: ReadonlySet<string> = new Set([
+  'node',
+  'nodejs',
+  'bun',
+  'deno',
+  'python',
+  'python3',
+])
+
 /**
- * Default high-confidence blocked prompt patterns checked ONLY in the bottom 8
- * lines after >= 3s of output silence.
+ * Unambiguous approval/blocked prompt substrings checked in the bottom 8
+ * non-empty rendered lines. Deliberately avoids overly broad words such as
+ * bare `approve` or `permission` that appear in idle banners (for example,
+ * `Accept-edits mode: file edits auto-approved`).
  */
 export const DEFAULT_BLOCKED_PATTERNS: readonly string[] = [
   'Do you want to proceed?',
   'Do you want to continue?',
   'Allow once',
   'Yes, allow',
-  'permission',
-  'Approve',
+  'Allow command?',
   'Press Enter to continue',
+  'press enter to confirm or esc to cancel',
   '(y/n)',
   '[y/N]',
   '[Y/n]',
+  '[y/n]',
   'y/n?',
 ]
 
@@ -56,6 +91,154 @@ const SIGNAL_SOURCE_PRIORITY: Record<TerminalAgentSignalSource, number> = {
   tmux_meta: 2,
   osc_bell: 3,
   hook: 4,
+}
+
+// Compiled agent-specific detection regexes (grounded in herdr manifests)
+const AGY_SPINNER_WORKING_RE =
+  /^\s*[\u2800-\u28FF]+\s+\p{Alphabetic}[\p{Alphabetic}0-9_-]*ing\b/u
+const AGY_TASKS_WORKING_RE = /·\s*[1-9]\d*\s+task/i
+const SPINNER_GLYPH_RE = /[\u2800-\u28FF\u25D0-\u25D3\u002A\u00B7\u2722\u2736\u273B\u273D•◦]/
+const PROGRESS_HINT_RE = /\(\s*\d+[smh]\b|\b\d+%|…|\.\.\./
+
+const CLAUDE_TITLE_WORKING_RE = /^[\u2800-\u28FF\u25D0-\u25D3] /
+const CLAUDE_TITLE_IDLE_RE = /^\u2733 /
+const CLAUDE_LIVE_TURN_SPINNER_RE =
+  /^\s*[\u002A\u00B7\u2722\u2736\u273B\u273D\u2800-\u28FF]\s+\S.*(?:…|\.\.\.)(?:\s+\(\d+[smh](?:\s|·)|\s*$)/
+const CLAUDE_BG_AGENTS_RE = /Waiting for [1-9]\d* background agents?/i
+const CLAUDE_BG_MCP_RE = /[1-9]\d*\s+MCP\s+tasks?\s+still\s+running/i
+const CLAUDE_MCP_ELICITATION_HEADER_RE =
+  /^\s*MCP server ["\u201C].+["\u201D] requests your input\s*$/i
+const CLAUDE_YES_OPTION_RE = /^\s*❯?\s*(?:1\.\s*)?yes\b/i
+
+const CODEX_TITLE_SPINNER_RE = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/
+const CODEX_SCREEN_WORKING_RE = /^[•◦]\s+Working \([^)]*esc to interrupt\)(?: · .*)?$/
+
+/**
+ * Normalize a command string by extracting its basename, stripping any leading
+ * login-shell `-`, and lowercasing.
+ */
+export function normalizeCommandName(raw: string | undefined): string {
+  if (raw === undefined) return ''
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return ''
+  const withoutDash = trimmed.startsWith('-') ? trimmed.slice(1) : trimmed
+  const slashIdx = Math.max(withoutDash.lastIndexOf('/'), withoutDash.lastIndexOf('\\'))
+  const base = slashIdx >= 0 ? withoutDash.slice(slashIdx + 1) : withoutDash
+  return base.toLowerCase()
+}
+
+export function isInteractiveShellCommand(raw: string | undefined): boolean {
+  const norm = normalizeCommandName(raw)
+  return norm.length > 0 && INTERACTIVE_SHELL_COMMANDS.has(norm)
+}
+
+export function isRuntimeWrapperCommand(raw: string | undefined): boolean {
+  const norm = normalizeCommandName(raw)
+  if (norm.length === 0) return false
+  return RUNTIME_WRAPPER_COMMANDS.has(norm) || /^python3(?:\.\d+)?$/.test(norm)
+}
+
+export function detectAgentKindFromCommand(raw: string | undefined): DetectedAgentKind | null {
+  const norm = normalizeCommandName(raw)
+  if (norm === 'agy' || norm === 'antigravity' || norm === 'antigravity-cli') return 'agy'
+  if (norm === 'claude' || norm === 'claude-code') return 'claude'
+  if (norm === 'codex') return 'codex'
+  return null
+}
+
+export function detectAgentKindFromPreset(
+  presetId: string | undefined,
+  presetCommand?: string,
+): DetectedAgentKind | null {
+  const fromId = detectAgentKindFromCommand(presetId)
+  if (fromId !== null) return fromId
+  return detectAgentKindFromCommand(presetCommand)
+}
+
+/**
+ * Inspect `ps -o args= --ppid <pane_pid>` output to identify Node/Bun/Python
+ * wrapped CLI agents (`claude`, `codex`, `agy`) launched inside an interactive shell.
+ */
+export function detectAgentKindFromProcessArgs(rawArgs: string | undefined): DetectedAgentKind | null {
+  if (rawArgs === undefined || rawArgs.trim().length === 0) return null
+  for (const line of rawArgs.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (trimmed.length === 0) continue
+    const tokens = trimmed.split(/\s+/)
+    // Inspect executable and first few script/entry arguments (never arbitrary data flags later).
+    const maxTokens = Math.min(tokens.length, 4)
+    for (let i = 0; i < maxTokens; i += 1) {
+      const token = tokens[i]!
+      if (token.startsWith('-') && i > 0) continue
+      const lower = token.toLowerCase()
+      const base = normalizeCommandName(token).replace(/\.(?:m?c?js|py|sh|exe)$/, '')
+      const direct = detectAgentKindFromCommand(base)
+      if (direct !== null) return direct
+      if (
+        lower.includes('@anthropic-ai/claude-code') ||
+        /(?:^|[\\/])claude-code(?:[\\/]|$)/.test(lower)
+      ) {
+        return 'claude'
+      }
+      if (lower.includes('@openai/codex') || /(?:^|[\\/])codex(?:[\\/]|$)/.test(lower)) {
+        return 'codex'
+      }
+      if (
+        /(?:^|[\\/])antigravity(?:-cli)?(?:[\\/]|$)/.test(lower) ||
+        /(?:^|[\\/])agy(?:[\\/]|$)/.test(lower)
+      ) {
+        return 'agy'
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Fallback screen/OSC title signature detector for runtime-wrapped CLIs (`node`,
+ * `bun`, `python`) when `ps` inspection is unavailable.
+ */
+export function detectAgentKindFromScreen(
+  screenLines: readonly string[],
+  paneTitle?: string,
+): DetectedAgentKind | null {
+  const title = paneTitle ?? ''
+  if (title.includes('Action Required') || CODEX_TITLE_SPINNER_RE.test(title)) {
+    return 'codex'
+  }
+  if (CLAUDE_TITLE_IDLE_RE.test(title) || CLAUDE_TITLE_WORKING_RE.test(title)) {
+    return 'claude'
+  }
+
+  const nonEmpty = screenLines
+    .map((l) => stripAnsiAndControl(l, false))
+    .filter((l) => l.trim().length > 0)
+  if (nonEmpty.length === 0) return null
+  const recentText = nonEmpty.slice(-20).join('\n')
+  const lower = recentText.toLowerCase()
+
+  if (
+    lower.includes('antigravity cli') ||
+    (lower.includes('requesting permission for:') &&
+      (lower.includes('do you want to proceed?') || lower.includes('tab amend')))
+  ) {
+    return 'agy'
+  }
+  if (
+    lower.includes('claude code') ||
+    CLAUDE_BG_AGENTS_RE.test(recentText) ||
+    (lower.includes('esc to cancel') && lower.includes('enter to confirm'))
+  ) {
+    return 'claude'
+  }
+  if (
+    lower.includes('openai codex') ||
+    nonEmpty.slice(-3).some((l) => CODEX_SCREEN_WORKING_RE.test(l.trim())) ||
+    lower.includes('press enter to confirm or esc to cancel')
+  ) {
+    return 'codex'
+  }
+  return null
 }
 
 /**
@@ -210,7 +393,7 @@ export class OscBellParser {
 }
 
 /**
- * Inspect the bottom 8 non-blank lines of a terminal tail buffer for high-confidence
+ * Inspect the bottom 8 non-blank lines of a terminal screen for unambiguous
  * blocked/approval prompts.
  */
 export function matchBlockedTailHeuristic(
@@ -235,6 +418,307 @@ export function matchBlockedTailHeuristic(
     }
   }
   return undefined
+}
+
+export interface AgentScreenClassification {
+  kind: 'needs_attention' | 'working' | 'idle_hint'
+  source: 'tmux_meta' | 'output_heuristic'
+  confidence: 'medium' | 'low'
+  summary?: string
+  skipUpdate?: boolean
+}
+
+function findMatchingLineSummary(lines: readonly string[], needle: string): string | undefined {
+  const lowerNeedle = needle.toLowerCase()
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (lines[i]!.toLowerCase().includes(lowerNeedle)) {
+      return sanitizeSignalSummary(lines[i])
+    }
+  }
+  return undefined
+}
+
+/**
+ * Evidence-based rendered-screen + OSC `paneTitle` classifier for `agy`,
+ * `claude`, and `codex` grounded in `herdr` manifests.
+ */
+export function classifyAgentScreen(
+  agentKind: DetectedAgentKind,
+  input: {
+    screenLines: readonly string[]
+    paneTitle?: string
+    extraBlockedPatterns?: readonly string[]
+  },
+): AgentScreenClassification {
+  const nonEmpty = input.screenLines
+    .map((line) => stripAnsiAndControl(line, false))
+    .filter((line) => line.trim().length > 0)
+  const recent = nonEmpty.slice(-20)
+  const recentLower = recent.join('\n').toLowerCase()
+  const bottom12 = nonEmpty.slice(-12)
+  const bottom8 = nonEmpty.slice(-8)
+  const bottom5 = nonEmpty.slice(-5)
+  const bottom3 = nonEmpty.slice(-3)
+  const paneTitle = input.paneTitle ?? ''
+
+  if (agentKind === 'agy') {
+    // 1. Permission / trust / approval prompt (`needs_attention`)
+    const hasAgyPermission =
+      recentLower.includes('requesting permission for:') &&
+      (recentLower.includes('do you want to proceed?') ||
+        recentLower.includes('tab amend') ||
+        recentLower.includes('edit command'))
+    if (hasAgyPermission) {
+      const summary =
+        findMatchingLineSummary(recent, 'requesting permission for:') ??
+        findMatchingLineSummary(recent, 'do you want to proceed?')
+      return {
+        kind: 'needs_attention',
+        source: 'output_heuristic',
+        confidence: 'medium',
+        ...(summary !== undefined ? { summary } : {}),
+      }
+    }
+
+    const hasAgyTrustPrompt =
+      recentLower.includes('do you trust the contents of this project?') &&
+      (recentLower.includes('yes, i trust this folder') || recentLower.includes('enter confirm'))
+    if (hasAgyTrustPrompt) {
+      return {
+        kind: 'needs_attention',
+        source: 'output_heuristic',
+        confidence: 'medium',
+        summary: 'Do you trust the contents of this project?',
+      }
+    }
+
+    const blockedTail = matchBlockedTailHeuristic(bottom8, input.extraBlockedPatterns)
+    if (blockedTail !== undefined) {
+      return {
+        kind: 'needs_attention',
+        source: 'output_heuristic',
+        confidence: 'medium',
+        summary: blockedTail,
+      }
+    }
+
+    // 2. Active working indicators
+    const spinnerLine = recent.find((line) => AGY_SPINNER_WORKING_RE.test(line))
+    if (spinnerLine !== undefined) {
+      return {
+        kind: 'working',
+        source: 'output_heuristic',
+        confidence: 'medium',
+        ...(sanitizeSignalSummary(spinnerLine) !== undefined
+          ? { summary: sanitizeSignalSummary(spinnerLine) }
+          : {}),
+      }
+    }
+
+    const tasksLine = bottom5.find((line) => AGY_TASKS_WORKING_RE.test(line))
+    if (tasksLine !== undefined) {
+      return {
+        kind: 'working',
+        source: 'output_heuristic',
+        confidence: 'medium',
+        ...(sanitizeSignalSummary(tasksLine) !== undefined
+          ? { summary: sanitizeSignalSummary(tasksLine) }
+          : {}),
+      }
+    }
+
+    if (recentLower.includes('esc to interrupt')) {
+      const hasSpinnerOrProgress = bottom8.some(
+        (line) => SPINNER_GLYPH_RE.test(line) || PROGRESS_HINT_RE.test(line),
+      )
+      if (hasSpinnerOrProgress) {
+        const line = findMatchingLineSummary(bottom8, 'esc to interrupt')
+        return {
+          kind: 'working',
+          source: 'output_heuristic',
+          confidence: 'medium',
+          ...(line !== undefined ? { summary: line } : {}),
+        }
+      }
+    }
+
+    return { kind: 'idle_hint', source: 'output_heuristic', confidence: 'medium' }
+  }
+
+  if (agentKind === 'claude') {
+    // Non-state overlays (transcript viewer / model picker) skip state mutations.
+    const bottom3Lower = bottom3.join('\n').toLowerCase()
+    if (
+      bottom3Lower.includes('showing detailed transcript') &&
+      (bottom3Lower.includes('ctrl+o') ||
+        bottom3Lower.includes('ctrl+e') ||
+        bottom3Lower.includes('↑↓ scroll') ||
+        bottom3Lower.includes('? for shortcuts'))
+    ) {
+      return { kind: 'idle_hint', source: 'output_heuristic', confidence: 'low', skipUpdate: true }
+    }
+    if (
+      recentLower.includes('select model') &&
+      recentLower.includes('enter to set as default') &&
+      recentLower.includes('esc to cancel') &&
+      !recentLower.includes('do you want to proceed?') &&
+      !recentLower.includes('enter to select')
+    ) {
+      return { kind: 'idle_hint', source: 'output_heuristic', confidence: 'low', skipUpdate: true }
+    }
+
+    // 1. Blocked / permission forms (`needs_attention`)
+    const hasBlockedForm =
+      recentLower.includes('esc to cancel') &&
+      (recentLower.includes('enter to confirm') ||
+        recentLower.includes('enter to select') ||
+        recentLower.includes('run a dynamic workflow?') ||
+        recent.some((l) => CLAUDE_MCP_ELICITATION_HEADER_RE.test(l)))
+    const hasPermissionWait =
+      recentLower.includes('waiting for permission') ||
+      recentLower.includes('do you want to allow this connection?') ||
+      (recentLower.includes('do you want to proceed?') &&
+        (recentLower.includes('esc to cancel') ||
+          recentLower.includes('bash command') ||
+          recentLower.includes('tab to amend') ||
+          recentLower.includes('ctrl+e to explain') ||
+          recent.some((l) => CLAUDE_YES_OPTION_RE.test(l))))
+
+    if (hasBlockedForm || hasPermissionWait) {
+      const summary =
+        findMatchingLineSummary(recent, 'do you want to proceed?') ??
+        findMatchingLineSummary(recent, 'waiting for permission') ??
+        findMatchingLineSummary(recent, 'esc to cancel')
+      return {
+        kind: 'needs_attention',
+        source: 'output_heuristic',
+        confidence: 'medium',
+        ...(summary !== undefined ? { summary } : {}),
+      }
+    }
+
+    const blockedTail = matchBlockedTailHeuristic(bottom8, input.extraBlockedPatterns)
+    if (blockedTail !== undefined) {
+      return {
+        kind: 'needs_attention',
+        source: 'output_heuristic',
+        confidence: 'medium',
+        summary: blockedTail,
+      }
+    }
+
+    // 2. Working indicators (OSC title spinner or bottom-12 screen evidence)
+    if (CLAUDE_TITLE_WORKING_RE.test(paneTitle)) {
+      const summary = sanitizeSignalSummary(paneTitle)
+      return {
+        kind: 'working',
+        source: 'tmux_meta',
+        confidence: 'medium',
+        ...(summary !== undefined ? { summary } : {}),
+      }
+    }
+
+    const bottom12Text = bottom12.join('\n')
+    const workingLine =
+      bottom12.find((l) => /esc to interrupt/i.test(l)) ??
+      bottom12.find((l) => CLAUDE_BG_AGENTS_RE.test(l)) ??
+      bottom12.find((l) => CLAUDE_LIVE_TURN_SPINNER_RE.test(l))
+    if (workingLine !== undefined || CLAUDE_BG_MCP_RE.test(bottom12Text)) {
+      const summary = sanitizeSignalSummary(workingLine ?? bottom12[bottom12.length - 1])
+      return {
+        kind: 'working',
+        source: 'output_heuristic',
+        confidence: 'medium',
+        ...(summary !== undefined ? { summary } : {}),
+      }
+    }
+
+    return {
+      kind: 'idle_hint',
+      source: CLAUDE_TITLE_IDLE_RE.test(paneTitle) ? 'tmux_meta' : 'output_heuristic',
+      confidence: 'medium',
+    }
+  }
+
+  // `codex`
+  if (
+    recentLower.includes('↑/↓ to scroll') &&
+    recentLower.includes('pgup/pgdn to') &&
+    recentLower.includes('q to quit')
+  ) {
+    return { kind: 'idle_hint', source: 'output_heuristic', confidence: 'low', skipUpdate: true }
+  }
+
+  // 1. Blocked / approval prompts (`needs_attention`)
+  if (paneTitle.includes('Action Required')) {
+    const summary = sanitizeSignalSummary(paneTitle)
+    return {
+      kind: 'needs_attention',
+      source: 'tmux_meta',
+      confidence: 'medium',
+      ...(summary !== undefined ? { summary } : {}),
+    }
+  }
+
+  if (
+    recentLower.includes('press enter to confirm or esc to cancel') ||
+    recentLower.includes('allow command?') ||
+    recentLower.includes('enter to submit answer') ||
+    recentLower.includes('enter to submit all') ||
+    recentLower.includes('do you trust the contents of this directory?')
+  ) {
+    const summary =
+      findMatchingLineSummary(recent, 'allow command?') ??
+      findMatchingLineSummary(recent, 'press enter to confirm or esc to cancel') ??
+      findMatchingLineSummary(recent, 'do you trust the contents of this directory?') ??
+      findMatchingLineSummary(recent, 'enter to submit')
+    return {
+      kind: 'needs_attention',
+      source: 'output_heuristic',
+      confidence: 'medium',
+      ...(summary !== undefined ? { summary } : {}),
+    }
+  }
+
+  const codexBlockedTail = matchBlockedTailHeuristic(bottom8, input.extraBlockedPatterns)
+  if (codexBlockedTail !== undefined) {
+    return {
+      kind: 'needs_attention',
+      source: 'output_heuristic',
+      confidence: 'medium',
+      summary: codexBlockedTail,
+    }
+  }
+
+  // 2. Working indicators
+  if (CODEX_TITLE_SPINNER_RE.test(paneTitle)) {
+    const summary = sanitizeSignalSummary(paneTitle)
+    return {
+      kind: 'working',
+      source: 'tmux_meta',
+      confidence: 'medium',
+      ...(summary !== undefined ? { summary } : {}),
+    }
+  }
+
+  if (!recentLower.includes('■ conversation interrupted')) {
+    const workingLine = bottom3.find((l) => CODEX_SCREEN_WORKING_RE.test(l.trim()))
+    if (workingLine !== undefined) {
+      const summary = sanitizeSignalSummary(workingLine)
+      return {
+        kind: 'working',
+        source: 'output_heuristic',
+        confidence: 'medium',
+        ...(summary !== undefined ? { summary } : {}),
+      }
+    }
+  }
+
+  return {
+    kind: 'idle_hint',
+    source: paneTitle.trim().length > 0 ? 'tmux_meta' : 'output_heuristic',
+    confidence: 'medium',
+  }
 }
 
 export interface StateMachineTimers {
@@ -267,9 +751,13 @@ export interface TerminalStateSnapshot {
 }
 
 export interface TerminalStateMachineOptions {
+  presetId?: string
+  presetCommand?: string
   statusStrategy?: TerminalStatusStrategy
   blockedPatterns?: readonly string[]
   debounceMs?: number
+  pendingIdleMs?: number
+  sendGraceMs?: number
   silenceMs?: number
   timers?: Partial<StateMachineTimers>
   getTailLines: (count: number) => string[]
@@ -277,12 +765,12 @@ export interface TerminalStateMachineOptions {
 }
 
 export class TerminalStateMachine {
-  readonly #statusStrategy: TerminalStatusStrategy
+  readonly #presetAgentKind: DetectedAgentKind | null
   readonly #blockedPatterns: readonly string[]
   readonly #debounceMs: number
-  readonly #silenceMs: number
+  readonly #pendingIdleMs: number
+  readonly #sendGraceMs: number
   readonly #timers: StateMachineTimers
-  readonly #getTailLines: (count: number) => string[]
   readonly #onChange?: (snapshot: TerminalStateSnapshot, discreteChanged: boolean) => void
   readonly #oscParser = new OscBellParser()
 
@@ -295,25 +783,31 @@ export class TerminalStateMachine {
   #exitCode?: number | null
   #errorMessage?: string
   #lastActivityAt?: number
-  #lastOutputAt = 0
-  #lastHookAt = 0
+  #detectedRuntimeAgent: DetectedAgentKind | null = null
+
+  #hasHookState = false
+  #hasOscAttention = false
+  #hadActiveWork = false
 
   #pendingSignal: TerminalAgentSignal | undefined
   #debounceTimer: unknown
-  #silenceTimer: unknown
+  #pendingIdleCandidate: TerminalAgentSignal | undefined
+  #pendingIdleTimer: unknown
+  #sendGraceUntil = 0
+  #sendGraceTimer: unknown
   #disposed = false
 
   constructor(options: TerminalStateMachineOptions) {
-    this.#statusStrategy = options.statusStrategy ?? 'shell'
+    this.#presetAgentKind = detectAgentKindFromPreset(options.presetId, options.presetCommand)
     this.#blockedPatterns = options.blockedPatterns ?? []
     this.#debounceMs = options.debounceMs ?? STATE_DEBOUNCE_MS
-    this.#silenceMs = options.silenceMs ?? SILENCE_HEURISTIC_MS
+    this.#pendingIdleMs = options.pendingIdleMs ?? PENDING_IDLE_CONFIRM_MS
+    this.#sendGraceMs = options.sendGraceMs ?? SEND_STARTUP_GRACE_MS
     this.#timers = {
       now: options.timers?.now ?? DEFAULT_TIMERS.now,
       setTimer: options.timers?.setTimer ?? DEFAULT_TIMERS.setTimer,
       clearTimer: options.timers?.clearTimer ?? DEFAULT_TIMERS.clearTimer,
     }
-    this.#getTailLines = options.getTailLines
     this.#onChange = options.onChange
     this.#agentSignal = {
       kind: 'unknown',
@@ -321,6 +815,19 @@ export class TerminalStateMachine {
       confidence: 'low',
       updatedAt: this.#timers.now(),
     }
+  }
+
+  get activeAgentKind(): DetectedAgentKind | null {
+    return (
+      this.#presetAgentKind ??
+      detectAgentKindFromCommand(this.#foregroundCommand) ??
+      this.#detectedRuntimeAgent
+    )
+  }
+
+  /** True during the post-send startup grace window before new activity occurs. */
+  isInSendGrace(): boolean {
+    return this.#sendGraceUntil > 0 && this.#timers.now() < this.#sendGraceUntil
   }
 
   get snapshot(): TerminalStateSnapshot {
@@ -350,6 +857,13 @@ export class TerminalStateMachine {
     }
   }
 
+  /** Record a CLI agent discovered via runtime child-process (`ps`) inspection. */
+  setDetectedRuntimeAgent(kind: DetectedAgentKind | null): void {
+    if (this.#disposed) return
+    if (this.#detectedRuntimeAgent === kind) return
+    this.#detectedRuntimeAgent = kind
+  }
+
   /** Axis 1 update: process lifecycle transitions (immediate, never debounced). */
   setProcessState(
     nextState: TerminalProcessState,
@@ -368,12 +882,12 @@ export class TerminalStateMachine {
     }
 
     if (nextState === 'exited' || nextState === 'offline' || nextState === 'error') {
-      this.#clearSilenceTimer()
       this.#clearDebounceTimer()
+      this.#clearPendingIdleTimer()
+      this.#clearSendGraceTimer()
       if (nextState === 'exited' && prevProcess !== 'exited' && this.#focusedClients === 0) {
         this.#unreadAttention = true
       }
-      // Once exited, stop claiming active working state.
       if (nextState === 'exited' && this.#agentSignal.kind === 'working') {
         this.#agentSignal = {
           kind: 'unknown',
@@ -391,20 +905,24 @@ export class TerminalStateMachine {
     this.#emit(discreteChanged)
   }
 
-  /** Feed raw `%output` bytes into OSC/BEL inspection and output/silence heuristic. */
+  /**
+   * Feed raw `%output` bytes strictly for activity timestamps and OSC/BEL
+   * attention notifications. Arbitrary output bytes NEVER claim `working`.
+   */
   onOutputBytes(rawBytes: Uint8Array): void {
     if (this.#disposed || rawBytes.length === 0) return
     const now = this.#timers.now()
     this.#lastActivityAt = now
-    this.#lastOutputAt = now
 
     if (this.#processState === 'starting') {
       this.#processState = 'running'
     }
 
     const notifications = this.#oscParser.feed(rawBytes)
-    if (notifications.length > 0) {
+    if (notifications.length > 0 && !this.#hasHookState) {
       const latest = notifications[notifications.length - 1]!
+      this.#hasOscAttention = true
+      this.#clearPendingIdleTimer()
       this.#scheduleSignalCandidate({
         kind: 'needs_attention',
         source: 'osc_bell',
@@ -412,45 +930,43 @@ export class TerminalStateMachine {
         ...(latest.summary !== undefined ? { summary: latest.summary } : {}),
         updatedAt: now,
       })
-    } else if (this.#processState === 'running') {
-      // Ongoing output indicates active work unless a fresher high-confidence hook signal holds.
-      if (this.#agentSignal.source !== 'hook' || now - this.#lastHookAt > this.#silenceMs) {
-        this.#scheduleSignalCandidate({
-          kind: 'working',
-          source: 'output_heuristic',
-          confidence: 'low',
-          updatedAt: now,
-        })
-      }
     }
-
-    this.#armSilenceTimer()
   }
 
   /** Called when the user or an agent sends input/keys to the terminal. */
-  onUserInput(): void {
+  onUserInput(options?: { submitted?: boolean }): void {
     if (this.#disposed) return
     const now = this.#timers.now()
     this.#lastActivityAt = now
+    this.#hasOscAttention = false
+
     let discreteChanged = false
     if (this.#unreadAttention) {
       this.#unreadAttention = false
       discreteChanged = true
     }
-    if (this.#processState === 'running' && this.#agentSignal.kind === 'needs_attention') {
+
+    if (options?.submitted === true && this.#processState === 'running') {
+      this.#armSendGrace(now)
+    }
+
+    if (
+      this.#processState === 'running' &&
+      this.#agentSignal.kind === 'needs_attention' &&
+      !this.#hasHookState
+    ) {
       this.#clearDebounceTimer()
+      this.#clearPendingIdleTimer()
       this.#agentSignal = {
-        kind: 'working',
-        source: 'output_heuristic',
+        kind: 'unknown',
+        source: 'none',
         confidence: 'low',
         updatedAt: now,
       }
       discreteChanged = true
     }
+
     if (discreteChanged) this.#emit(true)
-    if (this.#processState === 'running') {
-      this.#armSilenceTimer()
-    }
   }
 
   /** Feed tmux pane metadata (from `refresh-client -B` or on-demand `display-message`). */
@@ -462,13 +978,18 @@ export class TerminalStateMachine {
     hookStateRaw?: string
   }): void {
     if (this.#disposed) return
+    const now = this.#timers.now()
     let metaChanged = false
+
     if (
       meta.foregroundCommand !== undefined &&
       meta.foregroundCommand !== this.#foregroundCommand
     ) {
       this.#foregroundCommand = meta.foregroundCommand
       metaChanged = true
+      if (isInteractiveShellCommand(meta.foregroundCommand)) {
+        this.#detectedRuntimeAgent = null
+      }
     }
     if (meta.paneTitle !== undefined && meta.paneTitle !== this.#paneTitle) {
       this.#paneTitle = meta.paneTitle
@@ -483,20 +1004,106 @@ export class TerminalStateMachine {
       this.setProcessState('running')
     }
 
-    if (meta.hookStateRaw !== undefined && meta.hookStateRaw.trim().length > 0) {
-      const parsed = parseHookStatePayload(meta.hookStateRaw)
-      if (parsed !== undefined) {
-        const now = this.#timers.now()
-        this.#lastHookAt = now
-        this.#scheduleSignalCandidate({
-          kind: parsed.kind,
-          source: 'hook',
-          confidence: 'high',
-          ...(parsed.summary !== undefined ? { summary: parsed.summary } : {}),
-          updatedAt: now,
-        })
+    // Priority 1: Hook `@helmx_state` (explicit high-confidence signal).
+    if (meta.hookStateRaw !== undefined) {
+      const trimmedHook = meta.hookStateRaw.trim()
+      if (trimmedHook.length > 0) {
+        const parsed = parseHookStatePayload(trimmedHook)
+        if (parsed !== undefined) {
+          this.#hasHookState = true
+          this.#hasOscAttention = false
+          this.#clearPendingIdleTimer()
+          if (parsed.kind === 'working') {
+            this.#hadActiveWork = true
+            this.#clearSendGraceTimer()
+          }
+          this.#scheduleSignalCandidate({
+            kind: parsed.kind,
+            source: 'hook',
+            confidence: 'high',
+            ...(parsed.summary !== undefined ? { summary: parsed.summary } : {}),
+            updatedAt: now,
+          })
+          return
+        }
+      } else if (this.#hasHookState) {
+        this.#hasHookState = false
+      }
+    }
+
+    if (this.#hasHookState) {
+      if (metaChanged) this.#emit(false)
+      return
+    }
+
+    if (this.#processState !== 'running') {
+      if (metaChanged) this.#emit(false)
+      return
+    }
+
+    const agent = this.activeAgentKind
+    if (agent === null) {
+      // Shell mode (no active CLI agent).
+      if (this.#hasOscAttention) {
+        if (metaChanged) this.#emit(false)
         return
       }
+      const fg = this.#foregroundCommand?.trim() ?? ''
+      if (fg.length === 0 || isInteractiveShellCommand(fg)) {
+        this.#clearPendingIdleTimer()
+        this.#scheduleSignalCandidate({
+          kind: 'idle_hint',
+          source: 'tmux_meta',
+          confidence: 'medium',
+          updatedAt: now,
+        })
+      } else {
+        this.#hadActiveWork = true
+        this.#clearSendGraceTimer()
+        this.#clearPendingIdleTimer()
+        const summary = sanitizeSignalSummary(fg)
+        this.#scheduleSignalCandidate({
+          kind: 'unknown',
+          source: 'tmux_meta',
+          confidence: 'low',
+          ...(summary !== undefined ? { summary } : {}),
+          updatedAt: now,
+        })
+      }
+      return
+    }
+
+    // Agent mode: inspect OSC `paneTitle` fast-path signals immediately.
+    const title = this.#paneTitle ?? ''
+    if (agent === 'codex' && title.includes('Action Required')) {
+      this.#clearPendingIdleTimer()
+      const summary = sanitizeSignalSummary(title)
+      this.#scheduleSignalCandidate({
+        kind: 'needs_attention',
+        source: 'tmux_meta',
+        confidence: 'medium',
+        ...(summary !== undefined ? { summary } : {}),
+        updatedAt: now,
+      })
+      return
+    }
+    if (
+      (agent === 'claude' && CLAUDE_TITLE_WORKING_RE.test(title)) ||
+      (agent === 'codex' && CODEX_TITLE_SPINNER_RE.test(title))
+    ) {
+      this.#hasOscAttention = false
+      this.#hadActiveWork = true
+      this.#clearSendGraceTimer()
+      this.#clearPendingIdleTimer()
+      const summary = sanitizeSignalSummary(title)
+      this.#scheduleSignalCandidate({
+        kind: 'working',
+        source: 'tmux_meta',
+        confidence: 'medium',
+        ...(summary !== undefined ? { summary } : {}),
+        updatedAt: now,
+      })
+      return
     }
 
     if (metaChanged) {
@@ -504,7 +1111,84 @@ export class TerminalStateMachine {
     }
   }
 
-  /** Immediately flush any pending debounced transition (useful on explicit `wait` probe). */
+  /**
+   * Feed rendered bottom screen lines (from throttled `capture-pane -p -S -20`)
+   * into agent-specific classification with `PendingIdle` confirmation.
+   */
+  onScreenCapture(screenLines: readonly string[]): void {
+    if (this.#disposed || this.#processState !== 'running') return
+    if (this.#hasHookState) return
+
+    const now = this.#timers.now()
+    let agent = this.activeAgentKind
+
+    // Fallback runtime detection via screen/OSC signatures when running inside a shell wrapper.
+    if (agent === null && !isInteractiveShellCommand(this.#foregroundCommand)) {
+      const detected = detectAgentKindFromScreen(screenLines, this.#paneTitle)
+      if (detected !== null) {
+        this.#detectedRuntimeAgent = detected
+        agent = detected
+      }
+    }
+
+    if (agent === null) return
+
+    const classification = classifyAgentScreen(agent, {
+      screenLines,
+      paneTitle: this.#paneTitle,
+      extraBlockedPatterns: this.#blockedPatterns,
+    })
+    if (classification.skipUpdate) return
+
+    // Priority 2: OSC/BEL `needs_attention` holds over screen `idle_hint` until user responds or agent resumes working.
+    if (this.#hasOscAttention) {
+      if (classification.kind === 'working') {
+        this.#hasOscAttention = false
+      } else if (classification.kind === 'idle_hint') {
+        return
+      }
+    }
+
+    const candidate: TerminalAgentSignal = {
+      kind: classification.kind,
+      source: classification.source,
+      confidence: classification.confidence,
+      ...(classification.summary !== undefined ? { summary: classification.summary } : {}),
+      updatedAt: now,
+    }
+
+    if (candidate.kind === 'working') {
+      this.#hadActiveWork = true
+      this.#clearSendGraceTimer()
+      this.#clearPendingIdleTimer()
+      this.#scheduleSignalCandidate(candidate)
+      return
+    }
+
+    if (candidate.kind === 'needs_attention') {
+      this.#clearPendingIdleTimer()
+      this.#scheduleSignalCandidate(candidate)
+      return
+    }
+
+    // `idle_hint`: require `PendingIdle` confirmation (~1.2s) when leaving `working`.
+    if (this.#agentSignal.kind === 'working') {
+      this.#clearDebounceTimer()
+      this.#schedulePendingIdle(candidate)
+      return
+    }
+
+    if (this.#pendingSignal?.kind === 'working') {
+      this.#clearDebounceTimer()
+    }
+    this.#clearPendingIdleTimer()
+    this.#scheduleSignalCandidate(candidate)
+  }
+
+  /**
+   * Immediately flush a pending short debounce transition (useful on explicit
+   * `wait` probe). Deliberately does NOT bypass `PendingIdle` ~1.2s confirmation.
+   */
   flushPendingTransition(): void {
     if (this.#pendingSignal !== undefined) {
       const candidate = this.#pendingSignal
@@ -516,59 +1200,57 @@ export class TerminalStateMachine {
   dispose(): void {
     this.#disposed = true
     this.#clearDebounceTimer()
-    this.#clearSilenceTimer()
+    this.#clearPendingIdleTimer()
+    this.#clearSendGraceTimer()
     this.#oscParser.reset()
   }
 
-  #armSilenceTimer(): void {
-    this.#clearSilenceTimer()
-    if (this.#disposed || this.#processState !== 'running') return
-    this.#silenceTimer = this.#timers.setTimer(() => {
-      this.#silenceTimer = undefined
-      this.#evaluateSilenceHeuristic()
-    }, this.#silenceMs)
+  #armSendGrace(now: number): void {
+    this.#clearSendGraceTimer()
+    if (this.#sendGraceMs <= 0) return
+    this.#sendGraceUntil = now + this.#sendGraceMs
+    this.#sendGraceTimer = this.#timers.setTimer(() => {
+      this.#sendGraceTimer = undefined
+      this.#sendGraceUntil = 0
+      if (!this.#disposed) {
+        // Wake waiting callers once grace expires even if discrete signal stayed `idle_hint`.
+        this.#emit(false)
+      }
+    }, this.#sendGraceMs)
   }
 
-  #evaluateSilenceHeuristic(): void {
-    if (this.#disposed || this.#processState !== 'running') return
-    const now = this.#timers.now()
+  #clearSendGraceTimer(): void {
+    this.#sendGraceUntil = 0
+    if (this.#sendGraceTimer !== undefined) {
+      this.#timers.clearTimer(this.#sendGraceTimer)
+      this.#sendGraceTimer = undefined
+    }
+  }
 
-    // Do not downgrade an active higher-priority Hook or fresh OSC `needs_attention`.
-    if (
-      this.#agentSignal.kind === 'needs_attention' &&
-      (this.#agentSignal.source === 'hook' || this.#agentSignal.source === 'osc_bell')
-    ) {
+  #schedulePendingIdle(candidate: TerminalAgentSignal): void {
+    this.#pendingIdleCandidate = candidate
+    if (this.#pendingIdleMs <= 0) {
+      this.#clearPendingIdleTimer()
+      this.#applySignal(candidate)
       return
     }
-    if (this.#agentSignal.source === 'hook' && this.#lastHookAt >= this.#lastOutputAt) {
-      return
-    }
+    // Preserve the original timer so continuous non-working evidence commits at `pendingIdleMs`.
+    if (this.#pendingIdleTimer !== undefined) return
+    this.#pendingIdleTimer = this.#timers.setTimer(() => {
+      this.#pendingIdleTimer = undefined
+      const committed = this.#pendingIdleCandidate
+      this.#pendingIdleCandidate = undefined
+      if (committed !== undefined && !this.#disposed && this.#processState === 'running') {
+        this.#applySignal(committed)
+      }
+    }, this.#pendingIdleMs)
+  }
 
-    const tailLines = this.#getTailLines(8)
-    const blockedSummary = matchBlockedTailHeuristic(tailLines, this.#blockedPatterns)
-    if (blockedSummary !== undefined) {
-      this.#scheduleSignalCandidate({
-        kind: 'needs_attention',
-        source: 'output_heuristic',
-        confidence: 'medium',
-        summary: blockedSummary,
-        updatedAt: now,
-      })
-      return
-    }
-
-    // Never claim task completion — silence without blocked prompt produces `idle_hint` (low).
-    const shouldEmitIdleHint =
-      this.#statusStrategy !== 'shell' ||
-      this.#agentSignal.kind === 'working' ||
-      this.#agentSignal.kind === 'unknown'
-    if (shouldEmitIdleHint) {
-      this.#scheduleSignalCandidate({
-        kind: 'idle_hint',
-        source: 'output_heuristic',
-        confidence: 'low',
-        updatedAt: now,
-      })
+  #clearPendingIdleTimer(): void {
+    this.#pendingIdleCandidate = undefined
+    if (this.#pendingIdleTimer !== undefined) {
+      this.#timers.clearTimer(this.#pendingIdleTimer)
+      this.#pendingIdleTimer = undefined
     }
   }
 
@@ -620,14 +1302,24 @@ export class TerminalStateMachine {
 
     this.#agentSignal = next
 
+    if (next.kind === 'working') {
+      this.#hadActiveWork = true
+      this.#clearSendGraceTimer()
+    }
+
     if (this.#focusedClients === 0) {
       const enteredNeedsAttention =
         next.kind === 'needs_attention' && prevKind !== 'needs_attention'
-      const transitionedWorkingToIdle =
-        prevKind === 'working' && next.kind === 'idle_hint'
-      if (enteredNeedsAttention || transitionedWorkingToIdle) {
+      const completedRealWorkToIdle =
+        next.kind === 'idle_hint' &&
+        (prevKind === 'working' || (prevKind === 'unknown' && this.#hadActiveWork))
+      if (enteredNeedsAttention || completedRealWorkToIdle) {
         this.#unreadAttention = true
       }
+    }
+
+    if (next.kind === 'idle_hint') {
+      this.#hadActiveWork = false
     }
 
     const discreteChanged =
@@ -640,13 +1332,6 @@ export class TerminalStateMachine {
     if (this.#debounceTimer !== undefined) {
       this.#timers.clearTimer(this.#debounceTimer)
       this.#debounceTimer = undefined
-    }
-  }
-
-  #clearSilenceTimer(): void {
-    if (this.#silenceTimer !== undefined) {
-      this.#timers.clearTimer(this.#silenceTimer)
-      this.#silenceTimer = undefined
     }
   }
 

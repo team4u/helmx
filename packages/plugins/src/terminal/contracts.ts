@@ -16,6 +16,7 @@ export const TERMINAL_IDENTITY_DOC = 'identity' as const
 export const TERMINAL_SESSIONS_DOC = 'sessions' as const
 export const TERMINAL_PRESETS_DOC = 'presets' as const
 export const TERMINAL_SUMMARY_DOC = 'summary' as const
+export const TERMINAL_PREFERENCES_DOC = 'preferences' as const
 
 export const MAX_TERMINALS = 100
 export const MAX_PRESETS = 50
@@ -39,6 +40,13 @@ export const MAX_CLIENT_BUFFERED_BYTES = 512 * 1024
 export const RESIZE_DEBOUNCE_MS = 80
 export const STATE_DEBOUNCE_MS = 400
 export const SILENCE_HEURISTIC_MS = 3_000
+export const PENDING_IDLE_CONFIRM_MS = 1_200
+export const SEND_STARTUP_GRACE_MS = 1_500
+export const SEND_FAST_RECHECK_MS = 150
+export const SCREEN_INSPECT_THROTTLE_MS = 500
+export const SCREEN_INSPECT_SETTLE_MS = 800
+export const PRESET_MODELS_CACHE_TTL_MS = 5 * 60 * 1000
+export const PRESET_MODELS_PROBE_TIMEOUT_MS = 15_000
 export const SEND_DEDUP_TTL_MS = 10 * 60 * 1000
 export const SEND_DEDUP_MAX_ENTRIES = 200
 export const ACTIVE_INTERACTION_BUSY_WINDOW_MS = 30_000
@@ -48,6 +56,15 @@ export const MIN_TERMINAL_COLS = 10
 export const MAX_TERMINAL_COLS = 500
 export const MIN_TERMINAL_ROWS = 4
 export const MAX_TERMINAL_ROWS = 200
+
+export const MAX_KEYBINDINGS = 64
+export const MAX_KEYBINDING_STEPS = 32
+export const MAX_MOBILE_TOOLBAR_IDS = 32
+export const MAX_STEP_DELAY_MS = 5_000
+export const MAX_STEP_TEXT_LENGTH = 512
+
+/** Valid CLI model identifier passed to preset `modelFlag`. */
+export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/
 
 /** Valid POSIX environment variable key format. */
 export const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
@@ -138,6 +155,27 @@ export interface TerminalAgentSignal {
 
 export type TerminalStatusStrategy = 'shell' | 'agent-hook' | 'agent-heuristic'
 
+export interface TerminalPresetModelOption {
+  id: string
+  label: string
+}
+
+export interface TerminalPresetModelItem {
+  id: string
+  label: string
+  source: 'static' | 'cli'
+}
+
+export interface TerminalPresetModelsResult {
+  presetId: string
+  supported: boolean
+  modelFlag?: string
+  defaultModel?: string
+  probed: boolean
+  probeReason?: string
+  items: TerminalPresetModelItem[]
+}
+
 export interface TerminalPreset {
   id: string
   name: string
@@ -148,6 +186,9 @@ export interface TerminalPreset {
   probeBinary?: string
   statusStrategy?: TerminalStatusStrategy
   blockedPatterns?: string[]
+  modelFlag?: string
+  defaultModel?: string
+  models?: TerminalPresetModelOption[]
   builtin?: boolean
 }
 
@@ -173,6 +214,117 @@ export interface TerminalSession {
   command?: string
   args?: string[]
   env?: Record<string, string>
+  /** Selected CLI model identifier persisted so `restart` preserves model choice. */
+  model?: string
+}
+
+export interface TerminalWorkspaceFileItem {
+  path: string
+  name: string
+  dir: string
+  icon: string
+}
+
+export type TerminalKeybindingStepKind = 'key' | 'text' | 'delay' | 'raw'
+
+export interface TerminalKeybindingStep {
+  kind: TerminalKeybindingStepKind
+  value: string
+  delayMs?: number
+}
+
+export interface TerminalKeybinding {
+  id: string
+  label: string
+  steps: TerminalKeybindingStep[]
+  showInDesktop?: boolean
+  builtin?: boolean
+}
+
+export interface TerminalPreferencesDoc {
+  keybindings: TerminalKeybinding[]
+  mobileToolbarIds: string[]
+  updatedAt: number
+}
+
+export const DEFAULT_TERMINAL_KEYBINDINGS: readonly TerminalKeybinding[] = Object.freeze([
+  Object.freeze({
+    id: 'kb-shift-tab',
+    label: 'Shift+Tab',
+    steps: [{ kind: 'key' as const, value: 'BTab' }],
+    showInDesktop: true,
+    builtin: true,
+  }),
+  Object.freeze({
+    id: 'kb-yes-enter',
+    label: 'y+↵',
+    steps: [
+      { kind: 'text' as const, value: 'y' },
+      { kind: 'delay' as const, value: '', delayMs: 40 },
+      { kind: 'key' as const, value: 'Enter' },
+    ],
+    showInDesktop: true,
+    builtin: true,
+  }),
+  Object.freeze({
+    id: 'kb-down-enter',
+    label: '↓+↵',
+    steps: [
+      { kind: 'key' as const, value: 'Down' },
+      { kind: 'delay' as const, value: '', delayMs: 40 },
+      { kind: 'key' as const, value: 'Enter' },
+    ],
+    showInDesktop: true,
+    builtin: true,
+  }),
+  Object.freeze({
+    id: 'kb-esc',
+    label: 'Esc',
+    steps: [{ kind: 'key' as const, value: 'Escape' }],
+    showInDesktop: true,
+    builtin: true,
+  }),
+  Object.freeze({
+    id: 'kb-compact',
+    label: '/compact',
+    steps: [
+      { kind: 'text' as const, value: '/compact' },
+      { kind: 'delay' as const, value: '', delayMs: 40 },
+      { kind: 'key' as const, value: 'Enter' },
+    ],
+    showInDesktop: true,
+    builtin: true,
+  }),
+  Object.freeze({
+    id: 'kb-enter',
+    label: 'Enter',
+    steps: [{ kind: 'key' as const, value: 'Enter' }],
+    showInDesktop: false,
+    builtin: true,
+  }),
+])
+
+export const DEFAULT_MOBILE_TOOLBAR_IDS: readonly string[] = Object.freeze([
+  'esc',
+  'tab',
+  'ctrl',
+  'ctrl-c',
+  'kb:kb-shift-tab',
+  'kb:kb-yes-enter',
+  'up',
+  'down',
+  'left',
+  'right',
+  'enter',
+])
+
+export const DEFAULT_TERMINAL_PREFERENCES_DOC: TerminalPreferencesDoc = {
+  keybindings: DEFAULT_TERMINAL_KEYBINDINGS.map((kb) => ({
+    ...kb,
+    steps: kb.steps.map((s) => ({ ...s })),
+  })),
+  mobileToolbarIds: [...DEFAULT_MOBILE_TOOLBAR_IDS],
+  updatedAt: 0,
 }
 
 export interface TerminalSessionsDoc {
@@ -446,6 +598,10 @@ export const TERMINAL_VIEW_ITEM_SCHEMA = {
       additionalProperties: { type: 'string' },
       description: 'Custom non-reserved environment variables',
     },
+    model: {
+      type: 'string',
+      description: 'Optional CLI model identifier injected via preset modelFlag',
+    },
     processState: {
       type: 'string',
       enum: ['starting', 'running', 'exited', 'offline', 'error'],
@@ -521,6 +677,27 @@ export const TERMINAL_PRESET_SCHEMA = {
       type: 'array',
       items: { type: 'string' },
       description: 'Additional prompt substrings indicating blocked waiting for approval',
+    },
+    modelFlag: {
+      type: 'string',
+      description: 'CLI flag name used to pass a selected model (for example --model)',
+    },
+    defaultModel: {
+      type: 'string',
+      description: 'Default CLI model identifier suggested for this preset',
+    },
+    models: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['id', 'label'],
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string', description: 'CLI model identifier' },
+          label: { type: 'string', description: 'Human-readable model display label' },
+        },
+      },
+      description: 'Curated static model options supported by this preset',
     },
     builtin: {
       type: 'boolean',
@@ -649,6 +826,7 @@ export const CREATE_INPUT_SCHEMA = {
     },
     cols: { type: 'integer', minimum: MIN_TERMINAL_COLS, maximum: MAX_TERMINAL_COLS, description: 'Initial terminal columns' },
     rows: { type: 'integer', minimum: MIN_TERMINAL_ROWS, maximum: MAX_TERMINAL_ROWS, description: 'Initial terminal rows' },
+    model: { type: 'string', description: 'Optional CLI model identifier injected via the preset modelFlag' },
     requestId: { type: 'string', description: 'Optional idempotency key to prevent duplicate terminal creation on retry' },
     conversationId: { type: 'integer', description: 'Optional associated conversation ID' },
   },
@@ -930,6 +1108,27 @@ export const PRESET_SAVE_INPUT_SCHEMA = {
       items: { type: 'string' },
       description: 'Additional prompt substrings indicating blocked waiting for approval',
     },
+    modelFlag: {
+      type: 'string',
+      description: 'Optional CLI flag used to pass a model identifier (for example --model)',
+    },
+    defaultModel: {
+      type: 'string',
+      description: 'Optional default CLI model identifier for this preset',
+    },
+    models: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['id', 'label'],
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string', description: 'CLI model identifier' },
+          label: { type: 'string', description: 'Human-readable model label' },
+        },
+      },
+      description: 'Optional static model options for this preset',
+    },
   },
 } as const
 
@@ -1009,6 +1208,186 @@ export const COMPLETE_TERMINALS_OUTPUT_SCHEMA = {
         },
       },
       description: 'Structured completion candidates for @ context references',
+    },
+  },
+} as const
+
+// 14. preset_models
+export const PRESET_MODELS_INPUT_SCHEMA = {
+  type: 'object',
+  required: ['presetId'],
+  additionalProperties: false,
+  properties: {
+    presetId: { type: 'string', description: 'Target terminal preset identifier' },
+    nodeId: { type: 'string', description: 'Optional compute node ID for live CLI model probing (defaults to local)' },
+    refresh: { type: 'boolean', description: 'Bypass the 5-minute TTL cache and re-probe live CLI models' },
+  },
+} as const
+
+export const PRESET_MODELS_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['presetId', 'supported', 'probed', 'items'],
+  additionalProperties: false,
+  properties: {
+    presetId: { type: 'string', description: 'Resolved terminal preset identifier' },
+    supported: { type: 'boolean', description: 'Whether this preset supports model selection via modelFlag' },
+    modelFlag: { type: 'string', description: 'CLI flag name used to inject the selected model' },
+    defaultModel: { type: 'string', description: 'Suggested default model identifier' },
+    probed: { type: 'boolean', description: 'True when live CLI model discovery succeeded' },
+    probeReason: { type: 'string', description: 'Diagnostic reason when live CLI probing was skipped or failed' },
+    items: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['id', 'label', 'source'],
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string', description: 'CLI model identifier' },
+          label: { type: 'string', description: 'Human-readable model display label' },
+          source: {
+            type: 'string',
+            enum: ['static', 'cli'],
+            description: 'Whether this option came from curated static defaults or live CLI probing',
+          },
+        },
+      },
+      description: 'Merged deduplicated model options available for the preset',
+    },
+  },
+} as const
+
+// 15. list_workspace_files
+export const LIST_WORKSPACE_FILES_INPUT_SCHEMA = {
+  type: 'object',
+  required: ['id'],
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', description: 'Target terminal ID whose working directory is scanned' },
+    query: { type: 'string', description: 'Optional space-tokenized filter matched against file names and paths' },
+    limit: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 50,
+      description: 'Maximum number of matching files to return (defaults to 20, max 50)',
+    },
+  },
+} as const
+
+export const LIST_WORKSPACE_FILES_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['items'],
+  additionalProperties: false,
+  properties: {
+    items: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['path', 'name', 'dir', 'icon'],
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string', description: 'Normalized POSIX relative path inside the terminal working directory' },
+          name: { type: 'string', description: 'File basename' },
+          dir: { type: 'string', description: 'Parent directory relative path (empty for root files)' },
+          icon: { type: 'string', description: 'HelmxIcon name for the file entry' },
+        },
+      },
+      description: 'Ranked workspace file suggestions for SendBox @ autocomplete',
+    },
+  },
+} as const
+
+// 16 & 17. preferences_get / preferences_save
+const KEYBINDING_STEP_SCHEMA = {
+  type: 'object',
+  required: ['kind', 'value'],
+  additionalProperties: false,
+  properties: {
+    kind: {
+      type: 'string',
+      enum: ['key', 'text', 'delay', 'raw'],
+      description: 'Step execution kind (allowlisted named key, literal text, delay, or raw sequence)',
+    },
+    value: {
+      type: 'string',
+      description: 'Named key, text payload, raw sequence, or empty string for delay steps',
+    },
+    delayMs: {
+      type: 'integer',
+      minimum: 0,
+      maximum: MAX_STEP_DELAY_MS,
+      description: 'Delay duration in milliseconds (0 to 5000)',
+    },
+  },
+} as const
+
+const KEYBINDING_SCHEMA = {
+  type: 'object',
+  required: ['id', 'label', 'steps'],
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', description: 'Unique keybinding identifier' },
+    label: { type: 'string', description: 'Short display label for the keycap or shortcut button' },
+    steps: {
+      type: 'array',
+      minItems: 1,
+      maxItems: MAX_KEYBINDING_STEPS,
+      items: KEYBINDING_STEP_SCHEMA,
+      description: 'Ordered macro execution steps',
+    },
+    showInDesktop: {
+      type: 'boolean',
+      description: 'Whether this shortcut is displayed in the desktop shortcut popover',
+    },
+    builtin: {
+      type: 'boolean',
+      description: 'Whether this shortcut originated from built-in defaults',
+    },
+  },
+} as const
+
+export const PREFERENCES_GET_INPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {},
+} as const
+
+export const PREFERENCES_SAVE_INPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    keybindings: {
+      type: 'array',
+      maxItems: MAX_KEYBINDINGS,
+      items: KEYBINDING_SCHEMA,
+      description: 'Updated list of server-synced terminal macro keybindings',
+    },
+    mobileToolbarIds: {
+      type: 'array',
+      maxItems: MAX_MOBILE_TOOLBAR_IDS,
+      items: { type: 'string' },
+      description: 'Ordered mobile toolbar button and custom macro IDs (for example esc or kb:kb-shift-tab)',
+    },
+  },
+} as const
+
+export const PREFERENCES_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['keybindings', 'mobileToolbarIds', 'updatedAt'],
+  additionalProperties: false,
+  properties: {
+    keybindings: {
+      type: 'array',
+      items: KEYBINDING_SCHEMA,
+      description: 'Server-synced terminal macro keybindings',
+    },
+    mobileToolbarIds: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Ordered mobile toolbar button and custom macro IDs',
+    },
+    updatedAt: {
+      type: 'number',
+      description: 'Last update timestamp in epoch milliseconds',
     },
   },
 } as const

@@ -11,16 +11,29 @@ import {
 } from '@helmx/protocol'
 import { hasControlChar } from '../shared-helpers.js'
 import {
+  DEFAULT_MOBILE_TOOLBAR_IDS,
+  DEFAULT_TERMINAL_KEYBINDINGS,
   ENV_KEY_PATTERN,
   MAX_ARGS_COUNT,
   MAX_ARG_LENGTH,
   MAX_COMMAND_LENGTH,
   MAX_ENV_ENTRIES,
   MAX_ENV_VALUE_LENGTH,
+  MAX_KEYBINDINGS,
+  MAX_KEYBINDING_STEPS,
+  MAX_MOBILE_TOOLBAR_IDS,
   MAX_PRESETS,
+  MAX_STEP_DELAY_MS,
+  MAX_STEP_TEXT_LENGTH,
   MAX_TITLE_LENGTH,
+  MODEL_ID_PATTERN,
   RESERVED_ENV_KEYS,
+  isAllowedNamedKey,
+  type TerminalKeybinding,
+  type TerminalKeybindingStep,
+  type TerminalPreferencesDoc,
   type TerminalPreset,
+  type TerminalPresetModelOption,
   type TerminalPresetsDoc,
   type TerminalSession,
   type TerminalStatusStrategy,
@@ -28,6 +41,10 @@ import {
 
 const PRESET_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
 const PROBE_BINARY_PATTERN = /^[A-Za-z0-9._-]{1,64}$/
+const MODEL_FLAG_PATTERN = /^--?[A-Za-z0-9][A-Za-z0-9-]{0,31}$/
+const KEYBINDING_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,63}$/
+const MOBILE_TOOLBAR_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,79}$/
+const MAX_PRESET_MODELS = 64
 const STATUS_STRATEGIES: ReadonlySet<string> = new Set([
   'shell',
   'agent-hook',
@@ -50,7 +67,17 @@ export const BUILTIN_TERMINAL_PRESETS: readonly TerminalPreset[] = Object.freeze
     args: [],
     probeBinary: 'agy',
     statusStrategy: 'agent-heuristic' as const,
-    blockedPatterns: ['Do you want to proceed?', 'Approve', 'Allow', '(y/n)', '[y/N]', '[Y/n]'],
+    blockedPatterns: ['Do you want to proceed?', '(y/n)', '[y/N]', '[Y/n]'],
+    modelFlag: '--model',
+    defaultModel: 'gemini-4-neon-high',
+    models: [
+      { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+      { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
+      { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
+      { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+      { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
+    ],
     builtin: true,
   }),
   Object.freeze({
@@ -61,7 +88,17 @@ export const BUILTIN_TERMINAL_PRESETS: readonly TerminalPreset[] = Object.freeze
     args: [],
     probeBinary: 'claude',
     statusStrategy: 'agent-hook' as const,
-    blockedPatterns: ['Do you want to proceed?', 'Yes, allow', 'Allow once', 'permission', '(y/n)'],
+    blockedPatterns: ['Do you want to proceed?', 'Yes, allow', 'Allow once', '(y/n)'],
+    modelFlag: '--model',
+    defaultModel: 'claude-sonnet-4-6',
+    models: [
+      { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+      { id: 'claude-opus-4-6', label: 'Claude Opus 4.6' },
+      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
+      { id: 'sonnet', label: 'Sonnet (Alias)' },
+      { id: 'opus', label: 'Opus (Alias)' },
+      { id: 'haiku', label: 'Haiku (Alias)' },
+    ],
     builtin: true,
   }),
   Object.freeze({
@@ -72,7 +109,15 @@ export const BUILTIN_TERMINAL_PRESETS: readonly TerminalPreset[] = Object.freeze
     args: [],
     probeBinary: 'codex',
     statusStrategy: 'agent-heuristic' as const,
-    blockedPatterns: ['Approve', 'Apply patch', 'Run command', '(y/n)', '[y/N]'],
+    blockedPatterns: ['Allow command?', '(y/n)', '[y/N]'],
+    modelFlag: '--model',
+    defaultModel: 'gpt-5.4',
+    models: [
+      { id: 'gpt-5.4', label: 'GPT-5.4' },
+      { id: 'gpt-5.4-mini', label: 'GPT-5.4 Mini' },
+      { id: 'o3', label: 'o3' },
+      { id: 'o4-mini', label: 'o4-mini' },
+    ],
     builtin: true,
   }),
 ])
@@ -94,6 +139,9 @@ function clonePreset(preset: TerminalPreset): TerminalPreset {
     ...(preset.blockedPatterns !== undefined
       ? { blockedPatterns: [...preset.blockedPatterns] }
       : {}),
+    ...(preset.modelFlag !== undefined ? { modelFlag: preset.modelFlag } : {}),
+    ...(preset.defaultModel !== undefined ? { defaultModel: preset.defaultModel } : {}),
+    ...(preset.models !== undefined ? { models: preset.models.map((m) => ({ ...m })) } : {}),
     ...(preset.builtin !== undefined ? { builtin: preset.builtin } : {}),
   }
 }
@@ -248,6 +296,59 @@ export function validateEnvMap(
   return sanitized
 }
 
+export function validateTerminalModel(raw: string): string {
+  if (typeof raw !== 'string') {
+    throw new HelmxError('validation_error', 'model must be a string', 400)
+  }
+  const trimmed = raw.trim()
+  if (!MODEL_ID_PATTERN.test(trimmed)) {
+    throw new HelmxError(
+      'validation_error',
+      `Invalid CLI model '${raw}' (must match ${MODEL_ID_PATTERN.source})`,
+      400,
+      { model: raw },
+    )
+  }
+  return trimmed
+}
+
+/**
+ * Strip any pre-existing `[modelFlag, value]` or `${modelFlag}=value` pair
+ * (before `--`) and inject `[modelFlag, model]` cleanly into argv.
+ */
+export function injectModelFlagArgs(
+  args: readonly string[] | undefined,
+  modelFlag: string,
+  model: string,
+): string[] {
+  const result: string[] = []
+  const source = args ?? []
+  let passthroughIdx = -1
+  for (let i = 0; i < source.length; i += 1) {
+    const arg = source[i]!
+    if (arg === '--') {
+      passthroughIdx = i
+      break
+    }
+    if (arg === modelFlag) {
+      // Skip the flag and its paired value if present.
+      if (i + 1 < source.length && source[i + 1] !== '--') {
+        i += 1
+      }
+      continue
+    }
+    if (arg.startsWith(`${modelFlag}=`)) {
+      continue
+    }
+    result.push(arg)
+  }
+  result.push(modelFlag, model)
+  if (passthroughIdx !== -1) {
+    result.push(...source.slice(passthroughIdx))
+  }
+  return result
+}
+
 export interface PresetSaveInput {
   id: string
   name: string
@@ -258,6 +359,9 @@ export interface PresetSaveInput {
   probeBinary?: string
   statusStrategy?: TerminalStatusStrategy
   blockedPatterns?: string[]
+  modelFlag?: string
+  defaultModel?: string
+  models?: TerminalPresetModelOption[]
 }
 
 export function validatePresetSaveInput(input: PresetSaveInput): TerminalPreset {
@@ -330,6 +434,47 @@ export function validatePresetSaveInput(input: PresetSaveInput): TerminalPreset 
     }
   }
 
+  let modelFlag: string | undefined
+  if (input.modelFlag !== undefined && input.modelFlag.trim().length > 0) {
+    const flag = input.modelFlag.trim()
+    if (!MODEL_FLAG_PATTERN.test(flag)) {
+      throw new HelmxError(
+        'validation_error',
+        `Invalid modelFlag '${flag}' (must match ${MODEL_FLAG_PATTERN.source})`,
+        400,
+      )
+    }
+    modelFlag = flag
+  }
+
+  let defaultModel: string | undefined
+  if (input.defaultModel !== undefined && input.defaultModel.trim().length > 0) {
+    defaultModel = validateTerminalModel(input.defaultModel)
+  }
+
+  let models: TerminalPresetModelOption[] | undefined
+  if (input.models !== undefined) {
+    if (!Array.isArray(input.models) || input.models.length > MAX_PRESET_MODELS) {
+      throw new HelmxError(
+        'validation_error',
+        `models must be an array of at most ${MAX_PRESET_MODELS} entries`,
+        400,
+      )
+    }
+    const seenIds = new Set<string>()
+    models = []
+    for (const option of input.models) {
+      if (option === null || typeof option !== 'object') {
+        throw new HelmxError('validation_error', 'Each model option must be an object', 400)
+      }
+      const optionId = validateTerminalModel(option.id)
+      const optionLabel = validateTerminalTitle(option.label)
+      if (seenIds.has(optionId)) continue
+      seenIds.add(optionId)
+      models.push({ id: optionId, label: optionLabel })
+    }
+  }
+
   return {
     id,
     name,
@@ -340,6 +485,9 @@ export function validatePresetSaveInput(input: PresetSaveInput): TerminalPreset 
     ...(probeBinary !== undefined ? { probeBinary } : {}),
     ...(statusStrategy !== undefined ? { statusStrategy } : {}),
     ...(blockedPatterns !== undefined ? { blockedPatterns } : {}),
+    ...(modelFlag !== undefined ? { modelFlag } : {}),
+    ...(defaultModel !== undefined ? { defaultModel } : {}),
+    ...(models !== undefined ? { models } : {}),
     builtin: BUILTIN_PRESET_MAP.has(id),
   }
 }
@@ -430,6 +578,238 @@ export function deletePresetFromDoc(
   }
 
   throw new HelmxError('not_found', `Preset '${id}' not found`, 404, { id })
+}
+
+// ---------------------------------------------------------------------------
+// Server-synced preferences validation & sanitization
+// ---------------------------------------------------------------------------
+
+export interface TerminalPreferencesSaveInput {
+  keybindings?: TerminalKeybinding[]
+  mobileToolbarIds?: string[]
+}
+
+function cloneKeybinding(kb: TerminalKeybinding): TerminalKeybinding {
+  return {
+    id: kb.id,
+    label: kb.label,
+    steps: kb.steps.map((s) => ({
+      kind: s.kind,
+      value: s.value,
+      ...(s.delayMs !== undefined ? { delayMs: s.delayMs } : {}),
+    })),
+    ...(kb.showInDesktop !== undefined ? { showInDesktop: kb.showInDesktop } : {}),
+    ...(kb.builtin !== undefined ? { builtin: kb.builtin } : {}),
+  }
+}
+
+export function normalizePreferencesDoc(
+  raw: TerminalPreferencesDoc | undefined,
+): TerminalPreferencesDoc {
+  const keybindings =
+    Array.isArray(raw?.keybindings) && raw.keybindings.length > 0
+      ? raw.keybindings.map(cloneKeybinding)
+      : Array.isArray(raw?.keybindings)
+        ? []
+        : DEFAULT_TERMINAL_KEYBINDINGS.map(cloneKeybinding)
+  const mobileToolbarIds = Array.isArray(raw?.mobileToolbarIds)
+    ? [...raw.mobileToolbarIds]
+    : [...DEFAULT_MOBILE_TOOLBAR_IDS]
+  const updatedAt = typeof raw?.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0
+  return { keybindings, mobileToolbarIds, updatedAt }
+}
+
+function validateKeybindingStep(raw: TerminalKeybindingStep, index: number): TerminalKeybindingStep {
+  if (raw === null || typeof raw !== 'object') {
+    throw new HelmxError('validation_error', `steps[${index}] must be an object`, 400)
+  }
+  const { kind, value, delayMs } = raw
+  if (kind !== 'key' && kind !== 'text' && kind !== 'delay' && kind !== 'raw') {
+    throw new HelmxError(
+      'validation_error',
+      `steps[${index}].kind must be one of key, text, delay, raw`,
+      400,
+    )
+  }
+  if (typeof value !== 'string') {
+    throw new HelmxError('validation_error', `steps[${index}].value must be a string`, 400)
+  }
+
+  if (kind === 'key') {
+    if (!isAllowedNamedKey(value)) {
+      throw new HelmxError(
+        'validation_error',
+        `steps[${index}].value '${value}' is not in the allowed named-key allowlist`,
+        400,
+        { key: value },
+      )
+    }
+    return { kind: 'key', value }
+  }
+
+  if (kind === 'delay') {
+    if (
+      typeof delayMs !== 'number' ||
+      !Number.isFinite(delayMs) ||
+      !Number.isInteger(delayMs) ||
+      delayMs < 0 ||
+      delayMs > MAX_STEP_DELAY_MS
+    ) {
+      throw new HelmxError(
+        'validation_error',
+        `steps[${index}].delayMs must be an integer between 0 and ${MAX_STEP_DELAY_MS}`,
+        400,
+      )
+    }
+    return { kind: 'delay', value: '', delayMs }
+  }
+
+  // `text` or `raw`
+  if (value.length === 0 || value.length > MAX_STEP_TEXT_LENGTH) {
+    throw new HelmxError(
+      'validation_error',
+      `steps[${index}].value must be 1..${MAX_STEP_TEXT_LENGTH} characters`,
+      400,
+    )
+  }
+  if (value.includes('\0')) {
+    throw new HelmxError('validation_error', `steps[${index}].value must not contain NUL bytes`, 400)
+  }
+  if (delayMs !== undefined) {
+    if (
+      typeof delayMs !== 'number' ||
+      !Number.isFinite(delayMs) ||
+      !Number.isInteger(delayMs) ||
+      delayMs < 0 ||
+      delayMs > MAX_STEP_DELAY_MS
+    ) {
+      throw new HelmxError(
+        'validation_error',
+        `steps[${index}].delayMs must be an integer between 0 and ${MAX_STEP_DELAY_MS}`,
+        400,
+      )
+    }
+    return { kind, value, delayMs }
+  }
+  return { kind, value }
+}
+
+export function validateKeybindingsList(raw: readonly TerminalKeybinding[]): TerminalKeybinding[] {
+  if (!Array.isArray(raw)) {
+    throw new HelmxError('validation_error', 'keybindings must be an array', 400)
+  }
+  if (raw.length > MAX_KEYBINDINGS) {
+    throw new HelmxError(
+      'validation_error',
+      `keybindings exceeds maximum count of ${MAX_KEYBINDINGS}`,
+      400,
+    )
+  }
+
+  const seenIds = new Set<string>()
+  const result: TerminalKeybinding[] = []
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i]
+    if (item === null || typeof item !== 'object') {
+      throw new HelmxError('validation_error', `keybindings[${i}] must be an object`, 400)
+    }
+    if (typeof item.id !== 'string' || !KEYBINDING_ID_PATTERN.test(item.id.trim())) {
+      throw new HelmxError(
+        'validation_error',
+        `Invalid keybinding id '${String(item.id)}'`,
+        400,
+      )
+    }
+    const id = item.id.trim()
+    if (seenIds.has(id)) {
+      throw new HelmxError('validation_error', `Duplicate keybinding id '${id}'`, 400, { id })
+    }
+    seenIds.add(id)
+
+    if (typeof item.label !== 'string') {
+      throw new HelmxError('validation_error', `keybindings[${i}].label must be a string`, 400)
+    }
+    const label = item.label.trim()
+    if (label.length === 0 || label.length > 64 || hasControlChar(label)) {
+      throw new HelmxError(
+        'validation_error',
+        `keybindings[${i}].label must be 1..64 printable characters`,
+        400,
+      )
+    }
+
+    if (!Array.isArray(item.steps) || item.steps.length === 0 || item.steps.length > MAX_KEYBINDING_STEPS) {
+      throw new HelmxError(
+        'validation_error',
+        `keybindings[${i}].steps must contain 1..${MAX_KEYBINDING_STEPS} steps`,
+        400,
+      )
+    }
+    const steps = item.steps.map((s: TerminalKeybindingStep, idx: number) =>
+      validateKeybindingStep(s, idx),
+    )
+    const showInDesktop =
+      typeof item.showInDesktop === 'boolean' ? item.showInDesktop : undefined
+    const builtin = typeof item.builtin === 'boolean' ? item.builtin : undefined
+
+    result.push({
+      id,
+      label,
+      steps,
+      ...(showInDesktop !== undefined ? { showInDesktop } : {}),
+      ...(builtin !== undefined ? { builtin } : {}),
+    })
+  }
+  return result
+}
+
+export function validateMobileToolbarIds(raw: readonly string[]): string[] {
+  if (!Array.isArray(raw)) {
+    throw new HelmxError('validation_error', 'mobileToolbarIds must be an array of strings', 400)
+  }
+  if (raw.length > MAX_MOBILE_TOOLBAR_IDS) {
+    throw new HelmxError(
+      'validation_error',
+      `mobileToolbarIds exceeds maximum count of ${MAX_MOBILE_TOOLBAR_IDS}`,
+      400,
+    )
+  }
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (let i = 0; i < raw.length; i += 1) {
+    const entry = raw[i]
+    if (typeof entry !== 'string' || !MOBILE_TOOLBAR_ID_PATTERN.test(entry.trim())) {
+      throw new HelmxError(
+        'validation_error',
+        `Invalid mobileToolbarIds[${i}] value '${String(entry)}'`,
+        400,
+      )
+    }
+    const id = entry.trim()
+    if (seen.has(id)) continue
+    seen.add(id)
+    result.push(id)
+  }
+  return result
+}
+
+export function applyPreferencesSave(
+  current: TerminalPreferencesDoc | undefined,
+  input: TerminalPreferencesSaveInput,
+  nowMs: number,
+): TerminalPreferencesDoc {
+  const base = normalizePreferencesDoc(current)
+  const keybindings =
+    input.keybindings !== undefined ? validateKeybindingsList(input.keybindings) : base.keybindings
+  const mobileToolbarIds =
+    input.mobileToolbarIds !== undefined
+      ? validateMobileToolbarIds(input.mobileToolbarIds)
+      : base.mobileToolbarIds
+  return {
+    keybindings,
+    mobileToolbarIds,
+    updatedAt: nowMs,
+  }
 }
 
 // ---------------------------------------------------------------------------

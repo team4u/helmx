@@ -27,6 +27,7 @@ import {
   ACTIVE_INTERACTION_BUSY_WINDOW_MS,
   DEFAULT_READ_LINES,
   DEFAULT_TERMINAL_COLS,
+  DEFAULT_TERMINAL_PREFERENCES_DOC,
   DEFAULT_TERMINAL_ROWS,
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_CLIENT_BUFFERED_BYTES,
@@ -35,9 +36,14 @@ import {
   MAX_SEND_TEXT_BYTES,
   MAX_TERMINALS,
   MAX_WAIT_TIMEOUT_MS,
+  PRESET_MODELS_CACHE_TTL_MS,
+  PRESET_MODELS_PROBE_TIMEOUT_MS,
   RESIZE_DEBOUNCE_MS,
+  SCREEN_INSPECT_SETTLE_MS,
+  SCREEN_INSPECT_THROTTLE_MS,
   SEND_DEDUP_MAX_ENTRIES,
   SEND_DEDUP_TTL_MS,
+  SEND_FAST_RECHECK_MS,
   TERMINAL_PLUGIN_ID,
   TERMINAL_SCREEN_ID,
   isAllowedNamedKey,
@@ -46,7 +52,11 @@ import {
   type TerminalCompletionItem,
   type TerminalDetailedRuntime,
   type TerminalIdentityDoc,
+  type TerminalPreferencesDoc,
   type TerminalPreset,
+  type TerminalPresetModelItem,
+  type TerminalPresetModelOption,
+  type TerminalPresetModelsResult,
   type TerminalPresetsDoc,
   type TerminalProbeNodeResult,
   type TerminalReadResult,
@@ -59,23 +69,31 @@ import {
   type TerminalWaitTarget,
 } from './contracts.js'
 import {
+  applyPreferencesSave,
   assertCreateAllowedByScope,
   assertTerminalAccessAllowedByScope,
   deletePresetFromDoc,
   filterTerminalsByScope,
+  injectModelFlagArgs,
   mergePresets,
+  normalizePreferencesDoc,
   savePresetInDoc,
   validateCommandAndArgs,
   validateEnvMap,
+  validateTerminalModel,
   validateTerminalTitle,
   type PresetSaveInput,
+  type TerminalPreferencesSaveInput,
   type TerminalScopeGuardContext,
 } from './presets.js'
 import { TerminalRingBuffer } from './ring-buffer.js'
 import {
   TerminalStateMachine,
   areTerminalSummariesEqual,
+  detectAgentKindFromProcessArgs,
+  isInteractiveShellCommand,
   projectTerminalSummary,
+  sanitizeSignalSummary,
   type StateMachineTimers,
 } from './state-machine.js'
 import {
@@ -114,6 +132,49 @@ const DEFAULT_WAIT_TARGETS: readonly TerminalWaitTarget[] = [
 ]
 const SUBSCRIPTION_NAME = 'helmx_meta'
 const REHYDRATE_DEBOUNCE_MS = 120
+const AGY_MODEL_LINE_REGEX = /^([A-Za-z0-9][A-Za-z0-9._:/@-]{0,127})\t(.+)$/
+
+/**
+ * Parse stdout/output of `agy models` into deduplicated `{ id, label }` items.
+ * Strictly accepts only `<modelId>\t<label>` lines (skipping progress lines such
+ * as `"Fetching available models..."`).
+ */
+export function parseAgyModelsOutput(rawOutput: string): TerminalPresetModelOption[] {
+  const items: TerminalPresetModelOption[] = []
+  const seen = new Set<string>()
+  for (const rawLine of rawOutput.split('\n')) {
+    // Handle carriage-return spinner overwrites if present before a valid model line.
+    const segment = rawLine.includes('\r') ? rawLine.split('\r').pop() ?? '' : rawLine
+    const match = AGY_MODEL_LINE_REGEX.exec(segment)
+    if (!match) continue
+    const id = match[1]!
+    if (seen.has(id)) continue
+    seen.add(id)
+    const label = sanitizeSignalSummary(match[2]) ?? id
+    items.push({ id, label })
+  }
+  return items
+}
+
+/** Merge live CLI-probed models with curated static models, deduplicated by `id`. */
+export function mergePresetModelItems(
+  cliModels: readonly TerminalPresetModelOption[],
+  staticModels: readonly TerminalPresetModelOption[] | undefined,
+): TerminalPresetModelItem[] {
+  const merged: TerminalPresetModelItem[] = []
+  const seen = new Set<string>()
+  for (const m of cliModels) {
+    if (seen.has(m.id)) continue
+    seen.add(m.id)
+    merged.push({ id: m.id, label: m.label, source: 'cli' })
+  }
+  for (const m of staticModels ?? []) {
+    if (seen.has(m.id)) continue
+    seen.add(m.id)
+    merged.push({ id: m.id, label: m.label, source: 'static' })
+  }
+  return merged
+}
 
 // ---------------------------------------------------------------------------
 // Narrow ports (1:1 compatible with EnvFabric OpenPipeProcess & Kernel Channel)
@@ -151,6 +212,13 @@ export interface TerminalNodeDescriptor {
   platform?: string
 }
 
+export interface TerminalEnvExecResult {
+  ok: boolean
+  exitCode: number | null
+  output: string
+  timedOut: boolean
+}
+
 export interface TerminalPipeProvider {
   getNodeInfo(nodeId: string): TerminalNodeDescriptor | undefined
   openPipeProcess(nodeId: string, input: TerminalPipeOpenInput): Promise<TerminalPipeHandle>
@@ -160,6 +228,10 @@ export interface TerminalPipeProvider {
     args: readonly string[],
     options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
   ): Promise<TerminalExecResult>
+  execEnv?(
+    req: { command: string[]; nodeId?: string; cwd?: string; timeoutMs?: number },
+    opts?: { signal?: AbortSignal },
+  ): Promise<TerminalEnvExecResult>
   canonicalizePath?(nodeId: string, targetPath: string): Promise<string>
 }
 
@@ -200,6 +272,8 @@ export interface TerminalActorOptions {
   capabilities: NodeTmuxCapabilities
   provider: TerminalPipeProvider
   debounceMs?: number
+  pendingIdleMs?: number
+  sendGraceMs?: number
   silenceMs?: number
   resizeDebounceMs?: number
   timers?: Partial<StateMachineTimers>
@@ -222,6 +296,7 @@ export class TerminalActor {
   #pipe: TerminalPipeHandle | undefined
   #parser: TmuxControlParser | undefined
   #paneId: string | undefined
+  #panePid: number | undefined
   #seq = 0
   #cols = DEFAULT_TERMINAL_COLS
   #rows = DEFAULT_TERMINAL_ROWS
@@ -235,6 +310,15 @@ export class TerminalActor {
   #reconnectAttempt = 0
   #stateListeners = new Set<() => void>()
 
+  #outputDirtyForInspect = false
+  #lastScreenInspectAt = 0
+  #screenInspectInFlight = false
+  #screenInspectThrottleTimer: ReturnType<typeof setTimeout> | undefined
+  #screenInspectSettleTimer: ReturnType<typeof setTimeout> | undefined
+  #sendRecheckTimer: ReturnType<typeof setTimeout> | undefined
+  #runtimeProbeSeq = 0
+  #lastProbedForeground: string | undefined
+
   constructor(options: TerminalActorOptions) {
     this.#session = { ...options.session }
     this.#capabilities = options.capabilities
@@ -245,9 +329,13 @@ export class TerminalActor {
     this.#onClientCountChange = options.onClientCountChange
 
     this.#stateMachine = new TerminalStateMachine({
+      presetId: options.session.presetId,
+      presetCommand: options.session.command ?? options.preset?.command,
       statusStrategy: options.preset?.statusStrategy ?? 'shell',
       blockedPatterns: options.preset?.blockedPatterns,
       debounceMs: options.debounceMs,
+      pendingIdleMs: options.pendingIdleMs,
+      sendGraceMs: options.sendGraceMs,
       silenceMs: options.silenceMs,
       timers: options.timers,
       getTailLines: (count) => this.#ringBuffer.getTailLines(count),
@@ -289,6 +377,10 @@ export class TerminalActor {
 
   get lastHumanInteractionAt(): number {
     return this.#lastHumanInteractionAt
+  }
+
+  isInSendGrace(): boolean {
+    return this.#stateMachine.isInSendGrace()
   }
 
   getDetailedRuntime(): TerminalDetailedRuntime {
@@ -381,7 +473,11 @@ export class TerminalActor {
         if (event.name !== SUBSCRIPTION_NAME) return
         const parsed = parseSubscriptionMetadata(event.value)
         if (parsed !== undefined) {
+          const prevFg = this.#stateMachine.snapshot.foregroundCommand
           this.#stateMachine.onTmuxMetadata(parsed)
+          if (parsed.foregroundCommand !== prevFg) {
+            this.#handleForegroundTransition(parsed.foregroundCommand)
+          }
         }
       },
       onPause: (paneId) => {
@@ -491,6 +587,8 @@ export class TerminalActor {
    */
   detach(): void {
     this.#clearReconnectTimer()
+    this.#clearInspectTimers()
+    this.#runtimeProbeSeq += 1
     if (this.#resizeTimer !== undefined) {
       clearTimeout(this.#resizeTimer)
       this.#resizeTimer = undefined
@@ -614,8 +712,10 @@ export class TerminalActor {
     const meta = parseHydrationQueryOutput(line)
     if (meta === undefined) return
     if (meta.paneId.length > 0) this.#paneId = meta.paneId
+    if (meta.panePid !== undefined) this.#panePid = meta.panePid
     this.#cols = meta.cols
     this.#rows = meta.rows
+    const prevFg = this.#stateMachine.snapshot.foregroundCommand
     this.#stateMachine.onTmuxMetadata({
       foregroundCommand: meta.foregroundCommand,
       paneTitle: meta.paneTitle,
@@ -623,6 +723,14 @@ export class TerminalActor {
       exitCode: meta.exitCode,
       hookStateRaw: meta.hookStateRaw,
     })
+    if (!meta.paneDead) {
+      if (meta.foregroundCommand !== prevFg) {
+        this.#handleForegroundTransition(meta.foregroundCommand)
+      }
+      if (this.#stateMachine.activeAgentKind !== null) {
+        await this.#inspectScreen().catch(() => undefined)
+      }
+    }
     this.#stateMachine.flushPendingTransition()
   }
 
@@ -738,13 +846,25 @@ export class TerminalActor {
 
     if (commands.length === 0) return
 
+    const textHasEnter =
+      input.text !== undefined &&
+      (typeof input.text === 'string'
+        ? input.text.includes('\r') || input.text.includes('\n')
+        : input.text.includes(0x0d) || input.text.includes(0x0a))
+    const keysHasEnter = input.keys?.includes('Enter') === true
+    const submitted = input.enter === true || keysHasEnter || textHasEnter
+
     if (input.humanInteraction) {
       this.#lastHumanInteractionAt = this.#now()
     }
-    this.#stateMachine.onUserInput()
+    this.#stateMachine.onUserInput({ submitted })
 
     for (const cmd of commands) {
       await this.#sendControlCommand(cmd)
+    }
+
+    if (submitted) {
+      this.#scheduleSendFastRecheck()
     }
   }
 
@@ -802,6 +922,7 @@ export class TerminalActor {
 
     this.#ringBuffer.append(data)
     this.#stateMachine.onOutputBytes(data)
+    this.#scheduleThrottledScreenInspect()
 
     for (const client of this.#clients.values()) {
       if (client.closed) continue
@@ -853,6 +974,7 @@ export class TerminalActor {
         if (client.closed || client.phase !== 'hydrating') return
         const meta = parseHydrationQueryOutput(metaRes.lines[0] ?? '')
         if (meta?.paneId && meta.paneId.length > 0) this.#paneId = meta.paneId
+        if (meta?.panePid !== undefined) this.#panePid = meta.panePid
         const alternateOn = meta?.alternateOn ?? false
         const cols = meta?.cols ?? this.#cols
         const rows = meta?.rows ?? this.#rows
@@ -1083,6 +1205,145 @@ export class TerminalActor {
       listener()
     }
   }
+
+  #clearInspectTimers(): void {
+    this.#outputDirtyForInspect = false
+    if (this.#screenInspectThrottleTimer !== undefined) {
+      clearTimeout(this.#screenInspectThrottleTimer)
+      this.#screenInspectThrottleTimer = undefined
+    }
+    if (this.#screenInspectSettleTimer !== undefined) {
+      clearTimeout(this.#screenInspectSettleTimer)
+      this.#screenInspectSettleTimer = undefined
+    }
+    if (this.#sendRecheckTimer !== undefined) {
+      clearTimeout(this.#sendRecheckTimer)
+      this.#sendRecheckTimer = undefined
+    }
+  }
+
+  #shouldInspectScreen(): boolean {
+    if (this.#disposed || this.#pipe === undefined) return false
+    if (this.#stateMachine.snapshot.processState !== 'running') return false
+    if (this.#stateMachine.activeAgentKind !== null) return true
+    const fg = this.#stateMachine.snapshot.foregroundCommand
+    return fg !== undefined && fg.trim().length > 0 && !isInteractiveShellCommand(fg)
+  }
+
+  /**
+   * Event-driven throttled screen inspection:
+   * runs ONLY when `%output` has arrived (throttled ~500ms during continuous
+   * output + one final capture ~800ms after output settles; zero polling when quiet).
+   */
+  #scheduleThrottledScreenInspect(): void {
+    if (!this.#shouldInspectScreen()) return
+    this.#outputDirtyForInspect = true
+
+    if (this.#screenInspectThrottleTimer === undefined && !this.#screenInspectInFlight) {
+      const elapsed = this.#now() - this.#lastScreenInspectAt
+      const delay = elapsed >= SCREEN_INSPECT_THROTTLE_MS ? 20 : SCREEN_INSPECT_THROTTLE_MS - elapsed
+      this.#screenInspectThrottleTimer = setTimeout(() => {
+        this.#screenInspectThrottleTimer = undefined
+        if (this.#outputDirtyForInspect && this.#shouldInspectScreen()) {
+          void this.#inspectScreen().catch(() => undefined)
+        }
+      }, delay)
+      this.#screenInspectThrottleTimer.unref?.()
+    }
+
+    if (this.#screenInspectSettleTimer !== undefined) {
+      clearTimeout(this.#screenInspectSettleTimer)
+    }
+    this.#screenInspectSettleTimer = setTimeout(() => {
+      this.#screenInspectSettleTimer = undefined
+      if (this.#shouldInspectScreen()) {
+        void this.#inspectScreen().catch(() => undefined)
+      }
+    }, SCREEN_INSPECT_SETTLE_MS)
+    this.#screenInspectSettleTimer.unref?.()
+  }
+
+  #scheduleSendFastRecheck(): void {
+    if (this.#disposed || this.#pipe === undefined) return
+    if (this.#sendRecheckTimer !== undefined) {
+      clearTimeout(this.#sendRecheckTimer)
+    }
+    this.#sendRecheckTimer = setTimeout(() => {
+      this.#sendRecheckTimer = undefined
+      if (this.#disposed || this.#pipe === undefined) return
+      void this.refreshMetadata().catch(() => undefined)
+    }, SEND_FAST_RECHECK_MS)
+    this.#sendRecheckTimer.unref?.()
+  }
+
+  async #inspectScreen(): Promise<void> {
+    if (this.#disposed || this.#pipe === undefined || this.#screenInspectInFlight) return
+    if (this.#stateMachine.snapshot.processState !== 'running') return
+    this.#screenInspectInFlight = true
+    this.#outputDirtyForInspect = false
+    this.#lastScreenInspectAt = this.#now()
+    const target = this.#paneId ?? this.#session.tmuxSessionName
+    try {
+      const res = await this.#sendControlCommand(
+        buildControlCapturePaneCommand(target, { ansi: false, startLine: -20 }),
+      )
+      if (!this.#disposed) {
+        this.#stateMachine.onScreenCapture(res.lines)
+      }
+    } finally {
+      this.#screenInspectInFlight = false
+    }
+  }
+
+  #handleForegroundTransition(nextFg: string): void {
+    const trimmed = nextFg.trim()
+    if (trimmed.length === 0 || isInteractiveShellCommand(trimmed)) {
+      this.#lastProbedForeground = undefined
+      this.#runtimeProbeSeq += 1
+      return
+    }
+    if (this.#stateMachine.activeAgentKind !== null) {
+      void this.#inspectScreen().catch(() => undefined)
+      return
+    }
+    if (this.#lastProbedForeground === trimmed) return
+    this.#lastProbedForeground = trimmed
+    const seq = ++this.#runtimeProbeSeq
+    void this.#probeRuntimeAgent(seq, trimmed)
+  }
+
+  async #probeRuntimeAgent(seq: number, expectedFg: string): Promise<void> {
+    if (this.#disposed || this.#pipe === undefined) return
+    const pid = this.#panePid
+    if (pid !== undefined) {
+      const node = this.#provider.getNodeInfo(this.#session.nodeId)
+      if (node?.online) {
+        try {
+          const res = await this.#provider.exec(
+            this.#session.nodeId,
+            'ps',
+            ['-o', 'args=', '--ppid', String(pid)],
+            { timeoutMs: 3_000 },
+          )
+          if (this.#disposed || seq !== this.#runtimeProbeSeq) return
+          if (this.#stateMachine.snapshot.foregroundCommand?.trim() !== expectedFg) return
+          if (res.exitCode === 0 && res.stdout.trim().length > 0) {
+            const detected = detectAgentKindFromProcessArgs(res.stdout)
+            if (detected !== null) {
+              this.#stateMachine.setDetectedRuntimeAgent(detected)
+              await this.#inspectScreen().catch(() => undefined)
+              return
+            }
+          }
+        } catch {
+          // Fall through cleanly to screen/OSC signature check.
+        }
+      }
+    }
+    if (this.#disposed || seq !== this.#runtimeProbeSeq) return
+    if (this.#stateMachine.snapshot.foregroundCommand?.trim() !== expectedFg) return
+    await this.#inspectScreen().catch(() => undefined)
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1151,7 +1412,10 @@ export interface TerminalManagerOptions {
   sessionsDoc: TerminalDocStore<TerminalSessionsDoc>
   presetsDoc: TerminalDocStore<TerminalPresetsDoc>
   summaryDoc: TerminalDocStore<TerminalSummaryDoc>
+  preferencesDoc?: TerminalDocStore<TerminalPreferencesDoc>
   debounceMs?: number
+  pendingIdleMs?: number
+  sendGraceMs?: number
   silenceMs?: number
   resizeDebounceMs?: number
   timers?: Partial<StateMachineTimers>
@@ -1168,6 +1432,7 @@ export interface CreateTerminalInput {
   env?: Record<string, string>
   cols?: number
   rows?: number
+  model?: string
   requestId?: string
   conversationId?: number
 }
@@ -1209,7 +1474,10 @@ export class TerminalManager {
   readonly #sessionsDoc: TerminalDocStore<TerminalSessionsDoc>
   readonly #presetsDoc: TerminalDocStore<TerminalPresetsDoc>
   readonly #summaryDoc: TerminalDocStore<TerminalSummaryDoc>
+  readonly #preferencesDoc: TerminalDocStore<TerminalPreferencesDoc>
   readonly #debounceMs?: number
+  readonly #pendingIdleMs?: number
+  readonly #sendGraceMs?: number
   readonly #silenceMs?: number
   readonly #resizeDebounceMs?: number
   readonly #timers?: Partial<StateMachineTimers>
@@ -1218,6 +1486,14 @@ export class TerminalManager {
 
   readonly #actors = new Map<string, TerminalActor>()
   readonly #probeCache = new Map<string, NodeTmuxCapabilities>()
+  readonly #modelProbeCache = new Map<
+    string,
+    { items: TerminalPresetModelItem[]; expiresAt: number }
+  >()
+  readonly #modelProbeInFlight = new Map<
+    string,
+    Promise<{ items: TerminalPresetModelItem[]; probed: boolean; probeReason?: string }>
+  >()
   readonly #activeWaits = new Map<string, ActiveWaitRecord>()
   readonly #sendDedup: SendDedupCache
   readonly #locks = createKeyedQueue<string>()
@@ -1234,7 +1510,19 @@ export class TerminalManager {
     this.#sessionsDoc = options.sessionsDoc
     this.#presetsDoc = options.presetsDoc
     this.#summaryDoc = options.summaryDoc
+    let fallbackPrefs: TerminalPreferencesDoc = normalizePreferencesDoc(
+      DEFAULT_TERMINAL_PREFERENCES_DOC,
+    )
+    this.#preferencesDoc = options.preferencesDoc ?? {
+      get: () => fallbackPrefs,
+      set: (v) => {
+        fallbackPrefs = v
+      },
+      flush: async () => undefined,
+    }
     this.#debounceMs = options.debounceMs
+    this.#pendingIdleMs = options.pendingIdleMs
+    this.#sendGraceMs = options.sendGraceMs
     this.#silenceMs = options.silenceMs
     this.#resizeDebounceMs = options.resizeDebounceMs
     this.#timers = options.timers
@@ -1276,6 +1564,11 @@ export class TerminalManager {
   /** Handle `node.changed` events (cache invalidation + offline marking + reconcile). */
   async onNodeChanged(nodeId: string, online: boolean): Promise<void> {
     this.#probeCache.delete(nodeId)
+    for (const key of [...this.#modelProbeCache.keys()]) {
+      if (key.startsWith(`${nodeId}:`)) {
+        this.#modelProbeCache.delete(key)
+      }
+    }
     if (!online) {
       for (const actor of this.#actors.values()) {
         if (actor.session.nodeId === nodeId) {
@@ -1456,6 +1749,19 @@ export class TerminalManager {
         input.command ?? preset.command,
         input.args ?? preset.args,
       )
+      let selectedModel: string | undefined
+      if (input.model !== undefined) {
+        selectedModel = validateTerminalModel(input.model)
+        if (!preset.modelFlag) {
+          throw new HelmxError(
+            'validation_error',
+            `Preset '${preset.id}' does not support model selection (no modelFlag configured)`,
+            400,
+            { presetId: preset.id, model: selectedModel },
+          )
+        }
+        validatedCmd.args = injectModelFlagArgs(validatedCmd.args, preset.modelFlag, selectedModel)
+      }
       const mergedEnv = validateEnvMap({
         ...(preset.env ?? {}),
         ...(input.env ?? {}),
@@ -1549,6 +1855,7 @@ export class TerminalManager {
         ...(validatedCmd.command !== undefined ? { command: validatedCmd.command } : {}),
         ...(validatedCmd.args !== undefined ? { args: validatedCmd.args } : {}),
         ...(mergedEnv !== undefined && Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
+        ...(selectedModel !== undefined ? { model: selectedModel } : {}),
       }
 
       await this.#mutateSessions((current) => [...current, session])
@@ -1716,7 +2023,9 @@ export class TerminalManager {
       if (targets.has('needs_attention') && rt.agentSignal.kind === 'needs_attention') {
         return 'needs_attention'
       }
-      if (targets.has('idle_hint') && rt.agentSignal.kind === 'idle_hint') return 'idle_hint'
+      if (targets.has('idle_hint') && rt.agentSignal.kind === 'idle_hint' && !actor.isInSendGrace()) {
+        return 'idle_hint'
+      }
       return undefined
     }
 
@@ -2053,6 +2362,196 @@ export class TerminalManager {
     }
   }
 
+  /** 14. `preset_models`: return curated static models plus safe hardcoded `agy models` live probe. */
+  async presetModels(
+    input: { presetId: string; nodeId?: string; refresh?: boolean },
+    scope?: TerminalScopeGuardContext,
+  ): Promise<TerminalPresetModelsResult> {
+    const presetId = input.presetId.trim()
+    const preset = this.presetsList().items.find((p) => p.id === presetId)
+    if (!preset) {
+      throw new HelmxError('not_found', `Terminal preset '${presetId}' not found`, 404, {
+        presetId,
+      })
+    }
+
+    const targetNodeId = input.nodeId?.trim() || 'local'
+    if (
+      scope?.restricted === true &&
+      scope.conversationNodeId !== undefined &&
+      targetNodeId !== scope.conversationNodeId
+    ) {
+      throw new HelmxError(
+        'path_outside_workspace',
+        `path_outside_workspace: probing models on node '${targetNodeId}' is outside conversation node '${scope.conversationNodeId}'`,
+        403,
+        { nodeId: targetNodeId, conversationNodeId: scope.conversationNodeId },
+      )
+    }
+
+    if (!preset.modelFlag) {
+      return {
+        presetId: preset.id,
+        supported: false,
+        probed: false,
+        items: [],
+      }
+    }
+
+    const staticItems: TerminalPresetModelItem[] = (preset.models ?? []).map((m) => ({
+      id: m.id,
+      label: m.label,
+      source: 'static',
+    }))
+    const baseMeta = {
+      presetId: preset.id,
+      supported: true,
+      modelFlag: preset.modelFlag,
+      ...(preset.defaultModel !== undefined ? { defaultModel: preset.defaultModel } : {}),
+    }
+
+    // Hardcoded safe probe ONLY for un-overridden built-in `agy` preset.
+    const canProbeAgy = preset.id === 'agy' && preset.command === 'agy'
+    if (!canProbeAgy) {
+      return {
+        ...baseMeta,
+        probed: false,
+        items: staticItems,
+      }
+    }
+
+    const node = this.#provider.getNodeInfo(targetNodeId)
+    if (!node || !node.online) {
+      return {
+        ...baseMeta,
+        probed: false,
+        probeReason: 'node_offline',
+        items: staticItems,
+      }
+    }
+
+    const cacheKey = `${targetNodeId}:${preset.id}`
+    if (input.refresh !== true) {
+      const cached = this.#modelProbeCache.get(cacheKey)
+      if (cached !== undefined && cached.expiresAt > this.#now()) {
+        return {
+          ...baseMeta,
+          probed: true,
+          items: cached.items.map((item) => ({ ...item })),
+        }
+      }
+    }
+
+    let inFlight = this.#modelProbeInFlight.get(cacheKey)
+    if (inFlight === undefined) {
+      inFlight = this.#runAgyModelsProbe(targetNodeId, preset.models, cacheKey).finally(() => {
+        if (this.#modelProbeInFlight.get(cacheKey) === inFlight) {
+          this.#modelProbeInFlight.delete(cacheKey)
+        }
+      })
+      this.#modelProbeInFlight.set(cacheKey, inFlight)
+    }
+
+    const result = await inFlight
+    return {
+      ...baseMeta,
+      probed: result.probed,
+      ...(result.probeReason !== undefined ? { probeReason: result.probeReason } : {}),
+      items: result.items.map((item) => ({ ...item })),
+    }
+  }
+
+  async #runAgyModelsProbe(
+    nodeId: string,
+    staticModels: readonly TerminalPresetModelOption[] | undefined,
+    cacheKey: string,
+  ): Promise<{ items: TerminalPresetModelItem[]; probed: boolean; probeReason?: string }> {
+    const staticItems: TerminalPresetModelItem[] = (staticModels ?? []).map((m) => ({
+      id: m.id,
+      label: m.label,
+      source: 'static',
+    }))
+
+    if (!this.#provider.execEnv) {
+      return { items: staticItems, probed: false, probeReason: 'exec_env_unavailable' }
+    }
+    if (this.#stopped || this.#stopController.signal.aborted) {
+      return { items: staticItems, probed: false, probeReason: 'plugin_stopped' }
+    }
+
+    try {
+      const res = await this.#provider.execEnv(
+        {
+          command: ['agy', 'models'],
+          nodeId,
+          timeoutMs: PRESET_MODELS_PROBE_TIMEOUT_MS,
+        },
+        { signal: this.#stopController.signal },
+      )
+      if (this.#stopped || this.#stopController.signal.aborted) {
+        return { items: staticItems, probed: false, probeReason: 'plugin_stopped' }
+      }
+      if (res.timedOut) {
+        return { items: staticItems, probed: false, probeReason: 'timeout' }
+      }
+      if (!res.ok || (res.exitCode !== null && res.exitCode !== 0)) {
+        const lowerOut = res.output.toLowerCase()
+        const reason =
+          res.exitCode === 127 ||
+          lowerOut.includes('enoent') ||
+          lowerOut.includes('not found') ||
+          lowerOut.includes('no such file')
+            ? 'command_not_found'
+            : `exit_${res.exitCode ?? 'error'}`
+        return { items: staticItems, probed: false, probeReason: reason }
+      }
+      const parsed = parseAgyModelsOutput(res.output)
+      if (parsed.length === 0) {
+        return { items: staticItems, probed: false, probeReason: 'empty_output' }
+      }
+      const merged = mergePresetModelItems(parsed, staticModels)
+      this.#modelProbeCache.set(cacheKey, {
+        items: merged,
+        expiresAt: this.#now() + PRESET_MODELS_CACHE_TTL_MS,
+      })
+      return { items: merged, probed: true }
+    } catch (err) {
+      if (err instanceof HelmxError) {
+        return { items: staticItems, probed: false, probeReason: err.code }
+      }
+      const msg = errorMessageOf(err).toLowerCase()
+      const reason =
+        msg.includes('abort')
+          ? 'aborted'
+          : msg.includes('enoent') || msg.includes('not found')
+            ? 'command_not_found'
+            : 'probe_failed'
+      return { items: staticItems, probed: false, probeReason: reason }
+    }
+  }
+
+  /** Look up an open terminal session with `Profile.restrictToCwd` enforcement (for workspace file listing). */
+  getOpenSession(id: string, scope?: TerminalScopeGuardContext): TerminalSession {
+    const session = this.#requireOpenSession(id)
+    assertTerminalAccessAllowedByScope(scope, session)
+    return session
+  }
+
+  /** 16. `preferences_get` */
+  preferencesGet(): TerminalPreferencesDoc {
+    return normalizePreferencesDoc(this.#preferencesDoc.get())
+  }
+
+  /** 17. `preferences_save` */
+  async preferencesSave(input: TerminalPreferencesSaveInput): Promise<TerminalPreferencesDoc> {
+    return this.#locks.enqueue('__preferences_doc__', async () => {
+      const next = applyPreferencesSave(this.#preferencesDoc.get(), input, this.#now())
+      this.#preferencesDoc.set(next)
+      await this.#preferencesDoc.flush()
+      return normalizePreferencesDoc(next)
+    })
+  }
+
   // -------------------------------------------------------------------------
   // Reconcile, nodeBusyReason, inUse, and deterministic 5-step stop()
   // -------------------------------------------------------------------------
@@ -2248,10 +2747,16 @@ export class TerminalManager {
       }
     }
     this.#sendDedup.clear()
+    this.#modelProbeCache.clear()
+    this.#modelProbeInFlight.clear()
     await this.#locks.drain()
 
     // Step 5: flush durable docs.
-    await Promise.all([this.#sessionsDoc.flush(), this.#presetsDoc.flush()])
+    await Promise.all([
+      this.#sessionsDoc.flush(),
+      this.#presetsDoc.flush(),
+      this.#preferencesDoc.flush(),
+    ])
   }
 
   // -------------------------------------------------------------------------
@@ -2318,6 +2823,8 @@ export class TerminalManager {
       capabilities: fallbackCaps,
       provider: this.#provider,
       debounceMs: this.#debounceMs,
+      pendingIdleMs: this.#pendingIdleMs,
+      sendGraceMs: this.#sendGraceMs,
       silenceMs: this.#silenceMs,
       resizeDebounceMs: this.#resizeDebounceMs,
       timers: this.#timers,
