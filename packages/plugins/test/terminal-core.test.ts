@@ -31,23 +31,34 @@ import {
   COMPLETE_TERMINALS_OUTPUT_SCHEMA,
   CREATE_INPUT_SCHEMA,
   CREATE_OUTPUT_SCHEMA,
+  DEFAULT_BRACKETED_ENTER_DELAY_MS,
   DEFAULT_MOBILE_TOOLBAR_IDS,
   DEFAULT_TERMINAL_KEYBINDINGS,
   DEFAULT_TERMINAL_PREFERENCES_DOC,
+  DEFAULT_TMUX_HISTORY_LIMIT,
   DEFAULT_WAIT_TIMEOUT_MS,
   LIST_INPUT_SCHEMA,
   LIST_OUTPUT_SCHEMA,
   LIST_WORKSPACE_FILES_INPUT_SCHEMA,
   LIST_WORKSPACE_FILES_OUTPUT_SCHEMA,
+  MAX_ENTER_DELAY_MS,
   MAX_KEYBINDINGS,
   MAX_KEYBINDING_STEPS,
   MAX_MOBILE_TOOLBAR_IDS,
   MAX_PRESETS,
+  MAX_READ_CONTEXT_LINES,
+  MAX_READ_GREP_LENGTH,
   MAX_READ_LINES,
+  MAX_READ_OFFSET,
+  MAX_SEND_STEPS,
+  MAX_SEND_STEPS_TOTAL_DELAY_MS,
+  MAX_SEND_STEP_TEXT_BYTES,
   MAX_SEND_TEXT_BYTES,
   MAX_STEP_DELAY_MS,
   MAX_STEP_TEXT_LENGTH,
   MAX_TERMINALS,
+  MAX_WAIT_MATCHED_LINE_LENGTH,
+  MAX_WAIT_MATCH_TEXT_LENGTH,
   MAX_WAIT_TIMEOUT_MS,
   MODEL_ID_PATTERN,
   PREFERENCES_GET_INPUT_SCHEMA,
@@ -121,6 +132,7 @@ import {
   sanitizeSignalSummary,
 } from '../src/terminal/state-machine.js'
 import {
+  buildControlCapturePaneCommand,
   buildControlSendLiteralCommands,
   buildControlSendNamedKeyCommand,
   buildHookStateSetArgs,
@@ -128,7 +140,9 @@ import {
   buildProbeCommandArgs,
   parseProbeOutput,
   parseTmuxVersion,
+  sanitizeBracketedPasteText,
   tmuxSocketName,
+  wrapBracketedPaste,
 } from '../src/terminal/tmux-commands.js'
 import {
   ByteLineFramer,
@@ -406,9 +420,20 @@ describe('builtin:terminal contracts & schemas', () => {
     assert.equal(MAX_TERMINALS, 100)
     assert.equal(MAX_PRESETS, 50)
     assert.equal(MAX_SEND_TEXT_BYTES, 65_536)
+    assert.equal(MAX_SEND_STEPS, 32)
+    assert.equal(MAX_SEND_STEP_TEXT_BYTES, 4096)
+    assert.equal(MAX_SEND_STEPS_TOTAL_DELAY_MS, 30_000)
+    assert.equal(MAX_ENTER_DELAY_MS, 5_000)
+    assert.equal(DEFAULT_BRACKETED_ENTER_DELAY_MS, 40)
+    assert.equal(DEFAULT_TMUX_HISTORY_LIMIT, 10_000)
     assert.equal(MAX_READ_LINES, 500)
+    assert.equal(MAX_READ_OFFSET, 50_000)
+    assert.equal(MAX_READ_GREP_LENGTH, 256)
+    assert.equal(MAX_READ_CONTEXT_LINES, 10)
     assert.equal(DEFAULT_WAIT_TIMEOUT_MS, 60_000)
     assert.equal(MAX_WAIT_TIMEOUT_MS, 300_000)
+    assert.equal(MAX_WAIT_MATCH_TEXT_LENGTH, 256)
+    assert.equal(MAX_WAIT_MATCHED_LINE_LENGTH, 240)
     assert.equal(MAX_KEYBINDINGS, 64)
     assert.equal(MAX_KEYBINDING_STEPS, 32)
     assert.equal(MAX_MOBILE_TOOLBAR_IDS, 32)
@@ -623,10 +648,36 @@ describe('builtin:terminal tmux-commands & capability probe', () => {
       args: ['--model', 'gemini; echo pwn'],
     })
     assert.deepEqual(argv.slice(0, 4), ['-L', 'helmx-a1b2c3d4e5f6', '-f', '/dev/null'])
+    // Must configure remain-on-exit and history-limit 10000 before new-session.
+    const newSessionIdx = argv.indexOf('new-session')
+    const historyLimitIdx = argv.indexOf('history-limit')
+    assert.ok(newSessionIdx > 0, 'new-session must be present')
+    assert.ok(historyLimitIdx > 0 && historyLimitIdx < newSessionIdx, 'history-limit must precede new-session')
+    assert.equal(argv[historyLimitIdx + 1], '10000')
+    assert.equal(argv[historyLimitIdx - 1], '-g')
+    assert.equal(argv[historyLimitIdx - 2], 'set-option')
     assert.ok(argv.includes('--'))
     const sepIdx = argv.indexOf('--')
     assert.deepEqual(argv.slice(sepIdx), ['--', 'agy', '--model', 'gemini; echo pwn'])
     assert.ok(!argv.includes('-c') || argv[argv.indexOf('-c') + 1] === '/workspace/my app')
+
+    // Full-history capture-pane syntax (-S - -E -) & bracketed-paste sanitizer
+    assert.equal(
+      buildControlCapturePaneCommand('%0', { ansi: false, startLine: '-', endLine: '-' }),
+      'capture-pane -p -S - -E - -t %0',
+    )
+    assert.equal(
+      buildControlCapturePaneCommand('%0', { ansi: true, startLine: '-', endLine: '-' }),
+      'capture-pane -p -e -S - -E - -t %0',
+    )
+    assert.equal(
+      sanitizeBracketedPasteText('a\x1b[201~b\x9bc\x00d\te\r\nf\rg\x7fh'),
+      'a[201~bcd\te\nf\ngh',
+    )
+    assert.equal(
+      wrapBracketedPaste('line1\x1b[201~\nline2'),
+      '\x1b[200~line1[201~\nline2\x1b[201~',
+    )
 
     const hookArgs = buildHookStateSetArgs({
       socketName: 'helmx-a1b2c3d4e5f6',
@@ -2238,6 +2289,417 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
 
     await manager.stop()
   })
+
+  it('supports read deterministic pagination, linear grep with contextLines, alternateScreen honesty, and 409 node_offline on offline history/grep', TEST_TIMEOUT, async () => {
+    let nodeOnline = true
+    let alternateOn = false
+    let cmdSeq = 1
+    let capturedLines: string[] = Array.from({ length: 30 }, (_, idx) => {
+      if (idx === 4) return '\x1b[31mERROR_ALPHA\x1b[0m a.*(b+)+ literal'
+      if (idx === 5) return 'context-adjacent-line'
+      if (idx === 15) return 'Error_Alpha second match'
+      if (idx === 25) return 'ERROR_ALPHA third match'
+      return `line-${idx + 1}`
+    })
+
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: (id) => (id === 'local' ? { id: 'local', online: nodeOnline, platform: 'linux' } : undefined),
+      async openPipeProcess() {
+        return new FakePipeHandle((cmdLine, pipe) => {
+          const n = cmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t${alternateOn ? '1' : '0'}\t0\t0\t1\t120\t32\t0\t\tbash\tshell\t\n%end 1700000000 ${n} 1\n`,
+            )
+          } else if (cmdLine.startsWith('capture-pane')) {
+            const ansi = cmdLine.includes(' -e ')
+            const out = capturedLines.map((l) => (ansi ? l : stripAnsiAndControl(l, false)))
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n${out.join('\n')}\n\n\n%end 1700000000 ${n} 1\n`)
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+      },
+      async exec(_nodeId, command, args) {
+        if (command === '/bin/sh') {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\nCAP_SUBSCRIPTION=0\nCAP_PAUSE_AFTER=0\nCAP_SEND_KEYS_HEX=1\n',
+          }
+        }
+        if (command === 'tmux' && args.includes('new-session')) {
+          return { exitCode: 0, stderr: '', stdout: '%0\n' }
+        }
+        return { exitCode: 0, stderr: '', stdout: '' }
+      },
+    }
+
+    const manager = new TerminalManager({
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
+      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+    })
+    await manager.start()
+
+    const created = await manager.create({ nodeId: 'local', cwd: '/work', presetId: 'shell' })
+    const termId = created.item.id
+
+    // Page 1: bottom 10 lines of 30
+    const p1 = await manager.read({ id: termId, lines: 10, offset: 0 })
+    assert.equal(p1.source, 'live_tmux')
+    assert.equal(p1.totalLines, 30)
+    assert.equal(p1.lines, 10)
+    assert.equal(p1.offset, 0)
+    assert.equal(p1.hasMore, true)
+    assert.equal(p1.truncated, true)
+    assert.equal(p1.alternateScreen, false)
+    assert.equal(p1.content.split('\n')[0], 'line-21')
+    assert.equal(p1.content.split('\n')[9], 'line-30')
+
+    // Page 2: skip 20 from bottom -> top 10 lines (hasMore === false)
+    const p2 = await manager.read({ id: termId, lines: 10, offset: 20 })
+    assert.equal(p2.lines, 10)
+    assert.equal(p2.offset, 20)
+    assert.equal(p2.hasMore, false)
+    assert.equal(p2.truncated, true)
+    assert.equal(p2.content.split('\n')[0], 'line-1')
+
+    // alternateScreen honesty from live tmux #{alternate_on}
+    alternateOn = true
+    const altRead = await manager.read({ id: termId, lines: 5 })
+    assert.equal(altRead.alternateScreen, true)
+    alternateOn = false
+
+    // Linear case-insensitive grep with contextLines=1 & non-adjacent `---` separators
+    const grepInsensitive = await manager.read({
+      id: termId,
+      grep: 'error_alpha',
+      contextLines: 1,
+      lines: 100,
+    })
+    assert.equal(grepInsensitive.matchCount, 3)
+    assert.ok(grepInsensitive.content.includes('L5: ERROR_ALPHA a.*(b+)+ literal'))
+    assert.ok(grepInsensitive.content.includes('L16: Error_Alpha second match'))
+    assert.ok(grepInsensitive.content.includes('L26: ERROR_ALPHA third match'))
+    assert.equal(grepInsensitive.content.split('\n').filter((l) => l === '---').length, 2)
+
+    // Case-sensitive grep + ANSI stripping when ansi: true + regex metachars treated literally (no RegExp)
+    const grepSensitive = await manager.read({
+      id: termId,
+      grep: 'ERROR_ALPHA',
+      caseSensitive: true,
+      ansi: true,
+      contextLines: 0,
+    })
+    assert.equal(grepSensitive.matchCount, 2)
+    assert.ok(grepSensitive.content.includes('\x1b[31mERROR_ALPHA\x1b[0m'))
+
+    const grepLiteralMeta = await manager.read({
+      id: termId,
+      grep: 'a.*(b+)+',
+      contextLines: 0,
+    })
+    assert.equal(grepLiteralMeta.matchCount, 1)
+    assert.equal(grepLiteralMeta.content, 'L5: ERROR_ALPHA a.*(b+)+ literal')
+
+    // Pagination over grep excerpts
+    const grepPage = await manager.read({
+      id: termId,
+      grep: 'error_alpha',
+      contextLines: 0,
+      lines: 1,
+      offset: 1,
+    })
+    assert.equal(grepPage.matchCount, 3)
+    assert.equal(grepPage.totalLines, 5) // 3 matches + 2 separators
+    assert.equal(grepPage.lines, 1)
+    assert.equal(grepPage.hasMore, true)
+
+    // Line scan clamping at 4096 chars (linear O(N) bound)
+    capturedLines = ['x'.repeat(4100) + 'LATE_NEEDLE', 'EARLY_NEEDLE']
+    const clampedGrep = await manager.read({ id: termId, grep: 'LATE_NEEDLE', contextLines: 0 })
+    assert.equal(clampedGrep.matchCount, 0)
+    assert.equal(clampedGrep.totalLines, 0)
+
+    // Offline honesty: offset > 0 or grep MUST throw 409 node_offline; plain tail falls back honestly
+    nodeOnline = false
+    await manager.onNodeChanged('local', false)
+    await assert.rejects(
+      manager.read({ id: termId, offset: 5 }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
+    )
+    await assert.rejects(
+      manager.read({ id: termId, grep: 'EARLY_NEEDLE' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
+    )
+    const offlinePlain = await manager.read({ id: termId, lines: 20 })
+    assert.equal(offlinePlain.source, 'cached_tail')
+    assert.equal(offlinePlain.offset, 0)
+    assert.equal(offlinePlain.alternateScreen, false)
+
+    await manager.stop()
+  })
+
+  it('supports send auto bracketed paste + ESC/0x9b sanitization + 40ms enter delay for agents, raw send for shells, multi-step steps, liveTasks, and abort cancellation', TEST_TIMEOUT, async () => {
+    let cmdSeq = 1
+    const pipesBySession = new Map<string, { pipe: FakePipeHandle; timestamps: Array<{ cmd: string; at: number }> }>()
+
+    const decodeHexSendCmds = (cmds: string[]): string => {
+      const bytes: number[] = []
+      for (const cmd of cmds) {
+        if (!cmd.startsWith('send-keys -t %0 -H ')) continue
+        for (const tok of cmd.slice('send-keys -t %0 -H '.length).split(' ')) {
+          bytes.push(parseInt(tok, 16))
+        }
+      }
+      return utf8Decoder.decode(new Uint8Array(bytes))
+    }
+
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess(_nodeId, input) {
+        const sessionName = input.args?.[input.args.indexOf('-t') + 1] ?? 'unknown'
+        const timestamps: Array<{ cmd: string; at: number }> = []
+        const pipe = new FakePipeHandle((cmdLine, p) => {
+          timestamps.push({ cmd: cmdLine, at: Date.now() })
+          const n = cmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            p.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t160\t48\t0\t\tbash\tshell\t\n%end 1700000000 ${n} 1\n`,
+            )
+          } else {
+            p.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+        pipesBySession.set(sessionName, { pipe, timestamps })
+        return pipe
+      },
+      async exec(_nodeId, command, args) {
+        if (command === '/bin/sh') {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\nCAP_SUBSCRIPTION=0\nCAP_PAUSE_AFTER=0\nCAP_SEND_KEYS_HEX=1\n',
+          }
+        }
+        if (command === 'tmux' && args.includes('new-session')) {
+          return { exitCode: 0, stderr: '', stdout: '%0\n' }
+        }
+        return { exitCode: 0, stderr: '', stdout: '' }
+      },
+    }
+
+    const manager = new TerminalManager({
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
+      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+    })
+    await manager.start()
+
+    const shellTerm = (await manager.create({ nodeId: 'local', cwd: '/work', presetId: 'shell' })).item
+    const agyTerm = (await manager.create({ nodeId: 'local', cwd: '/work', presetId: 'agy' })).item
+
+    // 1. Agent session + multi-line text + enter: auto bracketed paste + ESC/0x9b sanitization + >= 40ms enter delay
+    await manager.send({
+      id: agyTerm.id,
+      text: 'line1\x1b[201~break\x9b\x07\tkeep\nline2',
+      enter: true,
+    })
+    const agyRec = pipesBySession.get(agyTerm.tmuxSessionName)!
+    const agySendCmds = agyRec.timestamps.filter((e) => e.cmd.startsWith('send-keys'))
+    const agyTextDecoded = decodeHexSendCmds(agySendCmds.map((e) => e.cmd))
+    assert.equal(agyTextDecoded, '\x1b[200~line1[201~break\tkeep\nline2\x1b[201~')
+    const agyEnterEvent = agySendCmds.find((e) => e.cmd === 'send-keys -t %0 Enter')
+    const agyLastTextEvent = [...agySendCmds].reverse().find((e) => e.cmd.includes(' -H '))
+    assert.ok(agyEnterEvent !== undefined && agyLastTextEvent !== undefined)
+    assert.ok(
+      agyEnterEvent.at - agyLastTextEvent.at >= 30,
+      `expected ~40ms enter delay before Enter, got ${agyEnterEvent.at - agyLastTextEvent.at}ms`,
+    )
+
+    // 2. Plain shell session + multi-line text + auto bracketedPaste: NEVER wraps in \x1b[200~
+    await manager.send({
+      id: shellTerm.id,
+      text: 'echo a\necho b',
+      enter: true,
+      enterDelayMs: 0,
+    })
+    const shellRec = pipesBySession.get(shellTerm.tmuxSessionName)!
+    const shellTextDecoded = decodeHexSendCmds(shellRec.pipe.writtenCommands)
+    assert.equal(shellTextDecoded, 'echo a\necho b')
+    assert.equal(shellTextDecoded.includes('\x1b[200~'), false)
+
+    // 3. Multi-step `steps` execution + liveTasks tracking + validation bounds
+    const stepBeforeCount = shellRec.pipe.writtenCommands.length
+    const multiStepPromise = manager.send({
+      id: shellTerm.id,
+      steps: [
+        { key: 'Down' },
+        { delayMs: 80 },
+        { text: 'y' },
+        { delayMs: 40 },
+        { key: 'Enter' },
+      ],
+    })
+    await waitForCondition(() => manager.liveTasks().length === 1)
+    assert.ok(manager.liveTasks()[0]!.startsWith(`terminal-send:${shellTerm.id}:`))
+    await multiStepPromise
+    assert.equal(manager.liveTasks().length, 0)
+    const stepCmds = shellRec.pipe.writtenCommands.slice(stepBeforeCount)
+    assert.equal(stepCmds[0], 'send-keys -t %0 Down')
+    assert.equal(stepCmds[1], 'send-keys -t %0 -H 79')
+    assert.equal(stepCmds[2], 'send-keys -t %0 Enter')
+
+    // 4. AbortSignal cancels multi-step send immediately & clears liveTasks
+    const ac = new AbortController()
+    const beforeAbortCount = shellRec.pipe.writtenCommands.length
+    const abortSendPromise = manager.send(
+      {
+        id: shellTerm.id,
+        steps: [{ key: 'Up' }, { delayMs: 5_000 }, { key: 'Enter' }],
+      },
+      undefined,
+      ac.signal,
+    )
+    await waitForCondition(() => manager.liveTasks().length === 1)
+    ac.abort()
+    await assert.rejects(
+      abortSendPromise,
+      (err: unknown) => err instanceof HelmxError && err.code === 'aborted' && err.status === 499,
+    )
+    assert.equal(manager.liveTasks().length, 0)
+    const afterAbortCmds = shellRec.pipe.writtenCommands.slice(beforeAbortCount)
+    assert.deepEqual(afterAbortCmds, ['send-keys -t %0 Up'])
+
+    // 5. Validation bounds
+    await assert.rejects(
+      manager.send({ id: shellTerm.id }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    await assert.rejects(
+      manager.send({ id: shellTerm.id, steps: [] }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    await assert.rejects(
+      manager.send({ id: shellTerm.id, steps: [{}] }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    await assert.rejects(
+      manager.send({ id: shellTerm.id, steps: [{ key: 'BadKey' }] }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    await assert.rejects(
+      manager.send({ id: shellTerm.id, steps: [{ text: 'a'.repeat(4097) }] }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    await assert.rejects(
+      manager.send({
+        id: shellTerm.id,
+        steps: Array.from({ length: 7 }, () => ({ delayMs: 5_000 })), // 35_000ms > 30_000ms
+      }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+
+    await manager.stop()
+  })
+
+  it('wakes wait({ matchText }) on incoming ANSI-stripped output without premature idle_hint resolution and respects matchCaseSensitive', TEST_TIMEOUT, async () => {
+    let cmdSeq = 1
+    let livePipe: FakePipeHandle | undefined
+
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        livePipe = new FakePipeHandle((cmdLine, pipe) => {
+          const n = cmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t120\t32\t0\t\tbash\tshell\t\n%end 1700000000 ${n} 1\n`,
+            )
+          } else if (cmdLine.startsWith('capture-pane')) {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n$ ready\n%end 1700000000 ${n} 1\n`)
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+        return livePipe
+      },
+      async exec(_nodeId, command, args) {
+        if (command === '/bin/sh') {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\nCAP_SUBSCRIPTION=0\nCAP_PAUSE_AFTER=0\nCAP_SEND_KEYS_HEX=1\n',
+          }
+        }
+        if (command === 'tmux' && args.includes('new-session')) {
+          return { exitCode: 0, stderr: '', stdout: '%0\n' }
+        }
+        return { exitCode: 0, stderr: '', stdout: '' }
+      },
+    }
+
+    const manager = new TerminalManager({
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
+      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+      debounceMs: 10,
+    })
+    await manager.start()
+
+    const term = (await manager.create({ nodeId: 'local', cwd: '/work', presetId: 'shell' })).item
+    // Already idle_hint! wait({ matchText }) must NOT resolve prematurely on idle_hint.
+    assert.equal(term.agentSignal.kind, 'idle_hint')
+
+    const waitPromise = manager.wait({
+      id: term.id,
+      matchText: 'Deploy_Ready',
+      matchCaseSensitive: true,
+      timeoutMs: 5_000,
+      includeTailLines: 5,
+    })
+
+    // Emit wrong-case output first: must NOT match when matchCaseSensitive === true.
+    await new Promise((r) => setTimeout(r, 40))
+    livePipe!.pushStdout('%output %0 deploy_ready lowercase only\\012\n')
+    await new Promise((r) => setTimeout(r, 40))
+
+    // Emit matching ANSI-colored line exceeding 240 chars -> wakes immediately with sanitized <=240 snippet.
+    const longSuffix = 'Z'.repeat(300)
+    livePipe!.pushStdout(`%output %0 \\033[32mStep ok: Deploy_Ready ${longSuffix}\\033[0m\\012\n`)
+
+    const res = await waitPromise
+    assert.equal(res.status, 'matched')
+    assert.equal(res.matchedTarget, 'match_text')
+    assert.ok(res.matchedLine !== undefined)
+    assert.ok(res.matchedLine.startsWith('Step ok: Deploy_Ready '))
+    assert.equal(res.matchedLine.length, 240)
+    assert.ok(res.tail?.includes('Deploy_Ready'))
+
+    await manager.stop()
+  })
 })
 
 // ===========================================================================
@@ -2596,6 +3058,140 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
 
     await manager.close({ id: agyId })
     await manager.close({ id: shId })
+    await manager.stop()
+  })
+
+  it('retains >600 scrollback lines in real tmux (history-limit 10000), paginates/greps accurately, enforces offline 409, runs send steps, and wakes wait({ matchText })', TEST_TIMEOUT, async (t) => {
+    const owner = `testauto${randomBytes(4).toString('hex')}`
+    t.after(
+      async () => {
+        killTestTmuxServer(owner)
+      },
+      { timeout: 60_000 },
+    )
+
+    const nodeState = { online: true, platform: process.platform }
+    const provider = createLocalPosixProvider(nodeState)
+    const manager = new TerminalManager({
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: owner, createdAt: Date.now() }),
+      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+      debounceMs: 30,
+    })
+    await manager.start()
+
+    const created = await manager.create({
+      nodeId: 'local',
+      cwd: process.cwd(),
+      presetId: 'shell',
+      command: '/bin/sh',
+      cols: 160,
+      rows: 48,
+      title: 'Deep Scrollback & Autonomy Check',
+    })
+    const termId = created.item.id
+
+    // Wait until shell is at idle_hint
+    await waitForCondition(
+      () => manager.list().items.find((i) => i.id === termId)?.agentSignal.kind === 'idle_hint',
+      5_000,
+      50,
+    )
+
+    // 1. Emit 750 numbered lines + two unique grep anchors into real tmux scrollback (> 500 single-page max)
+    await manager.send({
+      id: termId,
+      text: 'i=1; while [ "$i" -le 750 ]; do if [ "$i" -eq 120 ] || [ "$i" -eq 640 ]; then printf "SCROLL_%04d NEEDLE_ANCHOR\\n" "$i"; else printf "SCROLL_%04d\\n" "$i"; fi; i=$((i+1)); done; printf "SCROLL_%s\\n" "COMPLETE"',
+      enter: true,
+    })
+
+    // 2. wait({ matchText }) wakes on SCROLL_COMPLETE without premature idle_hint resolution!
+    const waitComplete = await manager.wait({
+      id: termId,
+      matchText: 'SCROLL_COMPLETE',
+      timeoutMs: 10_000,
+      includeTailLines: 5,
+    })
+    assert.equal(waitComplete.status, 'matched')
+    assert.equal(waitComplete.matchedTarget, 'match_text')
+    assert.ok(waitComplete.matchedLine?.includes('SCROLL_COMPLETE'))
+    assert.ok(waitComplete.tail?.includes('SCROLL_COMPLETE'))
+
+    // 3. Deterministic pagination across >600 retained lines in real tmux
+    const latestPage = await manager.read({ id: termId, lines: 200, offset: 0 })
+    assert.equal(latestPage.source, 'live_tmux')
+    assert.equal(latestPage.alternateScreen, false)
+    assert.ok(latestPage.totalLines >= 750, `expected >= 750 retained lines, got ${latestPage.totalLines}`)
+    assert.equal(latestPage.lines, 200)
+    assert.equal(latestPage.hasMore, true)
+    assert.ok(latestPage.content.includes('SCROLL_0750'))
+
+    const olderPage = await manager.read({ id: termId, lines: 200, offset: 500 })
+    assert.equal(olderPage.offset, 500)
+    assert.equal(olderPage.lines, 200)
+    assert.equal(olderPage.hasMore, true)
+    assert.ok(olderPage.content.includes('SCROLL_0120 NEEDLE_ANCHOR'))
+    assert.equal(olderPage.content.includes('SCROLL_0750'), false)
+
+    // 4. Linear grep across full scrollback with contextLines & matchCount
+    const grepRes = await manager.read({
+      id: termId,
+      grep: 'NEEDLE_ANCHOR',
+      contextLines: 1,
+      lines: 50,
+    })
+    assert.equal(grepRes.source, 'live_tmux')
+    assert.ok((grepRes.matchCount ?? 0) >= 2)
+    assert.ok(grepRes.content.includes('SCROLL_0119'))
+    assert.ok(grepRes.content.includes('SCROLL_0120 NEEDLE_ANCHOR'))
+    assert.ok(grepRes.content.includes('SCROLL_0640 NEEDLE_ANCHOR'))
+    assert.ok(grepRes.content.includes('---'))
+
+    // 5. Multi-step `send({ steps })` + delayed `wait({ matchText })` in real tmux
+    const delayedWait = manager.wait({
+      id: termId,
+      matchText: 'STEP_EXEC_OK_42',
+      timeoutMs: 10_000,
+    })
+    await manager.send({
+      id: termId,
+      steps: [
+        { text: 'sleep 0.15 && printf "STEP_EXEC_%s\\n" "OK_42"' },
+        { delayMs: 40 },
+        { key: 'Enter' },
+      ],
+    })
+    const stepWaitRes = await delayedWait
+    assert.equal(stepWaitRes.status, 'matched')
+    assert.equal(stepWaitRes.matchedTarget, 'match_text')
+    assert.ok(stepWaitRes.matchedLine?.includes('STEP_EXEC_OK_42'))
+
+    // 6. Offline honesty: offset > 0 or grep must reject with 409 node_offline
+    nodeState.online = false
+    await manager.onNodeChanged('local', false)
+    await assert.rejects(
+      manager.read({ id: termId, offset: 10 }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
+    )
+    await assert.rejects(
+      manager.read({ id: termId, grep: 'NEEDLE_ANCHOR' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
+    )
+    const plainOffline = await manager.read({ id: termId, lines: 20 })
+    assert.equal(plainOffline.source, 'cached_tail')
+    assert.equal(plainOffline.offset, 0)
+    assert.equal(plainOffline.alternateScreen, false)
+
+    nodeState.online = true
+    await manager.onNodeChanged('local', true)
+    await manager.close({ id: termId })
     await manager.stop()
   })
 })

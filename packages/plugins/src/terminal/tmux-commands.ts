@@ -13,6 +13,7 @@ import { HelmxError } from '@helmx/protocol'
 import {
   DEFAULT_TERMINAL_COLS,
   DEFAULT_TERMINAL_ROWS,
+  DEFAULT_TMUX_HISTORY_LIMIT,
   LITERAL_CHUNK_MAX_BYTES,
   MAX_TERMINAL_COLS,
   MAX_TERMINAL_ROWS,
@@ -109,14 +110,19 @@ export function buildNewSessionArgs(input: BuildNewSessionInput): string[] {
   const rows = clampRows(input.rows)
   const argv: string[] = [
     ...tmuxBaseArgs(input.ownerId),
-    // Ensure remain-on-exit is active BEFORE the pane process spawns so fast-exiting
-    // commands never cause tmux to destroy the session before ownership options are stamped.
+    // Ensure remain-on-exit and 10k scrollback history-limit are active BEFORE the pane
+    // process spawns so fast-exiting commands persist and normal buffers keep deep history.
     'start-server',
     ';',
     'set-option',
     '-gw',
     'remain-on-exit',
     'on',
+    ';',
+    'set-option',
+    '-g',
+    'history-limit',
+    String(DEFAULT_TMUX_HISTORY_LIMIT),
     ';',
     'new-session',
     '-d',
@@ -447,15 +453,37 @@ export function buildControlSendNamedKeyCommand(paneTarget: string, key: string)
   return `send-keys -t ${target} ${key}`
 }
 
+/**
+ * Strip ESC (`\x1b`), 8-bit CSI (`\x9b`), DEL (`\x7f`), and C0 control chars
+ * except `\t` and `\n` (normalizing `\r\n`/`\r` to `\n`) so pasted text can
+ * never break out of a `\x1b[200~...\x1b[201~` bracketed paste envelope.
+ */
+export function sanitizeBracketedPasteText(text: string): string {
+  return text
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x9b]/g, '')
+}
+
+/** Sanitize and wrap `text` in a bracketed paste envelope (`\x1b[200~...\x1b[201~`). */
+export function wrapBracketedPaste(text: string): string {
+  return `\x1b[200~${sanitizeBracketedPasteText(text)}\x1b[201~`
+}
+
 export function buildControlCapturePaneCommand(
   paneTarget: string,
-  options?: { ansi?: boolean; startLine?: number; endLine?: number },
+  options?: { ansi?: boolean; startLine?: number | '-'; endLine?: number | '-' },
 ): string {
   const target = assertValidPaneTarget(paneTarget)
   const parts = ['capture-pane', '-p']
   if (options?.ansi) parts.push('-e')
-  if (options?.startLine !== undefined) parts.push('-S', String(Math.floor(options.startLine)))
-  if (options?.endLine !== undefined) parts.push('-E', String(Math.floor(options.endLine)))
+  if (options?.startLine !== undefined) {
+    parts.push('-S', options.startLine === '-' ? '-' : String(Math.floor(options.startLine)))
+  }
+  if (options?.endLine !== undefined) {
+    parts.push('-E', options.endLine === '-' ? '-' : String(Math.floor(options.endLine)))
+  }
   parts.push('-t', target)
   return parts.join(' ')
 }

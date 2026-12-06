@@ -21,10 +21,23 @@ export const TERMINAL_PREFERENCES_DOC = 'preferences' as const
 export const MAX_TERMINALS = 100
 export const MAX_PRESETS = 50
 export const MAX_SEND_TEXT_BYTES = 65_536
+export const MAX_SEND_STEPS = 32
+export const MAX_SEND_STEP_TEXT_BYTES = 4096
+export const MAX_SEND_STEPS_TOTAL_DELAY_MS = 30_000
+export const MAX_ENTER_DELAY_MS = 5_000
+export const DEFAULT_BRACKETED_ENTER_DELAY_MS = 40
+export const DEFAULT_TMUX_HISTORY_LIMIT = 10_000
 export const MAX_READ_LINES = 500
 export const DEFAULT_READ_LINES = 120
+export const MAX_READ_OFFSET = 50_000
+export const MAX_READ_GREP_LENGTH = 256
+export const DEFAULT_READ_CONTEXT_LINES = 2
+export const MAX_READ_CONTEXT_LINES = 10
+export const MAX_LINE_SCAN_CHARS = 4096
 export const DEFAULT_WAIT_TIMEOUT_MS = 60_000
 export const MAX_WAIT_TIMEOUT_MS = 300_000
+export const MAX_WAIT_MATCH_TEXT_LENGTH = 256
+export const MAX_WAIT_MATCHED_LINE_LENGTH = 240
 export const MAX_TITLE_LENGTH = 120
 export const MAX_SUMMARY_LENGTH = 160
 export const MAX_COMMAND_LENGTH = 1024
@@ -414,16 +427,32 @@ export interface TerminalReadResult {
   source: TerminalReadSource
   processState: TerminalProcessState
   generation: number
+  offset: number
+  totalLines: number
+  hasMore: boolean
+  alternateScreen: boolean
+  matchCount?: number
+}
+
+export type TerminalBracketedPasteMode = 'auto' | boolean
+
+export interface TerminalSendStep {
+  text?: string
+  key?: string
+  delayMs?: number
 }
 
 export type TerminalWaitTarget = 'needs_attention' | 'idle_hint' | 'exited' | 'offline'
+
+export type TerminalWaitMatchedTarget = TerminalWaitTarget | 'match_text'
 
 export type TerminalWaitStatus = 'matched' | 'timeout' | 'cancelled'
 
 export interface TerminalWaitResult {
   id: string
   status: TerminalWaitStatus
-  matchedTarget?: TerminalWaitTarget
+  matchedTarget?: TerminalWaitMatchedTarget
+  matchedLine?: string
   processState: TerminalProcessState
   agentSignal: TerminalAgentSignal
   generation: number
@@ -856,24 +885,58 @@ export const READ_INPUT_SCHEMA = {
       type: 'integer',
       minimum: 1,
       maximum: MAX_READ_LINES,
-      description: 'Number of tail lines to read (defaults to 120, max 500)',
+      description: 'Number of lines to return per page (defaults to 120, max 500)',
     },
     ansi: {
       type: 'boolean',
       description: 'Include ANSI escape sequences when reading live tmux scrollback',
+    },
+    offset: {
+      type: 'integer',
+      minimum: 0,
+      maximum: MAX_READ_OFFSET,
+      description: 'Number of lines to skip from the bottom for pagination (defaults to 0, max 50000)',
+    },
+    grep: {
+      type: 'string',
+      minLength: 1,
+      maxLength: MAX_READ_GREP_LENGTH,
+      description: 'Optional literal substring filter (1 to 256 characters, linear search without regex)',
+    },
+    caseSensitive: {
+      type: 'boolean',
+      description: 'Use case-sensitive matching for grep (defaults to false)',
+    },
+    contextLines: {
+      type: 'integer',
+      minimum: 0,
+      maximum: MAX_READ_CONTEXT_LINES,
+      description: 'Number of surrounding context lines around each grep match (defaults to 2, max 10)',
     },
   },
 } as const
 
 export const READ_OUTPUT_SCHEMA = {
   type: 'object',
-  required: ['id', 'content', 'lines', 'truncated', 'source', 'processState', 'generation'],
+  required: [
+    'id',
+    'content',
+    'lines',
+    'truncated',
+    'source',
+    'processState',
+    'generation',
+    'offset',
+    'totalLines',
+    'hasMore',
+    'alternateScreen',
+  ],
   additionalProperties: false,
   properties: {
     id: { type: 'string', description: 'Target terminal ID' },
     content: { type: 'string', description: 'Captured terminal output content' },
-    lines: { type: 'integer', description: 'Number of lines returned' },
-    truncated: { type: 'boolean', description: 'Whether output was truncated to fit line or size bounds' },
+    lines: { type: 'integer', description: 'Number of lines returned in this page' },
+    truncated: { type: 'boolean', description: 'Whether output was truncated or sliced to fit bounds' },
     source: {
       type: 'string',
       enum: ['live_tmux', 'cached_tail'],
@@ -885,10 +948,42 @@ export const READ_OUTPUT_SCHEMA = {
       description: 'Current objective process state of the terminal',
     },
     generation: { type: 'integer', description: 'Current terminal restart generation' },
+    offset: { type: 'integer', description: 'Number of lines skipped from the bottom' },
+    totalLines: { type: 'integer', description: 'Total available lines before pagination' },
+    hasMore: { type: 'boolean', description: 'Whether earlier lines exist beyond this page' },
+    alternateScreen: {
+      type: 'boolean',
+      description: 'Whether the tmux pane is currently using the alternate screen buffer',
+    },
+    matchCount: {
+      type: 'integer',
+      description: 'Total number of matching lines when grep is provided',
+    },
   },
 } as const
 
 // 5. send
+const SEND_STEP_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    text: {
+      type: 'string',
+      description: 'Literal UTF-8 text to write in this step (max 4096 bytes)',
+    },
+    key: {
+      type: 'string',
+      description: 'Allowlisted named key to press in this step (for example Enter, Escape, Down, BTab)',
+    },
+    delayMs: {
+      type: 'integer',
+      minimum: 0,
+      maximum: MAX_STEP_DELAY_MS,
+      description: 'Delay in milliseconds for this step (0 to 5000)',
+    },
+  },
+} as const
+
 export const SEND_INPUT_SCHEMA = {
   type: 'object',
   required: ['id'],
@@ -907,6 +1002,25 @@ export const SEND_INPUT_SCHEMA = {
       type: 'array',
       items: { type: 'string' },
       description: 'Allowlisted named keys to send (for example Enter, Escape, C-c, Up)',
+    },
+    bracketedPaste: {
+      enum: ['auto', true, false],
+      description:
+        'Bracketed paste wrapping mode: auto wraps multiline text for known TUI or agent sessions, true always wraps, false disables wrapping',
+    },
+    enterDelayMs: {
+      type: 'integer',
+      minimum: 0,
+      maximum: MAX_ENTER_DELAY_MS,
+      description:
+        'Delay in milliseconds before sending Enter after text (defaults to 40 for bracketed paste or multiline text, otherwise 0)',
+    },
+    steps: {
+      type: 'array',
+      minItems: 1,
+      maxItems: MAX_SEND_STEPS,
+      items: SEND_STEP_SCHEMA,
+      description: 'Ordered multi-step input sequence (1 to 32 steps, total delay at most 30000 ms)',
     },
     requestId: {
       type: 'string',
@@ -945,7 +1059,8 @@ export const WAIT_INPUT_SCHEMA = {
         type: 'string',
         enum: ['needs_attention', 'idle_hint', 'exited', 'offline'],
       },
-      description: 'Target states to wait for (defaults to needs_attention, idle_hint, exited, offline)',
+      description:
+        'Target states to wait for (defaults to needs_attention, idle_hint, exited, offline; or exited, offline when matchText is provided)',
     },
     timeoutMs: {
       type: 'integer',
@@ -958,6 +1073,16 @@ export const WAIT_INPUT_SCHEMA = {
       minimum: 0,
       maximum: 100,
       description: 'Optional number of tail lines to include in the wait response',
+    },
+    matchText: {
+      type: 'string',
+      minLength: 1,
+      maxLength: MAX_WAIT_MATCH_TEXT_LENGTH,
+      description: 'Optional literal substring to wait for in terminal output (1 to 256 characters, linear search without regex)',
+    },
+    matchCaseSensitive: {
+      type: 'boolean',
+      description: 'Use case-sensitive matching for matchText (defaults to false)',
     },
   },
 } as const
@@ -975,8 +1100,12 @@ export const WAIT_OUTPUT_SCHEMA = {
     },
     matchedTarget: {
       type: 'string',
-      enum: ['needs_attention', 'idle_hint', 'exited', 'offline'],
+      enum: ['needs_attention', 'idle_hint', 'exited', 'offline', 'match_text'],
       description: 'Target condition that satisfied the wait when status is matched',
+    },
+    matchedLine: {
+      type: 'string',
+      description: 'Sanitized snippet of the line that matched matchText (at most 240 characters)',
     },
     processState: {
       type: 'string',
