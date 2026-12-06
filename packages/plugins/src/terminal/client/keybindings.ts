@@ -156,7 +156,8 @@ export async function dispatchSendBoxText(
 
 /**
  * Hard-locks or unlocks xterm.js's hidden `.xterm-helper-textarea` so mobile OS native
- * keyboards NEVER pop up while the built-in virtual keyboard is open.
+ * keyboards NEVER pop up while the built-in virtual keyboard, mobile SendBox, text-selection
+ * overlay, or inactive viewport state is active.
  */
 export function syncXtermTextareaMobileLock(
   term: XtermMobileLockTarget | null | undefined,

@@ -302,6 +302,7 @@ describe('builtin:terminal precision 7x2 mobile keybar, virtual keyboard & Compo
     }
     const sent: string[] = []
     const lockTransitions: boolean[] = []
+    const panelTransitions: string[] = []
     let selectOpened = 0
 
     const harness = createHarness({ locale: 'zh-CN' })
@@ -314,6 +315,7 @@ describe('builtin:terminal precision 7x2 mobile keybar, virtual keyboard & Compo
         },
         getXterm: () => fakeTerm,
         onPanelOpenChange: (locked) => lockTransitions.push(locked),
+        onActivePanelChange: (panel) => panelTransitions.push(panel),
       }),
       harness,
     )
@@ -428,7 +430,7 @@ describe('builtin:terminal precision 7x2 mobile keybar, virtual keyboard & Compo
       })
       assert.equal(ctrlBtn.getAttribute('data-ctrl-mode'), 'off')
 
-      // 2. Switch directly to SendBox -> closes VK, unlocks xterm textarea, notifies onPanelOpenChange(false)
+      // 2. Switch directly to SendBox -> closes VK, keeps xterm textarea hard-locked (prevents OS keyboard pop on canvas tap), notifies onPanelOpenChange(false)
       const sendBoxToggle = root.querySelector(
         '[data-testid="terminal-keybar-sendbox-toggle"]',
       ) as HTMLButtonElement | null
@@ -439,9 +441,52 @@ describe('builtin:terminal precision 7x2 mobile keybar, virtual keyboard & Compo
       assert.equal(root.getAttribute('data-active-panel'), 'sendbox')
       assert.ok(mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]') === null)
       assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox"]') !== null)
+      assert.equal(ta.readOnly, true)
+      assert.equal(ta.getAttribute('inputmode'), 'none')
+      assert.equal(ta.inputMode, 'none')
+      assert.deepEqual(lockTransitions, [true, false])
+      assert.equal(panelTransitions.at(-1), 'sendbox')
+
+      // 3. Close SendBox -> activePanel returns to 'none' and unlocks xterm textarea
+      await act(async () => {
+        sendBoxToggle.click()
+      })
+      assert.equal(root.getAttribute('data-active-panel'), 'none')
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox"]') === null)
       assert.equal(ta.readOnly, false)
       assert.equal(ta.inputMode, 'text')
-      assert.deepEqual(lockTransitions, [true, false])
+
+      // 4. Open SendBox directly from 'none' -> hard-locks & blurs xterm textarea
+      const blurBeforeSendBox = termBlurred
+      await act(async () => {
+        sendBoxToggle.click()
+      })
+      assert.equal(root.getAttribute('data-active-panel'), 'sendbox')
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox"]') !== null)
+      assert.equal(ta.readOnly, true)
+      assert.equal(ta.getAttribute('inputmode'), 'none')
+      assert.equal(ta.inputMode, 'none')
+      assert.ok(termBlurred > blurBeforeSendBox)
+
+      // 5. Switch SendBox -> Virtual Keyboard (mutual exclusion) -> closes SendBox, keeps xterm locked
+      await act(async () => {
+        vkToggle.click()
+      })
+      assert.equal(root.getAttribute('data-active-panel'), 'virtual-keyboard')
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox"]') === null)
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]') !== null)
+      assert.equal(ta.readOnly, true)
+      assert.equal(ta.getAttribute('inputmode'), 'none')
+      assert.equal(ta.inputMode, 'none')
+
+      // 6. Close Virtual Keyboard -> activePanel returns to 'none' and unlocks xterm textarea
+      await act(async () => {
+        vkToggle.click()
+      })
+      assert.equal(root.getAttribute('data-active-panel'), 'none')
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]') === null)
+      assert.equal(ta.readOnly, false)
+      assert.equal(ta.inputMode, 'text')
     } finally {
       await mounted.unmount()
       ta.remove()

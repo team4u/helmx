@@ -92,7 +92,11 @@ import {
   isDesktopNotificationSupported,
   type ExtractedTerminalUrl,
 } from './clipboard-links.ts'
-import type { CtrlModifierMode, MobileBottomPanel } from './keybindings.ts'
+import {
+  syncXtermTextareaMobileLock,
+  type CtrlModifierMode,
+  type MobileBottomPanel,
+} from './keybindings.ts'
 import { MobileControls } from './MobileControls.tsx'
 import { SendBox } from './SendBox.tsx'
 import { UrlExtractorDrawer } from './UrlExtractorDrawer.tsx'
@@ -532,6 +536,10 @@ export function TerminalViewport({
   const mobileKeyboardOpenRef = useRef(mobileKeyboardOpen)
   const mobilePanelLockedRef = useRef(mobilePanelLocked)
   mobilePanelLockedRef.current = mobilePanelLocked
+  const mobileActivePanelRef = useRef(mobileActivePanel)
+  mobileActivePanelRef.current = mobileActivePanel
+  const isMobileLayoutRef = useRef(isMobileLayout)
+  isMobileLayoutRef.current = isMobileLayout
   const prevBottomPanelOpenRef = useRef(false)
   const prevMobileSendBoxRef = useRef(false)
   const allowShrinkOnceRef = useRef(false)
@@ -805,6 +813,21 @@ export function TerminalViewport({
   useEffect(() => {
     managerRef.current?.setActive(active)
   }, [active])
+
+  // Mirror tern's native keyboard mutual exclusion (`enableNativeKeyboard = active && !selectMode && mobileActivePanel === 'none'`):
+  // hard-lock `.xterm-helper-textarea` whenever viewport is inactive, in select mode, or any mobile
+  // bottom panel (SendBox or VirtualKeyboard) is open so tapping the terminal never pops the OS keyboard.
+  const xtermNativeKeyboardDisabled =
+    !active || selectMode || (keybarVisibility !== 'hide' && mobileActivePanel !== 'none')
+  const xtermNativeKeyboardDisabledRef = useRef(xtermNativeKeyboardDisabled)
+  xtermNativeKeyboardDisabledRef.current = xtermNativeKeyboardDisabled
+
+  useEffect(() => {
+    syncXtermTextareaMobileLock(
+      managerRef.current?.getTerminal() ?? null,
+      xtermNativeKeyboardDisabled,
+    )
+  }, [xtermNativeKeyboardDisabled, mobileActivePanel, keybarVisibility, terminal.id, compact])
 
   // Sync server-side focus strictly from viewport visibility (`active && pageVisible`).
   useEffect(() => {
@@ -1136,7 +1159,9 @@ export function TerminalViewport({
     setSearchRegexError(false)
     setSearchMatch({ resultIndex: -1, resultCount: 0 })
     managerRef.current?.clearSearch()
-    managerRef.current?.focus()
+    if (!xtermNativeKeyboardDisabledRef.current) {
+      managerRef.current?.focus()
+    }
   }, [])
 
   const handleRedraw = useCallback((): void => {
@@ -1188,15 +1213,41 @@ export function TerminalViewport({
 
   const handleScrollToBottom = useCallback((): void => {
     managerRef.current?.scrollToBottom()
-  }, [])
+    if (isMobileLayoutRef.current) {
+      mobilePanBus.resetToCursor('always')
+    }
+    if (!xtermNativeKeyboardDisabledRef.current) {
+      managerRef.current?.focus()
+    }
+  }, [mobilePanBus])
 
   const handleToggleSendBox = useCallback((): void => {
     setDesktopSendBoxOpen((prev) => {
-      if (prev) {
+      if (prev && !xtermNativeKeyboardDisabledRef.current) {
         managerRef.current?.focus()
       }
       return !prev
     })
+  }, [])
+
+  const blurMobileSendBoxIfFocused = useCallback((target: EventTarget | null): void => {
+    if (mobileActivePanelRef.current !== 'sendbox' || typeof document === 'undefined') return
+    const host = canvasHostRef.current
+    const container = containerRef.current
+    const isCanvasTap =
+      target !== null &&
+      (target === host ||
+        (container !== null && (target === container || container.contains(target as Node))))
+    if (!isCanvasTap) return
+    const activeEl = document.activeElement as HTMLElement | null
+    if (
+      activeEl &&
+      activeEl.tagName === 'TEXTAREA' &&
+      activeEl.classList.contains('term-sendbox-textarea') &&
+      typeof activeEl.blur === 'function'
+    ) {
+      activeEl.blur()
+    }
   }, [])
 
   // Bind imperative controller handle & notify parent header of state updates.
@@ -1366,14 +1417,23 @@ export function TerminalViewport({
       ) : null}
 
       {/* Edge-to-edge xterm canvas + zero-footprint floating overlays */}
-      <div ref={canvasHostRef} className="term-canvas-host">
+      <div
+        ref={canvasHostRef}
+        className="term-canvas-host"
+        onPointerDown={(e) => {
+          blurMobileSendBoxIfFocused(e.target)
+        }}
+        onClick={(e) => {
+          blurMobileSendBoxIfFocused(e.target)
+        }}
+      >
         <div
           ref={containerRef}
           className={`term-xterm-container${mobileLockedHeight ? ' term-xterm-container--locked' : ''}`}
           style={mobileLockedHeight ? { height: `${mobileLockedHeight}px` } : undefined}
           data-testid="terminal-xterm-container"
           onClick={() => {
-            if (!selectMode) managerRef.current?.focus()
+            if (!xtermNativeKeyboardDisabled) managerRef.current?.focus()
           }}
         />
 
@@ -1493,7 +1553,9 @@ export function TerminalViewport({
             onSendSequence={handleSendMobileSequence}
             onClose={() => {
               setDesktopSendBoxOpen(false)
-              managerRef.current?.focus()
+              if (!xtermNativeKeyboardDisabledRef.current) {
+                managerRef.current?.focus()
+              }
             }}
             autoFocus
           />

@@ -181,6 +181,8 @@ class FakeTerminal {
   refreshCount = 0
   scrollBottomCount = 0
   clearAtlasCount = 0
+  focusCount = 0
+  blurCount = 0
   selectionText = ''
   disposed = false
   bufferLines: Array<{ text: string; isWrapped: boolean }> = [
@@ -295,8 +297,12 @@ class FakeTerminal {
     return { dispose: () => {} }
   }
 
-  focus(): void {}
-  blur(): void {}
+  focus(): void {
+    this.focusCount += 1
+  }
+  blur(): void {
+    this.blurCount += 1
+  }
 
   scrollToBottom(): void {
     this.scrollBottomCount += 1
@@ -1217,6 +1223,203 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(ws.sent.some((m) => m === JSON.stringify({ type: 'data', data: '\x03' })))
     } finally {
       await mounted.unmount()
+    }
+  })
+
+  test('TerminalViewport enforces native keyboard mutual exclusion for mobile SendBox, VirtualKeyboard, selectMode, and inactive state', TIMEOUT, async () => {
+    const sockets: FakeWebSocket[] = []
+    const { ctors, tracker } = createFakeXtermCtors()
+    const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
+
+    const terminal = {
+      id: 'term-mobile-lock',
+      nodeId: 'local',
+      cwd: '/workspace/app',
+      title: 'shell @ mobile',
+      presetId: 'shell',
+      generation: 1,
+      createdAt: 1000,
+      desiredState: 'open' as const,
+      processState: 'running' as const,
+      agentSignal: {
+        kind: 'unknown' as const,
+        source: 'none' as const,
+        confidence: 'low' as const,
+        updatedAt: 0,
+      },
+      unreadAttention: false,
+      attachedClients: 1,
+      nodeOnline: true,
+    }
+
+    const controllerRef = React.createRef<TerminalViewportController>()
+    const mounted = await mountInHost(
+      React.createElement(TerminalViewport, {
+        terminal,
+        active: true,
+        controllerRef,
+        wsOptionsOverride: {
+          requestTicket: async () => 'tkt-mobile-lock',
+          webSocketFactory: (url) => {
+            const ws = new FakeWebSocket(url)
+            sockets.push(ws)
+            return ws
+          },
+        },
+        xtermCtors: ctors,
+      }),
+      harness,
+    )
+
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+      assert.equal(sockets.length, 1)
+      await act(async () => {
+        sockets[0]!.emitOpen()
+        sockets[0]!.emitJson({ type: 'ok' })
+      })
+
+      const liveTerm = tracker.terminals[tracker.terminals.length - 1]!
+      const helperTa = liveTerm.textarea!
+      assert.ok(helperTa !== null)
+
+      const xtermContainer = mounted.container.querySelector(
+        '[data-testid="terminal-xterm-container"]',
+      ) as HTMLElement | null
+      assert.ok(xtermContainer !== null)
+      const xtermScreen = xtermContainer.querySelector('.xterm-screen') as HTMLElement | null
+      assert.ok(xtermScreen !== null)
+
+      // 1. Active with no bottom panel open -> xterm textarea is unlocked & canvas click focuses xterm
+      assert.equal(helperTa.readOnly, false)
+      assert.equal(helperTa.inputMode, 'text')
+      const focusBeforeTap = liveTerm.focusCount
+      await act(async () => {
+        xtermContainer.click()
+      })
+      assert.equal(liveTerm.focusCount, focusBeforeTap + 1)
+
+      // 2. Open mobile SendBox -> hard-locks & blurs xterm textarea; SendBox textarea is auto-focused;
+      //    tapping terminal canvas blurs SendBox textarea and NEVER calls xterm focus()
+      const mobileRoot = mounted.container.querySelector('[data-testid="terminal-mobile-controls"]')
+      assert.ok(mobileRoot !== null)
+      const sendBoxToggle = mobileRoot.querySelector(
+        '[data-testid="terminal-keybar-sendbox-toggle"]',
+      ) as HTMLButtonElement | null
+      const vkToggle = mobileRoot.querySelector(
+        '[data-testid="terminal-keybar-vk-toggle"]',
+      ) as HTMLButtonElement | null
+      assert.ok(sendBoxToggle !== null)
+      assert.ok(vkToggle !== null)
+
+      const blurBeforeSendBox = liveTerm.blurCount
+      await act(async () => {
+        sendBoxToggle.click()
+      })
+      assert.equal(helperTa.readOnly, true)
+      assert.equal(helperTa.getAttribute('inputmode'), 'none')
+      assert.equal(helperTa.inputMode, 'none')
+      assert.ok(liveTerm.blurCount > blurBeforeSendBox)
+
+      const sendBoxInput = mounted.container.querySelector(
+        '[data-testid="terminal-sendbox-input"]',
+      ) as HTMLTextAreaElement | null
+      assert.ok(sendBoxInput !== null)
+      assert.ok(document.activeElement === sendBoxInput)
+
+      const focusDuringSendBox = liveTerm.focusCount
+      await act(async () => {
+        xtermScreen.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }))
+        xtermScreen.click()
+      })
+      assert.ok(document.activeElement !== sendBoxInput)
+      assert.equal(liveTerm.focusCount, focusDuringSendBox)
+
+      // scrollToBottom while SendBox is open MUST NOT re-focus xterm
+      const scrollBefore = liveTerm.scrollBottomCount
+      await act(async () => {
+        controllerRef.current?.scrollToBottom()
+      })
+      assert.equal(liveTerm.scrollBottomCount, scrollBefore + 1)
+      assert.equal(liveTerm.focusCount, focusDuringSendBox)
+
+      // 3. Switch SendBox -> VirtualKeyboard -> mutual exclusion closes SendBox, keeps xterm locked
+      await act(async () => {
+        vkToggle.click()
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox"]') === null)
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]') !== null)
+      assert.equal(helperTa.readOnly, true)
+      assert.equal(helperTa.getAttribute('inputmode'), 'none')
+      assert.equal(helperTa.inputMode, 'none')
+      await act(async () => {
+        xtermContainer.click()
+      })
+      assert.equal(liveTerm.focusCount, focusDuringSendBox)
+
+      // 4. Close VirtualKeyboard -> activePanel === 'none' unlocks xterm textarea & restores canvas focus
+      await act(async () => {
+        vkToggle.click()
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]') === null)
+      assert.equal(helperTa.readOnly, false)
+      assert.equal(helperTa.inputMode, 'text')
+      await act(async () => {
+        xtermContainer.click()
+      })
+      assert.equal(liveTerm.focusCount, focusDuringSendBox + 1)
+
+      // 5. Select mode locks xterm textarea and blocks focus until exited
+      await act(async () => {
+        controllerRef.current?.openSelectMode()
+      })
+      assert.equal(helperTa.readOnly, true)
+      assert.equal(helperTa.getAttribute('inputmode'), 'none')
+      assert.equal(helperTa.inputMode, 'none')
+      const focusDuringSelect = liveTerm.focusCount
+      await act(async () => {
+        xtermContainer.click()
+        controllerRef.current?.scrollToBottom()
+      })
+      assert.equal(liveTerm.focusCount, focusDuringSelect)
+
+      const exitSelectBtn = mounted.container.querySelector(
+        '[data-testid="terminal-select-overlay"] button[aria-label="退出选区模式"]',
+      ) as HTMLButtonElement | null
+      assert.ok(exitSelectBtn !== null)
+      await act(async () => {
+        exitSelectBtn.click()
+      })
+      assert.equal(helperTa.readOnly, false)
+      assert.equal(helperTa.inputMode, 'text')
+    } finally {
+      await mounted.unmount()
+    }
+
+    // 6. Inactive viewport (<Activity mode="hidden">) locks xterm textarea immediately
+    const mountedInactive = await mountInHost(
+      React.createElement(TerminalViewport, {
+        terminal: { ...terminal, id: 'term-mobile-lock-inactive' },
+        active: false,
+        wsOptionsOverride: {
+          requestTicket: async () => 'tkt-mobile-lock-inactive',
+          webSocketFactory: (url) => new FakeWebSocket(url),
+        },
+        xtermCtors: ctors,
+      }),
+      harness,
+    )
+    try {
+      const inactiveTerm = tracker.terminals[tracker.terminals.length - 1]!
+      const inactiveTa = inactiveTerm.textarea!
+      assert.ok(inactiveTa !== null)
+      assert.equal(inactiveTa.readOnly, true)
+      assert.equal(inactiveTa.getAttribute('inputmode'), 'none')
+      assert.equal(inactiveTa.inputMode, 'none')
+    } finally {
+      await mountedInactive.unmount()
     }
   })
 

@@ -10,7 +10,8 @@
  *   `^C` | `y+↵` (`y` + 40ms + `\r`) | `[Keyboard]` (`icon="keyboard"`);
  * - Row 2: `←` | `↓` | `↑` | `→` (350ms/75ms press-hold repeat) | `↵` | `[SendBox]` | `[Select]`;
  * - Strict 3-level mutual exclusion (`'none' | 'sendbox' | 'virtual-keyboard'`) with hard
- *   `.xterm-helper-textarea` lock via `syncXtermTextareaMobileLock` when virtual keyboard is open;
+ *   `.xterm-helper-textarea` lock via `syncXtermTextareaMobileLock` whenever SendBox or virtual
+ *   keyboard is open;
  * - Generous bottom safe-area breathing room for iOS Home Indicator / Android gesture bar.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
@@ -58,7 +59,7 @@ export interface MobileControlsProps {
   terminalId?: string
   /** Accessor to the live xterm instance for mobile textarea hard-lock & bracketed paste detection. */
   getXterm?: () => XtermSendBoxTarget | null
-  /** Notifies viewport when virtual keyboard locks/unlocks xterm textarea & fit freeze. */
+  /** Notifies viewport when the virtual keyboard bottom panel opens/closes (drives fit freeze & stage lock). */
   onPanelOpenChange?: (locked: boolean) => void
   /** Notifies viewport of active mobile bottom panel transitions (`none` | `sendbox` | `virtual-keyboard`). */
   onActivePanelChange?: (panel: MobileBottomPanel) => void
@@ -127,7 +128,8 @@ export function MobileControls({
   onPanelOpenChangeRef.current = onPanelOpenChange
   const onActivePanelChangeRef = useRef(onActivePanelChange)
   onActivePanelChangeRef.current = onActivePanelChange
-  const wasLockedRef = useRef(false)
+  const wasXtermLockedRef = useRef(false)
+  const wasVkOpenRef = useRef(false)
   const lastCtrlTapAtRef = useRef(0)
   const yesEnterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -143,18 +145,26 @@ export function MobileControls({
     if (disabled) clearYesEnterTimer()
   }, [disabled, clearYesEnterTimer])
 
-  // Hard-lock `.xterm-helper-textarea` while built-in virtual keyboard is open.
-  const shouldLockXterm = visibility !== 'hide' && activePanel === 'virtual-keyboard'
+  const effectivePanel: MobileBottomPanel = visibility === 'hide' ? 'none' : activePanel
+  // Hard-lock `.xterm-helper-textarea` whenever built-in virtual keyboard OR mobile SendBox is open
+  // so tapping the terminal canvas NEVER wakes the OS native keyboard.
+  const shouldLockXterm =
+    effectivePanel === 'virtual-keyboard' || effectivePanel === 'sendbox'
+  const isVirtualKeyboardOpen = effectivePanel === 'virtual-keyboard'
+
   useEffect(() => {
     const term = getXtermRef.current?.() ?? null
     syncXtermTextareaMobileLock(term, shouldLockXterm)
-    if (shouldLockXterm !== wasLockedRef.current) {
-      wasLockedRef.current = shouldLockXterm
-      onPanelOpenChangeRef.current?.(shouldLockXterm)
-    }
+    wasXtermLockedRef.current = shouldLockXterm
   }, [shouldLockXterm])
 
-  const effectivePanel: MobileBottomPanel = visibility === 'hide' ? 'none' : activePanel
+  useEffect(() => {
+    if (isVirtualKeyboardOpen !== wasVkOpenRef.current) {
+      wasVkOpenRef.current = isVirtualKeyboardOpen
+      onPanelOpenChangeRef.current?.(isVirtualKeyboardOpen)
+    }
+  }, [isVirtualKeyboardOpen])
+
   useEffect(() => {
     onActivePanelChangeRef.current?.(effectivePanel)
   }, [effectivePanel])
@@ -162,10 +172,13 @@ export function MobileControls({
   useEffect(() => {
     return () => {
       onActivePanelChangeRef.current?.('none')
-      if (wasLockedRef.current) {
-        wasLockedRef.current = false
+      if (wasXtermLockedRef.current) {
+        wasXtermLockedRef.current = false
         const term = getXtermRef.current?.() ?? null
         syncXtermTextareaMobileLock(term, false)
+      }
+      if (wasVkOpenRef.current) {
+        wasVkOpenRef.current = false
         onPanelOpenChangeRef.current?.(false)
       }
     }
