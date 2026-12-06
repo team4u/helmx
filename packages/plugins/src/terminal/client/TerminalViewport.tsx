@@ -1,15 +1,20 @@
 /**
  * Interactive Terminal Viewport (`TerminalViewport`) and native HTML `<pre>` Text Selection Overlay:
  * - Mounts xterm.js INSIDE the plugin root (zero `document.body` offscreen DOM);
- * - Enforces `active && width > 0 && height > 0` ResizeObserver guard via `XtermManager`;
- * - Syncs Quiet Surface light/dark CSS tokens and single-lease WebGL lifecycle;
- * - Displays honest node-restarting / reconnecting / exited / offline banners with keyboard lock
- *   and an explicit "Reconnect now" trigger;
- * - Provides in-terminal SearchBar (`<SearchBox>`), "Redraw" trigger, and Text Selection Overlay
- *   with Select All / Copy / Ask Helmx (staging terminal context into Agent Standby).
+ * - Enforces `active && !fitFrozen && width > 0 && height > 0` ResizeObserver guard via `XtermManager`;
+ * - Syncs Quiet Surface light/dark CSS tokens with ±3 WebGL atlas isolation and public `clearTextureAtlas()`;
+ * - Conversation-aligned calm status presentation (`resolveTerminalStatusPresentation`): ZERO green
+ *   `运行中` badge and ZERO status dot for idle/unknown/read-exited terminals;
+ * - Complete clipboard suite (copy-on-select >4px drag + inline copied badge, smart Ctrl/Cmd+C,
+ *   Ctrl+Shift+C/V, headless right-click copy-if-selection, OSC 52 write-only, HTTP LAN fallback);
+ * - Enhanced in-terminal SearchBar (`<SearchBox>` + match count + Case Sensitive + Regex toggles);
+ * - Right-side `<DetailDrawer>` URL Extractor (`UrlExtractorDrawer`) with `builtin:port-forward` integration;
+ * - Opt-in Desktop Notifications (permission requested ONLY on explicit user click);
+ * - Touch inertia scrolling, 380ms long-press selection trigger, 2-finger pinch zoom, and GPU `translate3d`
+ *   mobile viewport pan while mobile soft keyboard is open (`fitFrozen`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ContextReference } from '@helmx/protocol/browser'
 import {
   Badge,
@@ -19,7 +24,6 @@ import {
   SearchBox,
   StatusLight,
   Tooltip,
-  copyToClipboard,
   usePersistedState,
 } from '@helmx/ui'
 import {
@@ -34,14 +38,10 @@ import {
   TERMINAL_MAX_FONT_SIZE,
   TERMINAL_MIN_FONT_SIZE,
   TERMINAL_PLUGIN_ID,
-  agentSignalBadgeTone,
-  agentSignalLabel,
-  agentSignalSourceLabel,
   buildTerminalScreenTarget,
+  parsePersistedBoolean,
   parsePersistedFontSize,
-  processStateBadgeTone,
-  processStateLabel,
-  terminalStatusLightTone,
+  resolveTerminalStatusPresentation,
   type TerminalConnectionPhase,
   type TerminalListItem,
   type TerminalRuntimeDetail,
@@ -52,14 +52,24 @@ import {
 } from './ws-client.ts'
 import {
   XtermManager,
+  type SearchResultsSnapshot,
   type XtermAddonConstructors,
 } from './xterm-manager.ts'
 import {
   applyCtrlModifier,
+  attachMobileViewportPan,
   attachTouchInertiaScroll,
   attachVisualViewportSync,
+  type MobileViewportPanController,
 } from './mobile-helpers.ts'
+import {
+  copyTextPreservingFocus,
+  dispatchDesktopNotification,
+  isDesktopNotificationSupported,
+  type ExtractedTerminalUrl,
+} from './clipboard-links.ts'
 import { MobileControls } from './MobileControls.tsx'
+import { UrlExtractorDrawer } from './UrlExtractorDrawer.tsx'
 
 export interface TextSelectionOverlayProps {
   text: string
@@ -124,7 +134,7 @@ export function TextSelectionOverlay({
 
   const handleCopy = async (): Promise<void> => {
     const content = readSelectedOrFallback()
-    const ok = await copyToClipboard(content)
+    const ok = await copyTextPreservingFocus(content)
     if (ok) {
       setCopied(true)
       if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current)
@@ -202,6 +212,8 @@ export interface TerminalViewportProps {
   active: boolean
   /** Compact mode for right-stage WorkbenchPanel. */
   compact?: boolean
+  /** Render drawers inline (SSR / Happy-DOM tests). */
+  inlineDrawer?: boolean
   onRuntimeUpdate?: (detail: TerminalRuntimeDetail) => void
   onRestart?: () => void
   onRequestClose?: () => void
@@ -216,6 +228,7 @@ export function TerminalViewport({
   terminal,
   active,
   compact = false,
+  inlineDrawer,
   onRuntimeUpdate,
   onRestart,
   onRequestClose,
@@ -237,27 +250,124 @@ export function TerminalViewport({
       parse: parsePersistedFontSize,
     },
   )
+  const [copyOnSelect] = usePersistedState<boolean>('copy-on-select', true, {
+    tier: 'local',
+    parse: parsePersistedBoolean,
+  })
+  const [desktopNotifications, setDesktopNotifications] = usePersistedState<boolean>(
+    'desktop-notifications',
+    false,
+    {
+      tier: 'local',
+      parse: parsePersistedBoolean,
+    },
+  )
 
   const [connectionPhase, setConnectionPhase] = useState<TerminalConnectionPhase>('connecting')
   const [statusReason, setStatusReason] = useState<string | undefined>(undefined)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false)
+  const [searchRegex, setSearchRegex] = useState(false)
+  const [searchRegexError, setSearchRegexError] = useState(false)
+  const [searchMatch, setSearchMatch] = useState<SearchResultsSnapshot>({
+    resultIndex: -1,
+    resultCount: 0,
+  })
   const [selectMode, setSelectMode] = useState(false)
   const [selectSnapshot, setSelectSnapshot] = useState('')
+  const [urlDrawerOpen, setUrlDrawerOpen] = useState(false)
+  const [extractedUrls, setExtractedUrls] = useState<ExtractedTerminalUrl[]>([])
+  const [copiedNotice, setCopiedNotice] = useState(false)
   const [ctrlLatched, setCtrlLatched] = useState(false)
 
   const stageRef = useRef<HTMLDivElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const managerRef = useRef<XtermManager | null>(null)
   const wsClientRef = useRef<TerminalWsClient | null>(null)
+  const panControllerRef = useRef<MobileViewportPanController | null>(null)
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const focusedRef = useRef(false)
   const ctrlLatchedRef = useRef(ctrlLatched)
   ctrlLatchedRef.current = ctrlLatched
   const selectModeRef = useRef(selectMode)
   selectModeRef.current = selectMode
+  const copyOnSelectRef = useRef(copyOnSelect)
+  copyOnSelectRef.current = copyOnSelect
+  const desktopNotificationsRef = useRef(desktopNotifications)
+  desktopNotificationsRef.current = desktopNotifications
   const onRuntimeUpdateRef = useRef(onRuntimeUpdate)
   onRuntimeUpdateRef.current = onRuntimeUpdate
   const activeRef = useRef(active)
   activeRef.current = active
+  const terminalTitleRef = useRef(terminal.title)
+  terminalTitleRef.current = terminal.title
+  const fontSizeRef = useRef(fontSize)
+  fontSizeRef.current = fontSize
+  const tRef = useRef(t)
+  tRef.current = t
+
+  const flashCopiedNotice = useCallback((): void => {
+    setCopiedNotice(true)
+    if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current)
+    copiedTimerRef.current = setTimeout(() => {
+      copiedTimerRef.current = null
+      setCopiedNotice(false)
+    }, 1500)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current)
+        copiedTimerRef.current = null
+      }
+    }
+  }, [])
+
+  const isForegroundFocused = useCallback((): boolean => {
+    const docVisible =
+      typeof document === 'undefined' ? true : document.visibilityState === 'visible'
+    return docVisible && activeRef.current && focusedRef.current
+  }, [])
+
+  const fireDesktopAlert = useCallback(
+    (title: string, body: string): void => {
+      dispatchDesktopNotification({
+        enabled: desktopNotificationsRef.current,
+        terminalTitle: terminalTitleRef.current,
+        title,
+        body,
+        isForegroundFocused: isForegroundFocused(),
+        onSelect: () => {
+          ctx.openScreen(buildTerminalScreenTarget({ id: terminal.id }))
+        },
+      })
+    },
+    [ctx, terminal.id, isForegroundFocused],
+  )
+
+  const handleAdjustFontSize = useCallback(
+    (delta: number): void => {
+      const next = Math.max(
+        TERMINAL_MIN_FONT_SIZE,
+        Math.min(TERMINAL_MAX_FONT_SIZE, fontSizeRef.current + delta),
+      )
+      setFontSize(next)
+    },
+    [setFontSize],
+  )
+
+  const handleOpenSelectMode = useCallback((): void => {
+    const snapshot = managerRef.current?.extractBufferText(2000) ?? ''
+    setSelectSnapshot(snapshot)
+    setSelectMode(true)
+  }, [])
+
+  const handleOpenSelectModeRef = useRef(handleOpenSelectMode)
+  handleOpenSelectModeRef.current = handleOpenSelectMode
+  const handleAdjustFontSizeRef = useRef(handleAdjustFontSize)
+  handleAdjustFontSizeRef.current = handleAdjustFontSize
 
   // Mount xterm + WS client for this terminalId (kept alive inside <Activity>, never on document.body).
   useEffect(() => {
@@ -298,8 +408,10 @@ export function TerminalViewport({
     const manager = new XtermManager({
       leaseId: `${terminal.id}:${compact ? 'wb' : 'main'}`,
       theme: ctx.theme,
-      fontSize,
+      fontSize: fontSizeRef.current,
       active: activeRef.current,
+      copyOnSelectEnabled: copyOnSelectRef.current,
+      defaultNotificationTitle: tRef.current(TERMINAL_COPY.notificationBellTitle),
       ctors: xtermCtors,
       onData: (data) => {
         if (wsClient.isInputLocked) return
@@ -314,28 +426,76 @@ export function TerminalViewport({
         wsClient.sendResize(cols, rows)
       },
       onFocusChange: (focused) => {
+        focusedRef.current = focused
         // Focus clears unreadAttention ONLY on the server; never mutates agentSignal.kind.
         wsClient.sendFocus(focused)
+      },
+      onClipboardCopy: () => {
+        flashCopiedNotice()
+      },
+      onPasteError: (reason) => {
+        if (reason === 'insecure') {
+          ctx.notify(tRef.current(TERMINAL_COPY.pasteInsecureHint), 'warning')
+        } else if (reason === 'denied') {
+          ctx.notify(tRef.current(TERMINAL_COPY.pasteDeniedHint), 'warning')
+        }
+      },
+      onOpenSearch: () => {
+        setSearchOpen(true)
+      },
+      onZoom: (dir) => {
+        if (dir === 'reset') {
+          setFontSize(TERMINAL_DEFAULT_FONT_SIZE)
+        } else {
+          handleAdjustFontSizeRef.current(dir === 'in' ? 1 : -1)
+        }
+      },
+      onSearchResults: (res) => {
+        setSearchMatch(res)
+      },
+      onBell: () => {
+        fireDesktopAlert(
+          tRef.current(TERMINAL_COPY.notificationBellTitle),
+          tRef.current(TERMINAL_COPY.notificationBellBody),
+        )
+      },
+      onOscNotification: (payload) => {
+        fireDesktopAlert(payload.title, payload.body)
+      },
+      onWriteParsed: () => {
+        panControllerRef.current?.sync(true)
       },
     })
     managerRef.current = manager
     manager.mount(container)
     wsClient.connect()
 
+    const panController = attachMobileViewportPan(container, () => manager.getCursorRowRatio())
+    panControllerRef.current = panController
+
     const detachTouch = attachTouchInertiaScroll({
       container,
       getWheelTarget: () => container.querySelector('.xterm-screen'),
       disabled: () => selectModeRef.current,
+      onLongPress: () => {
+        handleOpenSelectModeRef.current()
+      },
+      onPinchZoom: (dir) => {
+        handleAdjustFontSizeRef.current(dir === 'in' ? 1 : -1)
+      },
+      onVerticalPanDelta: (dy) => panController.consumeVerticalDelta(dy),
     })
 
     return () => {
       detachTouch()
+      panController.dispose()
+      panControllerRef.current = null
       wsClient.dispose()
       manager.dispose()
       if (wsClientRef.current === wsClient) wsClientRef.current = null
       if (managerRef.current === manager) managerRef.current = null
     }
-    // Re-create only when terminal identity changes; theme/fontSize/active sync via dedicated effects.
+    // Re-create only when terminal identity changes; theme/fontSize/active/prefs sync via dedicated effects.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [terminal.id, compact])
 
@@ -345,7 +505,7 @@ export function TerminalViewport({
     wsClientRef.current?.sendFocus(active)
   }, [active])
 
-  // Sync Quiet Surface theme changes live.
+  // Sync Quiet Surface theme changes live (public clearTextureAtlas + ±3 RGB offset).
   useEffect(() => {
     managerRef.current?.setTheme(ctx.theme)
   }, [ctx.theme])
@@ -355,13 +515,104 @@ export function TerminalViewport({
     managerRef.current?.setFontSize(fontSize)
   }, [fontSize])
 
-  // Sync mobile visualViewport height to stage container.
+  // Sync copy-on-select preference live.
+  useEffect(() => {
+    managerRef.current?.setCopyOnSelectEnabled(copyOnSelect)
+  }, [copyOnSelect])
+
+  // Sync mobile visualViewport height, fit freeze, and GPU pan while soft keyboard is open.
   useEffect(() => {
     const el = stageRef.current
     if (!el) return
-    return attachVisualViewportSync(el, () => {
-      managerRef.current?.scheduleFit(false)
+    return attachVisualViewportSync(el, ({ keyboardOpen }) => {
+      managerRef.current?.setFitFrozen(keyboardOpen)
+      panControllerRef.current?.setActive(keyboardOpen)
+      if (!keyboardOpen) {
+        managerRef.current?.scheduleFit(false)
+      }
     })
+  }, [])
+
+  // Fire opt-in desktop notifications on background attention / unread done transitions.
+  const prevSignalRef = useRef<{ kind: string; unread: boolean }>({
+    kind: terminal.agentSignal.kind,
+    unread: terminal.unreadAttention,
+  })
+  useEffect(() => {
+    const prev = prevSignalRef.current
+    const currKind = terminal.agentSignal.kind
+    const currUnread = terminal.unreadAttention
+    prevSignalRef.current = { kind: currKind, unread: currUnread }
+
+    if (currKind === 'needs_attention' && prev.kind !== 'needs_attention') {
+      fireDesktopAlert(
+        t(TERMINAL_COPY.notificationNeedsAttention),
+        terminal.agentSignal.summary ?? terminal.title,
+      )
+    } else if (
+      currUnread &&
+      !prev.unread &&
+      (terminal.processState === 'running' || terminal.processState === 'exited')
+    ) {
+      fireDesktopAlert(
+        t(TERMINAL_COPY.notificationDone),
+        terminal.agentSignal.summary ?? terminal.title,
+      )
+    }
+  }, [
+    terminal.agentSignal.kind,
+    terminal.agentSignal.summary,
+    terminal.unreadAttention,
+    terminal.processState,
+    terminal.title,
+    fireDesktopAlert,
+    t,
+  ])
+
+  // Run in-terminal search whenever query or search flags change.
+  const runSearch = useCallback(
+    (direction: 'next' | 'prev', query: string, incremental = false): void => {
+      const mgr = managerRef.current
+      if (!mgr || query === '') {
+        mgr?.clearSearch()
+        setSearchRegexError(false)
+        setSearchMatch({ resultIndex: -1, resultCount: 0 })
+        return
+      }
+      if (searchRegex) {
+        try {
+          new RegExp(query)
+        } catch {
+          setSearchRegexError(true)
+          setSearchMatch({ resultIndex: -1, resultCount: 0 })
+          mgr.clearSearch()
+          return
+        }
+      }
+      setSearchRegexError(false)
+      const opts = {
+        caseSensitive: searchCaseSensitive,
+        regex: searchRegex,
+        incremental,
+      }
+      if (direction === 'prev') mgr.findPrevious(query, opts)
+      else mgr.findNext(query, opts)
+    },
+    [searchCaseSensitive, searchRegex],
+  )
+
+  useEffect(() => {
+    if (!searchOpen) return
+    runSearch('next', searchQuery, true)
+  }, [searchOpen, searchQuery, runSearch])
+
+  const handleCloseSearch = useCallback((): void => {
+    setSearchOpen(false)
+    setSearchQuery('')
+    setSearchRegexError(false)
+    setSearchMatch({ resultIndex: -1, resultCount: 0 })
+    managerRef.current?.clearSearch()
+    managerRef.current?.focus()
   }, [])
 
   const handleRedraw = useCallback((): void => {
@@ -373,11 +624,39 @@ export function TerminalViewport({
     wsClientRef.current?.reconnectNow()
   }, [])
 
-  const handleOpenSelectMode = useCallback((): void => {
-    const snapshot = managerRef.current?.extractBufferText(2000) ?? ''
-    setSelectSnapshot(snapshot)
-    setSelectMode(true)
+  const handleOpenUrlDrawer = useCallback((): void => {
+    setExtractedUrls(managerRef.current?.extractUrls() ?? [])
+    setUrlDrawerOpen(true)
   }, [])
+
+  const handleToggleNotifications = useCallback(async (): Promise<void> => {
+    if (desktopNotifications) {
+      setDesktopNotifications(false)
+      return
+    }
+    if (!isDesktopNotificationSupported()) {
+      ctx.notify(t(TERMINAL_COPY.notificationsUnsupported), 'warning')
+      return
+    }
+    if (Notification.permission === 'granted') {
+      setDesktopNotifications(true)
+      return
+    }
+    if (Notification.permission === 'denied') {
+      ctx.notify(t(TERMINAL_COPY.notificationsDenied), 'warning')
+      return
+    }
+    try {
+      const permission = await Notification.requestPermission()
+      if (permission === 'granted') {
+        setDesktopNotifications(true)
+      } else {
+        ctx.notify(t(TERMINAL_COPY.notificationsDenied), 'warning')
+      }
+    } catch {
+      ctx.notify(t(TERMINAL_COPY.notificationsDenied), 'warning')
+    }
+  }, [desktopNotifications, setDesktopNotifications, ctx, t])
 
   const handleAskHelmx = useCallback(
     (selectedText: string): void => {
@@ -411,14 +690,6 @@ export function TerminalViewport({
     wsClientRef.current?.sendData(seq)
   }, [])
 
-  const handleAdjustFontSize = (delta: number): void => {
-    const next = Math.max(
-      TERMINAL_MIN_FONT_SIZE,
-      Math.min(TERMINAL_MAX_FONT_SIZE, fontSize + delta),
-    )
-    setFontSize(next)
-  }
-
   const inputLocked =
     connectionPhase === 'reconnecting' ||
     connectionPhase === 'connecting' ||
@@ -428,11 +699,22 @@ export function TerminalViewport({
   const isNodeRestarting =
     connectionPhase === 'reconnecting' && statusReason === 'node_restarting'
 
-  const statusTone = terminalStatusLightTone(
-    terminal.processState,
-    terminal.agentSignal.kind,
-    terminal.unreadAttention,
+  const status = useMemo(
+    () => resolveTerminalStatusPresentation(terminal, locale),
+    [terminal, locale],
   )
+
+  const searchCountLabel = useMemo(() => {
+    if (searchQuery === '') return ''
+    if (searchRegexError) return t(TERMINAL_COPY.invalidRegex)
+    if (searchMatch.resultCount > 0 && searchMatch.resultIndex >= 0) {
+      return `${searchMatch.resultIndex + 1} / ${searchMatch.resultCount}`
+    }
+    if (searchMatch.resultCount > 0) {
+      return `${searchMatch.resultCount}`
+    }
+    return t(TERMINAL_COPY.noMatches)
+  }, [searchQuery, searchRegexError, searchMatch, t])
 
   return (
     <div
@@ -442,30 +724,28 @@ export function TerminalViewport({
       data-terminal-id={terminal.id}
       data-input-locked={inputLocked ? 'true' : 'false'}
     >
-      {/* Compact domain status & action header */}
+      {/* Compact domain status & action header (calm when idle: ZERO dot & ZERO running badge) */}
       <div className="term-viewport-bar">
         <div className="term-viewport-meta">
-          <StatusLight
-            tone={statusTone}
-            label={processStateLabel(terminal.processState, locale)}
-          />
+          {status.tone !== null ? (
+            <StatusLight
+              tone={status.tone}
+              label={status.badgeLabel ?? status.tooltip}
+              title={status.tooltip}
+            />
+          ) : null}
           <span className="term-viewport-title" title={terminal.title}>
             {terminal.title}
           </span>
-          <Badge tone={processStateBadgeTone(terminal.processState)}>
-            {processStateLabel(terminal.processState, locale)}
-          </Badge>
-          {terminal.agentSignal.kind !== 'unknown' ? (
-            <Tooltip
-              content={`${agentSignalSourceLabel(terminal.agentSignal.source, locale)} (${terminal.agentSignal.confidence})${terminal.agentSignal.summary ? `: ${terminal.agentSignal.summary}` : ''}`}
-            >
-              <Badge tone={agentSignalBadgeTone(terminal.agentSignal.kind)}>
-                {agentSignalLabel(terminal.agentSignal.kind, locale)}
-              </Badge>
+          {status.badgeLabel !== undefined && status.badgeTone !== undefined ? (
+            <Tooltip content={status.tooltip}>
+              <Badge tone={status.badgeTone}>{status.badgeLabel}</Badge>
             </Tooltip>
           ) : null}
-          {terminal.unreadAttention ? (
-            <Badge tone="accent">{t(TERMINAL_COPY.unreadBadge)}</Badge>
+          {copiedNotice ? (
+            <Badge tone="ok" icon="check" data-testid="terminal-copied-indicator">
+              {t(TERMINAL_COPY.copied)}
+            </Badge>
           ) : null}
           {!compact && terminal.cwd ? (
             <span className="term-viewport-cwd mono" title={terminal.cwd}>
@@ -498,13 +778,26 @@ export function TerminalViewport({
             active={searchOpen}
             label={t(TERMINAL_COPY.search)}
             onClick={() => {
-              const next = !searchOpen
-              setSearchOpen(next)
-              if (!next) {
-                setSearchQuery('')
-                managerRef.current?.clearSearch()
-              }
+              if (searchOpen) handleCloseSearch()
+              else setSearchOpen(true)
             }}
+          />
+          <IconButton
+            variant={urlDrawerOpen ? 'secondary' : 'ghost'}
+            size="sm"
+            icon="globe"
+            active={urlDrawerOpen}
+            label={t(TERMINAL_COPY.extractLinks)}
+            onClick={handleOpenUrlDrawer}
+          />
+          <IconButton
+            variant={desktopNotifications ? 'secondary' : 'ghost'}
+            size="sm"
+            icon={desktopNotifications ? 'bell' : 'bell-off'}
+            active={desktopNotifications}
+            aria-pressed={desktopNotifications}
+            label={t(TERMINAL_COPY.desktopNotifications)}
+            onClick={() => void handleToggleNotifications()}
           />
           <Button
             variant="secondary"
@@ -563,57 +856,79 @@ export function TerminalViewport({
         </div>
       </div>
 
-      {/* In-terminal search bar */}
+      {/* Enhanced in-terminal search bar (match count + Aa + .* + prev/next) */}
       {searchOpen ? (
         <div className="term-search-bar" data-testid="terminal-search-bar">
-          <SearchBox
+          <div className="term-search-input">
+            <SearchBox
+              size="sm"
+              surface="default"
+              value={searchQuery}
+              placeholder={t(TERMINAL_COPY.searchPlaceholder)}
+              onChange={(next) => {
+                setSearchQuery(next)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  runSearch(e.shiftKey ? 'prev' : 'next', searchQuery, false)
+                } else if (e.key === 'Escape') {
+                  e.preventDefault()
+                  handleCloseSearch()
+                }
+              }}
+            />
+          </div>
+          {searchCountLabel !== '' ? (
+            <span
+              className={`term-search-count mono${searchRegexError || searchMatch.resultCount === 0 ? ' term-search-count--warn' : ''}`}
+              data-testid="terminal-search-count"
+            >
+              {searchCountLabel}
+            </span>
+          ) : null}
+          <Button
+            variant={searchCaseSensitive ? 'secondary' : 'ghost'}
             size="sm"
-            surface="default"
-            value={searchQuery}
-            placeholder={t(TERMINAL_COPY.searchPlaceholder)}
-            onChange={(next) => {
-              setSearchQuery(next)
-              if (next === '') managerRef.current?.clearSearch()
-              else managerRef.current?.findNext(next)
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                if (e.shiftKey) managerRef.current?.findPrevious(searchQuery)
-                else managerRef.current?.findNext(searchQuery)
-              } else if (e.key === 'Escape') {
-                setSearchOpen(false)
-                setSearchQuery('')
-                managerRef.current?.clearSearch()
-              }
-            }}
-          />
+            aria-pressed={searchCaseSensitive}
+            title={t(TERMINAL_COPY.caseSensitive)}
+            aria-label={t(TERMINAL_COPY.caseSensitive)}
+            onClick={() => setSearchCaseSensitive((prev) => !prev)}
+          >
+            <span className="mono">Aa</span>
+          </Button>
+          <Button
+            variant={searchRegex ? 'secondary' : 'ghost'}
+            size="sm"
+            aria-pressed={searchRegex}
+            title={t(TERMINAL_COPY.regexMode)}
+            aria-label={t(TERMINAL_COPY.regexMode)}
+            onClick={() => setSearchRegex((prev) => !prev)}
+          >
+            <span className="mono">.*</span>
+          </Button>
           <IconButton
             variant="ghost"
             size="sm"
             icon="chevron-up"
             label={t(TERMINAL_COPY.prevMatch)}
-            disabled={searchQuery === ''}
-            onClick={() => managerRef.current?.findPrevious(searchQuery)}
+            disabled={searchQuery === '' || searchRegexError}
+            onClick={() => runSearch('prev', searchQuery, false)}
           />
           <IconButton
             variant="ghost"
             size="sm"
             icon="chevron-down"
             label={t(TERMINAL_COPY.nextMatch)}
-            disabled={searchQuery === ''}
-            onClick={() => managerRef.current?.findNext(searchQuery)}
+            disabled={searchQuery === '' || searchRegexError}
+            onClick={() => runSearch('next', searchQuery, false)}
           />
           <IconButton
             variant="ghost"
             size="sm"
             icon="x"
             label={t(TERMINAL_COPY.cancel)}
-            onClick={() => {
-              setSearchOpen(false)
-              setSearchQuery('')
-              managerRef.current?.clearSearch()
-            }}
+            onClick={handleCloseSearch}
           />
         </div>
       ) : null}
@@ -688,6 +1003,16 @@ export function TerminalViewport({
         onSendSequence={handleSendMobileSequence}
         onScrollBottom={() => managerRef.current?.scrollToBottom()}
         onOpenSelectMode={handleOpenSelectMode}
+      />
+
+      {/* Right-side URL Extractor DetailDrawer */}
+      <UrlExtractorDrawer
+        open={urlDrawerOpen}
+        inline={inlineDrawer}
+        terminal={terminal}
+        urls={extractedUrls}
+        onClose={() => setUrlDrawerOpen(false)}
+        onRefresh={() => setExtractedUrls(managerRef.current?.extractUrls() ?? [])}
       />
     </div>
   )

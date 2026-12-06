@@ -40,6 +40,7 @@ import {
   usePluginDoc,
   usePluginLocale,
   usePluginTranslator,
+  usePlugins,
   useScreenParams,
 } from '@helmx/plugin-client'
 import {
@@ -47,19 +48,18 @@ import {
   TERMINAL_PRESETS_DOC,
   TERMINAL_SESSIONS_DOC,
   TERMINAL_SUMMARY_DOC,
-  agentSignalBadgeTone,
-  agentSignalLabel,
   buildChangesSplitTarget,
   buildTerminalScreenTarget,
+  buildTerminalTabMetaProps,
   formatErrorMessage,
+  isPluginActive,
   parsePersistedCollapsedNodes,
   parsePresetsDoc,
   parseSessionsDoc,
   parseSummaryDoc,
-  processStateLabel,
   resolvePresetIcon,
+  resolveTerminalStatusPresentation,
   synthesizeTerminalList,
-  terminalStatusLightTone,
   type TerminalListItem,
   type TerminalPreset,
   type TerminalRuntimeDetail,
@@ -198,11 +198,13 @@ function TerminalSidebar({
                   <div className="term-node-group-list" role="list">
                     {groupItems.map((item) => {
                       const isActive = item.id === activeId
-                      const lightTone = terminalStatusLightTone(
-                        item.processState,
-                        item.agentSignal.kind,
-                        item.unreadAttention,
-                      )
+                      const status = resolveTerminalStatusPresentation(item, locale)
+                      const showTrailingBadge =
+                        status.badgeLabel !== undefined &&
+                        status.badgeTone !== undefined &&
+                        (item.agentSignal.kind === 'needs_attention' ||
+                          item.processState === 'error' ||
+                          item.processState === 'offline')
                       return (
                         <div
                           key={item.id}
@@ -215,10 +217,14 @@ function TerminalSidebar({
                             aria-current={isActive ? 'page' : undefined}
                             onClick={() => onSelectTerminal(item.id)}
                           >
-                            <StatusLight
-                              tone={lightTone}
-                              label={processStateLabel(item.processState, locale)}
-                            />
+                            {status.tone !== null ? (
+                              <StatusLight
+                                size="sm"
+                                tone={status.tone}
+                                label={status.badgeLabel ?? status.tooltip}
+                                title={status.tooltip}
+                              />
+                            ) : null}
                             <HelmxIcon
                               name={resolvePresetIcon(item.presetId, presets)}
                               size={13}
@@ -230,15 +236,8 @@ function TerminalSidebar({
                           </button>
 
                           <div className="term-sidebar-row-trailing">
-                            {item.agentSignal.kind === 'needs_attention' ? (
-                              <Badge tone={agentSignalBadgeTone('needs_attention')}>
-                                {agentSignalLabel('needs_attention', locale)}
-                              </Badge>
-                            ) : item.unreadAttention ? (
-                              <span
-                                className="term-unread-dot"
-                                aria-label={t(TERMINAL_COPY.unreadBadge)}
-                              />
+                            {showTrailingBadge ? (
+                              <Badge tone={status.badgeTone}>{status.badgeLabel}</Badge>
                             ) : null}
                             <div className="term-sidebar-row-actions">
                               <IconButton
@@ -273,11 +272,18 @@ function TerminalSidebar({
 
 export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): ReactNode {
   const ctx = usePluginContext()
+  const locale = usePluginLocale()
   const t = usePluginTranslator()
   const nodes = useHostNodes()
+  const { plugins } = usePlugins()
   const screenScope = useScreenParams()
   const tabHost = useScreenTabHost()
   const { hosted: sidebarHosted } = useScreenSidebarHosted()
+
+  const changesPluginActive = useMemo(
+    () => isPluginActive(plugins, 'builtin:changes'),
+    [plugins],
+  )
 
   const rawSessions = usePluginDoc(TERMINAL_SESSIONS_DOC)
   const rawSummary = usePluginDoc(TERMINAL_SUMMARY_DOC)
@@ -496,20 +502,25 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   )
 
   const isMultiDocTerminalTab = tabHost.multiDocHosted && paramId !== ''
+  const activeStatus = useMemo(
+    () => (activeTerminal ? resolveTerminalStatusPresentation(activeTerminal, locale) : null),
+    [activeTerminal, locale],
+  )
   const tabStripItems = useMemo<TabStripItem[]>(() => {
     if (tabHost.multiDocHosted) return []
-    return terminals.map((item) => ({
-      key: item.id,
-      label: item.title,
-      title: `${item.nodeId} · ${item.cwd}`,
-      icon: resolvePresetIcon(item.presetId, presets),
-      statusTone: terminalStatusLightTone(
-        item.processState,
-        item.agentSignal.kind,
-        item.unreadAttention,
-      ),
-    }))
-  }, [tabHost.multiDocHosted, terminals, presets])
+    return terminals.map((item) => {
+      const status = resolveTerminalStatusPresentation(item, locale)
+      return {
+        key: item.id,
+        label: item.title,
+        title: `${item.nodeId} · ${item.cwd}`,
+        icon: resolvePresetIcon(item.presetId, presets),
+        ...(status.tone !== null
+          ? { statusTone: status.tone, statusLabel: status.tooltip }
+          : {}),
+      }
+    })
+  }, [tabHost.multiDocHosted, terminals, presets, locale])
 
   const topbarActions = (
     <>
@@ -569,6 +580,9 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           ? `${activeTerminal.nodeId} · ${activeTerminal.cwd}`
           : undefined
       }
+      {...(isMultiDocTerminalTab
+        ? buildTerminalTabMetaProps(activeStatus?.tone ?? null, activeStatus?.tooltip)
+        : {})}
       actions={topbarActions}
     >
       <div className="term-workspace">
@@ -592,11 +606,15 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
               key={activeTerminal.id}
               terminal={activeTerminal}
               active={tabHost.active}
+              inlineDrawer={props.inlineDrawer}
               onRuntimeUpdate={handleRuntimeUpdate}
               onRestart={() => void handleRestart(activeTerminal)}
               onRequestClose={() => setPendingCloseItem(activeTerminal)}
-              onSplitChanges={() =>
-                ctx.openSplitScreen(buildChangesSplitTarget(activeTerminal.conversationId))
+              onSplitChanges={
+                changesPluginActive
+                  ? () =>
+                      ctx.openSplitScreen(buildChangesSplitTarget(activeTerminal.conversationId))
+                  : undefined
               }
               wsOptionsOverride={props.wsOptionsOverride}
               xtermCtors={props.xtermCtors}
