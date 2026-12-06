@@ -566,7 +566,8 @@ export function TabSwitcherDialog({
             </span>
             {hasSubtitle && <span className="helmx-tab-switcher-subtitle">{subtitle}</span>}
           </span>
-          {(hasIndicator || isActive) && (
+          {/* 当前标签只靠行高亮 + aria-current 表达，右侧不再叠加对勾。 */}
+          {hasIndicator && (
             <span className="helmx-tab-switcher-trailing">
               {item.statusTone !== undefined ? (
                 <StatusLight
@@ -579,11 +580,6 @@ export function TabSwitcherDialog({
               ) : isDirty ? (
                 <span className="helmx-tab-switcher-dirty" aria-hidden="true" />
               ) : null}
-              {isActive && (
-                <span className="helmx-tab-switcher-active-mark" aria-hidden="true">
-                  <HelmxIcon name="check" size={14} />
-                </span>
-              )}
             </span>
           )}
         </button>

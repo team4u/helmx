@@ -200,7 +200,11 @@ test('TabSwitcherDialog SSR inline renders rows, metadata, headerActions, and fo
   assert.ok(t2Row.querySelector('.helmx-tab-switcher-dirty') === null, 'statusTone takes priority over dirty')
   const t2Trailing = t2Row.querySelector<HTMLElement>('.helmx-tab-switcher-trailing')!
   const t2TrailingClasses = [...t2Trailing.children].map((el) => el.classList[0])
-  assert.deepEqual(t2TrailingClasses, ['helmx-status-light', 'helmx-tab-switcher-active-mark'], 'status dot precedes active check mark on right')
+  assert.deepEqual(t2TrailingClasses, ['helmx-status-light'], 'trailing holds the status dot only; the active row relies on its highlight and aria-current, no check mark')
+  assert.ok(t2Row.classList.contains('is-active'), 'active row is marked by highlight')
+  assert.equal(t2Row.querySelector('.helmx-tab-switcher-item')?.getAttribute('aria-current'), 'true', 'active row stays announced via aria-current')
+  assert.ok(t2Row.querySelector('.helmx-tab-switcher-item .lucide-check') === null, 'active row shows no check mark inside the item (highlight + aria-current carry the state)')
+  assert.ok(host.querySelector('.helmx-tab-switcher-active-mark') === null, 'the active check mark element is gone from the list')
 
   const t3Row = host.querySelector<HTMLElement>('.helmx-tab-switcher-row[data-tab-key="t3"]')!
   assert.ok(t3Row.querySelector('.helmx-tab-switcher-title-line .helmx-tab-switcher-dirty') === null, 'no mid-title dirty dot')
