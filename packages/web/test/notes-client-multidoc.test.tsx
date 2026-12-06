@@ -631,11 +631,11 @@ describe('notes-client-multidoc', () => {
           `Reading NoteMenu must include "${expected}", got: ${readingMenuLabels.join(' | ')}`,
         )
       }
-      // Clicking "All Notes" in menu routes to base list tab via ctx.openScreen
+      // Clicking "All Notes" in menu routes to base list tab via ctx.openScreen (replaceable directory slot)
       await clickMenuItemByText(stageHost, 'All Notes')
       assert.deepEqual(harness.logs.openScreens.at(-1), {
         target: 'screen:builtin:notes/library',
-        options: { tabMode: 'pinned', history: 'push' },
+        options: { history: 'push' },
       })
 
       // Clicking internal relative markdown link opens pinned peer note tab
@@ -659,7 +659,7 @@ describe('notes-client-multidoc', () => {
       })
       assert.deepEqual(harness.logs.openScreens.at(-1), {
         target: 'screen:builtin:notes/library?folder=topics',
-        options: { tabMode: 'pinned', history: 'push' },
+        options: { history: 'push' },
       })
 
       const tagBtn = stageHost.querySelector('.notes-reader-tag') as HTMLButtonElement | null
@@ -669,7 +669,7 @@ describe('notes-client-multidoc', () => {
       })
       assert.deepEqual(harness.logs.openScreens.at(-1), {
         target: 'screen:builtin:notes/library?tag=guide',
-        options: { tabMode: 'pinned', history: 'push' },
+        options: { history: 'push' },
       })
 
       // Entering Edit mode calls onPinTab() and switches topbar to Done + Editing NoteMenu

@@ -4,7 +4,8 @@
  *   auto-probed Preset picker showing node-installed availability, optional custom title and
  *   optional `KEY=VALUE` startup environment variables.
  * - `PresetManagerDrawer`: Full CRUD for custom CLI presets (`preset_save` / `preset_delete`),
- *   including `KEY=VALUE` preset environment variables, gated with `<ConfirmDialog danger />`.
+ *   including `KEY=VALUE` preset environment variables and a static `model-id | label` model
+ *   list, gated with `<ConfirmDialog danger />`.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
@@ -40,13 +41,15 @@ import {
 } from '@helmx/plugin-client'
 import {
   TERMINAL_COPY,
-  formatEnvText,
   formatEnvTextError,
   formatErrorMessage,
+  formatLineTextError,
+  formatPresetModelsText,
   formatTmuxVersionBadge,
   parseEnvText,
   parsePersistedRecentCwds,
   parsePresetModelsResult,
+  parsePresetModelsText,
   parseProbeNodeResult,
   recordRecentCwd,
   resolvePresetIcon,
@@ -512,16 +515,7 @@ export function CreateTerminalDrawer({
                     }
                     title={preset.name}
                     meta={
-                      preset.command ? (
-                        <span className="mono">
-                          {preset.command}
-                          {preset.args && preset.args.length > 0
-                            ? ` ${preset.args.join(' ')}`
-                            : ''}
-                        </span>
-                      ) : (
-                        <span>{preset.id}</span>
-                      )
+                      <span className="mono">{preset.id}</span>
                     }
                     trailing={
                       preset.probeBinary !== undefined && probed !== undefined ? (
@@ -648,6 +642,7 @@ interface PresetDraft {
   blockedPatternsText: string
   modelFlag: string
   defaultModel: string
+  modelsText: string
   envText: string
   isNew: boolean
   builtin: boolean
@@ -665,6 +660,7 @@ function emptyPresetDraft(): PresetDraft {
     blockedPatternsText: '',
     modelFlag: '',
     defaultModel: '',
+    modelsText: '',
     envText: '',
     isNew: true,
     builtin: false,
@@ -672,18 +668,21 @@ function emptyPresetDraft(): PresetDraft {
 }
 
 function presetToDraft(preset: TerminalPreset): PresetDraft {
+  // Launch configuration is private (never projected to the client): the editor opens blank and
+  // saving without re-entering keeps the stored command / arguments.
   return {
     id: preset.id,
     name: preset.name,
     icon: preset.icon ?? 'terminal',
-    command: preset.command ?? '',
-    argsText: (preset.args ?? []).join('\n'),
+    command: '',
+    argsText: '',
     probeBinary: preset.probeBinary ?? '',
     statusStrategy: preset.statusStrategy ?? 'shell',
     blockedPatternsText: (preset.blockedPatterns ?? []).join('\n'),
     modelFlag: preset.modelFlag ?? '',
     defaultModel: preset.defaultModel ?? '',
-    envText: formatEnvText(preset.env),
+    modelsText: formatPresetModelsText(preset.models),
+    envText: '',
     isNew: false,
     builtin: preset.builtin === true,
   }
@@ -752,6 +751,12 @@ export function PresetManagerDrawer({
       setError(formatEnvTextError(parsedEnv.error, locale))
       return
     }
+    // Same contract for the static model list: an empty-id line blocks saving instead of being dropped.
+    const parsedModels = parsePresetModelsText(draft.modelsText)
+    if (!parsedModels.ok) {
+      setError(formatLineTextError(parsedModels.error, locale, TERMINAL_COPY.presetModelsInvalid))
+      return
+    }
     setSaving(true)
     setError(null)
     try {
@@ -774,6 +779,8 @@ export function PresetManagerDrawer({
         ...(blockedPatterns.length > 0 ? { blockedPatterns } : {}),
         ...(draft.modelFlag.trim() !== '' ? { modelFlag: draft.modelFlag.trim() } : {}),
         ...(draft.defaultModel.trim() !== '' ? { defaultModel: draft.defaultModel.trim() } : {}),
+        // `preset_save` is a full overwrite, so omitting `models` clears the list.
+        ...(parsedModels.models.length > 0 ? { models: parsedModels.models } : {}),
         ...(Object.keys(parsedEnv.env).length > 0 ? { env: parsedEnv.env } : {}),
       })
       setDraft(null)
@@ -911,7 +918,7 @@ export function PresetManagerDrawer({
                 title={preset.name}
                 meta={
                   <span className="mono">
-                    {preset.command ?? 'login-shell'}
+                    {preset.id}
                     {preset.probeBinary ? ` · probe:${preset.probeBinary}` : ''}
                   </span>
                 }
@@ -975,6 +982,7 @@ export function PresetManagerDrawer({
                   onChange={(e) => setDraft({ ...draft, envText: e.target.value })}
                 />
               </Field>
+              {!draft.isNew ? <HelperText>{t(TERMINAL_COPY.presetLaunchKeep)}</HelperText> : null}
               <Field label={t(TERMINAL_COPY.presetProbeBinary)}>
                 <Input
                   mono
@@ -1000,6 +1008,16 @@ export function PresetManagerDrawer({
                   disabled={saving}
                   placeholder="gemini-3-pro"
                   onChange={(e) => setDraft({ ...draft, defaultModel: e.target.value })}
+                />
+              </Field>
+              <Field label={t(TERMINAL_COPY.presetModels)} hint={t(TERMINAL_COPY.presetModelsHint)}>
+                <Textarea
+                  mono
+                  rows={3}
+                  value={draft.modelsText}
+                  disabled={saving}
+                  placeholder={t(TERMINAL_COPY.presetModelsPlaceholder)}
+                  onChange={(e) => setDraft({ ...draft, modelsText: e.target.value })}
                 />
               </Field>
               <Field label={t(TERMINAL_COPY.presetStrategy)}>

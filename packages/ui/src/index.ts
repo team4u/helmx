@@ -127,12 +127,14 @@ export type {
   TabStripProps,
   TabStripVariant,
   TabStripLabels,
+  TabStripOverflowGroup,
 } from './primitives/TabStrip.js'
 export { TabCountButton } from './primitives/TabCountButton.js'
 export type { TabCountButtonProps } from './primitives/TabCountButton.js'
 export { TabSwitcherDialog } from './primitives/TabSwitcherDialog.js'
 export type {
   TabSwitcherItem,
+  TabSwitcherGroup,
   TabSwitcherActionItem,
   TabSwitcherSection,
   TabSwitcherDialogProps,

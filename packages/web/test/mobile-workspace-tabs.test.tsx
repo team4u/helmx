@@ -607,4 +607,148 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(host!.querySelector('.mobile-workspace-tab-switcher') === null, 'switcher auto-closes on hashchange')
     assert.equal(countBtn.getAttribute('aria-pressed'), 'false')
   })
+
+  test('Mobile slot deduplication & adaptive grouped [N] switcher: base dir turns into child doc, settings replace in-place, grouped MRU headers, directory shortcut, and guarded group close', { timeout: 60_000 }, async () => {
+    setViewportWidth(390, true)
+    const store = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [
+        makeConv(1, { title: 'Chat Alpha' }),
+        makeConv(2, { title: 'Chat Beta' }),
+      ],
+      plugins: [{ id: 'builtin:notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never],
+      uiContributions: NOTES_MULTI_DOC_UI,
+      profiles: DEFAULT_PROFILES,
+    })
+    activeStore = store
+
+    // 1. Mobile settings navigation shares a single replaceable settings slot (never accumulates 5 settings tabs)
+    store.actions.openTarget({ kind: 'models' })
+    store.actions.openTarget({ kind: 'plugins' })
+    store.actions.openTarget({ kind: 'skills' })
+    assert.deepEqual(
+      store.getWorkspaceTabs().strip.tabs.map((tab) => tab.key),
+      ['c/1', 'settings:skills'],
+      'settings centers replace each other in-place on mobile without touching c/1',
+    )
+
+    // 2. Opening Notes base directory then drilling into a note replaces the directory tab in-place
+    store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' })
+    assert.deepEqual(
+      store.getWorkspaceTabs().strip.tabs.map((tab) => tab.key),
+      ['c/1', 'settings:skills', 'screen:builtin:notes/library'],
+      'Notes directory opens without replacing settings tab',
+    )
+    store.actions.openTarget({
+      kind: 'screen',
+      pluginId: 'builtin:notes',
+      screenId: 'library',
+      params: { vault: 'default', path: 'docs/arch.md' },
+    })
+    assert.deepEqual(
+      store.getWorkspaceTabs().strip.tabs.map((tab) => tab.key),
+      ['c/1', 'settings:skills', 'screen:builtin:notes/library?path=docs%2Farch.md&vault=default'],
+      'drilling from base directory into child note replaces base directory in-place',
+    )
+
+    // Open a 2nd note and a 2nd conversation -> 5 tabs across 3 groups (>= 4 threshold activates grouping!)
+    store.actions.openTarget({
+      kind: 'screen',
+      pluginId: 'builtin:notes',
+      screenId: 'library',
+      params: { vault: 'default', path: 'docs/plan.md' },
+    })
+    store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
+
+    mount(
+      <HostStoreProviders value={store}>
+        <TooltipProvider>
+          <MobileWorkspaceTabControls inlineDialog>
+            <ScreenFrame title="Chat Beta">
+              <div>Body</div>
+            </ScreenFrame>
+          </MobileWorkspaceTabControls>
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+
+    const countBtn = host!.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!
+    await act(async () => {
+      countBtn.click()
+    })
+    await flushMacrotask(0)
+
+    const groups = Array.from(host!.querySelectorAll<HTMLElement>('.helmx-tab-switcher-group'))
+    assert.deepEqual(
+      groups.map((el) => el.getAttribute('data-group-id')),
+      ['conversations', 'screen:builtin:notes/library', 'settings'],
+      'groups are ordered by MRU activity (active Conversations first, recent Notes second, Settings third)',
+    )
+
+    // Notes subtitle is deduplicated to parent dir only ('docs', without repeating 'Notes Library · ')
+    const archKey = 'screen:builtin:notes/library?path=docs%2Farch.md&vault=default'
+    assert.equal(
+      host!.querySelector(`[data-tab-key="${archKey}"] .helmx-tab-switcher-subtitle`)?.textContent,
+      'docs',
+    )
+
+    // Settings group has only 1 tab -> no redundant Close Group icon; Notes group has 2 -> shows Directory & Close Group
+    assert.ok(host!.querySelector('[data-group-id="settings"] .helmx-tab-switcher-group-close') === null)
+    const notesDirBtn = host!.querySelector<HTMLButtonElement>(
+      '[data-group-id="screen:builtin:notes/library"] .helmx-tab-switcher-group-dir-btn',
+    )!
+    assert.ok(notesDirBtn !== null)
+    const notesCloseGroupBtn = host!.querySelector<HTMLButtonElement>(
+      '[data-group-id="screen:builtin:notes/library"] .helmx-tab-switcher-group-close',
+    )!
+    assert.ok(notesCloseGroupBtn !== null)
+
+    // Register a close guard veto on one note -> Close Group closes the clean note, auto-activates dirty note, and dismisses switcher!
+    store.setWorkspaceTabDynamicMeta(archKey, { title: 'arch.md', dirty: true })
+    store.registerWorkspaceTabCloseGuard(archKey, async () => false)
+    await act(async () => {
+      notesCloseGroupBtn.click()
+      await flushMacrotask(0)
+    })
+    await flushMacrotask(0)
+
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, archKey, 'vetoed dirty tab auto-activates')
+    assert.ok(
+      host!.querySelector('.mobile-workspace-tab-switcher') === null,
+      'switcher auto-dismisses when group close is vetoed by a dirty tab',
+    )
+    assert.ok(
+      !store
+        .getWorkspaceTabs()
+        .strip.tabs.some((tab) => tab.key.includes('plan.md')),
+      'clean note in the closed group was closed',
+    )
+
+    // Reopen switcher and click Notes Directory shortcut -> opens base Notes Library target & closes switcher
+    store.actions.openTarget({
+      kind: 'screen',
+      pluginId: 'builtin:notes',
+      screenId: 'library',
+      params: { vault: 'default', path: 'docs/plan.md' },
+    })
+    const reopenCountBtn = host!.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!
+    await act(async () => {
+      reopenCountBtn.click()
+    })
+    await flushMacrotask(0)
+    const dirBtn2 = host!.querySelector<HTMLButtonElement>(
+      '[data-group-id="screen:builtin:notes/library"] .helmx-tab-switcher-group-dir-btn',
+    )!
+    await act(async () => {
+      dirBtn2.click()
+    })
+    await flushMacrotask(0)
+    assert.deepEqual(store.getLocationState().primaryTarget, {
+      kind: 'screen',
+      pluginId: 'builtin:notes',
+      screenId: 'library',
+    })
+    assert.ok(host!.querySelector('.mobile-workspace-tab-switcher') === null)
+  })
 })

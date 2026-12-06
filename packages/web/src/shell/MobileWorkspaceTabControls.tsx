@@ -19,6 +19,7 @@ import {
   TabSwitcherDialog,
   type TabStripItem,
   type TabSwitcherDialogLabels,
+  type TabSwitcherGroup,
 } from '@helmx/ui'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -32,12 +33,14 @@ import {
   useStoreActions,
   useWorkspaceTabs,
 } from '../lib/store-context.js'
-import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
+import { isSameResolvedTarget, SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import {
   buildMobileTabSwitcherMruKeys,
+  buildWorkspaceTabGroups,
   resolveBackgroundTabsStatusLight,
   resolvePrimaryNewTopicProfileId,
+  resolveWorkspaceTabGroupedSubtitle,
   resolveWorkspaceTabSubtitle,
   type WorkspaceTabsCatalog,
 } from './workspace-tabs-model.js'
@@ -67,6 +70,7 @@ export function MobileWorkspaceTabControls({
     closeWorkspaceTab,
     closeOtherWorkspaceTabs,
     closeAllWorkspaceTabs,
+    closeWorkspaceTabGroup,
     reopenLastClosedWorkspaceTab,
   } = useStoreActions()
   const { locale, t } = useWebLocale()
@@ -134,6 +138,19 @@ export function MobileWorkspaceTabControls({
     )
     closeOtherWorkspaceTabs(keepKey)
   }, [workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey, closeOtherWorkspaceTabs])
+
+  const handleSwitcherCloseGroup = useCallback(
+    (groupId: string, itemKeys: ReadonlyArray<string>) => {
+      const keySet = new Set(itemKeys)
+      pendingCloseKeysRef.current = new Set(
+        workspaceTabs.strip.tabs
+          .filter((tab) => tab.fixed !== true && keySet.has(tab.key))
+          .map((tab) => tab.key),
+      )
+      closeWorkspaceTabGroup(groupId)
+    },
+    [workspaceTabs.strip.tabs, closeWorkspaceTabGroup],
+  )
 
   const backgroundStatus = useMemo(
     () =>
@@ -206,6 +223,42 @@ export function MobileWorkspaceTabControls({
     [subtitleCatalog],
   )
 
+  const getGroupedItemSubtitle = useCallback(
+    (item: TabStripItem): ReactNode =>
+      item.subtitle ?? resolveWorkspaceTabGroupedSubtitle(item.key, subtitleCatalog),
+    [subtitleCatalog],
+  )
+
+  const tabGroups = useMemo<TabSwitcherGroup[]>(() => {
+    const buckets = buildWorkspaceTabGroups(workspaceTabs.strip.tabs, mruKeys, subtitleCatalog)
+    return buckets.map((bucket) => {
+      const canOpenDirectory =
+        bucket.directoryTarget !== undefined &&
+        !isSameResolvedTarget(primaryTarget, bucket.directoryTarget)
+      return {
+        id: bucket.id,
+        label: bucket.label,
+        icon: bucket.icon,
+        itemKeys: bucket.itemKeys,
+        ...(canOpenDirectory && bucket.directoryTarget !== undefined
+          ? {
+              directoryLabel: t('shell.tabs.directory'),
+              onOpenDirectory: () => openTarget(bucket.directoryTarget!, { history: 'push' }),
+            }
+          : {}),
+        onCloseGroup: () => handleSwitcherCloseGroup(bucket.id, bucket.itemKeys),
+      }
+    })
+  }, [
+    workspaceTabs.strip.tabs,
+    mruKeys,
+    subtitleCatalog,
+    primaryTarget,
+    openTarget,
+    handleSwitcherCloseGroup,
+    t,
+  ])
+
   const mobileTabButton = useMemo<ReactNode>(() => {
     if (!showMobileTabs) return null
     const ariaLabel = t('shell.tabs.mobileSwitcherAria', { count: tabCount })
@@ -228,6 +281,7 @@ export function MobileWorkspaceTabControls({
       title: t('shell.tabs.switcherTitle'),
       close: t('shell.tabs.close'),
       closeTab: t('shell.tabs.close'),
+      closeGroup: t('shell.tabs.closeGroup'),
       pin: t('shell.tabs.pin'),
       searchPlaceholder: t('shell.tabs.searchPlaceholder'),
       emptyText: t('shell.tabs.emptyTabs'),
@@ -322,7 +376,10 @@ export function MobileWorkspaceTabControls({
           onPin={pinWorkspaceTab}
           headerActions={headerActions}
           footer={footer}
+          groups={tabGroups}
+          groupThreshold={4}
           getItemSubtitle={getItemSubtitle}
+          getGroupedItemSubtitle={getGroupedItemSubtitle}
           searchThreshold={6}
           labels={switcherLabels}
           inline={inlineDialog}

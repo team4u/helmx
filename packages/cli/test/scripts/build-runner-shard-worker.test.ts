@@ -470,3 +470,48 @@ test('H1 silent', { timeout: 800 }, () => new Promise(() => {}))
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('shard-worker: fail-fast aborts (exit 124) with active handle diagnostics when leaked handles stall post-test drain', { timeout: 60_000 }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'helmx-shard-drain-abort-'))
+  try {
+    writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}')
+    const manifestPath = path.join(dir, 'manifest-drain-abort.json')
+    writeFileSync(
+      path.join(dir, 'leaked-server.test.ts'),
+      `import test from 'node:test'
+import assert from 'node:assert/strict'
+import net from 'node:net'
+test('fails and leaks a listening server', { timeout: 60_000 }, async () => {
+  const server = net.createServer()
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  assert.fail('simulated failure before server.close()')
+})
+`,
+    )
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        pool: 'pure',
+        repoRoot: dir,
+        files: ['leaked-server.test.ts'],
+        stallWarnMs: 120,
+        drainAbortMs: 300,
+        stallAbortMs: 5_000,
+      }),
+    )
+
+    const env = { ...process.env }
+    delete env.NODE_TEST_CONTEXT
+    const runTestsScript = path.join(repoRoot, 'scripts', 'run-tests.mjs')
+    const res = await runChildAsync(process.execPath, [runTestsScript, '--shard-worker', manifestPath], { cwd: repoRoot, env })
+    assert.equal(res.status, 124, `hung drain shard must fail-fast with exit 124:\n${res.stderr}\n${res.stdout}`)
+    assert.match(
+      res.stderr,
+      /\[shard-worker\] abort: hung for \d+ms while running file 1\/1 leaked-server\.test\.ts \(last event: test:fail, phase: post-test-drain, active handles: .*Server×\d+.*\); exiting 124/,
+      `abort line must name file, post-test-drain phase, and leaked Server handle:\n${res.stderr}`,
+    )
+    assert.match(res.stderr, /simulated failure before server\.close\(\)/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

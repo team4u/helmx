@@ -504,6 +504,8 @@ export class XtermManager {
   private lastScrollBaseY = 0
   private lastScrolledUp = false
   private scrollbackNewLines = 0
+  private suppressScrollSync = false
+  private viewportNeedsScrollSync = false
   private lastContainerSize: { width: number; height: number } = { width: 0, height: 0 }
   private lastEmittedSize: { cols: number; rows: number } | null = null
   private readonly disposables: Array<{ dispose(): void }> = []
@@ -618,6 +620,7 @@ export class XtermManager {
     if (typeof this.terminal.onScroll === 'function') {
       this.disposables.push(
         this.terminal.onScroll(() => {
+          if (this.suppressScrollSync) return
           this.syncScrollbackState(false)
         }),
       )
@@ -768,6 +771,24 @@ export class XtermManager {
       })
     }
 
+    const viewportEl =
+      typeof container.querySelector === 'function'
+        ? (container.querySelector('.xterm-viewport') as HTMLElement | null)
+        : null
+    if (viewportEl) {
+      // xterm.js 5.5 suppresses `terminal.onScroll` on native `.xterm-viewport` scroll events
+      // (`suppressScrollEvent: true` inside Viewport._handleScroll), so listen directly on the
+      // viewport element to keep `scrolledUp` / scroll-to-bottom pill accurate during idle manual scrolling.
+      const handleViewportScroll = (): void => {
+        if (this.disposed || !this.active || this.suppressScrollSync) return
+        this.syncScrollbackState(false)
+      }
+      viewportEl.addEventListener('scroll', handleViewportScroll, { passive: true })
+      this.containerCleanups.push(() => {
+        viewportEl.removeEventListener('scroll', handleViewportScroll)
+      })
+    }
+
     // Copy-on-select (>4px drag / double-triple click) & headless canvas right-click copy
     this.containerCleanups.push(
       attachCopyOnSelect({
@@ -788,13 +809,20 @@ export class XtermManager {
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver((entries) => {
         if (this.disposed || !this.active) return
+        const entry = entries[entries.length - 1]
+        const { width, height } = this.readContainerSize(entry)
+        if (width <= 0 || height <= 0) {
+          this.viewportNeedsScrollSync = true
+          return
+        }
+        if (this.viewportNeedsScrollSync) {
+          this.viewportNeedsScrollSync = false
+          this.syncViewportScroll()
+        }
         if (this.fitFrozen) {
           this.frozenDirty = true
           return
         }
-        const entry = entries[entries.length - 1]
-        const { width, height } = this.readContainerSize(entry)
-        if (width <= 0 || height <= 0) return
 
         // Mobile same-width height-only settle guard (matching tern MOBILE_HEIGHT_SETTLE_MS = 180):
         // holds intermediate keyboard animation frames so tmux never receives a transient row shrink.
@@ -852,6 +880,7 @@ export class XtermManager {
     this.active = nextActive
     if (!nextActive) {
       if (!wasActive) return
+      this.viewportNeedsScrollSync = true
       this.cancelPendingFit()
       this.clearWebglRestoreTimer()
       return
@@ -861,10 +890,51 @@ export class XtermManager {
       if (!this.lastScrolledUp) {
         this.scrollToBottom()
       }
+      const { width, height } = this.readContainerSize()
+      if (width > 0 && height > 0) {
+        this.viewportNeedsScrollSync = false
+        this.syncViewportScroll()
+      } else {
+        this.viewportNeedsScrollSync = true
+      }
       this.refreshCanvas()
       if (!this.fitFrozen) {
         this.scheduleFitOnNextFrame(false)
       }
+    }
+  }
+
+  /**
+   * Forces xterm.js `Viewport._innerRefresh()` after waking from `display: none` using strictly
+   * public APIs (zero `_core` access):
+   * - Browsers reset `.xterm-viewport.scrollTop` to `0` under `display: none` while xterm keeps
+   *   `ydisp` and `_lastScrollTop`, making `scrollToBottom()` a no-op (`scrollLines(0)`) and
+   *   causing the first user scroll to jump back to the top of scrollback.
+   * - Background output while hidden runs `Viewport._innerRefresh()` with `offsetHeight === 0`,
+   *   shrinking `.xterm-scroll-area.style.height` by an entire viewport height (`0 - canvas.height`),
+   *   which clamps manual downward scrolling one full screen above the bottom.
+   * A symmetric ±1-line `scrollLines` round-trip preserves `viewportY` and `isUserScrolling`
+   * while guaranteeing `Viewport.syncScrollArea()` misses its `_lastScrollTop` cache and schedules
+   * `_innerRefresh()` on the next visible frame.
+   */
+  private syncViewportScroll(): void {
+    if (this.disposed || !this.active) return
+    if (typeof this.terminal.scrollLines !== 'function') return
+    const buf = this.terminal.buffer?.active
+    if (!buf || buf.baseY <= 0) return
+    this.suppressScrollSync = true
+    try {
+      if (buf.viewportY > 0) {
+        this.terminal.scrollLines(-1)
+        this.terminal.scrollLines(1)
+      } else {
+        this.terminal.scrollLines(1)
+        this.terminal.scrollLines(-1)
+      }
+    } catch {
+      /* ignore in headless DOM */
+    } finally {
+      this.suppressScrollSync = false
     }
   }
 

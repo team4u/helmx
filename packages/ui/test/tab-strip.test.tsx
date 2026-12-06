@@ -1385,3 +1385,53 @@ test('TabStrip dismisses compact TabSwitcherDialog, overflow Popover, and action
     host.remove()
   }
 })
+
+test('TabStrip overflow Popover renders read-only group headers only when >= threshold and >= 2 groups', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const items: TabStripItem[] = [
+    { key: 'c/1', label: 'Chat 1' },
+    { key: 'c/2', label: 'Chat 2' },
+    { key: 'n/1', label: 'arch.md' },
+    { key: 'n/2', label: 'plan.md' },
+  ]
+  const overflowGroups = [
+    { id: 'conversations', label: 'Conversations', itemKeys: ['c/1', 'c/2'] },
+    { id: 'notes', label: 'Notes', itemKeys: ['n/1', 'n/2'] },
+  ]
+
+  try {
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: 'c/1',
+          variant: 'workspace',
+          ariaLabel: 'Workspace tabs',
+          overflowGroups,
+          onActivate: () => {},
+          onClose: () => {},
+        }),
+      )
+    })
+
+    const overflowBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-overflow-btn')!
+    assert.ok(overflowBtn !== null)
+    await act(async () => {
+      overflowBtn.click()
+    })
+
+    const groupHeaders = Array.from(
+      document.body.querySelectorAll<HTMLElement>('.helmx-tab-strip-popover-group-header'),
+    )
+    assert.equal(groupHeaders.length, 2)
+    assert.deepEqual(
+      groupHeaders.map((el) => el.querySelector('.helmx-tab-strip-popover-group-label')?.textContent),
+      ['Conversations', 'Notes'],
+    )
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+  }
+})

@@ -30,7 +30,7 @@ import { HelmxIcon, type HelmxIconName } from '../icons.js'
 import { joinClass } from '../join-class.js'
 import { uiCopy } from '../ui-copy.js'
 import { useUiTranslator } from '../ui-locale-context.js'
-import { IconButton } from './Button.js'
+import { Button, IconButton } from './Button.js'
 import {
   Dialog,
   DialogClose,
@@ -58,6 +58,21 @@ export interface TabSwitcherActionItem {
   trailing?: ReactNode
 }
 
+/** Optional semantic grouping bucket for `<TabSwitcherDialog>` when many cross-domain tabs are open. */
+export interface TabSwitcherGroup {
+  id: string
+  label: string
+  icon?: HelmxIconName
+  /** Tab keys belonging to this group. */
+  itemKeys: ReadonlyArray<string>
+  /** Optional directory/overview shortcut label rendered in the group header. */
+  directoryLabel?: string
+  /** Invoked when clicking the group header directory button (also closes the dialog). */
+  onOpenDirectory?: () => void
+  /** Optional close-group callback; shown only when not searching and >= 2 closable tabs exist in the group. */
+  onCloseGroup?: () => void
+}
+
 /** Generic secondary section rendered below the primary tab list in `<TabSwitcherDialog>`. */
 export interface TabSwitcherSection {
   label: string
@@ -74,6 +89,8 @@ export interface TabSwitcherDialogLabels {
   closeTab?: string
   /** Prefix for each preview tab row's pin button accessible name. */
   pin?: string
+  /** Prefix for each group header's close-group button accessible name. */
+  closeGroup?: string
   /** Placeholder for the frameless search input. */
   searchPlaceholder?: string
   /** Accessible label for the frameless search input. */
@@ -109,10 +126,16 @@ export interface TabSwitcherDialogProps {
   headerActions?: ReactNode
   /** Optional footer bar (e.g. `Reopen last closed` / `Close others` / `Close all`). */
   footer?: ReactNode
+  /** Optional semantic groups for automatic sectioned layout when `items.length >= groupThreshold` and >= 2 groups are populated. */
+  groups?: ReadonlyArray<TabSwitcherGroup>
+  /** Minimum open tab count required to activate sectioned group headers (default `4`). */
+  groupThreshold?: number
   /** Optional secondary action sections rendered below the open-tabs list. */
   extraSections?: ReadonlyArray<TabSwitcherSection>
   /** Optional subtitle resolver per item (falls back to `item.subtitle`). */
   getItemSubtitle?: (item: TabStripItem) => ReactNode
+  /** Optional deduplicated subtitle resolver used when grouped rendering is active (falls back to `getItemSubtitle`). */
+  getGroupedItemSubtitle?: (item: TabStripItem) => ReactNode
   /** Minimum total tab count required to show the inline search box (default `6`). */
   searchThreshold?: number
   /** Search box placeholder override. */
@@ -199,8 +222,11 @@ export function TabSwitcherDialog({
   onPin,
   headerActions,
   footer,
+  groups,
+  groupThreshold = 4,
   extraSections,
   getItemSubtitle,
+  getGroupedItemSubtitle,
   searchThreshold = 6,
   searchPlaceholder,
   emptyText,
@@ -238,6 +264,7 @@ export function TabSwitcherDialog({
   const resolvedTitle = hasRenderable(title) ? title : (labels?.title ?? t(uiCopy.openTabs))
   const closeLabel = labels?.close ?? t(uiCopy.close)
   const closeTabLabel = labels?.closeTab ?? closeLabel
+  const closeGroupLabel = labels?.closeGroup ?? t(uiCopy.closeGroup)
   const pinLabel = labels?.pin ?? t(uiCopy.keepTabOpen)
   const resolvedSearchPlaceholder =
     searchPlaceholder ?? labels?.searchPlaceholder ?? t(uiCopy.searchTabs)
@@ -259,17 +286,119 @@ export function TabSwitcherDialog({
 
   const orderedItems = useMemo(() => sortItemsByMru(items, mruKeys), [items, mruKeys])
 
-  const entries = useMemo(() => {
-    const normalizedQuery = showSearch ? query.trim().toLowerCase() : ''
+  const normalizedQuery = showSearch ? query.trim().toLowerCase() : ''
+  const isSearching = normalizedQuery !== ''
+
+  const { isGrouped, groupedSections, entries } = useMemo(() => {
+    const resolvePlainSubtitle = (item: TabStripItem): ReactNode =>
+      getItemSubtitle !== undefined ? getItemSubtitle(item) : item.subtitle
+    const resolveGroupedSubtitle = (item: TabStripItem): ReactNode =>
+      getGroupedItemSubtitle !== undefined
+        ? getGroupedItemSubtitle(item)
+        : resolvePlainSubtitle(item)
+
+    if (groups !== undefined && groups.length > 0 && items.length >= groupThreshold) {
+      const itemByKey = new Map<string, TabStripItem>()
+      const rankByKey = new Map<string, number>()
+      orderedItems.forEach((item, idx) => {
+        itemByKey.set(item.key, item)
+        rankByKey.set(item.key, idx)
+      })
+
+      const assigned = new Set<string>()
+      const rawGroups: Array<{ group: TabSwitcherGroup; groupItems: TabStripItem[] }> = []
+      for (const group of groups) {
+        const groupItems: TabStripItem[] = []
+        for (const key of group.itemKeys) {
+          if (assigned.has(key)) continue
+          const found = itemByKey.get(key)
+          if (found !== undefined) {
+            assigned.add(key)
+            groupItems.push(found)
+          }
+        }
+        if (groupItems.length > 0) {
+          groupItems.sort(
+            (a, b) => (rankByKey.get(a.key) ?? 0) - (rankByKey.get(b.key) ?? 0),
+          )
+          rawGroups.push({ group, groupItems })
+        }
+      }
+
+      if (rawGroups.length >= 2) {
+        const leftover = orderedItems.filter((item) => !assigned.has(item.key))
+        if (leftover.length > 0) {
+          rawGroups.push({
+            group: { id: '__ungrouped', label: resolvedTitle ? String(resolvedTitle) : t(uiCopy.openTabs), itemKeys: leftover.map((i) => i.key) },
+            groupItems: leftover,
+          })
+        }
+
+        const flat: Array<{ item: TabStripItem; subtitle: ReactNode }> = []
+        const sections: Array<{
+          group: TabSwitcherGroup
+          entries: Array<{ item: TabStripItem; subtitle: ReactNode }>
+          startIndex: number
+          closableCount: number
+        }> = []
+
+        for (const { group, groupItems } of rawGroups) {
+          const closableCount = groupItems.filter((item) => item.fixed !== true).length
+          const matchedEntries: Array<{ item: TabStripItem; subtitle: ReactNode }> = []
+          for (const item of groupItems) {
+            const plainSub = resolvePlainSubtitle(item)
+            const displaySub = resolveGroupedSubtitle(item)
+            if (
+              normalizedQuery === '' ||
+              matchesQuery(item, plainSub, normalizedQuery) ||
+              matchesQuery(item, displaySub, normalizedQuery)
+            ) {
+              matchedEntries.push({ item, subtitle: displaySub })
+            }
+          }
+          if (matchedEntries.length > 0) {
+            sections.push({
+              group,
+              entries: matchedEntries,
+              startIndex: flat.length,
+              closableCount,
+            })
+            flat.push(...matchedEntries)
+          }
+        }
+
+        return { isGrouped: true, groupedSections: sections, entries: flat }
+      }
+    }
+
     const next: Array<{ item: TabStripItem; subtitle: ReactNode }> = []
     for (const item of orderedItems) {
-      const subtitle = getItemSubtitle !== undefined ? getItemSubtitle(item) : item.subtitle
+      const subtitle = resolvePlainSubtitle(item)
       if (normalizedQuery === '' || matchesQuery(item, subtitle, normalizedQuery)) {
         next.push({ item, subtitle })
       }
     }
-    return next
-  }, [orderedItems, getItemSubtitle, showSearch, query])
+    return {
+      isGrouped: false,
+      groupedSections: [] as Array<{
+        group: TabSwitcherGroup
+        entries: Array<{ item: TabStripItem; subtitle: ReactNode }>
+        startIndex: number
+        closableCount: number
+      }>,
+      entries: next,
+    }
+  }, [
+    orderedItems,
+    items.length,
+    groups,
+    groupThreshold,
+    getItemSubtitle,
+    getGroupedItemSubtitle,
+    normalizedQuery,
+    resolvedTitle,
+    t,
+  ])
 
   const filteredExtraSections = useMemo(() => {
     if (extraSections === undefined || extraSections.length === 0) return []
@@ -375,6 +504,114 @@ export function TabSwitcherDialog({
     ? labels.openTabsCount(items.length)
     : String(items.length)
 
+  const renderTabRow = (
+    item: TabStripItem,
+    subtitle: ReactNode,
+    index: number,
+  ): ReactNode => {
+    const isActive = item.key === activeKey
+    const isHighlighted = index === listNav.activeIndex
+    const isFixed = item.fixed === true
+    const isPreview = item.preview === true
+    const isDirty = item.dirty === true
+    const canPin = !isFixed && isPreview && onPin !== undefined
+    const closable = !isFixed && onClose !== undefined
+    const hasSubtitle = hasRenderable(subtitle)
+
+    return (
+      <div
+        key={item.key}
+        ref={listNav.getItemRef(index)}
+        role="listitem"
+        className={joinClass(
+          'helmx-tab-switcher-row',
+          isActive ? 'is-active' : undefined,
+          isHighlighted ? 'is-highlighted' : undefined,
+        )}
+        data-tab-key={item.key}
+        data-active={isActive ? 'true' : undefined}
+        data-highlighted={isHighlighted ? 'true' : undefined}
+        data-preview={isPreview ? 'true' : undefined}
+        data-dirty={isDirty ? 'true' : undefined}
+        onMouseEnter={() => listNav.setActiveIndex(index)}
+      >
+        <button
+          type="button"
+          className="helmx-tab-switcher-item"
+          aria-current={isActive ? 'true' : undefined}
+          title={item.title ?? item.label}
+          onClick={() => {
+            onActivate(item.key)
+            onOpenChange(false)
+          }}
+        >
+          {(item.statusTone !== undefined || item.icon !== undefined) && (
+            <span className="helmx-tab-switcher-leading">
+              {item.statusTone !== undefined && (
+                <StatusLight
+                  tone={item.statusTone}
+                  size="sm"
+                  decorative
+                  title={item.statusLabel}
+                  className="helmx-tab-switcher-status"
+                />
+              )}
+              {item.icon !== undefined && (
+                <span className="helmx-tab-switcher-icon" aria-hidden="true">
+                  <HelmxIcon name={item.icon} size={15} />
+                </span>
+              )}
+            </span>
+          )}
+          <span className="helmx-tab-switcher-text">
+            <span className="helmx-tab-switcher-title-line">
+              <span
+                className={joinClass(
+                  'helmx-tab-switcher-label',
+                  isPreview ? 'is-preview' : undefined,
+                )}
+              >
+                {item.label}
+              </span>
+              {isDirty && <span className="helmx-tab-switcher-dirty" aria-hidden="true" />}
+            </span>
+            {hasSubtitle && <span className="helmx-tab-switcher-subtitle">{subtitle}</span>}
+          </span>
+          {isActive && (
+            <span className="helmx-tab-switcher-active-mark" aria-hidden="true">
+              <HelmxIcon name="check" size={14} />
+            </span>
+          )}
+        </button>
+
+        {(canPin || closable) && (
+          <div className="helmx-tab-switcher-row-actions">
+            {canPin && (
+              <IconButton
+                icon="check"
+                size="sm"
+                variant="ghost"
+                label={`${pinLabel} ${item.label}`}
+                className="helmx-tab-switcher-action-btn"
+                onClick={() => onPin(item.key)}
+              />
+            )}
+            {closable && (
+              <IconButton
+                icon="x"
+                size="sm"
+                variant="ghost"
+                label={`${closeTabLabel} ${item.label}`}
+                className="helmx-tab-switcher-close"
+                onClick={() => onClose(item.key)}
+              />
+            )}
+          </div>
+        )}
+      </div>
+    )
+  }
+
   return (
     <Dialog open={open} inline={inline} onOpenChange={onOpenChange}>
       <DialogPortal inline={inline}>
@@ -448,115 +685,85 @@ export function TabSwitcherDialog({
                 />
               ) : (
                 <>
-                  {entries.length > 0 && (
-                    <div role="list" className="helmx-tab-switcher-list">
-                      {entries.map(({ item, subtitle }, index) => {
-                        const isActive = item.key === activeKey
-                        const isHighlighted = index === listNav.activeIndex
-                        const isFixed = item.fixed === true
-                        const isPreview = item.preview === true
-                        const isDirty = item.dirty === true
-                        const canPin = !isFixed && isPreview && onPin !== undefined
-                        const closable = !isFixed && onClose !== undefined
-                        const hasSubtitle = hasRenderable(subtitle)
+                  {entries.length > 0 && isGrouped && (
+                    <div className="helmx-tab-switcher-groups">
+                      {groupedSections.map((section) => {
+                        const showDirectory =
+                          section.group.onOpenDirectory !== undefined &&
+                          section.group.directoryLabel !== undefined &&
+                          section.group.directoryLabel.trim() !== ''
+                        const showCloseGroup =
+                          !isSearching &&
+                          section.group.onCloseGroup !== undefined &&
+                          section.closableCount >= 2
 
                         return (
                           <div
-                            key={item.key}
-                            ref={listNav.getItemRef(index)}
-                            role="listitem"
-                            className={joinClass(
-                              'helmx-tab-switcher-row',
-                              isActive ? 'is-active' : undefined,
-                              isHighlighted ? 'is-highlighted' : undefined,
-                            )}
-                            data-tab-key={item.key}
-                            data-active={isActive ? 'true' : undefined}
-                            data-highlighted={isHighlighted ? 'true' : undefined}
-                            data-preview={isPreview ? 'true' : undefined}
-                            data-dirty={isDirty ? 'true' : undefined}
-                            onMouseEnter={() => listNav.setActiveIndex(index)}
+                            key={section.group.id}
+                            className="helmx-tab-switcher-group"
+                            data-group-id={section.group.id}
                           >
-                            <button
-                              type="button"
-                              className="helmx-tab-switcher-item"
-                              aria-current={isActive ? 'true' : undefined}
-                              title={item.title ?? item.label}
-                              onClick={() => {
-                                onActivate(item.key)
-                                onOpenChange(false)
-                              }}
-                            >
-                              {(item.statusTone !== undefined || item.icon !== undefined) && (
-                                <span className="helmx-tab-switcher-leading">
-                                  {item.statusTone !== undefined && (
-                                    <StatusLight
-                                      tone={item.statusTone}
-                                      size="sm"
-                                      decorative
-                                      title={item.statusLabel}
-                                      className="helmx-tab-switcher-status"
+                            <div className="helmx-tab-switcher-group-header">
+                              <span className="helmx-tab-switcher-group-heading">
+                                {section.group.icon !== undefined && (
+                                  <span
+                                    className="helmx-tab-switcher-group-icon"
+                                    aria-hidden="true"
+                                  >
+                                    <HelmxIcon name={section.group.icon} size={12} />
+                                  </span>
+                                )}
+                                <span className="helmx-tab-switcher-group-label">
+                                  {section.group.label}
+                                </span>
+                                <span className="helmx-tab-switcher-group-count tabular-nums">
+                                  {section.entries.length}
+                                </span>
+                              </span>
+                              {(showDirectory || showCloseGroup) && (
+                                <span className="helmx-tab-switcher-group-actions">
+                                  {showDirectory && (
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      className="helmx-tab-switcher-group-dir-btn"
+                                      onClick={() => {
+                                        section.group.onOpenDirectory?.()
+                                        onOpenChange(false)
+                                      }}
+                                    >
+                                      {section.group.directoryLabel}
+                                    </Button>
+                                  )}
+                                  {showCloseGroup && (
+                                    <IconButton
+                                      icon="x"
+                                      size="xs"
+                                      variant="ghost"
+                                      label={`${closeGroupLabel} ${section.group.label}`}
+                                      className="helmx-tab-switcher-group-close"
+                                      onClick={() => section.group.onCloseGroup?.()}
                                     />
                                   )}
-                                  {item.icon !== undefined && (
-                                    <span className="helmx-tab-switcher-icon" aria-hidden="true">
-                                      <HelmxIcon name={item.icon} size={15} />
-                                    </span>
-                                  )}
                                 </span>
                               )}
-                              <span className="helmx-tab-switcher-text">
-                                <span className="helmx-tab-switcher-title-line">
-                                  <span
-                                    className={joinClass(
-                                      'helmx-tab-switcher-label',
-                                      isPreview ? 'is-preview' : undefined,
-                                    )}
-                                  >
-                                    {item.label}
-                                  </span>
-                                  {isDirty && (
-                                    <span className="helmx-tab-switcher-dirty" aria-hidden="true" />
-                                  )}
-                                </span>
-                                {hasSubtitle && (
-                                  <span className="helmx-tab-switcher-subtitle">{subtitle}</span>
-                                )}
-                              </span>
-                              {isActive && (
-                                <span className="helmx-tab-switcher-active-mark" aria-hidden="true">
-                                  <HelmxIcon name="check" size={14} />
-                                </span>
+                            </div>
+                            <div role="list" className="helmx-tab-switcher-list">
+                              {section.entries.map(({ item, subtitle }, localIndex) =>
+                                renderTabRow(item, subtitle, section.startIndex + localIndex),
                               )}
-                            </button>
-
-                            {(canPin || closable) && (
-                              <div className="helmx-tab-switcher-row-actions">
-                                {canPin && (
-                                  <IconButton
-                                    icon="check"
-                                    size="sm"
-                                    variant="ghost"
-                                    label={`${pinLabel} ${item.label}`}
-                                    className="helmx-tab-switcher-action-btn"
-                                    onClick={() => onPin(item.key)}
-                                  />
-                                )}
-                                {closable && (
-                                  <IconButton
-                                    icon="x"
-                                    size="sm"
-                                    variant="ghost"
-                                    label={`${closeTabLabel} ${item.label}`}
-                                    className="helmx-tab-switcher-close"
-                                    onClick={() => onClose(item.key)}
-                                  />
-                                )}
-                              </div>
-                            )}
+                            </div>
                           </div>
                         )
                       })}
+                    </div>
+                  )}
+
+                  {entries.length > 0 && !isGrouped && (
+                    <div role="list" className="helmx-tab-switcher-list">
+                      {entries.map(({ item, subtitle }, index) =>
+                        renderTabRow(item, subtitle, index),
+                      )}
                     </div>
                   )}
 

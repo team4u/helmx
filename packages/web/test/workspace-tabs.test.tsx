@@ -79,6 +79,7 @@ const { renderToString } = await import('react-dom/server')
 const { TooltipProvider } = await import('@helmx/ui')
 const { WorkspaceTabBar } = await import('../src/shell/WorkspaceTabBar.js')
 const { Sidebar } = await import('../src/shell/Sidebar.js')
+const { ScreenSidebarSlotProvider } = await import('../src/shell/ScreenSidebarSlotProvider.js')
 import { formatLocationHash } from '../src/lib/url-hash-model.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
@@ -2842,6 +2843,145 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.equal(getTab()?.statusTone, undefined)
       assert.equal(getTab()?.statusLabel, undefined)
     } finally {
+      store.dispose()
+    }
+  })
+
+  test('desktop multi-doc base directory turns into pinned child doc in-place, respects explicit directory pin, and Activity Rail returns to directory only when sidebar is expanded', { timeout: 60_000 }, async () => {
+    const MULTI_DOC_NOTES_UI: HelmxStoreValue['uiContributions'] = [
+      {
+        pluginId: 'builtin:notes',
+        surface: 'sidebar.item',
+        spec: {
+          id: 'notes-entry',
+          label: { en: 'Notes Library', 'zh-CN': '笔记库' },
+          icon: 'book-open',
+          target: 'screen:builtin:notes/library',
+          quickEntry: true,
+        },
+      },
+      {
+        pluginId: 'builtin:notes',
+        surface: 'screen',
+        spec: {
+          id: 'library',
+          label: { en: 'Notes Library', 'zh-CN': '笔记库' },
+          icon: 'book-open',
+          workspaceTabs: {
+            keyParams: ['vault', 'path'],
+            requiredKeyParams: ['path'],
+            itemIcon: 'file-text',
+            titleParam: 'path',
+          },
+          client: { module: 'client.tsx', export: 'NotesScreen' },
+        },
+      },
+    ]
+    const conv1 = makeConv(1, { title: 'Main Chat' })
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [conv1],
+      plugins: [makePlugin('builtin:notes')],
+      uiContributions: MULTI_DOC_NOTES_UI,
+      profiles: DEFAULT_PROFILES,
+    })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+
+    try {
+      // Pin c/1 first so subsequent preview opens open alongside c/1
+      store.actions.pinWorkspaceTab('c/1')
+
+      // 1. Desktop: open Notes base directory (preview), then open a child note with explicit tabMode='pinned'
+      store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' })
+      assert.deepEqual(
+        store.getWorkspaceTabs().strip.tabs.map((t) => t.key),
+        ['c/1', 'screen:builtin:notes/library'],
+      )
+      store.actions.openTarget(
+        {
+          kind: 'screen',
+          pluginId: 'builtin:notes',
+          screenId: 'library',
+          params: { vault: 'default', path: 'guide/intro.md' },
+        },
+        { tabMode: 'pinned' },
+      )
+      const introKey = 'screen:builtin:notes/library?path=guide%2Fintro.md&vault=default'
+      assert.deepEqual(
+        store.getWorkspaceTabs().strip.tabs.map((t) => t.key),
+        ['c/1', introKey],
+        'unpinned multi-doc base directory is replaced in-place even when child opens pinned',
+      )
+      assert.equal(store.getWorkspaceTabs().strip.tabs[1]?.preview, false)
+
+      // 2. If user explicitly pins the base directory, drilling into a child keeps the pinned directory tab open
+      store.actions.openTarget(
+        { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' },
+        { tabMode: 'pinned' },
+      )
+      store.actions.openTarget(
+        {
+          kind: 'screen',
+          pluginId: 'builtin:notes',
+          screenId: 'library',
+          params: { vault: 'default', path: 'guide/second.md' },
+        },
+        { tabMode: 'pinned' },
+      )
+      assert.equal(
+        store.getWorkspaceTabs().strip.tabs.some((t) => t.key === 'screen:builtin:notes/library'),
+        true,
+        'explicitly pinned base directory stays open',
+      )
+
+      // 3. Sidebar Activity Rail quickEntry:
+      //    - When sidebar is collapsed and user is on a child doc, clicking rail icon expands sidebar without navigating away;
+      //    - When sidebar is expanded and user is on a child doc, clicking rail icon returns to the base directory!
+      store.actions.setSidebarCollapsed(true)
+      await act(async () => {
+        root.render(
+          <HostStoreProviders value={store}>
+            <TooltipProvider>
+              <ScreenSidebarSlotProvider>
+                <Sidebar
+                  drawerMode={false}
+                  drawerOpen={false}
+                  onClose={() => {}}
+                />
+                <WorkspaceTabBar />
+              </ScreenSidebarSlotProvider>
+            </TooltipProvider>
+          </HostStoreProviders>,
+        )
+      })
+
+      const notesRailBtn = host.querySelector<HTMLButtonElement>('.rail-quick-btn')!
+      assert.ok(notesRailBtn !== null)
+      // Clicking while collapsed does not navigate away (when no plugin sidebar claim is mounted, expands only if claimed; still stays on child doc!)
+      const beforeTarget = store.getLocationState().primaryTarget
+      await act(async () => {
+        notesRailBtn.click()
+      })
+      assert.deepEqual(store.getLocationState().primaryTarget, beforeTarget)
+
+      // Expand sidebar -> clicking Notes rail icon while on a child doc returns to base directory!
+      await act(async () => {
+        store.actions.setSidebarCollapsed(false)
+      })
+      await act(async () => {
+        notesRailBtn.click()
+      })
+      assert.deepEqual(store.getLocationState().primaryTarget, {
+        kind: 'screen',
+        pluginId: 'builtin:notes',
+        screenId: 'library',
+      })
+    } finally {
+      act(() => root.unmount())
+      host.remove()
       store.dispose()
     }
   })

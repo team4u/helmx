@@ -166,7 +166,7 @@ function TerminalSidebar({
   const locale = usePluginLocale()
   const t = usePluginTranslator()
   const nav = useArrowItemNavigation<HTMLDivElement>({
-    itemSelector: '.term-sidebar-overview-btn, .term-sidebar-row-main',
+    itemSelector: '.term-sidebar-row-main',
     orientation: 'vertical',
     roving: true,
   })
@@ -215,23 +215,22 @@ function TerminalSidebar({
         onKeyDown={nav.onKeyDown}
         onFocusCapture={nav.onFocusCapture}
       >
-        {items.length > 0 ? (
+        <div
+          className={`term-sidebar-row term-sidebar-overview-row${isOverviewMode || activeId === '' ? ' term-sidebar-row--active' : ''}`}
+        >
           <button
             type="button"
-            className={`term-sidebar-overview-btn${isOverviewMode ? ' term-sidebar-overview-btn--active' : ''}`}
+            className="term-sidebar-row-main"
             data-sidebar-nav-close="true"
-            data-testid="terminal-sidebar-overview"
-            aria-current={isOverviewMode ? 'page' : undefined}
+            data-testid="terminal-sidebar-all-btn"
+            aria-current={isOverviewMode || activeId === '' ? 'page' : undefined}
             onClick={onOpenOverview}
           >
-            <HelmxIcon name="layout-grid" size={13} />
-            <span className="term-sidebar-overview-label">
-              {t(TERMINAL_COPY.allTerminalsOverview)}
-            </span>
-            <span className="term-node-group-count">{items.length}</span>
+            <HelmxIcon name="layout-grid" size={14} />
+            <span className="term-sidebar-row-title">{t(TERMINAL_COPY.allTerminals)}</span>
+            <span className="term-node-group-count term-sidebar-overview-count">{items.length}</span>
           </button>
-        ) : null}
-
+        </div>
         {groupedByNode.length === 0 ? (
           <EmptyState
             compact

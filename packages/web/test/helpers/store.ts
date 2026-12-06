@@ -135,6 +135,7 @@ export type TestStoreOverrides = Omit<
   | 'closeOtherWorkspaceTabs'
   | 'closeWorkspaceTabsToRight'
   | 'closeAllWorkspaceTabs'
+  | 'closeWorkspaceTabGroup'
   | 'reopenLastClosedWorkspaceTab'
   | 'setFocusedPanel'
   | 'setSidebarCollapsed'

@@ -17,6 +17,8 @@ export const TERMINAL_SKILL_ID = 'terminal' as const
 export const TERMINAL_IDENTITY_DOC = 'identity' as const
 export const TERMINAL_SESSIONS_DOC = 'sessions' as const
 export const TERMINAL_PRESETS_DOC = 'presets' as const
+/** Private durable doc (`public: false`) holding per-session / per-preset launch config (command, args, env). */
+export const TERMINAL_LAUNCH_DOC = 'launch' as const
 export const TERMINAL_SUMMARY_DOC = 'summary' as const
 export const TERMINAL_PREFERENCES_DOC = 'preferences' as const
 
@@ -24,6 +26,8 @@ export const MAX_TERMINALS = 100
 export const MAX_PRESETS = 50
 export const MAX_SEND_TEXT_BYTES = 65_536
 export const MAX_SEND_STEPS = 32
+/** Upper bound on named keys per `send` action / WS `{ type: 'keys' }` frame (bounds tmux command fan-out work). */
+export const MAX_SEND_KEYS = 32
 export const MAX_SEND_STEP_TEXT_BYTES = 4096
 export const MAX_SEND_STEPS_TOTAL_DELAY_MS = 30_000
 export const MAX_ENTER_DELAY_MS = 5_000
@@ -51,6 +55,8 @@ export const LITERAL_CHUNK_MAX_BYTES = 256
 export const RING_BUFFER_MAX_LINES = 200
 export const RING_BUFFER_MAX_BYTES = 128 * 1024
 export const MAX_HYDRATION_QUEUE_BYTES = 256 * 1024
+/** Byte budget for a single hydration snapshot (oldest scrollback lines are dropped first when exceeded). */
+export const MAX_HYDRATION_SNAPSHOT_BYTES = 256 * 1024
 export const MAX_CLIENT_BUFFERED_BYTES = 512 * 1024
 export const RESIZE_DEBOUNCE_MS = 80
 export const STATE_DEBOUNCE_MS = 400
@@ -193,6 +199,29 @@ export interface TerminalPresetModelsResult {
   items: TerminalPresetModelItem[]
 }
 
+/**
+ * Launch configuration (command / args / env) for a session or preset. Never projected into public
+ * docs or action DTOs: it may carry credentials passed via `env`, so it is persisted only in the
+ * private `launch` doc (`TERMINAL_LAUNCH_DOC`, `public: false`).
+ */
+export interface TerminalLaunchConfig {
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+}
+
+export interface TerminalLaunchDoc {
+  sessions: Record<string, TerminalLaunchConfig>
+  presets: Record<string, TerminalLaunchConfig>
+}
+
+/** Public preset projection: everything except the sensitive launch configuration. */
+export type TerminalPublicPreset = Omit<
+  TerminalPreset,
+  'command' | 'args' | 'env'
+>
+
+/** Effective (internal) preset: public metadata merged with its private launch configuration. */
 export interface TerminalPreset {
   id: string
   name: string
@@ -210,10 +239,11 @@ export interface TerminalPreset {
 }
 
 export interface TerminalPresetsDoc {
-  items: TerminalPreset[]
+  items: TerminalPublicPreset[]
   hiddenBuiltinIds?: string[]
 }
 
+/** Public session record (persisted in the public `sessions` doc and returned by `list`/`create`/`restart`/`rename`). */
 export interface TerminalSession {
   id: string
   nodeId: string
@@ -227,10 +257,6 @@ export interface TerminalSession {
   conversationId?: number
   createdAt: number
   desiredState: TerminalDesiredState
-  /** Resolved launch command persisted so `restart` can respawn the same program. */
-  command?: string
-  args?: string[]
-  env?: Record<string, string>
   /** Selected CLI model identifier persisted so `restart` preserves model choice. */
   model?: string
 }
@@ -644,17 +670,6 @@ export const TERMINAL_VIEW_ITEM_SCHEMA = {
       enum: ['open', 'closing'],
       description: 'Persisted desired lifecycle state',
     },
-    command: { type: 'string', description: 'Executable command if overridden or from preset' },
-    args: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'Command argument array',
-    },
-    env: {
-      type: 'object',
-      additionalProperties: { type: 'string' },
-      description: 'Custom non-reserved environment variables',
-    },
     model: {
       type: 'string',
       description: 'Optional CLI model identifier injected via preset modelFlag',
@@ -710,17 +725,6 @@ export const TERMINAL_PRESET_SCHEMA = {
     id: { type: 'string', description: 'Unique preset identifier' },
     name: { type: 'string', description: 'Human-readable preset display name' },
     icon: { type: 'string', description: 'HelmxIcon name for the preset' },
-    command: { type: 'string', description: 'Executable command name or path (defaults to login shell)' },
-    args: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'Strict argv arguments passed directly without shell interpolation',
-    },
-    env: {
-      type: 'object',
-      additionalProperties: { type: 'string' },
-      description: 'Custom non-reserved environment variables for the launched process',
-    },
     probeBinary: {
       type: 'string',
       description: 'Binary name checked on target nodes via command -v',
@@ -1010,6 +1014,12 @@ const SEND_STEP_SCHEMA = {
       description: 'Delay in milliseconds for this step (0 to 5000)',
     },
   },
+  // A step must carry at least one non-empty action: `{}` (or `{ text: '' }` alone) is rejected at the schema boundary.
+  anyOf: [
+    { required: ['text'], properties: { text: { minLength: 1 } } },
+    { required: ['key'] },
+    { required: ['delayMs'] },
+  ],
 } as const
 
 export const SEND_INPUT_SCHEMA = {
@@ -1028,8 +1038,10 @@ export const SEND_INPUT_SCHEMA = {
     },
     keys: {
       type: 'array',
+      minItems: 1,
+      maxItems: MAX_SEND_KEYS,
       items: { type: 'string' },
-      description: 'Allowlisted named keys to send (for example Enter, Escape, C-c, Up)',
+      description: `Allowlisted named keys to send, at most ${MAX_SEND_KEYS} (for example Enter, Escape, C-c, Up)`,
     },
     bracketedPaste: {
       enum: ['auto', true, false],
@@ -1206,10 +1218,11 @@ export const CLOSE_OUTPUT_SCHEMA = {
   additionalProperties: false,
   properties: {
     id: { type: 'string', description: 'Closed terminal ID' },
-    closed: { type: 'boolean', description: 'True when the terminal was closed or scheduled for remote cleanup' },
+    closed: { type: 'boolean', description: 'True when the terminal was closed or kept as a closing tombstone for remote cleanup retry' },
     tombstoned: {
       type: 'boolean',
-      description: 'True when the node was offline and the terminal was marked closing for reconcile cleanup',
+      description:
+        'True when remote cleanup could not be confirmed (node offline or kill-session failed); the terminal is kept as a closing tombstone and reconcile retries the cleanup',
     },
   },
 } as const
@@ -1243,16 +1256,22 @@ export const PRESET_SAVE_INPUT_SCHEMA = {
     id: { type: 'string', description: 'Preset identifier (letters, digits, hyphens, underscores)' },
     name: { type: 'string', description: 'Human-readable preset display name' },
     icon: { type: 'string', description: 'Optional HelmxIcon name' },
-    command: { type: 'string', description: 'Optional executable command (omitted uses default login shell)' },
+    command: {
+      type: 'string',
+      description:
+        'Executable command; stored privately and never echoed back. Omitted keeps the existing command of an existing preset (new presets default to the login shell)',
+    },
     args: {
       type: 'array',
-      items: { type: 'string' },
-      description: 'Optional argv argument list',
+      maxItems: MAX_ARGS_COUNT,
+      items: { type: 'string', maxLength: MAX_ARG_LENGTH },
+      description: 'Strict argv argument list; stored privately. Omitted keeps the existing arguments of an existing preset',
     },
     env: {
       type: 'object',
       additionalProperties: { type: 'string' },
-      description: 'Optional custom non-reserved environment variables',
+      description:
+        'Custom non-reserved environment variables; stored privately and never echoed back. Omitted keeps the existing launch configuration of an existing preset',
     },
     probeBinary: { type: 'string', description: 'Optional binary name probed via command -v' },
     statusStrategy: {
