@@ -5260,4 +5260,143 @@ describe('builtin:terminal client frontend', () => {
       await mounted.unmount().catch(() => {})
     }
   })
+
+  test('simultaneous non-compact TerminalViewport instances for the same terminalId isolate WebGL leases across handoff, hide, and unmount', TIMEOUT, async () => {
+    resetWebglLeaseRegistryForTest()
+    const sockets: FakeWebSocket[] = []
+    let ticketSeq = 0
+    const { ctors, tracker } = createFakeXtermCtors()
+    const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
+
+    const sharedTerminal = {
+      id: 'term_dual_view',
+      title: 'Dual Primary + Split',
+      nodeId: 'local',
+      cwd: '/repo',
+      presetId: 'shell',
+      generation: 1,
+      createdAt: 1000,
+      desiredState: 'open' as const,
+      processState: 'running' as const,
+      agentSignal: {
+        kind: 'working' as const,
+        confidence: 'high' as const,
+        source: 'hook' as const,
+        updatedAt: 1000,
+      },
+      unreadAttention: false,
+      attachedClients: 2,
+      nodeOnline: true,
+    }
+
+    const wsOptionsOverride = {
+      requestTicket: async () => {
+        ticketSeq += 1
+        return `tkt-dual-${ticketSeq}`
+      },
+      webSocketFactory: (url: string) => {
+        const ws = new FakeWebSocket(url)
+        sockets.push(ws)
+        return ws
+      },
+    }
+
+    const renderDual = (state: { activeA: boolean; showB: boolean; activeB: boolean }) =>
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(
+          KeepAliveBoundary,
+          { active: state.activeA },
+          React.createElement(TerminalViewport, {
+            terminal: sharedTerminal,
+            active: state.activeA,
+            compact: false,
+            wsOptionsOverride,
+            xtermCtors: ctors,
+          }),
+        ),
+        state.showB
+          ? React.createElement(
+              KeepAliveBoundary,
+              { active: state.activeB },
+              React.createElement(TerminalViewport, {
+                terminal: sharedTerminal,
+                active: state.activeB,
+                compact: false,
+                wsOptionsOverride,
+                xtermCtors: ctors,
+              }),
+            )
+          : null,
+      )
+
+    const mounted = await mountInHost(renderDual({ activeA: true, showB: false, activeB: false }), harness)
+
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+
+      assert.equal(sockets.length, 1)
+      assert.equal(tracker.terminals.length, 1)
+      const ownerA = getActiveWebglLeaseOwner()
+      assert.ok(ownerA !== null && ownerA.startsWith('term_dual_view:main:'), `expected unique main leaseId, got ${String(ownerA)}`)
+      assert.equal(tracker.webglCreations, 1)
+      assert.equal(tracker.webglDisposals, 0)
+
+      // 1. Mount second non-compact viewport for the same terminalId (e.g. Right Split View alongside Primary Tab):
+      //    must get a distinct leaseId and cleanly evict viewport A's WebGL addon (single active context).
+      await mounted.rerender(renderDual({ activeA: true, showB: true, activeB: true }))
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+
+      assert.equal(sockets.length, 2)
+      assert.equal(tracker.terminals.length, 2)
+      const [wsA, wsB] = sockets as [FakeWebSocket, FakeWebSocket]
+      const [termA, termB] = tracker.terminals as [FakeTerminal, FakeTerminal]
+      const ownerB = getActiveWebglLeaseOwner()
+      assert.ok(ownerB !== null && ownerB.startsWith('term_dual_view:main:'), `expected unique main leaseId for B, got ${String(ownerB)}`)
+      assert.notEqual(ownerB, ownerA, 'simultaneous non-compact viewports for same terminalId must not share a WebGL leaseId')
+      assert.equal(tracker.webglCreations, 2)
+      assert.equal(tracker.webglDisposals, 1, 'mounting B must evict A WebGL addon cleanly')
+      assert.equal(tracker.webglCreations - tracker.webglDisposals, 1, 'at most one WebGL context live')
+
+      // 2. Hiding viewport A must NOT clobber viewport B's active WebGL lease or dispose either runtime.
+      await mounted.rerender(renderDual({ activeA: false, showB: true, activeB: true }))
+      assert.equal(getActiveWebglLeaseOwner(), ownerB, 'hiding A must preserve B active WebGL lease')
+      assert.equal(tracker.webglDisposals, 1, 'hiding A must not release B WebGL addon')
+      assert.equal(wsA.closedWith, null)
+      assert.equal(termA.disposed, false)
+      assert.equal(wsB.closedWith, null)
+      assert.equal(termB.disposed, false)
+
+      // 3. Waking viewport A hands the single WebGL lease back to A and evicts B's WebGL addon cleanly.
+      await mounted.rerender(renderDual({ activeA: true, showB: true, activeB: true }))
+      assert.equal(getActiveWebglLeaseOwner(), ownerA, 'waking A must reclaim its own leaseId')
+      assert.equal(tracker.webglCreations, 3)
+      assert.equal(tracker.webglDisposals, 2, 'waking A must evict B WebGL addon cleanly')
+      assert.equal(tracker.webglCreations - tracker.webglDisposals, 1)
+
+      // 4. Unmounting viewport B disposes only B and leaves A's active lease & runtime intact.
+      await mounted.rerender(renderDual({ activeA: true, showB: false, activeB: false }))
+      assert.ok(wsB.closedWith !== null, 'unmounting B disposes B WS')
+      assert.equal(termB.disposed, true, 'unmounting B disposes B XtermManager')
+      assert.equal(wsA.closedWith, null, 'unmounting B must not affect A WS')
+      assert.equal(termA.disposed, false, 'unmounting B must not affect A XtermManager')
+      assert.equal(getActiveWebglLeaseOwner(), ownerA, 'unmounting B must not clear A active WebGL lease')
+      assert.equal(tracker.webglCreations - tracker.webglDisposals, 1)
+
+      // 5. Unmounting viewport A releases the final WebGL lease with zero leaked contexts.
+      await mounted.unmount()
+      assert.ok(wsA.closedWith !== null)
+      assert.equal(termA.disposed, true)
+      assert.equal(getActiveWebglLeaseOwner(), null)
+      assert.equal(tracker.webglDisposals, tracker.webglCreations)
+    } finally {
+      await mounted.unmount().catch(() => {})
+      resetWebglLeaseRegistryForTest()
+    }
+  })
 })

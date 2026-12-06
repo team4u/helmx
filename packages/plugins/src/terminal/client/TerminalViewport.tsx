@@ -19,6 +19,7 @@ import './terminal-input.css'
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -542,6 +543,7 @@ export function TerminalViewport({
   const t = usePluginTranslator()
   const profiles = useHostProfiles()
   const { plugins } = usePlugins()
+  const viewportId = useId()
   const keepAliveBoundary = useKeepAliveBoundary()
   const keepAliveBoundaryRef = useRef(keepAliveBoundary)
   keepAliveBoundaryRef.current = keepAliveBoundary
@@ -956,7 +958,7 @@ export function TerminalViewport({
     }
 
     const manager = new XtermManager({
-      leaseId: `${terminal.id}:${compact ? 'wb' : 'main'}`,
+      leaseId: `${terminal.id}:${compact ? 'wb' : 'main'}:${viewportId}`,
       fontSize: fontSizeRef.current,
       active: activeRef.current,
       isMobile: () => isMobileLayoutRef.current,
@@ -1131,7 +1133,7 @@ export function TerminalViewport({
     }
     // Re-create only when terminal identity or compact mode changes; theme/fontSize/active/prefs sync via dedicated effects.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [terminal.id, compact, keepAliveBoundary, registerOrTouchKeepAlive, unregisterKeepAlive])
+  }, [terminal.id, compact, viewportId, keepAliveBoundary, registerOrTouchKeepAlive, unregisterKeepAlive])
 
   // Sync active state pre-paint (WebGL single-lease, bottom-pin scroll restore, canvas repaint & ResizeObserver guard).
   // Cleanup calls `setActive(false)` so `<Activity mode="hidden">` deactivates immediately without interfering with `dispose()`.
