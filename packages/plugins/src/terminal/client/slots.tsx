@@ -194,19 +194,19 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
               return (
                 <ListRow
                   key={item.id}
-                  leading={
+                  leading={<HelmxIcon name={resolvePresetIcon(item.presetId, presets)} size={13} />}
+                  title={item.title}
+                  meta={<span className="mono">{item.cwd}</span>}
+                  status={
                     status.tone !== null ? (
                       <StatusLight
+                        size="sm"
                         tone={status.tone}
                         label={status.badgeLabel ?? status.tooltip}
                         title={status.tooltip}
                       />
-                    ) : (
-                      <HelmxIcon name={resolvePresetIcon(item.presetId, presets)} size={13} />
-                    )
+                    ) : undefined
                   }
-                  title={item.title}
-                  meta={<span className="mono">{item.cwd}</span>}
                   onSelect={() =>
                     ctx.openScreen(buildTerminalScreenTarget({ id: item.id }))
                   }

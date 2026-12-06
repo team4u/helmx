@@ -296,15 +296,7 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
       inline={inline}
       onClose={onClose}
       className="wf-lib-drawer wf-run-drawer"
-      title={
-        <span className="wf-run-drawer-title">
-          <StatusLight
-            status={executionLightStatus(headerStatus)}
-            aria-label={statusLabel(headerStatus, locale)}
-          />
-          <span>{title}</span>
-        </span>
-      }
+      title={title}
       titleExtra={
         displayRun !== undefined ? (
           <>
@@ -312,8 +304,19 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
               {modeLabel}
             </Badge>
             <WorkflowTimingClock run={displayRun} />
+            <StatusLight
+              size="sm"
+              status={executionLightStatus(headerStatus)}
+              aria-label={statusLabel(headerStatus, locale)}
+            />
           </>
-        ) : undefined
+        ) : (
+          <StatusLight
+            size="sm"
+            status={executionLightStatus(headerStatus)}
+            aria-label={statusLabel(headerStatus, locale)}
+          />
+        )
       }
       meta={runId}
       closeLabel={t(COPY.close)}

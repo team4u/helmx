@@ -55,39 +55,10 @@
   overflow-wrap: anywhere;
 }
 
-.pf-row-meta-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  color: var(--fg-muted);
-  white-space: nowrap;
-}
-
-.pf-row-status.pf-status-active_traffic {
-  color: var(--accent);
-  font-weight: 500;
-}
-
-.pf-row-status.pf-status-listening {
-  color: var(--ok);
-}
-
-.pf-row-status.pf-status-waiting_node {
-  color: var(--warn);
-}
-
-.pf-row-status.pf-status-error {
-  color: var(--err);
-  font-weight: 500;
-}
-
-.pf-row-dot {
-  color: var(--fg-subtle);
-}
-
 .pf-row-conns {
+  font-size: 11.5px;
   color: var(--fg-subtle);
+  white-space: nowrap;
 }
 
 @media (hover: hover) {

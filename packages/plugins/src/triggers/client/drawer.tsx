@@ -107,7 +107,6 @@ function TriggerRunRow({
     <ListRow
       data-run-id={run.id}
       tone={run.status === 'error' ? 'danger' : run.status === 'blocked' ? 'warn' : 'default'}
-      leading={<StatusLight status={run.status} label={statusLabel} />}
       title={
         <span className="tg-run-head">
           <span className="tg-run-title">{titleText}</span>
@@ -130,7 +129,8 @@ function TriggerRunRow({
           <span className="tg-row-err" title={run.lastError}>{run.lastError}</span>
         ) : undefined
       }
-      trailing={
+      status={<StatusLight status={run.status} label={statusLabel} />}
+      actions={
         <Tooltip content={t(TRIGGERS_OPEN_CONVERSATION)} side="top">
           <IconButton
             icon="external-link"

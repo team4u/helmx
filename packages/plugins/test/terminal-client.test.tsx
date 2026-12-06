@@ -1821,6 +1821,10 @@ describe('builtin:terminal client frontend', () => {
       assert.equal((mountedSlot.container.textContent ?? '').includes('agy · proj'), false)
       assert.ok((mountedSlot.container.textContent ?? '').includes('tmux 3.5a'))
       assert.equal((mountedSlot.container.textContent ?? '').includes('tmux tmux'), false)
+      const slotRow = mountedSlot.container.querySelector('.helmx-list-row')
+      assert.ok(slotRow !== null)
+      assert.ok(slotRow.querySelector('.helmx-list-row-leading svg') !== null, 'NodeTerminalsSection keeps preset icon on the left')
+      assert.ok(slotRow.querySelector('.helmx-list-row-leading .helmx-status-light') === null, 'NodeTerminalsSection never renders StatusLight on the left')
     } finally {
       await mountedSlot.unmount()
     }
@@ -6451,6 +6455,17 @@ describe('builtin:terminal client frontend', () => {
       ) as HTMLButtonElement | null
       assert.ok(overviewBtn !== null)
 
+      // Sidebar rows keep preset icons on the left and place StatusLight in right trailing slot
+      assert.ok(
+        document.body.querySelector('.term-sidebar-row-main .helmx-status-light') === null,
+        'TerminalSidebar never renders StatusLight inside .term-sidebar-row-main',
+      )
+      assert.equal(
+        document.body.querySelectorAll('.term-sidebar-row-trailing .term-sidebar-status-slot .helmx-status-light').length,
+        2,
+        'TerminalSidebar renders active StatusLights (t_run, t_attn) in right .term-sidebar-status-slot',
+      )
+
       // Collapsing gpu-01 node group surfaces collapsed attention StatusLight
       const gpuToggle = [
         ...document.body.querySelectorAll<HTMLButtonElement>('.term-node-group-toggle'),
@@ -6467,6 +6482,15 @@ describe('builtin:terminal client frontend', () => {
       await act(async () => {
         sidebarToggle.click()
       })
+
+      // Overview cards place StatusLight in SelectCard's right-aligned status slot (never in badges)
+      assert.equal(
+        mounted.container.querySelectorAll('[data-testid="terminal-overview-card"] .helmx-select-card-status .helmx-status-light').length,
+        2,
+      )
+      assert.ok(
+        mounted.container.querySelector('[data-testid="terminal-overview-card"] .helmx-select-card-badges .helmx-status-light') === null,
+      )
 
       // Status filter pills filter overview cards
       const exitedTab = mounted.container.querySelector(

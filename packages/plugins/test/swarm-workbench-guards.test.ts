@@ -214,6 +214,9 @@ test('SwarmWorkbenchPanel: member cards omit header abort, and unmount / convers
   })
   assert.ok(host.querySelector('.helmx-exec-card') !== null, 'Swarm member must render via shared ExecutionCard')
   assert.ok(host.querySelector('.sw-panel-member-abort') === null, 'member card header must not render an Abort button')
+  assert.ok(host.querySelector('.sw-panel-head-left .helmx-status-light') === null, 'header left must not render StatusLight')
+  assert.equal(host.querySelectorAll('.sw-panel-head-left .badge').length, 1, 'header left renders progress badge only (no duplicate status badge)')
+  assert.ok(host.querySelector('.sw-panel-head-right .helmx-status-light') !== null, 'header right renders unified StatusLight')
 
   const closeBtn50 = host.querySelector('.sw-panel-close-btn') as HTMLButtonElement | null
   assert.ok(closeBtn50 !== null)

@@ -45,6 +45,14 @@
   color: var(--fg);
 }
 
+.sw-panel-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
 .sw-panel-title,
 .sw-panel-member-elapsed,
 .sw-panel-member-worktree,

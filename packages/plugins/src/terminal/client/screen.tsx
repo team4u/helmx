@@ -317,14 +317,6 @@ function TerminalSidebar({
                             aria-current={isActive ? 'page' : undefined}
                             onClick={() => onSelectTerminal(item.id)}
                           >
-                            {status.tone !== null ? (
-                              <StatusLight
-                                size="sm"
-                                tone={status.tone}
-                                label={status.badgeLabel ?? status.tooltip}
-                                title={status.tooltip}
-                              />
-                            ) : null}
                             <HelmxIcon
                               name={resolvePresetIcon(item.presetId, presets)}
                               size={13}
@@ -335,7 +327,19 @@ function TerminalSidebar({
                             </div>
                           </button>
 
-                          <div className="term-sidebar-row-trailing">
+                          <div
+                            className={`term-sidebar-row-trailing${status.tone === null ? ' term-sidebar-row-trailing--actions-only' : ''}`}
+                          >
+                            {status.tone !== null ? (
+                              <span className="term-sidebar-status-slot">
+                                <StatusLight
+                                  size="sm"
+                                  tone={status.tone}
+                                  label={status.badgeLabel ?? status.tooltip}
+                                  title={status.tooltip}
+                                />
+                              </span>
+                            ) : null}
                             <div className="term-sidebar-row-actions">
                               {item.processState === 'exited' ? (
                                 <IconButton

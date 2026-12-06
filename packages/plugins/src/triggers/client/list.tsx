@@ -133,19 +133,6 @@ export function TriggerCronList({
                     ? 'warn'
                     : 'default'
               }
-              leading={
-                alerting !== undefined ? (
-                  <StatusLight
-                    tone={triggerHealthTone(alerting)}
-                    label={triggerRunStatusLabel(alerting, locale)}
-                  />
-                ) : (
-                  <StatusLight
-                    tone={job.enabled ? 'done' : 'pending'}
-                    label={job.enabled ? t(TRIGGERS_ENABLED) : t(TRIGGERS_DISABLED)}
-                  />
-                )
-              }
               title={<span className="mono">{job.id}</span>}
               meta={
                 <>
@@ -177,6 +164,19 @@ export function TriggerCronList({
                     {t(TRIGGERS_TRIGGER_NOW)}
                   </Button>
                 </Stack>
+              }
+              status={
+                alerting !== undefined ? (
+                  <StatusLight
+                    tone={triggerHealthTone(alerting)}
+                    label={triggerRunStatusLabel(alerting, locale)}
+                  />
+                ) : (
+                  <StatusLight
+                    tone={job.enabled ? 'done' : 'pending'}
+                    label={job.enabled ? t(TRIGGERS_ENABLED) : t(TRIGGERS_DISABLED)}
+                  />
+                )
               }
               actions={
                 <IconButton
@@ -253,16 +253,7 @@ export function TriggerWebhookList({
               data-trigger-id={hook.id}
               selected={selectedId === hook.id}
               tone={alerting === 'error' ? 'danger' : alerting === 'blocked' ? 'warn' : 'default'}
-              leading={
-                alerting !== undefined ? (
-                  <StatusLight
-                    tone={triggerHealthTone(alerting)}
-                    label={triggerRunStatusLabel(alerting, locale)}
-                  />
-                ) : (
-                  <HelmxIcon name="webhook" size={13} className="text-muted" />
-                )
-              }
+              leading={<HelmxIcon name="webhook" size={13} className="text-muted" />}
               title={<span className="mono">{hook.id}</span>}
               meta={<Badge tone="neutral">{formatTriggerTargetSummary(hook, locale)}</Badge>}
               description={hook.description || undefined}
@@ -270,6 +261,14 @@ export function TriggerWebhookList({
                 <span className="mono text-muted tabular-nums tg-row-time">
                   {formatTime(hook.createdAt) || '—'}
                 </span>
+              }
+              status={
+                alerting !== undefined ? (
+                  <StatusLight
+                    tone={triggerHealthTone(alerting)}
+                    label={triggerRunStatusLabel(alerting, locale)}
+                  />
+                ) : undefined
               }
               actions={
                 <IconButton

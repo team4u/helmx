@@ -102,7 +102,6 @@ export function NodePortForwardsSection(props: NodeDetailSlotProps): ReactNode {
                       ? 'warn'
                       : 'default'
                 }
-                leading={<StatusLight tone={row.displayTone} label={label} />}
                 title={row.name}
                 meta={
                   <span className="mono">
@@ -114,6 +113,7 @@ export function NodePortForwardsSection(props: NodeDetailSlotProps): ReactNode {
                     {row.activeConnections > 0 ? String(row.activeConnections) : label}
                   </Badge>
                 }
+                status={<StatusLight tone={row.displayTone} label={label} />}
                 onSelect={() =>
                   ctx.openScreen(buildScreenTarget({ node: props.nodeId, edit: row.id }))
                 }

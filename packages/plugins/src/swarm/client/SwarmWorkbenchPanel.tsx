@@ -15,7 +15,6 @@ import {
   Tooltip,
   formatCompactTimestamp,
   resolveLocalizedText,
-  type BadgeTone,
   type LocalizedText,
   type SelectOption,
   type StatusLightTone,
@@ -111,46 +110,49 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
       : (s.memberConvByName.get(post.from) ?? currentConvId)
   const statusLight: StatusLightTone =
     model.status === 'attention' ? 'blocked' : model.status === 'completed' ? 'done' : 'working'
-  const statusBadgeTone: BadgeTone =
-    model.status === 'attention' ? 'warn' : model.status === 'completed' ? 'neutral' : 'accent'
+  const statusLabel = C.panelStatusLabel(model.status, s.locale)
+  const hasHeadActions = s.isFallbackData || isCoordinatorActive
 
   return (
     <div ref={s.panelRef} className="sw-panel">
       {switcherNode}
       <div className="sw-panel-head">
         <span className="sw-panel-head-left">
-          <StatusLight tone={statusLight} label={C.panelStatusLabel(model.status, s.locale)} />
           <span className="sw-panel-title" title={effectiveBoard.group.title}>{effectiveBoard.group.title}</span>
-          <Badge tone={statusBadgeTone}>{C.panelStatusLabel(model.status, s.locale)}</Badge>
           <Badge tone="neutral" className="tabular-nums">{`${model.progress.done}/${model.progress.total}`}</Badge>
+        </span>
+        <span className="sw-panel-head-right">
           {s.groupTiming ? (
             <Tooltip content={s.groupTiming.tooltip} className="sw-timing-tooltip">
               <span className="sw-panel-elapsed tabular-nums">{s.groupTiming.label}</span>
             </Tooltip>
           ) : null}
+          <StatusLight size="sm" tone={statusLight} label={statusLabel} title={statusLabel} />
+          {hasHeadActions ? (
+            <Stack direction="horizontal" gap="xs" align="center" className="sw-panel-head-actions">
+              {s.isFallbackData ? (
+                <>
+                  <Badge tone="neutral">{t(C.PANEL_FALLBACK_NOTE)}</Badge>
+                  <Button variant="secondary" size="xs" icon="rotate-cw" onClick={s.fallback.reload}>
+                    {t(C.PANEL_REFRESH)}
+                  </Button>
+                </>
+              ) : null}
+              {isCoordinatorActive ? (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  icon="check-circle"
+                  className="sw-panel-close-btn"
+                  disabled={s.busyAction !== undefined}
+                  onClick={s.openCloseDialog}
+                >
+                  {t(C.PANEL_CLOSE_GROUP)}
+                </Button>
+              ) : null}
+            </Stack>
+          ) : null}
         </span>
-        <Stack direction="horizontal" gap="xs" align="center" className="sw-panel-head-actions">
-          {s.isFallbackData ? (
-            <>
-              <Badge tone="neutral">{t(C.PANEL_FALLBACK_NOTE)}</Badge>
-              <Button variant="secondary" size="xs" icon="rotate-cw" onClick={s.fallback.reload}>
-                {t(C.PANEL_REFRESH)}
-              </Button>
-            </>
-          ) : null}
-          {isCoordinatorActive ? (
-            <Button
-              variant="secondary"
-              size="xs"
-              icon="check-circle"
-              className="sw-panel-close-btn"
-              disabled={s.busyAction !== undefined}
-              onClick={s.openCloseDialog}
-            >
-              {t(C.PANEL_CLOSE_GROUP)}
-            </Button>
-          ) : null}
-        </Stack>
       </div>
 
       {headlineText ? <p className={`sw-panel-headline sw-panel-headline-${model.headlineTone}`}>{headlineText}</p> : null}

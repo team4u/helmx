@@ -167,7 +167,6 @@ export function TiersRoster({
             data-tier-id={item.id}
             selected={editingId === item.id}
             tone={item.status !== 'available' ? 'warn' : 'default'}
-            leading={<StatusLight tone={statusMeta.tone} label={statusLabel} />}
             title={<TierIdTitle id={item.id} />}
             meta={
               <>
@@ -181,6 +180,7 @@ export function TiersRoster({
               </>
             }
             description={item.spec.description || undefined}
+            status={<StatusLight tone={statusMeta.tone} label={statusLabel} />}
             actions={
               <IconButton
                 icon="trash-2"

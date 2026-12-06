@@ -59,12 +59,13 @@ function PlanToolbarButtonConversation({ conversationId }: { conversationId: num
     >
       {pending ? (
         <HelmxIcon name="loader" size={11} className="spin-slow" />
-      ) : visual === 'awaiting' ? (
-        <StatusLight tone="blocked" aria-label={t(PLAN_COPY.modeAwaiting)} />
       ) : (
         <HelmxIcon name="list-tree" size={11.5} />
       )}
       <span className="plan-toolbar-btn-label">{label}</span>
+      {visual === 'awaiting' ? (
+        <StatusLight tone="blocked" size="sm" decorative />
+      ) : null}
       <HelmxIcon name="x" size={11} className="plan-toolbar-btn-close" />
     </button>
   )

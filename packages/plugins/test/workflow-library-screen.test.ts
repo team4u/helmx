@@ -865,6 +865,8 @@ test('Runs 列表与 RunDrawer 统一排序及共享详情结构（blocked > run
       el.getAttribute('data-run-id'),
     )
     assert.deepEqual(defRunIds, ['wf_blocked', 'wf_running', 'wf_new_done', 'wf_old_fail'])
+    assert.ok(libDrawer.querySelector('.helmx-list-row[data-run-id] .helmx-list-row-leading .helmx-status-light') === null, 'Runs 行左侧不放 StatusLight')
+    assert.equal(libDrawer.querySelectorAll('.helmx-list-row[data-run-id] .helmx-list-row-status .helmx-status-light').length, 4, 'Runs 行统一在右侧 status 槽渲染 StatusLight')
 
     // 点击新完成记录进入 RunDrawer，验证共享 WorkflowRunDetail 的阶段进度徽章与 CopyButton
     await act(async () => { libDrawer.querySelector<HTMLElement>('[data-run-id="wf_new_done"]')?.click() })
@@ -872,7 +874,12 @@ test('Runs 列表与 RunDrawer 统一排序及共享详情结构（blocked > run
     await act(async () => {})
     const runDrawer = ui.container.querySelector('.wf-run-drawer')!
     assert.ok(runDrawer !== null)
-    assert.ok(runDrawer.querySelector('.wf-phases .wf-phase-head .badge') !== null, 'Drawer 使用共享阶段头展示 1/1 进度')
+    assert.ok(runDrawer.querySelector('.primary-drawer-title .helmx-status-light') === null, 'RunDrawer 标题保持纯文本')
+    assert.ok(runDrawer.querySelector('.primary-drawer-title-row .helmx-status-light') !== null, 'RunDrawer 状态灯位于 titleExtra 右端')
+    const phaseHead = runDrawer.querySelector('.wf-phases .wf-phase-head')
+    assert.ok(phaseHead !== null)
+    assert.ok(phaseHead.querySelector('.badge') !== null, 'Drawer 使用共享阶段头展示 1/1 进度')
+    assert.ok(phaseHead.lastElementChild?.classList.contains('helmx-status-light') === true, '阶段头 StatusLight 位于最右侧')
     assert.ok(runDrawer.querySelector('.wf-result-box .wf-result-actions button') !== null, 'Drawer 结果区渲染 CopyButton')
     assert.match(runDrawer.textContent ?? '', /已部署至生产环境/)
   } finally {

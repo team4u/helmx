@@ -274,7 +274,7 @@ export function TerminalOverviewStage({
                   data-terminal-id={item.id}
                   icon={resolvePresetIcon(item.presetId, presets)}
                   title={item.title}
-                  badges={
+                  status={
                     status.tone !== null ? (
                       <StatusLight
                         size="sm"

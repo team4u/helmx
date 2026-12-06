@@ -200,6 +200,7 @@
 }
 
 .term-sidebar-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-1);
@@ -209,7 +210,8 @@
 }
 
 .term-sidebar-row--active {
-  background: var(--nav-list-active-bg);
+  --term-row-bg: var(--nav-list-active-bg);
+  background: var(--term-row-bg);
 }
 
 .term-sidebar-row-main {
@@ -256,16 +258,20 @@
   flex-shrink: 0;
 }
 
-.term-sidebar-row-actions {
-  display: flex;
+.term-sidebar-status-slot {
+  width: 22px;
+  height: 20px;
+  display: inline-flex;
   align-items: center;
-  gap: 2px;
-  opacity: 0;
+  justify-content: center;
+  flex-shrink: 0;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
 
-.term-sidebar-row:focus-within .term-sidebar-row-actions {
-  opacity: 1;
+.term-sidebar-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 
 /* --------------------------------------------------------------------------
@@ -832,15 +838,45 @@
   }
 
   .term-sidebar-row:hover {
-    background: var(--nav-list-hover-bg);
+    --term-row-bg: var(--nav-list-hover-bg);
+    background: var(--term-row-bg);
   }
 
   .term-sidebar-row--active:hover {
-    background: var(--nav-list-active-bg);
+    --term-row-bg: var(--nav-list-active-bg);
+    background: var(--term-row-bg);
   }
 
-  .term-sidebar-row:hover .term-sidebar-row-actions {
+  .term-sidebar-row-trailing--actions-only {
+    display: contents;
+  }
+
+  .term-sidebar-row-actions {
+    position: absolute;
+    right: var(--space-1);
+    top: 50%;
+    transform: translateY(-50%);
+    opacity: 0;
+    pointer-events: none;
+    padding-left: 14px;
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    background: linear-gradient(90deg, transparent 0%, var(--term-row-bg, var(--bg-subtle)) 38%);
+    transition: opacity var(--dur-fast) var(--ease-out);
+  }
+
+  .term-sidebar-row:hover .term-sidebar-row-actions,
+  .term-sidebar-row:focus-within .term-sidebar-row-actions {
     opacity: 1;
+  }
+
+  .term-sidebar-row:hover .term-sidebar-row-actions > *,
+  .term-sidebar-row:focus-within .term-sidebar-row-actions > * {
+    pointer-events: auto;
+  }
+
+  .term-sidebar-row:hover .term-sidebar-status-slot,
+  .term-sidebar-row:focus-within .term-sidebar-status-slot {
+    opacity: 0;
   }
 
   .term-scroll-bottom-pill:hover {
@@ -854,8 +890,17 @@
 }
 
 @media (hover: none) {
+  .term-sidebar-status-slot {
+    width: 14px;
+  }
+
   .term-sidebar-row-actions {
+    position: static;
+    transform: none;
     opacity: 1;
+    pointer-events: auto;
+    background: transparent;
+    padding-left: 0;
   }
 
   .term-overview-card .helmx-card-actions {

@@ -410,14 +410,16 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
               <div key={section.key} className="wf-phase-section">
                 {section.title !== '' ? (
                   <div className="wf-phase-head">
-                    <StatusLight
-                      status={executionLightStatus(section.status)}
-                      label={statusLabel(section.status, locale)}
-                    />
                     <span className="wf-phase-title">{section.title}</span>
                     {section.totalCount > 0 ? (
                       <Badge tone="neutral" className="tabular-nums">{`${section.doneCount}/${section.totalCount}`}</Badge>
                     ) : null}
+                    <StatusLight
+                      size="sm"
+                      className="wf-phase-status"
+                      status={executionLightStatus(section.status)}
+                      label={statusLabel(section.status, locale)}
+                    />
                   </div>
                 ) : null}
                 <div className="wf-phase-nodes">

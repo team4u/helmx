@@ -109,7 +109,6 @@ export function PortForwardRuleList({
                   ? 'warn'
                   : 'default'
             }
-            leading={<StatusLight tone={row.displayTone} label={statusText} />}
             title={row.name}
             meta={
               <>
@@ -141,14 +140,8 @@ export function PortForwardRuleList({
             }
             trailing={
               <Stack direction="horizontal" align="center" gap="sm">
-                <span className="pf-row-meta-group">
-                  <span className={`pf-row-status pf-status-${row.statusKind}`}>{statusText}</span>
-                  <span className="pf-row-dot" aria-hidden="true">
-                    ·
-                  </span>
-                  <span className="pf-row-conns tabular-nums">
-                    {pfCardConnectionsLabel(row.activeConnections, row.totalConnections, locale)}
-                  </span>
+                <span className="pf-row-conns tabular-nums">
+                  {pfCardConnectionsLabel(row.activeConnections, row.totalConnections, locale)}
                 </span>
                 <Switch
                   checked={row.enabled}
@@ -158,6 +151,7 @@ export function PortForwardRuleList({
                 />
               </Stack>
             }
+            status={<StatusLight tone={row.displayTone} label={statusText} />}
             actions={
               <IconButton
                 icon="trash-2"

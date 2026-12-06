@@ -195,16 +195,16 @@ function WorkflowRunListRow(props: {
       data-run-id={run.id}
       selected={selected}
       tone={run.status === 'failed' ? 'danger' : 'default'}
-      leading={
+      title={title}
+      meta={modeBadge}
+      description={<span className="mono">{descParts.join(' · ')}</span>}
+      trailing={<span className="wf-lib-row-facts tabular-nums">{runRowTrailingText(run)}</span>}
+      status={
         <StatusLight
           status={executionLightStatus(execStatus)}
           aria-label={statusLabel(execStatus, locale)}
         />
       }
-      title={title}
-      meta={modeBadge}
-      description={<span className="mono">{descParts.join(' · ')}</span>}
-      trailing={<span className="wf-lib-row-facts tabular-nums">{runRowTrailingText(run)}</span>}
       onSelect={() => onSelect(run)}
     />
   )

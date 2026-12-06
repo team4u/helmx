@@ -105,6 +105,18 @@
   min-width: 0;
 }
 
+.wf-phase-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wf-phase-status {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
 .wf-phase-nodes {
   display: flex;
   flex-direction: column;
@@ -457,12 +469,6 @@
 
 .wf-runs-status-select {
   min-width: 140px;
-}
-
-.wf-run-drawer-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .wf-drawer-detail-body {
