@@ -32,6 +32,7 @@ export const SHORTCUT_ICON_OPTIONS: readonly HelmxIconName[] = [
   'sparkles',
   'shield',
   'arrow-down',
+  'corner-down-left',
   'corner-down-right',
   'key',
   'code',
@@ -393,7 +394,7 @@ export const DEFAULT_AGENT_KEYBINDINGS: readonly TerminalKeybinding[] = [
   {
     id: 'kb-enter',
     label: 'Enter',
-    icon: 'corner-down-right',
+    icon: 'corner-down-left',
     steps: [{ kind: 'key', value: 'Enter' }],
     showInDesktop: false,
     builtin: true,
@@ -403,6 +404,7 @@ export const DEFAULT_AGENT_KEYBINDINGS: readonly TerminalKeybinding[] = [
 export const DEFAULT_SHORTCUTS: readonly TerminalShortcutItem[] = DEFAULT_AGENT_KEYBINDINGS
 
 export type BuiltinMobileToolbarSpecialAction = 'sendbox' | 'keyboard' | 'shortcuts' | 'select'
+export type MobileToolbarDisplayMode = 'icon' | 'text'
 
 export interface BuiltinMobileToolbarItem {
   id: string
@@ -415,6 +417,7 @@ export interface BuiltinMobileToolbarItem {
   repeatable?: boolean
   danger?: boolean
   icon?: HelmxIconName
+  displayMode?: MobileToolbarDisplayMode
 }
 
 export const BUILTIN_MOBILE_TOOLBAR_ITEMS: readonly BuiltinMobileToolbarItem[] = [
@@ -464,12 +467,59 @@ export const BUILTIN_MOBILE_TOOLBAR_ITEMS: readonly BuiltinMobileToolbarItem[] =
   { id: 'ctrl-c', label: '^C', sequence: '\x03', category: 'key', direct: true, danger: true },
   { id: 'ctrl-d', label: '^D', sequence: '\x04', category: 'key', direct: true },
   { id: 'ctrl-l', label: '^L', sequence: '\x0c', category: 'key', direct: true },
-  { id: 'arrow-left', label: '←', sequence: '\x1b[D', category: 'key', repeatable: true },
-  { id: 'arrow-down', label: '↓', sequence: '\x1b[B', category: 'key', repeatable: true },
-  { id: 'arrow-up', label: '↑', sequence: '\x1b[A', category: 'key', repeatable: true },
-  { id: 'arrow-right', label: '→', sequence: '\x1b[C', category: 'key', repeatable: true },
-  { id: 'enter', label: '↵', sequence: '\r', category: 'key' },
-  { id: 'backspace', label: 'BS', sequence: '\x7f', category: 'key', repeatable: true },
+  {
+    id: 'arrow-left',
+    label: '←',
+    sequence: '\x1b[D',
+    category: 'key',
+    repeatable: true,
+    icon: 'arrow-left',
+    displayMode: 'icon',
+  },
+  {
+    id: 'arrow-down',
+    label: '↓',
+    sequence: '\x1b[B',
+    category: 'key',
+    repeatable: true,
+    icon: 'arrow-down',
+    displayMode: 'icon',
+  },
+  {
+    id: 'arrow-up',
+    label: '↑',
+    sequence: '\x1b[A',
+    category: 'key',
+    repeatable: true,
+    icon: 'arrow-up',
+    displayMode: 'icon',
+  },
+  {
+    id: 'arrow-right',
+    label: '→',
+    sequence: '\x1b[C',
+    category: 'key',
+    repeatable: true,
+    icon: 'arrow-right',
+    displayMode: 'icon',
+  },
+  {
+    id: 'enter',
+    label: '↵',
+    sequence: '\r',
+    category: 'key',
+    icon: 'corner-down-left',
+    displayMode: 'icon',
+  },
+  {
+    id: 'backspace',
+    label: 'BS',
+    sequence: '\x7f',
+    category: 'key',
+    repeatable: true,
+    icon: 'delete',
+    displayMode: 'icon',
+  },
   { id: 'space', label: 'Spc', sequence: ' ', category: 'key' },
   { id: 'slash', label: '/', sequence: '/', category: 'key' },
   { id: 'pipe', label: '|', sequence: '|', category: 'key' },
@@ -501,6 +551,7 @@ export interface ResolvedMobileToolbarItem {
   modifier?: MobileModifierName
   specialAction?: BuiltinMobileToolbarSpecialAction
   icon?: HelmxIconName
+  displayMode?: MobileToolbarDisplayMode
   direct?: boolean
   repeatable?: boolean
   danger?: boolean
@@ -548,6 +599,7 @@ export function resolveMobileToolbarItem(
     ...(builtin.modifier !== undefined ? { modifier: builtin.modifier } : {}),
     ...(builtin.specialAction !== undefined ? { specialAction: builtin.specialAction } : {}),
     ...(builtin.icon !== undefined ? { icon: builtin.icon } : {}),
+    ...(builtin.displayMode !== undefined ? { displayMode: builtin.displayMode } : {}),
     ...(builtin.direct === true ? { direct: true } : {}),
     ...(builtin.repeatable === true ? { repeatable: true } : {}),
     ...(builtin.danger === true ? { danger: true } : {}),

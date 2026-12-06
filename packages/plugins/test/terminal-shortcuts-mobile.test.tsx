@@ -513,10 +513,24 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(cells[5]?.getAttribute('data-testid'), 'terminal-keybar-ctrl')
       assert.equal(cells[6]?.getAttribute('data-testid'), 'terminal-keybar-alt')
       assert.equal(cells[7]?.getAttribute('data-testid'), 'terminal-keybar-shift')
-      assert.equal(cells[8]?.textContent, '↑')
-      assert.equal(cells[9]?.textContent, '↓')
-      assert.equal(cells[10]?.textContent, '←')
-      assert.equal(cells[11]?.textContent, '→')
+      const expectedArrows: ReadonlyArray<[number, string, string]> = [
+        [8, 'Up', 'lucide-arrow-up'],
+        [9, 'Down', 'lucide-arrow-down'],
+        [10, 'Left', 'lucide-arrow-left'],
+        [11, 'Right', 'lucide-arrow-right'],
+      ]
+      for (const [idx, label, svgClass] of expectedArrows) {
+        const arrowBtn = cells[idx]
+        assert.ok(arrowBtn !== undefined)
+        assert.equal(arrowBtn.getAttribute('aria-label'), label)
+        assert.equal(arrowBtn.getAttribute('title'), label)
+        assert.ok(arrowBtn.classList.contains('term-keycap--icon'))
+        const svg = arrowBtn.querySelector('svg')
+        assert.ok(svg !== null, `${label} should render an SVG icon`)
+        assert.ok(svg.classList.contains(svgClass), `${label} should render ${svgClass}`)
+        assert.equal(svg.getAttribute('width'), '14')
+        assert.equal(svg.getAttribute('height'), '14')
+      }
       assert.equal(cells[12]?.getAttribute('data-testid'), 'terminal-keybar-sendbox-toggle')
 
       // Pinned right-side [Collapse Chevron + Settings Gear]
@@ -711,7 +725,8 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       ta.remove()
     }
 
-    // 7. User-configured toolbar items (`kb:kb-yes-enter` macro + `select`) via explicit preferences override
+    // 7. User-configured toolbar items (`kb:kb-yes-enter` macro, `select`, `enter`, `backspace`, and arrows)
+    const iconKeyHarness = createHarness({ locale: 'en' })
     const customMounted = await mountInHost(
       React.createElement(MobileControls, {
         terminalId: 'term-1',
@@ -721,10 +736,19 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         },
         preferences: {
           ...parsePreferencesDoc(undefined),
-          mobileToolbarIds: ['kb:kb-yes-enter', 'select'],
+          mobileToolbarIds: [
+            'kb:kb-yes-enter',
+            'select',
+            'enter',
+            'backspace',
+            'arrow-up',
+            'arrow-down',
+            'arrow-left',
+            'arrow-right',
+          ],
         },
       }),
-      harness,
+      iconKeyHarness,
     )
     try {
       const customRoot = customMounted.container.querySelector(
@@ -754,6 +778,34 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         selectBtn.click()
       })
       assert.equal(selectOpened, 1)
+
+      // Enter, Backspace, and all 4 arrow keycaps render 14px Lucide SVGs inside `.term-keycap--icon`
+      const iconKeyCases: ReadonlyArray<[string, string, string]> = [
+        ['Enter', 'lucide-corner-down-left', '\r'],
+        ['Backspace', 'lucide-delete', '\x7f'],
+        ['Up', 'lucide-arrow-up', '\x1b[A'],
+        ['Down', 'lucide-arrow-down', '\x1b[B'],
+        ['Left', 'lucide-arrow-left', '\x1b[D'],
+        ['Right', 'lucide-arrow-right', '\x1b[C'],
+      ]
+      for (const [ariaLabel, svgClass, expectedSeq] of iconKeyCases) {
+        const btn = customRoot.querySelector(
+          `button.term-keycap.term-keycap--icon[aria-label="${ariaLabel}"]`,
+        ) as HTMLButtonElement | null
+        assert.ok(btn !== null, `${ariaLabel} should render as .term-keycap--icon`)
+        assert.equal(btn.getAttribute('title'), ariaLabel)
+        assert.equal((btn.textContent ?? '').trim(), '')
+        const svg = btn.querySelector('svg')
+        assert.ok(svg !== null, `${ariaLabel} should render an <svg> icon`)
+        assert.ok(svg.classList.contains(svgClass), `${ariaLabel} should use ${svgClass}`)
+        assert.equal(svg.getAttribute('width'), '14')
+        assert.equal(svg.getAttribute('height'), '14')
+        await act(async () => {
+          btn.click()
+        })
+        assert.equal(sent.at(-1), expectedSeq)
+      }
+      sent.length = 0
     } finally {
       await customMounted.unmount()
     }

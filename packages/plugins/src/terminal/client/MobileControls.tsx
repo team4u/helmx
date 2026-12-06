@@ -712,13 +712,15 @@ export function MobileControls({
                       : item.id === 'arrow-right'
                         ? 'Right'
                         : t(TERMINAL_INPUT_COPY.vkBackspace)
+              const isIconKey = item.displayMode === 'icon' && item.icon !== undefined
               return (
                 <button
                   key={item.id}
                   type="button"
                   disabled={disabled}
                   aria-label={ariaLabel}
-                  className="term-keycap"
+                  title={ariaLabel}
+                  className={`term-keycap${isIconKey ? ' term-keycap--icon' : ''}`}
                   onPointerDown={(e) => startKeyRepeat(e, seq)}
                   onPointerMove={handleRepeatPointerMove}
                   onPointerUp={stopRepeat}
@@ -728,25 +730,29 @@ export function MobileControls({
                   onTouchStart={preventFocusEvent}
                   onClick={() => triggerRepeatableClick(seq)}
                 >
-                  {item.label}
+                  {isIconKey ? <HelmxIcon name={item.icon} size={14} /> : item.label}
                 </button>
               )
             }
 
             // 5. Standard built-in terminal keys (`Esc`, `Tab`, `^C`, `↵`, symbols, etc.)
+            const isIconKey = item.displayMode === 'icon' && item.icon !== undefined
             const ariaLabel =
               item.id === 'ctrl-c'
                 ? 'Ctrl+C'
                 : item.id === 'enter'
                   ? t(TERMINAL_INPUT_COPY.vkEnter)
-                  : undefined
+                  : isIconKey
+                    ? item.label
+                    : undefined
             return (
               <button
                 key={item.id}
                 type="button"
                 disabled={disabled}
                 aria-label={ariaLabel}
-                className={`term-keycap${item.danger ? ' term-keycap--danger' : ''}`}
+                title={ariaLabel}
+                className={`term-keycap${isIconKey ? ' term-keycap--icon' : ''}${item.danger ? ' term-keycap--danger' : ''}`}
                 onPointerDown={preventFocusEvent}
                 onMouseDown={preventFocusEvent}
                 onTouchStart={preventFocusEvent}
@@ -758,7 +764,7 @@ export function MobileControls({
                   sendModifiableSequence(seq, Boolean(item.direct))
                 }}
               >
-                {item.label}
+                {isIconKey ? <HelmxIcon name={item.icon} size={14} /> : item.label}
               </button>
             )
           })}

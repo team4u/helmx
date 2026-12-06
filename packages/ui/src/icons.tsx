@@ -29,8 +29,10 @@ import Clock from 'lucide-react/icons/clock'
 import Code2 from 'lucide-react/icons/code-2'
 import Columns2 from 'lucide-react/icons/columns-2'
 import Copy from 'lucide-react/icons/copy'
+import CornerDownLeft from 'lucide-react/icons/corner-down-left'
 import CornerDownRight from 'lucide-react/icons/corner-down-right'
 import Cpu from 'lucide-react/icons/cpu'
+import Delete from 'lucide-react/icons/delete'
 import Download from 'lucide-react/icons/download'
 import Edit3 from 'lucide-react/icons/edit-3'
 import ExternalLink from 'lucide-react/icons/external-link'
@@ -187,6 +189,7 @@ export type HelmxIconName =
   | 'more'
   | 'more-horizontal'
   | 'minus'
+  | 'delete'
   | 'download'
   | 'upload'
   | 'maximize'
@@ -203,6 +206,7 @@ export type HelmxIconName =
   | 'arrow-right'
   | 'arrow-up'
   | 'git-pull-request'
+  | 'corner-down-left'
   | 'corner-down-right'
   | 'message-square'
   | 'code'
@@ -302,6 +306,7 @@ const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   more: MoreHorizontal,
   'more-horizontal': MoreHorizontal,
   minus: Minus,
+  delete: Delete,
   download: Download,
   upload: Upload,
   maximize: Maximize2,
@@ -318,6 +323,7 @@ const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   'arrow-right': ArrowRight,
   'arrow-up': ArrowUp,
   'git-pull-request': GitPullRequest,
+  'corner-down-left': CornerDownLeft,
   'corner-down-right': CornerDownRight,
   'message-square': MessageSquare,
   code: Code2,
