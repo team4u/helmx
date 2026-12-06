@@ -54,12 +54,13 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
       : undefined
   const tierRef = nonBlank(conversation.effectiveModelRef) ?? persistedTierRef
   // 按钮始终显示解析后的具体模型（与时间线条目头一致）
-  const displayEffectiveModel =
-    nonBlank(conversation.model) ?? persistedOverride ?? tierRef ?? conversation.model
-  // 悬停里的「基线」：临时覆盖期间 effectiveModelRef 指向临时档位，基线只能看持久化配置
-  const baselineLabel = isRuntimeOverrideActive
-    ? (persistedOverride ?? t('composer.model.baselineDefault'))
-    : (persistedOverride ?? tierRef ?? t('composer.model.baselineDefault'))
+  const displayEffectiveModel = nonBlank(conversation.model) ?? persistedOverride ?? tierRef ?? ''
+  // 悬停里的「基线」：临时覆盖期间 effectiveModelRef / model 都指向临时模型，基线只能看持久化配置；
+  // 非运行时覆盖时依次回落到持久化覆盖 → 档位 → 当前具体模型
+  const knownBaseline = isRuntimeOverrideActive
+    ? persistedOverride
+    : (persistedOverride ?? tierRef ?? nonBlank(conversation.model))
+  const baselineLabel = knownBaseline ?? t('composer.model.baselineDefault')
   const displayThinkingLevel = conversation.thinkingLevel
 
   const stagedNextTurnModel =
@@ -175,17 +176,30 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
       displayEffectiveModel ||
       t('composer.model.defaultLabel')
     const levelAriaSuffix = showLevel ? t('composer.model.levelSuffix', { level: effectiveLevel }) : ''
-    buttonTitle = t('composer.model.runtimeOverrideTitle', {
-      model: titleModel,
-      thinking: thinkingSuffix,
-      baseline: baselineLabel,
-      shortcut: COMPOSER_SHORTCUTS.toggleModelPicker,
-    })
-    buttonAriaLabel = t('composer.model.runtimeOverrideAria', {
-      model: shortEffective,
-      level: levelAriaSuffix,
-      baseline: formatModelShortName(baselineLabel) || baselineLabel,
-    })
+    if (knownBaseline !== undefined) {
+      buttonTitle = t('composer.model.runtimeOverrideTitle', {
+        model: titleModel,
+        thinking: thinkingSuffix,
+        baseline: knownBaseline,
+        shortcut: COMPOSER_SHORTCUTS.toggleModelPicker,
+      })
+      buttonAriaLabel = t('composer.model.runtimeOverrideAria', {
+        model: shortEffective,
+        level: levelAriaSuffix,
+        baseline: formatModelShortName(knownBaseline) || knownBaseline,
+      })
+    } else {
+      // 无持久化覆盖：基线跟随角色 / 全局默认，文案直接说明而不是笼统的「默认」
+      buttonTitle = t('composer.model.runtimeOverrideDefaultTitle', {
+        model: titleModel,
+        thinking: thinkingSuffix,
+        shortcut: COMPOSER_SHORTCUTS.toggleModelPicker,
+      })
+      buttonAriaLabel = t('composer.model.runtimeOverrideDefaultAria', {
+        model: shortEffective,
+        level: levelAriaSuffix,
+      })
+    }
   } else {
     buttonTitle = t('composer.model.currentTitle', {
       model: titleModel,

@@ -379,7 +379,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       await act(async () => { opusMain.click() })
       assert.deepEqual(api.patches, [{ id: 1, body: { model: 'anthropic/claude-opus-4-6' } }])
 
-      // When baseline follows profile/global default (modelOverride omitted), the hover title says baseline: default
+      // When baseline follows profile/global default (modelOverride omitted), the copy says so explicitly
       h.rerender(makeConv(1, {
         model: 'anthropic/claude-opus-4-6',
         runtimeModelOverride: true,
@@ -392,7 +392,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       assert.equal(defaultRuntimeBadge.classList.contains('badge-neutral'), true)
       assert.equal(defaultRuntimeBadge.classList.contains('badge-accent'), false)
       const defaultBtn = h.host.querySelector<HTMLButtonElement>('button.composer-model-button')!
-      assert.ok(defaultBtn.title.includes('baseline: default'))
+      assert.ok(defaultBtn.title.includes('profile/global default'))
 
       // Tier baseline (no runtimeModelOverride): the button shows the resolved concrete model; the tier stays in the hover title
       h.rerender(makeConv(1, {
@@ -439,7 +439,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       assert.equal(h.host.querySelector('.composer-model-level')?.textContent?.trim(), '· max')
       const runtimeBtn = h.host.querySelector<HTMLButtonElement>('button.composer-model-button')!
       assert.ok(runtimeBtn.title.includes('tier/claude-auto (anthropic/claude-opus-4-6)'))
-      assert.ok(runtimeBtn.title.includes('baseline: default'), 'no persisted override: baseline falls back to the default copy')
+      assert.ok(runtimeBtn.title.includes('profile/global default'), 'no persisted override: the baseline copy names the profile/global default')
       const root = h.host.querySelector<HTMLElement>('.composer-picker-root[data-runtime-override="true"]')
       assert.ok(root !== null)
       assert.equal(root.classList.contains('composer-model-has-next-turn'), false)
@@ -465,6 +465,25 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       assert.ok(persistedBtn.title.includes('baseline: tier/base'))
       assert.ok(h.host.querySelector<HTMLButtonElement>('button.composer-model-button .composer-model-temp-badge') !== null)
     } finally {
+      h.unmount()
+    }
+  })
+
+  test('staged one-turn hover names the baseline concrete model when no override or tier is configured', { timeout: 60_000 }, async () => {
+    const api = stubComposerApis()
+    const h = await mountComposerApp(makeConv(1, { model: 'anthropic/claude-3-7-sonnet' }))
+    try {
+      const popover = openModelPopover(h.host)
+      selectNextTurnTab(popover)
+      const opusRow = findRow(popover, 'anthropic/claude-opus-4-6')
+      await act(async () => { findLevelChip(opusRow, 'max').click() })
+      assert.equal(api.patches.length, 0, 'staging never calls PATCH')
+      const title = h.host.querySelector<HTMLButtonElement>('button.composer-model-button')?.title ?? ''
+      assert.ok(title.includes('anthropic/claude-opus-4-6'), 'title shows the staged target model')
+      assert.ok(title.includes('baseline: anthropic/claude-3-7-sonnet'), 'baseline falls back to the current concrete model')
+      assert.equal(title.includes('baseline: default'), false, 'baseline copy does not degrade to the default label while a concrete baseline exists')
+    } finally {
+      api.restore()
       h.unmount()
     }
   })
