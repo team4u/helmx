@@ -201,6 +201,7 @@ class FakeTerminal {
   resetCount = 0
   refreshCount = 0
   scrollBottomCount = 0
+  scrollLinesCalls: number[] = []
   clearAtlasCount = 0
   focusCount = 0
   blurCount = 0
@@ -278,10 +279,16 @@ class FakeTerminal {
 
   open(container: HTMLElement): void {
     this.mountedInto = container
+    const viewport = document.createElement('div')
+    viewport.className = 'xterm-viewport'
+    const scrollArea = document.createElement('div')
+    scrollArea.className = 'xterm-scroll-area'
+    viewport.appendChild(scrollArea)
     const screen = document.createElement('div')
     screen.className = 'xterm-screen'
     const ta = document.createElement('textarea')
     ta.className = 'xterm-helper-textarea'
+    container.appendChild(viewport)
     container.appendChild(screen)
     container.appendChild(ta)
     this.textarea = ta
@@ -356,6 +363,17 @@ class FakeTerminal {
   scrollToBottom(): void {
     this.scrollBottomCount += 1
     this.buffer.active.viewportY = this.buffer.active.baseY
+  }
+
+  scrollLines(amount: number): void {
+    this.scrollLinesCalls.push(amount)
+    if (amount === 0) return
+    const prev = this.buffer.active.viewportY
+    const next = Math.max(0, Math.min(this.buffer.active.baseY, prev + amount))
+    this.buffer.active.viewportY = next
+    if (next !== prev) {
+      this.emitScroll()
+    }
   }
 
   onData(cb: (data: string) => void): { dispose(): void } {
@@ -6186,6 +6204,162 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(sent.length, 0, 'mention interactions never dispatch terminal input')
     } finally {
       await mounted.unmount().catch(() => {})
+    }
+  })
+
+  test('XtermManager forces xterm viewport scroll-area resync across display:none wake (pinned, mid-history, top, and ResizeObserver unhide while fitFrozen) and tracks native .xterm-viewport DOM scroll events', TIMEOUT, async () => {
+    const { ctors, tracker } = createFakeXtermCtors()
+    const scrollbackEvents: Array<{ scrolledUp: boolean; newLines: number }> = []
+    const scrollPosEvents: boolean[] = []
+    const observedCallbacks: Array<(entries: ResizeObserverEntry[]) => void> = []
+
+    const origResizeObserver = globalThis.ResizeObserver
+    class ControlledResizeObserver {
+      constructor(cb: (entries: ResizeObserverEntry[]) => void) {
+        observedCallbacks.push(cb)
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    ;(globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = ControlledResizeObserver
+
+    let containerSize = { width: 390, height: 640 }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    Object.defineProperty(container, 'clientWidth', {
+      configurable: true,
+      get: () => containerSize.width,
+    })
+    Object.defineProperty(container, 'clientHeight', {
+      configurable: true,
+      get: () => containerSize.height,
+    })
+    container.getBoundingClientRect = () =>
+      ({
+        width: containerSize.width,
+        height: containerSize.height,
+        top: 0,
+        left: 0,
+        right: containerSize.width,
+        bottom: containerSize.height,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect
+
+    const manager = new XtermManager({
+      leaseId: 'term-wake-scroll-sync',
+      fontSize: 13,
+      active: true,
+      isMobile: () => true,
+      ctors,
+      onScrollPositionChange: (atBottom) => scrollPosEvents.push(atBottom),
+      onScrollbackStateChange: (state) => scrollbackEvents.push(state),
+    })
+
+    try {
+      manager.mount(container)
+      const term = tracker.terminals[0]!
+      const viewportEl = container.querySelector('.xterm-viewport') as HTMLElement | null
+      assert.ok(viewportEl !== null, 'xterm viewport element must exist')
+
+      // 1. Pinned at bottom (viewportY === baseY > 0): hide -> wake must trigger a symmetric
+      //    [-1, +1] scrollLines round-trip so xterm Viewport._innerRefresh() repairs scroll-area
+      //    height and scrollTop without spurious scrollback state churn.
+      term.buffer.active.baseY = 80
+      term.buffer.active.viewportY = 80
+      term.scrollLinesCalls.length = 0
+      scrollbackEvents.length = 0
+      scrollPosEvents.length = 0
+
+      manager.setActive(false)
+      manager.setActive(true)
+
+      assert.deepEqual(
+        term.scrollLinesCalls,
+        [-1, 1],
+        'wake while pinned at bottom must nudge scrollLines(-1, +1) to force xterm Viewport syncScrollArea',
+      )
+      assert.equal(term.buffer.active.viewportY, 80, 'viewportY must remain pinned at baseY')
+      assert.deepEqual(scrollbackEvents, [], 'symmetric resync nudge must not emit transient scrolledUp flicker')
+      assert.deepEqual(scrollPosEvents, [], 'symmetric resync nudge must not emit transient atBottom flicker')
+
+      // 2. User scrolls up in an idle terminal via native `.xterm-viewport` DOM scroll
+      //    (xterm.js passes suppressScrollEvent=true on wheel/touch, never firing terminal.onScroll):
+      //    manager must sync scrolledUp immediately on the DOM scroll event.
+      term.buffer.active.viewportY = 30
+      viewportEl.dispatchEvent(new Event('scroll'))
+      assert.deepEqual(
+        scrollbackEvents,
+        [{ scrolledUp: true, newLines: 0 }],
+        'native .xterm-viewport scroll up must immediately report scrolledUp=true even without terminal.onScroll',
+      )
+
+      // 3. Hide -> wake while scrolled up mid-history (0 < viewportY < baseY):
+      //    must NOT call scrollToBottom(), MUST nudge [-1, 1], and MUST preserve viewportY=30.
+      const scrollBottomBeforeMid = term.scrollBottomCount
+      term.scrollLinesCalls.length = 0
+      scrollbackEvents.length = 0
+
+      manager.setActive(false)
+      manager.setActive(true)
+
+      assert.equal(term.scrollBottomCount, scrollBottomBeforeMid, 'wake while scrolled up must not jump to bottom')
+      assert.deepEqual(term.scrollLinesCalls, [-1, 1], 'wake while mid-history must nudge [-1, 1]')
+      assert.equal(term.buffer.active.viewportY, 30, 'wake while mid-history must preserve exact viewportY')
+      assert.deepEqual(scrollbackEvents, [], 'mid-history resync nudge must not flicker scrollback state')
+
+      // 4. Hide -> wake while scrolled to the very top (viewportY === 0, baseY > 0):
+      //    must nudge [+1, -1] instead of [-1, +1] and preserve viewportY=0.
+      term.buffer.active.viewportY = 0
+      term.scrollLinesCalls.length = 0
+      scrollbackEvents.length = 0
+
+      manager.setActive(false)
+      manager.setActive(true)
+
+      assert.deepEqual(term.scrollLinesCalls, [1, -1], 'wake at viewportY=0 must nudge [+1, -1]')
+      assert.equal(term.buffer.active.viewportY, 0, 'wake at viewportY=0 must preserve viewportY=0')
+      assert.deepEqual(scrollbackEvents, [], 'top-of-history resync nudge must not flicker scrollback state')
+
+      // 5. User manually scrolls all the way back to bottom via native `.xterm-viewport` DOM scroll:
+      //    must immediately clear scrolledUp=false without waiting for new PTY output.
+      term.buffer.active.viewportY = 80
+      viewportEl.dispatchEvent(new Event('scroll'))
+      assert.deepEqual(
+        scrollbackEvents,
+        [{ scrolledUp: false, newLines: 0 }],
+        'native .xterm-viewport scroll back to bottom must immediately clear scrolledUp',
+      )
+
+      // 6. Ancestor display:none -> visible transition observed only via ResizeObserver (e.g.
+      //    WorkbenchView tab switch or mobile wake while fitFrozen=true):
+      //    going 0x0 -> 390x640 must trigger scrollLines resync without calling FitAddon.fit().
+      manager.setFitFrozen(true)
+      const fitsBeforeZeroCycle = tracker.fits
+      term.scrollLinesCalls.length = 0
+
+      containerSize = { width: 0, height: 0 }
+      for (const cb of observedCallbacks) {
+        cb([{ contentRect: { width: 0, height: 0 } } as ResizeObserverEntry])
+      }
+      assert.deepEqual(term.scrollLinesCalls, [], 'zero-sized hidden observation must not nudge scroll')
+
+      containerSize = { width: 390, height: 640 }
+      for (const cb of observedCallbacks) {
+        cb([{ contentRect: { width: 390, height: 640 } } as ResizeObserverEntry])
+      }
+      assert.deepEqual(
+        term.scrollLinesCalls,
+        [-1, 1],
+        'returning from 0x0 to visible size must resync xterm viewport scroll even when fitFrozen=true',
+      )
+      assert.equal(tracker.fits, fitsBeforeZeroCycle, 'resync while fitFrozen must not trigger FitAddon.fit()')
+    } finally {
+      manager.dispose()
+      container.remove()
+      ;(globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = origResizeObserver
     }
   })
 })
