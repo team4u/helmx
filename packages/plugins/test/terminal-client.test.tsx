@@ -92,9 +92,10 @@ const {
   extractTerminalUrls,
 } = await import('../src/terminal/client/clipboard-links.ts')
 const {
+  CONSECUTIVE_FLICK_CARRY_FACTOR,
+  CONSECUTIVE_FLICK_WINDOW_MS,
   FLICK_HOLD_STALE_MS,
   LONG_PRESS_MS,
-  MAX_FLICK_VELOCITY_PX_MS,
   MIN_FLICK_VELOCITY_PX_MS,
   MOVE_SLOP_PX,
   NORMAL_FLICK_FRICTION,
@@ -103,6 +104,7 @@ const {
   TUI_MOUSE_WHEEL_STEP_PX,
   attachMobileViewportPan,
   attachTouchInertiaScroll,
+  combineConsecutiveFlickVelocity,
   computeFlickVelocity,
   isMouseReportingActive,
   resolveTouchSelectionModifiers,
@@ -4268,11 +4270,12 @@ describe('builtin:terminal client frontend', () => {
 
     assert.equal(TUI_MOUSE_WHEEL_STEP_PX, 20)
     assert.equal(MIN_FLICK_VELOCITY_PX_MS, 0.28)
-    assert.equal(MAX_FLICK_VELOCITY_PX_MS, 8.0)
     assert.equal(STOP_FLICK_VELOCITY_PX_MS, 0.04)
     assert.equal(FLICK_HOLD_STALE_MS, 50)
-    assert.equal(NORMAL_FLICK_FRICTION, 0.95)
-    assert.equal(TUI_FLICK_FRICTION, 0.92)
+    assert.equal(NORMAL_FLICK_FRICTION, 0.968)
+    assert.equal(TUI_FLICK_FRICTION, 0.95)
+    assert.equal(CONSECUTIVE_FLICK_WINDOW_MS, 350)
+    assert.equal(CONSECUTIVE_FLICK_CARRY_FACTOR, 0.75)
 
     const makeTouchEvent = (
       type: string,
@@ -4408,8 +4411,8 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('computeFlickVelocity preserves brisk tail velocity (<=55ms), scales linearly up to 8.0 px/ms, cancels hold-still ghost flings, and clamps extremes', TIMEOUT, () => {
-    // Distinguishes slow (0.5), medium (2.0), fast (5.0), and very fast (7.0) flicks linearly
+  test('computeFlickVelocity scans backwards for true release velocity, stays uncapped for fast flicks, and cancels hold-still ghost flings', TIMEOUT, () => {
+    // Distinguishes slow (0.5), medium (2.0), fast (5.0), and very fast (12.5) flicks linearly
     assert.equal(
       computeFlickVelocity(
         [
@@ -4444,14 +4447,38 @@ describe('builtin:terminal client frontend', () => {
       computeFlickVelocity(
         [
           { y: 100, t: 100 },
-          { y: 240, t: 120 },
+          { y: 350, t: 120 },
         ],
         125,
       ),
-      7.0,
+      12.5,
     )
 
-    // Slow swipe start + brisk tail (<= 55ms): vWindow = 210/100 = 2.1, vTail = (210-10)/(100-60) = 5.0 -> picks vTail!
+    // Backwards-scanned release velocity beats slow touchstart wait:
+    // vWindow = (380 - 500) / 50 = -2.4, vRelease = (380 - 460) / (50 - 35) = -80/15 ≈ -5.333 px/ms
+    const fastRelease = computeFlickVelocity(
+      [
+        { y: 500, t: 0 },
+        { y: 460, t: 35 },
+        { y: 380, t: 50 },
+      ],
+      55,
+    )
+    assert.ok(Math.abs(fastRelease - -80 / 15) < 1e-9)
+
+    // Skips sub-8ms micro-tail samples when scanning backwards so 120Hz jitter never dominates
+    const jitterSafeRelease = computeFlickVelocity(
+      [
+        { y: 500, t: 0 },
+        { y: 460, t: 35 },
+        { y: 400, t: 47 },
+        { y: 380, t: 50 },
+      ],
+      52,
+    )
+    assert.ok(Math.abs(jitterSafeRelease - -80 / 15) < 1e-9)
+
+    // Slow swipe start + brisk tail: vWindow = 210/100 = 2.1, vRelease = (210-10)/(100-60) = 5.0 -> picks vRelease
     assert.equal(
       computeFlickVelocity(
         [
@@ -4463,7 +4490,7 @@ describe('builtin:terminal client frontend', () => {
       ),
       5.0,
     )
-    // Negative direction brisk tail: vWindow = -2.1, vTail = -5.0 -> picks -5.0
+    // Negative direction brisk tail: vWindow = -2.1, vRelease = -5.0 -> picks -5.0
     assert.equal(
       computeFlickVelocity(
         [
@@ -4475,7 +4502,7 @@ describe('builtin:terminal client frontend', () => {
       ),
       -5.0,
     )
-    // Decelerating tail (vTail < vWindow in magnitude): keeps vWindow instead of slowing down
+    // Decelerating tail (|vRelease| < |vWindow|): keeps vWindow instead of slowing down
     assert.equal(
       computeFlickVelocity(
         [
@@ -4512,16 +4539,16 @@ describe('builtin:terminal client frontend', () => {
       0,
     )
 
-    // Extreme positive & negative velocities clamp cleanly to ±MAX_FLICK_VELOCITY_PX_MS (8.0)
+    // Fast positive & negative release velocities flow through UNCAPPED (10+ px/ms)
     assert.equal(
       computeFlickVelocity(
         [
           { y: 0, t: 100 },
-          { y: 500, t: 110 },
+          { y: 150, t: 110 },
         ],
         112,
       ),
-      MAX_FLICK_VELOCITY_PX_MS,
+      15.0,
     )
     assert.equal(
       computeFlickVelocity(
@@ -4531,7 +4558,7 @@ describe('builtin:terminal client frontend', () => {
         ],
         112,
       ),
-      -MAX_FLICK_VELOCITY_PX_MS,
+      -50.0,
     )
 
     // Guard cases: <2 samples, dt < 8ms, and slow drag below MIN_FLICK_VELOCITY_PX_MS
@@ -4556,6 +4583,115 @@ describe('builtin:terminal client frontend', () => {
       ),
       0,
     )
+  })
+
+  test('combineConsecutiveFlickVelocity stacks 0.75x residual momentum on same-direction flicks within 350ms and attachTouchInertiaScroll chains rapid flicks', TIMEOUT, () => {
+    ensureHappyDom({ react: React })
+
+    // Pure helper unit assertions
+    assert.equal(NORMAL_FLICK_FRICTION, 0.968)
+    assert.equal(TUI_FLICK_FRICTION, 0.95)
+    assert.equal(combineConsecutiveFlickVelocity(4, 6, 120), 4 + 6 * 0.75)
+    assert.equal(combineConsecutiveFlickVelocity(-4, -6, 350), -4 + -6 * 0.75)
+    assert.equal(combineConsecutiveFlickVelocity(4, -6, 100), 4)
+    assert.equal(combineConsecutiveFlickVelocity(-4, 6, 100), -4)
+    assert.equal(combineConsecutiveFlickVelocity(4, 6, 351), 4)
+    assert.equal(combineConsecutiveFlickVelocity(0, 6, 50), 0)
+    assert.equal(combineConsecutiveFlickVelocity(4, 0, 50), 4)
+    assert.equal(combineConsecutiveFlickVelocity(4, 6, -1), 4)
+
+    // Integration check in attachTouchInertiaScroll with deterministic clock & rAF
+    let fakeNow = 1000
+    let nextRafId = 1
+    const rafQueue = new Map<number, (now: number) => void>()
+    const origPerfNow = performance.now.bind(performance)
+    const origRaf = globalThis.requestAnimationFrame
+    const origCancelRaf = globalThis.cancelAnimationFrame
+
+    performance.now = () => fakeNow
+    globalThis.requestAnimationFrame = ((cb: (now: number) => void) => {
+      const id = nextRafId++
+      rafQueue.set(id, cb)
+      return id
+    }) as typeof requestAnimationFrame
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      rafQueue.delete(id)
+    }) as typeof cancelAnimationFrame
+
+    const container = document.createElement('div')
+    const screen = document.createElement('div')
+    screen.className = 'xterm-screen'
+    container.appendChild(screen)
+    document.body.appendChild(container)
+
+    const emittedDeltas: number[] = []
+    screen.addEventListener('wheel', (ev) => {
+      emittedDeltas.push((ev as WheelEvent).deltaY)
+    })
+
+    const makeTouchEvent = (
+      type: string,
+      touches: Array<{ clientX: number; clientY: number }>,
+      changedTouches = touches,
+    ): TouchEvent => {
+      const ev = new Event(type, { bubbles: true, cancelable: true }) as unknown as TouchEvent
+      Object.defineProperty(ev, 'touches', {
+        value: touches.map((p) => ({ ...p, screenX: p.clientX, screenY: p.clientY })),
+      })
+      Object.defineProperty(ev, 'changedTouches', {
+        value: changedTouches.map((p) => ({ ...p, screenX: p.clientX, screenY: p.clientY })),
+      })
+      return ev
+    }
+
+    const runSingleRaf = (ts: number): void => {
+      fakeNow = ts
+      const entries = [...rafQueue.entries()]
+      rafQueue.clear()
+      for (const [, cb] of entries) cb(ts)
+    }
+
+    const detach = attachTouchInertiaScroll({
+      container,
+      getWheelTarget: () => screen,
+    })
+
+    try {
+      // Flick 1: -100px over 20ms -> -5.0 px/ms
+      container.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 50, clientY: 300 }]))
+      fakeNow += 20
+      container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 50, clientY: 200 }]))
+      container.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 50, clientY: 200 }]))
+
+      // Advance 1 momentum frame (16ms): emits ~+80px wheel delta (deltaY = -(-5 * 16) = +80)
+      emittedDeltas.length = 0
+      runSingleRaf(fakeNow + 16)
+      assert.equal(emittedDeltas.length, 1)
+      const firstFlickFrameDelta = emittedDeltas[0]!
+      assert.equal(firstFlickFrameDelta, 80)
+
+      // Interrupt in-flight momentum 20ms later with a 2nd identical same-direction flick (-5.0 px/ms):
+      // Residual momentum after 1 frame is -5 * 0.968 = -4.84 px/ms -> stacked velocity = -5 + (-4.84 * 0.75) = -8.63 px/ms
+      fakeNow += 20
+      container.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 50, clientY: 300 }]))
+      fakeNow += 20
+      container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 50, clientY: 200 }]))
+      container.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 50, clientY: 200 }]))
+
+      emittedDeltas.length = 0
+      runSingleRaf(fakeNow + 16)
+      assert.equal(emittedDeltas.length, 1)
+      const secondFlickFrameDelta = emittedDeltas[0]!
+      // Stacked 16ms frame displacement: Math.trunc(8.63 * 16) = 138px (strictly greater than 80px!)
+      assert.ok(secondFlickFrameDelta > firstFlickFrameDelta)
+      assert.equal(secondFlickFrameDelta, 138)
+    } finally {
+      detach()
+      container.remove()
+      performance.now = origPerfNow
+      globalThis.requestAnimationFrame = origRaf
+      globalThis.cancelAnimationFrame = origCancelRaf
+    }
   })
 
   test('TerminalViewport coalesces multi-click mobile touch synthetic wheel batches into ONE WebSocket data frame', TIMEOUT, async () => {

@@ -439,25 +439,27 @@ export const LONG_PRESS_MOVE_SLOP_PX = MOVE_SLOP_PX
 /** Distance (px) per discrete SGR mouse-wheel tick in mobile mouse-reporting TUIs (parity with `tern` `STEP = 20`). */
 export const TUI_MOUSE_WHEEL_STEP_PX = 20
 export const MIN_FLICK_VELOCITY_PX_MS = 0.28
-export const MAX_FLICK_VELOCITY_PX_MS = 8.0
 export const STOP_FLICK_VELOCITY_PX_MS = 0.04
 /** Pausing finger still longer than 50ms before lift cancels momentum inertia (zero ghost fling). */
 export const FLICK_HOLD_STALE_MS = 50
-export const NORMAL_FLICK_FRICTION = 0.95
-export const TUI_FLICK_FRICTION = 0.92
+/** Matches iOS `UIScrollViewDecelerationRateNormal` (`0.998^16 ≈ 0.9685`). */
+export const NORMAL_FLICK_FRICTION = 0.968
+export const TUI_FLICK_FRICTION = 0.95
+export const CONSECUTIVE_FLICK_WINDOW_MS = 350
+export const CONSECUTIVE_FLICK_CARRY_FACTOR = 0.75
 
 const DIRECTION_LOCK_PX = 6
 const PINCH_STEP_PX = 24
 const VELOCITY_WINDOW_MS = 100
-const FLICK_TAIL_WINDOW_MS = 55
 const MIN_FLICK_DT_MS = 8
 
 /**
- * Computes linear end-of-gesture vertical flick velocity (px/ms) from recent `{ y, t }` touch
- * samples, preferring the brisk release-tail window (`<= FLICK_TAIL_WINDOW_MS`) when it moves
- * faster in the same direction than the full window. Returns `0` when fewer than 2 samples exist,
- * the user paused longer than `FLICK_HOLD_STALE_MS`, the time span is under 8ms, or velocity falls
- * below `MIN_FLICK_VELOCITY_PX_MS`; otherwise clamps linearly to `±MAX_FLICK_VELOCITY_PX_MS`.
+ * Computes uncapped linear end-of-gesture vertical flick velocity (px/ms) from recent `{ y, t }`
+ * touch samples. Scans backwards from the release sample to measure true instantaneous release
+ * velocity over the nearest interval `>= MIN_FLICK_DT_MS` (avoiding dilution from `touchstart`
+ * lag), preferring it over the full window when moving faster in the same direction. Returns `0`
+ * when fewer than 2 samples exist, the user paused longer than `FLICK_HOLD_STALE_MS`, the time
+ * span is under 8ms, or velocity falls below `MIN_FLICK_VELOCITY_PX_MS`.
  */
 export function computeFlickVelocity(
   samples: readonly { y: number; t: number }[],
@@ -470,25 +472,45 @@ export function computeFlickVelocity(
   const dt = last.t - first.t
   if (dt < MIN_FLICK_DT_MS) return 0
   const vWindow = (last.y - first.y) / dt
-  let vTail: number | null = null
-  for (let i = 0; i < samples.length - 1; i += 1) {
+  let vRelease: number | null = null
+  for (let i = samples.length - 2; i >= 0; i -= 1) {
     const s = samples[i]!
-    if (last.t - s.t <= FLICK_TAIL_WINDOW_MS) {
-      const tailDt = last.t - s.t
-      if (tailDt >= MIN_FLICK_DT_MS) {
-        vTail = (last.y - s.y) / tailDt
-      }
+    const tailDt = last.t - s.t
+    if (tailDt >= MIN_FLICK_DT_MS) {
+      vRelease = (last.y - s.y) / tailDt
       break
     }
   }
   const raw =
-    vTail !== null &&
-    Math.sign(vTail) === Math.sign(vWindow) &&
-    Math.abs(vTail) > Math.abs(vWindow)
-      ? vTail
+    vRelease !== null &&
+    Math.sign(vRelease) === Math.sign(vWindow) &&
+    Math.abs(vRelease) > Math.abs(vWindow)
+      ? vRelease
       : vWindow
   if (Math.abs(raw) < MIN_FLICK_VELOCITY_PX_MS) return 0
-  return Math.max(-MAX_FLICK_VELOCITY_PX_MS, Math.min(MAX_FLICK_VELOCITY_PX_MS, raw))
+  return raw
+}
+
+/**
+ * Stacks residual momentum velocity from an interrupted in-flight flick onto a new
+ * same-direction flick released within `CONSECUTIVE_FLICK_WINDOW_MS`, matching native
+ * iOS/Android consecutive fast-flick acceleration.
+ */
+export function combineConsecutiveFlickVelocity(
+  nextVelocity: number,
+  carryVelocity: number,
+  elapsedSinceInterruptMs: number,
+): number {
+  if (
+    nextVelocity !== 0 &&
+    carryVelocity !== 0 &&
+    elapsedSinceInterruptMs >= 0 &&
+    elapsedSinceInterruptMs <= CONSECUTIVE_FLICK_WINDOW_MS &&
+    Math.sign(nextVelocity) === Math.sign(carryVelocity)
+  ) {
+    return nextVelocity + carryVelocity * CONSECUTIVE_FLICK_CARRY_FACTOR
+  }
+  return nextVelocity
 }
 
 function touchDistance(t1: Touch, t2: Touch): number {
@@ -531,6 +553,9 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
   let pixelRemainder = 0
   let tuiStepAccumulator = 0
   let momentumRaf: number | null = null
+  let currentMomentumVelocity = 0
+  let carryMomentumVelocity = 0
+  let carryMomentumAt = 0
   let longPressTimer: ReturnType<typeof setTimeout> | null = null
   let pinchLastDist: number | null = null
   let samples: Array<{ y: number; t: number }> = []
@@ -551,6 +576,7 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
   }
 
   const stopMomentum = (): void => {
+    currentMomentumVelocity = 0
     if (momentumRaf !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(momentumRaf)
       momentumRaf = null
@@ -619,6 +645,8 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     samples = []
     pixelRemainder = 0
     tuiStepAccumulator = 0
+    carryMomentumVelocity = 0
+    carryMomentumAt = 0
     endPan()
     selectionModifiers = resolveTouchSelectionModifiers(container)
     container.classList.add('term-touch-selecting')
@@ -757,6 +785,13 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
   }
 
   const onTouchStart = (e: TouchEvent): void => {
+    if (Math.abs(currentMomentumVelocity) > MIN_FLICK_VELOCITY_PX_MS) {
+      carryMomentumVelocity = currentMomentumVelocity
+      carryMomentumAt = performance.now()
+    } else {
+      carryMomentumVelocity = 0
+      carryMomentumAt = 0
+    }
     stopMomentum()
     cancelLongPress()
     endPan()
@@ -771,18 +806,24 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     if (disabled?.()) {
       tracking = false
       pinchLastDist = null
+      carryMomentumVelocity = 0
+      carryMomentumAt = 0
       return
     }
 
     if (e.touches.length === 2 && onPinchZoom) {
       tracking = false
       pinchLastDist = touchDistance(e.touches[0]!, e.touches[1]!)
+      carryMomentumVelocity = 0
+      carryMomentumAt = 0
       return
     }
 
     pinchLastDist = null
     if (e.touches.length !== 1) {
       tracking = false
+      carryMomentumVelocity = 0
+      carryMomentumAt = 0
       return
     }
     const touch = e.touches[0]!
@@ -813,6 +854,8 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
         longPressFired = true
         tracking = false
         scrollDirection = null
+        carryMomentumVelocity = 0
+        carryMomentumAt = 0
         endPan()
         if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
           try {
@@ -833,6 +876,8 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
       cancelLongPress()
       endPan()
       scrollDirection = null
+      carryMomentumVelocity = 0
+      carryMomentumAt = 0
       if (isSelecting) {
         endTouchSelection(lastX, lastY)
       }
@@ -922,6 +967,10 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     cancelLongPress()
     endPan()
     pinchLastDist = null
+    const carryVelocity = carryMomentumVelocity
+    const carryAt = carryMomentumAt
+    carryMomentumVelocity = 0
+    carryMomentumAt = 0
     const prevScrollDirection = scrollDirection
     scrollDirection = null
     if (isSelecting) {
@@ -952,7 +1001,12 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
       samples = []
       return
     }
-    let velocity = computeFlickVelocity(samples, performance.now())
+    const endNow = performance.now()
+    let velocity = combineConsecutiveFlickVelocity(
+      computeFlickVelocity(samples, endNow),
+      carryVelocity,
+      endNow - carryAt,
+    )
     samples = []
     if (velocity === 0) return
 
@@ -960,9 +1014,11 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
       ? TUI_FLICK_FRICTION
       : NORMAL_FLICK_FRICTION
 
-    let prevTime = performance.now()
+    currentMomentumVelocity = velocity
+    let prevTime = endNow
     const step = (now: number): void => {
       if (isSelecting || wasSelecting) {
+        currentMomentumVelocity = 0
         momentumRaf = null
         return
       }
@@ -971,8 +1027,10 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
       emitWheel(velocity * elapsed, lastX, lastY)
       velocity *= Math.pow(friction, elapsed / 16)
       if (Math.abs(velocity) > STOP_FLICK_VELOCITY_PX_MS) {
+        currentMomentumVelocity = velocity
         momentumRaf = requestAnimationFrame(step)
       } else {
+        currentMomentumVelocity = 0
         momentumRaf = null
       }
     }
@@ -988,6 +1046,8 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
   container.addEventListener('touchcancel', onTouchCancel, { passive: true })
 
   return () => {
+    carryMomentumVelocity = 0
+    carryMomentumAt = 0
     stopMomentum()
     cancelLongPress()
     endPan()
