@@ -2202,6 +2202,121 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
+  test('PresetManagerDrawer back-fills static models as `id | label` lines after Default Model, submits parsed models in typed order, and blocks saving on an empty-id line with a line-numbered error', TIMEOUT, async () => {
+    const harness = createHarness({ locale: 'zh-CN' })
+    const presets = parsePresetsDoc({
+      items: [
+        {
+          id: 'p1',
+          name: 'P1',
+          modelFlag: '--model',
+          models: [
+            { id: 'm1', label: 'm1' },
+            { id: 'm2', label: 'Model | Two' },
+          ],
+        },
+      ],
+    })
+    const findModelsTextarea = (root: HTMLElement): HTMLTextAreaElement => {
+      const el = root.querySelector('textarea[placeholder="model-id | 显示名"]') as HTMLTextAreaElement | null
+      assert.ok(el !== null)
+      return el
+    }
+    const setTextarea = async (el: HTMLTextAreaElement, value: string): Promise<void> => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
+      await act(async () => {
+        setter?.call(el, value)
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    const clickButton = async (root: HTMLElement, label: string): Promise<void> => {
+      const btn = [...root.querySelectorAll('button')].find(
+        (b) => (b.textContent ?? '').trim() === label,
+      )
+      assert.ok(btn !== undefined)
+      await act(async () => {
+        btn.click()
+        await Promise.resolve()
+      })
+    }
+    const presetSaveCalls = () => harness.actionCalls.filter((c) => c.actionId === 'preset_save')
+
+    const mounted = await mountInHost(
+      React.createElement(PresetManagerDrawer, {
+        open: true,
+        inline: true,
+        presets,
+        onClose: () => {},
+      }),
+      harness,
+    )
+    // A successful save clears the draft, so the list row must be re-queried before each edit.
+    const openPresetEditor = async (): Promise<void> => {
+      const row = [...mounted.container.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('P1'),
+      )
+      assert.ok(row !== undefined)
+      await act(async () => {
+        row.click()
+      })
+    }
+    try {
+      await openPresetEditor()
+
+      // 1. Back-fill: label === id collapses to the bare id; a label containing `|` survives; server order kept.
+      const modelsTextarea = findModelsTextarea(mounted.container)
+      assert.ok(modelsTextarea.value === 'm1\nm2 | Model | Two')
+      assert.ok((mounted.container.textContent ?? '').includes('需填写「模型参数名」后才生效'))
+      // The field sits right after the Default Model input.
+      const defaultModelInput = mounted.container.querySelector('input[placeholder="gemini-3-pro"]')
+      assert.ok(defaultModelInput !== null)
+      assert.ok(
+        (defaultModelInput.compareDocumentPosition(modelsTextarea) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      )
+
+      // 2. Edits submit in typed order: renamed label, bare id (label falls back to id), blank line skipped.
+      await setTextarea(modelsTextarea, 'm2 | Renamed\nm3\n\nm1 | m1')
+      await clickButton(mounted.container, '保存')
+      const editedSave = presetSaveCalls().at(-1)
+      assert.ok(editedSave !== undefined)
+      assert.equal((editedSave.input as { id?: string }).id, 'p1')
+      assert.deepEqual((editedSave.input as { models?: unknown }).models, [
+        { id: 'm2', label: 'Renamed' },
+        { id: 'm3', label: 'm3' },
+        { id: 'm1', label: 'm1' },
+      ])
+
+      // 3. An empty-id line (`| label`) blocks saving with a line-numbered error; fixing it submits.
+      await openPresetEditor()
+      const reopenedTextarea = findModelsTextarea(mounted.container)
+      const savesBefore = presetSaveCalls().length
+      await setTextarea(reopenedTextarea, 'm1\n| label')
+      await clickButton(mounted.container, '保存')
+      assert.equal(presetSaveCalls().length, savesBefore)
+      const presetErrText = mounted.container.textContent ?? ''
+      assert.ok(presetErrText.includes('模型列表格式错误'))
+      assert.ok(presetErrText.includes('(第 2 行): | label'))
+
+      await setTextarea(reopenedTextarea, 'm1 | One')
+      await clickButton(mounted.container, '保存')
+      const fixedSave = presetSaveCalls().at(-1)
+      assert.ok(fixedSave !== undefined)
+      assert.deepEqual((fixedSave.input as { models?: unknown }).models, [{ id: 'm1', label: 'One' }])
+      assert.equal((mounted.container.textContent ?? '').includes('模型列表格式错误'), false)
+
+      // 4. Clearing the list omits `models` entirely so a full-overwrite `preset_save` drops it.
+      await openPresetEditor()
+      await setTextarea(findModelsTextarea(mounted.container), '')
+      await clickButton(mounted.container, '保存')
+      const clearedSave = presetSaveCalls().at(-1)
+      assert.ok(clearedSave !== undefined)
+      assert.equal('models' in (clearedSave.input as object), false)
+      assert.equal(EMOJI_RE.test(mounted.container.textContent ?? ''), false)
+    } finally {
+      await mounted.unmount()
+    }
+  })
+
   test('extractTerminalUrls stitches soft-wrapped multi-line URLs and UrlExtractorDrawer gates Port Forward on active plugin and remote node', TIMEOUT, async () => {
     const fakeBufferTerm = {
       buffer: {
