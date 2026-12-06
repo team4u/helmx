@@ -1,5 +1,10 @@
 /**
  * Unified execution tree builder (rooted strictly in `runs`).
+ *
+ * One card = one child conversation. A resume attempt (`replayedFrom`) that claimed no conversation of
+ * its own folds back into the conversation its original run claimed (`foldResumeAttempt`), so a failed
+ * or in-flight attempt never surfaces as an extra empty card: `strongestOwner` makes the latest attempt
+ * the card's run and the ordinary failure / running paths render it.
  */
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
@@ -111,6 +116,10 @@ interface ExecutionTreeIndex {
   dslClaimedByParent: Map<number, Set<number>>
   subagentClaimsByParent: Map<number, Map<number, WorkflowRunSummary[]>>
   subagentClaimedRunIds: Set<string>
+  /** Conversations each claimed `kind: 'subagent'` run owns, keyed by run id (fold source for resume attempts). */
+  subagentClaimsByRunId: Map<string, { run: WorkflowRunSummary; ownerConvId: number; convIds: number[] }>
+  /** Display node per folded resume attempt (`${runId}\0${convId}`): the attempt's own node re-pointed at the conversation. */
+  foldedAttemptNodes: Map<string, WorkflowNodeState>
 }
 
 const parentCallKey = (conversationId: number, toolCallId: string): string => `${conversationId}\0${toolCallId}`
@@ -127,6 +136,8 @@ function indexExecutionTree(
     dslClaimedByParent: new Map<number, Set<number>>(),
     subagentClaimsByParent: new Map<number, Map<number, WorkflowRunSummary[]>>(),
     subagentClaimedRunIds: new Set<string>(),
+    subagentClaimsByRunId: new Map(),
+    foldedAttemptNodes: new Map(),
   }
   for (const c of conversations) {
     index.convById.set(c.id, c)
@@ -135,6 +146,7 @@ function indexExecutionTree(
     }
   }
   const seenRunIds = new Set<string>()
+  const subagentRuns: WorkflowRunSummary[] = []
   for (const run of runs) {
     if (seenRunIds.has(run.id)) continue
     seenRunIds.add(run.id)
@@ -143,9 +155,13 @@ function indexExecutionTree(
     const bucket = index.runsByParent.get(ownerConvId)
     if (bucket) bucket.push(run)
     else index.runsByParent.set(ownerConvId, [run])
-    if (run.kind === 'subagent') indexSubagentRun(index, run, ownerConvId)
-    else indexDslRun(index, run, ownerConvId)
+    if (run.kind === 'subagent') {
+      subagentRuns.push(run)
+      indexSubagentRun(index, run, ownerConvId)
+    } else indexDslRun(index, run, ownerConvId)
   }
+  // Second pass: an attempt may precede its original run in `runs`, so fold only once every claim is indexed.
+  for (const run of subagentRuns) foldResumeAttempt(index, run)
   return index
 }
 
@@ -160,6 +176,7 @@ function indexSubagentRun(index: ExecutionTreeIndex, run: WorkflowRunSummary, ow
   if (claimedIds.length === 0) return
 
   index.subagentClaimedRunIds.add(run.id)
+  index.subagentClaimsByRunId.set(run.id, { run, ownerConvId, convIds: claimedIds })
   let byConv = index.subagentClaimsByParent.get(ownerConvId)
   if (byConv === undefined) {
     byConv = new Map()
@@ -170,6 +187,43 @@ function indexSubagentRun(index: ExecutionTreeIndex, run: WorkflowRunSummary, ow
     if (list) list.push(run)
     else byConv.set(id, [run])
   }
+}
+
+/**
+ * A resume attempt (`replayedFrom`) that claimed no conversation of its own (e.g. `[subagent_in_use]`
+ * when the child already has an active run) folds back into the conversation(s) its original run claimed:
+ * the attempt becomes a claimer there carrying a display node — its own node re-pointed at the
+ * conversation, inheriting the original node's `worktree` / `executionId` when it has none. From then
+ * on the card is driven purely by ownership: `strongestOwner` prefers a running attempt, else the
+ * newest, so an in-flight attempt keeps the card running and a failed one shows as the card's own
+ * failure (status light, live error line, expanded error) with `#id`, ↗ and changes intact.
+ * Without a claimed original the attempt stays an unclaimed leaf (`unclaimedSubagentRunNode`).
+ */
+function foldResumeAttempt(index: ExecutionTreeIndex, attempt: WorkflowRunSummary): void {
+  if (attempt.replayedFrom === undefined || index.subagentClaimedRunIds.has(attempt.id)) return
+  const attemptNode = attempt.nodes?.[0]
+  const claim = index.subagentClaimsByRunId.get(attempt.replayedFrom)
+  if (attemptNode === undefined || claim === undefined) return
+  let byConv = index.subagentClaimsByParent.get(claim.ownerConvId)
+  if (byConv === undefined) {
+    byConv = new Map()
+    index.subagentClaimsByParent.set(claim.ownerConvId, byConv)
+  }
+  for (const convId of claim.convIds) {
+    const originalNode = claim.run.nodes?.find((n) => n.conversationId === convId) ?? claim.run.nodes?.[0]
+    const worktree = attemptNode.worktree ?? originalNode?.worktree
+    const executionId = attemptNode.executionId ?? originalNode?.executionId
+    index.foldedAttemptNodes.set(`${attempt.id}\0${convId}`, {
+      ...attemptNode,
+      conversationId: convId,
+      ...(worktree !== undefined ? { worktree } : {}),
+      ...(executionId !== undefined ? { executionId } : {}),
+    })
+    const list = byConv.get(convId)
+    if (list) list.push(attempt)
+    else byConv.set(convId, [attempt])
+  }
+  index.subagentClaimedRunIds.add(attempt.id)
 }
 
 /** A DSL run claims every conversation its nodes mounted; the strongest run among claimers owns the subtree. */
@@ -300,7 +354,10 @@ function claimedSubagentConversationNode(
   ancestry: ReadonlySet<number>,
 ): ExecutionNode {
   const { convId, summary, run } = claim
-  const runNode = run.nodes?.find((n) => n.conversationId === convId) ?? run.nodes?.[0]
+  const runNode =
+    index.foldedAttemptNodes.get(`${run.id}\0${convId}`) ??
+    run.nodes?.find((n) => n.conversationId === convId) ??
+    run.nodes?.[0]
   return conversationNode(
     index,
     {
