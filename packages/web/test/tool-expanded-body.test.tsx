@@ -1206,10 +1206,11 @@ function assertRowStructure(host: HTMLElement, expected: { title: string; elapse
   assert.doesNotMatch(hostCss, /\.helmx-timeline-row-trailing\s*\{[^}]*max-inline-size/, '耗时不受 max-width 封顶')
   assert.doesNotMatch(hostCss, /\.helmx-timeline-row-status\s*\{[^}]*max-inline-size/, '状态徽标不受 max-width 封顶')
   assert.doesNotMatch(hostCss, /\.helmx-timeline-row-title\s*\{[^}]*text-overflow:\s*ellipsis/, '工具名永不由样式表省略')
-  // 窄栏单行契约：不折成两行，仅隐藏次要元数据以保留完整标题、摘要省略号与耗时/状态
-  const narrow = /@container \(max-width: 450px\) \{([\s\S]*?)\n\}\n\n\/\* Touch/.exec(readUiRowCss())?.[1]
+  // 窄栏单行契约：默认行不折成两行，仅隐藏次要元数据以保留完整标题、摘要省略号与耗时/状态
+  // （只取第一个 450px 容器块；其后是信息密集行 `stacked` 显式选择的堆叠块，不影响普通行）
+  const narrow = /@container \(max-width: 450px\) \{([\s\S]*?)\n\}/.exec(readUiRowCss())?.[1]
   assert.ok(narrow !== undefined, '存在 450px 容器查询单行紧凑规则')
-  assert.doesNotMatch(narrow, /flex-wrap:\s*wrap|display:\s*contents|flex:\s*1 0 100%/, '窄栏保持单行不折行')
+  assert.doesNotMatch(narrow, /flex-wrap:\s*wrap|display:\s*contents|flex:\s*1 0 100%|data-stacked/, '窄栏默认行保持单行不折行')
   assert.match(narrow, /\.helmx-timeline-row-secondary \{\s*display: none;\s*\}/, '窄栏隐藏次要元数据以维持单行')
   assert.doesNotMatch(narrow, /\.helmx-timeline-row-trailing|\.helmx-timeline-row-status/, '窄栏不隐藏耗时与状态')
   assert.match(readUiRowCss(), /@media \(pointer: coarse\) \{[\s\S]*?--timeline-row-action-target: var\(--control-h-md\);/, '触屏动作热区为真实 32px，不靠伪元素')

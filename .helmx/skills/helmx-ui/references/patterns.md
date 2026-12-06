@@ -969,7 +969,7 @@ export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): 
 
 ## 7. Single-Line Timeline Cards with `TimelineRow`
 
-Use for every `toolView` row and `timelineRenderer` header. The shared row owns all geometry; plugins declare content only. With `replaceRow: true`, forward the host disclosure verbatim — the host still owns raw input, output, truncation and running diagnostics.
+For every `toolView` row and `timelineRenderer` header. With `replaceRow: true`, forward `props.disclosure` verbatim — the host still owns raw input, output, truncation and running diagnostics.
 
 ```tsx
 import type { ReactNode } from 'react'
@@ -999,7 +999,7 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
 }
 ```
 
-- Four-zone DOM order for every shape: **Leading** (chevron + `icon`) → **Content** (`title`, `badges`, `secondary`, `summary`) → **Result** (`status`, `trailing`) → **Actions**. Slots supply content only; never wrap the row or size children. `timelineRenderer` cards own `open` (`useState`), pass a local `disclosure`, and render the body in `<div id={bodyId} hidden={!open}>` right after the row; copy / slot actions go in `actions` each wrapped in `<TimelineRowAction>`.
-- `navigation` (`{ label, onClick }`) is the only way to express a jump target — never a bare `external-link` button in `actions`. With both `disclosure` and `navigation`, the disclosure button owns chevron + icon and the navigation button owns title onwards; they are siblings, never nested.
-- Accessible name = real title / summary / status / elapsed nodes; `disclosure.label` / `navigation.label` are each button's hover `title`; `aria-describedby` stays free for `tooltip`.
-- Space: single-line across desktop and narrow panes (`title`/`status`/`trailing` stay complete, `summary` ellipsizes, `secondary` hides at `<= 450px`).
+- Four-zone DOM order: **Leading** (chevron + `icon`) → **Content** (`title`, `badges`, `secondary`, `summary`) → **Result** (`status`, `trailing`) → **Actions**. Slots supply content only; never wrap the row or size children. `timelineRenderer` cards own `open` (`useState`) + a local `disclosure` and render the body in `<div id={bodyId} hidden={!open}>` right after the row; copy / slot actions go in `actions` wrapped in `<TimelineRowAction>`.
+- `navigation` (`{ label, onClick }`) is the only way to express a jump target — never a bare `external-link` button in `actions`. With both `disclosure` and `navigation`, the disclosure owns chevron + icon and the navigation button owns title onwards; siblings, never nested.
+- Accessible name = real title / summary / status / elapsed nodes; `disclosure.label` / `navigation.label` are their button's hover `title`; `aria-describedby` stays free for `tooltip`.
+- Space: single-line across desktop and narrow panes (`title`/`status`/`trailing` complete, `summary` ellipsizes, `secondary` hides at `<= 450px`); `stacked` rows (subagent / workflow / report cards) keep `secondary` and stack title → `secondary` → summary in narrow panes.

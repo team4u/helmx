@@ -7,6 +7,8 @@
  *   body carries `--timeline-row-gap` so leading icon and title never touch, icon stays
  *   muted (red on error), title / status / trailing stay complete, summary ellipsizes on
  *   the same line, and narrow panes hide secondary metadata rather than stacking two lines;
+ *   info-dense rows opt in with `stacked` and stack title → `secondary` → summary lines in
+ *   narrow panes; the `status` zone spaces several items (badge + light) with the row gap;
  * - Four action shapes: display-only, disclosure-only, navigation-only, disclosure +
  *   navigation (sibling buttons, never nested);
  * - Actions container owns one size / focus language for every control inside,
@@ -315,6 +317,14 @@ function ellipsisOwners(css: string): string[] {
   return cssBlocks(css).filter((b) => b.decls['text-overflow'] === 'ellipsis').map((b) => b.selector)
 }
 
+/** Bodies of every `@container (max-width: 450px) {…}` block in document order (the lazy match
+ * stops at the first column-0 `\n}`, i.e. the block's own closing brace, never an inner rule's). */
+function narrowPaneBlocks(css: string): string[] {
+  return [...css.matchAll(/@container \(max-width: 450px\) \{([\s\S]*?)\n\}/g)].map((m) => m[1]!)
+}
+
+const STACKED_ROOT = '.helmx-timeline-row[data-stacked]'
+
 function readUiCss(rel: string): string {
   return readFileSync(new URL(`../src/${rel}`, import.meta.url), 'utf8')
 }
@@ -541,14 +551,17 @@ test('TimelineRow CSS: row badges stay compact 18px single-line and stylesheet u
   }
 })
 
-test('TimelineRow CSS: narrow container stays single-line, hides secondary, preserves elapsed/status and hover/touch contracts', { timeout: 60_000 }, () => {
+test('TimelineRow CSS: narrow container stays single-line for default rows, hides secondary, preserves elapsed/status and hover/touch contracts', { timeout: 60_000 }, () => {
   const css = rowCss()
-  const narrowRaw = /@container \(max-width: 450px\) \{([\s\S]*?)\n\}\n\n\/\* Touch/.exec(css)?.[1]
+  const narrowPanes = narrowPaneBlocks(css)
+  assert.equal(narrowPanes.length, 2, 'exactly two narrow-pane container blocks: the default single-line block and the opt-in stacked block')
+  const narrowRaw = narrowPanes[0]
   assert.ok(narrowRaw !== undefined, 'narrow-pane container query block exists')
   const narrow = narrowRaw!.replace(/\/\*[\s\S]*?\*\//g, '')
   assert.doesNotMatch(narrow, /flex-wrap:\s*wrap/, 'narrow pane stays single-line (no two-line stacking)')
   assert.doesNotMatch(narrow, /display:\s*contents/, 'narrow pane keeps content container intact')
   assert.doesNotMatch(narrow, /flex:\s*1 0 100%/, 'narrow pane never forces summary onto a second line')
+  assert.doesNotMatch(narrow, /data-stacked/, 'the default narrow block is not scoped to stacked rows (it applies to every row)')
   assert.match(narrow, /\.helmx-timeline-row-secondary \{\s*display: none;\s*\}/, 'narrow pane hides secondary metadata to keep title + summary + elapsed on one line')
   assert.doesNotMatch(narrow, /\.helmx-timeline-row-trailing/, 'narrow pane never hides elapsed time')
   assert.doesNotMatch(narrow, /\.helmx-timeline-row-status/, 'narrow pane never hides status')
@@ -561,4 +574,98 @@ test('TimelineRow CSS: narrow container stays single-line, hides secondary, pres
   assert.match(hover, /\.helmx-timeline-row :is\(button\.helmx-timeline-row-body, button\.helmx-timeline-row-disclosure\):hover \{\s*background: var\(--bg-hover\);/, 'row hover highlight restored')
   assert.match(hover, /\.helmx-timeline-row button:hover :is\(\.helmx-timeline-row-chevron, \.helmx-timeline-row-link\) \{ opacity: 1; \}/, 'chevron / link hover opacity restored')
   assert.match(css, /@media \(pointer: coarse\) \{[\s\S]*?--timeline-row-height: var\(--control-h-md\);[\s\S]*?--timeline-row-action-target: var\(--control-h-md\);/, 'touch uses 32px rows and 32px real action targets')
+})
+
+test('TimelineRow CSS: narrow container stacks only opt-in `stacked` rows — title line, then secondary line, then summary line', { timeout: 60_000 }, () => {
+  const css = rowCss()
+  const stackedRaw = narrowPaneBlocks(css)[1]
+  assert.ok(stackedRaw !== undefined, 'the stacked narrow-pane container block follows the default single-line block')
+  const blocks = cssBlocks(stackedRaw!)
+  assert.ok(blocks.length >= 8, `stacked block parses into its rules (got ${blocks.length})`)
+  // Every selector is scoped to [data-stacked]: the stacking layout never leaks into default rows
+  // (`:is()` groups are flattened first so their inner commas are not mistaken for selector lists).
+  for (const block of blocks) {
+    for (const selector of block.selector.replace(/:is\([^)]*\)/g, ':is()').split(',')) {
+      assert.ok(selector.trim().startsWith(`${STACKED_ROOT} `) || selector.trim() === STACKED_ROOT, `stacked rule is scoped to [data-stacked]: ${selector}`)
+    }
+  }
+  const rule = (suffix: string) => {
+    const found = blocks.find((b) => b.selector === `${STACKED_ROOT} ${suffix}`)
+    assert.ok(found !== undefined, `stacked rule for ${suffix} exists`)
+    return found!.decls
+  }
+  assert.equal(rule('.helmx-timeline-row-body')['flex-wrap'], 'wrap', 'stacked body wraps onto several lines')
+  assert.equal(rule('.helmx-timeline-row-content')['display'], 'contents', 'stacked content flattens so title / badges / secondary / summary become body flex items')
+  const secondary = rule('.helmx-timeline-row-secondary')
+  assert.ok(secondary['display'] === 'flex' && secondary['flex'] === '1 0 100%', 'stacked secondary stays visible and takes a full-width line')
+  const summary = rule('.helmx-timeline-row-summary')
+  assert.ok(summary['order'] === '3' && summary['flex'] === '1 0 100%', 'stacked summary follows secondary on its own full-width line')
+  assert.equal(rule('.helmx-timeline-row-title')['white-space'], 'normal', 'stacked title may wrap instead of clipping')
+  assert.equal(blocks.filter((b) => b.decls['text-overflow'] === 'ellipsis').length, 0, 'the stacked block adds no second ellipsis zone')
+  assert.deepEqual(ellipsisOwners(css), ['.helmx-timeline-row-summary'], 'exactly one selector owns text-overflow: ellipsis — the summary')
+})
+
+test('TimelineRow: `stacked` is an explicit opt-in attribute on the row root and leaves the other row attributes untouched', { timeout: 60_000 }, async () => {
+  const ui = await mount(
+    e(TimelineRow, {
+      title: 'Subagent',
+      icon: 'bot',
+      stacked: true,
+      secondary: '#12',
+      summary: 'prompt',
+      error: true,
+      disclosure: { open: false, controls: 'panel-stacked', label: 'Expand', onToggle: () => {} },
+      navigation: { label: 'Open subagent conversation #12', onClick: () => {} },
+    }),
+  )
+  try {
+    const root = ui.host.querySelector<HTMLElement>('.helmx-timeline-row')!
+    assert.ok(root.hasAttribute('data-stacked'), 'stacked row carries data-stacked')
+    assert.ok(root.getAttribute('data-stacked') === '', 'data-stacked is a boolean attribute (empty value), same shape as data-split / data-error')
+    assert.ok(root.hasAttribute('data-split') && root.hasAttribute('data-error'), 'stacked does not disturb data-split / data-error')
+    assert.ok(root.querySelector('.helmx-timeline-row-secondary')?.textContent === '#12', 'stacked still renders secondary (visibility per container width belongs to CSS)')
+    assert.ok(root.querySelectorAll('button').length === 2, 'stacked changes layout only: disclosure + navigation stay sibling buttons')
+  } finally {
+    await ui.unmount()
+  }
+  const plain = renderToString(e(TimelineRow, { title: 'bash', summary: 'ls', stacked: false }))
+  assert.doesNotMatch(plain, /data-stacked/, 'stacked: false carries no data-stacked attribute')
+  const unset = renderToString(e(TimelineRow, { title: 'bash', summary: 'ls' }))
+  assert.doesNotMatch(unset, /data-stacked/, 'default rows carry no data-stacked attribute')
+})
+
+test('TimelineRow CSS: status zone is a flex group so a badge and a status light never touch', { timeout: 60_000 }, async () => {
+  const { host, style } = mountRowWithStyles()
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(
+        e(TimelineRow, {
+          title: 'Update steps',
+          summary: '2 of 3 done',
+          status: e(React.Fragment, null, e(Badge, { tone: 'accent', mono: true }, '0/6'), e(StatusLight, { tone: 'working', label: 'Running' })),
+          trailing: '1.5s',
+          disclosure: { open: false, label: 'Expand', onToggle: () => {} },
+        }),
+      )
+    })
+    const status = host.querySelector<HTMLElement>('.helmx-timeline-row-status')!
+    assert.deepEqual(
+      [...status.children].map((el) => el.classList[0]),
+      ['badge', 'helmx-status-light'],
+      'status zone holds the badge and the light as direct siblings',
+    )
+    const statusBlock = cssBlocks(rowCss()).find((b) => b.selector.split(',').map((s) => s.trim()).includes('.helmx-timeline-row-status') && b.decls['display'] === 'flex')
+    assert.ok(statusBlock !== undefined, 'status zone belongs to the row flex-group selector list')
+    assert.ok(statusBlock!.decls['gap'] === 'var(--timeline-row-gap)', 'status zone spaces its items with the row gap')
+    assert.ok(statusBlock!.decls['align-items'] === 'center', 'status items are vertically centered like the other zones')
+    assert.equal(getComputedStyle(status).display, 'flex', 'computed status zone is a flex container')
+    assert.equal(getComputedStyle(status).whiteSpace, 'nowrap', 'status items stay on one line')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    host.remove()
+    style.remove()
+  }
 })

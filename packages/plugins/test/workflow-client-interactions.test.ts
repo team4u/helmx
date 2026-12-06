@@ -471,13 +471,19 @@ test('时间线与工作台防撑爆契约：helmx/spawn-* 收为紧凑图标徽
     assert.ok(wtBadge !== null && !wtBadge.classList.contains('wf-wt-badge-compact'))
     assert.equal(wtBadge.querySelector('.wf-wt-branch')?.textContent, 'feat/oauth-flow')
     assert.ok(wtBadge.closest('.helmx-timeline-row-secondary') !== null, 'worktree 徽标位于行内 secondary 区')
+    // 子代理卡是信息密集卡：显式传 stacked（行根 data-stacked），窄屏堆叠为多行而不是隐藏 secondary
+    assert.ok(customToolUi.container.querySelector('.helmx-timeline-row')?.hasAttribute('data-stacked') === true, 'SubagentToolView 卡片应声明 data-stacked（窄屏堆叠）')
     const workflowCss = readFileSync(new URL('../src/workflow/client/styles.css', import.meta.url), 'utf8')
     // 公共 @helmx/ui 样式不得认识插件私有类名
     const uiRowCss = readFileSync(new URL('../../ui/src/primitives/TimelineRow.css', import.meta.url), 'utf8')
     assert.doesNotMatch(uiRowCss, /\.wf-/, '@helmx/ui TimelineRow 样式不含 workflow 私有类')
-    // 工作台执行树与时间线单行共用紧凑截断契约
+    // 工作台执行树与时间线单行共用紧凑截断契约（基础规则不变）
     assert.match(workflowCss, /\.wf-wt-badge \{[^}]*max-width: 108px;/, 'worktree 徽章保持紧凑单行封顶')
     assert.match(workflowCss, /\.wf-wt-branch \{[^}]*text-overflow: ellipsis;/, 'worktree 分支名保持单行省略号')
+    // 窄屏堆叠卡（[data-stacked]）的元信息行才让出 108px 封顶与省略号，分支名完整换行显示
+    const workflowCssNoComments = workflowCss.replace(/\/\*[\s\S]*?\*\//g, '')
+    assert.match(workflowCssNoComments, /@container \(max-width: 450px\) \{\s*\.helmx-timeline-row\[data-stacked\] \.wf-wt-badge \{\s*max-width: 100%;\s*white-space: normal;\s*flex-wrap: wrap;\s*\}/, '窄屏堆叠卡解除 worktree 徽章 108px 封顶并允许换行')
+    assert.match(workflowCssNoComments, /\.helmx-timeline-row\[data-stacked\] \.wf-wt-branch \{\s*overflow: visible;\s*text-overflow: clip;\s*white-space: normal;\s*overflow-wrap: anywhere;\s*\}/, '窄屏堆叠卡分支名不省略、超长 token 在任意位置断行完整显示')
   } finally {
     customToolUi.unmount()
   }

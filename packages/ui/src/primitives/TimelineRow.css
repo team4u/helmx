@@ -7,6 +7,10 @@
  * of the row's own container), secondary metadata yields (hidden) so title, summary, status
  * and elapsed time still fit cleanly on a single line.
  *
+ * Info-dense rows opt in with `stacked` (`data-stacked`): in those same narrow panes they keep
+ * `secondary` and stack instead — title + badges + result on the first line, then `secondary`
+ * and the summary each on their own full-width line. Desktop stays single-line either way.
+ *
  * Container boundary: `.helmx-timeline-row-container` is emitted by the component so
  * every entry point (host timeline, plugin rows, Portal drawers, nested step groups)
  * responds to its own available width instead of relying on a host ancestor that
@@ -228,6 +232,57 @@
   }
   .helmx-timeline-row-secondary {
     display: none;
+  }
+}
+
+/* Narrow pane, info-dense rows (`stacked`): metadata is the point of these cards, so instead of
+   hiding it the row stacks — [Leading][Title + Badges] … [Result][link] on the first line, then
+   `secondary` (complete, wraps anywhere) and the summary each take their own full-width line. The
+   title may wrap (never clipped); the summary stays the only ellipsis zone. */
+@container (max-width: 450px) {
+  .helmx-timeline-row[data-stacked] {
+    align-items: flex-start;
+  }
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-body {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    padding-block: 4px;
+  }
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-content {
+    display: contents;
+  }
+  .helmx-timeline-row[data-stacked] :is(.helmx-timeline-row-title, .helmx-timeline-row-badges) {
+    order: 0;
+  }
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-title {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-result {
+    order: 1;
+    margin-inline-start: auto;
+  }
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-link {
+    order: 1;
+    margin-inline-start: var(--timeline-row-gap);
+  }
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-secondary {
+    display: flex;
+    order: 2;
+    flex: 1 0 100%;
+    max-inline-size: 100%;
+    flex-wrap: wrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-summary {
+    order: 3;
+    flex: 1 0 100%;
+    max-inline-size: 100%;
+  }
+  .helmx-timeline-row[data-stacked] :is(.helmx-timeline-row-disclosure, .helmx-timeline-row-actions) {
+    align-self: flex-start;
   }
 }
 

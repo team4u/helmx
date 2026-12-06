@@ -7,6 +7,8 @@
  * Fold/collapse is always the host's leading chevron (replaceRow IO panel for tool
  * views, local state for cards); navigation to the child / parent / run is the
  * sibling body button. Copy and slot-injected actions sit in the shared actions zone.
+ * All five cards are info-dense (model / branch / conversation IDs plus a message preview): they
+ * pass `stacked` so `<= 450px` panes stack them onto several lines instead of hiding `secondary`.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useId, useMemo, useState } from 'react'
@@ -260,6 +262,7 @@ export function SubagentToolView(props: ToolViewProps): ReactNode {
     <TimelineRow
       title={resolvedTitle.text}
       icon="bot"
+      stacked
       disclosure={props.disclosure}
       navigation={navigation !== undefined ? { label: `${resolvedTitle.text} — ${navigation.aria}`, onClick: navigation.go } : undefined}
       error={isError}
@@ -376,6 +379,7 @@ export function WorkflowToolView(props: ToolViewProps): ReactNode {
     <TimelineRow
       title={title}
       icon="workflow"
+      stacked
       disclosure={props.disclosure}
       navigation={navigation !== undefined ? { label: `${title} — ${navigation.aria}`, onClick: navigation.go } : undefined}
       error={isError}
@@ -505,6 +509,7 @@ export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
       <TimelineRow
         title={rowTitle}
         icon={!view.invalid && view.kind === 'workflow_report' ? 'workflow' : 'bot'}
+        stacked
         error={isFailure || view.invalid}
         summary={preview}
         secondary={reportName && convId !== undefined ? `#${convId}` : undefined}
@@ -586,6 +591,7 @@ export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
       <TimelineRow
         title={title}
         icon="corner-down-right"
+        stacked
         error={view.invalid}
         summary={preview}
         secondary={parentConvId !== undefined ? `#${parentConvId}` : undefined}
@@ -707,6 +713,7 @@ export function WorkflowSwitchModelToolView(props: ToolViewProps): ReactNode {
     <TimelineRow
       title={title}
       icon="sliders"
+      stacked
       disclosure={props.disclosure}
       navigation={navigation}
       error={isError}

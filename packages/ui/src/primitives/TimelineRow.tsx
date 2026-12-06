@@ -7,6 +7,9 @@
  * decide outer geometry. The row stays on a single line across desktop and narrow
  * containers: title, status and elapsed time stay complete while summary yields with
  * an ellipsis (secondary metadata hides in <= 450px containers to preserve one line).
+ * Info-dense cards opt in with `stacked` (`data-stacked`): in `<= 450px` containers they keep
+ * `secondary` and stack title line → `secondary` line → summary line instead; desktop stays
+ * single-line either way.
  */
 import { useId, type ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
@@ -40,6 +43,12 @@ export interface TimelineRowProps {
   secondary?: ReactNode
   /** Result line: status lights and progress badges. Always complete. */
   status?: ReactNode
+  /**
+   * Info-dense rows (model / branch / conversation IDs plus a message preview): in `<= 450px`
+   * panes keep `secondary` and give it and the summary their own full-width lines under the
+   * title line, instead of hiding `secondary` and squeezing the summary. Desktop stays single-line.
+   */
+  stacked?: boolean
   /** Fact metadata such as elapsed time. Never clipped or hidden. */
   trailing?: ReactNode
   /** Independent named controls (copy, open, `PluginSlot`). Each must be wrapped in `TimelineRowAction`. */
@@ -67,7 +76,7 @@ export function TimelineRowAction({ children, className }: TimelineRowActionProp
 }
 
 export function TimelineRow({
-  title, icon, spinning, error, summary, badges, secondary, status, trailing, actions,
+  title, icon, spinning, error, summary, badges, secondary, status, stacked, trailing, actions,
   disclosure, navigation, tooltip, 'data-process-toggle': processToggle,
 }: TimelineRowProps): ReactNode {
   const baseId = useId()
@@ -147,7 +156,12 @@ export function TimelineRow({
   // 都按自身可用宽度触发窄栏双层布局，而不依赖宿主恰好提供 container-type 祖先。
   return (
     <div className="helmx-timeline-row-container">
-      <div className="helmx-timeline-row" data-error={error ? '' : undefined} data-split={split ? '' : undefined}>
+      <div
+        className="helmx-timeline-row"
+        data-error={error ? '' : undefined}
+        data-split={split ? '' : undefined}
+        data-stacked={stacked ? '' : undefined}
+      >
         {split ? (
           <button
             type="button"

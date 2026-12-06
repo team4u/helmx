@@ -204,6 +204,7 @@ test('card: 默认收起单行回执，展开挂载 KvGrid 与正文并保持焦
   try {
     const row = ui.container.querySelector('.helmx-timeline-row')
     assert.ok(row !== null, '渲染公共 TimelineRow 单行回执')
+    assert.ok(row.hasAttribute('data-stacked') === true, '汇报卡是信息密集卡：声明 data-stacked，窄屏堆叠为多行')
     assert.equal(row.hasAttribute('data-error'), false)
     assert.equal(row.querySelector('.helmx-timeline-row-title')?.textContent, 'Subagent Report')
     assert.equal(row.querySelector('.helmx-timeline-row-summary')?.textContent, '首行结论')
@@ -479,6 +480,7 @@ test('SubagentSteerCard: 解析与渲染父会话插话纠偏（默认收起、�
   try {
     const toggle = ui.container.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')
     assert.ok(toggle !== null, '有效 steer 卡片带父会话导航：折叠为独立 disclosure 兄弟按钮')
+    assert.ok(ui.container.querySelector('.helmx-timeline-row')?.hasAttribute('data-stacked') === true, '纠偏卡是信息密集卡：声明 data-stacked，窄屏堆叠为多行')
     assert.equal(toggle.getAttribute('aria-expanded'), 'false', '有效 steer 卡片默认收起')
     const steerNav = ui.container.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
     assert.ok(steerNav !== null && steerNav.getAttribute('aria-expanded') === null, '导航按钮不声明折叠语义')

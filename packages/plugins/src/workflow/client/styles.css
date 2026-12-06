@@ -136,6 +136,22 @@
   white-space: nowrap;
 }
 
+/* 时间线堆叠卡（TimelineRow `stacked`）的元信息行完整展示分支：让出 ExecutionNodeRow 的
+   108px 封顶与分支名省略号，超长分支名在任意位置断行；桌面单行与工作台执行树保持紧凑截断。 */
+@container (max-width: 450px) {
+  .helmx-timeline-row[data-stacked] .wf-wt-badge {
+    max-width: 100%;
+    white-space: normal;
+    flex-wrap: wrap;
+  }
+  .helmx-timeline-row[data-stacked] .wf-wt-branch {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 .wf-node-worktree {
   display: inline-flex;
   align-items: center;
