@@ -1,0 +1,502 @@
+/* ==========================================================================
+ * builtin:terminal — Input, SendBox, Virtual Keyboard & Shortcut Drawers CSS
+ * Quiet Surface semantic tokens only; ALL :hover inside @media (hover: hover).
+ * Dedicated file to avoid merge conflicts with terminal.css.
+ * ========================================================================== */
+
+/* --------------------------------------------------------------------------
+ * SendBox & @ Workspace File Autocomplete
+ * -------------------------------------------------------------------------- */
+
+.term-sendbox-root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.term-sendbox-root--desktop {
+  padding: var(--space-2) var(--space-3);
+}
+
+.term-sendbox-warn-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.term-sendbox-warn-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+.term-sendbox-row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+
+.term-sendbox-textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 36px;
+  max-height: 120px;
+  resize: none;
+  padding: 7px var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+
+.term-sendbox-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.term-sendbox-textarea:disabled {
+  opacity: 0.6;
+}
+
+.term-sendbox-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+.term-sendbox-mentions {
+  position: absolute;
+  left: var(--space-2);
+  right: var(--space-2);
+  bottom: calc(100% + 4px);
+  z-index: var(--z-floating);
+  max-height: 240px;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--pop-bg, var(--bg-elevated));
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+
+.term-sendbox-mentions-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-1);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.term-sendbox-mentions-status {
+  padding: var(--space-2) var(--space-3);
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+/* --------------------------------------------------------------------------
+ * Upgraded Mobile Toolbar & 2-Column Shortcut Deck
+ * -------------------------------------------------------------------------- */
+
+.term-keycap--danger {
+  color: var(--err);
+  border-color: var(--err-border);
+  background: var(--err-bg);
+}
+
+.term-keycap--macro {
+  border-color: var(--accent-border);
+}
+
+.term-keycap--running {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.term-shortcut-deck {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  max-height: 236px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.term-shortcut-deck-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 6px var(--space-2);
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.term-shortcut-deck-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.term-shortcut-deck-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-muted);
+}
+
+.term-shortcut-deck-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.term-shortcut-deck-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-1);
+  padding: var(--space-2);
+}
+
+.term-shortcut-deck-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  min-height: 36px;
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.term-shortcut-deck-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.term-shortcut-deck-item--running {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.term-shortcut-deck-item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* --------------------------------------------------------------------------
+ * Upgraded Virtual Keyboard (3-state Shift, Pressed Preview Bubble)
+ * -------------------------------------------------------------------------- */
+
+.term-vk-key-slot {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+}
+
+.term-vk-key--pressed {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.term-vk-key--shift-once {
+  background: var(--bg-muted);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.term-vk-key--shift-locked {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.term-vk-caps-bar {
+  position: absolute;
+  bottom: 4px;
+  width: 12px;
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+
+.term-vk-preview {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-floating);
+  min-width: 34px;
+  height: 38px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--pop-bg, var(--bg-elevated));
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 600;
+  box-shadow: var(--shadow-lg);
+  pointer-events: none;
+}
+
+/* --------------------------------------------------------------------------
+ * Desktop Shortcut Popover & Pinned Floating Quiet Surface Panel
+ * -------------------------------------------------------------------------- */
+
+.term-shortcut-popover {
+  width: 320px;
+  max-width: calc(100vw - 16px);
+  padding: 0;
+}
+
+.term-shortcut-popover-list {
+  max-height: 320px;
+  overflow-y: auto;
+  padding: var(--space-1);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.term-shortcut-pinned-panel {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  z-index: var(--z-floating);
+  width: 280px;
+  max-width: calc(100% - 16px);
+  max-height: 70%;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--pop-bg, var(--bg-elevated));
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.term-shortcut-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.term-shortcut-running-spin {
+  animation: term-spin 1s linear infinite;
+}
+
+@keyframes term-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* --------------------------------------------------------------------------
+ * Right-Side Keybinding & Mobile Toolbar Manager Drawers
+ * -------------------------------------------------------------------------- */
+
+.term-kb-templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.term-kb-timeline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 40px;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.term-kb-step-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.term-kb-step-chip--selected {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.term-kb-step-chip--delay {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.term-kb-step-arrow {
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+.term-kb-step-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--line-2);
+  font-size: 12px;
+  color: var(--fg-secondary);
+}
+
+.term-kb-key-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.term-kb-picker-key {
+  min-width: 34px;
+  height: var(--control-h-sm);
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.term-kb-inline-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+
+.term-kb-inline-grow {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.term-kb-drawer-footer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+.term-kb-drawer-spacer {
+  flex: 1 1 auto;
+}
+
+.term-toolbar-mgr-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.term-toolbar-mgr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--control-h-sm);
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.term-toolbar-mgr-chip--active {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.term-toolbar-mgr-drag {
+  cursor: grab;
+}
+
+.term-toolbar-mgr-drag--over {
+  outline: 1px dashed var(--accent);
+}
+
+/* --------------------------------------------------------------------------
+ * Hover Gates (STRICT @media (hover: hover) compliance)
+ * -------------------------------------------------------------------------- */
+
+@media (hover: hover) {
+  .term-shortcut-deck-item:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+
+  .term-kb-step-chip:hover {
+    background: var(--bg-hover);
+  }
+
+  .term-kb-picker-key:hover {
+    background: var(--bg-hover);
+  }
+
+  .term-toolbar-mgr-chip:hover {
+    background: var(--bg-hover);
+  }
+}

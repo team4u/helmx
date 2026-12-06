@@ -1,35 +1,48 @@
 /**
- * Mobile ergonomic terminal controls (`MobileControls`):
- * - Quick keybar (`Esc`, `Tab`, `Ctrl`, `Ctrl+C`, arrows with press-and-hold repeat, `Enter`,
- *   plus user-customizable keys persisted via `@helmx/ui` `usePersistedState`);
- * - Scroll-to-bottom button, Text Selection Mode toggle, and optional built-in virtual keyboard;
- * - Customization popover using `@helmx/ui` `<Popover>` + `<Input>` + `<Button>` (zero hand-rolled popovers).
+ * 4-level mutually exclusive mobile terminal input bar, Shortcut Deck, SendBox host,
+ * and built-in Virtual Keyboard coordinator (`MobileControls`):
+ * - Strict 4-level mutual exclusion (`'none' | 'sendbox' | 'virtual-keyboard' | 'shortcut-deck'`)
+ *   persisted device-locally in session tier (`usePersistedState(..., { tier: 'session' })`);
+ * - Hard-locks xterm's `.xterm-helper-textarea` via `syncXtermTextareaMobileLock` whenever
+ *   `'virtual-keyboard'` or `'shortcut-deck'` is open so the phone's OS keyboard NEVER fights;
+ * - Server-synced keybindings & mobile toolbar layout read exclusively from Hub durable doc
+ *   `usePluginDoc('preferences')` (zero local `mobile-quick-keys` storage);
+ * - Multi-step macro execution via abortable `createKeybindingRunner` (aborts on Esc/Ctrl+C/unmount).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import './terminal-input.css'
 import {
-  Button,
-  Field,
-  IconButton,
-  Input,
-  Popover,
-  PopoverContent,
-  PopoverHeader,
-  PopoverPortal,
-  PopoverTrigger,
-  Stack,
-  usePersistedState,
-} from '@helmx/ui'
-import { usePluginTranslator } from '@helmx/plugin-client'
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+  type TouchEvent,
+} from 'react'
+import { Button, EmptyState, HelmxIcon, IconButton, Kbd, usePersistedState } from '@helmx/ui'
+import { usePluginDoc, usePluginTranslator } from '@helmx/plugin-client'
+import { TERMINAL_COPY } from './types.ts'
 import {
-  DEFAULT_MOBILE_QUICK_KEYS,
-  TERMINAL_COPY,
-  parsePersistedBoolean,
-  parsePersistedMobileKeys,
-  type MobileQuickKey,
-} from './types.ts'
-import { decodeKeySequenceInput, encodeKeySequenceForEdit } from './mobile-helpers.ts'
+  TERMINAL_INPUT_COPY,
+  TERMINAL_PREFERENCES_DOC,
+  createKeybindingRunner,
+  formatKeybindingStepsSummary,
+  parseMobileBottomPanel,
+  parsePreferencesDoc,
+  resolveMobileToolbarItem,
+  syncXtermTextareaMobileLock,
+  type KeybindingRunner,
+  type MobileBottomPanel,
+  type ResolvedMobileToolbarItem,
+  type TerminalKeybinding,
+  type XtermSendBoxTarget,
+} from './keybindings.ts'
 import { MobileVirtualKeyboard } from './MobileVirtualKeyboard.tsx'
+import { SendBox } from './SendBox.tsx'
+import { KeybindingManagerDrawer, MobileToolbarManagerDrawer } from './ShortcutDrawers.tsx'
 
 export interface MobileControlsProps {
   disabled?: boolean
@@ -39,10 +52,127 @@ export interface MobileControlsProps {
   /** Optional externally synced Ctrl latch state. */
   ctrlLatched?: boolean
   onCtrlLatchedChange?: (next: boolean) => void
+  /** Active terminal ID for SendBox `@` workspace file completion. */
+  terminalId?: string
+  /** Accessor to the live xterm instance for mobile textarea hard-lock & bracketed paste detection. */
+  getXterm?: () => XtermSendBoxTarget | null
+  /** Notifies viewport when a non-OS bottom panel locks/unlocks xterm textarea & fit freeze. */
+  onPanelOpenChange?: (locked: boolean) => void
+  /** Optional external drawer triggers; falls back to built-in `<DetailDrawer>` managers if omitted. */
+  onOpenShortcutManager?: () => void
+  onOpenToolbarManager?: () => void
 }
 
 const REPEAT_DELAY_MS = 350
 const REPEAT_INTERVAL_MS = 75
+const REPEAT_CANCEL_PX = 12
+
+function preventFocusEvent(
+  e: PointerEvent<HTMLElement> | MouseEvent<HTMLElement> | TouchEvent<HTMLElement>,
+): void {
+  if ('cancelable' in e && e.cancelable === false) return
+  e.preventDefault()
+}
+
+interface MobileShortcutDeckProps {
+  keybindings: readonly TerminalKeybinding[]
+  disabled: boolean
+  runningId: string | null
+  onRunKeybinding: (binding: TerminalKeybinding) => void
+  onManage: () => void
+  onClose: () => void
+}
+
+function MobileShortcutDeck({
+  keybindings,
+  disabled,
+  runningId,
+  onRunKeybinding,
+  onManage,
+  onClose,
+}: MobileShortcutDeckProps): ReactNode {
+  const t = usePluginTranslator()
+
+  return (
+    <div
+      className="term-shortcut-deck"
+      role="region"
+      aria-label={t(TERMINAL_INPUT_COPY.shortcutDeckTitle)}
+      data-testid="terminal-shortcut-deck"
+      onPointerDown={preventFocusEvent}
+      onMouseDown={preventFocusEvent}
+      onTouchStart={preventFocusEvent}
+    >
+      <div className="term-shortcut-deck-header">
+        <div className="term-shortcut-deck-title">
+          <HelmxIcon name="zap" size={14} />
+          <span>{t(TERMINAL_INPUT_COPY.shortcutDeckTitle)}</span>
+          <span className="term-shortcut-deck-count">({keybindings.length})</span>
+        </div>
+        <div className="term-shortcut-deck-actions">
+          <Button
+            variant="secondary"
+            size="xs"
+            icon="settings"
+            onPointerDown={preventFocusEvent}
+            onMouseDown={preventFocusEvent}
+            onClick={onManage}
+          >
+            {t(TERMINAL_INPUT_COPY.shortcutDeckManage)}
+          </Button>
+          <IconButton
+            variant="ghost"
+            size="xs"
+            icon="chevron-down"
+            label={t(TERMINAL_INPUT_COPY.shortcutDeckClose)}
+            onPointerDown={preventFocusEvent}
+            onMouseDown={preventFocusEvent}
+            onClick={onClose}
+          />
+        </div>
+      </div>
+
+      {keybindings.length === 0 ? (
+        <EmptyState
+          compact
+          icon="zap"
+          title={t(TERMINAL_INPUT_COPY.shortcutDeckEmpty)}
+          action={
+            <Button variant="secondary" size="xs" onClick={onManage}>
+              {t(TERMINAL_INPUT_COPY.shortcutDeckManage)}
+            </Button>
+          }
+        />
+      ) : (
+        <div className="term-shortcut-deck-grid">
+          {keybindings.map((kb) => {
+            const isRunning = runningId === kb.id
+            const summary = formatKeybindingStepsSummary(kb.steps)
+            return (
+              <button
+                key={kb.id}
+                type="button"
+                disabled={disabled}
+                className={`term-shortcut-deck-item${isRunning ? ' term-shortcut-deck-item--running' : ''}`}
+                onPointerDown={preventFocusEvent}
+                onMouseDown={preventFocusEvent}
+                onTouchStart={preventFocusEvent}
+                onClick={() => onRunKeybinding(kb)}
+              >
+                <span className="term-shortcut-deck-item-label">{kb.label}</span>
+                {isRunning ? (
+                  <HelmxIcon name="loader" size={12} className="term-shortcut-running-spin" />
+                ) : summary !== '' && summary !== kb.label ? (
+                  <Kbd size="sm">{summary}</Kbd>
+                ) : null}
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
 
 export function MobileControls({
   disabled = false,
@@ -51,22 +181,23 @@ export function MobileControls({
   onOpenSelectMode,
   ctrlLatched: ctrlLatchedProp,
   onCtrlLatchedChange,
+  terminalId,
+  getXterm,
+  onPanelOpenChange,
+  onOpenShortcutManager,
+  onOpenToolbarManager,
 }: MobileControlsProps): ReactNode {
   const t = usePluginTranslator()
-  const [keys, setKeys] = usePersistedState<MobileQuickKey[]>(
-    'mobile-quick-keys',
-    [...DEFAULT_MOBILE_QUICK_KEYS],
+  const rawPrefs = usePluginDoc(TERMINAL_PREFERENCES_DOC)
+  const prefs = useMemo(() => parsePreferencesDoc(rawPrefs), [rawPrefs])
+
+  // Strictly device-local per-tab bottom panel state (NEVER synced to server preferences).
+  const [activePanel, setActivePanel] = usePersistedState<MobileBottomPanel>(
+    'mobile-bottom-panel',
+    'none',
     {
-      tier: 'local',
-      parse: parsePersistedMobileKeys,
-    },
-  )
-  const [vkOpen, setVkOpen] = usePersistedState<boolean>(
-    'mobile-virtual-keyboard',
-    false,
-    {
-      tier: 'local',
-      parse: parsePersistedBoolean,
+      tier: 'session',
+      parse: parseMobileBottomPanel,
     },
   )
 
@@ -80,12 +211,62 @@ export function MobileControls({
     [onCtrlLatchedChange],
   )
 
-  const [editPopoverOpen, setEditPopoverOpen] = useState(false)
-  const [newLabel, setNewLabel] = useState('')
-  const [newSeq, setNewSeq] = useState('')
+  const [runningMacroId, setRunningMacroId] = useState<string | null>(null)
+  const [fallbackShortcutDrawerOpen, setFallbackShortcutDrawerOpen] = useState(false)
+  const [fallbackToolbarDrawerOpen, setFallbackToolbarDrawerOpen] = useState(false)
+
+  const sendSequenceRef = useRef(onSendSequence)
+  sendSequenceRef.current = onSendSequence
+  const getXtermRef = useRef(getXterm)
+  getXtermRef.current = getXterm
+  const onPanelOpenChangeRef = useRef(onPanelOpenChange)
+  onPanelOpenChangeRef.current = onPanelOpenChange
+  const wasLockedRef = useRef(false)
+
+  const runnerRef = useRef<KeybindingRunner | null>(null)
+  if (runnerRef.current === null) {
+    runnerRef.current = createKeybindingRunner((seq) => sendSequenceRef.current(seq), {
+      onStateChange: (active) => setRunningMacroId(active),
+    })
+  }
+
+  useEffect(() => {
+    const runner = runnerRef.current
+    return () => {
+      runner?.cancel()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (disabled) runnerRef.current?.cancel()
+  }, [disabled])
+
+  // Hard-lock `.xterm-helper-textarea` while virtual-keyboard or shortcut-deck is active.
+  const shouldLockXterm = activePanel === 'virtual-keyboard' || activePanel === 'shortcut-deck'
+  useEffect(() => {
+    const term = getXtermRef.current?.() ?? null
+    syncXtermTextareaMobileLock(term, shouldLockXterm)
+    if (shouldLockXterm !== wasLockedRef.current) {
+      wasLockedRef.current = shouldLockXterm
+      onPanelOpenChangeRef.current?.(shouldLockXterm)
+    }
+  }, [shouldLockXterm])
+
+  useEffect(() => {
+    return () => {
+      if (wasLockedRef.current) {
+        wasLockedRef.current = false
+        const term = getXtermRef.current?.() ?? null
+        syncXtermTextareaMobileLock(term, false)
+        onPanelOpenChangeRef.current?.(false)
+      }
+    }
+  }, [])
 
   const repeatDelayRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const repeatIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const repeatStartRef = useRef<{ pointerId: number; x: number; y: number } | null>(null)
+  const didRepeatRef = useRef(false)
 
   const stopRepeat = useCallback((): void => {
     if (repeatDelayRef.current !== null) {
@@ -96,6 +277,7 @@ export function MobileControls({
       clearInterval(repeatIntervalRef.current)
       repeatIntervalRef.current = null
     }
+    repeatStartRef.current = null
   }, [])
 
   useEffect(() => stopRepeat, [stopRepeat])
@@ -103,76 +285,157 @@ export function MobileControls({
     if (disabled) stopRepeat()
   }, [disabled, stopRepeat])
 
-  const triggerKey = useCallback(
-    (item: MobileQuickKey): void => {
+  const resolvedToolbarItems = useMemo(() => {
+    const items: ResolvedMobileToolbarItem[] = []
+    for (const id of prefs.mobileToolbarIds) {
+      const resolved = resolveMobileToolbarItem(id, prefs.keybindings)
+      if (resolved) items.push(resolved)
+    }
+    return items
+  }, [prefs.mobileToolbarIds, prefs.keybindings])
+
+  const runKeybinding = useCallback(
+    (binding: TerminalKeybinding): void => {
       if (disabled) return
+      const runner = runnerRef.current
+      if (!runner) return
+      if (runner.activeId() === binding.id) {
+        runner.cancel()
+        return
+      }
+      void runner.run(binding)
+    },
+    [disabled],
+  )
+
+  const triggerToolbarItem = useCallback(
+    (item: ResolvedMobileToolbarItem): void => {
+      if (disabled) return
+      if (didRepeatRef.current) {
+        didRepeatRef.current = false
+        return
+      }
       if (item.modifier === 'ctrl') {
         setCtrlLatched(!ctrlLatched)
         return
       }
-      if (item.sequence.length > 0) {
+      if (item.kind === 'keybinding' && item.keybinding) {
+        runKeybinding(item.keybinding)
+        return
+      }
+      if (item.sequence && item.sequence.length > 0) {
+        if (item.sequence === '\x1b' || item.sequence === '\x03') {
+          runnerRef.current?.cancel()
+        }
         onSendSequence(item.sequence)
       }
     },
-    [disabled, ctrlLatched, setCtrlLatched, onSendSequence],
+    [disabled, ctrlLatched, setCtrlLatched, runKeybinding, onSendSequence],
   )
 
-  const handleKeyPointerDown = (item: MobileQuickKey): void => {
-    if (disabled || !item.repeatable) return
+  const handleKeyPointerDown = (
+    e: PointerEvent<HTMLButtonElement>,
+    item: ResolvedMobileToolbarItem,
+  ): void => {
+    e.preventDefault()
+    if (disabled || !item.repeatable || !item.sequence) return
     stopRepeat()
+    didRepeatRef.current = false
+    repeatStartRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY }
+    const seq = item.sequence
     repeatDelayRef.current = setTimeout(() => {
       repeatDelayRef.current = null
-      onSendSequence(item.sequence)
+      if (!repeatStartRef.current) return
+      didRepeatRef.current = true
+      onSendSequence(seq)
       repeatIntervalRef.current = setInterval(() => {
-        onSendSequence(item.sequence)
+        onSendSequence(seq)
       }, REPEAT_INTERVAL_MS)
     }, REPEAT_DELAY_MS)
   }
 
-  const handleAddCustomKey = (): void => {
-    const label = newLabel.trim()
-    const seq = decodeKeySequenceInput(newSeq)
-    if (label === '' || seq === '') return
-    const nextItem: MobileQuickKey = {
-      id: `custom-${Date.now()}`,
-      label: label.slice(0, 16),
-      sequence: seq,
-      custom: true,
+  const handleKeyPointerMove = (e: PointerEvent<HTMLButtonElement>): void => {
+    const start = repeatStartRef.current
+    if (!start || start.pointerId !== e.pointerId) return
+    if (
+      Math.abs(e.clientX - start.x) > REPEAT_CANCEL_PX ||
+      Math.abs(e.clientY - start.y) > REPEAT_CANCEL_PX
+    ) {
+      stopRepeat()
     }
-    setKeys([...keys, nextItem])
-    setNewLabel('')
-    setNewSeq('')
   }
 
-  const handleRemoveCustomKey = (id: string): void => {
-    setKeys(keys.filter((k) => k.id !== id))
+  const togglePanel = (target: Exclude<MobileBottomPanel, 'none'>): void => {
+    setActivePanel((prev) => (prev === target ? 'none' : target))
   }
 
-  const handleResetDefaults = (): void => {
-    setKeys([...DEFAULT_MOBILE_QUICK_KEYS])
+  const handleOpenShortcutManager = (): void => {
+    if (onOpenShortcutManager) onOpenShortcutManager()
+    else setFallbackShortcutDrawerOpen(true)
+  }
+
+  const handleOpenToolbarManager = (): void => {
+    if (onOpenToolbarManager) onOpenToolbarManager()
+    else setFallbackToolbarDrawerOpen(true)
   }
 
   return (
-    <div className="term-mobile-controls" data-testid="terminal-mobile-controls">
-      <div className="term-mobile-keybar" role="toolbar" aria-label={t(TERMINAL_COPY.customizeKeys)}>
+    <div
+      className="term-mobile-controls"
+      data-testid="terminal-mobile-controls"
+      data-active-panel={activePanel}
+    >
+      {activePanel === 'sendbox' ? (
+        <SendBox
+          mode="mobile"
+          terminalId={terminalId}
+          disabled={disabled}
+          getXterm={getXterm}
+          onSendSequence={onSendSequence}
+          onClose={() => setActivePanel('none')}
+          autoFocus
+        />
+      ) : null}
+
+      <div
+        className="term-mobile-keybar"
+        role="toolbar"
+        tabIndex={-1}
+        aria-label={t(TERMINAL_COPY.customizeKeys)}
+        onMouseDown={preventFocusEvent}
+      >
         <div className="term-mobile-keybar-scroll">
-          {keys.map((item) => {
+          {resolvedToolbarItems.map((item) => {
             const isCtrlActive = item.modifier === 'ctrl' && ctrlLatched
+            const isRunning =
+              item.kind === 'keybinding' &&
+              item.keybinding !== undefined &&
+              runningMacroId === item.keybinding.id
+            const classes = [
+              'term-keycap',
+              isCtrlActive ? 'term-keycap--active' : '',
+              item.danger ? 'term-keycap--danger' : '',
+              item.kind === 'keybinding' ? 'term-keycap--macro' : '',
+              isRunning ? 'term-keycap--running' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')
+
             return (
               <button
                 key={item.id}
                 type="button"
                 disabled={disabled}
                 aria-pressed={item.modifier === 'ctrl' ? ctrlLatched : undefined}
-                className={`term-keycap${isCtrlActive ? ' term-keycap--active' : ''}`}
-                onPointerDown={(e) => {
-                  e.preventDefault()
-                  handleKeyPointerDown(item)
-                }}
+                className={classes}
+                onPointerDown={(e) => handleKeyPointerDown(e, item)}
+                onPointerMove={handleKeyPointerMove}
                 onPointerUp={stopRepeat}
                 onPointerCancel={stopRepeat}
                 onPointerLeave={stopRepeat}
-                onClick={() => triggerKey(item)}
+                onMouseDown={preventFocusEvent}
+                onTouchStart={preventFocusEvent}
+                onClick={() => triggerToolbarItem(item)}
               >
                 {item.label}
               </button>
@@ -181,12 +444,47 @@ export function MobileControls({
         </div>
 
         <div className="term-mobile-keybar-trailing">
+          <IconButton
+            variant={activePanel === 'sendbox' ? 'secondary' : 'ghost'}
+            size="sm"
+            icon="message-square"
+            active={activePanel === 'sendbox'}
+            aria-pressed={activePanel === 'sendbox'}
+            label={t(TERMINAL_INPUT_COPY.toggleSendBox)}
+            onPointerDown={preventFocusEvent}
+            onMouseDown={preventFocusEvent}
+            onClick={() => togglePanel('sendbox')}
+          />
+          <IconButton
+            variant={activePanel === 'shortcut-deck' ? 'secondary' : 'ghost'}
+            size="sm"
+            icon="zap"
+            active={activePanel === 'shortcut-deck'}
+            aria-pressed={activePanel === 'shortcut-deck'}
+            label={t(TERMINAL_INPUT_COPY.toggleShortcutDeck)}
+            onPointerDown={preventFocusEvent}
+            onMouseDown={preventFocusEvent}
+            onClick={() => togglePanel('shortcut-deck')}
+          />
+          <IconButton
+            variant={activePanel === 'virtual-keyboard' ? 'secondary' : 'ghost'}
+            size="sm"
+            icon="sliders"
+            active={activePanel === 'virtual-keyboard'}
+            aria-pressed={activePanel === 'virtual-keyboard'}
+            label={t(TERMINAL_COPY.virtualKeyboard)}
+            onPointerDown={preventFocusEvent}
+            onMouseDown={preventFocusEvent}
+            onClick={() => togglePanel('virtual-keyboard')}
+          />
           {onScrollBottom ? (
             <IconButton
               variant="ghost"
               size="sm"
               icon="arrow-down-to-line"
               label={t(TERMINAL_COPY.scrollBottom)}
+              onPointerDown={preventFocusEvent}
+              onMouseDown={preventFocusEvent}
               onClick={onScrollBottom}
             />
           ) : null}
@@ -196,91 +494,24 @@ export function MobileControls({
               size="sm"
               icon="copy"
               label={t(TERMINAL_COPY.selectText)}
+              onPointerDown={preventFocusEvent}
+              onMouseDown={preventFocusEvent}
               onClick={onOpenSelectMode}
             />
           ) : null}
           <IconButton
-            variant={vkOpen ? 'secondary' : 'ghost'}
+            variant="ghost"
             size="sm"
-            icon="sliders"
-            active={vkOpen}
-            aria-pressed={vkOpen}
-            label={t(TERMINAL_COPY.virtualKeyboard)}
-            onClick={() => setVkOpen(!vkOpen)}
+            icon="settings"
+            label={t(TERMINAL_INPUT_COPY.manageToolbar)}
+            onPointerDown={preventFocusEvent}
+            onMouseDown={preventFocusEvent}
+            onClick={handleOpenToolbarManager}
           />
-          <Popover open={editPopoverOpen} onOpenChange={setEditPopoverOpen}>
-            <PopoverTrigger asChild>
-              <IconButton
-                variant="ghost"
-                size="sm"
-                icon="plus"
-                label={t(TERMINAL_COPY.customizeKeys)}
-              />
-            </PopoverTrigger>
-            <PopoverPortal>
-              <PopoverContent side="top" align="end" className="term-keybar-popover">
-                <PopoverHeader
-                  title={t(TERMINAL_COPY.customizeKeys)}
-                  trailing={
-                    <Button variant="inline" size="xs" onClick={handleResetDefaults}>
-                      {t(TERMINAL_COPY.resetKeys)}
-                    </Button>
-                  }
-                  divider
-                />
-                <div className="term-keybar-popover-body">
-                  <Stack gap="sm">
-                    <div className="term-keybar-custom-list">
-                      {keys.filter((k) => k.custom).map((item) => (
-                        <div key={item.id} className="term-keybar-custom-row">
-                          <span className="term-keybar-custom-label">{item.label}</span>
-                          <span className="mono text-muted">
-                            {encodeKeySequenceForEdit(item.sequence)}
-                          </span>
-                          <IconButton
-                            variant="ghost"
-                            size="xs"
-                            icon="x"
-                            label={t(TERMINAL_COPY.delete)}
-                            onClick={() => handleRemoveCustomKey(item.id)}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                    <Field label={t(TERMINAL_COPY.keyLabel)}>
-                      <Input
-                        size="sm"
-                        value={newLabel}
-                        placeholder="Ctrl+D"
-                        onChange={(e) => setNewLabel(e.target.value)}
-                      />
-                    </Field>
-                    <Field label={t(TERMINAL_COPY.keySequence)}>
-                      <Input
-                        size="sm"
-                        mono
-                        value={newSeq}
-                        placeholder="\\x04"
-                        onChange={(e) => setNewSeq(e.target.value)}
-                      />
-                    </Field>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      disabled={newLabel.trim() === '' || newSeq === ''}
-                      onClick={handleAddCustomKey}
-                    >
-                      {t(TERMINAL_COPY.addKey)}
-                    </Button>
-                  </Stack>
-                </div>
-              </PopoverContent>
-            </PopoverPortal>
-          </Popover>
         </div>
       </div>
 
-      {vkOpen ? (
+      {activePanel === 'virtual-keyboard' ? (
         <MobileVirtualKeyboard
           disabled={disabled}
           ctrlActive={ctrlLatched}
@@ -288,7 +519,32 @@ export function MobileControls({
           onBackspace={() => onSendSequence('\x7f')}
           onEnter={() => onSendSequence('\r')}
           onConsumeCtrl={() => setCtrlLatched(false)}
-          onClose={() => setVkOpen(false)}
+          onClose={() => setActivePanel('none')}
+        />
+      ) : null}
+
+      {activePanel === 'shortcut-deck' ? (
+        <MobileShortcutDeck
+          keybindings={prefs.keybindings}
+          disabled={disabled}
+          runningId={runningMacroId}
+          onRunKeybinding={runKeybinding}
+          onManage={handleOpenShortcutManager}
+          onClose={() => setActivePanel('none')}
+        />
+      ) : null}
+
+      {!onOpenShortcutManager && fallbackShortcutDrawerOpen ? (
+        <KeybindingManagerDrawer
+          open={fallbackShortcutDrawerOpen}
+          onClose={() => setFallbackShortcutDrawerOpen(false)}
+        />
+      ) : null}
+
+      {!onOpenToolbarManager && fallbackToolbarDrawerOpen ? (
+        <MobileToolbarManagerDrawer
+          open={fallbackToolbarDrawerOpen}
+          onClose={() => setFallbackToolbarDrawerOpen(false)}
         />
       ) : null}
     </div>
