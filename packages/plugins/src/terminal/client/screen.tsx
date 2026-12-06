@@ -75,7 +75,12 @@ import {
   type TerminalPreset,
   type TerminalRuntimeDetail,
 } from './types.ts'
-import { TERMINAL_INPUT_COPY } from './keybindings.ts'
+import {
+  TERMINAL_INPUT_COPY,
+  TERMINAL_PREFERENCES_DOC,
+  parseDesktopShortcutPinned,
+  parsePreferencesDoc,
+} from './keybindings.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
 import {
@@ -86,6 +91,11 @@ import {
 } from './TerminalViewport.tsx'
 import { TerminalOverviewStage } from './TerminalOverviewStage.tsx'
 import { CreateTerminalDrawer, PresetManagerDrawer } from './TerminalDrawers.tsx'
+import {
+  DesktopShortcutPopover,
+  KeybindingManagerDrawer,
+  MobileToolbarManagerDrawer,
+} from './ShortcutDrawers.tsx'
 
 export interface TerminalWorkspaceScreenProps extends Partial<ScreenProps> {
   inlineDrawer?: boolean
@@ -315,6 +325,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const rawSessions = usePluginDoc(TERMINAL_SESSIONS_DOC)
   const rawSummary = usePluginDoc(TERMINAL_SUMMARY_DOC)
   const rawPresets = usePluginDoc(TERMINAL_PRESETS_DOC)
+  const rawPreferences = usePluginDoc(TERMINAL_PREFERENCES_DOC)
 
   const [localParams, setLocalParams] = useState<Record<string, string>>(() => ({
     ...(props.params ?? {}),
@@ -349,6 +360,8 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const [createDrawerNodeId, setCreateDrawerNodeId] = useState<string | undefined>(undefined)
   const [createDrawerOpen, setCreateDrawerOpen] = useState(false)
   const [presetsDrawerOpen, setPresetsDrawerOpen] = useState(false)
+  const [keybindingDrawerOpen, setKeybindingDrawerOpen] = useState(false)
+  const [toolbarDrawerOpen, setToolbarDrawerOpen] = useState(false)
   const [pendingCloseItem, setPendingCloseItem] = useState<TerminalListItem | null>(null)
   const [closing, setClosing] = useState(false)
   const [renamingItem, setRenamingItem] = useState<TerminalListItem | null>(null)
@@ -375,10 +388,19 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       parse: parsePersistedRecentOpenedAt,
     },
   )
+  const [shortcutsPinned, setShortcutsPinned] = usePersistedState<boolean>(
+    'desktop-shortcuts-pinned',
+    false,
+    {
+      tier: 'local',
+      parse: parseDesktopShortcutPinned,
+    },
+  )
 
   const sessions = useMemo(() => parseSessionsDoc(rawSessions), [rawSessions])
   const { byId: summaryById } = useMemo(() => parseSummaryDoc(rawSummary), [rawSummary])
   const presets = useMemo(() => parsePresetsDoc(rawPresets), [rawPresets])
+  const preferences = useMemo(() => parsePreferencesDoc(rawPreferences), [rawPreferences])
 
   const terminals = useMemo(
     () => synthesizeTerminalList(sessions, summaryById, runtimeById, nodes),
@@ -395,7 +417,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     return map
   }, [nodes, t])
 
-  // Sync deep-link query params (?create=1, ?presets=1, ?attention=next, ?node=...)
+  // Sync deep-link query params (?create=1, ?presets=1, ?shortcuts=1, ?toolbar=1, ?attention=next, ?node=...)
   useEffect(() => {
     if (params['create'] === '1') {
       setCreateDrawerNodeId(params['node'])
@@ -404,6 +426,12 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     } else if (params['presets'] === '1') {
       setPresetsDrawerOpen(true)
       updateParams({ presets: undefined })
+    } else if (params['shortcuts'] === '1') {
+      setKeybindingDrawerOpen(true)
+      updateParams({ shortcuts: undefined })
+    } else if (params['toolbar'] === '1') {
+      setToolbarDrawerOpen(true)
+      updateParams({ toolbar: undefined })
     } else if (params['attention'] === 'next') {
       const currentId = params['id'] ?? ''
       const attentionList = terminals.filter(
@@ -632,7 +660,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   }, [tabHost.multiDocHosted, terminals, presets, locale])
 
   // Single unified 46px topbar actions: ZERO `node · cwd` text in `.pane-actions`.
-  // Desktop (> 680px): [SendBox] + [Split Diff]? + [...] + [+ New Terminal]
+  // Desktop (> 680px): [Shortcuts] + [SendBox] + [Split Diff]? + [...] + [+ New Terminal]
   // Mobile (<= 680px): [...] + [+]
   const topbarActions = (
     <>
@@ -655,6 +683,15 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       ) : null}
       {activeTerminal ? (
         <>
+          <DesktopShortcutPopover
+            className="term-topbar-desktop-only"
+            onSendSequence={(seq) => viewportControllerRef.current?.sendSequence(seq)}
+            onOpenManager={() => setKeybindingDrawerOpen(true)}
+            onOpenToolbarManager={() => setToolbarDrawerOpen(true)}
+            preferencesOverride={preferences}
+            pinned={shortcutsPinned}
+            onPinnedChange={setShortcutsPinned}
+          />
           <IconButton
             variant="ghost"
             size="sm"
@@ -687,6 +724,8 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         controllerRef={viewportControllerRef}
         inline={props.inlineDrawer}
         onOpenPresets={() => setPresetsDrawerOpen(true)}
+        onOpenShortcutsManager={() => setKeybindingDrawerOpen(true)}
+        onOpenToolbarManager={() => setToolbarDrawerOpen(true)}
         onRestart={activeTerminal ? () => void handleRestart(activeTerminal) : undefined}
         onRequestClose={activeTerminal ? () => setPendingCloseItem(activeTerminal) : undefined}
       />
@@ -806,6 +845,9 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
               active={tabHost.active}
               inlineDrawer={props.inlineDrawer}
               controllerRef={viewportControllerRef}
+              preferences={preferences}
+              onOpenShortcutsManager={() => setKeybindingDrawerOpen(true)}
+              onOpenToolbarManager={() => setToolbarDrawerOpen(true)}
               onViewportStateChange={setViewportState}
               onRuntimeUpdate={handleRuntimeUpdate}
               onRestart={() => void handleRestart(activeTerminal)}
@@ -870,6 +912,24 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           inline={props.inlineDrawer}
           presets={presets}
           onClose={() => setPresetsDrawerOpen(false)}
+        />
+
+        <KeybindingManagerDrawer
+          open={keybindingDrawerOpen}
+          inline={props.inlineDrawer}
+          onClose={() => setKeybindingDrawerOpen(false)}
+          preferencesOverride={preferences}
+        />
+
+        <MobileToolbarManagerDrawer
+          open={toolbarDrawerOpen}
+          inline={props.inlineDrawer}
+          onClose={() => setToolbarDrawerOpen(false)}
+          preferencesOverride={preferences}
+          onOpenKeybindingManager={() => {
+            setToolbarDrawerOpen(false)
+            setKeybindingDrawerOpen(true)
+          }}
         />
 
         <ConfirmDialog

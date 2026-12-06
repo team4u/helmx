@@ -158,6 +158,7 @@ function resolveShortcutIcon(icon: string | undefined): HelmxIconName {
 
 export interface DesktopShortcutPopoverProps {
   disabled?: boolean
+  className?: string
   onSendSequence: (sequence: string) => void
   onOpenManager?: () => void
   onOpenToolbarManager?: () => void
@@ -169,6 +170,7 @@ export interface DesktopShortcutPopoverProps {
 
 export function DesktopShortcutPopover({
   disabled = false,
+  className,
   onSendSequence,
   onOpenManager,
   onOpenToolbarManager,
@@ -338,6 +340,7 @@ export function DesktopShortcutPopover({
             active={popoverOpen || pinned}
             aria-pressed={popoverOpen || pinned}
             label={t(TERMINAL_INPUT_COPY.desktopShortcuts)}
+            className={className}
             data-testid="terminal-desktop-shortcuts-trigger"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
@@ -408,7 +411,7 @@ export function DesktopShortcutPopover({
 
       {pinned ? (
         <div
-          className="term-shortcut-pinned-panel"
+          className={`term-shortcut-pinned-panel${className ? ` ${className}` : ''}`}
           role="region"
           aria-label={t(TERMINAL_INPUT_COPY.desktopShortcuts)}
           data-testid="terminal-shortcut-pinned-panel"

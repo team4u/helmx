@@ -777,7 +777,8 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(screenBundleText.includes('.term-viewport-root'))
       assert.ok(screenBundleText.includes('.term-sendbox-card'))
       assert.ok(screenBundleText.includes('.term-search-pill'))
-      assert.ok(screenBundleText.includes('.term-mobile-keybar-keys--grid'))
+      assert.ok(screenBundleText.includes('.term-mobile-keybar-keys--wrap'))
+      assert.ok(screenBundleText.includes('.term-shortcut-popover'))
       assert.equal(screenBundleText.includes('.term-viewport-bar'), false)
     } finally {
       await rm(outDir, { recursive: true, force: true })
@@ -3334,6 +3335,279 @@ describe('builtin:terminal client frontend', () => {
       await mounted.unmount()
       hostSidebarSlot.remove()
       hostToolbarSlot.remove()
+    }
+  })
+
+  test('TerminalWorkspaceScreen integrates shortcuts popover, overview/active management menus, right-side drawers, and 3-modifier xterm onData passthrough', TIMEOUT, async () => {
+    const { ctors, tracker } = createFakeXtermCtors()
+    const sockets: FakeWebSocket[] = []
+
+    const sessionsDoc = {
+      items: [
+        {
+          id: 'term-int-1',
+          nodeId: 'local',
+          cwd: '/repo/app',
+          presetId: 'shell',
+          title: 'Integration Shell',
+          createdAt: 1000,
+          desiredState: 'running',
+          generation: 1,
+        },
+      ],
+    }
+
+    const harness = createHarness({
+      locale: 'zh-CN',
+      docs: {
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: sessionsDoc,
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: {
+          items: [
+            {
+              id: 'term-int-1',
+              processState: 'running',
+              signalKind: 'idle',
+              unreadAttention: false,
+            },
+          ],
+        },
+      },
+    })
+
+    // 1. Overview mode: `...` menu shows ONLY global management items (`管理预设`, `管理快捷键`, `自定义移动工具栏`)
+    const overviewMount = await mountInHost(
+      React.createElement(TerminalWorkspaceScreen, {
+        params: {},
+        inlineDrawer: true,
+        wsOptionsOverride: {
+          requestTicket: async () => 'tkt-overview-menu',
+          webSocketFactory: (url) => {
+            const ws = new FakeWebSocket(url)
+            sockets.push(ws)
+            return ws
+          },
+        },
+        xtermCtors: ctors,
+      }),
+      harness,
+      {
+        hosted: true,
+        multiDocHosted: true,
+        active: true,
+      },
+    )
+
+    try {
+      // No DesktopShortcutPopover in overview mode (activeTerminal === undefined)
+      assert.ok(
+        overviewMount.container.querySelector('[data-testid="terminal-desktop-shortcuts-trigger"]') === null,
+      )
+
+      const overviewMoreTrigger = overviewMount.container.querySelector(
+        '[data-testid="terminal-more-menu-trigger"]',
+      ) as HTMLButtonElement | null
+      assert.ok(overviewMoreTrigger !== null)
+      await act(async () => {
+        overviewMoreTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+
+      const overviewMenu = overviewMount.container.querySelector('[data-testid="terminal-more-menu"]')
+      assert.ok(overviewMenu !== null)
+      const overviewMenuText = overviewMenu.textContent ?? ''
+      assert.ok(overviewMenuText.includes('管理预设'))
+      assert.ok(overviewMenuText.includes('管理快捷键'))
+      assert.ok(overviewMenuText.includes('自定义移动工具栏'))
+      // Terminal-instance-only items must be hidden in Overview mode
+      assert.equal(overviewMenuText.includes('查找'), false)
+      assert.equal(overviewMenuText.includes('提取链接'), false)
+      assert.equal(overviewMenuText.includes('选择文本'), false)
+      assert.equal(overviewMenuText.includes('字体放大'), false)
+      assert.equal(overviewMenuText.includes('重绘终端'), false)
+      assert.equal(overviewMenuText.includes('桌面通知'), false)
+      assert.equal(overviewMenuText.includes('重启终端'), false)
+      assert.equal(overviewMenuText.includes('关闭终端'), false)
+    } finally {
+      await overviewMount.unmount()
+    }
+
+    // 2. Active terminal mode: DesktopShortcutPopover + menu drawers + 3-modifier xterm onData
+    sockets.length = 0
+    tracker.terminals.length = 0
+
+    const activeMount = await mountInHost(
+      React.createElement(TerminalWorkspaceScreen, {
+        params: { id: 'term-int-1' },
+        inlineDrawer: true,
+        wsOptionsOverride: {
+          requestTicket: async () => 'tkt-active-int',
+          webSocketFactory: (url) => {
+            const ws = new FakeWebSocket(url)
+            sockets.push(ws)
+            return ws
+          },
+        },
+        xtermCtors: ctors,
+      }),
+      harness,
+      {
+        hosted: true,
+        multiDocHosted: true,
+        active: true,
+      },
+    )
+
+    try {
+      await act(async () => {
+        await Promise.resolve()
+        await new Promise((r) => setTimeout(r, 10))
+      })
+
+      const ws = sockets[0]
+      assert.ok(ws !== undefined)
+      await act(async () => {
+        ws.emitOpen()
+        ws.emitJson({ type: 'ok', terminalId: 'term-int-1' })
+      })
+
+      // DesktopShortcutPopover trigger is present in active topbar and dispatches macro sequences over WS
+      const shortcutsTrigger = activeMount.container.querySelector(
+        '[data-testid="terminal-desktop-shortcuts-trigger"]',
+      ) as HTMLButtonElement | null
+      assert.ok(shortcutsTrigger !== null)
+      assert.ok(shortcutsTrigger.classList.contains('term-topbar-desktop-only'))
+
+      await act(async () => {
+        shortcutsTrigger.click()
+      })
+      const popover = document.body.querySelector('[data-testid="terminal-desktop-shortcut-popover"]')
+      assert.ok(popover !== null)
+      const shiftTabItem = [...popover.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('Shift+Tab'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(shiftTabItem !== undefined)
+      ws.sent.length = 0
+      await act(async () => {
+        shiftTabItem.click()
+      })
+      assert.ok(
+        ws.sent.some(
+          (frame) =>
+            typeof frame === 'string' &&
+            JSON.parse(frame).type === 'data' &&
+            JSON.parse(frame).data === '\x1b[Z',
+        ),
+      )
+
+      // Open "管理快捷键" from `...` menu -> opens KeybindingManagerDrawer right-side <DetailDrawer>
+      const moreTrigger = activeMount.container.querySelector(
+        '[data-testid="terminal-more-menu-trigger"]',
+      ) as HTMLButtonElement | null
+      assert.ok(moreTrigger !== null)
+      await act(async () => {
+        moreTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      const manageShortcutsItem = activeMount.container.querySelector(
+        '[data-testid="terminal-menu-manage-shortcuts"]',
+      ) as HTMLElement | null
+      assert.ok(manageShortcutsItem !== null)
+      await act(async () => {
+        manageShortcutsItem.click()
+      })
+      assert.ok(
+        activeMount.container.querySelector('[data-testid="terminal-keybinding-manager-drawer"]') !== null,
+      )
+
+      // Open "自定义移动工具栏" from `...` menu -> opens MobileToolbarManagerDrawer right-side <DetailDrawer>
+      await act(async () => {
+        moreTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      const manageToolbarItem = activeMount.container.querySelector(
+        '[data-testid="terminal-menu-manage-toolbar"]',
+      ) as HTMLElement | null
+      assert.ok(manageToolbarItem !== null)
+      await act(async () => {
+        manageToolbarItem.click()
+      })
+      assert.ok(
+        activeMount.container.querySelector('[data-testid="terminal-toolbar-manager-drawer"]') !== null,
+      )
+
+      // 3-modifier (`Alt` / `Shift` / `Ctrl`) passthrough into xterm `onData` & one-shot consumption
+      const fakeTerm = tracker.terminals[0]
+      assert.ok(fakeTerm !== undefined)
+
+      const altBtn = activeMount.container.querySelector(
+        '[data-testid="terminal-keybar-alt"]',
+      ) as HTMLButtonElement | null
+      const shiftBtn = activeMount.container.querySelector(
+        '[data-testid="terminal-keybar-shift"]',
+      ) as HTMLButtonElement | null
+      const ctrlBtn = activeMount.container.querySelector(
+        '[data-testid="terminal-keybar-ctrl"]',
+      ) as HTMLButtonElement | null
+      assert.ok(altBtn !== null && shiftBtn !== null && ctrlBtn !== null)
+
+      const readSentData = (): string[] =>
+        ws.sent
+          .filter((f): f is string => typeof f === 'string')
+          .map((f) => JSON.parse(f) as { type: string; data?: string })
+          .filter((m) => m.type === 'data' && typeof m.data === 'string')
+          .map((m) => m.data!)
+
+      // Alt one-shot: transforms 'x' -> '\x1bx' and consumes `once` -> 'off'
+      ws.sent.length = 0
+      await act(async () => {
+        altBtn.click()
+      })
+      assert.equal(altBtn.getAttribute('data-modifier-mode'), 'once')
+      await act(async () => {
+        fakeTerm.emitUserInput('x')
+      })
+      assert.deepEqual(readSentData(), ['\x1bx'])
+      assert.equal(altBtn.getAttribute('data-modifier-mode'), 'off')
+
+      // Subsequent input without modifier sends raw 'y'
+      ws.sent.length = 0
+      await act(async () => {
+        fakeTerm.emitUserInput('y')
+      })
+      assert.deepEqual(readSentData(), ['y'])
+
+      // Shift one-shot: transforms ArrowUp '\x1b[A' -> '\x1b[1;2A' and consumes `once`
+      ws.sent.length = 0
+      await act(async () => {
+        shiftBtn.click()
+      })
+      assert.equal(shiftBtn.getAttribute('data-modifier-mode'), 'once')
+      await act(async () => {
+        fakeTerm.emitUserInput('\x1b[A')
+      })
+      assert.deepEqual(readSentData(), ['\x1b[1;2A'])
+      assert.equal(shiftBtn.getAttribute('data-modifier-mode'), 'off')
+
+      // Ctrl double-tap locked: persists across multiple xterm onData inputs until tapped again
+      ws.sent.length = 0
+      await act(async () => {
+        ctrlBtn.click()
+      })
+      await act(async () => {
+        ctrlBtn.click()
+      })
+      assert.equal(ctrlBtn.getAttribute('data-modifier-mode'), 'locked')
+      await act(async () => {
+        fakeTerm.emitUserInput('c')
+        fakeTerm.emitUserInput('a')
+      })
+      assert.deepEqual(readSentData(), ['\x03', '\x01'])
+      assert.equal(ctrlBtn.getAttribute('data-modifier-mode'), 'locked')
+
+      // Unlock Ctrl
+      await act(async () => {
+        ctrlBtn.click()
+      })
+      assert.equal(ctrlBtn.getAttribute('data-modifier-mode'), 'off')
+    } finally {
+      await activeMount.unmount()
     }
   })
 })

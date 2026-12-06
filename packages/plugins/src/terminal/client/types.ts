@@ -939,6 +939,8 @@ export function buildTerminalScreenTarget(params?: {
   node?: string
   create?: boolean
   presets?: boolean
+  shortcuts?: boolean
+  toolbar?: boolean
 }): string {
   const base = `screen:${TERMINAL_PLUGIN_ID}/${TERMINAL_SCREEN_ID}`
   if (!params) return base
@@ -947,6 +949,8 @@ export function buildTerminalScreenTarget(params?: {
   if (params.node) qs.set('node', params.node)
   if (params.create) qs.set('create', '1')
   if (params.presets) qs.set('presets', '1')
+  if (params.shortcuts) qs.set('shortcuts', '1')
+  if (params.toolbar) qs.set('toolbar', '1')
   const suffix = qs.toString()
   return suffix ? `${base}?${suffix}` : base
 }

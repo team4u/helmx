@@ -79,7 +79,6 @@ import {
 } from './xterm-manager.ts'
 import {
   MOBILE_HEIGHT_SETTLE_MS,
-  applyCtrlModifier,
   attachMobileViewportPan,
   attachTouchInertiaScroll,
   attachVisualViewportSync,
@@ -100,9 +99,15 @@ import {
   type ExtractedTerminalUrl,
 } from './clipboard-links.ts'
 import {
+  INITIAL_MOBILE_MODIFIERS,
+  TERMINAL_INPUT_COPY,
+  applyMobileModifiersToInput,
+  consumeOneShotModifiers,
+  hasActiveMobileModifier,
   syncXtermTextareaMobileLock,
-  type CtrlModifierMode,
   type MobileBottomPanel,
+  type MobileModifierState,
+  type TerminalPreferencesDoc,
 } from './keybindings.ts'
 import { MobileControls } from './MobileControls.tsx'
 import { SendBox } from './SendBox.tsx'
@@ -129,6 +134,7 @@ export interface TerminalViewportController {
   toggleNotifications: () => Promise<void>
   toggleKeybar: () => void
   scrollToBottom: () => void
+  sendSequence: (sequence: string) => void
 }
 
 function detectMobileKeybarDefault(): boolean {
@@ -149,6 +155,8 @@ export interface TerminalMoreMenuProps {
   controllerRef: RefObject<TerminalViewportController | null>
   inline?: boolean
   onOpenPresets?: () => void
+  onOpenShortcutsManager?: () => void
+  onOpenToolbarManager?: () => void
   onOpenFullScreen?: () => void
   onRestart?: () => void
   onRequestClose?: () => void
@@ -160,6 +168,8 @@ export function TerminalMoreMenu({
   controllerRef,
   inline,
   onOpenPresets,
+  onOpenShortcutsManager,
+  onOpenToolbarManager,
   onOpenFullScreen,
   onRestart,
   onRequestClose,
@@ -170,6 +180,38 @@ export function TerminalMoreMenu({
   const status = useMemo(
     () => (terminal ? resolveTerminalStatusPresentation(terminal, locale) : null),
     [terminal, locale],
+  )
+
+  const globalManagementItems = (
+    <>
+      {onOpenPresets ? (
+        <DropdownMenuItem
+          icon="sliders"
+          data-testid="terminal-menu-manage-presets"
+          onSelect={onOpenPresets}
+        >
+          {t(TERMINAL_COPY.managePresets)}
+        </DropdownMenuItem>
+      ) : null}
+      {onOpenShortcutsManager ? (
+        <DropdownMenuItem
+          icon="zap"
+          data-testid="terminal-menu-manage-shortcuts"
+          onSelect={onOpenShortcutsManager}
+        >
+          {t(TERMINAL_INPUT_COPY.shortcutDeckManage)}
+        </DropdownMenuItem>
+      ) : null}
+      {onOpenToolbarManager ? (
+        <DropdownMenuItem
+          icon="sliders"
+          data-testid="terminal-menu-manage-toolbar"
+          onSelect={onOpenToolbarManager}
+        >
+          {t(TERMINAL_INPUT_COPY.customizeMobileToolbar)}
+        </DropdownMenuItem>
+      ) : null}
+    </>
   )
 
   return (
@@ -255,11 +297,7 @@ export function TerminalMoreMenu({
             >
               {t(TERMINAL_COPY.redraw)}
             </DropdownMenuItem>
-            {onOpenPresets ? (
-              <DropdownMenuItem icon="sliders" onSelect={onOpenPresets}>
-                {t(TERMINAL_COPY.managePresets)}
-              </DropdownMenuItem>
-            ) : null}
+            {globalManagementItems}
             {onOpenFullScreen ? (
               <DropdownMenuItem icon="external-link" onSelect={onOpenFullScreen}>
                 {t(TERMINAL_COPY.openFullScreen)}
@@ -292,11 +330,9 @@ export function TerminalMoreMenu({
               </DropdownMenuItem>
             ) : null}
           </>
-        ) : onOpenPresets ? (
-          <DropdownMenuItem icon="sliders" onSelect={onOpenPresets}>
-            {t(TERMINAL_COPY.managePresets)}
-          </DropdownMenuItem>
-        ) : null}
+        ) : (
+          globalManagementItems
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -461,6 +497,12 @@ export interface TerminalViewportProps {
   inlineDrawer?: boolean
   /** Optional imperative handle ref for parent topbar/menu controls. */
   controllerRef?: RefObject<TerminalViewportController | null>
+  /** Server-synced shortcuts & mobile toolbar preferences. */
+  preferences?: TerminalPreferencesDoc
+  /** Opens KeybindingManagerDrawer from MobileShortcutDeck. */
+  onOpenShortcutsManager?: () => void
+  /** Opens MobileToolbarManagerDrawer from MobileControls settings gear. */
+  onOpenToolbarManager?: () => void
   /** Notifies parent topbar whenever viewport UI state (SendBox/font/notifications/keybar) changes. */
   onViewportStateChange?: (state: TerminalViewportUiState) => void
   onRuntimeUpdate?: (detail: TerminalRuntimeDetail) => void
@@ -476,6 +518,9 @@ export function TerminalViewport({
   compact = false,
   inlineDrawer,
   controllerRef,
+  preferences,
+  onOpenShortcutsManager,
+  onOpenToolbarManager,
   onViewportStateChange,
   onRuntimeUpdate,
   onRestart,
@@ -544,7 +589,7 @@ export function TerminalViewport({
   })
   const [pendingMobileLink, setPendingMobileLink] = useState<{ url: string } | null>(null)
   const [forwardingMobileLink, setForwardingMobileLink] = useState(false)
-  const [ctrlMode, setCtrlMode] = useState<CtrlModifierMode>('off')
+  const [modifiers, setModifiers] = useState<MobileModifierState>(INITIAL_MOBILE_MODIFIERS)
   const [desktopSendBoxOpen, setDesktopSendBoxOpen] = useState(false)
   const [mobileKeyboardOpen, setMobileKeyboardOpen] = useState(false)
   const [mobilePanelLocked, setMobilePanelLocked] = useState(false)
@@ -581,8 +626,8 @@ export function TerminalViewport({
   const shrinkSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const syncStageSizeRef = useRef<() => void>(() => {})
   const focusedRef = useRef(false)
-  const ctrlModeRef = useRef<CtrlModifierMode>(ctrlMode)
-  ctrlModeRef.current = ctrlMode
+  const modifiersRef = useRef<MobileModifierState>(modifiers)
+  modifiersRef.current = modifiers
   const selectModeRef = useRef(selectMode)
   selectModeRef.current = selectMode
   const copyOnSelectRef = useRef(copyOnSelect)
@@ -810,10 +855,12 @@ export function TerminalViewport({
       onData: (data) => {
         if (wsClient.isInputLocked) return
         let finalData = data
-        if (ctrlModeRef.current !== 'off' && data.length === 1) {
-          finalData = applyCtrlModifier(data)
-          if (ctrlModeRef.current === 'once') {
-            setCtrlMode('off')
+        if (hasActiveMobileModifier(modifiersRef.current) && !isNonKeyboardTerminalData(data)) {
+          finalData = applyMobileModifiersToInput(data, modifiersRef.current)
+          const nextModifiers = consumeOneShotModifiers(modifiersRef.current)
+          if (nextModifiers !== modifiersRef.current) {
+            modifiersRef.current = nextModifiers
+            setModifiers(nextModifiers)
           }
         }
         if (!isNonKeyboardTerminalData(finalData)) {
@@ -1367,6 +1414,18 @@ export function TerminalViewport({
     }
   }, [])
 
+  const handleSendMobileSequence = useCallback(
+    (seq: string): void => {
+      const cleaned = stripTerminalQueryResponses(seq)
+      if (cleaned.length === 0) return
+      if (!isNonKeyboardTerminalData(cleaned)) {
+        mobilePanBus.resetToCursor(resolvePanResetModeForInput(cleaned))
+      }
+      wsClientRef.current?.sendData(cleaned)
+    },
+    [mobilePanBus],
+  )
+
   // Bind imperative controller handle & notify parent header of state updates.
   useEffect(() => {
     if (!controllerRef) return
@@ -1382,6 +1441,7 @@ export function TerminalViewport({
       toggleNotifications: handleToggleNotifications,
       toggleKeybar: handleToggleKeybar,
       scrollToBottom: handleScrollToBottom,
+      sendSequence: handleSendMobileSequence,
     }
     return () => {
       if (controllerRef) controllerRef.current = null
@@ -1399,6 +1459,7 @@ export function TerminalViewport({
     handleToggleNotifications,
     handleToggleKeybar,
     handleScrollToBottom,
+    handleSendMobileSequence,
   ])
 
   useEffect(() => {
@@ -1446,18 +1507,6 @@ export function TerminalViewport({
       setSelectMode(false)
     },
     [ctx, profiles, terminal.id, terminal.title, terminal.nodeId, terminal.cwd],
-  )
-
-  const handleSendMobileSequence = useCallback(
-    (seq: string): void => {
-      const cleaned = stripTerminalQueryResponses(seq)
-      if (cleaned.length === 0) return
-      if (!isNonKeyboardTerminalData(cleaned)) {
-        mobilePanBus.resetToCursor(resolvePanResetModeForInput(cleaned))
-      }
-      wsClientRef.current?.sendData(cleaned)
-    },
-    [mobilePanBus],
   )
 
   const getXterm = useCallback(() => managerRef.current?.getTerminal() ?? null, [])
@@ -1762,18 +1811,21 @@ export function TerminalViewport({
         ) : null}
       </div>
 
-      {/* Precision 7x2 mobile keybar & optional built-in virtual keyboard (auto-hidden on desktop) */}
+      {/* tern-style flex-wrap mobile keybar, shortcut deck, SendBox & virtual keyboard */}
       <MobileControls
         disabled={inputLocked}
         visibility={keybarVisibility}
         terminalId={terminal.id}
-        ctrlMode={ctrlMode}
-        onCtrlModeChange={setCtrlMode}
+        modifiers={modifiers}
+        onModifiersChange={setModifiers}
+        preferences={preferences}
         getXterm={getXterm}
         onPanelOpenChange={setMobilePanelLocked}
         onActivePanelChange={setMobileActivePanel}
         onSendSequence={handleSendMobileSequence}
         onOpenSelectMode={handleOpenSelectMode}
+        onOpenToolbarManager={onOpenToolbarManager}
+        onOpenKeybindingManager={onOpenShortcutsManager}
       />
 
       {/* Right-side URL Extractor DetailDrawer */}

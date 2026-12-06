@@ -44,7 +44,11 @@ import {
   type TerminalCreateResult,
   type TerminalRuntimeDetail,
 } from './types.ts'
-import { TERMINAL_INPUT_COPY } from './keybindings.ts'
+import {
+  TERMINAL_INPUT_COPY,
+  TERMINAL_PREFERENCES_DOC,
+  parsePreferencesDoc,
+} from './keybindings.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
 import {
@@ -87,6 +91,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   const rawSessions = usePluginDoc(TERMINAL_SESSIONS_DOC)
   const rawSummary = usePluginDoc(TERMINAL_SUMMARY_DOC)
   const rawPresets = usePluginDoc(TERMINAL_PRESETS_DOC)
+  const rawPreferences = usePluginDoc(TERMINAL_PREFERENCES_DOC)
 
   const [selectedId, setSelectedId] = usePersistedState<string>(
     'workbench-selected-terminal',
@@ -113,6 +118,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   const sessions = useMemo(() => parseSessionsDoc(rawSessions), [rawSessions])
   const { byId: summaryById } = useMemo(() => parseSummaryDoc(rawSummary), [rawSummary])
   const presets = useMemo(() => parsePresetsDoc(rawPresets), [rawPresets])
+  const preferences = useMemo(() => parsePreferencesDoc(rawPreferences), [rawPreferences])
 
   const allTerminals = useMemo(
     () => synthesizeTerminalList(sessions, summaryById, runtimeById, nodes),
@@ -265,6 +271,12 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
                 viewportState={viewportState}
                 controllerRef={viewportControllerRef}
                 inline={props.inlineDrawer}
+                onOpenShortcutsManager={() =>
+                  ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, shortcuts: true }))
+                }
+                onOpenToolbarManager={() =>
+                  ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, toolbar: true }))
+                }
                 onOpenFullScreen={() =>
                   ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id }))
                 }
@@ -285,6 +297,13 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
             compact
             inlineDrawer={props.inlineDrawer}
             controllerRef={viewportControllerRef}
+            preferences={preferences}
+            onOpenShortcutsManager={() =>
+              ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, shortcuts: true }))
+            }
+            onOpenToolbarManager={() =>
+              ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, toolbar: true }))
+            }
             onViewportStateChange={setViewportState}
             onRuntimeUpdate={(detail) => {
               setRuntimeById((prev) => {

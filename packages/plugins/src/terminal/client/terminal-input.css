@@ -779,6 +779,10 @@
   top: calc(36px + var(--space-2));
 }
 
+.pane-topbar .term-shortcut-pinned-panel {
+  top: calc(46px + var(--space-2));
+}
+
 .term-shortcut-header-actions {
   display: flex;
   align-items: center;

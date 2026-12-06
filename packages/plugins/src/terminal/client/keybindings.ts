@@ -1396,6 +1396,7 @@ export const TERMINAL_INPUT_COPY = {
   shortcutDeckManage: { en: 'Manage Shortcuts', 'zh-CN': '管理快捷键' },
   shortcutDeckClose: { en: 'Close shortcuts', 'zh-CN': '收起快捷宏' },
   manageToolbar: { en: 'Customize Toolbar', 'zh-CN': '管理工具栏' },
+  customizeMobileToolbar: { en: 'Customize Mobile Toolbar', 'zh-CN': '自定义移动工具栏' },
 
   // Virtual Keyboard
   vkLabel: { en: 'Virtual Keyboard', 'zh-CN': '虚拟键盘' },

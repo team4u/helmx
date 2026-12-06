@@ -48,6 +48,8 @@ Inside Agent turns, always call `run_action({ actionId, input })` (or `run_actio
 - `builtin:terminal.preset_delete` (`{ id }`) — delete a custom preset or reset an overridden built-in preset.
 - `builtin:terminal.complete_terminals` (`{ query?, limit?, nodeId? }`) — list structured `@` context reference candidates.
 - `builtin:terminal.list_workspace_files` (`{ id, query?, limit? }`) — list ranked workspace files inside a terminal's working directory for SendBox `@` autocomplete (`409 node_offline` when the terminal's node is offline).
+- `builtin:terminal.preferences_get` (`{}`) — read server-synced terminal shortcut macros (`keybindings`) and customizable mobile toolbar key IDs (`mobileToolbarIds`).
+- `builtin:terminal.preferences_save` (`{ keybindings?, mobileToolbarIds?, resetDefaults? }`) — persist validated server-synced terminal shortcut macros and mobile toolbar key ordering (or reset defaults).
 
 ## Agent-First Autonomous Driving Loop & 3-Tier Guardrail Matrix
 
@@ -83,4 +85,4 @@ Always interpret the three orthogonal status axes honestly:
 - **POSIX nodes only**: native `win32` nodes return `400 terminal_platform_unsupported`. Nodes missing `tmux >= 3.0` return `409 terminal_tmux_unavailable`.
 - **Workspace restriction (`Profile.restrictToCwd`)**: restricted conversations may only create and operate on terminals on the same `nodeId` whose `cwd` stays inside the conversation working directory, and cannot override `command` with arbitrary non-preset executables (`403 path_outside_workspace`).
 - **Reserved environment variables**: `HELMX_TOKEN`, `HELMX_EXECUTION_SCOPE`, `HELMX_TERMINAL_ID`, `HELMX_TMUX_SOCKET`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, and `DYLD_INSERT_LIBRARIES` are rejected (`400 validation_error`).
-- **Plan Mode**: write actions (`create`, `send`, `restart`, `rename`, `close`, `preset_save`, `preset_delete`) are non-idempotent and automatically blocked in read-only Plan Mode; read-only actions (`list`, `probe_node`, `preset_models`, `read`, `wait`, `presets_list`, `complete_terminals`, `list_workspace_files`) remain allowed.
+- **Plan Mode**: write actions (`create`, `send`, `restart`, `rename`, `close`, `preset_save`, `preset_delete`, `preferences_save`) are non-idempotent and automatically blocked in read-only Plan Mode; read-only actions (`list`, `probe_node`, `preset_models`, `read`, `wait`, `presets_list`, `complete_terminals`, `list_workspace_files`, `preferences_get`) remain allowed.
