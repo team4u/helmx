@@ -345,7 +345,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     }
   })
 
-  test('displays runtimeModelOverride indicator with baseline, handles profile/global baseline, promotes running model via full PATCH, and renders tier modelOverride', { timeout: 60_000 }, async () => {
+  test('displays runtimeModelOverride indicator with baseline, handles profile/global baseline, promotes running model via full PATCH, and renders tier modelOverride as the resolved concrete model', { timeout: 60_000 }, async () => {
     const api = stubComposerApis()
     const h = await mountComposerApp(
       makeConv(1, {
@@ -379,7 +379,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       await act(async () => { opusMain.click() })
       assert.deepEqual(api.patches, [{ id: 1, body: { model: 'anthropic/claude-opus-4-6' } }])
 
-      // When baseline follows profile/global default (modelOverride omitted), baseline span omits and copy reflects profile/global default
+      // When baseline follows profile/global default (modelOverride omitted), the hover title says baseline: default
       h.rerender(makeConv(1, {
         model: 'anthropic/claude-opus-4-6',
         runtimeModelOverride: true,
@@ -392,9 +392,9 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       assert.equal(defaultRuntimeBadge.classList.contains('badge-neutral'), true)
       assert.equal(defaultRuntimeBadge.classList.contains('badge-accent'), false)
       const defaultBtn = h.host.querySelector<HTMLButtonElement>('button.composer-model-button')!
-      assert.ok(defaultBtn.title.includes('profile/global default'))
+      assert.ok(defaultBtn.title.includes('baseline: default'))
 
-      // Tier baseline (no runtimeModelOverride): shows tier/claude-auto cleanly without referencing modelTier
+      // Tier baseline (no runtimeModelOverride): the button shows the resolved concrete model; the tier stays in the hover title
       h.rerender(makeConv(1, {
         model: 'anthropic/claude-3-7-sonnet',
         modelOverride: 'tier/claude-auto',
@@ -402,7 +402,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       }))
       assert.ok(h.host.querySelector('.composer-picker-root[data-runtime-override="true"]') === null)
       assert.ok(h.host.querySelector('.composer-model-temp-badge') === null)
-      assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'tier/claude-auto')
+      assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'claude-3-7-sonnet')
       assert.ok(h.host.querySelector<HTMLButtonElement>('button.composer-model-button')!.title.includes('tier/claude-auto (anthropic/claude-3-7-sonnet)'))
     } finally {
       api.restore()
@@ -410,7 +410,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     }
   })
 
-  test('renders inherited effectiveModelRef tier label and shows Temp badge during runtimeModelOverride', { timeout: 60_000 }, async () => {
+  test('renders inherited effectiveModelRef tier in the hover title (button shows the concrete model) and shows Temp badge during runtimeModelOverride', { timeout: 60_000 }, async () => {
     const h = await mountComposerApp(
       makeConv(1, {
         model: 'anthropic/claude-3-7-sonnet',
@@ -420,11 +420,13 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       TEST_TIERS,
     )
     try {
-      assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'tier/claude-auto')
+      assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'claude-3-7-sonnet')
       assert.equal(h.host.querySelector('.composer-model-level')?.textContent?.trim(), '· high')
+      assert.ok(h.host.querySelector<HTMLButtonElement>('button.composer-model-button')!.title.includes('tier/claude-auto (anthropic/claude-3-7-sonnet)'))
       assert.ok(h.host.querySelector('.composer-picker-root[data-runtime-override="true"]') === null)
       assert.ok(h.host.querySelector('.composer-model-temp-badge') === null)
 
+      // Runtime override resolved from a tier: button still shows the concrete model; the title names the tier and the baseline
       h.rerender(
         makeConv(1, {
           model: 'anthropic/claude-opus-4-6',
@@ -435,6 +437,9 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       )
       assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'claude-opus-4-6')
       assert.equal(h.host.querySelector('.composer-model-level')?.textContent?.trim(), '· max')
+      const runtimeBtn = h.host.querySelector<HTMLButtonElement>('button.composer-model-button')!
+      assert.ok(runtimeBtn.title.includes('tier/claude-auto (anthropic/claude-opus-4-6)'))
+      assert.ok(runtimeBtn.title.includes('baseline: default'), 'no persisted override: baseline falls back to the default copy')
       const root = h.host.querySelector<HTMLElement>('.composer-picker-root[data-runtime-override="true"]')
       assert.ok(root !== null)
       assert.equal(root.classList.contains('composer-model-has-next-turn'), false)
@@ -444,6 +449,21 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       assert.equal(runtimeBadge.textContent?.trim(), 'Temp')
       assert.equal(runtimeBadge.classList.contains('badge-neutral'), true)
       assert.equal(runtimeBadge.classList.contains('badge-accent'), false)
+
+      // With a persisted tier override the baseline names it (the runtime tier only shows as the current model)
+      h.rerender(
+        makeConv(1, {
+          model: 'anthropic/claude-opus-4-6',
+          modelOverride: 'tier/base',
+          effectiveModelRef: 'tier/claude-auto',
+          runtimeModelOverride: true,
+          thinkingLevel: 'max',
+        }),
+      )
+      const persistedBtn = h.host.querySelector<HTMLButtonElement>('button.composer-model-button')!
+      assert.ok(persistedBtn.title.includes('tier/claude-auto (anthropic/claude-opus-4-6)'))
+      assert.ok(persistedBtn.title.includes('baseline: tier/base'))
+      assert.ok(h.host.querySelector<HTMLButtonElement>('button.composer-model-button .composer-model-temp-badge') !== null)
     } finally {
       h.unmount()
     }

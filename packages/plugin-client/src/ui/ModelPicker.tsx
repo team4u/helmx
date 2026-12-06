@@ -37,6 +37,7 @@ export type {
 
 export function ModelPickerControl({
   effectiveModel,
+  effectiveTierRef,
   activeThinkingLevel,
   variant = 'composer',
   size = 'md',
@@ -138,10 +139,11 @@ export function ModelPickerControl({
     !isPresetScope && state.activeNextTurnTab
       ? (copy.clearNextTurnLabel ?? DEFAULT_MODEL_PICKER_COPY.clearNextTurnLabel)
       : resetTitle
+  // 列表高亮：生效模型解析自档位时高亮档位行；按钮标签仍显示具体模型（triggerModel）
   const listEffectiveModel =
     !isPresetScope && state.activeNextTurnTab
-      ? (state.stagedNextTurnModel ?? resolvedEffectiveModel)
-      : resolvedEffectiveModel
+      ? (state.stagedNextTurnModel ?? effectiveTierRef ?? resolvedEffectiveModel)
+      : (effectiveTierRef ?? resolvedEffectiveModel)
   const listActiveThinkingLevel =
     !isPresetScope && state.activeNextTurnTab
       ? (state.stagedNextTurnThinking ?? (state.stagedNextTurnModel !== undefined ? '' : activeThinkingLevel))

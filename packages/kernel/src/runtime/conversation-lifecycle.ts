@@ -566,6 +566,11 @@ export class ConversationLifecycleService {
     )
 
     this.host.onSetRuntimeModelOverride(id, Boolean(target.resetOnRunEnd))
+    // 与持久化基线路径对齐：当前生效模型解析自哪个档位（具体模型则清空），供选择器高亮档位行
+    this.host.setEffectiveModelRef?.(
+      id,
+      resolved.tierId !== undefined ? `${MODEL_TIER_PREFIX}/${resolved.tierId}` : undefined,
+    )
     const latest = requireConv(this.host.store, id)
     this.host.store.upsertConv({
       ...latest,

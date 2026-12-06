@@ -357,6 +357,60 @@ test('tier rows badge the kernel-clamped preset level', { timeout: 60_000 }, asy
   }
 })
 
+test('effectiveTierRef highlights the tier row while the trigger shows the resolved concrete model', { timeout: 60_000 }, async () => {
+  const slice: HostModelsSlice = {
+    ...TIER_CATALOG,
+    modelTiers: [
+      ...(TIER_CATALOG.modelTiers ?? []),
+      { id: 'claude-auto', model: 'anthropic/claude-3-7-sonnet', thinkingLevel: 'high', available: true, thinkingLevels: ['off', 'low', 'high'] },
+    ],
+  }
+  const handle: CatalogHandle = { slice, listeners: new Set() }
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+  try {
+    await act(async () => {
+      root.render(
+        e(PluginClientHostContext.Provider, { value: makePort(handle) },
+          e(ModelPickerControl, {
+            effectiveModel: 'anthropic/claude-3-7-sonnet',
+            effectiveTierRef: 'tier/claude-auto',
+            activeThinkingLevel: 'high',
+            resetLabel: 'Reset',
+            resetTitle: 'Reset',
+            buttonTitle: 'Current model',
+            onApply: () => {},
+            onResetDefault: () => {},
+          })),
+      )
+    })
+    const trigger = container.querySelector<HTMLButtonElement>('button.composer-model-button')
+    assert.ok(trigger !== null, 'trigger button renders')
+    assert.match(trigger.textContent ?? '', /claude-3-7-sonnet/, 'trigger label shows the resolved concrete model')
+    assert.doesNotMatch(trigger.textContent ?? '', /tier\/claude-auto/, 'trigger label never shows the tier ref')
+
+    await act(async () => {
+      trigger.click()
+    })
+    const rows = Array.from(document.body.querySelectorAll<HTMLElement>('.composer-model-row'))
+    const tierRow = rows.find((row) => row.textContent?.includes('tier/claude-auto'))
+    // The tier row's subtitle carries the target model too, so the concrete row is the one without a tier name.
+    const modelRow = rows.find((row) => row.textContent?.includes('claude-3-7-sonnet') && !row.textContent?.includes('tier/'))
+    assert.ok(tierRow !== undefined, 'tier row renders')
+    assert.ok(modelRow !== undefined, 'concrete model row renders')
+    assert.equal(tierRow.getAttribute('data-current'), 'true', 'tier row is marked current')
+    assert.equal(tierRow.querySelector('button.composer-model-row-main')?.getAttribute('aria-current'), 'true')
+    assert.equal(modelRow.getAttribute('data-current'), null, 'resolved concrete model row is not marked current')
+    assert.equal(modelRow.querySelector('button.composer-model-row-main')?.getAttribute('aria-current'), null)
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})
+
 // ---------------------------------------------------------------------------
 // 2. SSR + handle-driven rendering
 // ---------------------------------------------------------------------------

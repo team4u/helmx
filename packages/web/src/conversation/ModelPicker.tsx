@@ -22,8 +22,13 @@ import { useModelPickerControlAdapter } from './model-picker-adapter.js'
 // ModelPickerControl — applies model / thinking-level overrides via
 // conversationsApi.patch, supports one-turn local draft overrides via
 // `nextTurnMode`, and surfaces `conversation.runtimeModelOverride` when a
-// temporary per-turn override is active on the server.
+// temporary per-turn override is active on the server. The trigger always
+// shows the resolved concrete model (same as timeline entry headers); the tier
+// the model was resolved from (`effectiveModelRef`) only highlights the tier
+// row in the list and appears in the hover title.
 // ---------------------------------------------------------------------------
+
+const nonBlank = (v: string | undefined): string | undefined => (v !== undefined && v !== '' ? v : undefined)
 
 export interface ModelPickerProps {
   conversation: ConversationSummary
@@ -40,16 +45,21 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
   const { copy, onNotice, onOpenModelsCenter } = useModelPickerControlAdapter(conversation.id, isSplit)
   const [pending, setPending] = useState(false)
 
-  const configuredBaseline =
-    conversation.effectiveModelRef !== undefined && conversation.effectiveModelRef !== ''
-      ? conversation.effectiveModelRef
-      : conversation.modelOverride !== undefined && conversation.modelOverride !== ''
-        ? conversation.modelOverride
-        : undefined
+  const isRuntimeOverrideActive = conversation.runtimeModelOverride === true
+  const persistedOverride = nonBlank(conversation.modelOverride)
+  // 当前生效模型解析自哪个档位（基线或临时覆盖；持久化覆盖本身是档位引用时也算）；只用于列表高亮与悬停提示
+  const persistedTierRef =
+    persistedOverride !== undefined && parseModelTierRef(persistedOverride) !== undefined
+      ? persistedOverride
+      : undefined
+  const tierRef = nonBlank(conversation.effectiveModelRef) ?? persistedTierRef
+  // 按钮始终显示解析后的具体模型（与时间线条目头一致）
   const displayEffectiveModel =
-    conversation.runtimeModelOverride === true
-      ? conversation.model
-      : (configuredBaseline ?? conversation.model)
+    nonBlank(conversation.model) ?? persistedOverride ?? tierRef ?? conversation.model
+  // 悬停里的「基线」：临时覆盖期间 effectiveModelRef 指向临时档位，基线只能看持久化配置
+  const baselineLabel = isRuntimeOverrideActive
+    ? (persistedOverride ?? t('composer.model.baselineDefault'))
+    : (persistedOverride ?? tierRef ?? t('composer.model.baselineDefault'))
   const displayThinkingLevel = conversation.thinkingLevel
 
   const stagedNextTurnModel =
@@ -69,7 +79,10 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
     // default chain); a model switch without an explicit level lets the kernel
     // drop the stale override automatically. While a temporary runtime override
     // is active, promote any explicit selection as a full `{ model }` patch.
-    const sameModel = conversation.runtimeModelOverride !== true && model === displayEffectiveModel
+    // 重新选中当前生效的档位（或其解析出的具体模型 / 持久化覆盖）仍只更新思考等级。
+    const sameModel =
+      conversation.runtimeModelOverride !== true &&
+      (model === displayEffectiveModel || model === tierRef || model === persistedOverride)
     const body = sameModel
       ? { thinkingLevel: level ?? '' }
       : level === null
@@ -126,12 +139,10 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
   const effectiveLevel = resolveEffectiveThinkingLevel(currentLevels, displayThinkingLevel)
   const showLevel = supportsThinking && effectiveLevel !== '' && effectiveLevel !== 'off'
   const thinkingSuffix = showLevel ? t('composer.model.thinkingSuffix', { level: effectiveLevel }) : ''
+  // 悬停提示：生效模型解析自档位时写成「tier/<id> (具体模型)」，运行时覆盖期间同样如此
   const titleModel =
-    !isRuntimeOverride &&
-    configuredBaseline !== undefined &&
-    conversation.model !== '' &&
-    configuredBaseline !== conversation.model
-      ? `${configuredBaseline} (${conversation.model})`
+    tierRef !== undefined && tierRef !== displayEffectiveModel
+      ? `${tierRef} (${displayEffectiveModel})`
       : displayEffectiveModel
 
   let buttonTitle: string
@@ -148,9 +159,6 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
     const stagedThinkingSuffix = stagedShowLevel
       ? t('composer.model.thinkingSuffix', { level: stagedEffectiveLevel })
       : ''
-    const baselineLabel =
-      configuredBaseline ??
-      (conversation.model !== '' ? conversation.model : t('composer.model.baselineDefault'))
     const titleKey =
       nextTurnMode?.scope === 'session'
         ? 'composer.model.stagedSessionTitle'
@@ -167,29 +175,17 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
       displayEffectiveModel ||
       t('composer.model.defaultLabel')
     const levelAriaSuffix = showLevel ? t('composer.model.levelSuffix', { level: effectiveLevel }) : ''
-    if (configuredBaseline !== undefined) {
-      buttonTitle = t('composer.model.runtimeOverrideTitle', {
-        model: titleModel,
-        thinking: thinkingSuffix,
-        baseline: configuredBaseline,
-        shortcut: COMPOSER_SHORTCUTS.toggleModelPicker,
-      })
-      buttonAriaLabel = t('composer.model.runtimeOverrideAria', {
-        model: shortEffective,
-        level: levelAriaSuffix,
-        baseline: formatModelShortName(configuredBaseline) || configuredBaseline,
-      })
-    } else {
-      buttonTitle = t('composer.model.runtimeOverrideDefaultTitle', {
-        model: titleModel,
-        thinking: thinkingSuffix,
-        shortcut: COMPOSER_SHORTCUTS.toggleModelPicker,
-      })
-      buttonAriaLabel = t('composer.model.runtimeOverrideDefaultAria', {
-        model: shortEffective,
-        level: levelAriaSuffix,
-      })
-    }
+    buttonTitle = t('composer.model.runtimeOverrideTitle', {
+      model: titleModel,
+      thinking: thinkingSuffix,
+      baseline: baselineLabel,
+      shortcut: COMPOSER_SHORTCUTS.toggleModelPicker,
+    })
+    buttonAriaLabel = t('composer.model.runtimeOverrideAria', {
+      model: shortEffective,
+      level: levelAriaSuffix,
+      baseline: formatModelShortName(baselineLabel) || baselineLabel,
+    })
   } else {
     buttonTitle = t('composer.model.currentTitle', {
       model: titleModel,
@@ -201,6 +197,7 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
   return (
     <ModelPickerControl
       effectiveModel={displayEffectiveModel}
+      effectiveTierRef={tierRef}
       activeThinkingLevel={displayThinkingLevel}
       nextTurnMode={nextTurnMode}
       runtimeOverride={isRuntimeOverride}

@@ -136,6 +136,9 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
     assert.equal(switchedTier.thinkingLevelOverride, 'low')
     assert.equal(switchedTier.runtimeModelOverride, true)
     assert.equal(switchedTier.stateChangeSeq, seqBefore)
+    // 运行时覆盖解析自档位时也记录档位引用（与持久化基线路径对齐），供选择器高亮档位行
+    assert.equal(switchedTier.effectiveModelRef, 'tier/deep')
+    assert.equal(kernel.conversations.getConversation(conv.id).effectiveModelRef, 'tier/deep')
     const agentAfterTier = await sdkAgent(kernel, conv.id)
     assert.equal(`${agentAfterTier.model?.provider}/${agentAfterTier.model?.modelId}`, 'faux/alt')
     assert.equal(agentAfterTier.thinkingLevel, 'max')
@@ -149,6 +152,9 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
     assert.equal(switchedConcrete.thinkingLevel, 'medium')
     assert.equal(switchedConcrete.runtimeModelOverride, true)
     assert.equal(switchedConcrete.stateChangeSeq, seqBefore)
+    // 具体模型的运行时覆盖不带档位引用
+    assert.equal(switchedConcrete.effectiveModelRef, undefined)
+    assert.equal(kernel.conversations.getConversation(conv.id).effectiveModelRef, undefined)
 
     // 3. Rejects unknown / disabled targets honestly without mutating active state
     await assert.rejects(
@@ -174,6 +180,7 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
     assert.equal(restored.thinkingLevelOverride, 'low')
     assert.equal(restored.runtimeModelOverride, undefined)
     assert.equal(restored.stateChangeSeq, seqBefore)
+    assert.equal(restored.effectiveModelRef, undefined, '清除后回到基线（本用例基线是具体模型，无档位引用）')
     const agentRestored = await sdkAgent(kernel, conv.id)
     assert.equal(`${agentRestored.model?.provider}/${agentRestored.model?.modelId}`, 'faux/base')
     assert.equal(agentRestored.thinkingLevel, 'low')

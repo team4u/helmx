@@ -101,7 +101,7 @@ export interface ConversationSummary {
   model: string
   /** Explicit model override ('provider/model' or symbolic 'tier/<id>'); inherits Profile / global default when omitted. */
   modelOverride?: string
-  /** Transient derived symbolic reference (`'tier/<id>'`) when the configured baseline resolves through a tier; never persisted as a SQLite column. */
+  /** Transient derived symbolic reference (`'tier/<id>'`) naming the tier the effective model was resolved from (configured baseline or runtime override); omitted for concrete models and never persisted as a SQLite column. */
   effectiveModelRef?: string
   /** Transient UI/status indicator that the active runtime model/thinking is temporarily overridden relative to the configured baseline. */
   runtimeModelOverride?: boolean

@@ -35,8 +35,14 @@ export type ModelPickerVariant = 'composer' | 'field'
 export type ModelPickerSize = 'sm' | 'md'
 
 export interface ModelPickerControlProps {
-  /** Currently effective model id (button label, capability lookup, initial highlight). */
+  /** Currently effective model id (button label, capability lookup, initial highlight unless `effectiveTierRef` names the tier it was resolved from). */
   effectiveModel: string | undefined
+  /**
+   * When `effectiveModel` was resolved from a `tier/<id>` selection, the tier ref the user chose.
+   * The trigger label always shows the concrete `effectiveModel`; this ref only marks the tier row
+   * as current in the list instead of the resolved concrete model row.
+   */
+  effectiveTierRef?: string
   /**
    * The thinking level to display, converged against the model's supported list.
    * Empty = no level to show for a concrete model; for a selected `tier/<id>` the
