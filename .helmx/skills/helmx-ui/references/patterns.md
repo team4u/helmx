@@ -1,10 +1,10 @@
 # Canonical JSX Patterns (Helmx UI HIG)
 
-All recipes below compile against `@helmx/ui` and `@helmx/plugin-client` with zero private stylesheet, zero `variant="default"`, zero retired legacy container/modal/tab/kbd classes, zero Emoji, and full SSR (`renderToString`) and Fast Refresh compliance.
+All recipes compile against `@helmx/ui` and `@helmx/plugin-client` with zero private CSS, zero `variant="default"`, zero retired legacy classes, zero Emoji, and full SSR/Fast Refresh safety.
 
 ## 1. Management Screen with Hairline Roster List
 
-Use for rules, port mappings, scheduled triggers, workflow libraries, run logs, templates, and tier rosters; persist durable filters (`'local'`) and ephemeral per-tab search queries (`'session'`) with `usePersistedState` instead of raw `localStorage`/`sessionStorage`.
+Use for rules, port mappings, triggers, workflow libraries, run logs, templates, and tiers; persist filters (`'local'`) and per-tab queries (`'session'`) via `usePersistedState`.
 
 ```tsx
 import { useMemo, useState, type ReactNode } from 'react'
@@ -243,7 +243,7 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
 
 ## 2. Catalog Screen with Object Card Grid
 
-Use for browsable asset or marketplace catalogs (Profiles, Model Providers, Plugins, Skills, Nodes). Follow `SelectCard` anatomy discipline: put domain capability/status tags inside the card body (`children`) using sharp `5px` `<Badge>` (no pill mixing), and keep `footer` strictly single-line with `size="xs"` actions so cards in the same row align horizontally.
+Use for asset catalogs (Profiles, Models, Plugins, Skills, Nodes): static tags in `badges`, right-aligned `<StatusLight>` in `status`, capability `<Badge>` in `children`, and single-line `size="xs"` `footer`.
 
 ```tsx
 import { useMemo, useState, type ReactNode } from 'react'
@@ -682,7 +682,7 @@ export function NodeTunnelsSlot({
 
 ## 5. Centered `ModalDialog`, Structured `DropdownMenuItem`, Subtle `SearchBox`, and `Kbd`
 
-Use `<ModalDialog size="sm|md|lg|fullscreen">` for short forms and dialogs (never the retired raw `modal` / `modal-*` vocabulary such as `.modal-backdrop`/`.modal-confirm`/`.modal-header`/`.modal-body`/`.modal-footer`/`.modal-fullscreen`), `<DropdownMenuItem>` structured slots for action menus, `<SearchBox surface="subtle">` inside narrow pickers/popovers, `<Tabs variant="underline"><TabsList scrollable>` for divider tab bars, and `<Kbd>` for keyboard shortcut hints.
+Use `<ModalDialog size="sm|md|lg|fullscreen">` (never legacy `.modal-*`), structured `<DropdownMenuItem>`, `<SearchBox surface="subtle">`, `<Tabs variant="underline"><TabsList scrollable>`, and `<Kbd>`.
 
 ```tsx
 import { useState, type ReactNode } from 'react'
