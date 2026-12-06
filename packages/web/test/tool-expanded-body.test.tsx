@@ -871,15 +871,14 @@ test('TraceRow：摘要完整渲染命令首行且不按字符数截断，宽度
     assert.equal(summary.textContent, longCommand, '摘要 = 命令首行全文，不手动拼 …')
     assert.equal(name.textContent, 'bash')
 
-    // 工具名是主标识：永不收缩、永不省略（窄屏长摘要下完整显示 bash 而非 b...），允许换行；
+    // 工具名是主标识：单行、永不收缩、永不省略（窄屏长摘要下完整显示 bash 而非 b...）；
     // 摘要是唯一可让出空间并以省略号裁剪的节点。
     const leftStyle = getComputedStyle(left)
     const nameStyle = getComputedStyle(name)
     const summaryStyle = getComputedStyle(summary)
     assert.equal(nameStyle.flexShrink, '0', '工具名永不收缩')
     assert.notEqual(nameStyle.textOverflow, 'ellipsis', '工具名永不省略号')
-    assert.notEqual(nameStyle.whiteSpace, 'nowrap', '工具名允许换行而非截断')
-    assert.ok(nameStyle.maxWidth === '100%' , '工具名最多占满内容区，不被 max-width 截断')
+    assert.equal(nameStyle.whiteSpace, 'nowrap', '工具名保持单行不折行')
     // 单行省略模式 flex: 1 1 0：basis 0 让摘要永不触发布局换行，grow 1 填满剩余宽度后以省略号裁剪
     assert.ok(summaryStyle.flexShrink === '1', '摘要可收缩')
     assert.ok(summaryStyle.flexGrow === '1', '摘要以 basis 0 + grow 1 填满剩余空间（不按内容宽触发换行）')
@@ -887,10 +886,9 @@ test('TraceRow：摘要完整渲染命令首行且不按字符数截断，宽度
     assert.ok(summaryStyle.minWidth === '0' || summaryStyle.minWidth === '0px')
     assert.equal(summaryStyle.textOverflow, 'ellipsis')
     assert.ok(leftStyle.minWidth === '0' || leftStyle.minWidth === '0px')
-    // 祖先（body / content）不再 overflow:hidden 裁切；行内唯一裁切点是 summary 自身的省略号
-    assert.ok(['', 'visible'].includes(leftStyle.overflow), 'content 不裁切子元素')
-    assert.ok(['', 'visible'].includes(getComputedStyle(left.closest('.helmx-timeline-row-body')!).overflow), 'body 不裁切子元素')
-    assert.equal(summaryStyle.overflow, 'hidden', 'summary 自身是唯一裁切点')
+    assert.equal(leftStyle.flexWrap, 'nowrap', 'content 保持单行')
+    assert.equal(getComputedStyle(left.closest('.helmx-timeline-row-body')!).flexWrap, 'nowrap', 'body 保持单行')
+    assert.equal(summaryStyle.overflow, 'hidden', 'summary 自身是唯一省略号裁剪点')
     // 宿主样式表不含任何隐藏 / 封顶耗时与状态的规则（窄栏同样完整）
     assert.doesNotMatch(readHostStyles(), /\.helmx-timeline-row-trailing\s*\{[^}]*display:\s*none/)
     assert.doesNotMatch(readHostStyles(), /\.helmx-timeline-row-trailing\s*\{[^}]*max-inline-size/)
@@ -1191,39 +1189,29 @@ function assertRowStructure(host: HTMLElement, expected: { title: string; elapse
   const summaryStyle = getComputedStyle(summary!)
   assert.ok(titleStyle.flexShrink === '0', '工具名 flex-shrink: 0')
   assert.ok(titleStyle.textOverflow !== 'ellipsis', '工具名无省略号')
+  assert.ok(titleStyle.whiteSpace === 'nowrap', '工具名保持单行')
   assert.ok(trailingStyle.flexShrink === '0', '耗时 flex-shrink: 0')
   assert.ok(trailingStyle.whiteSpace === 'nowrap', '耗时不换行')
   assert.ok(summaryStyle.textOverflow === 'ellipsis', '摘要是唯一省略号节点')
   assert.ok(summaryStyle.flexShrink !== '0', '摘要可收缩让出空间')
-  // secondary 永不省略 / 裁剪 / 封顶 / 隐藏（桌面 flex:none 完整显示，窄栏整体换到独立行）；行样式表只允许 summary 一条 ellipsis
   const rowCss = readUiRowCss()
   assert.equal((rowCss.match(/text-overflow:\s*ellipsis/g) ?? []).length, 1, '行样式表仅 summary 使用 ellipsis')
-  const desktopSecondary = /\n\.helmx-timeline-row-secondary \{([^}]*)\}/.exec(rowCss)?.[1] ?? ''
-  assert.match(desktopSecondary, /\s*flex: none;/, '桌面 secondary 不收缩')
-  assert.match(desktopSecondary, /white-space: normal;\s*overflow-wrap: anywhere;/, '桌面 secondary 超长 token 在任意位置断行完整显示')
-  assert.doesNotMatch(desktopSecondary, /max-width:|overflow:|text-overflow:/, '桌面 secondary 不封顶、不裁剪、不省略')
-  assert.doesNotMatch(rowCss, /\.helmx-timeline-row-secondary[^}]*\{[^}]*display:\s*none/, 'secondary 永不隐藏（桌面与窄栏）')
+  assert.match(rowCss, /\.helmx-timeline-row-body \{[^}]*gap: var\(--timeline-row-gap\);/, '行体保留 leading 到标题与结果区的标准间隙')
+  assert.match(rowCss, /\.helmx-timeline-row-icon \{[^}]*color: var\(--fg-muted\);[^}]*opacity: 0\.65;/, '状态/业务图标保持柔和淡色')
   // hover 反馈由公共行提供（hygiene 要求位于 @media (hover: hover) 内）
   assert.match(rowCss, /@media \(hover: hover\) \{\s*\.helmx-timeline-row :is\(button\.helmx-timeline-row-body, button\.helmx-timeline-row-disclosure\):hover \{\s*background: var\(--bg-hover\);/, '行 hover 高亮')
   assert.match(rowCss, /@media \(hover: hover\) \{[\s\S]*?\.helmx-timeline-row button:hover :is\(\.helmx-timeline-row-chevron, \.helmx-timeline-row-link\) \{ opacity: 1; \}/, 'hover 提升 chevron / link 不透明度')
-  // 结果 / 徽标区覆盖全局 .badge 的 max-width 与内 span 省略号，状态 / 进度 / 结果徽标完整可见
-  assert.match(rowCss, /\.helmx-timeline-row :is\(\.helmx-timeline-row-badges, \.helmx-timeline-row-secondary, \.helmx-timeline-row-status\) \.badge \{[^}]*max-width: 100%;[^}]*overflow: visible;[^}]*white-space: normal;[^}]*overflow-wrap: anywhere;/, '行内徽标受区域约束、不裁剪、超长 token 在任意位置断行')
-  assert.match(rowCss, /\.helmx-timeline-row-secondary, \.helmx-timeline-row-status\) \.badge > span \{\s*min-width: 0;\s*overflow: visible;\s*text-overflow: clip;\s*white-space: normal;\s*overflow-wrap: anywhere;/, '徽标内 span 在行内不省略、超长 token 在任意位置断行')
-  // 标题不被 content 的 overflow:hidden 裁掉：标题允许换行且 content 高度随内容增长
-  assert.ok(titleStyle.whiteSpace === 'normal', '标题可换行而非截断')
   const hostCss = readHostStyles()
   assert.doesNotMatch(hostCss, /\.helmx-timeline-row-trailing\s*\{[^}]*display:\s*none/, '耗时在任何容器宽度下都不隐藏')
   assert.doesNotMatch(hostCss, /\.helmx-timeline-row-trailing\s*\{[^}]*max-inline-size/, '耗时不受 max-width 封顶')
   assert.doesNotMatch(hostCss, /\.helmx-timeline-row-status\s*\{[^}]*max-inline-size/, '状态徽标不受 max-width 封顶')
   assert.doesNotMatch(hostCss, /\.helmx-timeline-row-title\s*\{[^}]*text-overflow:\s*ellipsis/, '工具名永不由样式表省略')
-  // 窄栏堆叠契约：content 扁平化；secondary 完整换到独立行，summary 再下一行且仍是唯一 ellipsis；任何时间线内容都不隐藏
+  // 窄栏单行契约：不折成两行，仅隐藏次要元数据以保留完整标题、摘要省略号与耗时/状态
   const narrow = /@container \(max-width: 450px\) \{([\s\S]*?)\n\}\n\n\/\* Touch/.exec(readUiRowCss())?.[1]
-  assert.ok(narrow !== undefined, '存在 450px 容器查询堆叠布局')
-  assert.match(narrow, /\.helmx-timeline-row-content \{ display: contents; \}/, 'content 扁平化，secondary / summary 可离开首行')
-  assert.match(narrow, /\.helmx-timeline-row-secondary \{\s*order: 2;\s*flex: 1 0 100%;/, 'secondary 完整换到独立行')
-  assert.match(narrow, /\.helmx-timeline-row-summary \{\s*order: 3;\s*flex: 1 0 100%;/, '摘要独占再下一行并可省略')
-  assert.match(narrow, /\.helmx-timeline-row-result \{ order: 1; margin-inline-start: auto; \}/, '结果区留在首行')
-  assert.doesNotMatch(narrow, /display:\s*none/, '窄栏不隐藏任何时间线内容（耗时 / 状态 / secondary）')
+  assert.ok(narrow !== undefined, '存在 450px 容器查询单行紧凑规则')
+  assert.doesNotMatch(narrow, /flex-wrap:\s*wrap|display:\s*contents|flex:\s*1 0 100%/, '窄栏保持单行不折行')
+  assert.match(narrow, /\.helmx-timeline-row-secondary \{\s*display: none;\s*\}/, '窄栏隐藏次要元数据以维持单行')
+  assert.doesNotMatch(narrow, /\.helmx-timeline-row-trailing|\.helmx-timeline-row-status/, '窄栏不隐藏耗时与状态')
   assert.match(readUiRowCss(), /@media \(pointer: coarse\) \{[\s\S]*?--timeline-row-action-target: var\(--control-h-md\);/, '触屏动作热区为真实 32px，不靠伪元素')
   // 兄弟按钮：disclosure 与 navigation 永不嵌套
   const buttons = [...row.querySelectorAll('button')]

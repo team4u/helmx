@@ -524,6 +524,9 @@ test(
       { timeoutMs: 5_000, intervalMs: 50, message: 'live_tmux read should return UTF-8 output' },
     )
     assert.equal(readRes.source, 'live_tmux')
+    assert.equal(readRes.offset, 0)
+    assert.equal(readRes.alternateScreen, false)
+    assert.ok(readRes.totalLines >= readRes.lines)
     assert.ok(readRes.content.includes('[REDACTED]'), 'SecretStash must redact registered secrets')
     assert.ok(!readRes.content.includes(SECRET_VALUE), 'raw secret must never appear in terminal.read')
 
@@ -637,6 +640,64 @@ test(
     )
 
     // -----------------------------------------------------------------------
+    // 7b. Autonomous driving enhancements E2E through full plugin JSON Schema boundary:
+    //     deep >600-line read pagination + linear grep + multi-step send + wait({ matchText }) + SecretStash redaction on matchedLine
+    // -----------------------------------------------------------------------
+    const matchWaitPromise = kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'wait', {
+      id: termRemote.id,
+      matchText: 'E2E_AUTONOMY_DONE',
+      timeoutMs: 10_000,
+      includeTailLines: 5,
+    }) as Promise<TerminalWaitResult>
+
+    await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', {
+      id: termRemote.id,
+      bracketedPaste: 'auto',
+      steps: [
+        {
+          text: `i=1; while [ "$i" -le 650 ]; do printf "E2E_LINE_%04d\\n" "$i"; i=$((i+1)); done; printf "E2E_AUTONOMY_%s SECRET=${SECRET_VALUE}\\n" "DONE"`,
+        },
+        { delayMs: 40 },
+        { key: 'Enter' },
+      ],
+    })
+
+    const matchWaitRes = await matchWaitPromise
+    assert.equal(matchWaitRes.status, 'matched')
+    assert.equal(matchWaitRes.matchedTarget, 'match_text')
+    assert.ok(matchWaitRes.matchedLine?.includes('E2E_AUTONOMY_DONE'))
+    assert.ok(matchWaitRes.matchedLine?.includes('[REDACTED]'), 'wait matchedLine must be redacted by SecretStash')
+    assert.ok(!matchWaitRes.matchedLine?.includes(SECRET_VALUE))
+
+    const pageOld = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'read', {
+      id: termRemote.id,
+      lines: 100,
+      offset: 500,
+    })) as TerminalReadResult
+    assert.equal(pageOld.source, 'live_tmux')
+    assert.equal(pageOld.offset, 500)
+    assert.ok(pageOld.totalLines >= 650)
+    assert.equal(pageOld.hasMore, true)
+    assert.equal(pageOld.alternateScreen, false)
+    assert.ok(pageOld.content.includes('E2E_LINE_0100'))
+
+    const grepE2e = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'read', {
+      id: termRemote.id,
+      grep: 'E2E_LINE_0100',
+      contextLines: 1,
+    })) as TerminalReadResult
+    assert.equal(grepE2e.matchCount, 1)
+    assert.ok(grepE2e.content.includes('E2E_LINE_0099'))
+    assert.ok(grepE2e.content.includes('E2E_LINE_0100'))
+    assert.ok(grepE2e.content.includes('E2E_LINE_0101'))
+
+    // Empty send must be rejected with 400 validation_error
+    await assert.rejects(
+      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', { id: termRemote.id }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+
+    // -----------------------------------------------------------------------
     // 8. Governance: `inUse()` 409 vs `--force` disable (WS closes 4009, tmux stays alive!)
     // -----------------------------------------------------------------------
     await assert.rejects(
@@ -728,13 +789,34 @@ test(
     assert.equal(closeLocal.tombstoned, false)
     assert.equal(tmuxSocketExists(termLocal.ownerId, termLocal.tmuxSessionName), false)
 
-    // Offline node -> `list_workspace_files` rejects honestly with 409 node_offline
+    // Offline node -> `list_workspace_files` and `read` with `offset`/`grep` reject honestly with 409 node_offline
     await assert.rejects(
       hubEnv2.kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list_workspace_files', {
         id: termRemote.id,
       }),
       (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
     )
+    await assert.rejects(
+      hubEnv2.kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'read', {
+        id: termRemote.id,
+        offset: 10,
+      }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
+    )
+    await assert.rejects(
+      hubEnv2.kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'read', {
+        id: termRemote.id,
+        grep: 'E2E_LINE',
+      }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
+    )
+    const offlineTail = (await hubEnv2.kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'read', {
+      id: termRemote.id,
+      lines: 20,
+    })) as TerminalReadResult
+    assert.equal(offlineTail.source, 'cached_tail')
+    assert.equal(offlineTail.offset, 0)
+    assert.equal(offlineTail.alternateScreen, false)
 
     // Close remote terminal while node is offline -> written as closing tombstone.
     const closeRemoteOffline = (await hubEnv2.kernel.plugins.invokeAction(

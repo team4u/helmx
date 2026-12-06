@@ -40,14 +40,16 @@ helmx terminal create --node-id gpu-01 --cwd /workspace/app --preset-id agy --mo
 # 查看全部终端与三轴运行状态
 helmx terminal list --json
 
-# 发送字面文本 + 回车（支持 generation CAS 防写错重启后的会话）
+# 发送多行文本 + 回车（对 agy/claude/codex 自动安全 bracketed-paste 消毒 + 40ms 提交延迟；支持 expected-generation CAS 与多步 --steps）
 helmx terminal send --id <termId> --text "git status" --enter --expected-generation 1
+helmx terminal send --id <termId> --steps '[{"key":"Down"},{"delayMs":40},{"key":"Enter"}]'
 
-# 等待终端进入 needs_attention / idle_hint / exited / offline（可取消）
-helmx terminal wait --id <termId> --timeout-ms 60000
+# 等待终端输出匹配子串（match-text 线性子串匹配，缺省 targets 自动收窄为 exited/offline 防 idle_hint 误唤醒）或状态跃迁
+helmx terminal wait --id <termId> --match-text "BUILD_SUCCEEDED" --timeout-ms 60000
 
-# 读取终端近期回滚（节点在线直读 live_tmux；离线明确返回 cached_tail；全量经 SecretStash 脱敏）
-helmx terminal read --id <termId> --lines 120
+# 分页或线性检索终端回滚（支持 10000 行历史、offset 翻页、grep/context-lines、alternateScreen 诚实检测；离线仅允许纯尾部 cached_tail，分页/grep 报 409）
+helmx terminal read --id <termId> --lines 120 --offset 0
+helmx terminal read --id <termId> --grep "ERROR" --context-lines 3
 
 # 按关键词检索终端工作区文件（与 SendBox @ 补全同源）
 helmx terminal workspace-files --id <termId> --query actor --limit 15 --json
@@ -60,13 +62,13 @@ helmx terminal preferences-save --mobile-toolbar-ids '["esc","tab","ctrl","ctrl-
 helmx terminal close --id <termId>
 ```
 
-在对话回合中，助理按需加载受管技能 **`terminal`**，通过 `run_action` 编排外部 CLI Agent；当 `wait` 返回 `needs_attention` 时先调用 `read` 检查提示，再交由人类在 Web 终端直接接管 TUI。
+在对话回合中，助理按需加载受管技能 **`terminal`**，以 **Agent 优先自主驾驶**方式通过 `run_action` 编排外部 CLI Agent（按绿/黄/红三级护栏矩阵：工作区内读写与测试确认经 `read` 核验后自主驱动，跑偏或循环自主 `Escape`/`C-c` 纠偏，仅越权敏感路径、破坏性删除、远端推送/发布或登录/CAPTCHA 等红线事项停下并附原始提示移交人类在 Web 终端接管）。
 
 ## 核心能力与工作机制
 
 ### 1. 隔离 `tmux -C` 单例 Actor 与水合协议
 
-- **实例级 Socket 隔离**：插件私有持久化文档 `identity` 生成 12 位 hex `ownerId`，所有 `tmux` 命令统一加 `-L helmx-<ownerId> -f /dev/null`，建会话即原子开启 `remain-on-exit on` 并打标 `@helmx_owner` 与 `@helmx_term_id`；`reconcile()` 严格校验归属后接管或清理离线 `closing` 墓碑，绝不触碰异主或未知会话。
+- **实例级 Socket 隔离**：插件私有持久化文档 `identity` 生成 12 位 hex `ownerId`，所有 `tmux` 命令统一加 `-L helmx-<ownerId> -f /dev/null`，建会话即原子开启 `remain-on-exit on` 与 `history-limit 10000` 并打标 `@helmx_owner` 与 `@helmx_term_id`；`reconcile()` 严格校验归属后接管或清理离线 `closing` 墓碑，绝不触碰异主或未知会话。
 - **Hub 单例扇出与诚实水合**：每活跃终端在 Hub 仅维持 1 条 `detachable: true` 的 `tmux -C` 控制管道，按原始字节 `0x0A` 切行解码 `%output` 八进制转义（跨块多字节 UTF-8 零撕裂），向在线浏览器按独立 `512 KiB` 背压扇出；连接/重连时以 `{ type: 'reset' }` + `capture-pane` 快照 + `256 KiB` 有界水合队列同步可见画面，序号失步自动重水合，顶栏亦提供「刷新画面」手动重绘入口。
 - **公开 API WebGL 租约与主题隔离**：全页仅允许当前可见活跃终端持有单份 WebGL 纹理上下文，后台标签或 `<Activity mode="hidden">` 立即释放并阻断 `0x0` `ResizeObserver` 误缩放；主题切换与上下文恢复完全基于 xterm 公开 `clearTextureAtlas()` 与 `±3` RGB 微偏移实现纹理隔离（零 `_core` 私有属性侵入）。
 - **节点升级协同**：`detachable: true` 管道不计入 EnvFabric 阻塞管道计数，节点 `draining` 排空时主动摘除控制管道放行升级（不杀独立进程组的 `tmux` pane 进程）；仅当存在最近 `30s` 内有真实人类交互的活跃查看终端或未结单 `wait` 时，`nodeBusyReason` 才会推迟自动升级。
@@ -97,9 +99,9 @@ helmx terminal close --id <termId>
 | `list` | `helmx terminal list` | 是 | 列出全部受管终端及三轴运行态、`nodeOnline` |
 | `probe_node` | `helmx terminal probe --node-id <id>` | 是 | 探测目标节点平台支持、`tmux` 能力与已安装 Preset |
 | `create` | `helmx terminal create --node-id <id> --cwd <dir>` | 否 | 创建持久终端；支持 `--preset-id`、`--model`、`--title`、`--command`、`--args`、`--env`、`--request-id` 去重 |
-| `read` | `helmx terminal read --id <id> [--lines <n>] [--ansi]` | 是 | 读取回滚（默认 `120`、上限 `500` 行；在线 `live_tmux`，离线 `cached_tail`；全量脱敏） |
-| `send` | `helmx terminal send --id <id> [--text <s>] [--enter] [--keys <json>]` | 否 | 发送字面文本（`<= 64 KiB`）与白名单具名按键；支持 `requestId` 去重与 `expectedGeneration` CAS |
-| `wait` | `helmx terminal wait --id <id> [--targets <json>] [--timeout-ms <n>]` | 是 | 等待 `needs_attention` / `idle_hint` / `exited` / `offline`（默认 `60s`、上限 `300s`，响应取消信号） |
+| `read` | `helmx terminal read --id <id> [--lines <n>] [--offset <n>] [--grep <s>] [--case-sensitive] [--context-lines <n>] [--ansi]` | 是 | 读取或检索回滚（单页默认 `120`、上限 `500` 行，支持 `offset` 确定性翻页、零正则线性 `grep` + 上下文、`alternateScreen` 诚实上报；在线 `live_tmux`，离线纯尾部 `cached_tail`、分页/搜索诚实报 `409 node_offline`；全量脱敏） |
+| `send` | `helmx terminal send --id <id> [--text <s>] [--enter] [--keys <json>] [--bracketed-paste <mode>] [--enter-delay-ms <n>] [--steps <json>]` | 否 | 发送字面文本（`<= 64 KiB`，对已知 TUI/Agent 多行自动消毒并启用 bracketed paste 与 `40ms` 提交延迟，普通 Shell 不污染）、白名单具名按键或受控多步 `steps`（`1..32` 步、总延迟 `<= 30s`、计入 `liveTasks` 且可取消）；支持 `requestId` 去重与 `expectedGeneration` CAS |
+| `wait` | `helmx terminal wait --id <id> [--targets <json>] [--match-text <s>] [--match-case-sensitive] [--timeout-ms <n>]` | 是 | 等待线性子串 `matchText` 出现（`matchedTarget: 'match_text'` + 脱敏 `matchedLine`，缺省 `targets` 自动收窄为 `exited`/`offline`）或进入 `needs_attention` / `idle_hint` / `exited` / `offline`（默认 `60s`、上限 `300s`，响应取消信号） |
 | `restart` | `helmx terminal restart --id <id> [--expected-generation <n>]` | 否 | 重启已退出终端并递增 `generation`（支持 CAS） |
 | `rename` | `helmx terminal rename --id <id> --title <str>` | 否 | 修改终端标题（`1..120` 可打印字符） |
 | `close` | `helmx terminal close --id <id>` | 否 | 销毁远端 `tmux` 会话并移除记录（离线写 `closing` 墓碑） |

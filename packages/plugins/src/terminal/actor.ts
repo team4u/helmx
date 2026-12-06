@@ -25,16 +25,29 @@ import { HelmxError, type PluginInUseItem } from '@helmx/protocol'
 import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
 import {
   ACTIVE_INTERACTION_BUSY_WINDOW_MS,
+  DEFAULT_BRACKETED_ENTER_DELAY_MS,
+  DEFAULT_READ_CONTEXT_LINES,
   DEFAULT_READ_LINES,
   DEFAULT_TERMINAL_COLS,
   DEFAULT_TERMINAL_PREFERENCES_DOC,
   DEFAULT_TERMINAL_ROWS,
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_CLIENT_BUFFERED_BYTES,
+  MAX_ENTER_DELAY_MS,
   MAX_HYDRATION_QUEUE_BYTES,
+  MAX_LINE_SCAN_CHARS,
+  MAX_READ_CONTEXT_LINES,
+  MAX_READ_GREP_LENGTH,
   MAX_READ_LINES,
+  MAX_READ_OFFSET,
+  MAX_SEND_STEPS,
+  MAX_SEND_STEPS_TOTAL_DELAY_MS,
+  MAX_SEND_STEP_TEXT_BYTES,
   MAX_SEND_TEXT_BYTES,
+  MAX_STEP_DELAY_MS,
   MAX_TERMINALS,
+  MAX_WAIT_MATCHED_LINE_LENGTH,
+  MAX_WAIT_MATCH_TEXT_LENGTH,
   MAX_WAIT_TIMEOUT_MS,
   PRESET_MODELS_CACHE_TTL_MS,
   PRESET_MODELS_PROBE_TIMEOUT_MS,
@@ -48,6 +61,7 @@ import {
   TERMINAL_SCREEN_ID,
   isAllowedNamedKey,
   type NodeTmuxCapabilities,
+  type TerminalBracketedPasteMode,
   type TerminalClientControlMessage,
   type TerminalCompletionItem,
   type TerminalDetailedRuntime,
@@ -60,11 +74,14 @@ import {
   type TerminalPresetsDoc,
   type TerminalProbeNodeResult,
   type TerminalReadResult,
+  type TerminalSendStep,
   type TerminalServerControlMessage,
   type TerminalSession,
   type TerminalSessionsDoc,
+  type TerminalStatusStrategy,
   type TerminalSummaryDoc,
   type TerminalViewItem,
+  type TerminalWaitMatchedTarget,
   type TerminalWaitResult,
   type TerminalWaitTarget,
 } from './contracts.js'
@@ -86,7 +103,7 @@ import {
   type TerminalPreferencesSaveInput,
   type TerminalScopeGuardContext,
 } from './presets.js'
-import { TerminalRingBuffer } from './ring-buffer.js'
+import { TerminalRingBuffer, stripAnsiAndControl } from './ring-buffer.js'
 import {
   TerminalStateMachine,
   areTerminalSummariesEqual,
@@ -119,10 +136,12 @@ import {
   parseProbeOutput,
   parseSubscriptionMetadata,
   tmuxSocketName,
+  wrapBracketedPaste,
 } from './tmux-commands.js'
 import { TmuxControlParser, type TmuxCommandResult } from './tmux-protocol.js'
 
 const utf8Encoder = new TextEncoder()
+const utf8Decoder = new TextDecoder('utf-8', { fatal: false })
 const RECONNECT_BACKOFF_MS = [1_000, 2_000, 5_000, 15_000] as const
 const DEFAULT_WAIT_TARGETS: readonly TerminalWaitTarget[] = [
   'needs_attention',
@@ -130,9 +149,81 @@ const DEFAULT_WAIT_TARGETS: readonly TerminalWaitTarget[] = [
   'exited',
   'offline',
 ]
+const MATCH_TEXT_DEFAULT_WAIT_TARGETS: readonly TerminalWaitTarget[] = ['exited', 'offline']
 const SUBSCRIPTION_NAME = 'helmx_meta'
 const REHYDRATE_DEBOUNCE_MS = 120
 const AGY_MODEL_LINE_REGEX = /^([A-Za-z0-9][A-Za-z0-9._:/@-]{0,127})\t(.+)$/
+
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (ms <= 0) return Promise.resolve(!signal?.aborted)
+  if (signal?.aborted) return Promise.resolve(false)
+  return new Promise<boolean>((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve(true)
+    }, ms)
+    timer.unref?.()
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function linkAbortSignals(
+  signals: ReadonlyArray<AbortSignal | undefined>,
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController()
+  const active = signals.filter((s): s is AbortSignal => s !== undefined)
+  const onAbort = (): void => {
+    if (!controller.signal.aborted) controller.abort()
+  }
+  for (const sig of active) {
+    if (sig.aborted) {
+      controller.abort()
+      return { signal: controller.signal, cleanup: () => undefined }
+    }
+    sig.addEventListener('abort', onAbort, { once: true })
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      for (const sig of active) {
+        sig.removeEventListener('abort', onAbort)
+      }
+    },
+  }
+}
+
+function sanitizeMatchedLine(raw: string): string {
+  const cleaned = stripAnsiAndControl(raw, false).replace(/\s+/g, ' ').trim()
+  const chars = Array.from(cleaned)
+  if (chars.length <= MAX_WAIT_MATCHED_LINE_LENGTH) return cleaned
+  return chars.slice(0, MAX_WAIT_MATCHED_LINE_LENGTH).join('')
+}
+
+/**
+ * Linear O(N) substring search over terminal output lines (clamping each line
+ * scan to `<= 4096` chars, stripping ANSI sequences, zero RegExp).
+ */
+function findMatchingTextLine(
+  lines: readonly string[],
+  needle: string,
+  caseSensitive: boolean,
+): string | undefined {
+  const effectiveNeedle = caseSensitive ? needle : needle.toLowerCase()
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const cleaned = stripAnsiAndControl(lines[i]!, false)
+    const bounded =
+      cleaned.length > MAX_LINE_SCAN_CHARS ? cleaned.slice(0, MAX_LINE_SCAN_CHARS) : cleaned
+    const haystack = caseSensitive ? bounded : bounded.toLowerCase()
+    if (haystack.includes(effectiveNeedle)) {
+      return sanitizeMatchedLine(cleaned)
+    }
+  }
+  return undefined
+}
 
 /**
  * Parse stdout/output of `agy models` into deduplicated `{ id, label }` items.
@@ -287,16 +378,19 @@ export class TerminalActor {
   readonly #provider: TerminalPipeProvider
   readonly #ringBuffer = new TerminalRingBuffer()
   readonly #stateMachine: TerminalStateMachine
+  readonly #statusStrategy: TerminalStatusStrategy
   readonly #resizeDebounceMs: number
   readonly #now: () => number
   readonly #onStateChange: (actor: TerminalActor, discreteChanged: boolean) => void
   readonly #onClientCountChange: (actor: TerminalActor) => void
 
   readonly #clients = new Map<string, ClientAttachment>()
+  readonly #disposeController = new AbortController()
   #pipe: TerminalPipeHandle | undefined
   #parser: TmuxControlParser | undefined
   #paneId: string | undefined
   #panePid: number | undefined
+  #alternateOn = false
   #seq = 0
   #cols = DEFAULT_TERMINAL_COLS
   #rows = DEFAULT_TERMINAL_ROWS
@@ -309,6 +403,7 @@ export class TerminalActor {
   #reconnectTimer: ReturnType<typeof setTimeout> | undefined
   #reconnectAttempt = 0
   #stateListeners = new Set<() => void>()
+  #outputListeners = new Set<(lines: readonly string[]) => void>()
 
   #outputDirtyForInspect = false
   #lastScreenInspectAt = 0
@@ -323,6 +418,7 @@ export class TerminalActor {
     this.#session = { ...options.session }
     this.#capabilities = options.capabilities
     this.#provider = options.provider
+    this.#statusStrategy = options.preset?.statusStrategy ?? 'shell'
     this.#resizeDebounceMs = options.resizeDebounceMs ?? RESIZE_DEBOUNCE_MS
     this.#now = options.timers?.now ?? (() => Date.now())
     this.#onStateChange = options.onStateChange
@@ -383,6 +479,16 @@ export class TerminalActor {
     return this.#stateMachine.isInSendGrace()
   }
 
+  /** True when the active session is a known CLI agent (`agy`/`claude`/`codex`) or non-shell agent strategy. */
+  isKnownTuiOrAgentSession(): boolean {
+    if (this.#stateMachine.activeAgentKind !== null) return true
+    return this.#statusStrategy !== 'shell'
+  }
+
+  get alternateOn(): boolean {
+    return this.#alternateOn
+  }
+
   getDetailedRuntime(): TerminalDetailedRuntime {
     const snap = this.#stateMachine.snapshot
     return {
@@ -405,11 +511,31 @@ export class TerminalActor {
     return this.#ringBuffer.getText(lines)
   }
 
+  getRingBufferLines(limit?: number): string[] {
+    return this.#ringBuffer.getLines(limit)
+  }
+
   subscribeState(listener: () => void): () => void {
     this.#stateListeners.add(listener)
     return () => {
       this.#stateListeners.delete(listener)
     }
+  }
+
+  subscribeOutput(listener: (lines: readonly string[]) => void): () => void {
+    this.#outputListeners.add(listener)
+    return () => {
+      this.#outputListeners.delete(listener)
+    }
+  }
+
+  async captureVisibleScreenLines(): Promise<string[]> {
+    if (this.#disposed || this.#pipe === undefined) return []
+    const target = this.#paneId ?? this.#session.tmuxSessionName
+    const res = await this.#sendControlCommand(
+      buildControlCapturePaneCommand(target, { ansi: false }),
+    )
+    return res.lines
   }
 
   markProcessState(
@@ -610,6 +736,9 @@ export class TerminalActor {
   /** Permanently dispose actor resources and close attached browser WS connections. */
   dispose(wsCloseCode = 4009, wsCloseReason = 'plugin_stopped'): void {
     this.#disposed = true
+    if (!this.#disposeController.signal.aborted) {
+      this.#disposeController.abort()
+    }
     this.detach()
     this.#stateMachine.dispose()
     for (const client of this.#clients.values()) {
@@ -618,6 +747,7 @@ export class TerminalActor {
     this.#clients.clear()
     this.#notifyWaiters()
     this.#stateListeners.clear()
+    this.#outputListeners.clear()
   }
 
   /** Attach an interactive browser WS client and start best-effort hydration. */
@@ -713,6 +843,7 @@ export class TerminalActor {
     if (meta === undefined) return
     if (meta.paneId.length > 0) this.#paneId = meta.paneId
     if (meta.panePid !== undefined) this.#panePid = meta.panePid
+    this.#alternateOn = meta.alternateOn
     this.#cols = meta.cols
     this.#rows = meta.rows
     const prevFg = this.#stateMachine.snapshot.foregroundCommand
@@ -735,45 +866,200 @@ export class TerminalActor {
   }
 
   /**
-   * Authoritative `read`: queries live `tmux capture-pane` when online and
-   * attached (`source: 'live_tmux'`), falling back to bounded ring buffer when
-   * offline (`source: 'cached_tail'`).
+   * Authoritative `read`: queries full live `tmux capture-pane -p [-e] -S - -E -`
+   * with deterministic pagination (`offset`, `lines`), linear `O(N)` substring
+   * `grep` (zero RegExp), and honest `alternateScreen` reporting.
+   *
+   * Offline honesty: throws `409 node_offline` if `offset > 0` or `grep` is
+   * requested while offline/detached; plain tail reads fall back honestly to
+   * `source: 'cached_tail'`.
    */
-  async readOutput(options?: { lines?: number; ansi?: boolean }): Promise<TerminalReadResult> {
+  async readOutput(options?: {
+    lines?: number
+    ansi?: boolean
+    offset?: number
+    grep?: string
+    caseSensitive?: boolean
+    contextLines?: number
+  }): Promise<TerminalReadResult> {
     const requestedLines = Math.max(
       1,
       Math.min(MAX_READ_LINES, Math.floor(options?.lines ?? DEFAULT_READ_LINES)),
     )
+    const rawOffset = options?.offset ?? 0
+    if (
+      !Number.isFinite(rawOffset) ||
+      !Number.isInteger(rawOffset) ||
+      rawOffset < 0 ||
+      rawOffset > MAX_READ_OFFSET
+    ) {
+      throw new HelmxError(
+        'validation_error',
+        `read offset must be an integer between 0 and ${MAX_READ_OFFSET}`,
+        400,
+        { offset: rawOffset },
+      )
+    }
+    const offset = rawOffset
+
+    let grep: string | undefined
+    if (options?.grep !== undefined) {
+      if (
+        typeof options.grep !== 'string' ||
+        options.grep.length < 1 ||
+        options.grep.length > MAX_READ_GREP_LENGTH
+      ) {
+        throw new HelmxError(
+          'validation_error',
+          `read grep must be a string between 1 and ${MAX_READ_GREP_LENGTH} characters`,
+          400,
+        )
+      }
+      grep = options.grep
+    }
+
+    const rawContextLines = options?.contextLines ?? DEFAULT_READ_CONTEXT_LINES
+    if (
+      !Number.isFinite(rawContextLines) ||
+      !Number.isInteger(rawContextLines) ||
+      rawContextLines < 0 ||
+      rawContextLines > MAX_READ_CONTEXT_LINES
+    ) {
+      throw new HelmxError(
+        'validation_error',
+        `read contextLines must be an integer between 0 and ${MAX_READ_CONTEXT_LINES}`,
+        400,
+        { contextLines: rawContextLines },
+      )
+    }
+    const contextLines = rawContextLines
+    const caseSensitive = options?.caseSensitive === true
+    const ansi = options?.ansi === true
+    const hasHistoryQuery = offset > 0 || grep !== undefined
+
     const runtime = this.getDetailedRuntime()
     const node = this.#provider.getNodeInfo(this.#session.nodeId)
 
     if (node?.online && this.#pipe !== undefined) {
       const target = this.#paneId ?? this.#session.tmuxSessionName
       try {
+        const metaRes = await this.#sendControlCommand(buildControlHydrationQueryCommand(target))
+        const meta = parseHydrationQueryOutput(metaRes.lines[0] ?? '')
+        if (meta !== undefined) {
+          if (meta.paneId.length > 0) this.#paneId = meta.paneId
+          if (meta.panePid !== undefined) this.#panePid = meta.panePid
+          this.#alternateOn = meta.alternateOn
+          this.#cols = meta.cols
+          this.#rows = meta.rows
+        }
+
         const res = await this.#sendControlCommand(
           buildControlCapturePaneCommand(target, {
-            ansi: options?.ansi === true,
-            startLine: -requestedLines,
+            ansi,
+            startLine: '-',
+            endLine: '-',
           }),
         )
-        const lines = [...res.lines]
-        while (lines.length > 0 && lines[lines.length - 1] === '') {
-          lines.pop()
+        const allLines = [...res.lines]
+        while (allLines.length > 0 && allLines[allLines.length - 1] === '') {
+          allLines.pop()
         }
-        const truncated = lines.length > requestedLines
-        const slice = truncated ? lines.slice(lines.length - requestedLines) : lines
+
+        if (grep === undefined) {
+          const totalLines = allLines.length
+          const end = Math.max(0, totalLines - offset)
+          const start = Math.max(0, end - requestedLines)
+          const slice = allLines.slice(start, end)
+          return {
+            id: this.#session.id,
+            content: slice.join('\n'),
+            lines: slice.length,
+            truncated: start > 0 || offset > 0,
+            source: 'live_tmux',
+            processState: this.getDetailedRuntime().processState,
+            generation: this.#session.generation,
+            offset,
+            totalLines,
+            hasMore: start > 0,
+            alternateScreen: this.#alternateOn,
+          }
+        }
+
+        // Linear O(N) substring scan (zero RegExp, <= 4096 chars scanned per line).
+        const needle = caseSensitive ? grep : grep.toLowerCase()
+        const matchedIndices: number[] = []
+        for (let i = 0; i < allLines.length; i += 1) {
+          const rawLine = allLines[i]!
+          const scanSource = ansi ? stripAnsiAndControl(rawLine, false) : rawLine
+          const bounded =
+            scanSource.length > MAX_LINE_SCAN_CHARS
+              ? scanSource.slice(0, MAX_LINE_SCAN_CHARS)
+              : scanSource
+          const haystack = caseSensitive ? bounded : bounded.toLowerCase()
+          if (haystack.includes(needle)) {
+            matchedIndices.push(i)
+          }
+        }
+
+        const intervals: Array<[number, number]> = []
+        for (const idx of matchedIndices) {
+          const lo = Math.max(0, idx - contextLines)
+          const hi = Math.min(allLines.length - 1, idx + contextLines)
+          const prev = intervals[intervals.length - 1]
+          if (prev !== undefined && lo <= prev[1] + 1) {
+            prev[1] = Math.max(prev[1], hi)
+          } else {
+            intervals.push([lo, hi])
+          }
+        }
+
+        const excerptLines: string[] = []
+        for (let h = 0; h < intervals.length; h += 1) {
+          if (h > 0) excerptLines.push('---')
+          const [lo, hi] = intervals[h]!
+          for (let idx = lo; idx <= hi; idx += 1) {
+            excerptLines.push(`L${idx + 1}: ${allLines[idx]!}`)
+          }
+        }
+
+        const totalLines = excerptLines.length
+        const end = Math.max(0, totalLines - offset)
+        const start = Math.max(0, end - requestedLines)
+        const slice = excerptLines.slice(start, end)
         return {
           id: this.#session.id,
           content: slice.join('\n'),
           lines: slice.length,
-          truncated,
+          truncated: start > 0 || offset > 0,
           source: 'live_tmux',
           processState: this.getDetailedRuntime().processState,
           generation: this.#session.generation,
+          offset,
+          totalLines,
+          hasMore: start > 0,
+          alternateScreen: this.#alternateOn,
+          matchCount: matchedIndices.length,
         }
       } catch {
-        // Fall through honestly to cached_tail if pipe dropped mid-read.
+        if (hasHistoryQuery) {
+          throw new HelmxError(
+            'node_offline',
+            `Terminal '${this.#session.id}' lost live tmux connection; history pagination and grep require an online attached terminal`,
+            409,
+            { id: this.#session.id, nodeId: this.#session.nodeId },
+          )
+        }
+        // Fall through honestly to cached_tail if pipe dropped mid plain-tail read.
       }
+    }
+
+    if (hasHistoryQuery) {
+      throw new HelmxError(
+        'node_offline',
+        `Terminal '${this.#session.id}' is offline or detached; history pagination (offset=${offset}) and grep require live tmux`,
+        409,
+        { id: this.#session.id, nodeId: this.#session.nodeId },
+      )
     }
 
     const cached = this.#ringBuffer.getText(requestedLines)
@@ -785,86 +1071,206 @@ export class TerminalActor {
       source: 'cached_tail',
       processState: runtime.processState,
       generation: this.#session.generation,
+      offset: 0,
+      totalLines: this.#ringBuffer.lineCount,
+      hasMore: cached.truncated,
+      alternateScreen: false,
     }
   }
 
-  /** Send literal UTF-8 text and/or allowlisted named keys via the control pipe. */
+  /**
+   * Send literal UTF-8 text (with safe auto/explicit bracketed paste and submit
+   * delay), allowlisted named keys, and/or controlled multi-step sequences.
+   */
   async sendInput(input: {
     text?: string | Uint8Array
     enter?: boolean
     keys?: readonly string[]
+    bracketedPaste?: TerminalBracketedPasteMode
+    enterDelayMs?: number
+    steps?: readonly TerminalSendStep[]
     humanInteraction?: boolean
+    signal?: AbortSignal
   }): Promise<void> {
-    if (this.#pipe === undefined) {
-      const node = this.#provider.getNodeInfo(this.#session.nodeId)
-      if (!node?.online) {
-        throw new HelmxError('node_offline', `Node '${this.#session.nodeId}' is offline`, 409, {
-          nodeId: this.#session.nodeId,
-        })
+    const linked = linkAbortSignals([input.signal, this.#disposeController.signal])
+    try {
+      if (linked.signal.aborted || this.#disposed) {
+        throw new HelmxError('aborted', 'Terminal send aborted', 499)
       }
-      await this.attach()
+
       if (this.#pipe === undefined) {
-        throw new HelmxError(
-          'terminal_not_attached',
-          `Terminal '${this.#session.id}' is not attached to tmux`,
-          409,
-        )
+        const node = this.#provider.getNodeInfo(this.#session.nodeId)
+        if (!node?.online) {
+          throw new HelmxError('node_offline', `Node '${this.#session.nodeId}' is offline`, 409, {
+            nodeId: this.#session.nodeId,
+          })
+        }
+        await this.attach()
+        if (this.#pipe === undefined) {
+          throw new HelmxError(
+            'terminal_not_attached',
+            `Terminal '${this.#session.id}' is not attached to tmux`,
+            409,
+          )
+        }
       }
-    }
 
-    const target = this.#paneId ?? this.#session.tmuxSessionName
-    const commands: string[] = []
-
-    if (input.text !== undefined) {
-      const bytes =
-        typeof input.text === 'string' ? utf8Encoder.encode(input.text) : input.text
-      if (bytes.length > MAX_SEND_TEXT_BYTES) {
-        throw new HelmxError(
-          'validation_error',
-          `Input text exceeds maximum limit of ${MAX_SEND_TEXT_BYTES} bytes`,
-          400,
-        )
+      if (linked.signal.aborted || this.#disposed) {
+        throw new HelmxError('aborted', 'Terminal send aborted', 499)
       }
-      commands.push(
-        ...buildControlSendLiteralCommands(
-          target,
-          bytes,
-          this.#capabilities.supportsSendKeysHexUtf8,
-        ),
+
+      const target = this.#paneId ?? this.#session.tmuxSessionName
+      const bpMode: TerminalBracketedPasteMode =
+        input.bracketedPaste !== undefined
+          ? input.bracketedPaste
+          : input.humanInteraction === true
+            ? false
+            : 'auto'
+
+      const encodeLiteral = (
+        raw: string | Uint8Array,
+        maxBytes: number,
+      ): { commands: string[]; usedBracketedPaste: boolean } => {
+        if (typeof raw !== 'string') {
+          if (raw.length > maxBytes) {
+            throw new HelmxError(
+              'validation_error',
+              `Input text exceeds maximum limit of ${maxBytes} bytes`,
+              400,
+            )
+          }
+          return {
+            commands: buildControlSendLiteralCommands(
+              target,
+              raw,
+              this.#capabilities.supportsSendKeysHexUtf8,
+            ),
+            usedBracketedPaste: false,
+          }
+        }
+        const rawByteLen = utf8Encoder.encode(raw).length
+        if (rawByteLen > maxBytes) {
+          throw new HelmxError(
+            'validation_error',
+            `Input text exceeds maximum limit of ${maxBytes} bytes`,
+            400,
+          )
+        }
+        const useBracketedPaste =
+          bpMode === true || (bpMode === 'auto' && raw.includes('\n') && this.isKnownTuiOrAgentSession())
+        const payload = useBracketedPaste ? wrapBracketedPaste(raw) : raw
+        const bytes = utf8Encoder.encode(payload)
+        return {
+          commands: buildControlSendLiteralCommands(
+            target,
+            bytes,
+            this.#capabilities.supportsSendKeysHexUtf8,
+          ),
+          usedBracketedPaste,
+        }
+      }
+
+      let textCommands: string[] = []
+      let usedBracketedPaste = false
+      if (input.text !== undefined) {
+        const encoded = encodeLiteral(input.text, MAX_SEND_TEXT_BYTES)
+        textCommands = encoded.commands
+        usedBracketedPaste = encoded.usedBracketedPaste
+      }
+
+      const keyCommands: string[] = []
+      if (input.keys !== undefined && input.keys.length > 0) {
+        for (const key of input.keys) {
+          keyCommands.push(buildControlSendNamedKeyCommand(target, key))
+        }
+      }
+
+      const steps = input.steps ?? []
+      const hasWork =
+        textCommands.length > 0 ||
+        input.enter === true ||
+        keyCommands.length > 0 ||
+        steps.length > 0
+      if (!hasWork) return
+
+      const textHasEnter =
+        input.text !== undefined &&
+        (typeof input.text === 'string'
+          ? input.text.includes('\r') || input.text.includes('\n')
+          : input.text.includes(0x0d) || input.text.includes(0x0a))
+      const keysHasEnter = input.keys?.includes('Enter') === true
+      const stepsHasEnter = steps.some(
+        (s) =>
+          s.key === 'Enter' ||
+          (s.text !== undefined && (s.text.includes('\r') || s.text.includes('\n'))),
       )
-    }
+      const submitted = input.enter === true || keysHasEnter || textHasEnter || stepsHasEnter
 
-    if (input.enter === true) {
-      commands.push(buildControlSendNamedKeyCommand(target, 'Enter'))
-    }
-
-    if (input.keys !== undefined && input.keys.length > 0) {
-      for (const key of input.keys) {
-        commands.push(buildControlSendNamedKeyCommand(target, key))
+      if (input.humanInteraction) {
+        this.#lastHumanInteractionAt = this.#now()
       }
-    }
+      this.#stateMachine.onUserInput({ submitted })
 
-    if (commands.length === 0) return
+      const assertNotAborted = (): void => {
+        if (linked.signal.aborted || this.#disposed) {
+          throw new HelmxError('aborted', 'Terminal send aborted', 499)
+        }
+      }
 
-    const textHasEnter =
-      input.text !== undefined &&
-      (typeof input.text === 'string'
-        ? input.text.includes('\r') || input.text.includes('\n')
-        : input.text.includes(0x0d) || input.text.includes(0x0a))
-    const keysHasEnter = input.keys?.includes('Enter') === true
-    const submitted = input.enter === true || keysHasEnter || textHasEnter
+      for (const cmd of textCommands) {
+        assertNotAborted()
+        await this.#sendControlCommand(cmd)
+      }
 
-    if (input.humanInteraction) {
-      this.#lastHumanInteractionAt = this.#now()
-    }
-    this.#stateMachine.onUserInput({ submitted })
+      if (input.enter === true) {
+        const isMultiLineText = typeof input.text === 'string' && input.text.includes('\n')
+        const effectiveEnterDelayMs =
+          input.enterDelayMs !== undefined
+            ? input.enterDelayMs
+            : usedBracketedPaste || isMultiLineText
+              ? DEFAULT_BRACKETED_ENTER_DELAY_MS
+              : 0
+        if (effectiveEnterDelayMs > 0) {
+          const completed = await abortableSleep(effectiveEnterDelayMs, linked.signal)
+          if (!completed || this.#disposed) {
+            throw new HelmxError('aborted', 'Terminal send aborted', 499)
+          }
+        }
+        assertNotAborted()
+        await this.#sendControlCommand(buildControlSendNamedKeyCommand(target, 'Enter'))
+      }
 
-    for (const cmd of commands) {
-      await this.#sendControlCommand(cmd)
-    }
+      for (const cmd of keyCommands) {
+        assertNotAborted()
+        await this.#sendControlCommand(cmd)
+      }
 
-    if (submitted) {
-      this.#scheduleSendFastRecheck()
+      for (const step of steps) {
+        assertNotAborted()
+        if (step.text !== undefined && step.text.length > 0) {
+          const encodedStep = encodeLiteral(step.text, MAX_SEND_STEP_TEXT_BYTES)
+          for (const cmd of encodedStep.commands) {
+            assertNotAborted()
+            await this.#sendControlCommand(cmd)
+          }
+        }
+        if (step.key !== undefined) {
+          assertNotAborted()
+          await this.#sendControlCommand(buildControlSendNamedKeyCommand(target, step.key))
+        }
+        if (step.delayMs !== undefined && step.delayMs > 0) {
+          const completed = await abortableSleep(step.delayMs, linked.signal)
+          if (!completed || this.#disposed) {
+            throw new HelmxError('aborted', 'Terminal send aborted', 499)
+          }
+        }
+      }
+
+      if (submitted) {
+        this.#scheduleSendFastRecheck()
+      }
+    } finally {
+      linked.cleanup()
     }
   }
 
@@ -922,6 +1328,11 @@ export class TerminalActor {
 
     this.#ringBuffer.append(data)
     this.#stateMachine.onOutputBytes(data)
+    if (this.#outputListeners.size > 0) {
+      const chunkLines = stripAnsiAndControl(utf8Decoder.decode(data), false).split(/\r?\n/)
+      const recentLines = this.#ringBuffer.getLines(40)
+      this.#notifyOutputListeners([...chunkLines, ...recentLines])
+    }
     this.#scheduleThrottledScreenInspect()
 
     for (const client of this.#clients.values()) {
@@ -982,6 +1393,7 @@ export class TerminalActor {
         const cursorY = meta?.cursorY ?? 0
         const cursorVisible = meta?.cursorVisible ?? true
 
+        this.#alternateOn = alternateOn
         this.#cols = cols
         this.#rows = rows
         if (meta !== undefined) {
@@ -1082,7 +1494,7 @@ export class TerminalActor {
   #handleClientMessage(client: ClientAttachment, raw: string | Uint8Array): void {
     if (client.closed) return
     if (raw instanceof Uint8Array) {
-      void this.sendInput({ text: raw, humanInteraction: true }).catch(() => undefined)
+      void this.sendInput({ text: raw, bracketedPaste: false, humanInteraction: true }).catch(() => undefined)
       return
     }
     let msg: TerminalClientControlMessage
@@ -1096,7 +1508,7 @@ export class TerminalActor {
     switch (msg.type) {
       case 'data':
         if (typeof msg.data === 'string') {
-          void this.sendInput({ text: msg.data, humanInteraction: true }).catch(() => undefined)
+          void this.sendInput({ text: msg.data, bracketedPaste: false, humanInteraction: true }).catch(() => undefined)
         }
         break
       case 'keys':
@@ -1206,6 +1618,13 @@ export class TerminalActor {
     }
   }
 
+  #notifyOutputListeners(lines: readonly string[]): void {
+    if (lines.length === 0 || this.#outputListeners.size === 0) return
+    for (const listener of [...this.#outputListeners]) {
+      listener(lines)
+    }
+  }
+
   #clearInspectTimers(): void {
     this.#outputDirtyForInspect = false
     if (this.#screenInspectThrottleTimer !== undefined) {
@@ -1289,6 +1708,7 @@ export class TerminalActor {
       )
       if (!this.#disposed) {
         this.#stateMachine.onScreenCapture(res.lines)
+        this.#notifyOutputListeners(res.lines)
       }
     } finally {
       this.#screenInspectInFlight = false
@@ -1437,11 +1857,24 @@ export interface CreateTerminalInput {
   conversationId?: number
 }
 
+export interface ReadTerminalInput {
+  id: string
+  lines?: number
+  ansi?: boolean
+  offset?: number
+  grep?: string
+  caseSensitive?: boolean
+  contextLines?: number
+}
+
 export interface SendTerminalInput {
   id: string
   text?: string
   enter?: boolean
   keys?: string[]
+  bracketedPaste?: TerminalBracketedPasteMode
+  enterDelayMs?: number
+  steps?: TerminalSendStep[]
   requestId?: string
   expectedGeneration?: number
 }
@@ -1451,12 +1884,19 @@ export interface WaitTerminalInput {
   targets?: TerminalWaitTarget[]
   timeoutMs?: number
   includeTailLines?: number
+  matchText?: string
+  matchCaseSensitive?: boolean
 }
 
 interface ActiveWaitRecord {
   waitId: string
   terminalId: string
   nodeId: string
+}
+
+interface ActiveSendRecord {
+  sendId: string
+  terminalId: string
 }
 
 function generateOwnerId(): string {
@@ -1495,6 +1935,7 @@ export class TerminalManager {
     Promise<{ items: TerminalPresetModelItem[]; probed: boolean; probeReason?: string }>
   >()
   readonly #activeWaits = new Map<string, ActiveWaitRecord>()
+  readonly #activeSends = new Map<string, ActiveSendRecord>()
   readonly #sendDedup: SendDedupCache
   readonly #locks = createKeyedQueue<string>()
   readonly #unsubscribes: Array<() => void> = []
@@ -1870,19 +2311,27 @@ export class TerminalManager {
 
   /** 4. `read` */
   async read(
-    input: { id: string; lines?: number; ansi?: boolean },
+    input: ReadTerminalInput,
     scope?: TerminalScopeGuardContext,
   ): Promise<TerminalReadResult> {
     const session = this.#requireOpenSession(input.id)
     assertTerminalAccessAllowedByScope(scope, session)
     const actor = this.#ensureActor(session)
-    return actor.readOutput({ lines: input.lines, ansi: input.ansi })
+    return actor.readOutput({
+      lines: input.lines,
+      ansi: input.ansi,
+      offset: input.offset,
+      grep: input.grep,
+      caseSensitive: input.caseSensitive,
+      contextLines: input.contextLines,
+    })
   }
 
   /** 5. `send` */
   async send(
     input: SendTerminalInput,
     scope?: TerminalScopeGuardContext,
+    callerSignal?: AbortSignal,
   ): Promise<{ id: string; accepted: boolean; deduplicated: boolean; generation: number }> {
     const session = this.#requireOpenSession(input.id)
     assertTerminalAccessAllowedByScope(scope, session)
@@ -1903,6 +2352,34 @@ export class TerminalManager {
       )
     }
 
+    if (
+      input.bracketedPaste !== undefined &&
+      input.bracketedPaste !== 'auto' &&
+      typeof input.bracketedPaste !== 'boolean'
+    ) {
+      throw new HelmxError(
+        'validation_error',
+        "bracketedPaste must be 'auto', true, or false",
+        400,
+      )
+    }
+
+    if (input.enterDelayMs !== undefined) {
+      if (
+        !Number.isFinite(input.enterDelayMs) ||
+        !Number.isInteger(input.enterDelayMs) ||
+        input.enterDelayMs < 0 ||
+        input.enterDelayMs > MAX_ENTER_DELAY_MS
+      ) {
+        throw new HelmxError(
+          'validation_error',
+          `enterDelayMs must be an integer between 0 and ${MAX_ENTER_DELAY_MS}`,
+          400,
+          { enterDelayMs: input.enterDelayMs },
+        )
+      }
+    }
+
     if (input.text !== undefined) {
       const byteLen = utf8Encoder.encode(input.text).length
       if (byteLen > MAX_SEND_TEXT_BYTES) {
@@ -1913,6 +2390,7 @@ export class TerminalManager {
         )
       }
     }
+
     if (input.keys !== undefined) {
       for (const key of input.keys) {
         if (!isAllowedNamedKey(key)) {
@@ -1924,6 +2402,97 @@ export class TerminalManager {
           )
         }
       }
+    }
+
+    if (input.steps !== undefined) {
+      if (
+        !Array.isArray(input.steps) ||
+        input.steps.length < 1 ||
+        input.steps.length > MAX_SEND_STEPS
+      ) {
+        throw new HelmxError(
+          'validation_error',
+          `steps must contain between 1 and ${MAX_SEND_STEPS} items`,
+          400,
+        )
+      }
+      let totalDelayMs = 0
+      for (let i = 0; i < input.steps.length; i += 1) {
+        const step = input.steps[i]
+        if (step === null || typeof step !== 'object' || Array.isArray(step)) {
+          throw new HelmxError('validation_error', `steps[${i}] must be an object`, 400)
+        }
+        const hasStepText = typeof step.text === 'string' && step.text.length > 0
+        const hasStepKey = typeof step.key === 'string' && step.key.length > 0
+        const hasStepDelay = step.delayMs !== undefined
+        if (!hasStepText && !hasStepKey && !hasStepDelay) {
+          throw new HelmxError(
+            'validation_error',
+            `steps[${i}] must specify at least one of text, key, or delayMs`,
+            400,
+            { index: i },
+          )
+        }
+        if (step.text !== undefined) {
+          if (typeof step.text !== 'string') {
+            throw new HelmxError('validation_error', `steps[${i}].text must be a string`, 400)
+          }
+          if (utf8Encoder.encode(step.text).length > MAX_SEND_STEP_TEXT_BYTES) {
+            throw new HelmxError(
+              'validation_error',
+              `steps[${i}].text exceeds maximum limit of ${MAX_SEND_STEP_TEXT_BYTES} bytes`,
+              400,
+              { index: i },
+            )
+          }
+        }
+        if (step.key !== undefined) {
+          if (typeof step.key !== 'string' || !isAllowedNamedKey(step.key)) {
+            throw new HelmxError(
+              'validation_error',
+              `steps[${i}].key '${String(step.key)}' is not in the allowed named-key allowlist`,
+              400,
+              { index: i, key: step.key },
+            )
+          }
+        }
+        if (step.delayMs !== undefined) {
+          if (
+            !Number.isFinite(step.delayMs) ||
+            !Number.isInteger(step.delayMs) ||
+            step.delayMs < 0 ||
+            step.delayMs > MAX_STEP_DELAY_MS
+          ) {
+            throw new HelmxError(
+              'validation_error',
+              `steps[${i}].delayMs must be an integer between 0 and ${MAX_STEP_DELAY_MS}`,
+              400,
+              { index: i, delayMs: step.delayMs },
+            )
+          }
+          totalDelayMs += step.delayMs
+        }
+      }
+      if (totalDelayMs > MAX_SEND_STEPS_TOTAL_DELAY_MS) {
+        throw new HelmxError(
+          'validation_error',
+          `Total delay across steps (${totalDelayMs}ms) exceeds maximum limit of ${MAX_SEND_STEPS_TOTAL_DELAY_MS}ms`,
+          400,
+          { totalDelayMs, maxTotalDelayMs: MAX_SEND_STEPS_TOTAL_DELAY_MS },
+        )
+      }
+    }
+
+    const hasText = input.text !== undefined && input.text.length > 0
+    const hasEnter = input.enter === true
+    const hasKeys = input.keys !== undefined && input.keys.length > 0
+    const hasSteps = input.steps !== undefined && input.steps.length > 0
+    if (!hasText && !hasEnter && !hasKeys && !hasSteps) {
+      throw new HelmxError(
+        'validation_error',
+        'At least one of text, enter, keys, or steps must be provided',
+        400,
+      )
     }
 
     // 10-minute / 200-entry LRU requestId dedup.
@@ -1941,12 +2510,24 @@ export class TerminalManager {
     }
 
     const actor = this.#ensureActor(session)
-    await actor.sendInput({
-      text: input.text,
-      enter: input.enter,
-      keys: input.keys,
-      humanInteraction: false,
-    })
+    const sendId = randomUUID()
+    const linked = linkAbortSignals([callerSignal, this.#stopController.signal])
+    this.#activeSends.set(sendId, { sendId, terminalId: session.id })
+    try {
+      await actor.sendInput({
+        text: input.text,
+        enter: input.enter,
+        keys: input.keys,
+        bracketedPaste: input.bracketedPaste,
+        enterDelayMs: input.enterDelayMs,
+        steps: input.steps,
+        humanInteraction: false,
+        signal: linked.signal,
+      })
+    } finally {
+      linked.cleanup()
+      this.#activeSends.delete(sendId)
+    }
 
     if (dedupKey !== undefined) {
       this.#sendDedup.record(dedupKey)
@@ -1983,15 +2564,35 @@ export class TerminalManager {
       )
     }
 
+    let matchText: string | undefined
+    if (input.matchText !== undefined) {
+      if (
+        typeof input.matchText !== 'string' ||
+        input.matchText.length < 1 ||
+        input.matchText.length > MAX_WAIT_MATCH_TEXT_LENGTH
+      ) {
+        throw new HelmxError(
+          'validation_error',
+          `wait matchText must be between 1 and ${MAX_WAIT_MATCH_TEXT_LENGTH} characters`,
+          400,
+        )
+      }
+      matchText = input.matchText
+    }
+    const matchCaseSensitive = input.matchCaseSensitive === true
+
+    const defaultTargets =
+      matchText !== undefined ? MATCH_TEXT_DEFAULT_WAIT_TARGETS : DEFAULT_WAIT_TARGETS
     const targets = new Set<TerminalWaitTarget>(
-      input.targets && input.targets.length > 0 ? input.targets : DEFAULT_WAIT_TARGETS,
+      input.targets && input.targets.length > 0 ? input.targets : defaultTargets,
     )
     const actor = this.#ensureActor(session)
     const includeTailLines = input.includeTailLines ?? 0
 
     const buildResult = (
       status: TerminalWaitResult['status'],
-      matchedTarget?: TerminalWaitTarget,
+      matchedTarget?: TerminalWaitMatchedTarget,
+      matchedLine?: string,
     ): TerminalWaitResult => {
       const rt = actor.getDetailedRuntime()
       const tail =
@@ -2000,6 +2601,7 @@ export class TerminalManager {
         id: session.id,
         status,
         ...(matchedTarget !== undefined ? { matchedTarget } : {}),
+        ...(matchedLine !== undefined ? { matchedLine } : {}),
         processState: rt.processState,
         agentSignal: rt.agentSignal,
         generation: actor.session.generation,
@@ -2029,6 +2631,24 @@ export class TerminalManager {
       return undefined
     }
 
+    if (matchText !== undefined) {
+      const ringHit = findMatchingTextLine(
+        actor.getRingBufferLines(50),
+        matchText,
+        matchCaseSensitive,
+      )
+      if (ringHit !== undefined) {
+        return buildResult('matched', 'match_text', ringHit)
+      }
+      if (actor.isPipeAttached) {
+        const screenLines = await actor.captureVisibleScreenLines().catch(() => [])
+        const screenHit = findMatchingTextLine(screenLines, matchText, matchCaseSensitive)
+        if (screenHit !== undefined) {
+          return buildResult('matched', 'match_text', screenHit)
+        }
+      }
+    }
+
     const immediate = checkMatch()
     if (immediate !== undefined) {
       return buildResult('matched', immediate)
@@ -2047,17 +2667,19 @@ export class TerminalManager {
 
       const finish = (
         status: TerminalWaitResult['status'],
-        matchedTarget?: TerminalWaitTarget,
+        matchedTarget?: TerminalWaitMatchedTarget,
+        matchedLine?: string,
       ): void => {
         if (settled) return
         settled = true
         clearTimeout(timer)
         clearInterval(metaRefreshTimer)
         unsubState()
+        unsubOutput?.()
         callerSignal?.removeEventListener('abort', onAbort)
         this.#stopController.signal.removeEventListener('abort', onAbort)
         this.#activeWaits.delete(waitId)
-        resolve(buildResult(status, matchedTarget))
+        resolve(buildResult(status, matchedTarget, matchedLine))
       }
 
       const onAbort = (): void => finish('cancelled')
@@ -2065,22 +2687,40 @@ export class TerminalManager {
         const hit = checkMatch()
         if (hit !== undefined) finish('matched', hit)
       })
+      const unsubOutput =
+        matchText !== undefined
+          ? actor.subscribeOutput((lines) => {
+              const lineHit = findMatchingTextLine(lines, matchText, matchCaseSensitive)
+              if (lineHit !== undefined) {
+                finish('matched', 'match_text', lineHit)
+              }
+            })
+          : undefined
 
       // On-demand metadata refresh while wait() is active: bypasses tmux's ~1Hz subscription
-      // throttling and detects `pane_dead` transitions that tmux 3.5a does not emit via -B.
+      // throttling, detects `pane_dead` transitions, and inspects rendered TUI screens for `matchText`.
       const metaRefreshTimer = setInterval(() => {
         if (settled || refreshInFlight || !actor.isPipeAttached) return
         refreshInFlight = true
-        void actor
-          .refreshMetadata()
-          .catch(() => undefined)
-          .finally(() => {
+        void (async () => {
+          try {
+            await actor.refreshMetadata().catch(() => undefined)
+            if (!settled && matchText !== undefined && actor.isPipeAttached) {
+              const screenLines = await actor.captureVisibleScreenLines().catch(() => [])
+              const screenHit = findMatchingTextLine(screenLines, matchText, matchCaseSensitive)
+              if (screenHit !== undefined) {
+                finish('matched', 'match_text', screenHit)
+                return
+              }
+            }
+          } finally {
             refreshInFlight = false
             if (!settled) {
               const hit = checkMatch()
               if (hit !== undefined) finish('matched', hit)
             }
-          })
+          }
+        })()
       }, 250)
       metaRefreshTimer.unref?.()
 
@@ -2092,10 +2732,21 @@ export class TerminalManager {
       callerSignal?.addEventListener('abort', onAbort, { once: true })
       this.#stopController.signal.addEventListener('abort', onAbort, { once: true })
 
-      // Re-check after attaching listeners in case abort/state raced synchronously.
+      // Re-check after attaching listeners in case abort/output/state raced synchronously.
       if (callerSignal?.aborted || this.#stopController.signal.aborted) {
         finish('cancelled')
         return
+      }
+      if (matchText !== undefined) {
+        const postRingHit = findMatchingTextLine(
+          actor.getRingBufferLines(50),
+          matchText,
+          matchCaseSensitive,
+        )
+        if (postRingHit !== undefined) {
+          finish('matched', 'match_text', postRingHit)
+          return
+        }
       }
       const postHit = checkMatch()
       if (postHit !== undefined) {
@@ -2679,6 +3330,13 @@ export class TerminalManager {
       }
     }
     return undefined
+  }
+
+  /** Hard-block `liveTasks()` report for in-flight send/step executions. */
+  liveTasks(): string[] {
+    return [...this.#activeSends.values()].map(
+      (entry) => `terminal-send:${entry.terminalId}:${entry.sendId}`,
+    )
   }
 
   /** Soft-block `inUse()` report for plugin disable/reload governance (overridable with `--force`). */

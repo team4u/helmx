@@ -52,6 +52,7 @@ import { getConversationOrUndefined } from './shared-helpers.js'
 import {
   TerminalManager,
   type CreateTerminalInput,
+  type ReadTerminalInput,
   type SendTerminalInput,
   type TerminalExecResult,
   type TerminalNodeDescriptor,
@@ -126,6 +127,7 @@ import {
   type TerminalAgentSignalKind,
   type TerminalAgentSignalSource,
   type TerminalAttentionTone,
+  type TerminalBracketedPasteMode,
   type TerminalChannelGrantedScope,
   type TerminalClientControlMessage,
   type TerminalCompletionItem,
@@ -146,6 +148,7 @@ import {
   type TerminalProcessState,
   type TerminalReadResult,
   type TerminalReadSource,
+  type TerminalSendStep,
   type TerminalServerControlMessage,
   type TerminalSession,
   type TerminalSessionsDoc,
@@ -153,6 +156,7 @@ import {
   type TerminalSummaryDoc,
   type TerminalSummaryEntry,
   type TerminalViewItem,
+  type TerminalWaitMatchedTarget,
   type TerminalWaitResult,
   type TerminalWaitStatus,
   type TerminalWaitTarget,
@@ -199,6 +203,7 @@ export {
   type TerminalAgentSignalKind,
   type TerminalAgentSignalSource,
   type TerminalAttentionTone,
+  type TerminalBracketedPasteMode,
   type TerminalChannelGrantedScope,
   type TerminalClientControlMessage,
   type TerminalCompletionItem,
@@ -219,6 +224,7 @@ export {
   type TerminalProcessState,
   type TerminalReadResult,
   type TerminalReadSource,
+  type TerminalSendStep,
   type TerminalServerControlMessage,
   type TerminalSession,
   type TerminalSessionsDoc,
@@ -226,6 +232,7 @@ export {
   type TerminalSummaryDoc,
   type TerminalSummaryEntry,
   type TerminalViewItem,
+  type TerminalWaitMatchedTarget,
   type TerminalWaitResult,
   type TerminalWaitStatus,
   type TerminalWaitTarget,
@@ -659,6 +666,9 @@ export function createTerminalPlugin(): PluginDefinition {
         async stop() {
           await manager.stop()
         },
+        liveTasks() {
+          return manager.liveTasks()
+        },
         inUse() {
           return manager.inUse()
         },
@@ -765,9 +775,10 @@ export function createTerminalPlugin(): PluginDefinition {
       })
 
       // 4. read
-      ctx.action<{ id: string; lines?: number; ansi?: boolean }, TerminalReadResult>({
+      ctx.action<ReadTerminalInput, TerminalReadResult>({
         id: 'read',
-        description: 'Read terminal scrollback (live tmux when online, cached tail offline)',
+        description:
+          'Read terminal scrollback with deterministic pagination, linear substring grep, and alternateScreen detection (live tmux when online, cached tail offline for plain tail reads)',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
@@ -775,7 +786,7 @@ export function createTerminalPlugin(): PluginDefinition {
         outputSchema: READ_OUTPUT_SCHEMA,
         cli: {
           command: ['terminal', 'read'],
-          description: 'Read recent scrollback output from a persistent terminal',
+          description: 'Read or search scrollback output from a persistent terminal',
         },
         async handler(input, context) {
           const scope = await resolveScopeGuard(context)
@@ -793,7 +804,8 @@ export function createTerminalPlugin(): PluginDefinition {
         { id: string; accepted: boolean; deduplicated: boolean; generation: number }
       >({
         id: 'send',
-        description: 'Send literal text or allowlisted named keys to a terminal',
+        description:
+          'Send literal text (with safe auto bracketed paste and submit delay), allowlisted named keys, or controlled multi-step sequences to a terminal',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
@@ -801,18 +813,19 @@ export function createTerminalPlugin(): PluginDefinition {
         outputSchema: SEND_OUTPUT_SCHEMA,
         cli: {
           command: ['terminal', 'send'],
-          description: 'Send literal text or allowlisted named keys to a persistent terminal',
+          description: 'Send literal text, allowlisted named keys, or multi-step input sequences to a persistent terminal',
         },
         async handler(input, context) {
           const scope = await resolveScopeGuard(context)
-          return manager.send(input, scope)
+          return manager.send(input, scope, context.signal)
         },
       })
 
       // 6. wait
       ctx.action<WaitTerminalInput, TerminalWaitResult>({
         id: 'wait',
-        description: 'Wait for a terminal to reach needs_attention, idle_hint, exited, or offline',
+        description:
+          'Wait for a terminal to match linear substring matchText or reach needs_attention, idle_hint, exited, or offline',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
@@ -820,13 +833,14 @@ export function createTerminalPlugin(): PluginDefinition {
         outputSchema: WAIT_OUTPUT_SCHEMA,
         cli: {
           command: ['terminal', 'wait'],
-          description: 'Wait until a persistent terminal reaches a target state or times out',
+          description: 'Wait until a persistent terminal matches output text, reaches a target state, or times out',
         },
         async handler(input, context) {
           const scope = await resolveScopeGuard(context)
           const res = await manager.wait(input, scope, context.signal)
           return {
             ...res,
+            ...(res.matchedLine !== undefined ? { matchedLine: ctx.host.redact(res.matchedLine) } : {}),
             ...(res.tail !== undefined ? { tail: ctx.host.redact(res.tail) } : {}),
             agentSignal: {
               ...res.agentSignal,
