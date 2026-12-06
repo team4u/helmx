@@ -456,6 +456,10 @@ export class XtermManager {
     return this.terminal
   }
 
+  getTerminal(): Terminal | null {
+    return this.disposed ? null : this.terminal
+  }
+
   get hasWebgl(): boolean {
     return this.webglAddon !== null
   }

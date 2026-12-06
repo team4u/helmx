@@ -40,6 +40,7 @@ import {
   resolveLocalizedText,
   type HelmxLocale,
   type ScreenHostState,
+  type ScreenTabMetaUpdate,
 } from '@helmx/ui'
 import {
   PluginClientContext,
@@ -696,6 +697,9 @@ describe('builtin:terminal client frontend', () => {
       const screenEntryFile = built.manifest.modules['screen.tsx']!.entryFile
       const screenBundleText = await readFile(join(outDir, screenEntryFile), 'utf8')
       assert.ok(screenBundleText.includes(':where([data-plugin-id=\\"builtin:terminal\\"])') || screenBundleText.includes(':where([data-plugin-id="builtin:terminal"])'))
+      assert.ok(screenBundleText.includes('.term-viewport-root'))
+      assert.ok(screenBundleText.includes('.term-sendbox-root'))
+      assert.ok(screenBundleText.includes('.term-shortcut-pinned-panel'))
     } finally {
       await rm(outDir, { recursive: true, force: true })
     }
@@ -1741,11 +1745,15 @@ describe('builtin:terminal client frontend', () => {
     await new Promise((r) => setTimeout(r, 35))
     assert.equal(tracker.fits, initialFits + 1)
 
+    // getTerminal() returns live xterm instance until disposed
+    assert.ok(mgr.getTerminal() === mgr.instance)
+
     // Theme switch calls public clearTextureAtlas()
     mgr.setTheme('light')
     assert.ok(tracker.atlasClears > initialAtlasClears)
 
     mgr.dispose()
+    assert.equal(mgr.getTerminal(), null)
     el.remove()
   })
 
@@ -1885,6 +1893,166 @@ describe('builtin:terminal client frontend', () => {
         (b.textContent ?? '').includes('分屏 Diff'),
       )
       assert.equal(splitBtn, undefined)
+    } finally {
+      await mounted.unmount()
+    }
+  })
+
+  test('TerminalWorkspaceScreen wires desktop SendBox, DesktopShortcutPopover, Keybinding/Toolbar drawers via useScreenDrawer, UrlExtractorDrawer, and typed Screen tabStatusTone', TIMEOUT, async () => {
+    const { ctors } = createFakeXtermCtors()
+    const tabMetaUpdates: ScreenTabMetaUpdate[] = []
+    const harness = createHarness({
+      locale: 'en',
+      docs: {
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: {
+          items: [
+            {
+              id: 'term-wired-1',
+              nodeId: 'local',
+              cwd: '/workspace/helmx',
+              title: 'agy · helmx',
+              presetId: 'agy',
+              generation: 1,
+              createdAt: 1000,
+              desiredState: 'open',
+            },
+          ],
+        },
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: {
+          attentionCount: 1,
+          attentionTone: 'warn',
+          hasWorking: false,
+          items: [
+            {
+              id: 'term-wired-1',
+              processState: 'running',
+              signalKind: 'needs_attention',
+              unreadAttention: true,
+              attachedClients: 1,
+            },
+          ],
+        },
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: [] },
+      },
+    })
+
+    // Controlled screen params harness to verify useScreenDrawer syncs `drawer=shortcuts` / `drawer=toolbar`
+    const paramPatches: Array<Record<string, string | undefined>> = []
+    let currentParams: Record<string, string> = { id: 'term-wired-1' }
+    const renderCallbacks = new Set<() => void>()
+
+    function ControlledScreen(): React.ReactNode {
+      const [, forceTick] = React.useState(0)
+      React.useEffect(() => {
+        const cb = () => forceTick((n) => n + 1)
+        renderCallbacks.add(cb)
+        return () => {
+          renderCallbacks.delete(cb)
+        }
+      }, [])
+
+      const setParams = React.useCallback((patch: Record<string, string | undefined>) => {
+        paramPatches.push(patch)
+        const next = { ...currentParams }
+        for (const [k, v] of Object.entries(patch)) {
+          if (v === undefined || v === '') delete next[k]
+          else next[k] = v
+        }
+        currentParams = next
+        for (const cb of renderCallbacks) cb()
+      }, [])
+
+      return React.createElement(TerminalWorkspaceScreen, {
+        params: currentParams,
+        setParams,
+        inlineDrawer: true,
+        wsOptionsOverride: {
+          requestTicket: async () => 'tkt-wired',
+          webSocketFactory: (url) => new FakeWebSocket(url),
+        },
+        xtermCtors: ctors,
+      })
+    }
+
+    const mounted = await mountInHost(React.createElement(ControlledScreen), harness, {
+      hosted: true,
+      multiDocHosted: true,
+      active: true,
+      onTabMetaChange: (meta) => tabMetaUpdates.push(meta),
+    })
+
+    try {
+      // 1. Strongly-typed Screen tabStatusTone & tabStatusLabel pushed to host tab
+      assert.ok(tabMetaUpdates.some((m) => m.statusTone === 'blocked'))
+      assert.ok(
+        tabMetaUpdates.some(
+          (m) => typeof m.statusLabel === 'string' && m.statusLabel.includes('Needs Attention'),
+        ),
+      )
+
+      // 2. Desktop SendBox toggle button opens SendBox at bottom of terminal
+      const sendBoxToggle = mounted.container.querySelector(
+        '[data-testid="terminal-desktop-sendbox-toggle"]',
+      ) as HTMLButtonElement | null
+      assert.ok(sendBoxToggle !== null)
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-input"]') === null)
+      await act(async () => {
+        sendBoxToggle.click()
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-input"]') !== null)
+
+      // 3. DesktopShortcutPopover trigger is mounted in viewport toolbar
+      const shortcutTrigger = mounted.container.querySelector(
+        'button[aria-label="Shortcuts"]',
+      ) as HTMLButtonElement | null
+      assert.ok(shortcutTrigger !== null)
+      await act(async () => {
+        shortcutTrigger.click()
+      })
+      const popover = document.body.querySelector(
+        '[data-testid="terminal-desktop-shortcut-popover"]',
+      )
+      assert.ok(popover !== null)
+
+      // Click Manage inside DesktopShortcutPopover -> opens KeybindingManagerDrawer via useScreenDrawer (`drawer=shortcuts`)
+      const manageBtn = [...popover.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('Manage'),
+      )
+      assert.ok(manageBtn !== undefined)
+      await act(async () => {
+        manageBtn.click()
+      })
+      assert.equal(currentParams['drawer'], 'shortcuts')
+      assert.ok(
+        mounted.container.querySelector('[data-testid="terminal-keybinding-manager-drawer"]') !==
+          null,
+      )
+
+      // 4. MobileToolbarManagerDrawer opens via useScreenDrawer (`drawer=toolbar`)
+      const toolbarMgrBtn = mounted.container.querySelector(
+        'button[aria-label="Customize Toolbar"]',
+      ) as HTMLButtonElement | null
+      assert.ok(toolbarMgrBtn !== null)
+      await act(async () => {
+        toolbarMgrBtn.click()
+      })
+      assert.equal(currentParams['drawer'], 'toolbar')
+      assert.ok(
+        mounted.container.querySelector('[data-testid="terminal-toolbar-manager-drawer"]') !==
+          null,
+      )
+
+      // 5. UrlExtractorDrawer opens from viewport Links button
+      const linksBtn = mounted.container.querySelector(
+        'button[aria-label="Links"]',
+      ) as HTMLButtonElement | null
+      assert.ok(linksBtn !== null)
+      await act(async () => {
+        linksBtn.click()
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-url-drawer"]') !== null)
+      assert.ok(paramPatches.some((p) => p['drawer'] === 'shortcuts'))
+      assert.ok(paramPatches.some((p) => p['drawer'] === 'toolbar'))
     } finally {
       await mounted.unmount()
     }

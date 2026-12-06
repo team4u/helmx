@@ -14,6 +14,7 @@
  *   mobile viewport pan while mobile soft keyboard is open (`fitFrozen`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
+import './terminal-input.css'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ContextReference } from '@helmx/protocol/browser'
 import {
@@ -68,7 +69,14 @@ import {
   isDesktopNotificationSupported,
   type ExtractedTerminalUrl,
 } from './clipboard-links.ts'
+import { TERMINAL_INPUT_COPY } from './keybindings.ts'
 import { MobileControls } from './MobileControls.tsx'
+import { SendBox } from './SendBox.tsx'
+import {
+  DesktopShortcutPopover,
+  KeybindingManagerDrawer,
+  MobileToolbarManagerDrawer,
+} from './ShortcutDrawers.tsx'
 import { UrlExtractorDrawer } from './UrlExtractorDrawer.tsx'
 
 export interface TextSelectionOverlayProps {
@@ -219,6 +227,8 @@ export interface TerminalViewportProps {
   onRequestClose?: () => void
   onSplitChanges?: () => void
   onOpenFullScreen?: () => void
+  onOpenShortcutManager?: () => void
+  onOpenToolbarManager?: () => void
   /** Injectable test overrides for WS client & xterm constructors. */
   wsOptionsOverride?: Partial<TerminalWsClientOptions>
   xtermCtors?: XtermAddonConstructors
@@ -234,6 +244,8 @@ export function TerminalViewport({
   onRequestClose,
   onSplitChanges,
   onOpenFullScreen,
+  onOpenShortcutManager,
+  onOpenToolbarManager,
   wsOptionsOverride,
   xtermCtors,
 }: TerminalViewportProps): ReactNode {
@@ -280,6 +292,11 @@ export function TerminalViewport({
   const [extractedUrls, setExtractedUrls] = useState<ExtractedTerminalUrl[]>([])
   const [copiedNotice, setCopiedNotice] = useState(false)
   const [ctrlLatched, setCtrlLatched] = useState(false)
+  const [desktopSendBoxOpen, setDesktopSendBoxOpen] = useState(false)
+  const [mobileKeyboardOpen, setMobileKeyboardOpen] = useState(false)
+  const [mobilePanelLocked, setMobilePanelLocked] = useState(false)
+  const [localShortcutDrawerOpen, setLocalShortcutDrawerOpen] = useState(false)
+  const [localToolbarDrawerOpen, setLocalToolbarDrawerOpen] = useState(false)
 
   const stageRef = useRef<HTMLDivElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -520,18 +537,20 @@ export function TerminalViewport({
     managerRef.current?.setCopyOnSelectEnabled(copyOnSelect)
   }, [copyOnSelect])
 
-  // Sync mobile visualViewport height, fit freeze, and GPU pan while soft keyboard is open.
+  // Sync mobile visualViewport height state when OS soft keyboard opens/closes.
   useEffect(() => {
     const el = stageRef.current
     if (!el) return
     return attachVisualViewportSync(el, ({ keyboardOpen }) => {
-      managerRef.current?.setFitFrozen(keyboardOpen)
-      panControllerRef.current?.setActive(keyboardOpen)
-      if (!keyboardOpen) {
-        managerRef.current?.scheduleFit(false)
-      }
+      setMobileKeyboardOpen(keyboardOpen)
     })
   }, [])
+
+  // Coordinate FitAddon freeze and GPU viewport pan across OS soft keyboard, mobile panels, and select mode.
+  useEffect(() => {
+    managerRef.current?.setFitFrozen(mobilePanelLocked || selectMode || mobileKeyboardOpen)
+    panControllerRef.current?.setActive(mobileKeyboardOpen || mobilePanelLocked)
+  }, [mobilePanelLocked, selectMode, mobileKeyboardOpen, terminal.id, compact])
 
   // Fire opt-in desktop notifications on background attention / unread done transitions.
   const prevSignalRef = useRef<{ kind: string; unread: boolean }>({
@@ -690,6 +709,18 @@ export function TerminalViewport({
     wsClientRef.current?.sendData(seq)
   }, [])
 
+  const getXterm = useCallback(() => managerRef.current?.getTerminal() ?? null, [])
+
+  const handleOpenShortcutManager = useCallback((): void => {
+    if (onOpenShortcutManager) onOpenShortcutManager()
+    else setLocalShortcutDrawerOpen(true)
+  }, [onOpenShortcutManager])
+
+  const handleOpenToolbarManager = useCallback((): void => {
+    if (onOpenToolbarManager) onOpenToolbarManager()
+    else setLocalToolbarDrawerOpen(true)
+  }, [onOpenToolbarManager])
+
   const inputLocked =
     connectionPhase === 'reconnecting' ||
     connectionPhase === 'connecting' ||
@@ -770,6 +801,21 @@ export function TerminalViewport({
             label={`${t(TERMINAL_COPY.fontSize)} +`}
             disabled={fontSize >= TERMINAL_MAX_FONT_SIZE}
             onClick={() => handleAdjustFontSize(1)}
+          />
+          <IconButton
+            variant={desktopSendBoxOpen ? 'secondary' : 'ghost'}
+            size="sm"
+            icon="message-square"
+            active={desktopSendBoxOpen}
+            aria-pressed={desktopSendBoxOpen}
+            label={t(TERMINAL_INPUT_COPY.toggleSendBox)}
+            data-testid="terminal-desktop-sendbox-toggle"
+            onClick={() => setDesktopSendBoxOpen((prev) => !prev)}
+          />
+          <DesktopShortcutPopover
+            disabled={inputLocked}
+            onSendSequence={handleSendMobileSequence}
+            onOpenManager={handleOpenShortcutManager}
           />
           <IconButton
             variant={searchOpen ? 'secondary' : 'ghost'}
@@ -995,14 +1041,36 @@ export function TerminalViewport({
         ) : null}
       </div>
 
+      {/* Desktop collapsible quick-input SendBox with @ workspace file completion */}
+      {desktopSendBoxOpen ? (
+        <SendBox
+          mode="desktop"
+          terminalId={terminal.id}
+          disabled={inputLocked}
+          getXterm={getXterm}
+          onSendSequence={handleSendMobileSequence}
+          onClose={() => {
+            setDesktopSendBoxOpen(false)
+            managerRef.current?.focus()
+          }}
+          autoFocus
+        />
+      ) : null}
+
       {/* Ergonomic mobile keybar & optional built-in virtual keyboard */}
       <MobileControls
         disabled={inputLocked}
+        terminalId={terminal.id}
         ctrlLatched={ctrlLatched}
         onCtrlLatchedChange={setCtrlLatched}
+        getXterm={getXterm}
+        onPanelOpenChange={setMobilePanelLocked}
         onSendSequence={handleSendMobileSequence}
         onScrollBottom={() => managerRef.current?.scrollToBottom()}
         onOpenSelectMode={handleOpenSelectMode}
+        onOpenShortcutManager={handleOpenShortcutManager}
+        onOpenToolbarManager={handleOpenToolbarManager}
+        inlineDrawer={inlineDrawer}
       />
 
       {/* Right-side URL Extractor DetailDrawer */}
@@ -1014,6 +1082,22 @@ export function TerminalViewport({
         onClose={() => setUrlDrawerOpen(false)}
         onRefresh={() => setExtractedUrls(managerRef.current?.extractUrls() ?? [])}
       />
+
+      {!onOpenShortcutManager && localShortcutDrawerOpen ? (
+        <KeybindingManagerDrawer
+          open={localShortcutDrawerOpen}
+          inline={inlineDrawer}
+          onClose={() => setLocalShortcutDrawerOpen(false)}
+        />
+      ) : null}
+
+      {!onOpenToolbarManager && localToolbarDrawerOpen ? (
+        <MobileToolbarManagerDrawer
+          open={localToolbarDrawerOpen}
+          inline={inlineDrawer}
+          onClose={() => setLocalToolbarDrawerOpen(false)}
+        />
+      ) : null}
     </div>
   )
 }

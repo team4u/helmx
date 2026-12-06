@@ -61,6 +61,8 @@ export interface MobileControlsProps {
   /** Optional external drawer triggers; falls back to built-in `<DetailDrawer>` managers if omitted. */
   onOpenShortcutManager?: () => void
   onOpenToolbarManager?: () => void
+  /** Render fallback drawers inline (SSR / Happy-DOM tests). */
+  inlineDrawer?: boolean
 }
 
 const REPEAT_DELAY_MS = 350
@@ -186,6 +188,7 @@ export function MobileControls({
   onPanelOpenChange,
   onOpenShortcutManager,
   onOpenToolbarManager,
+  inlineDrawer,
 }: MobileControlsProps): ReactNode {
   const t = usePluginTranslator()
   const rawPrefs = usePluginDoc(TERMINAL_PREFERENCES_DOC)
@@ -537,6 +540,7 @@ export function MobileControls({
       {!onOpenShortcutManager && fallbackShortcutDrawerOpen ? (
         <KeybindingManagerDrawer
           open={fallbackShortcutDrawerOpen}
+          inline={inlineDrawer}
           onClose={() => setFallbackShortcutDrawerOpen(false)}
         />
       ) : null}
@@ -544,6 +548,7 @@ export function MobileControls({
       {!onOpenToolbarManager && fallbackToolbarDrawerOpen ? (
         <MobileToolbarManagerDrawer
           open={fallbackToolbarDrawerOpen}
+          inline={inlineDrawer}
           onClose={() => setFallbackToolbarDrawerOpen(false)}
         />
       ) : null}

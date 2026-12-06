@@ -5,16 +5,25 @@
 ## 为什么好用 / 适用场景
 
 - **零原生依赖、免 SSH 直连远端节点**：复用 EnvFabric 专用子进程双向管道通道（`openPipeProcess` / `/ws/node-pipe`），`@helmx/node` 维持零 C++ 编译（仅 `birpc` + `ws` 两个纯 JS 依赖），关闭浏览器、Hub 重启甚至 `@helmx/node` 自升级期间，节点上的 `tmux` pane 业务进程与 PTY 持续运行。
-- **三轴正交状态模型与注意力角标**：将客观进程态（`processState`）、带来源与置信度的观测信号（`agentSignal`）与用户未读态（`unreadAttention`）彻底拆分，经极轻量全局 `summary` 文档驱动左侧 Activity Rail 角标；点开终端只清未读，不篡改等待人工确认的 `needs_attention` 态。
-- **与 Helmx 编排和工作台深度融合**：既可在顶层标签与 Helmx 对话、`builtin:changes` 原生左右分屏，也可在对话右侧工作台一键就地拉起、通过 `@` 注入脱敏后的终端输出上下文、在 `Mod+K` 秒搜并跳转待确认终端，或交由主力助理与 `builtin:workflow` 经五端平权 `ctx.action` 编排与交接。
+- **证据化状态引擎与冷静状态灯**：将客观进程态（`processState`）、带来源与置信度的观测信号（`agentSignal`）与用户未读态（`unreadAttention`）彻底拆分，面向 `agy`、`claude`、`codex` 与通用 Shell 构建分层证据化状态机；前端 100% 对齐 Conversation 状态灯语义（空闲/未知/已读退出零绿灯、零「运行中」噪声胶囊），同步透传至顶层 `WorkspaceTabBar`、`TabStrip`、侧栏、节点槽位与 Activity Rail 角标；点开终端只清未读，不篡改等待人工确认的 `needs_attention` 态。
+- **跨设备高效输入与可编程宏**：服务端持久化同步 `preferences`（多步快捷键宏与移动端工具栏编排，内置 Agent 常用宏），桌面端提供可固定浮窗快捷宏面板与可折叠 `SendBox`（支持 `@` 工作区文件补全、ESC/`0x9b` 消毒、40ms 提交延迟与仅插入模式），移动端提供严格四态互斥底部面板与 xterm 隐藏输入框硬锁。
+- **与 Helmx 编排和工作台深度融合**：既可在顶层标签与 Helmx 对话、`builtin:changes` 原生左右分屏，也可在对话右侧工作台一键就地拉起、在链接抽屉中对远端 `localhost` 端口一键联动 `builtin:port-forward`、通过 `@` 注入脱敏后的终端输出上下文、在 `Mod+K` 秒搜并跳转待确认终端，或交由主力助理与 `builtin:workflow` 经五端平权 `ctx.action` 编排与交接。
 
 ## 快速上手
 
 ### 1. Web 桌面与移动端使用
 
 1. 点击左侧 Activity Rail 的「**终端**」（路由 `#/views/builtin:terminal/workspace`），或按 `Mod+K` 执行「**新建终端**」，也可在「节点管理」节点详情页或对话右侧工作台的「**终端**」面板一键新建。
-2. 选择目标计算节点、工作目录（内置跨节点 `<DirectoryInput>` 浏览）与 Preset（自动探测节点 `tmux >= 3.0` 能力及 `agy` / `claude` / `codex` 等二进制可用性），创建后即进入实时终端视图。
-3. 移动端自带底部人体工学快捷按键条（`Esc`、`Tab`、`Ctrl`、`Ctrl+C`、方向键、`Enter`）、可选内置自绘软键盘，以及一键呼出的纯文本自由选区层（支持系统划选、复制与「问 Helmx」）。
+2. 在右侧 `<DetailDrawer>` 中选择目标计算节点、工作目录（内置跨节点 `<DirectoryInput>` 浏览）、Preset（自动探测节点 `tmux >= 3.0` 能力及 `agy` / `claude` / `codex` 等二进制可用性）以及可选 **CLI 启动模型**（如 `agy` 自动经 `preset_models` 实时探测 `agy models` 并带 120s 缓存与推荐静态列表回退，支持自定义模型 ID 与强制刷新），创建后即进入实时终端视图。
+3. **桌面与平板工作流**：
+   - **快捷宏面板与抽屉**：点击视口工具栏的「快捷宏」按钮打开 `@helmx/ui` `<Popover>` 一键触发多步宏（支持固定为视口内 Quiet Surface 浮窗），点击「管理」打开右侧 `<DetailDrawer>`（`drawer=shortcuts`）录制按键组合、编排 `key` / `text` / `delay` / `raw` 多步序列并实时保存至服务端 `preferences`。
+   - **快捷输入 `SendBox`**：点击视口工具栏的「快捷输入」按钮在终端底部展开 `<SendBox>`，支持多行编辑、输入 `@` 自动补全当前终端工作区文件（调用 `list_workspace_files`）、`Insert` 仅插入不回车、以及经 bracketed-paste 消毒与 `40ms` 提交延迟的稳健发送。
+   - **完整剪贴板套件**：支持拖选超过 `4px` 自动复制并给出短暂「已复制」提示（可在插件设置开关）、智能 `Ctrl/Cmd+C`（有选区复制，无选区发送 `SIGINT`）、`Ctrl+Shift+C/V`、有选区右键即复制、OSC 52 只写复制（`1 MiB` 上限，拒绝 `?` 读取探测）以及非 HTTPS 局域网下的 `execCommand` 回退（严格恢复原焦点）。
+   - **终端链接提取与一键端口转发**：点击「提取链接」打开右侧 `<DetailDrawer>`（`UrlExtractorDrawer`），自动拼接被终端宽度软折行的多行 URL 并按最新优先去重；在远端节点识别到 `localhost` / `127.0.0.1` / `0.0.0.0` 端口且 `builtin:port-forward` 已启用时，提供「一键端口转发」直通本地。
+   - **增强搜索与可选桌面通知**：支持 `Ctrl/Cmd+Shift+F` 或按钮呼出内置搜索栏（显示 `当前 / 总数` 匹配计数、区分大小写 `Aa`、正则 `.*` 与正则错误提示）；桌面通知默认关闭，仅在用户主动点击铃铛按钮后才请求浏览器 `Notification` 权限，并在终端后台进入 `needs_attention` / 未读完成 / 收到 OSC 9/777/99 或 BEL 时提醒。
+4. **移动端工作流**：
+   - **四态互斥底部输入体系**：底部工具栏按服务端同步的 `mobileToolbarIds` 渲染常用键与自定义宏（点击设置打开 `drawer=toolbar` 抽屉拖拽/上下调序），并与 `SendBox`、内置三布局虚拟键盘（QWERTY / 符号 / F1–F12 功能键，含三态 Shift 与按键预览气泡）、2 列快捷宏面板保持严格四态互斥（`'none' | 'sendbox' | 'virtual-keyboard' | 'shortcut-deck'`）。
+   - **xterm 隐藏输入框硬锁与 GPU 视口平移**：打开内置虚拟键盘或快捷宏面板时硬锁 `.xterm-helper-textarea` 防止与系统输入法抢焦点；弹出系统软键盘或内置底部面板时冻结 `FitAddon`（绝不压缩远端 `tmux` 行数）并启用 GPU `translate3d` 平滑平移，同时支持单指惯性滚屏、380ms 长按呼出纯文本自由选区层与双指捏合缩放字号。
 
 ### 2. CLI 与受管技能
 
@@ -22,8 +31,11 @@
 # 探测节点 tmux 能力与已安装 CLI Preset
 helmx terminal probe --node-id local --json
 
-# 在远端节点工作区创建一个 agy 持久终端（带 requestId 防重试重复创建）
-helmx terminal create --node-id gpu-01 --cwd /workspace/app --preset-id agy --request-id term-app-1
+# 探测 agy 预设在目标节点上的可用 CLI 模型（带 120s 缓存，可加 --refresh 强制重探）
+helmx terminal preset-models --preset-id agy --node-id gpu-01 --json
+
+# 在远端节点工作区创建一个指定模型的 agy 持久终端（带 requestId 防重试重复创建）
+helmx terminal create --node-id gpu-01 --cwd /workspace/app --preset-id agy --model gemini-3-pro --request-id term-app-1
 
 # 查看全部终端与三轴运行状态
 helmx terminal list --json
@@ -37,6 +49,13 @@ helmx terminal wait --id <termId> --timeout-ms 60000
 # 读取终端近期回滚（节点在线直读 live_tmux；离线明确返回 cached_tail；全量经 SecretStash 脱敏）
 helmx terminal read --id <termId> --lines 120
 
+# 按关键词检索终端工作区文件（与 SendBox @ 补全同源）
+helmx terminal workspace-files --id <termId> --query actor --limit 15 --json
+
+# 读取或保存服务端同步的快捷宏与移动端工具栏偏好
+helmx terminal preferences --json
+helmx terminal preferences-save --mobile-toolbar-ids '["esc","tab","ctrl","ctrl-c","up","down","enter"]'
+
 # 关闭终端并销毁隔离 tmux 会话（节点离线则写入 closing 墓碑待重连补杀）
 helmx terminal close --id <termId>
 ```
@@ -49,31 +68,35 @@ helmx terminal close --id <termId>
 
 - **实例级 Socket 隔离**：插件私有持久化文档 `identity` 生成 12 位 hex `ownerId`，所有 `tmux` 命令统一加 `-L helmx-<ownerId> -f /dev/null`，建会话即原子开启 `remain-on-exit on` 并打标 `@helmx_owner` 与 `@helmx_term_id`；`reconcile()` 严格校验归属后接管或清理离线 `closing` 墓碑，绝不触碰异主或未知会话。
 - **Hub 单例扇出与诚实水合**：每活跃终端在 Hub 仅维持 1 条 `detachable: true` 的 `tmux -C` 控制管道，按原始字节 `0x0A` 切行解码 `%output` 八进制转义（跨块多字节 UTF-8 零撕裂），向在线浏览器按独立 `512 KiB` 背压扇出；连接/重连时以 `{ type: 'reset' }` + `capture-pane` 快照 + `256 KiB` 有界水合队列同步可见画面，序号失步自动重水合，顶栏亦提供「刷新画面」手动重绘入口。
+- **公开 API WebGL 租约与主题隔离**：全页仅允许当前可见活跃终端持有单份 WebGL 纹理上下文，后台标签或 `<Activity mode="hidden">` 立即释放并阻断 `0x0` `ResizeObserver` 误缩放；主题切换与上下文恢复完全基于 xterm 公开 `clearTextureAtlas()` 与 `±3` RGB 微偏移实现纹理隔离（零 `_core` 私有属性侵入）。
 - **节点升级协同**：`detachable: true` 管道不计入 EnvFabric 阻塞管道计数，节点 `draining` 排空时主动摘除控制管道放行升级（不杀独立进程组的 `tmux` pane 进程）；仅当存在最近 `30s` 内有真实人类交互的活跃查看终端或未结单 `wait` 时，`nodeBusyReason` 才会推迟自动升级。
 
-### 2. 声明式 Preset 与命令/权限安全
+### 2. 声明式 Preset、CLI 模型探测与权限安全
 
-- 内置 `shell`、`agy`、`claude`、`codex` 四个预设，支持零代码增删改或覆写（上限 `50` 条）。
-- 严格纯 argv 传参（绝不拼 `sh -c`），禁用 `HELMX_TOKEN`、`HELMX_EXECUTION_SCOPE`、`HELMX_TERMINAL_ID`、`HELMX_TMUX_SOCKET`、`LD_PRELOAD`、`LD_LIBRARY_PATH`、`DYLD_INSERT_LIBRARIES` 等保留环境变量；创建时仅注入 `HELMX_TERMINAL_ID` 与 `HELMX_TMUX_SOCKET`。
+- 内置 `shell`、`agy`、`claude`、`codex` 四个预设（支持 `modelFlag`、`defaultModel` 与静态推荐 `models`），支持零代码增删改或覆写（上限 `50` 条）。
+- **`preset_models` 实时探测与回退**：对 `agy` 预设按 `(nodeId, presetId)` 带 `120s` TTL 缓存执行纯 argv `agy models` 探测并解析可用模型列表；探测失败、超时或节点离线时诚实返回 `probed: false`、`probeReason` 及静态推荐列表，绝不伪造实时结果。
+- 严格纯 argv 传参（绝不拼 `sh -c`），模型参数严格校验 `MODEL_ID_PATTERN` 防止选项注入，禁用 `HELMX_TOKEN`、`HELMX_EXECUTION_SCOPE`、`HELMX_TERMINAL_ID`、`HELMX_TMUX_SOCKET`、`LD_PRELOAD`、`LD_LIBRARY_PATH`、`DYLD_INSERT_LIBRARIES` 等保留环境变量；创建时仅注入 `HELMX_TERMINAL_ID` 与 `HELMX_TMUX_SOCKET`。
 - **资源绑定 WS Ticket + `Origin` 强校验**：浏览器通过 Bearer 鉴权的 `POST /api/plugins/builtin%3Aterminal/channels/attach/ticket` 换取绑定 `{ terminalId }` 的 `10s` 单次 Ticket，`/ws/plugins/builtin%3Aterminal/attach` 在 `upgrade` 阶段拒绝 `Origin: null` 与跨站第三方源（`403`），首帧纯 Ticket 认证严禁篡改授权目标。
-- **`Profile.restrictToCwd` 与 Plan Mode**：受限会话调用 `create` / `list` / `read` / `send` / `wait` / `restart` / `rename` / `close` / `probe_node` 全链路校验同节点与词法/规范工作目录边界（越界报 `403 path_outside_workspace`）且禁止任意非预设命令覆写；Plan Mode 自动拦截全部非幂等写动作。
+- **`Profile.restrictToCwd` 与 Plan Mode**：受限会话调用 `create` / `list` / `read` / `send` / `wait` / `restart` / `rename` / `close` / `probe_node` / `list_workspace_files` 全链路校验同节点与词法/规范工作目录边界（越界报 `403 path_outside_workspace`）且禁止任意非预设命令覆写；Plan Mode 自动拦截全部非幂等写动作。
 - **平台边界**：原生 `win32` 节点显式返回 `400 terminal_platform_unsupported`；Windows 浏览器或 Windows Hub 连接 POSIX 远端节点完全正常可用。
 
-### 3. 三轴状态与数据面脱敏
+### 3. 证据化三轴状态引擎与数据面脱敏
 
 - **`processState`**：`'starting' | 'running' | 'exited' | 'offline' | 'error'`。
-- **`agentSignal`**：`{ kind: 'unknown' | 'working' | 'needs_attention' | 'idle_hint', source: 'none' | 'hook' | 'osc_bell' | 'tmux_meta' | 'output_heuristic', confidence: 'high' | 'medium' | 'low', summary?, updatedAt }`。支持本机 Hook `tmux -L "$HELMX_TMUX_SOCKET" set-option -p @helmx_state "<kind>[:<summary>]"`、OSC 9/777/99 + BEL 与 `3s` 静默启发式（诚实声明本机同 OS 用户 socket 信号为非安全隔离边界的协作提示）。
+- **`agentSignal`**：`{ kind: 'unknown' | 'working' | 'needs_attention' | 'idle_hint', source: 'none' | 'hook' | 'osc_bell' | 'tmux_meta' | 'output_heuristic', confidence: 'high' | 'medium' | 'low', summary?, updatedAt }`。
+  - **多源分层证据**：① 最高优先级显式 Hook（`tmux -L "$HELMX_TMUX_SOCKET" set-option -p @helmx_state "<kind>[:<summary>]"`）；② OSC 9/777/99 与 BEL（结合输入/输出上下文防光标噪声误报）；③ `tmux` 前台进程元数据（`pane_current_command` 精确区分空闲 Shell 与执行中的命令，以及 `agy`/`claude`/`codex` 等 Agent 进程）；④ 带可见行窗口与去抖的 `agy`/`claude`/`codex` 专属 TUI 特征检测（精准区分思考/执行动画、等待审批/确认提示与空闲输入提示，屏蔽单纯回车回显或时钟刷新误触发）。
+  - **顶层标签与多处视图一致**：通过 `@helmx/ui` `<Screen tabStatusTone tabStatusLabel>` 通用状态灯协议将同一套 `resolveTerminalStatusPresentation` 映射同步到 `WorkspaceTabBar`、`TabStrip`、侧栏、节点详情与视口顶栏。
 - **`SecretStash` 脱敏**：所有 `ctx.action` 出参、`@` 上下文解析（`HELMX_CONTEXT_RESOLVER_CAPABILITY_ID`）、`Mod+K` 搜索结果与 `ctx.doc` 强制脱敏；浏览器交互 WS 二进制流面向人类原样直通。
 
 ## 动作、通道与 CLI 速查
 
-本插件不注册模型工具，共暴露 **13 个**公开 `ctx.action`（均设 `visibility: 'public'`、`exposeToPrompt: false`）与 **1 条**交互式 WS 通道 `attach`：
+本插件不注册模型工具，共暴露 **17 个**公开 `ctx.action`（均设 `visibility: 'public'`、`exposeToPrompt: false`）与 **1 条**交互式 WS 通道 `attach`：
 
 | 动作 | CLI 命令 | 幂等 | 说明 |
 | :--- | :--- | :---: | :--- |
 | `list` | `helmx terminal list` | 是 | 列出全部受管终端及三轴运行态、`nodeOnline` |
 | `probe_node` | `helmx terminal probe --node-id <id>` | 是 | 探测目标节点平台支持、`tmux` 能力与已安装 Preset |
-| `create` | `helmx terminal create --node-id <id> --cwd <dir>` | 否 | 创建持久终端；支持 `--preset-id`、`--title`、`--command`、`--args`、`--env`、`--request-id` 去重 |
+| `create` | `helmx terminal create --node-id <id> --cwd <dir>` | 否 | 创建持久终端；支持 `--preset-id`、`--model`、`--title`、`--command`、`--args`、`--env`、`--request-id` 去重 |
 | `read` | `helmx terminal read --id <id> [--lines <n>] [--ansi]` | 是 | 读取回滚（默认 `120`、上限 `500` 行；在线 `live_tmux`，离线 `cached_tail`；全量脱敏） |
 | `send` | `helmx terminal send --id <id> [--text <s>] [--enter] [--keys <json>]` | 否 | 发送字面文本（`<= 64 KiB`）与白名单具名按键；支持 `requestId` 去重与 `expectedGeneration` CAS |
 | `wait` | `helmx terminal wait --id <id> [--targets <json>] [--timeout-ms <n>]` | 是 | 等待 `needs_attention` / `idle_hint` / `exited` / `offline`（默认 `60s`、上限 `300s`，响应取消信号） |
@@ -81,27 +104,32 @@ helmx terminal close --id <termId>
 | `rename` | `helmx terminal rename --id <id> --title <str>` | 否 | 修改终端标题（`1..120` 可打印字符） |
 | `close` | `helmx terminal close --id <id>` | 否 | 销毁远端 `tmux` 会话并移除记录（离线写 `closing` 墓碑） |
 | `presets_list` | `helmx terminal presets` | 是 | 列出全部生效的内置与自定义 Preset |
-| `preset_save` | `helmx terminal preset-save --id <id> --name <name>` | 否 | 新增或覆写声明式 CLI Preset |
+| `preset_save` | `helmx terminal preset-save --id <id> --name <name>` | 否 | 新增或覆写声明式 CLI Preset（支持 `modelFlag`、`defaultModel`） |
 | `preset_delete` | `helmx terminal preset-delete --id <id>` | 否 | 删除自定义 Preset 或重置内置 Preset 覆写 |
+| `preset_models` | `helmx terminal preset-models --preset-id <id> [--node-id <id>] [--refresh]` | 是 | 列出指定 Preset 的静态推荐模型与节点实时 CLI 探测模型（`agy models`，120s 缓存） |
+| `list_workspace_files` | `helmx terminal workspace-files --id <id> [--query <q>] [--limit <n>]` | 是 | 检索终端工作目录内的文件候选（驱动 `SendBox` `@` 补全，受 `restrictToCwd` 守卫） |
+| `preferences_get` | `helmx terminal preferences` | 是 | 获取服务端同步的快捷宏（`keybindings`）与移动端工具栏编排（`mobileToolbarIds`） |
+| `preferences_save` | `helmx terminal preferences-save [--keybindings <json>] [--mobile-toolbar-ids <json>]` | 否 | 校验并保存服务端同步的快捷宏与移动端工具栏偏好（跨设备实时同步） |
 | `complete_terminals` | `helmx terminal complete` | 是 | 返回 `@` 补全器结构化 `ContextReference` 候选项 |
 
 ## 存储与停用语义
 
-- **分层存储**：`identity`（私有持久化 `ownerId`）、`sessions`（公开持久化终端目录，上限 `100`）、`presets`（公开持久化预设覆写，上限 `50`）、`summary`（瞬态轻量公开文档，仅含角标 3 标量与每终端 5 项离散状态，零高频时间戳）。
+- **分层存储**：`identity`（私有持久化 `ownerId`）、`sessions`（公开持久化终端目录，上限 `100`）、`presets`（公开持久化预设覆写，上限 `50`）、`preferences`（公开持久化快捷宏与移动端工具栏偏好，含内置 Agent 默认宏）、`summary`（瞬态轻量公开文档，仅含角标 3 标量与每终端 5 项离散状态，零高频时间戳）。
+- **设备本地视图态**：字号、侧栏折叠、划词自动复制、可选桌面通知开关与移动端当前展开的底部面板均经 `@helmx/ui` `usePersistedState` 按 `local`/`session` 分层管理，严禁直读写裸 `localStorage`。
 - **两段式停用**：存在 `open` 终端、活跃浏览器 WS 连接或进行中的 `wait` 时，停用插件被 `inUse()` 拦下报 `409 plugin_in_use`；使用 `--force` 停用时，插件按确定性 5 步释放资源（中止 `wait` -> 撤销 Ticket 并以 `4009 plugin_stopped` 断开 WS -> 仅关闭 `tmux -C` 客户端管道，**绝不杀节点 `tmux` Server** -> 清理定时器与事件监听 -> 落盘文档）。停用后界面入口、动作、CLI 与受管技能 `terminal` 即时消失；重新启用后 `reconcile()` 无损接回存量 `tmux` 会话。
 
 ## 源码与测试入口
 
 | 模块 | 路径 |
 | :--- | :--- |
-| 插件入口、通道、动作、搜索与上下文解析 | `packages/plugins/src/terminal.ts` |
-| 契约、常量与 13 动作 JSON Schema | `packages/plugins/src/terminal/contracts.ts` |
-| 单例 Actor 与 Manager | `packages/plugins/src/terminal/actor.ts` |
+| 插件入口、通道、17 动作、搜索与上下文解析 | `packages/plugins/src/terminal.ts` |
+| 契约、常量与 17 动作 JSON Schema | `packages/plugins/src/terminal/contracts.ts` |
+| 单例 Actor、Manager 与模型探测缓存 | `packages/plugins/src/terminal/actor.ts` |
 | `tmux -C` 字节级协议解析与纯 argv 命令构建 | `packages/plugins/src/terminal/tmux-protocol.ts`、`tmux-commands.ts` |
-| 三轴状态机、尾窗缓冲与 Preset/路径守卫 | `packages/plugins/src/terminal/state-machine.ts`、`ring-buffer.ts`、`presets.ts` |
+| 证据化三轴状态机、尾窗缓冲与 Preset/偏好/路径守卫 | `packages/plugins/src/terminal/state-machine.ts`、`ring-buffer.ts`、`presets.ts` |
 | 受管技能资产 | `packages/plugins/src/terminal/skill/SKILL.md` |
-| 桌面/移动端前端组件（`@xterm/*` 预编译隔离） | `packages/plugins/src/terminal/client/` |
-| 测试 | `packages/plugins/test/terminal-core.test.ts`、`packages/plugins/test/terminal-client.test.tsx`、`packages/hub/test/terminal-e2e.integration.test.ts` |
+| 桌面/移动端前端组件（视口、宏/SendBox/虚拟键盘/抽屉/剪贴板链接） | `packages/plugins/src/terminal/client/` |
+| 测试 | `packages/plugins/test/terminal-core.test.ts`、`packages/plugins/test/terminal-client.test.tsx`、`packages/plugins/test/terminal-shortcuts-mobile.test.tsx`、`packages/hub/test/terminal-e2e.integration.test.ts` |
 
 ## 相关文档
 

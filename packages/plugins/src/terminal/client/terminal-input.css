@@ -318,6 +318,10 @@
   -webkit-user-select: none;
 }
 
+.term-viewport-root .term-shortcut-pinned-panel {
+  top: calc(36px + var(--space-2));
+}
+
 .term-shortcut-header-actions {
   display: flex;
   align-items: center;

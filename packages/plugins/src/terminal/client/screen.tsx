@@ -41,6 +41,7 @@ import {
   usePluginLocale,
   usePluginTranslator,
   usePlugins,
+  useScreenDrawer,
   useScreenParams,
 } from '@helmx/plugin-client'
 import {
@@ -68,6 +69,7 @@ import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
 import { TerminalViewport } from './TerminalViewport.tsx'
 import { CreateTerminalDrawer, PresetManagerDrawer } from './TerminalDrawers.tsx'
+import { KeybindingManagerDrawer, MobileToolbarManagerDrawer } from './ShortcutDrawers.tsx'
 
 export interface TerminalWorkspaceScreenProps extends Partial<ScreenProps> {
   inlineDrawer?: boolean
@@ -327,6 +329,14 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const [renameDraft, setRenameDraft] = useState('')
   const [renaming, setRenaming] = useState(false)
 
+  const managedDrawer = useScreenDrawer({
+    param: 'drawer',
+    hasItem: (id) => id === 'shortcuts' || id === 'toolbar',
+    ...(screenScope === null && props.setParams !== undefined
+      ? { scope: { params: props.params ?? {}, setParams: props.setParams } }
+      : {}),
+  })
+
   const [collapsedNodes, setCollapsedNodes] = usePersistedState<Record<string, boolean>>(
     'sidebar-collapsed-nodes',
     {},
@@ -355,13 +365,25 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     return map
   }, [nodes, t])
 
+  // Sync standalone deep-link ?drawer=shortcuts|toolbar when unhosted without setParams
+  const unhostedInitialDrawer =
+    screenScope === null && props.setParams === undefined ? params['drawer'] : undefined
+  useEffect(() => {
+    if (unhostedInitialDrawer === 'shortcuts' || unhostedInitialDrawer === 'toolbar') {
+      managedDrawer.openItem(unhostedInitialDrawer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unhostedInitialDrawer])
+
   // Sync deep-link query params (?create=1, ?presets=1, ?attention=next, ?node=...)
   useEffect(() => {
     if (params['create'] === '1') {
+      managedDrawer.close()
       setCreateDrawerNodeId(params['node'])
       setCreateDrawerOpen(true)
       updateParams({ create: undefined, node: undefined })
     } else if (params['presets'] === '1') {
+      managedDrawer.close()
       setPresetsDrawerOpen(true)
       updateParams({ presets: undefined })
     } else if (params['attention'] === 'next') {
@@ -495,6 +517,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       onRequestClose={(item) => setPendingCloseItem(item)}
       onOpenCreate={(nodeId) => {
         setSidebarPopoverOpen(false)
+        managedDrawer.close()
         setCreateDrawerNodeId(nodeId)
         setCreateDrawerOpen(true)
       }}
@@ -542,7 +565,10 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         variant="secondary"
         size="sm"
         icon="sliders"
-        onClick={() => setPresetsDrawerOpen(true)}
+        onClick={() => {
+          managedDrawer.close()
+          setPresetsDrawerOpen(true)
+        }}
       >
         <span className="pane-action-label">{t(TERMINAL_COPY.presets)}</span>
       </Button>
@@ -551,6 +577,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         size="sm"
         icon="plus"
         onClick={() => {
+          managedDrawer.close()
           setCreateDrawerNodeId(undefined)
           setCreateDrawerOpen(true)
         }}
@@ -580,9 +607,16 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           ? `${activeTerminal.nodeId} · ${activeTerminal.cwd}`
           : undefined
       }
-      {...(isMultiDocTerminalTab
-        ? buildTerminalTabMetaProps(activeStatus?.tone ?? null, activeStatus?.tooltip)
-        : {})}
+      tabStatusTone={
+        isMultiDocTerminalTab
+          ? buildTerminalTabMetaProps(activeStatus?.tone ?? null, activeStatus?.tooltip).tabStatusTone
+          : undefined
+      }
+      tabStatusLabel={
+        isMultiDocTerminalTab
+          ? buildTerminalTabMetaProps(activeStatus?.tone ?? null, activeStatus?.tooltip).tabStatusLabel
+          : undefined
+      }
       actions={topbarActions}
     >
       <div className="term-workspace">
@@ -616,6 +650,16 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
                       ctx.openSplitScreen(buildChangesSplitTarget(activeTerminal.conversationId))
                   : undefined
               }
+              onOpenShortcutManager={() => {
+                setCreateDrawerOpen(false)
+                setPresetsDrawerOpen(false)
+                managedDrawer.openItem('shortcuts')
+              }}
+              onOpenToolbarManager={() => {
+                setCreateDrawerOpen(false)
+                setPresetsDrawerOpen(false)
+                managedDrawer.openItem('toolbar')
+              }}
               wsOptionsOverride={props.wsOptionsOverride}
               xtermCtors={props.xtermCtors}
             />
@@ -679,6 +723,18 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           inline={props.inlineDrawer}
           presets={presets}
           onClose={() => setPresetsDrawerOpen(false)}
+        />
+
+        <KeybindingManagerDrawer
+          open={managedDrawer.itemId === 'shortcuts'}
+          inline={props.inlineDrawer}
+          onClose={() => managedDrawer.close()}
+        />
+
+        <MobileToolbarManagerDrawer
+          open={managedDrawer.itemId === 'toolbar'}
+          inline={props.inlineDrawer}
+          onClose={() => managedDrawer.close()}
         />
 
         <ConfirmDialog

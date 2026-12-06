@@ -918,18 +918,16 @@ export function resolveTerminalStatusPresentation(
 }
 
 /**
- * Prepares host workspace tab status metadata props for `<Screen>`.
- * TODO(integrator-2): remove cast once `ScreenProps` in `@helmx/ui` includes
- * `tabStatusTone?: StatusLightTone | null` and `tabStatusLabel?: string`.
+ * Prepares strongly-typed host workspace tab status metadata props for `<Screen>`.
  */
 export function buildTerminalTabMetaProps(
   tone: StatusLightTone | null,
   label: string | undefined,
-): Partial<UiScreenProps> {
+): Pick<UiScreenProps, 'tabStatusTone' | 'tabStatusLabel'> {
   return {
     tabStatusTone: tone,
     ...(label !== undefined && label !== '' ? { tabStatusLabel: label } : {}),
-  } as Partial<UiScreenProps>
+  }
 }
 
 /**

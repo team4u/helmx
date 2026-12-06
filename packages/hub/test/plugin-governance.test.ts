@@ -639,6 +639,8 @@ test('createHelmx 全部 21 个内置插件的只读契约投影完整暴露 pre
     assert.equal(terminalManifest.docs.find((d) => d.name === 'sessions')?.public, true)
     assert.equal(terminalManifest.docs.find((d) => d.name === 'presets')?.durable, true)
     assert.equal(terminalManifest.docs.find((d) => d.name === 'presets')?.public, true)
+    assert.equal(terminalManifest.docs.find((d) => d.name === 'preferences')?.durable, true)
+    assert.equal(terminalManifest.docs.find((d) => d.name === 'preferences')?.public, true)
     assert.equal(terminalManifest.docs.find((d) => d.name === 'summary')?.durable, false)
     assert.equal(terminalManifest.docs.find((d) => d.name === 'summary')?.public, true)
     assert.deepEqual(
@@ -648,7 +650,11 @@ test('createHelmx 全部 21 个内置插件的只读契约投影完整暴露 pre
         'complete_terminals',
         'create',
         'list',
+        'list_workspace_files',
+        'preferences_get',
+        'preferences_save',
         'preset_delete',
+        'preset_models',
         'preset_save',
         'presets_list',
         'probe_node',
@@ -669,6 +675,9 @@ test('createHelmx 全部 21 个内置插件的只读契约投影完整暴露 pre
     assert.equal(terminalManifest.actions.find((a) => a.id === 'read')?.idempotent, true)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'wait')?.idempotent, true)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'presets_list')?.idempotent, true)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'preset_models')?.idempotent, true)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'list_workspace_files')?.idempotent, true)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'preferences_get')?.idempotent, true)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'complete_terminals')?.idempotent, true)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'create')?.idempotent, false)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'send')?.idempotent, false)
@@ -677,6 +686,7 @@ test('createHelmx 全部 21 个内置插件的只读契约投影完整暴露 pre
     assert.equal(terminalManifest.actions.find((a) => a.id === 'close')?.idempotent, false)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'preset_save')?.idempotent, false)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'preset_delete')?.idempotent, false)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'preferences_save')?.idempotent, false)
     assert.equal(terminalManifest.ui.find((u) => u.surface === 'sidebar.item')?.spec.id, 'terminal')
     assert.equal(terminalManifest.ui.find((u) => u.surface === 'screen')?.spec.id, 'workspace')
     assert.equal(terminalManifest.ui.find((u) => u.surface === 'workbench.panel')?.spec.id, 'terminal')
