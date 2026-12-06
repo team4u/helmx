@@ -71,7 +71,6 @@ export interface NoteReaderPaneProps {
   onDownloadAsset?: (assetPath: string, filename?: string) => Promise<void>
   onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
   onStageRemoveAsset?: (assetPath: string) => void
-  registerEditorCleanup?: (cleanup: (() => void) | null) => void
   editorLoader?: MarkdownEditorLoader
 }
 
@@ -113,7 +112,6 @@ export function NoteReaderPane({
   onDownloadAsset,
   onUploadAsset,
   onStageRemoveAsset,
-  registerEditorCleanup,
   editorLoader,
 }: NoteReaderPaneProps): ReactNode {
   const t = usePluginTranslator()
@@ -298,7 +296,6 @@ export function NoteReaderPane({
             onDownloadAsset={onDownloadAsset}
             onUploadAsset={onUploadAsset}
             onStageRemoveAsset={onStageRemoveAsset}
-            registerEditorCleanup={registerEditorCleanup}
             editorLoader={editorLoader}
           />
         </div>

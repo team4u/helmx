@@ -6,7 +6,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { before, beforeEach, describe, test } from 'node:test'
 import * as React from 'react'
-import { Activity, act, useState } from 'react'
+import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type {
   CloseScreenOptions,
@@ -17,6 +17,7 @@ import type {
   PluginSummary,
 } from '@helmx/protocol/browser'
 import {
+  KeepAliveBoundary,
   ScreenHostContext,
   UiStateProvider,
   UiStateScope,
@@ -71,11 +72,13 @@ interface MultiDocHarnessOptions {
   editorLoader?: MarkdownEditorLoader
   autoSaveDelayMs?: number
   onAction: (actionId: string, input: Record<string, unknown>) => unknown
+  onFetchRoute?: (path: string, init?: RequestInit) => Promise<Response>
 }
 
 function createMultiDocHarness(options: MultiDocHarnessOptions) {
   const logs = {
     actions: [] as Array<{ actionId: string; input: Record<string, unknown> }>,
+    fetches: [] as Array<{ path: string; method: string }>,
     openScreens: [] as Array<{ target: string; options?: OpenScreenOptions }>,
     closeScreens: [] as Array<{ target: string; options?: CloseScreenOptions }>,
     splitScreens: [] as string[],
@@ -107,7 +110,11 @@ function createMultiDocHarness(options: MultiDocHarnessOptions) {
   }
   const docState = { hasValue: false, deleted: false, connected: true, value: undefined }
 
-  const fetchRoute = async (routePath: string): Promise<Response> => {
+  const fetchRoute = async (routePath: string, init?: RequestInit): Promise<Response> => {
+    logs.fetches.push({ path: routePath, method: (init?.method ?? 'GET').toUpperCase() })
+    if (options.onFetchRoute !== undefined) {
+      return options.onFetchRoute(routePath, init)
+    }
     throw new Error(`Unexpected fetchRoute: ${routePath}`)
   }
 
@@ -142,7 +149,7 @@ function createMultiDocHarness(options: MultiDocHarnessOptions) {
       logs.actions.push({ actionId, input: rec })
       return options.onAction(actionId, rec)
     },
-    fetchPluginRoute: (_pluginId, routePath) => fetchRoute(routePath),
+    fetchPluginRoute: (_pluginId, routePath, init) => fetchRoute(routePath, init),
     submitConversationInput: async () => {},
     openTarget: (target, opts) => {
       if (opts?.split === true) {
@@ -303,7 +310,7 @@ function createMultiDocHarness(options: MultiDocHarnessOptions) {
                   ScreenParamsContext.Provider,
                   { value: { isSplit: options.isSplit === true, params, setParams } },
                   options.wrapInActivity === true
-                    ? e(Activity, { mode: tabActive ? 'visible' : 'hidden', children: screenNode })
+                    ? e(KeepAliveBoundary, { active: tabActive, children: screenNode })
                     : screenNode,
                 ),
               ),
@@ -764,7 +771,7 @@ describe('notes-client-multidoc', () => {
       })
       assert.equal(harness.logs.tabMetaUpdates.at(-1)?.dirty, true, 'dirty edit must report tabDirty=true')
 
-      // 2b) When save succeeds, beforeClose flushes dirty edits, destroys editor, and returns true
+      // 2b) When save succeeds, beforeClose flushes dirty edits and returns true; host unmount destroys editor
       failSaveWithConflict = false
       let flushedCloseAllowed = false
       await act(async () => {
@@ -773,7 +780,8 @@ describe('notes-client-multidoc', () => {
       assert.equal(flushedCloseAllowed, true, 'savable dirty edit must flush cleanly and allow close')
       assert.ok(stageHost.querySelector('[role="alertdialog"]') === null)
       assert.equal(harness.logs.actions.filter((a) => a.actionId === 'save').length, 1)
-      assert.equal(editorCounters.destroys, 1, 'clean/flushed close must destroy editor before unmount')
+      mounted.unmount()
+      assert.equal(editorCounters.destroys, 1, 'host unmount after allowed close must destroy editor')
     } finally {
       mounted.unmount()
     }
@@ -1096,6 +1104,126 @@ describe('notes-client-multidoc', () => {
       assert.deepEqual(harness.logs.closeTabCalls, [{ force: true }])
     } finally {
       mounted.unmount()
+    }
+  })
+
+  test('KeepAliveBoundary hidden unmount destroys live editor deterministically and preserves VaultAssetBlobCache across hide->show before revoking on unmount', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const editorCounters = { mounts: 0, destroys: 0 }
+    const createdUrls: string[] = []
+    const revokedUrls: string[] = []
+    let urlSeq = 0
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    URL.createObjectURL = () => {
+      urlSeq += 1
+      const url = `blob:keepalive-asset-${urlSeq}`
+      createdUrls.push(url)
+      return url
+    }
+    URL.revokeObjectURL = (url: string) => {
+      revokedUrls.push(url)
+    }
+
+    const notePath = 'inbox/2026-04/20260412-1030-idea.md'
+    const imageContent = '---\ntitle: "KeepAlive Image Note"\n---\n\n![Arch](../../assets/2026-04/arch-demo.png)'
+    const imageNote = {
+      ...SAMPLE_NOTES[notePath]!,
+      title: 'KeepAlive Image Note',
+      content: imageContent,
+      ...noteLineMeta(imageContent),
+    }
+
+    try {
+      const harness = createMultiDocHarness({
+        locale: 'en',
+        wrapInActivity: true,
+        autoSaveDelayMs: 60_000,
+        editorLoader: createDomWysiwygLoader(editorCounters),
+        onAction: (actionId, input) => {
+          if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+          if (actionId === 'read') {
+            return String(input['path'] ?? '') === notePath
+              ? structuredClone(imageNote)
+              : structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+          }
+          return {}
+        },
+        onFetchRoute: async (routePath, init) => {
+          const method = (init?.method ?? 'GET').toUpperCase()
+          if (method === 'GET' && routePath.startsWith('/assets?')) {
+            return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+              status: 200,
+              headers: {
+                'content-type': 'image/png',
+                'content-disposition': 'inline; filename="arch-demo.png"',
+              },
+            })
+          }
+          return new Response('{}', { status: 404 })
+        },
+      })
+
+      const mounted = await harness.mount({ path: notePath })
+      try {
+        const { stageHost, topbarActionsSlot } = mounted
+
+        // 1) Embedded image resolves via VaultAssetBlobCache on initial mount
+        await waitForCondition(() => stageHost.querySelector('img.test-resolved-md-img') !== null)
+        const initialImg = stageHost.querySelector('img.test-resolved-md-img') as HTMLImageElement
+        assert.equal(initialImg.getAttribute('src'), 'blob:keepalive-asset-1')
+        assert.equal(harness.logs.fetches.length, 1)
+        assert.equal(createdUrls.length, 1)
+        assert.equal(revokedUrls.length, 0)
+
+        // 2) Hide via <KeepAliveBoundary active={false}> -> VaultAssetBlobCache MUST NOT revoke blob URLs
+        await mounted.setActive(false)
+        assert.equal(
+          revokedUrls.length,
+          0,
+          'hiding <KeepAliveBoundary> must NOT revoke cached VaultAssetBlobCache blob URLs',
+        )
+
+        // 3) Return to tab (<KeepAliveBoundary active={true}>) -> reuses cached blob URL with zero refetch
+        await mounted.setActive(true)
+        await waitForCondition(() => stageHost.querySelector('img.test-resolved-md-img') !== null)
+        const returnedImg = stageHost.querySelector('img.test-resolved-md-img') as HTMLImageElement
+        assert.equal(returnedImg.getAttribute('src'), 'blob:keepalive-asset-1')
+        assert.equal(harness.logs.fetches.length, 1, 'returning from hidden tab must NOT refetch cached asset')
+        assert.equal(createdUrls.length, 1, 'returning from hidden tab must NOT recreate blob URL')
+        assert.equal(revokedUrls.length, 0)
+
+        // 4) Enter WYSIWYG edit mode (clean), hide via <KeepAliveBoundary active={false}> -> editor stays alive
+        await act(async () => {
+          buttonByText(topbarActionsSlot, 'Edit').click()
+        })
+        await waitForProseMirror(stageHost)
+        assert.equal(editorCounters.mounts, 1)
+        assert.equal(editorCounters.destroys, 0)
+
+        await mounted.setActive(false)
+        assert.equal(editorCounters.destroys, 0, 'hiding clean editing tab must keep editor alive')
+        assert.equal(revokedUrls.length, 0, 'hiding editing tab must keep blob cache alive')
+
+        // 5) Unmount the hidden <KeepAliveBoundary> (e.g. closing or evicting hidden tab) -> MUST deterministically
+        //    destroy the live editor AND revoke all cached blob URLs!
+        mounted.unmount()
+        assert.equal(
+          editorCounters.destroys,
+          1,
+          'unmounting a hidden <KeepAliveBoundary> must deterministically destroy the live Milkdown editor',
+        )
+        assert.deepEqual(
+          revokedUrls,
+          ['blob:keepalive-asset-1'],
+          'unmounting a hidden <KeepAliveBoundary> must deterministically revoke cached blob URLs',
+        )
+      } finally {
+        mounted.unmount()
+      }
+    } finally {
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
     }
   })
 })

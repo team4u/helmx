@@ -8,14 +8,14 @@
  * - Top `36px` `<TabStrip variant="panel">` (shown whenever >= 1 note tab is open):
  *   compact `28px` list-canvas toggle button in `leading` + pure open-note document tabs,
  *   with compact `size="sm"` Outline/Edit/Done controls in `trailing`;
- * - Bounded React `<Activity>` keep-alive preserving open editor state, unsaved drafts,
+ * - Bounded `<KeepAliveBoundary>` keep-alive preserving open editor state, unsaved drafts,
  *   and Milkdown Undo/Redo history across tab switches without confirm-dialog friction;
  * - `<ConfirmDialog danger>` gating permanent deletion and closing dirty tabs.
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import './styles.css'
 import './hub-widgets.css'
-import { Activity, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button,
   Callout,
@@ -30,6 +30,7 @@ import {
   EmptyState,
   IconButton,
   Kbd,
+  KeepAliveBoundary,
   LoadingState,
   Popover,
   PopoverContent,
@@ -464,7 +465,6 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         }
         onUploadAsset={(file) => model.uploadAssetForNote(tabKey, file)}
         onStageRemoveAsset={(assetPath) => model.stageRemoveAssetForNote(tabKey, assetPath)}
-        registerEditorCleanup={model.getRegisterEditorCleanup(tabKey)}
         editorLoader={props.editorLoader}
       />
     )
@@ -709,7 +709,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     </div>
   ) : (
     <div className="notes-stage-body">
-      <Activity mode={activeNoteTabKey === '' ? 'visible' : 'hidden'}>
+      <KeepAliveBoundary active={activeNoteTabKey === ''}>
         <NoteStreamView
           locale={model.locale}
           folder={model.folder}
@@ -732,15 +732,15 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           onCreateNote={() => void model.createNote()}
           onOpenAssistant={model.openAssistant}
         />
-      </Activity>
+      </KeepAliveBoundary>
 
       {model.keptAliveNotePaths.map((tabKey) => (
-        <Activity
+        <KeepAliveBoundary
           key={tabKey}
-          mode={tabKey === activeNoteTabKey ? 'visible' : 'hidden'}
+          active={tabKey === activeNoteTabKey}
         >
           {renderNoteReaderPane(tabKey, tabKey === activeNoteTabKey)}
-        </Activity>
+        </KeepAliveBoundary>
       ))}
     </div>
   )
