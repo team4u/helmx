@@ -447,4 +447,13 @@
 .composer-completion-error {
   color: var(--err);
 }
+/* Loading / empty completion rows are the shared LoadingState / EmptyState primitives */
+.composer-completion-state.loading-state {
+  flex-direction: row;
+  padding: 6px 10px;
+}
+.composer-completion-state > .empty-state {
+  min-height: 0;
+  padding: 10px 10px 6px;
+}
 

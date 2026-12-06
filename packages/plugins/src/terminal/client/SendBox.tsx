@@ -14,6 +14,9 @@
  *   `applyMobileModifiersToInput`, calls `onModifierIntercept(seq)`, and consumes `once` modifiers;
  * - Auto-growing `<textarea>` (`30px`..`120px`) with strict IME `isComposing` guard, bracketed-paste
  *   sanitization + 40ms submit delay, and restrained `min(420px, 100%)` `@` file autocomplete.
+ * - `@` mentions render through the shared `@helmx/ui` Radix Popover surface (virtual anchor on the
+ *   SendBox card, portalled so the `container-type` terminal viewport never captures or clips it);
+ *   open/close auto focus is suppressed so the `<textarea>` keeps focus and keeps owning Escape.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './terminal-input.css'
@@ -34,10 +37,16 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  EmptyState,
   HelmxIcon,
   Kbd,
+  LoadingState,
+  Popover,
+  PopoverAnchor,
+  PopoverContent,
   PopoverHeader,
   PopoverItem,
+  PopoverPortal,
   useListKeyboardNav,
 } from '@helmx/ui'
 import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
@@ -157,6 +166,7 @@ export function SendBox({
   const [mentionError, setMentionError] = useState(false)
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const cardRef = useRef<HTMLDivElement | null>(null)
   const composingRef = useRef(false)
   const lastCompositionEndRef = useRef(0)
   const lastInterceptedAtRef = useRef(0)
@@ -510,50 +520,74 @@ export function SendBox({
       data-mode={mode}
     >
       <div className="term-sendbox-inner">
-        {mentionsOpen ? (
-          <div
-            className="term-sendbox-mentions"
-            role="listbox"
-            aria-label={t(TERMINAL_INPUT_COPY.mentionsHeader)}
-            data-testid="terminal-sendbox-mentions"
-          >
-            <PopoverHeader
-              title={t(TERMINAL_INPUT_COPY.mentionsHeader)}
-              subtitle={mention.query ? `@${mention.query}` : '@'}
-              divider
-            />
-            <div className="term-sendbox-mentions-list">
-              {mentionLoading ? (
-                <div className="term-sendbox-mentions-status">
-                  {t(TERMINAL_INPUT_COPY.mentionsLoading)}
-                </div>
-              ) : mentionError ? (
-                <div className="term-sendbox-mentions-status">
-                  {t(TERMINAL_INPUT_COPY.mentionsUnavailable)}
-                </div>
-              ) : mentionItems.length === 0 ? (
-                <div className="term-sendbox-mentions-status">
-                  {t(TERMINAL_INPUT_COPY.mentionsEmpty)}
-                </div>
-              ) : (
-                mentionItems.map((item, idx) => (
-                  <PopoverItem
-                    key={item.path}
-                    ref={listNav.getItemRef(idx)}
-                    role="option"
-                    aria-selected={listNav.activeIndex === idx}
-                    active={listNav.activeIndex === idx}
-                    icon={item.icon || 'file'}
-                    meta={item.dir !== '' ? item.dir : undefined}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => selectMentionItem(item)}
+        {mentionsOpen && mention ? (
+          <Popover open onOpenChange={(next) => {
+            if (!next) setMention(null)
+          }}>
+            {/* Virtual anchor = the SendBox card: keeps the legacy `bottom: calc(100% + 6px); left: 0`
+                placement above the card without adding a DOM wrapper or touching the xterm layout. */}
+            <PopoverAnchor virtualRef={cardRef} />
+            <PopoverPortal>
+              <PopoverContent
+                side="top"
+                align="start"
+                sideOffset={6}
+                collisionPadding={8}
+                className="term-sendbox-mentions"
+                aria-label={t(TERMINAL_INPUT_COPY.mentionsHeader)}
+                data-testid="terminal-sendbox-mentions"
+                // The textarea must keep focus: caret, IME and list navigation all stay in the draft.
+                onOpenAutoFocus={(e) => e.preventDefault()}
+                onCloseAutoFocus={(e) => e.preventDefault()}
+                // Escape stays owned by the textarea handler so only the mention layer closes
+                // (a second Escape closes the SendBox itself).
+                onEscapeKeyDown={(e) => e.preventDefault()}
+                onInteractOutside={(e) => {
+                  const inputEl = textareaRef.current
+                  if (inputEl && e.target instanceof Node && inputEl.contains(e.target)) {
+                    e.preventDefault()
+                  }
+                }}
+              >
+                <PopoverHeader
+                  title={t(TERMINAL_INPUT_COPY.mentionsHeader)}
+                  subtitle={mention.query ? `@${mention.query}` : '@'}
+                  divider
+                />
+                {mentionLoading ? (
+                  <LoadingState className="term-sendbox-mentions-status" label={t(TERMINAL_INPUT_COPY.mentionsLoading)} />
+                ) : mentionError ? (
+                  <div className="term-sendbox-mentions-status" role="alert">
+                    <Callout tone="err">{t(TERMINAL_INPUT_COPY.mentionsUnavailable)}</Callout>
+                  </div>
+                ) : mentionItems.length === 0 ? (
+                  <EmptyState compact className="term-sendbox-mentions-status" title={t(TERMINAL_INPUT_COPY.mentionsEmpty)} />
+                ) : (
+                  <div
+                    className="term-sendbox-mentions-list"
+                    role="listbox"
+                    aria-label={t(TERMINAL_INPUT_COPY.mentionsHeader)}
                   >
-                    <span className="mono">{item.path}</span>
-                  </PopoverItem>
-                ))
-              )}
-            </div>
-          </div>
+                    {mentionItems.map((item, idx) => (
+                      <PopoverItem
+                        key={item.path}
+                        ref={listNav.getItemRef(idx)}
+                        role="option"
+                        aria-selected={listNav.activeIndex === idx}
+                        active={listNav.activeIndex === idx}
+                        icon={item.icon || 'file'}
+                        meta={item.dir !== '' ? item.dir : undefined}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => selectMentionItem(item)}
+                      >
+                        <span className="mono">{item.path}</span>
+                      </PopoverItem>
+                    ))}
+                  </div>
+                )}
+              </PopoverContent>
+            </PopoverPortal>
+          </Popover>
         ) : null}
 
         {pendingMultiLineSubmit !== null ? (
@@ -580,7 +614,7 @@ export function SendBox({
           </Callout>
         ) : null}
 
-        <div className={`term-sendbox-card${hasActiveMods ? ' term-sendbox-card--mod-active' : ''}`}>
+        <div ref={cardRef} className={`term-sendbox-card${hasActiveMods ? ' term-sendbox-card--mod-active' : ''}`}>
           {hasActiveMods && activeModifiers ? (
             <div
               className="term-sendbox-modifier-banner"

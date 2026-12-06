@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Badge, HelmxIcon, Kbd } from '@helmx/ui'
+// `UiPopoverItem` avoids colliding with the exported slash-menu `PopoverItem` data type below.
+import { Badge, EmptyState, HelmxIcon, Kbd, PopoverHeader, PopoverItem as UiPopoverItem } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { filterSlashMenuItems } from '../lib/commands-model.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -7,7 +8,8 @@ import { ComposerPopoverShell } from './ComposerPopoverShell.js'
 
 // ---------------------------------------------------------------------------
 // Slash command popover (Radix Popover over .composer-box anchor with WAI-ARIA
-// listbox semantics; renders null and installs no key listener without an anchor)
+// listbox semantics; renders null and installs no key listener without an anchor).
+// Header and rows are the shared @helmx/ui PopoverHeader / PopoverItem primitives.
 // ---------------------------------------------------------------------------
 
 export interface PopoverItem {
@@ -136,23 +138,21 @@ export function CommandPopover({
 
   const body =
     visible.length === 0 ? (
-      <div className="popover-item composer-completion-state" role="status">
-        {t('composer.command.noMatches')}
+      <div className="composer-completion-state" role="status">
+        <EmptyState compact title={t('composer.command.noMatches')} />
       </div>
     ) : (
       <>
-        <div className="popover-header">
+        <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>}>
           {t('composer.command.header')}
-          <Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>
-        </div>
+        </PopoverHeader>
         <div ref={listRef} role="listbox" aria-label={t('composer.command.header')} className="composer-completion-list">
           {visible.map((item, idx) => (
-            <button
+            <UiPopoverItem
               key={item.id}
-              type="button"
               role="option"
               aria-selected={idx === active}
-              className={`popover-item${idx === active ? ' popover-item-active' : ''}`}
+              active={idx === active}
               onMouseEnter={() => setActive(idx)}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => commitItem(item)}
@@ -169,7 +169,7 @@ export function CommandPopover({
                 ) : null}
               </span>
               {item.hint !== undefined ? <span className="popover-item-meta">{item.hint}</span> : null}
-            </button>
+            </UiPopoverItem>
           ))}
         </div>
         {items.length > visible.length ? (

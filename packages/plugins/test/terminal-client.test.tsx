@@ -111,6 +111,7 @@ const {
   resolveTouchSelectionModifiers,
 } = await import('../src/terminal/client/mobile-helpers.ts')
 const { UrlExtractorDrawer } = await import('../src/terminal/client/UrlExtractorDrawer.tsx')
+const { SendBox } = await import('../src/terminal/client/SendBox.tsx')
 const { TerminalViewport } = await import('../src/terminal/client/TerminalViewport.tsx')
 type TerminalViewportController = import('../src/terminal/client/TerminalViewport.tsx').TerminalViewportController
 const { CreateTerminalDrawer, PresetManagerDrawer } = await import(
@@ -5709,6 +5710,168 @@ describe('builtin:terminal client frontend', () => {
     } finally {
       await kaMounted.unmount().catch(() => {})
       resetWebglLeaseRegistryForTest()
+    }
+  })
+
+  test('SendBox @ mentions render through the shared Radix Popover surface and keep textarea focus, keyboard and Escape ownership', TIMEOUT, async () => {
+    let closeCalls = 0
+    const sent: string[] = []
+    let resolveMention: () => void = () => {}
+    let mentionReply: () => Promise<unknown> = async () => ({ items: [] })
+    const harness = createHarness({
+      locale: 'en',
+      onAction: async (actionId, input) => {
+        if (actionId !== 'list_workspace_files') return { ok: true }
+        await new Promise<void>((resolve) => {
+          resolveMention = resolve
+        })
+        return mentionReply()
+      },
+    })
+    const mounted = await mountInHost(
+      React.createElement(SendBox, {
+        terminalId: 'term-mention-1',
+        mode: 'desktop',
+        mentionDebounceMs: 5,
+        getXterm: () => null,
+        onSendSequence: (sequence) => sent.push(sequence),
+        onClose: () => {
+          closeCalls += 1
+        },
+      }),
+      harness,
+    )
+    const settle = async (ms = 20, start?: () => void): Promise<void> => {
+      await act(async () => {
+        start?.()
+        await new Promise((r) => setTimeout(r, ms))
+      })
+    }
+    const typeIntoSendBox = async (value: string): Promise<void> => {
+      const ta = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta !== null)
+      await act(async () => {
+        ta.focus()
+        const setter = Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          'value',
+        )?.set
+        if (setter !== undefined) setter.call(ta, value)
+        else ta.value = value
+        ta.setSelectionRange(value.length, value.length)
+        ta.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    const press = async (key: string): Promise<void> => {
+      const ta = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta !== null)
+      await act(async () => {
+        ta.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+      })
+    }
+    const mentionsLayer = (): HTMLElement | null =>
+      document.body.querySelector<HTMLElement>('[data-testid="terminal-sendbox-mentions"]')
+
+    try {
+      // 1. Typing `@` opens the shared popover surface (ported outside the SendBox, never reflowing it)
+      //    and shows the public LoadingState while the debounced lookup is in flight.
+      await typeIntoSendBox('@')
+      await settle()
+      const layer = mentionsLayer()
+      assert.ok(layer !== null, 'the mentions popover opens')
+      assert.ok(layer.classList.contains('helmx-popover-content'), 'uses the shared popover surface class')
+      assert.ok(layer.classList.contains('term-sendbox-mentions'))
+      assert.ok(
+        layer.parentElement?.hasAttribute('data-radix-popper-content-wrapper') === true,
+        'positioned by the Radix Popper wrapper',
+      )
+      assert.ok(mounted.container.contains(layer) === false, 'portal keeps the overlay out of the SendBox layout')
+      assert.ok(layer.querySelector('.popover-header .popover-header-title')?.textContent === 'Workspace Files')
+      assert.ok(layer.querySelector('.popover-header-subtitle')?.textContent === '@')
+      const loadingEl = layer.querySelector<HTMLElement>('.loading-state[role="status"]')
+      assert.ok(loadingEl !== null, 'loading uses the public LoadingState primitive')
+      assert.match(loadingEl.textContent ?? '', /Searching files/)
+      assert.equal(
+        harness.actionCalls.filter((c) => c.actionId === 'list_workspace_files').length,
+        1,
+      )
+      const ta = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta !== null)
+      assert.ok(document.activeElement === ta, 'opening the popover never steals textarea focus')
+
+      // 2. Results render as public PopoverItem options. As before, nothing is pre-highlighted when
+      //    results arrive asynchronously (useListKeyboardNav stays at -1 until the first arrow key);
+      //    ArrowDown highlights in order and Enter selection applies the mention.
+      mentionReply = async () => ({
+        items: [
+          { path: 'src/a.ts', dir: 'src' },
+          { path: 'docs/readme.md', dir: 'docs', icon: 'file-text' },
+        ],
+      })
+      await settle(20, resolveMention)
+      const options = Array.from(layer.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+      assert.equal(options.length, 2)
+      assert.ok(options.every((el) => el.classList.contains('popover-item')), 'options are public PopoverItem')
+      assert.ok(options.every((el) => el.dataset.active === undefined), 'no default highlight before keyboard navigation')
+      assert.ok(options[0]?.querySelector('.popover-item-icon') !== null, 'PopoverItem renders its icon slot')
+      assert.ok(options[1]?.querySelector('.popover-item-meta')?.textContent === 'docs')
+      assert.ok(layer.querySelector('.loading-state') === null, 'loading state is gone once results arrive')
+      assert.ok(document.activeElement === ta, 'listing results keeps textarea focus')
+
+      await press('ArrowDown')
+      assert.equal(options[0]?.dataset.active, 'true', 'ArrowDown highlights the first item')
+      await press('ArrowDown')
+      assert.equal(options[1]?.dataset.active, 'true', 'ArrowDown moves the highlight down')
+      assert.equal(options[0]?.dataset.active, undefined)
+      await press('Enter')
+      assert.ok(mentionsLayer() === null, 'Enter selection closes the popover')
+      assert.equal(ta.value, '@docs/readme.md ', 'selection replaces the @ token via applyAtMentionSelection')
+      assert.equal(ta.selectionStart, '@docs/readme.md '.length)
+      assert.ok(document.activeElement === ta, 'selection returns focus to the textarea')
+
+      // 3. Escape closes only the mention layer (Radix dismiss is suppressed; the textarea handler owns it)
+      //    and a second Escape reaches the SendBox's own onClose.
+      await typeIntoSendBox('@src')
+      await settle()
+      assert.ok(mentionsLayer() !== null)
+      await press('Escape')
+      assert.ok(mentionsLayer() === null, 'Escape closes the mentions popover')
+      assert.equal(closeCalls, 0, 'Escape with the mention layer open never closes the SendBox itself')
+      // Release the in-flight lookup: its late reply must not resurrect the closed layer.
+      mentionReply = async () => ({ items: [{ path: 'src/stale.ts', dir: 'src' }] })
+      await settle(20, resolveMention)
+      assert.ok(mentionsLayer() === null, 'a late lookup reply never reopens a dismissed popover')
+      await press('Escape')
+      assert.equal(closeCalls, 1, 'a second Escape closes the SendBox')
+
+      // 4. Empty results use the public EmptyState primitive with the terminal copy.
+      await typeIntoSendBox('@zzz')
+      await settle()
+      mentionReply = async () => ({ items: [] })
+      await settle(20, resolveMention)
+      const emptyEl = mentionsLayer()?.querySelector<HTMLElement>('.empty-state')
+      assert.ok(emptyEl !== null, 'empty results use the public EmptyState primitive')
+      assert.match(emptyEl.textContent ?? '', /No matching files/)
+
+      // 5. Lookup failures surface an explicit alert (never a silent fallback).
+      await typeIntoSendBox('@err')
+      await settle()
+      mentionReply = async () => {
+        throw new Error('node offline')
+      }
+      await settle(20, resolveMention)
+      const alertEl = mentionsLayer()?.querySelector<HTMLElement>('[role="alert"]')
+      assert.ok(alertEl !== null, 'lookup failure renders role=alert')
+      assert.match(alertEl.textContent ?? '', /Workspace file list unavailable/)
+      assert.equal(sent.length, 0, 'mention interactions never dispatch terminal input')
+    } finally {
+      await mounted.unmount().catch(() => {})
     }
   })
 })
