@@ -4976,8 +4976,9 @@ describe('builtin:terminal client frontend', () => {
     const termA = makeTerminal('term_keepalive_a', 'KeepAlive A')
 
     // Give the xterm container stable non-zero geometry so initial fit emits once and wake is pixel-idempotent.
-    const origGetBcr = HTMLElement.prototype.getBoundingClientRect
-    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement): DOMRect {
+    // Patch Element.prototype (the true owner in happy-dom) so restoring never leaves a shadowing own property on HTMLElement.prototype.
+    const origGetBcr = Element.prototype.getBoundingClientRect
+    Element.prototype.getBoundingClientRect = function (this: Element): DOMRect {
       if (this.getAttribute('data-testid') === 'terminal-xterm-container') {
         return {
           width: 800,
@@ -5193,7 +5194,7 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(termInstB.disposed, true, 'unmounting hidden KeepAliveBoundary disposes XtermManager immediately')
       assert.equal(getActiveWebglLeaseOwner(), null, 'WebGL lease released on hidden unmount')
     } finally {
-      HTMLElement.prototype.getBoundingClientRect = origGetBcr
+      Element.prototype.getBoundingClientRect = origGetBcr
       await mounted.unmount().catch(() => {})
     }
   })
