@@ -34,11 +34,13 @@ import {
   MAX_CLIENT_BUFFERED_BYTES,
   MAX_ENTER_DELAY_MS,
   MAX_HYDRATION_QUEUE_BYTES,
+  MAX_HYDRATION_SNAPSHOT_BYTES,
   MAX_LINE_SCAN_CHARS,
   MAX_READ_CONTEXT_LINES,
   MAX_READ_GREP_LENGTH,
   MAX_READ_LINES,
   MAX_READ_OFFSET,
+  MAX_SEND_KEYS,
   MAX_SEND_STEPS,
   MAX_SEND_STEPS_TOTAL_DELAY_MS,
   MAX_SEND_STEP_TEXT_BYTES,
@@ -63,16 +65,21 @@ import {
   isAllowedNamedKey,
   type NodeTmuxCapabilities,
   type TerminalBracketedPasteMode,
+  type TerminalClearResult,
   type TerminalClientControlMessage,
   type TerminalCompletionItem,
   type TerminalDetailedRuntime,
   type TerminalIdentityDoc,
+  type TerminalLaunchConfig,
+  type TerminalLaunchDoc,
   type TerminalPreset,
   type TerminalPresetModelItem,
   type TerminalPresetModelOption,
   type TerminalPresetModelsResult,
   type TerminalPresetsDoc,
   type TerminalProbeNodeResult,
+  type TerminalPruneExitedResult,
+  type TerminalPublicPreset,
   type TerminalReadResult,
   type TerminalSendStep,
   type TerminalServerControlMessage,
@@ -92,7 +99,9 @@ import {
   filterTerminalsByScope,
   injectModelFlagArgs,
   mergePresets,
+  pruneSessionLaunch,
   savePresetInDoc,
+  toPublicPreset,
   validateCommandAndArgs,
   validateEnvMap,
   validateTerminalModel,
@@ -115,6 +124,7 @@ import {
 import {
   buildAttachControlArgs,
   buildControlCapturePaneCommand,
+  buildControlClearHistoryCommand,
   buildControlContinuePaneCommand,
   buildControlHydrationQueryCommand,
   buildControlResizeCommand,
@@ -153,6 +163,7 @@ const SUBSCRIPTION_NAME = 'helmx_meta'
 const REHYDRATE_DEBOUNCE_MS = 120
 const AGY_MODEL_LINE_REGEX = /^([A-Za-z0-9][A-Za-z0-9._:/@-]{0,127})\t(.+)$/
 const PURE_SGR_MOUSE_WHEEL_RE = /^(?:\x1b\[<6[4-7];\d+;\d+M)+$/
+const MAX_PENDING_TERMINAL_INPUTS = 128
 
 /**
  * Returns true when `input` consists solely of SGR mouse-wheel reports
@@ -222,8 +233,13 @@ function linkAbortSignals(
   }
 }
 
-function sanitizeMatchedLine(raw: string): string {
-  const cleaned = stripAnsiAndControl(raw, false).replace(/\s+/g, ' ').trim()
+/** Redaction applied BEFORE length bounding so a secret cut by truncation can never leak a prefix. */
+export type TerminalRedact = (text: string) => string
+
+const identityRedact: TerminalRedact = (text) => text
+
+function sanitizeMatchedLine(raw: string, redact: TerminalRedact = identityRedact): string {
+  const cleaned = redact(stripAnsiAndControl(raw, false).replace(/\s+/g, ' ').trim())
   const chars = Array.from(cleaned)
   if (chars.length <= MAX_WAIT_MATCHED_LINE_LENGTH) return cleaned
   return chars.slice(0, MAX_WAIT_MATCHED_LINE_LENGTH).join('')
@@ -237,6 +253,7 @@ function findMatchingTextLine(
   lines: readonly string[],
   needle: string,
   caseSensitive: boolean,
+  redact: TerminalRedact = identityRedact,
 ): string | undefined {
   const effectiveNeedle = caseSensitive ? needle : needle.toLowerCase()
   for (let i = lines.length - 1; i >= 0; i -= 1) {
@@ -245,7 +262,7 @@ function findMatchingTextLine(
       cleaned.length > MAX_LINE_SCAN_CHARS ? cleaned.slice(0, MAX_LINE_SCAN_CHARS) : cleaned
     const haystack = caseSensitive ? bounded : bounded.toLowerCase()
     if (haystack.includes(effectiveNeedle)) {
-      return sanitizeMatchedLine(cleaned)
+      return sanitizeMatchedLine(cleaned, redact)
     }
   }
   return undefined
@@ -358,6 +375,19 @@ export function buildHydrationSnapshotPayload(input: HydrationSnapshotInput): st
     (input.cursorVisible ? '\x1b[?25h' : '\x1b[?25l') +
     `\x1b[${safeCursorY + 1};${safeCursorX + 1}H`
   return body + cursorRestore
+}
+
+/** Drop the oldest lines until the joined payload fits the UTF-8 byte budget (always keeps the newest line). */
+function boundLinesToByteBudget(lines: readonly string[], maxBytes: number): string[] {
+  let total = 0
+  for (const line of lines) total += utf8Encoder.encode(line).length + 2
+  if (total <= maxBytes || lines.length <= 1) return [...lines]
+  let start = 0
+  while (start < lines.length - 1 && total > maxBytes) {
+    total -= utf8Encoder.encode(lines[start]!).length + 2
+    start += 1
+  }
+  return lines.slice(start)
 }
 
 /** Merge live CLI-probed models with curated static models, deduplicated by `id`. */
@@ -473,6 +503,8 @@ interface ClientAttachment {
 export interface TerminalActorOptions {
   session: TerminalSession
   preset: TerminalPreset | undefined
+  /** Session-level launch override (private); takes precedence over the preset command for agent classification. */
+  launch?: TerminalLaunchConfig
   capabilities: NodeTmuxCapabilities
   provider: TerminalPipeProvider
   debounceMs?: number
@@ -511,6 +543,8 @@ export class TerminalActor {
   #lastHumanInteractionAt = 0
   #disposed = false
   #attachingPromise: Promise<void> | undefined
+  #inputTail: Promise<void> = Promise.resolve()
+  #pendingInputs = 0
 
   #pendingResize: { cols: number; rows: number } | undefined
   #resizeTimer: ReturnType<typeof setTimeout> | undefined
@@ -556,7 +590,7 @@ export class TerminalActor {
 
     this.#stateMachine = new TerminalStateMachine({
       presetId: options.session.presetId,
-      presetCommand: options.session.command ?? options.preset?.command,
+      presetCommand: options.launch?.command ?? options.preset?.command,
       statusStrategy: options.preset?.statusStrategy ?? 'shell',
       blockedPatterns: options.preset?.blockedPatterns,
       debounceMs: options.debounceMs,
@@ -1260,6 +1294,35 @@ export class TerminalActor {
     humanInteraction?: boolean
     signal?: AbortSignal
   }): Promise<void> {
+    if (this.#pendingInputs >= MAX_PENDING_TERMINAL_INPUTS) {
+      throw new HelmxError(
+        'terminal_input_queue_full',
+        `Terminal '${this.#session.id}' input queue is full`,
+        429,
+        { id: this.#session.id, maxPendingInputs: MAX_PENDING_TERMINAL_INPUTS },
+      )
+    }
+    this.#pendingInputs += 1
+    const run = this.#inputTail.then(() => this.#sendInputNow(input))
+    this.#inputTail = run.then(
+      () => undefined,
+      () => undefined,
+    ).finally(() => {
+      this.#pendingInputs -= 1
+    })
+    return run
+  }
+
+  async #sendInputNow(input: {
+    text?: string | Uint8Array
+    enter?: boolean
+    keys?: readonly string[]
+    bracketedPaste?: TerminalBracketedPasteMode
+    enterDelayMs?: number
+    steps?: readonly TerminalSendStep[]
+    humanInteraction?: boolean
+    signal?: AbortSignal
+  }): Promise<void> {
     const linked = linkAbortSignals([input.signal, this.#disposeController.signal])
     try {
       if (linked.signal.aborted || this.#disposed) {
@@ -1503,6 +1566,41 @@ export class TerminalActor {
   }
 
   /**
+   * Authoritative server-side clear:
+   * - In alternate screen (TUI / CLI agents / vim): NEVER wipes scrollback history;
+   *   only triggers a lossless redraw and reports `{ clearedHistory: false, alternateScreen: true }`.
+   * - In normal screen: clears pane scrollback (`clear-history`), sends `C-l` to redraw the
+   *   prompt cleanly, clears the Hub tail ring buffer, and re-hydrates all attached browsers.
+   */
+  async clearScreen(): Promise<{ clearedHistory: boolean; alternateScreen: boolean }> {
+    if (this.#pipe === undefined) {
+      throw new HelmxError(
+        'node_offline',
+        `Terminal '${this.#session.id}' control pipe is detached or node '${this.#session.nodeId}' is offline`,
+        409,
+        { id: this.#session.id, nodeId: this.#session.nodeId },
+      )
+    }
+    await this.refreshMetadata().catch(() => undefined)
+    if (this.#alternateOn) {
+      await this.triggerRedraw()
+      return { clearedHistory: false, alternateScreen: true }
+    }
+    const target = this.#paneId ?? this.#session.tmuxSessionName
+    if (this.#stateMachine.snapshot.processState !== 'exited') {
+      await this.#sendControlCommand(buildControlSendNamedKeyCommand(target, 'C-l')).catch(
+        () => undefined,
+      )
+    }
+    await this.#sendControlCommand(buildControlClearHistoryCommand(target))
+    this.#ringBuffer.clear()
+    for (const c of this.#clients.values()) {
+      this.#beginClientHydration(c)
+    }
+    return { clearedHistory: true, alternateScreen: false }
+  }
+
+  /**
    * Handle `%output` bytes: advance monotonic `seq`, update ring buffer and
    * state machine, and fan out to attached WS clients with independent
    * `256 KiB` hydration queueing and `512 KiB` backpressure isolation.
@@ -1570,7 +1668,14 @@ export class TerminalActor {
         // Resize tmux synchronously BEFORE querying metadata / capture-pane when the client
         // already reported its fitted viewport size (e.g. mobile 48x22), avoiding desktop-to-mobile
         // soft-wrap overflow and post-attach resize double-dumps.
-        if (client.cols !== undefined && client.rows !== undefined) {
+        // Only a FOCUSED client (or the sole client when nobody is focused) may drive this resize:
+        // a hidden background viewport reconnecting with stale dimensions must never reshape the
+        // terminal another visible client is watching.
+        if (
+          client.cols !== undefined &&
+          client.rows !== undefined &&
+          (client.focused || this.#focusedClientCount() === 0)
+        ) {
           const targetCols = clampCols(client.cols)
           const targetRows = clampRows(client.rows)
           if (targetCols !== this.#cols || targetRows !== this.#rows) {
@@ -1625,8 +1730,14 @@ export class TerminalActor {
         )
         if (client.closed || client.phase !== 'hydrating') return
 
+        // Bound the snapshot payload to a byte budget: drop the OLDEST scrollback lines first so
+        // the visible viewport and cursor position always survive intact.
+        const snapshotLines = boundLinesToByteBudget(
+          captureRes.lines,
+          MAX_HYDRATION_SNAPSHOT_BYTES,
+        )
         const snapshotText = buildHydrationSnapshotPayload({
-          lines: captureRes.lines,
+          lines: snapshotLines,
           rows,
           alternateOn,
           cursorX,
@@ -1636,17 +1747,24 @@ export class TerminalActor {
         const snapshotBytes = utf8Encoder.encode(snapshotText)
 
         // Seed ring buffer if empty so immediate cached_tail reads have context.
-        if (this.#ringBuffer.byteLength === 0 && captureRes.lines.length > 0) {
+        if (this.#ringBuffer.byteLength === 0 && snapshotLines.length > 0) {
           let firstNonBlank = 0
           while (
-            firstNonBlank < captureRes.lines.length &&
-            stripAnsiAndControl(captureRes.lines[firstNonBlank]!, false).trim() === ''
+            firstNonBlank < snapshotLines.length &&
+            stripAnsiAndControl(snapshotLines[firstNonBlank]!, false).trim() === ''
           ) {
             firstNonBlank += 1
           }
-          if (firstNonBlank < captureRes.lines.length) {
-            this.#ringBuffer.replaceFromSnapshot(captureRes.lines.slice(firstNonBlank).join('\n'))
+          if (firstNonBlank < snapshotLines.length) {
+            this.#ringBuffer.replaceFromSnapshot(snapshotLines.slice(firstNonBlank).join('\n'))
           }
+        }
+
+        // The snapshot plus whatever is already queued must stay inside the per-client WS budget;
+        // a congested client is desynced (and re-hydrated later) instead of buffering unboundedly.
+        if (client.conn.bufferedAmount() + snapshotBytes.length > MAX_CLIENT_BUFFERED_BYTES) {
+          this.#markClientDesynced(client, 'client_backpressure')
+          return
         }
 
         // 1. Reset frame
@@ -1734,19 +1852,23 @@ export class TerminalActor {
         break
       case 'keys':
         if (Array.isArray(msg.keys)) {
-          const validKeys = msg.keys.filter(
-            (k): k is string => typeof k === 'string' && isAllowedNamedKey(k),
-          )
-          if (validKeys.length > 0) {
-            void this.sendInput({ keys: validKeys, humanInteraction: true }).catch(() => undefined)
+          // Bounded work: oversized frames are dropped, and a frame carrying ANY non-allowlisted
+          // token is rejected wholesale (never partially delivered as unintended keystrokes).
+          if (msg.keys.length === 0 || msg.keys.length > MAX_SEND_KEYS) break
+          if (!msg.keys.every((k): k is string => typeof k === 'string' && isAllowedNamedKey(k))) {
+            break
           }
+          void this.sendInput({ keys: msg.keys, humanInteraction: true }).catch(() => undefined)
         }
         break
       case 'resize':
         if (typeof msg.cols === 'number' && typeof msg.rows === 'number') {
           client.cols = msg.cols
           client.rows = msg.rows
-          this.scheduleResize(msg.cols, msg.rows)
+          // `window-size latest`: only the focused client's viewport drives the shared tmux size.
+          if (client.focused) {
+            this.scheduleResize(msg.cols, msg.rows)
+          }
         }
         break
       case 'focus':
@@ -1782,11 +1904,15 @@ export class TerminalActor {
   }
 
   #syncFocusedCount(): void {
+    this.#stateMachine.setFocusedClients(this.#focusedClientCount())
+  }
+
+  #focusedClientCount(): number {
     let focused = 0
     for (const client of this.#clients.values()) {
       if (!client.closed && client.focused) focused += 1
     }
-    this.#stateMachine.setFocusedClients(focused)
+    return focused
   }
 
   #sendControlCommand(
@@ -2329,6 +2455,8 @@ export interface TerminalManagerOptions {
   identityDoc: TerminalDocStore<TerminalIdentityDoc>
   sessionsDoc: TerminalDocStore<TerminalSessionsDoc>
   presetsDoc: TerminalDocStore<TerminalPresetsDoc>
+  /** Private (`public: false`) durable store for session / preset launch configuration. */
+  launchDoc: TerminalDocStore<TerminalLaunchDoc>
   summaryDoc: TerminalDocStore<TerminalSummaryDoc>
   debounceMs?: number
   pendingIdleMs?: number
@@ -2337,6 +2465,8 @@ export interface TerminalManagerOptions {
   resizeDebounceMs?: number
   bgProcessWatchIntervalMs?: number
   timers?: Partial<StateMachineTimers>
+  /** Host redaction applied to `wait` snippets BEFORE length bounding. */
+  redact?: TerminalRedact
   onRevokeChannels?: () => void
 }
 
@@ -2397,6 +2527,16 @@ interface ActiveSendRecord {
   terminalId: string
 }
 
+interface SendResult {
+  id: string
+  accepted: boolean
+  deduplicated: boolean
+  generation: number
+}
+
+/** Outcome of verifying + killing a terminal's owned remote tmux session. */
+type RemoteKillStatus = 'killed' | 'absent' | 'unconfirmed'
+
 function generateOwnerId(): string {
   return randomBytes(6).toString('hex')
 }
@@ -2411,6 +2551,7 @@ export class TerminalManager {
   readonly #identityDoc: TerminalDocStore<TerminalIdentityDoc>
   readonly #sessionsDoc: TerminalDocStore<TerminalSessionsDoc>
   readonly #presetsDoc: TerminalDocStore<TerminalPresetsDoc>
+  readonly #launchDoc: TerminalDocStore<TerminalLaunchDoc>
   readonly #summaryDoc: TerminalDocStore<TerminalSummaryDoc>
   readonly #debounceMs?: number
   readonly #pendingIdleMs?: number
@@ -2419,6 +2560,7 @@ export class TerminalManager {
   readonly #resizeDebounceMs?: number
   readonly #timers?: Partial<StateMachineTimers>
   readonly #now: () => number
+  readonly #redact: TerminalRedact
   readonly #onRevokeChannels?: () => void
 
   readonly #actors = new Map<string, TerminalActor>()
@@ -2433,10 +2575,14 @@ export class TerminalManager {
   >()
   readonly #activeWaits = new Map<string, ActiveWaitRecord>()
   readonly #activeSends = new Map<string, ActiveSendRecord>()
+  /** requestId-keyed sends currently executing; a concurrent retry waits instead of double-writing. */
+  readonly #inFlightSends = new Map<string, Promise<SendResult>>()
   readonly #sendDedup: SendDedupCache
   readonly #locks = createKeyedQueue<string>()
   readonly #unsubscribes: Array<() => void> = []
 
+  /** Sessions admitted (capacity reserved) but not yet persisted; closes the MAX_TERMINALS race. */
+  #provisioning = 0
   #ownerId!: string
   #stopController = new AbortController()
   #lastPublishedSummary: TerminalSummaryDoc | undefined
@@ -2447,6 +2593,7 @@ export class TerminalManager {
     this.#identityDoc = options.identityDoc
     this.#sessionsDoc = options.sessionsDoc
     this.#presetsDoc = options.presetsDoc
+    this.#launchDoc = options.launchDoc
     this.#summaryDoc = options.summaryDoc
     this.#debounceMs = options.debounceMs
     this.#pendingIdleMs = options.pendingIdleMs
@@ -2455,6 +2602,7 @@ export class TerminalManager {
     this.#resizeDebounceMs = options.resizeDebounceMs
     this.#timers = options.timers
     this.#now = options.timers?.now ?? (() => Date.now())
+    this.#redact = options.redact ?? identityRedact
     this.#onRevokeChannels = options.onRevokeChannels
     this.#sendDedup = new SendDedupCache(SEND_DEDUP_TTL_MS, SEND_DEDUP_MAX_ENTRIES, this.#now)
   }
@@ -2617,7 +2765,9 @@ export class TerminalManager {
     input: CreateTerminalInput,
     scope?: TerminalScopeGuardContext,
   ): Promise<{ item: TerminalViewItem; deduplicated: boolean }> {
-    const lockKey = input.requestId ? `create:${input.requestId}` : 'create:__global__'
+    // The idempotency key is normalized BEFORE locking so `' req-1'` and `'req-1'` share one lock.
+    const requestId = input.requestId?.trim() ?? ''
+    const lockKey = requestId.length > 0 ? `create:${requestId}` : 'create:__global__'
     return this.#locks.enqueue(lockKey, async () => {
       const nodeId = input.nodeId.trim()
       const cwd = input.cwd.trim()
@@ -2625,7 +2775,7 @@ export class TerminalManager {
         throw new HelmxError('validation_error', 'nodeId and cwd are required', 400)
       }
 
-      const presets = this.presetsList().items
+      const presets = this.#effectivePresets()
       const presetId = (input.presetId ?? 'shell').trim()
       const preset = presets.find((p) => p.id === presetId)
       if (!preset) {
@@ -2655,11 +2805,10 @@ export class TerminalManager {
         presets,
       })
 
-      // 2. Persisted `requestId` deduplication.
-      if (input.requestId !== undefined && input.requestId.trim().length > 0) {
-        const reqId = input.requestId.trim()
+      // 2. Persisted `requestId` deduplication (normalized key).
+      if (requestId.length > 0) {
         const existing = this.#getSessions().find(
-          (s) => s.desiredState === 'open' && s.requestId === reqId,
+          (s) => s.desiredState === 'open' && s.requestId === requestId,
         )
         if (existing !== undefined) {
           assertTerminalAccessAllowedByScope(scope, existing)
@@ -2667,16 +2816,7 @@ export class TerminalManager {
         }
       }
 
-      // 3. Validate command, args, env (blocking reserved keys & NUL bytes), title, capacity.
-      const openSessions = this.#getSessions().filter((s) => s.desiredState === 'open')
-      if (openSessions.length >= MAX_TERMINALS) {
-        throw new HelmxError(
-          'validation_error',
-          `Maximum of ${MAX_TERMINALS} active terminals reached`,
-          400,
-        )
-      }
-
+      // 3. Validate command, args, env (blocking reserved keys & NUL bytes), title.
       const validatedCmd = validateCommandAndArgs(
         input.command ?? preset.command,
         input.args ?? preset.args,
@@ -2702,101 +2842,146 @@ export class TerminalManager {
         input.title ?? `${preset.name} (${cwd.split('/').filter(Boolean).pop() || cwd})`,
       )
 
-      // 4. Node platform & tmux capability check.
-      const node = this.#provider.getNodeInfo(nodeId)
-      if (!node) {
-        throw new HelmxError('not_found', `Compute node '${nodeId}' not found`, 404, { nodeId })
-      }
-      if (node.platform === 'win32') {
+      // 4. Atomic capacity admission: the open count PLUS in-flight provisioning is checked and a
+      //    slot is reserved in the same synchronous turn, so concurrent creates with different
+      //    requestIds can never overshoot MAX_TERMINALS while awaiting remote IO.
+      const openCount = this.#getSessions().filter((s) => s.desiredState === 'open').length
+      if (openCount + this.#provisioning >= MAX_TERMINALS) {
         throw new HelmxError(
-          'terminal_platform_unsupported',
-          'Persistent terminals are not supported on native win32 nodes; target a Linux, macOS, or WSL2 node instead.',
+          'validation_error',
+          `Maximum of ${MAX_TERMINALS} active terminals reached`,
           400,
-          { nodeId, platform: 'win32' },
         )
       }
-      if (!node.online) {
-        throw new HelmxError('node_offline', `Compute node '${nodeId}' is offline`, 409, { nodeId })
-      }
+      this.#provisioning += 1
+      let spawnedSessionName: string | undefined
+      try {
+        // 5. Node platform & tmux capability check.
+        const node = this.#provider.getNodeInfo(nodeId)
+        if (!node) {
+          throw new HelmxError('not_found', `Compute node '${nodeId}' not found`, 404, { nodeId })
+        }
+        if (node.platform === 'win32') {
+          throw new HelmxError(
+            'terminal_platform_unsupported',
+            'Persistent terminals are not supported on native win32 nodes; target a Linux, macOS, or WSL2 node instead.',
+            400,
+            { nodeId, platform: 'win32' },
+          )
+        }
+        if (!node.online) {
+          throw new HelmxError('node_offline', `Compute node '${nodeId}' is offline`, 409, { nodeId })
+        }
 
-      const probeResult = await this.probeNode({ nodeId })
-      if (!probeResult.capabilities.tmuxAvailable) {
-        throw new HelmxError(
-          'terminal_tmux_unavailable',
-          probeResult.capabilities.errorMessage ??
-            `tmux (>= 3.0) is unavailable on node '${nodeId}'`,
-          409,
-          { nodeId, capabilities: probeResult.capabilities },
+        const probeResult = await this.probeNode({ nodeId })
+        if (!probeResult.capabilities.tmuxAvailable) {
+          throw new HelmxError(
+            'terminal_tmux_unavailable',
+            probeResult.capabilities.errorMessage ??
+              `tmux (>= 3.0) is unavailable on node '${nodeId}'`,
+            409,
+            { nodeId, capabilities: probeResult.capabilities },
+          )
+        }
+
+        // 6. Spawn isolated tmux session with pure-argv `new-session` and owner tags.
+        const id = `term_${randomBytes(6).toString('hex')}`
+        const ownerId = this.ownerId
+        const tmuxSessionName = generateTmuxSessionName(id)
+        const cols = clampCols(input.cols)
+        const rows = clampRows(input.rows)
+
+        // Inject ONLY HELMX_TERMINAL_ID and HELMX_TMUX_SOCKET (never user tokens).
+        const launchEnv: Record<string, string> = {
+          ...(mergedEnv ?? {}),
+          HELMX_TERMINAL_ID: id,
+          HELMX_TMUX_SOCKET: tmuxSocketName(ownerId),
+        }
+
+        const newSessionArgs = buildNewSessionArgs({
+          ownerId,
+          sessionName: tmuxSessionName,
+          cwd,
+          cols,
+          rows,
+          env: launchEnv,
+          command: validatedCmd.command,
+          args: validatedCmd.args,
+        })
+
+        const spawnRes = await this.#provider.exec(nodeId, 'tmux', newSessionArgs, {
+          cwd,
+          timeoutMs: 15_000,
+        })
+        if (spawnRes.exitCode !== 0) {
+          throw new HelmxError(
+            'terminal_create_failed',
+            `Failed to start tmux session on node '${nodeId}': ${spawnRes.stderr.trim() || `exit ${spawnRes.exitCode}`}`,
+            500,
+            { nodeId, stderr: spawnRes.stderr },
+          )
+        }
+        spawnedSessionName = tmuxSessionName
+
+        // Stamp ownership & remain-on-exit (required: a failed stamp aborts the create).
+        await this.#stampSessionOptions(nodeId, tmuxSessionName, id, ownerId, probeResult.capabilities)
+
+        const session: TerminalSession = {
+          id,
+          nodeId,
+          cwd,
+          title,
+          presetId: preset.id,
+          tmuxSessionName,
+          ownerId,
+          generation: 1,
+          ...(requestId.length > 0 ? { requestId } : {}),
+          ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
+          createdAt: this.#now(),
+          desiredState: 'open',
+          ...(selectedModel !== undefined ? { model: selectedModel } : {}),
+        }
+        const launch: TerminalLaunchConfig = {
+          ...(validatedCmd.command !== undefined ? { command: validatedCmd.command } : {}),
+          ...(validatedCmd.args !== undefined ? { args: validatedCmd.args } : {}),
+          ...(mergedEnv !== undefined && Object.keys(mergedEnv).length > 0
+            ? { env: mergedEnv }
+            : {}),
+        }
+
+        // Public session record + private launch configuration are persisted under one write lock.
+        await this.#mutateSessions(
+          (current) => [...current, session],
+          (currentLaunch) => ({
+            ...currentLaunch,
+            sessions: { ...currentLaunch.sessions, [id]: launch },
+          }),
         )
+
+        const actor = this.#ensureActor(session, probeResult.capabilities, launch)
+        // The session is live on the node once persisted; attach failures surface as `offline`
+        // runtime state and the actor reconnects on its own instead of failing the create.
+        await actor.attach().catch(() => undefined)
+        this.#publishSummary()
+
+        return { item: this.#toViewItem(session), deduplicated: false }
+      } catch (err) {
+        // Provisioning compensation: a session that reached the node but was never persisted must
+        // not linger as an orphan tmux session invisible to `list`.
+        if (spawnedSessionName !== undefined) {
+          await this.#provider
+            .exec(
+              nodeId,
+              'tmux',
+              buildKillSessionArgs(this.#ownerId, spawnedSessionName),
+              { timeoutMs: 10_000 },
+            )
+            .catch(() => undefined)
+        }
+        throw err
+      } finally {
+        this.#provisioning -= 1
       }
-
-      // 5. Spawn isolated tmux session with pure-argv `new-session` and owner tags.
-      const id = `term_${randomBytes(6).toString('hex')}`
-      const ownerId = this.ownerId
-      const tmuxSessionName = generateTmuxSessionName(id)
-      const cols = clampCols(input.cols)
-      const rows = clampRows(input.rows)
-
-      // Inject ONLY HELMX_TERMINAL_ID and HELMX_TMUX_SOCKET (never user tokens).
-      const launchEnv: Record<string, string> = {
-        ...(mergedEnv ?? {}),
-        HELMX_TERMINAL_ID: id,
-        HELMX_TMUX_SOCKET: tmuxSocketName(ownerId),
-      }
-
-      const newSessionArgs = buildNewSessionArgs({
-        ownerId,
-        sessionName: tmuxSessionName,
-        cwd,
-        cols,
-        rows,
-        env: launchEnv,
-        command: validatedCmd.command,
-        args: validatedCmd.args,
-      })
-
-      const spawnRes = await this.#provider.exec(nodeId, 'tmux', newSessionArgs, {
-        cwd,
-        timeoutMs: 15_000,
-      })
-      if (spawnRes.exitCode !== 0) {
-        throw new HelmxError(
-          'terminal_create_failed',
-          `Failed to start tmux session on node '${nodeId}': ${spawnRes.stderr.trim() || `exit ${spawnRes.exitCode}`}`,
-          500,
-          { nodeId, stderr: spawnRes.stderr },
-        )
-      }
-
-      // Stamp ownership & remain-on-exit (required); optional feature flags are best-effort.
-      await this.#stampSessionOptions(nodeId, tmuxSessionName, id, probeResult.capabilities)
-
-      const session: TerminalSession = {
-        id,
-        nodeId,
-        cwd,
-        title,
-        presetId: preset.id,
-        tmuxSessionName,
-        ownerId,
-        generation: 1,
-        ...(input.requestId?.trim() ? { requestId: input.requestId.trim() } : {}),
-        ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
-        createdAt: this.#now(),
-        desiredState: 'open',
-        ...(validatedCmd.command !== undefined ? { command: validatedCmd.command } : {}),
-        ...(validatedCmd.args !== undefined ? { args: validatedCmd.args } : {}),
-        ...(mergedEnv !== undefined && Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
-        ...(selectedModel !== undefined ? { model: selectedModel } : {}),
-      }
-
-      await this.#mutateSessions((current) => [...current, session])
-
-      const actor = this.#ensureActor(session, probeResult.capabilities)
-      await actor.attach()
-      this.#publishSummary()
-
-      return { item: this.#toViewItem(session), deduplicated: false }
     })
   }
 
@@ -2823,212 +3008,247 @@ export class TerminalManager {
     input: SendTerminalInput,
     scope?: TerminalScopeGuardContext,
     callerSignal?: AbortSignal,
-  ): Promise<{ id: string; accepted: boolean; deduplicated: boolean; generation: number }> {
-    const session = this.#requireOpenSession(input.id)
-    assertTerminalAccessAllowedByScope(scope, session)
-
-    if (
-      input.expectedGeneration !== undefined &&
-      input.expectedGeneration !== session.generation
-    ) {
-      throw new HelmxError(
-        'terminal_generation_conflict',
-        `Generation conflict on terminal '${session.id}': expected ${input.expectedGeneration}, current ${session.generation}`,
-        409,
-        {
-          id: session.id,
-          expectedGeneration: input.expectedGeneration,
-          currentGeneration: session.generation,
-        },
-      )
+  ): Promise<SendResult> {
+    // In-flight dedup: a retry sharing an in-progress requestId waits for its outcome instead of
+    // writing the same keystrokes twice; it only re-executes if the first attempt failed.
+    const dedupKey =
+      input.requestId && input.requestId.trim().length > 0
+        ? `${input.id.trim()}:${input.requestId.trim()}`
+        : undefined
+    if (dedupKey !== undefined) {
+      const inFlight = this.#inFlightSends.get(dedupKey)
+      if (inFlight !== undefined) {
+        try {
+          const first = await inFlight
+          return { ...first, deduplicated: true }
+        } catch {
+          // First attempt failed: fall through and execute this retry.
+        }
+      }
     }
 
-    if (
-      input.bracketedPaste !== undefined &&
-      input.bracketedPaste !== 'auto' &&
-      typeof input.bracketedPaste !== 'boolean'
-    ) {
-      throw new HelmxError(
-        'validation_error',
-        "bracketedPaste must be 'auto', true, or false",
-        400,
-      )
-    }
+    const sendId = randomUUID()
+    this.#activeSends.set(sendId, { sendId, terminalId: input.id.trim() })
+    const run = this.#locks.enqueue(`term:${input.id.trim()}`, async () => {
+      const session = this.#requireOpenSession(input.id)
+      assertTerminalAccessAllowedByScope(scope, session)
 
-    if (input.enterDelayMs !== undefined) {
       if (
-        !Number.isFinite(input.enterDelayMs) ||
-        !Number.isInteger(input.enterDelayMs) ||
-        input.enterDelayMs < 0 ||
-        input.enterDelayMs > MAX_ENTER_DELAY_MS
+        input.expectedGeneration !== undefined &&
+        input.expectedGeneration !== session.generation
+      ) {
+        throw new HelmxError(
+          'terminal_generation_conflict',
+          `Generation conflict on terminal '${session.id}': expected ${input.expectedGeneration}, current ${session.generation}`,
+          409,
+          {
+            id: session.id,
+            expectedGeneration: input.expectedGeneration,
+            currentGeneration: session.generation,
+          },
+        )
+      }
+
+      if (
+        input.bracketedPaste !== undefined &&
+        input.bracketedPaste !== 'auto' &&
+        typeof input.bracketedPaste !== 'boolean'
       ) {
         throw new HelmxError(
           'validation_error',
-          `enterDelayMs must be an integer between 0 and ${MAX_ENTER_DELAY_MS}`,
-          400,
-          { enterDelayMs: input.enterDelayMs },
-        )
-      }
-    }
-
-    if (input.text !== undefined) {
-      const byteLen = utf8Encoder.encode(input.text).length
-      if (byteLen > MAX_SEND_TEXT_BYTES) {
-        throw new HelmxError(
-          'validation_error',
-          `text exceeds maximum limit of ${MAX_SEND_TEXT_BYTES} bytes`,
+          "bracketedPaste must be 'auto', true, or false",
           400,
         )
       }
-    }
 
-    if (input.keys !== undefined) {
-      for (const key of input.keys) {
-        if (!isAllowedNamedKey(key)) {
+      if (input.enterDelayMs !== undefined) {
+        if (
+          !Number.isFinite(input.enterDelayMs) ||
+          !Number.isInteger(input.enterDelayMs) ||
+          input.enterDelayMs < 0 ||
+          input.enterDelayMs > MAX_ENTER_DELAY_MS
+        ) {
           throw new HelmxError(
             'validation_error',
-            `Key '${key}' is not in the allowed named-key allowlist`,
+            `enterDelayMs must be an integer between 0 and ${MAX_ENTER_DELAY_MS}`,
             400,
-            { key },
+            { enterDelayMs: input.enterDelayMs },
           )
         }
       }
-    }
 
-    if (input.steps !== undefined) {
-      if (
-        !Array.isArray(input.steps) ||
-        input.steps.length < 1 ||
-        input.steps.length > MAX_SEND_STEPS
-      ) {
-        throw new HelmxError(
-          'validation_error',
-          `steps must contain between 1 and ${MAX_SEND_STEPS} items`,
-          400,
-        )
-      }
-      let totalDelayMs = 0
-      for (let i = 0; i < input.steps.length; i += 1) {
-        const step = input.steps[i]
-        if (step === null || typeof step !== 'object' || Array.isArray(step)) {
-          throw new HelmxError('validation_error', `steps[${i}] must be an object`, 400)
-        }
-        const hasStepText = typeof step.text === 'string' && step.text.length > 0
-        const hasStepKey = typeof step.key === 'string' && step.key.length > 0
-        const hasStepDelay = step.delayMs !== undefined
-        if (!hasStepText && !hasStepKey && !hasStepDelay) {
+      if (input.text !== undefined) {
+        const byteLen = utf8Encoder.encode(input.text).length
+        if (byteLen > MAX_SEND_TEXT_BYTES) {
           throw new HelmxError(
             'validation_error',
-            `steps[${i}] must specify at least one of text, key, or delayMs`,
+            `text exceeds maximum limit of ${MAX_SEND_TEXT_BYTES} bytes`,
             400,
-            { index: i },
           )
         }
-        if (step.text !== undefined) {
-          if (typeof step.text !== 'string') {
-            throw new HelmxError('validation_error', `steps[${i}].text must be a string`, 400)
-          }
-          if (utf8Encoder.encode(step.text).length > MAX_SEND_STEP_TEXT_BYTES) {
+      }
+
+      if (input.keys !== undefined) {
+        if (input.keys.length > MAX_SEND_KEYS) {
+          throw new HelmxError(
+            'validation_error',
+            `keys exceeds maximum count of ${MAX_SEND_KEYS}`,
+            400,
+          )
+        }
+        for (const key of input.keys) {
+          if (!isAllowedNamedKey(key)) {
             throw new HelmxError(
               'validation_error',
-              `steps[${i}].text exceeds maximum limit of ${MAX_SEND_STEP_TEXT_BYTES} bytes`,
+              `Key '${key}' is not in the allowed named-key allowlist`,
+              400,
+              { key },
+            )
+          }
+        }
+      }
+
+      if (input.steps !== undefined) {
+        if (
+          !Array.isArray(input.steps) ||
+          input.steps.length < 1 ||
+          input.steps.length > MAX_SEND_STEPS
+        ) {
+          throw new HelmxError(
+            'validation_error',
+            `steps must contain between 1 and ${MAX_SEND_STEPS} items`,
+            400,
+          )
+        }
+        let totalDelayMs = 0
+        for (let i = 0; i < input.steps.length; i += 1) {
+          const step = input.steps[i]
+          if (step === null || typeof step !== 'object' || Array.isArray(step)) {
+            throw new HelmxError('validation_error', `steps[${i}] must be an object`, 400)
+          }
+          const hasStepText = typeof step.text === 'string' && step.text.length > 0
+          const hasStepKey = typeof step.key === 'string' && step.key.length > 0
+          const hasStepDelay = step.delayMs !== undefined
+          if (!hasStepText && !hasStepKey && !hasStepDelay) {
+            throw new HelmxError(
+              'validation_error',
+              `steps[${i}] must specify at least one of text, key, or delayMs`,
               400,
               { index: i },
             )
           }
-        }
-        if (step.key !== undefined) {
-          if (typeof step.key !== 'string' || !isAllowedNamedKey(step.key)) {
-            throw new HelmxError(
-              'validation_error',
-              `steps[${i}].key '${String(step.key)}' is not in the allowed named-key allowlist`,
-              400,
-              { index: i, key: step.key },
-            )
+          if (step.text !== undefined) {
+            if (typeof step.text !== 'string') {
+              throw new HelmxError('validation_error', `steps[${i}].text must be a string`, 400)
+            }
+            if (utf8Encoder.encode(step.text).length > MAX_SEND_STEP_TEXT_BYTES) {
+              throw new HelmxError(
+                'validation_error',
+                `steps[${i}].text exceeds maximum limit of ${MAX_SEND_STEP_TEXT_BYTES} bytes`,
+                400,
+                { index: i },
+              )
+            }
+          }
+          if (step.key !== undefined) {
+            if (typeof step.key !== 'string' || !isAllowedNamedKey(step.key)) {
+              throw new HelmxError(
+                'validation_error',
+                `steps[${i}].key '${String(step.key)}' is not in the allowed named-key allowlist`,
+                400,
+                { index: i, key: step.key },
+              )
+            }
+          }
+          if (step.delayMs !== undefined) {
+            if (
+              !Number.isFinite(step.delayMs) ||
+              !Number.isInteger(step.delayMs) ||
+              step.delayMs < 0 ||
+              step.delayMs > MAX_STEP_DELAY_MS
+            ) {
+              throw new HelmxError(
+                'validation_error',
+                `steps[${i}].delayMs must be an integer between 0 and ${MAX_STEP_DELAY_MS}`,
+                400,
+                { index: i, delayMs: step.delayMs },
+              )
+            }
+            totalDelayMs += step.delayMs
           }
         }
-        if (step.delayMs !== undefined) {
-          if (
-            !Number.isFinite(step.delayMs) ||
-            !Number.isInteger(step.delayMs) ||
-            step.delayMs < 0 ||
-            step.delayMs > MAX_STEP_DELAY_MS
-          ) {
-            throw new HelmxError(
-              'validation_error',
-              `steps[${i}].delayMs must be an integer between 0 and ${MAX_STEP_DELAY_MS}`,
-              400,
-              { index: i, delayMs: step.delayMs },
-            )
-          }
-          totalDelayMs += step.delayMs
+        if (totalDelayMs > MAX_SEND_STEPS_TOTAL_DELAY_MS) {
+          throw new HelmxError(
+            'validation_error',
+            `Total delay across steps (${totalDelayMs}ms) exceeds maximum limit of ${MAX_SEND_STEPS_TOTAL_DELAY_MS}ms`,
+            400,
+            { totalDelayMs, maxTotalDelayMs: MAX_SEND_STEPS_TOTAL_DELAY_MS },
+          )
         }
       }
-      if (totalDelayMs > MAX_SEND_STEPS_TOTAL_DELAY_MS) {
+
+      const hasText = input.text !== undefined && input.text.length > 0
+      const hasEnter = input.enter === true
+      const hasKeys = input.keys !== undefined && input.keys.length > 0
+      const hasSteps = input.steps !== undefined && input.steps.length > 0
+      if (!hasText && !hasEnter && !hasKeys && !hasSteps) {
         throw new HelmxError(
           'validation_error',
-          `Total delay across steps (${totalDelayMs}ms) exceeds maximum limit of ${MAX_SEND_STEPS_TOTAL_DELAY_MS}ms`,
+          'At least one of text, enter, keys, or steps must be provided',
           400,
-          { totalDelayMs, maxTotalDelayMs: MAX_SEND_STEPS_TOTAL_DELAY_MS },
         )
       }
-    }
 
-    const hasText = input.text !== undefined && input.text.length > 0
-    const hasEnter = input.enter === true
-    const hasKeys = input.keys !== undefined && input.keys.length > 0
-    const hasSteps = input.steps !== undefined && input.steps.length > 0
-    if (!hasText && !hasEnter && !hasKeys && !hasSteps) {
-      throw new HelmxError(
-        'validation_error',
-        'At least one of text, enter, keys, or steps must be provided',
-        400,
-      )
-    }
+      // 10-minute / 200-entry LRU requestId dedup (generation-scoped like the previous contract).
+      const settledKey = dedupKey !== undefined ? `${dedupKey}:${session.generation}` : undefined
+      if (settledKey !== undefined && this.#sendDedup.has(settledKey)) {
+        return {
+          id: session.id,
+          accepted: true,
+          deduplicated: true,
+          generation: session.generation,
+        }
+      }
 
-    // 10-minute / 200-entry LRU requestId dedup.
-    const dedupKey =
-      input.requestId && input.requestId.trim().length > 0
-        ? `${session.id}:${session.generation}:${input.requestId.trim()}`
-        : undefined
-    if (dedupKey !== undefined && this.#sendDedup.has(dedupKey)) {
+      const actor = this.#ensureActor(session)
+      const linked = linkAbortSignals([callerSignal, this.#stopController.signal])
+      try {
+        await actor.sendInput({
+          text: input.text,
+          enter: input.enter,
+          keys: input.keys,
+          bracketedPaste: input.bracketedPaste,
+          enterDelayMs: input.enterDelayMs,
+          steps: input.steps,
+          humanInteraction: false,
+          signal: linked.signal,
+        })
+      } finally {
+        linked.cleanup()
+      }
+
+      if (settledKey !== undefined) {
+        this.#sendDedup.record(settledKey)
+      }
+
       return {
         id: session.id,
         accepted: true,
-        deduplicated: true,
+        deduplicated: false,
         generation: session.generation,
       }
-    }
-
-    const actor = this.#ensureActor(session)
-    const sendId = randomUUID()
-    const linked = linkAbortSignals([callerSignal, this.#stopController.signal])
-    this.#activeSends.set(sendId, { sendId, terminalId: session.id })
-    try {
-      await actor.sendInput({
-        text: input.text,
-        enter: input.enter,
-        keys: input.keys,
-        bracketedPaste: input.bracketedPaste,
-        enterDelayMs: input.enterDelayMs,
-        steps: input.steps,
-        humanInteraction: false,
-        signal: linked.signal,
-      })
-    } finally {
-      linked.cleanup()
-      this.#activeSends.delete(sendId)
-    }
+    })
 
     if (dedupKey !== undefined) {
-      this.#sendDedup.record(dedupKey)
+      this.#inFlightSends.set(dedupKey, run)
     }
-
-    return {
-      id: session.id,
-      accepted: true,
-      deduplicated: false,
-      generation: session.generation,
+    try {
+      return await run
+    } finally {
+      this.#activeSends.delete(sendId)
+      if (dedupKey !== undefined && this.#inFlightSends.get(dedupKey) === run) {
+        this.#inFlightSends.delete(dedupKey)
+      }
     }
   }
 
@@ -3087,7 +3307,9 @@ export class TerminalManager {
     ): TerminalWaitResult => {
       const rt = actor.getDetailedRuntime()
       const tail =
-        includeTailLines > 0 ? actor.getRingBufferText(includeTailLines).content : undefined
+        includeTailLines > 0
+          ? this.#redact(actor.getRingBufferText(includeTailLines).content)
+          : undefined
       return {
         id: session.id,
         status,
@@ -3127,13 +3349,14 @@ export class TerminalManager {
         actor.getRingBufferLines(50),
         matchText,
         matchCaseSensitive,
+        this.#redact,
       )
       if (ringHit !== undefined) {
         return buildResult('matched', 'match_text', ringHit)
       }
       if (actor.isPipeAttached) {
         const screenLines = await actor.captureVisibleScreenLines().catch(() => [])
-        const screenHit = findMatchingTextLine(screenLines, matchText, matchCaseSensitive)
+        const screenHit = findMatchingTextLine(screenLines, matchText, matchCaseSensitive, this.#redact)
         if (screenHit !== undefined) {
           return buildResult('matched', 'match_text', screenHit)
         }
@@ -3181,7 +3404,7 @@ export class TerminalManager {
       const unsubOutput =
         matchText !== undefined
           ? actor.subscribeOutput((lines) => {
-              const lineHit = findMatchingTextLine(lines, matchText, matchCaseSensitive)
+              const lineHit = findMatchingTextLine(lines, matchText, matchCaseSensitive, this.#redact)
               if (lineHit !== undefined) {
                 finish('matched', 'match_text', lineHit)
               }
@@ -3198,7 +3421,7 @@ export class TerminalManager {
             await actor.refreshMetadata().catch(() => undefined)
             if (!settled && matchText !== undefined && actor.isPipeAttached) {
               const screenLines = await actor.captureVisibleScreenLines().catch(() => [])
-              const screenHit = findMatchingTextLine(screenLines, matchText, matchCaseSensitive)
+              const screenHit = findMatchingTextLine(screenLines, matchText, matchCaseSensitive, this.#redact)
               if (screenHit !== undefined) {
                 finish('matched', 'match_text', screenHit)
                 return
@@ -3233,6 +3456,7 @@ export class TerminalManager {
           actor.getRingBufferLines(50),
           matchText,
           matchCaseSensitive,
+          this.#redact,
         )
         if (postRingHit !== undefined) {
           finish('matched', 'match_text', postRingHit)
@@ -3294,8 +3518,11 @@ export class TerminalManager {
         )
       }
 
+      // Launch configuration lives in the private `launch` doc so `restart` respawns the same
+      // program, arguments, and environment without them ever reaching a public doc.
+      const launch = this.#getLaunch().sessions[session.id]
       const launchEnv: Record<string, string> = {
-        ...(session.env ?? {}),
+        ...(launch?.env ?? {}),
         HELMX_TERMINAL_ID: session.id,
         HELMX_TMUX_SOCKET: tmuxSocketName(session.ownerId),
       }
@@ -3308,8 +3535,8 @@ export class TerminalManager {
           target: session.tmuxSessionName,
           cwd: session.cwd,
           env: launchEnv,
-          command: session.command,
-          args: session.args,
+          command: launch?.command,
+          args: launch?.args,
         }),
         { cwd: session.cwd, timeoutMs: 15_000 },
       )
@@ -3324,8 +3551,8 @@ export class TerminalManager {
             sessionName: session.tmuxSessionName,
             cwd: session.cwd,
             env: launchEnv,
-            command: session.command,
-            args: session.args,
+            command: launch?.command,
+            args: launch?.args,
           }),
           { cwd: session.cwd, timeoutMs: 15_000 },
         )
@@ -3340,6 +3567,7 @@ export class TerminalManager {
           session.nodeId,
           session.tmuxSessionName,
           session.id,
+          session.ownerId,
           probe.capabilities,
         )
       }
@@ -3352,7 +3580,7 @@ export class TerminalManager {
         current.map((s) => (s.id === session.id ? updated : s)),
       )
 
-      const actor = this.#ensureActor(updated, probe.capabilities)
+      const actor = this.#ensureActor(updated, probe.capabilities, launch)
       actor.updateSession(updated)
       actor.markProcessState('running', { exitCode: null })
       if (!actor.isPipeAttached) {
@@ -3398,9 +3626,9 @@ export class TerminalManager {
     input: { id: string },
     scope?: TerminalScopeGuardContext,
   ): Promise<{ id: string; closed: boolean; tombstoned: boolean }> {
-    return this.#locks.enqueue(`term:${input.id}`, async () => {
+    return this.#locks.enqueue(`term:${input.id.trim()}`, async () => {
       const sessions = this.#getSessions()
-      const idx = sessions.findIndex((s) => s.id === input.id)
+      const idx = sessions.findIndex((s) => s.id === input.id.trim())
       if (idx === -1) {
         throw new HelmxError('not_found', `Terminal '${input.id}' not found`, 404, {
           id: input.id,
@@ -3415,9 +3643,12 @@ export class TerminalManager {
         this.#actors.delete(session.id)
       }
 
-      const node = this.#provider.getNodeInfo(session.nodeId)
-      if (!node?.online) {
-        // Offline closing tombstone: reconcile() will verify @helmx_owner & kill on reconnect.
+      // The record is deleted ONLY once the remote session is confirmed gone (killed or absent).
+      // Offline nodes or unconfirmed kills keep a `closing` tombstone that `reconcile()` retries.
+      const status: RemoteKillStatus = this.#provider.getNodeInfo(session.nodeId)?.online
+        ? await this.#killOwnedRemoteSession(session)
+        : 'unconfirmed'
+      if (status === 'unconfirmed') {
         await this.#mutateSessions((current) =>
           current.map((s) => (s.id === session.id ? { ...s, desiredState: 'closing' } : s)),
         )
@@ -3425,37 +3656,133 @@ export class TerminalManager {
         return { id: session.id, closed: true, tombstoned: true }
       }
 
-      await this.#killOwnedRemoteSession(session)
-      await this.#mutateSessions((current) => current.filter((s) => s.id !== session.id))
+      await this.#removeSessions(new Set([session.id]))
       this.#publishSummary()
       return { id: session.id, closed: true, tombstoned: false }
     })
   }
 
-  /** 10. `presets_list` */
-  presetsList(): { items: TerminalPreset[] } {
-    return { items: mergePresets(this.#presetsDoc.get()) }
+  /** 18. `clear`: authoritative tmux clear-history + re-hydrate (safe in alternateScreen). */
+  async clear(
+    input: { id: string },
+    scope?: TerminalScopeGuardContext,
+  ): Promise<TerminalClearResult> {
+    return this.#locks.enqueue(`term:${input.id}`, async () => {
+      const session = this.getOpenSession(input.id, scope)
+      const node = this.#provider.getNodeInfo(session.nodeId)
+      if (!node?.online) {
+        throw new HelmxError(
+          'node_offline',
+          `Compute node '${session.nodeId}' is offline; cannot clear terminal '${session.id}'`,
+          409,
+          { id: session.id, nodeId: session.nodeId },
+        )
+      }
+      const actor = this.#ensureActor(session)
+      if (!actor.isPipeAttached) {
+        await actor.attach()
+      }
+      const result = await actor.clearScreen()
+      return {
+        id: session.id,
+        clearedHistory: result.clearedHistory,
+        alternateScreen: result.alternateScreen,
+      }
+    })
   }
 
-  /** 11. `preset_save` */
-  async presetSave(input: PresetSaveInput): Promise<{ item: TerminalPreset }> {
-    const { nextDoc, saved } = savePresetInDoc(this.#presetsDoc.get(), input)
-    this.#presetsDoc.set(nextDoc)
-    await this.#presetsDoc.flush()
-    return { item: saved }
+  /** 19. `prune_exited`: close exited terminals in scope (optionally filtered by nodeId / clean exit). */
+  async pruneExited(
+    input?: { nodeId?: string; onlyClean?: boolean },
+    scope?: TerminalScopeGuardContext,
+  ): Promise<TerminalPruneExitedResult> {
+    const listed = this.list({ nodeId: input?.nodeId }, scope).items
+    const onlyClean = input?.onlyClean === true
+    const candidates = listed.filter((item) => {
+      if (item.processState !== 'exited') return false
+      if (onlyClean && item.exitCode !== 0) return false
+      return true
+    })
+    const skippedCount = Math.max(0, listed.length - candidates.length)
+    const closedIds: string[] = []
+    const tombstonedIds: string[] = []
+    for (const item of candidates) {
+      try {
+        const res = await this.close({ id: item.id }, scope)
+        if (res.tombstoned) {
+          tombstonedIds.push(item.id)
+        } else if (res.closed) {
+          closedIds.push(item.id)
+        }
+      } catch (err) {
+        if (err instanceof HelmxError && err.code === 'not_found') {
+          continue
+        }
+        throw err
+      }
+    }
+    return { closedIds, tombstonedIds, skippedCount }
   }
 
-  /** 12. `preset_delete` */
+  /** Resolve verified `(nodeId, cwd)` for an open terminal session (capability bridge for `builtin:changes`). */
+  resolveWorkspace(
+    terminalId: string,
+  ): { id: string; nodeId: string; cwd: string; title: string } | undefined {
+    const cleanId = terminalId.trim()
+    if (cleanId.length === 0) return undefined
+    const session = this.#getSessions().find(
+      (s) => s.id === cleanId && s.desiredState === 'open',
+    )
+    if (session === undefined || session.cwd.trim() === '') return undefined
+    return {
+      id: session.id,
+      nodeId: session.nodeId,
+      cwd: session.cwd,
+      title: session.title,
+    }
+  }
+
+  /** 10. `presets_list` (public projection: never carries `command` / `args` / `env`). */
+  presetsList(): { items: TerminalPublicPreset[] } {
+    return { items: this.#effectivePresets().map(toPublicPreset) }
+  }
+
+  /** Effective presets with their private launch configuration joined back in (internal use only). */
+  #effectivePresets(): TerminalPreset[] {
+    return mergePresets(this.#presetsDoc.get(), this.#getLaunch().presets)
+  }
+
+  /** 11. `preset_save`: public metadata in `presets`, launch configuration in the private `launch` doc. */
+  async presetSave(input: PresetSaveInput): Promise<{ item: TerminalPublicPreset }> {
+    return this.#locks.enqueue('__presets_doc__', async () => {
+      const { nextDoc, nextLaunch, saved } = savePresetInDoc(
+        this.#presetsDoc.get(),
+        input,
+        this.#getLaunch().presets,
+      )
+      this.#presetsDoc.set(nextDoc)
+      this.#launchDoc.set({ ...this.#getLaunch(), presets: nextLaunch })
+      await Promise.all([this.#presetsDoc.flush(), this.#launchDoc.flush()])
+      return { item: saved }
+    })
+  }
+
+  /** 12. `preset_delete`: removes the override from both the public and the private doc. */
   async presetDelete(input: {
     id: string
   }): Promise<{ id: string; deleted: boolean; resetToBuiltin: boolean }> {
-    const { nextDoc, deleted, resetToBuiltin } = deletePresetFromDoc(
-      this.#presetsDoc.get(),
-      input.id,
-    )
-    this.#presetsDoc.set(nextDoc)
-    await this.#presetsDoc.flush()
-    return { id: input.id.trim(), deleted, resetToBuiltin }
+    return this.#locks.enqueue('__presets_doc__', async () => {
+      const currentLaunch = this.#getLaunch()
+      const { nextDoc, nextLaunch, deleted, resetToBuiltin } = deletePresetFromDoc(
+        this.#presetsDoc.get(),
+        input.id,
+        currentLaunch.presets,
+      )
+      this.#presetsDoc.set(nextDoc)
+      this.#launchDoc.set({ ...currentLaunch, presets: nextLaunch })
+      await Promise.all([this.#presetsDoc.flush(), this.#launchDoc.flush()])
+      return { id: input.id.trim(), deleted, resetToBuiltin }
+    })
   }
 
   /** 13. `complete_terminals` */
@@ -3510,7 +3837,7 @@ export class TerminalManager {
     scope?: TerminalScopeGuardContext,
   ): Promise<TerminalPresetModelsResult> {
     const presetId = input.presetId.trim()
-    const preset = this.presetsList().items.find((p) => p.id === presetId)
+    const preset = this.#effectivePresets().find((p) => p.id === presetId)
     if (!preset) {
       throw new HelmxError('not_found', `Terminal preset '${presetId}' not found`, 404, {
         presetId,
@@ -3743,12 +4070,17 @@ export class TerminalManager {
         const remote = ownedByTermId.get(session.id)
 
         if (session.desiredState === 'closing') {
+          // Tombstones are retired only when the remote session is confirmed gone: a failed
+          // `list-sessions` (exitCode !== 0) or `kill-session` keeps the tombstone for the next
+          // reconcile pass instead of silently abandoning a live tmux session.
+          if (listRes.exitCode !== 0) continue
           if (remote !== undefined && remote.ownerId === this.ownerId) {
-            await this.#provider
+            const killRes = await this.#provider
               .exec(nodeId, 'tmux', buildKillSessionArgs(this.ownerId, remote.sessionName), {
                 timeoutMs: 10_000,
               })
-              .catch(() => undefined)
+              .catch(() => ({ stdout: '', stderr: '', exitCode: 1 }))
+            if (killRes.exitCode !== 0) continue
           }
           removedTombstoneIds.add(session.id)
           continue
@@ -3774,9 +4106,7 @@ export class TerminalManager {
     }
 
     if (removedTombstoneIds.size > 0) {
-      await this.#mutateSessions((current) =>
-        current.filter((s) => !removedTombstoneIds.has(s.id)),
-      )
+      await this.#removeSessions(removedTombstoneIds)
     }
 
     this.#publishSummary()
@@ -3881,14 +4211,16 @@ export class TerminalManager {
       }
     }
     this.#sendDedup.clear()
+    this.#inFlightSends.clear()
     this.#modelProbeCache.clear()
     this.#modelProbeInFlight.clear()
     await this.#locks.drain()
 
-    // Step 5: flush durable docs.
+    // Step 5: flush durable docs (public sessions/presets and the private launch doc).
     await Promise.all([
       this.#sessionsDoc.flush(),
       this.#presetsDoc.flush(),
+      this.#launchDoc.flush(),
     ])
   }
 
@@ -3900,19 +4232,43 @@ export class TerminalManager {
     return this.#sessionsDoc.get()?.items ?? []
   }
 
+  #getLaunch(): TerminalLaunchDoc {
+    const current = this.#launchDoc.get()
+    return {
+      sessions: { ...(current?.sessions ?? {}) },
+      presets: { ...(current?.presets ?? {}) },
+    }
+  }
+
   /**
-   * Atomically re-read the latest `sessions` doc, apply a pure transform, and
-   * flush under a single serialized write lock so concurrent mutations across
-   * different terminals never overwrite each other across async awaits.
+   * Atomically re-read the latest `sessions` doc (and the private `launch` doc when given),
+   * apply pure transforms, and flush both under a single serialized write lock so concurrent
+   * mutations across different terminals never overwrite each other across async awaits.
    */
   async #mutateSessions(
     updater: (current: TerminalSession[]) => TerminalSession[],
+    launchUpdater?: (current: TerminalLaunchDoc) => TerminalLaunchDoc,
   ): Promise<void> {
     await this.#locks.enqueue('__sessions_doc__', async () => {
-      const next = updater(this.#getSessions())
-      this.#sessionsDoc.set({ items: next })
-      await this.#sessionsDoc.flush()
+      this.#sessionsDoc.set({ items: updater(this.#getSessions()) })
+      if (launchUpdater !== undefined) {
+        this.#launchDoc.set(launchUpdater(this.#getLaunch()))
+      }
+      await Promise.all([
+        this.#sessionsDoc.flush(),
+        ...(launchUpdater !== undefined ? [this.#launchDoc.flush()] : []),
+      ])
     })
+  }
+
+  /** Delete sessions and their private launch configuration in one serialized write. */
+  async #removeSessions(ids: ReadonlySet<string>): Promise<void> {
+    if (ids.size === 0) return
+    await this.#mutateSessions(
+      (current) => current.filter((s) => !ids.has(s.id)),
+      // `sessionsDoc.set` already ran synchronously, so the current list IS the surviving set.
+      (launch) => pruneSessionLaunch(launch, new Set(this.#getSessions().map((s) => s.id))),
+    )
   }
 
   #requireOpenSession(id: string): TerminalSession {
@@ -3926,14 +4282,19 @@ export class TerminalManager {
     return found
   }
 
-  #ensureActor(session: TerminalSession, caps?: NodeTmuxCapabilities): TerminalActor {
+  #ensureActor(
+    session: TerminalSession,
+    caps?: NodeTmuxCapabilities,
+    launch?: TerminalLaunchConfig,
+  ): TerminalActor {
     const existing = this.#actors.get(session.id)
     if (existing !== undefined) {
       existing.updateSession(session)
       if (caps !== undefined) existing.updateCapabilities(caps)
       return existing
     }
-    const preset = this.presetsList().items.find((p) => p.id === session.presetId)
+    const preset = this.#effectivePresets().find((p) => p.id === session.presetId)
+    const sessionLaunch = launch ?? this.#getLaunch().sessions[session.id]
     const fallbackCaps: NodeTmuxCapabilities =
       caps ??
       this.#probeCache.get(session.nodeId) ?? {
@@ -3953,6 +4314,7 @@ export class TerminalManager {
     const actor = new TerminalActor({
       session,
       preset,
+      ...(sessionLaunch !== undefined ? { launch: sessionLaunch } : {}),
       capabilities: fallbackCaps,
       provider: this.#provider,
       debounceMs: this.#debounceMs,
@@ -4047,31 +4409,34 @@ export class TerminalManager {
     this.#summaryDoc.set(next)
   }
 
+  /**
+   * Stamp ownership & `remain-on-exit`. These options are REQUIRED for owner-verified reconcile
+   * and honest exit detection, so a non-zero exit code fails the create/restart explicitly instead
+   * of leaving an unowned orphan session.
+   */
   async #stampSessionOptions(
     nodeId: string,
     sessionName: string,
     terminalId: string,
+    ownerId: string,
     caps: NodeTmuxCapabilities,
   ): Promise<void> {
-    const ownerId = this.ownerId
-    await this.#provider.exec(
-      nodeId,
-      'tmux',
+    const required: Array<readonly string[]> = [
       buildSetOptionArgs(ownerId, sessionName, '@helmx_owner', ownerId, 'session'),
-      { timeoutMs: 5_000 },
-    )
-    await this.#provider.exec(
-      nodeId,
-      'tmux',
       buildSetOptionArgs(ownerId, sessionName, '@helmx_term_id', terminalId, 'session'),
-      { timeoutMs: 5_000 },
-    )
-    await this.#provider.exec(
-      nodeId,
-      'tmux',
       buildSetOptionArgs(ownerId, sessionName, 'remain-on-exit', 'on', 'window'),
-      { timeoutMs: 5_000 },
-    )
+    ]
+    for (const args of required) {
+      const res = await this.#provider.exec(nodeId, 'tmux', args, { timeoutMs: 5_000 })
+      if (res.exitCode !== 0) {
+        throw new HelmxError(
+          'terminal_create_failed',
+          `Failed to stamp ownership on tmux session '${sessionName}' (node '${nodeId}'): ${res.stderr.trim() || `exit ${res.exitCode}`}`,
+          500,
+          { nodeId, sessionName, stderr: res.stderr },
+        )
+      }
+    }
     // Optional capability options: applied best-effort so minor tmux differences never fail create.
     if (caps.supportsExtendedKeys) {
       await this.#provider
@@ -4095,23 +4460,28 @@ export class TerminalManager {
     }
   }
 
-  async #killOwnedRemoteSession(session: TerminalSession): Promise<void> {
-    // Verify `@helmx_owner` before killing to never disturb unrelated sessions.
+  /**
+   * Verify `@helmx_owner` before killing to never disturb unrelated sessions. Returns
+   * `'killed'` only when `kill-session` exited 0, `'absent'` when a successful listing proves the
+   * session is gone, and `'unconfirmed'` when neither could be established.
+   */
+  async #killOwnedRemoteSession(session: TerminalSession): Promise<RemoteKillStatus> {
     const listRes = await this.#provider
       .exec(session.nodeId, 'tmux', buildListSessionsArgs(session.ownerId), { timeoutMs: 10_000 })
       .catch(() => ({ stdout: '', stderr: '', exitCode: 1 }))
-    if (listRes.exitCode !== 0) return
+    if (listRes.exitCode !== 0) return 'unconfirmed'
 
     const match = parseListSessionsOutput(listRes.stdout).find(
       (entry) =>
         entry.sessionName === session.tmuxSessionName && entry.ownerId === session.ownerId,
     )
-    if (match === undefined) return
+    if (match === undefined) return 'absent'
 
-    await this.#provider
+    const killRes = await this.#provider
       .exec(session.nodeId, 'tmux', buildKillSessionArgs(session.ownerId, match.sessionName), {
         timeoutMs: 10_000,
       })
-      .catch(() => undefined)
+      .catch(() => ({ stdout: '', stderr: '', exitCode: 1 }))
+    return killRes.exitCode === 0 ? 'killed' : 'unconfirmed'
   }
 }

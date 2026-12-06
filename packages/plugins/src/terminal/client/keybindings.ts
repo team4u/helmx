@@ -95,12 +95,16 @@ export interface TerminalKeybindingStep {
 
 export type TerminalShortcutStep = TerminalKeybindingStep
 
+export type TerminalKeybindingTarget = 'terminal' | 'sendbox'
+
 export interface TerminalKeybinding {
   id: string
   label: string
   icon?: string
   steps: TerminalKeybindingStep[]
   showInDesktop?: boolean
+  presetIds?: string[]
+  target?: TerminalKeybindingTarget
   builtin?: boolean
 }
 
@@ -538,11 +542,13 @@ export const BUILTIN_MOBILE_TOOLBAR_ITEMS: readonly BuiltinMobileToolbarItem[] =
 ]
 
 export const DEFAULT_MOBILE_TOOLBAR_IDS: readonly string[] = Object.freeze([
+  'sendbox',
   'keyboard',
   'shortcuts',
   'esc',
   'ctrl-c',
   'tab',
+  'shift-tab',
   'ctrl',
   'alt',
   'shift',
@@ -550,7 +556,6 @@ export const DEFAULT_MOBILE_TOOLBAR_IDS: readonly string[] = Object.freeze([
   'arrow-down',
   'arrow-left',
   'arrow-right',
-  'sendbox',
 ])
 
 export interface ResolvedMobileToolbarItem {
@@ -694,6 +699,19 @@ export function parsePreferencesDoc(raw: unknown): TerminalPreferencesDoc {
         typeof item['icon'] === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(item['icon'].trim())
           ? item['icon'].trim()
           : undefined
+      let presetIds: string[] | undefined
+      if (Array.isArray(item['presetIds'])) {
+        const cleanedPresets: string[] = []
+        for (const pid of item['presetIds']) {
+          if (typeof pid === 'string' && pid.trim() !== '' && !cleanedPresets.includes(pid.trim())) {
+            cleanedPresets.push(pid.trim())
+            if (cleanedPresets.length >= 16) break
+          }
+        }
+        if (cleanedPresets.length > 0) presetIds = cleanedPresets
+      }
+      const target: TerminalKeybindingTarget | undefined =
+        item['target'] === 'sendbox' || item['target'] === 'terminal' ? item['target'] : undefined
       seenIds.add(id)
       parsed.push({
         id,
@@ -701,6 +719,8 @@ export function parsePreferencesDoc(raw: unknown): TerminalPreferencesDoc {
         ...(icon !== undefined ? { icon } : {}),
         steps,
         showInDesktop: item['showInDesktop'] !== false,
+        ...(presetIds !== undefined ? { presetIds } : {}),
+        ...(target !== undefined ? { target } : {}),
         ...(item['builtin'] === true ? { builtin: true } : {}),
       })
     }
@@ -746,6 +766,68 @@ export function parseMobileBottomPanel(raw: unknown): MobileBottomPanel | undefi
 
 export function parseDesktopShortcutPinned(raw: unknown): boolean | undefined {
   return typeof raw === 'boolean' ? raw : undefined
+}
+
+const MAX_SENDBOX_HISTORY = 30
+
+export function parsePersistedSendBoxHistory(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim() !== '') {
+      out.push(item)
+      if (out.length >= MAX_SENDBOX_HISTORY) break
+    }
+  }
+  return out
+}
+
+export function pushSendBoxHistory(prev: readonly string[], entry: string): string[] {
+  const cleaned = entry.trim()
+  if (cleaned === '') return [...prev]
+  const deduped = prev.filter((item) => item !== entry)
+  return [...deduped, entry].slice(-MAX_SENDBOX_HISTORY)
+}
+
+/** Extracts editable text payload from a macro targeting SendBox. */
+export function extractKeybindingSendBoxText(binding: TerminalKeybinding): string {
+  const parts: string[] = []
+  for (const step of binding.steps) {
+    if (step.kind === 'text' || step.kind === 'raw') {
+      if (step.value !== '') parts.push(step.value)
+    }
+  }
+  return parts.join('')
+}
+
+/** Partitions keybindings into active-preset recommended vs other presets while preserving order. */
+export function partitionKeybindingsByPreset(
+  bindings: readonly TerminalKeybinding[],
+  activePresetId?: string,
+): {
+  recommended: TerminalKeybinding[]
+  others: TerminalKeybinding[]
+  hasScoped: boolean
+} {
+  if (!activePresetId) {
+    return { recommended: [...bindings], others: [], hasScoped: false }
+  }
+  const recommended: TerminalKeybinding[] = []
+  const others: TerminalKeybinding[] = []
+  let hasScoped = false
+  for (const kb of bindings) {
+    if (kb.presetIds && kb.presetIds.length > 0) {
+      hasScoped = true
+      if (kb.presetIds.includes(activePresetId)) {
+        recommended.push(kb)
+      } else {
+        others.push(kb)
+      }
+    } else {
+      recommended.push(kb)
+    }
+  }
+  return { recommended, others, hasScoped }
 }
 
 export function parseWorkspaceFileList(raw: unknown): WorkspaceFileItem[] {
@@ -1504,10 +1586,23 @@ export const TERMINAL_INPUT_COPY = {
   // Desktop Shortcut Popover
   desktopShortcuts: { en: 'Shortcuts', 'zh-CN': '快捷键' },
   searchShortcutsPlaceholder: { en: 'Filter shortcuts...', 'zh-CN': '搜索快捷键...' },
-  pinPanel: { en: 'Pin panel', 'zh-CN': '固定面板' },
-  unpinPanel: { en: 'Unpin panel', 'zh-CN': '取消固定' },
+  pinPanel: { en: 'Pin strip', 'zh-CN': '固定快捷条' },
+  unpinPanel: { en: 'Unpin strip', 'zh-CN': '取消固定' },
   runningMacro: { en: 'Running (click to stop)', 'zh-CN': '执行中（点击中止）' },
   closePanel: { en: 'Close', 'zh-CN': '关闭' },
+  kbRecommendedSection: { en: 'Recommended for this preset', 'zh-CN': '当前预设推荐' },
+  kbOtherPresetsSection: { en: 'Other presets', 'zh-CN': '其他预设' },
+  kbInsertIntoSendBoxBadge: { en: 'SendBox', 'zh-CN': '填入输入框' },
+  kbPresetScopeField: { en: 'Preset Scope (optional)', 'zh-CN': '适用预设（可选）' },
+  kbPresetScopeAll: { en: 'All presets (empty)', 'zh-CN': '留空表示全部预设通用' },
+  kbTargetField: { en: 'Execution Target', 'zh-CN': '执行方式' },
+  kbTargetTerminal: { en: 'Send directly to terminal', 'zh-CN': '直接发送到终端' },
+  kbTargetSendBox: { en: 'Insert into Quick Input (SendBox)', 'zh-CN': '填入快捷输入框供微调' },
+  kbResetConfirmTitle: { en: 'Reset all shortcuts to defaults?', 'zh-CN': '恢复默认快捷宏？' },
+  kbResetConfirmDesc: {
+    en: 'This replaces all custom shortcut macros with the built-in defaults and cannot be undone.',
+    'zh-CN': '此操作将覆盖并清除全部自定义快捷宏，恢复为内置默认列表，且无法撤销。',
+  },
 
   // KeybindingManagerDrawer
   kbManagerTitle: { en: 'Shortcut Macros', 'zh-CN': '快捷宏管理' },

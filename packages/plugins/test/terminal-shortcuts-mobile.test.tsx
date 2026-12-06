@@ -395,11 +395,13 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     const defaults = parsePreferencesDoc(undefined)
     assert.equal(defaults.keybindings.length, DEFAULT_SHORTCUTS.length)
     assert.deepEqual(DEFAULT_MOBILE_TOOLBAR_IDS, [
+      'sendbox',
       'keyboard',
       'shortcuts',
       'esc',
       'ctrl-c',
       'tab',
+      'shift-tab',
       'ctrl',
       'alt',
       'shift',
@@ -407,7 +409,6 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       'arrow-down',
       'arrow-left',
       'arrow-right',
-      'sendbox',
     ])
     assert.deepEqual(defaults.mobileToolbarIds, [...DEFAULT_MOBILE_TOOLBAR_IDS])
     assert.equal(parseDesktopShortcutPinned(true), true)
@@ -509,19 +510,21 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.ok(keysWrap.classList.contains('term-mobile-keybar-keys--wrap'))
       const cells = [...keysWrap.querySelectorAll('button.term-keycap')]
       assert.equal(cells.length, DEFAULT_MOBILE_TOOLBAR_IDS.length)
-      assert.equal(cells[0]?.getAttribute('data-testid'), 'terminal-keybar-vk-toggle')
-      assert.equal(cells[1]?.getAttribute('data-testid'), 'terminal-keybar-shortcuts-toggle')
-      assert.equal(cells[2]?.textContent, 'Esc')
-      assert.equal(cells[3]?.textContent, '^C')
-      assert.equal(cells[4]?.textContent, 'Tab')
-      assert.equal(cells[5]?.getAttribute('data-testid'), 'terminal-keybar-ctrl')
-      assert.equal(cells[6]?.getAttribute('data-testid'), 'terminal-keybar-alt')
-      assert.equal(cells[7]?.getAttribute('data-testid'), 'terminal-keybar-shift')
+      assert.equal(cells[0]?.getAttribute('data-testid'), 'terminal-keybar-sendbox-toggle')
+      assert.equal(cells[1]?.getAttribute('data-testid'), 'terminal-keybar-vk-toggle')
+      assert.equal(cells[2]?.getAttribute('data-testid'), 'terminal-keybar-shortcuts-toggle')
+      assert.equal(cells[3]?.textContent, 'Esc')
+      assert.equal(cells[4]?.textContent, '^C')
+      assert.equal(cells[5]?.textContent, 'Tab')
+      assert.equal(cells[6]?.textContent, 'S-Tab')
+      assert.equal(cells[7]?.getAttribute('data-testid'), 'terminal-keybar-ctrl')
+      assert.equal(cells[8]?.getAttribute('data-testid'), 'terminal-keybar-alt')
+      assert.equal(cells[9]?.getAttribute('data-testid'), 'terminal-keybar-shift')
       const expectedArrows: ReadonlyArray<[number, string, string]> = [
-        [8, 'Up', 'lucide-arrow-up'],
-        [9, 'Down', 'lucide-arrow-down'],
-        [10, 'Left', 'lucide-arrow-left'],
-        [11, 'Right', 'lucide-arrow-right'],
+        [10, 'Up', 'lucide-arrow-up'],
+        [11, 'Down', 'lucide-arrow-down'],
+        [12, 'Left', 'lucide-arrow-left'],
+        [13, 'Right', 'lucide-arrow-right'],
       ]
       for (const [idx, label, svgClass] of expectedArrows) {
         const arrowBtn = cells[idx]
@@ -535,7 +538,6 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         assert.equal(svg.getAttribute('width'), '14')
         assert.equal(svg.getAttribute('height'), '14')
       }
-      assert.equal(cells[12]?.getAttribute('data-testid'), 'terminal-keybar-sendbox-toggle')
 
       // Pinned right-side [Collapse Chevron + Settings Gear]
       const collapseBtn = root.querySelector(
@@ -1716,27 +1718,16 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       })
       const popover = document.body.querySelector('[data-testid="terminal-desktop-shortcut-popover"]')
       assert.ok(popover !== null)
-
-      // Pin panel -> renders non-modal floating panel
-      const pinBtn = popover.querySelector('button[aria-label="Pin panel"]') as HTMLButtonElement | null
-      assert.ok(pinBtn !== null)
-      await act(async () => {
-        pinBtn.click()
-      })
-      const pinnedPanel = mounted.container.querySelector(
-        '[data-testid="terminal-shortcut-pinned-panel"]',
-      )
-      assert.ok(pinnedPanel !== null)
-      assert.equal(EMOJI_RE.test(pinnedPanel.textContent ?? ''), false)
+      assert.equal(EMOJI_RE.test(popover.textContent ?? ''), false)
 
       // SearchBox filters shortcuts without using <input type="search">
-      assert.ok(pinnedPanel.querySelector('input[type="search"]') === null)
-      const searchInput = pinnedPanel.querySelector('input') as HTMLInputElement | null
+      assert.ok(popover.querySelector('input[type="search"]') === null)
+      const searchInput = popover.querySelector('input') as HTMLInputElement | null
       assert.ok(searchInput !== null)
       await act(async () => {
         setNativeControlValue(searchInput, 'compact')
       })
-      const visibleItems = [...pinnedPanel.querySelectorAll('.term-shortcut-popover-list button')]
+      const visibleItems = [...popover.querySelectorAll('.term-shortcut-popover-list button')]
       assert.equal(visibleItems.length, 1)
       assert.ok((visibleItems[0]!.textContent ?? '').includes('/compact'))
 
@@ -1744,8 +1735,8 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       await act(async () => {
         setNativeControlValue(searchInput, '')
       })
-      const shiftTabBtn = [...pinnedPanel.querySelectorAll('button')].find((b) =>
-        (b.textContent ?? '').includes('Shift+Tab'),
+      const shiftTabBtn = [...popover.querySelectorAll('.term-shortcut-popover-list button')].find(
+        (b) => (b.textContent ?? '').includes('Shift+Tab'),
       ) as HTMLButtonElement | undefined
       assert.ok(shiftTabBtn !== undefined)
       await act(async () => {
@@ -1753,35 +1744,204 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       })
       assert.deepEqual(sent, ['\x1b[Z'])
 
-      // Manager & toolbar links work
-      const manageBtn = pinnedPanel.querySelector(
+      // Re-open popover -> Pin strip toggle & Manager link work cleanly (no legacy floating overlay)
+      await act(async () => {
+        trigger.click()
+      })
+      const popover2 = document.body.querySelector('[data-testid="terminal-desktop-shortcut-popover"]')
+      assert.ok(popover2 !== null)
+      const pinBtn = popover2.querySelector(
+        '[data-testid="terminal-desktop-shortcuts-pin"]',
+      ) as HTMLButtonElement | null
+      assert.ok(pinBtn !== null)
+      assert.equal(pinBtn.getAttribute('aria-label'), 'Pin strip')
+      await act(async () => {
+        pinBtn.click()
+      })
+      assert.ok(
+        mounted.container.querySelector('[data-testid="terminal-shortcut-pinned-panel"]') === null,
+      )
+
+      // Re-open popover -> Manage Shortcuts button works
+      await act(async () => {
+        trigger.click()
+      })
+      const popover3 = document.body.querySelector('[data-testid="terminal-desktop-shortcut-popover"]')
+      assert.ok(popover3 !== null)
+      const manageBtn = popover3.querySelector(
         'button[aria-label="Manage Shortcuts"]',
       ) as HTMLButtonElement | null
-      const toolbarBtn = pinnedPanel.querySelector(
-        'button[aria-label="Customize Toolbar"]',
-      ) as HTMLButtonElement | null
       assert.ok(manageBtn !== null)
-      assert.ok(toolbarBtn !== null)
       await act(async () => {
         manageBtn.click()
-        toolbarBtn.click()
       })
       assert.equal(openedManager, 1)
-      assert.equal(openedToolbar, 1)
+      assert.equal(openedToolbar, 0)
+    } finally {
+      await mounted.unmount()
+    }
+  })
 
-      // Unpin closes floating panel
-      const unpinBtn = pinnedPanel.querySelector(
-        'button[aria-label="Unpin panel"]',
+  test('DesktopMacroStrip renders single-row horizontal chips, runs macros, inserts SendBox target macros, and unpins cleanly', TIMEOUT, async () => {
+    const harness = createHarness({ locale: 'en' })
+    const sent: string[] = []
+    const inserted: string[] = []
+    let unpinned = 0
+
+    const customPrefs: TerminalPreferencesDoc = {
+      keybindings: [
+        {
+          id: 'kb-agy-only',
+          label: 'Agy Compact',
+          icon: 'sparkles',
+          steps: [{ kind: 'text', value: '/compact' }],
+          presetIds: ['agy'],
+          showInDesktop: true,
+        },
+        {
+          id: 'kb-shell-only',
+          label: 'Git Status',
+          icon: 'terminal',
+          steps: [{ kind: 'text', value: 'git status' }],
+          presetIds: ['shell'],
+          target: 'sendbox',
+          showInDesktop: true,
+        },
+      ],
+      mobileToolbarIds: [...DEFAULT_MOBILE_TOOLBAR_IDS],
+      updatedAt: 1,
+    }
+
+    const { DesktopMacroStrip } = await import('../src/terminal/client/ShortcutDrawers.tsx')
+    const mounted = await mountInHost(
+      React.createElement(DesktopMacroStrip, {
+        activePresetId: 'shell',
+        preferencesOverride: customPrefs,
+        onSendSequence: (seq: string) => sent.push(seq),
+        onInsertToSendBox: (text: string) => inserted.push(text),
+        onUnpin: () => {
+          unpinned += 1
+        },
+      }),
+      harness,
+    )
+    try {
+      const strip = mounted.container.querySelector('[data-testid="terminal-desktop-macro-strip"]')
+      assert.ok(strip !== null)
+      const chips = [...strip.querySelectorAll<HTMLButtonElement>('.term-desktop-macro-chip')]
+      assert.equal(chips.length, 2)
+      // Active preset ('shell') macro is prioritized first
+      assert.ok((chips[0]!.textContent ?? '').includes('Git Status'))
+      assert.ok((chips[1]!.textContent ?? '').includes('Agy Compact'))
+
+      // Clicking sendbox-target macro calls onInsertToSendBox without firing directly to PTY
+      await act(async () => {
+        chips[0]!.click()
+      })
+      assert.deepEqual(inserted, ['git status'])
+      assert.deepEqual(sent, [])
+
+      // Clicking terminal-target macro sends directly
+      await act(async () => {
+        chips[1]!.click()
+      })
+      assert.deepEqual(sent, ['/compact'])
+
+      // Unpin works
+      const unpinBtn = strip.querySelector(
+        '[data-testid="terminal-desktop-macro-strip-unpin"]',
       ) as HTMLButtonElement | null
       assert.ok(unpinBtn !== null)
       await act(async () => {
         unpinBtn.click()
       })
-      assert.ok(
-        mounted.container.querySelector('[data-testid="terminal-shortcut-pinned-panel"]') === null,
-      )
+      assert.equal(unpinned, 1)
     } finally {
       await mounted.unmount()
+    }
+  })
+
+  test('KeybindingManagerDrawer gates Reset Defaults with ConfirmDialog and SendBox supports ArrowUp/ArrowDown sent history recall', TIMEOUT, async () => {
+    const savedCalls: unknown[] = []
+    const harness = createHarness({
+      locale: 'en',
+      docs: {
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PREFERENCES_DOC}`]: parsePreferencesDoc(undefined),
+      },
+      onAction: async (actionId, input) => {
+        if (actionId === 'preferences_save') savedCalls.push(input)
+        return { ok: true }
+      },
+    })
+
+    // 1. KeybindingManagerDrawer Reset Defaults requires confirmation
+    const kbMounted = await mountInHost(
+      React.createElement(KeybindingManagerDrawer, {
+        open: true,
+        inline: true,
+        onClose: () => {},
+      }),
+      harness,
+    )
+    try {
+      const resetBtn = kbMounted.container.querySelector(
+        '[data-testid="terminal-kb-reset-defaults"]',
+      ) as HTMLButtonElement | null
+      assert.ok(resetBtn !== null)
+      await act(async () => {
+        resetBtn.click()
+      })
+      assert.equal(savedCalls.length, 0, 'Reset Defaults must NOT overwrite without confirmation')
+      const confirmBtn = [
+        ...kbMounted.container.querySelectorAll<HTMLButtonElement>('button'),
+      ].find((b) => b.textContent?.trim() === 'Reset Defaults' && b.className.includes('danger'))
+      assert.ok(confirmBtn !== undefined)
+      await act(async () => {
+        confirmBtn.click()
+      })
+      assert.equal(savedCalls.length, 1)
+    } finally {
+      await kbMounted.unmount()
+    }
+
+    // 2. SendBox ArrowUp/ArrowDown recalls sent history and restores unsent draft
+    const sent: string[] = []
+    const sbMounted = await mountInHost(
+      React.createElement(SendBox, {
+        mode: 'desktop',
+        onSendSequence: (seq: string) => sent.push(seq),
+      }),
+      harness,
+    )
+    try {
+      const ta = sbMounted.container.querySelector(
+        '[data-testid="terminal-sendbox-input"]',
+      ) as HTMLTextAreaElement | null
+      assert.ok(ta !== null)
+      await act(async () => {
+        setNativeControlValue(ta, 'pnpm test:unit')
+      })
+      await act(async () => {
+        ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        await new Promise((r) => setTimeout(r, 60))
+      })
+      assert.equal(ta.value, '')
+      // Type an unsent draft, then press ArrowUp to recall history, then ArrowDown to restore draft
+      await act(async () => {
+        setNativeControlValue(ta, 'draft-wip')
+        ta.setSelectionRange(0, 0)
+      })
+      await act(async () => {
+        ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+      })
+      assert.equal(ta.value, 'pnpm test:unit')
+      await act(async () => {
+        ta.setSelectionRange(ta.value.length, ta.value.length)
+        ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+      })
+      assert.equal(ta.value, 'draft-wip')
+    } finally {
+      await sbMounted.unmount()
     }
   })
 
@@ -2032,19 +2192,19 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       await deckMounted.unmount()
     }
 
-    // 4. DesktopShortcutPopover (pinned panel): long macro uses .popover-item-meta (no <Kbd>),
+    // 4. DesktopShortcutPopover (open popover): long macro uses .popover-item-meta (no <Kbd>),
     //    redundant omits meta & <Kbd>, short key combo uses trailing <Kbd>
     const popMounted = await mountInHost(
       React.createElement(DesktopShortcutPopover, {
-        pinned: true,
+        open: true,
         onSendSequence: () => {},
         preferencesOverride: customPrefs,
       }),
       harness,
     )
     try {
-      const panel = popMounted.container.querySelector(
-        '[data-testid="terminal-shortcut-pinned-panel"]',
+      const panel = document.body.querySelector(
+        '[data-testid="terminal-desktop-shortcut-popover"]',
       )
       assert.ok(panel !== null)
       const items = [...panel.querySelectorAll('.term-shortcut-popover-list button.popover-item')]

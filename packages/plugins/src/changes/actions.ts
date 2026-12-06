@@ -8,7 +8,13 @@
  * - Never runs full-repo `git diff` (delegates to shared `git-diff-probe.ts`).
  */
 import { HelmxError, type HelmxPluginContext, type PluginActionContext } from '@helmx/protocol'
-import type { GitDiffFileResult, WorkspaceDiffScope, WorkspaceInspectResult } from '../contracts.js'
+import {
+  TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID,
+  type GitDiffFileResult,
+  type TerminalWorkspaceResolverCapability,
+  type WorkspaceDiffScope,
+  type WorkspaceInspectResult,
+} from '../contracts.js'
 import {
   GIT_DIFF_COMMIT_ENTRY_SCHEMA,
   GIT_DIFF_FILE_ENTRY_SCHEMA,
@@ -69,16 +75,38 @@ function buildDiffPorts(ctx: HelmxPluginContext): GitDiffNodePorts {
   }
 }
 
-function resolveConversationCoords(
+function resolveWorkspaceCoords(
   ctx: HelmxPluginContext,
   input: Record<string, unknown>,
   context: PluginActionContext,
-): { conversationId: number; nodeId: string; cwd: string } {
+): { conversationId?: number; terminalId?: string; nodeId: string; cwd: string } {
+  const rawTerminalId = typeof input['terminalId'] === 'string' ? input['terminalId'].trim() : ''
+  if (rawTerminalId !== '') {
+    for (const provider of ctx.consume<TerminalWorkspaceResolverCapability>(
+      TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID,
+    )) {
+      const resolved = provider.impl?.resolveWorkspace?.(rawTerminalId)
+      if (resolved !== undefined) {
+        return {
+          terminalId: resolved.id,
+          nodeId: resolved.nodeId && resolved.nodeId !== '' ? resolved.nodeId : 'local',
+          cwd: resolved.cwd,
+        }
+      }
+    }
+    throw new HelmxError(
+      'not_found',
+      `Terminal '${rawTerminalId}' was not found or has no working directory configured`,
+      404,
+      { terminalId: rawTerminalId },
+    )
+  }
+
   const rawConvId = input['conversationId'] !== undefined ? Number(input['conversationId']) : context.conversationId
   if (rawConvId === undefined || !Number.isSafeInteger(rawConvId) || rawConvId <= 0) {
     throw new HelmxError(
       'validation_error',
-      'conversationId is required (pass a positive conversationId or invoke with --current / inside a conversation)',
+      'conversationId or terminalId is required (pass a positive conversationId, a terminalId, or invoke with --current / inside a conversation)',
       400,
     )
   }
@@ -112,6 +140,11 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
           type: 'integer',
           minimum: 1,
           description: 'Conversation ID whose (nodeId, cwd) workspace will be inspected (defaults to current conversation context)',
+        },
+        terminalId: {
+          type: 'string',
+          minLength: 1,
+          description: 'Registered persistent terminal ID whose (nodeId, cwd) workspace will be inspected',
         },
         scope: {
           type: 'string',
@@ -162,7 +195,7 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
     async handler(input, context) {
       const { scope, commit, baseCommit } = parseWorkspaceScopeParams(input)
 
-      const { nodeId, cwd } = resolveConversationCoords(ctx, input, context)
+      const { nodeId, cwd } = resolveWorkspaceCoords(ctx, input, context)
       const repoProbe = await probeRepoRoot(ports, nodeId, cwd, context.signal)
       if (!repoProbe.isGitRepo) {
         return {
@@ -220,6 +253,11 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
           minimum: 1,
           description: 'Conversation ID whose (nodeId, cwd) workspace will be inspected (defaults to current conversation context)',
         },
+        terminalId: {
+          type: 'string',
+          minLength: 1,
+          description: 'Registered persistent terminal ID whose (nodeId, cwd) workspace will be inspected',
+        },
         filePath: {
           type: 'string',
           minLength: 1,
@@ -260,7 +298,7 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
     async handler(input, context) {
       const { scope, commit, baseCommit } = parseWorkspaceScopeParams(input)
 
-      const { nodeId, cwd } = resolveConversationCoords(ctx, input, context)
+      const { nodeId, cwd } = resolveWorkspaceCoords(ctx, input, context)
       const repoProbe = await probeRepoRoot(ports, nodeId, cwd, context.signal)
       if (!repoProbe.isGitRepo) {
         throw new HelmxError(

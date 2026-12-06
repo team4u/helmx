@@ -97,6 +97,7 @@ import {
 import {
   copyTextPreservingFocus,
   dispatchDesktopNotification,
+  formatTerminalShortcut,
   isDesktopNotificationSupported,
   isLocalhostHostname,
   openSafeExternalUrl,
@@ -115,6 +116,7 @@ import {
 } from './keybindings.ts'
 import { MobileControls } from './MobileControls.tsx'
 import { SendBox } from './SendBox.tsx'
+import { DesktopMacroStrip } from './ShortcutDrawers.tsx'
 import { UrlExtractorDrawer } from './UrlExtractorDrawer.tsx'
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
@@ -130,6 +132,8 @@ export interface TerminalViewportUiState {
 
 export interface TerminalViewportController {
   toggleSendBox: () => void
+  insertToSendBox: (text: string) => void
+  focusTerminal: () => void
   openSearch: () => void
   closeSearch: () => void
   openUrlExtractor: () => void
@@ -137,6 +141,7 @@ export interface TerminalViewportController {
   adjustFontSize: (delta: number) => void
   resetFontSize: () => void
   redraw: () => void
+  clearTerminal: () => Promise<void>
   toggleNotifications: () => Promise<void>
   toggleKeybar: () => void
   scrollToBottom: () => void
@@ -169,6 +174,7 @@ export interface TerminalMoreMenuProps {
   onOpenShortcutsManager?: () => void
   onOpenToolbarManager?: () => void
   onOpenFullScreen?: () => void
+  onRequestRename?: () => void
   onRestart?: () => void
   onRequestClose?: () => void
 }
@@ -182,11 +188,14 @@ export function TerminalMoreMenu({
   onOpenShortcutsManager,
   onOpenToolbarManager,
   onOpenFullScreen,
+  onRequestRename,
   onRestart,
   onRequestClose,
 }: TerminalMoreMenuProps): ReactNode {
   const locale = usePluginLocale()
   const t = usePluginTranslator()
+  const searchShortcut = formatTerminalShortcut('Cmd+F', 'Ctrl+Shift+F')
+  const clearShortcut = formatTerminalShortcut('Cmd+Shift+L', 'Ctrl+Shift+L')
 
   const status = useMemo(
     () => (terminal ? resolveTerminalStatusPresentation(terminal, locale) : null),
@@ -261,7 +270,7 @@ export function TerminalMoreMenu({
             <DropdownMenuSeparator />
             <DropdownMenuItem
               icon="search"
-              shortcut="Cmd+F"
+              shortcut={searchShortcut}
               onSelect={() => controllerRef.current?.openSearch()}
             >
               {t(TERMINAL_COPY.search)}
@@ -278,29 +287,23 @@ export function TerminalMoreMenu({
             >
               {t(TERMINAL_COPY.selectText)}
             </DropdownMenuItem>
+            {onRequestRename ? (
+              <DropdownMenuItem
+                icon="edit-3"
+                data-testid="terminal-menu-rename"
+                onSelect={onRequestRename}
+              >
+                {t(TERMINAL_COPY.rename)}
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuSeparator />
             <DropdownMenuItem
-              icon="zoom-in"
-              trailing={`${viewportState.fontSize}px`}
-              disabled={viewportState.fontSize >= TERMINAL_MAX_FONT_SIZE}
-              onSelect={() => controllerRef.current?.adjustFontSize(1)}
+              icon="eraser"
+              shortcut={clearShortcut}
+              data-testid="terminal-menu-clear"
+              onSelect={() => void controllerRef.current?.clearTerminal()}
             >
-              {t(TERMINAL_COPY.fontSizeIncrease)}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              icon="zoom-out"
-              disabled={viewportState.fontSize <= TERMINAL_MIN_FONT_SIZE}
-              onSelect={() => controllerRef.current?.adjustFontSize(-1)}
-            >
-              {t(TERMINAL_COPY.fontSizeDecrease)}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              icon="rotate-ccw"
-              trailing={`${TERMINAL_DEFAULT_FONT_SIZE}px`}
-              disabled={viewportState.fontSize === TERMINAL_DEFAULT_FONT_SIZE}
-              onSelect={() => controllerRef.current?.resetFontSize()}
-            >
-              {t(TERMINAL_COPY.fontSizeReset)}
+              {t(TERMINAL_COPY.clearTerminal)}
             </DropdownMenuItem>
             <DropdownMenuItem
               icon="refresh-cw"
@@ -308,6 +311,16 @@ export function TerminalMoreMenu({
             >
               {t(TERMINAL_COPY.redraw)}
             </DropdownMenuItem>
+            {viewportState.fontSize !== TERMINAL_DEFAULT_FONT_SIZE ? (
+              <DropdownMenuItem
+                icon="rotate-ccw"
+                trailing={`${viewportState.fontSize}px → ${TERMINAL_DEFAULT_FONT_SIZE}px`}
+                data-testid="terminal-menu-reset-font"
+                onSelect={() => controllerRef.current?.resetFontSize()}
+              >
+                {t(TERMINAL_COPY.fontSizeReset)}
+              </DropdownMenuItem>
+            ) : null}
             {globalManagementItems}
             {onOpenFullScreen ? (
               <DropdownMenuItem icon="external-link" onSelect={onOpenFullScreen}>
@@ -510,7 +523,13 @@ export interface TerminalViewportProps {
   controllerRef?: RefObject<TerminalViewportController | null>
   /** Server-synced shortcuts & mobile toolbar preferences. */
   preferences?: TerminalPreferencesDoc
-  /** Opens KeybindingManagerDrawer from MobileShortcutDeck. */
+  /** When true, renders the calm single-row horizontal `DesktopMacroStrip` above the canvas. */
+  shortcutsPinned?: boolean
+  /** Unpins the horizontal `DesktopMacroStrip`. */
+  onUnpinShortcuts?: () => void
+  /** Triggered by Cmd/Ctrl+Shift+M inside xterm to open the desktop shortcut palette. */
+  onOpenShortcutsPopover?: () => void
+  /** Opens KeybindingManagerDrawer from MobileShortcutDeck or DesktopMacroStrip. */
   onOpenShortcutsManager?: () => void
   /** Opens MobileToolbarManagerDrawer from MobileControls settings gear. */
   onOpenToolbarManager?: () => void
@@ -530,6 +549,9 @@ export function TerminalViewport({
   inlineDrawer,
   controllerRef,
   preferences,
+  shortcutsPinned = false,
+  onUnpinShortcuts,
+  onOpenShortcutsPopover,
   onOpenShortcutsManager,
   onOpenToolbarManager,
   onViewportStateChange,
@@ -607,6 +629,11 @@ export function TerminalViewport({
   const [forwardingMobileLink, setForwardingMobileLink] = useState(false)
   const [modifiers, setModifiers] = useState<MobileModifierState>(INITIAL_MOBILE_MODIFIERS)
   const [desktopSendBoxOpen, setDesktopSendBoxOpen] = useState(false)
+  const [pendingSendBoxInsert, setPendingSendBoxInsert] = useState<{
+    seq: number
+    text: string
+  } | null>(null)
+  const sendBoxInsertSeqRef = useRef(0)
   const [mobileKeyboardOpen, setMobileKeyboardOpen] = useState(false)
   const [mobilePanelLocked, setMobilePanelLocked] = useState(false)
   const [mobileActivePanel, setMobileActivePanel] = useState<MobileBottomPanel>('none')
@@ -678,6 +705,10 @@ export function TerminalViewport({
   desktopNotificationsRef.current = desktopNotifications
   const onRuntimeUpdateRef = useRef(onRuntimeUpdate)
   onRuntimeUpdateRef.current = onRuntimeUpdate
+  const onOpenShortcutsPopoverRef = useRef(onOpenShortcutsPopover)
+  onOpenShortcutsPopoverRef.current = onOpenShortcutsPopover
+  const handleToggleSendBoxRef = useRef<() => void>(() => {})
+  const handleClearTerminalRef = useRef<() => Promise<void>>(async () => {})
   const activeRef = useRef(active)
   activeRef.current = active
   const terminalTitleRef = useRef(terminal.title)
@@ -1022,6 +1053,15 @@ export function TerminalViewport({
         } else {
           handleAdjustFontSizeRef.current(dir === 'in' ? 1 : -1)
         }
+      },
+      onToggleSendBox: () => {
+        handleToggleSendBoxRef.current()
+      },
+      onOpenShortcuts: () => {
+        onOpenShortcutsPopoverRef.current?.()
+      },
+      onClearTerminal: () => {
+        void handleClearTerminalRef.current()
       },
       onSearchResults: (res) => {
         setSearchMatch(res)
@@ -1512,6 +1552,21 @@ export function TerminalViewport({
     wsClientRef.current?.sendRedraw()
   }, [])
 
+  const handleClearTerminal = useCallback(async (): Promise<void> => {
+    try {
+      const res = (await ctx.callAction('clear', { id: terminal.id })) as {
+        clearedHistory?: boolean
+        alternateScreen?: boolean
+      }
+      if (res?.alternateScreen) {
+        ctx.notify(t(TERMINAL_COPY.clearTerminalAlternateHint), 'info')
+      }
+    } catch (err) {
+      ctx.notify(formatErrorMessage(err), 'error')
+    }
+  }, [ctx, terminal.id, t])
+  handleClearTerminalRef.current = handleClearTerminal
+
   const handleReconnectNow = useCallback((): void => {
     wsClientRef.current?.reconnectNow()
   }, [])
@@ -1573,6 +1628,19 @@ export function TerminalViewport({
       return !prev
     })
   }, [])
+  handleToggleSendBoxRef.current = handleToggleSendBox
+
+  const handleInsertToSendBox = useCallback((text: string): void => {
+    sendBoxInsertSeqRef.current += 1
+    setPendingSendBoxInsert({ seq: sendBoxInsertSeqRef.current, text })
+    setDesktopSendBoxOpen(true)
+  }, [])
+
+  const handleFocusTerminal = useCallback((): void => {
+    if (!xtermNativeKeyboardDisabledRef.current) {
+      managerRef.current?.focus()
+    }
+  }, [])
 
   const blurMobileSendBoxIfFocused = useCallback((target: EventTarget | null): void => {
     if (mobileActivePanelRef.current !== 'sendbox' || typeof document === 'undefined') return
@@ -1611,6 +1679,8 @@ export function TerminalViewport({
     if (!controllerRef) return
     controllerRef.current = {
       toggleSendBox: handleToggleSendBox,
+      insertToSendBox: handleInsertToSendBox,
+      focusTerminal: handleFocusTerminal,
       openSearch: handleOpenSearch,
       closeSearch: handleCloseSearch,
       openUrlExtractor: handleOpenUrlDrawer,
@@ -1618,6 +1688,7 @@ export function TerminalViewport({
       adjustFontSize: handleAdjustFontSize,
       resetFontSize: handleResetFontSize,
       redraw: handleRedraw,
+      clearTerminal: handleClearTerminal,
       toggleNotifications: handleToggleNotifications,
       toggleKeybar: handleToggleKeybar,
       scrollToBottom: handleScrollToBottom,
@@ -1629,6 +1700,8 @@ export function TerminalViewport({
   }, [
     controllerRef,
     handleToggleSendBox,
+    handleInsertToSendBox,
+    handleFocusTerminal,
     handleOpenSearch,
     handleCloseSearch,
     handleOpenUrlDrawer,
@@ -1636,6 +1709,7 @@ export function TerminalViewport({
     handleAdjustFontSize,
     handleResetFontSize,
     handleRedraw,
+    handleClearTerminal,
     handleToggleNotifications,
     handleToggleKeybar,
     handleScrollToBottom,
@@ -1760,6 +1834,19 @@ export function TerminalViewport({
             </div>
           </Callout>
         </div>
+      ) : null}
+
+      {/* Non-occluding single-row horizontal DesktopMacroStrip when pinned */}
+      {shortcutsPinned ? (
+        <DesktopMacroStrip
+          disabled={inputLocked}
+          activePresetId={terminal.presetId}
+          preferencesOverride={preferences}
+          onSendSequence={handleSendMobileSequence}
+          onInsertToSendBox={handleInsertToSendBox}
+          onOpenManager={onOpenShortcutsManager}
+          onUnpin={onUnpinShortcuts}
+        />
       ) : null}
 
       {/* Edge-to-edge xterm canvas + zero-footprint floating overlays */}
@@ -1990,6 +2077,7 @@ export function TerminalViewport({
               }
             }}
             autoFocus
+            pendingInsert={pendingSendBoxInsert}
           />
         ) : null}
 
@@ -2012,6 +2100,7 @@ export function TerminalViewport({
         disabled={inputLocked}
         visibility={keybarVisibility}
         terminalId={terminal.id}
+        activePresetId={terminal.presetId}
         modifiers={modifiers}
         onModifiersChange={setModifiers}
         preferences={preferences}

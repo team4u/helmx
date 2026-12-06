@@ -592,6 +592,10 @@ export function buildControlContinuePaneCommand(paneTarget: string): string {
   return `refresh-client -A ${assertValidPaneTarget(paneTarget)}:continue`
 }
 
+export function buildControlClearHistoryCommand(paneTarget: string): string {
+  return `clear-history -t ${assertValidPaneTarget(paneTarget)}`
+}
+
 // ---------------------------------------------------------------------------
 // Node tmux capability & binary probe
 // ---------------------------------------------------------------------------

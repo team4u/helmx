@@ -199,6 +199,10 @@ describe('git-diff validators and -z parsers', { timeout: 60_000 }, () => {
       'screen:builtin:changes/inspector?conv=5&scope=since&base=abc1234&file=src%2Fa.ts',
     )
     assert.equal(
+      buildChangesScreenTarget({ term: 'term_abc123' }),
+      'screen:builtin:changes/inspector?term=term_abc123',
+    )
+    assert.equal(
       formatInspectGitCommand({ filePath: 'src/a.ts', diffBase: 'upstream' }),
       'git diff @{upstream}..HEAD -- "src/a.ts"',
     )

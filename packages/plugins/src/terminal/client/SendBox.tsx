@@ -48,6 +48,7 @@ import {
   PopoverItem,
   PopoverPortal,
   useListKeyboardNav,
+  usePersistedState,
 } from '@helmx/ui'
 import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import {
@@ -63,7 +64,9 @@ import {
   formatActiveModifiersLabel,
   hasActiveMobileModifier,
   hasLockedMobileModifier,
+  parsePersistedSendBoxHistory,
   parseWorkspaceFileList,
+  pushSendBoxHistory,
   type AtMentionContext,
   type MobileModifierState,
   type WorkspaceFileItem,
@@ -90,6 +93,8 @@ export interface SendBoxProps {
   onConsumeOnceModifiers?: () => void
   /** Optional handler to clear all active modifiers from the inline indicator banner. */
   onClearModifiers?: () => void
+  /** Pending macro text insertion (increment `seq` each time to insert & focus). */
+  pendingInsert?: { seq: number; text: string } | null
 }
 
 const DEFAULT_MENTION_DEBOUNCE_MS = 120
@@ -152,6 +157,7 @@ export function SendBox({
   onModifierIntercept,
   onConsumeOnceModifiers,
   onClearModifiers,
+  pendingInsert,
 }: SendBoxProps): ReactNode {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
@@ -159,6 +165,13 @@ export function SendBox({
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [pendingMultiLineSubmit, setPendingMultiLineSubmit] = useState<boolean | null>(null)
+  const [history, setHistory] = usePersistedState<string[]>('sendbox-history', [], {
+    tier: 'local',
+    parse: parsePersistedSendBoxHistory,
+  })
+  const historyIdxRef = useRef<number>(-1)
+  const historyDraftRef = useRef<string>('')
+  const lastInsertSeqRef = useRef<number>(0)
 
   const [mention, setMention] = useState<AtMentionContext | null>(null)
   const [mentionItems, setMentionItems] = useState<WorkspaceFileItem[]>([])
@@ -268,6 +281,36 @@ export function SendBox({
     textareaRef.current?.focus()
   }, [autoFocus])
 
+  // Apply pending text insertion from SendBox-targeted macros.
+  useEffect(() => {
+    if (!pendingInsert || pendingInsert.seq === lastInsertSeqRef.current) return
+    lastInsertSeqRef.current = pendingInsert.seq
+    const insertion = pendingInsert.text
+    if (insertion === '') return
+    historyIdxRef.current = -1
+    setPendingMultiLineSubmit(null)
+    setText((prev) => {
+      const el = textareaRef.current
+      if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
+        const start = el.selectionStart
+        const end = el.selectionEnd
+        const nextVal = `${prev.slice(0, start)}${insertion}${prev.slice(end)}`
+        const nextCursor = start + insertion.length
+        setTimeout(() => {
+          el.focus()
+          try {
+            el.setSelectionRange(nextCursor, nextCursor)
+          } catch {
+            // Ignore selection errors on detached inputs.
+          }
+        }, 0)
+        return nextVal
+      }
+      setTimeout(() => textareaRef.current?.focus(), 0)
+      return prev === '' ? insertion : `${prev}${insertion}`
+    })
+  }, [pendingInsert])
+
   // Auto-grow textarea smoothly between 30px (single line) and 120px, matching TERN.
   useEffect(() => {
     const el = textareaRef.current
@@ -369,6 +412,9 @@ export function SendBox({
           return
         }
         if (result.dispatched) {
+          setHistory((prev) => pushSendBoxHistory(prev, text))
+          historyIdxRef.current = -1
+          historyDraftRef.current = ''
           setText('')
           setMention(null)
           setPendingMultiLineSubmit(null)
@@ -382,7 +428,7 @@ export function SendBox({
         setSending(false)
       }
     },
-    [disabled, sending, text, getXterm, onSendSequence],
+    [disabled, sending, text, getXterm, onSendSequence, setHistory],
   )
 
   const handleBeforeInput = (e: FormEvent<HTMLTextAreaElement>): void => {
@@ -436,6 +482,7 @@ export function SendBox({
       }
     }
 
+    historyIdxRef.current = -1
     setText(nextValue)
     setPendingMultiLineSubmit(null)
     const cursor = e.target.selectionStart ?? nextValue.length
@@ -502,6 +549,53 @@ export function SendBox({
       e.preventDefault()
       onClose()
       return
+    }
+
+    // Recall previously sent SendBox entries with ArrowUp / ArrowDown when caret is at line boundary.
+    if (
+      (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+      !e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.shiftKey &&
+      history.length > 0
+    ) {
+      const el = textareaRef.current
+      const start = el?.selectionStart ?? 0
+      const end = el?.selectionEnd ?? 0
+      if (start === end) {
+        const onFirstLine = !text.slice(0, start).includes('\n')
+        const onLastLine = !text.slice(end).includes('\n')
+        if (e.key === 'ArrowUp' && (text === '' || onFirstLine || historyIdxRef.current >= 0)) {
+          const nextIdx =
+            historyIdxRef.current === -1 ? history.length - 1 : Math.max(0, historyIdxRef.current - 1)
+          if (historyIdxRef.current === -1) {
+            historyDraftRef.current = text
+          }
+          if (nextIdx !== historyIdxRef.current) {
+            e.preventDefault()
+            historyIdxRef.current = nextIdx
+            const recalled = history[nextIdx] ?? ''
+            setText(recalled)
+            setPendingMultiLineSubmit(null)
+            setMention(null)
+            return
+          }
+        } else if (e.key === 'ArrowDown' && historyIdxRef.current >= 0 && onLastLine) {
+          e.preventDefault()
+          if (historyIdxRef.current >= history.length - 1) {
+            historyIdxRef.current = -1
+            setText(historyDraftRef.current)
+          } else {
+            const nextIdx = historyIdxRef.current + 1
+            historyIdxRef.current = nextIdx
+            setText(history[nextIdx] ?? '')
+          }
+          setPendingMultiLineSubmit(null)
+          setMention(null)
+          return
+        }
+      }
     }
 
     if (e.key === 'Enter' && !e.shiftKey) {

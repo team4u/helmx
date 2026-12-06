@@ -388,13 +388,33 @@ export function attachCanvasRightClickCopy(options: CanvasRightClickCopyOptions)
 
 export type TerminalZoomDirection = 'in' | 'out' | 'reset'
 
+/** Returns true on macOS/iPadOS where `Cmd` (`metaKey`) is completely separate from POSIX `Ctrl`. */
+export function isMacPlatform(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const platform = (navigator.platform ?? '').toLowerCase()
+  const ua = (navigator.userAgent ?? '').toLowerCase()
+  return platform.includes('mac') || ua.includes('macintosh') || ua.includes('mac os x')
+}
+
+export function formatTerminalShortcut(
+  macChord: string,
+  nonMacChord: string,
+  isMac: boolean = isMacPlatform(),
+): string {
+  return isMac ? macChord : nonMacChord
+}
+
 export interface TerminalKeyHandlerOptions {
   getTerminal: () => Terminal | null
+  isMac?: boolean
   onCopied?: (text: string) => void
   onPaste?: (text: string) => void
   onPasteError?: (reason: 'insecure' | 'denied' | 'empty') => void
   onOpenSearch?: () => void
   onZoom?: (direction: TerminalZoomDirection) => void
+  onToggleSendBox?: () => void
+  onOpenShortcuts?: () => void
+  onClearTerminal?: () => void
   copyImpl?: (text: string) => Promise<boolean>
   readClipboardImpl?: () => Promise<ClipboardReadResult>
 }
@@ -404,25 +424,39 @@ export function createTerminalKeyEventHandler(
 ): (event: KeyboardEvent) => boolean {
   const copyFn = options.copyImpl ?? copyTextPreservingFocus
   const readFn = options.readClipboardImpl ?? readClipboardText
+  const resolveIsMac = (): boolean => options.isMac ?? isMacPlatform()
 
   return (e: KeyboardEvent): boolean => {
     if (e.type !== 'keydown') return true
 
     const lowerKey = e.key.toLowerCase()
+    const isMac = resolveIsMac()
     const mod = e.ctrlKey || e.metaKey
+    // On macOS, Cmd (metaKey) is separate from POSIX Ctrl, so Ctrl+F / Ctrl+K / Ctrl+- ALWAYS go to PTY.
+    // On Linux/Windows, require Ctrl+Shift for search/zoom/panels so raw Ctrl+F / Ctrl+- / Ctrl+K reach PTY.
+    const isUiPrimary = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+    const isUiShiftChord = isUiPrimary && e.shiftKey && !e.altKey
 
-    // 1. Host Omnibox pass-through (Mod+K): let host global listener handle it, never send to PTY
-    if (mod && !e.shiftKey && !e.altKey && lowerKey === 'k') {
+    // 1. Host global command pass-throughs (never leak into PTY):
+    //    - macOS Cmd+K -> Host Omnibox (Ctrl+K stays in PTY for readline kill-line!)
+    //    - Mod+Alt+T -> New Terminal command
+    //    - Mod+Shift+A -> Jump to Next Attention Terminal command
+    if (isMac && isUiPrimary && !e.shiftKey && !e.altKey && lowerKey === 'k') {
+      return false
+    }
+    if (isUiPrimary && e.altKey && !e.shiftKey && lowerKey === 't') {
+      return false
+    }
+    if (isUiShiftChord && lowerKey === 'a') {
       return false
     }
 
-    // 2. In-terminal Search (Cmd/Ctrl+F or Ctrl+Shift+F)
+    // 2. In-terminal Search: Cmd+F / Cmd+Shift+F on macOS, Ctrl+Shift+F on Linux/Windows
     if (
-      mod &&
+      options.onOpenSearch !== undefined &&
       !e.altKey &&
       lowerKey === 'f' &&
-      (!e.shiftKey || e.ctrlKey) &&
-      options.onOpenSearch !== undefined
+      ((isMac && isUiPrimary) || (!isMac && isUiShiftChord))
     ) {
       e.preventDefault()
       e.stopPropagation()
@@ -430,8 +464,12 @@ export function createTerminalKeyEventHandler(
       return false
     }
 
-    // 3. Font zoom (Mod+=, Mod+-, Mod+0)
-    if (mod && !e.altKey && options.onZoom !== undefined) {
+    // 3. Font zoom: Cmd+= / Cmd+- / Cmd+0 on macOS; Ctrl+Shift+= / Ctrl+Shift+- / Ctrl+Shift+0 on Linux/Windows
+    if (
+      options.onZoom !== undefined &&
+      !e.altKey &&
+      ((isMac && isUiPrimary) || (!isMac && isUiShiftChord))
+    ) {
       if (e.key === '=' || e.key === '+') {
         e.preventDefault()
         e.stopPropagation()
@@ -444,7 +482,7 @@ export function createTerminalKeyEventHandler(
         options.onZoom('out')
         return false
       }
-      if (e.key === '0') {
+      if (e.key === '0' || e.code === 'Digit0') {
         e.preventDefault()
         e.stopPropagation()
         options.onZoom('reset')
@@ -452,9 +490,32 @@ export function createTerminalKeyEventHandler(
       }
     }
 
+    // 4. Terminal workspace UI chords (Shift+primary, zero browser/PTY conflicts):
+    //    - Cmd/Ctrl+Shift+E -> Toggle Quick Input SendBox
+    //    - Cmd/Ctrl+Shift+M -> Open Desktop Shortcut Macro palette
+    //    - Cmd/Ctrl+Shift+L -> Authoritative tmux clear screen & scrollback
+    if (isUiShiftChord && lowerKey === 'e' && options.onToggleSendBox !== undefined) {
+      e.preventDefault()
+      e.stopPropagation()
+      options.onToggleSendBox()
+      return false
+    }
+    if (isUiShiftChord && lowerKey === 'm' && options.onOpenShortcuts !== undefined) {
+      e.preventDefault()
+      e.stopPropagation()
+      options.onOpenShortcuts()
+      return false
+    }
+    if (isUiShiftChord && lowerKey === 'l' && options.onClearTerminal !== undefined) {
+      e.preventDefault()
+      e.stopPropagation()
+      options.onClearTerminal()
+      return false
+    }
+
     const term = options.getTerminal()
 
-    // 4. Explicit Copy (Ctrl/Cmd+Shift+C)
+    // 5. Explicit Copy (Ctrl/Cmd+Shift+C)
     if (mod && e.shiftKey && !e.altKey && lowerKey === 'c') {
       e.preventDefault()
       if (term && term.hasSelection()) {
@@ -469,7 +530,7 @@ export function createTerminalKeyEventHandler(
       return false
     }
 
-    // 5. Explicit Paste (Ctrl/Cmd+Shift+V)
+    // 6. Explicit Paste (Ctrl/Cmd+Shift+V)
     if (mod && e.shiftKey && !e.altKey && lowerKey === 'v') {
       e.preventDefault()
       void readFn().then((res) => {
@@ -486,7 +547,7 @@ export function createTerminalKeyEventHandler(
       return false
     }
 
-    // 6. Smart Ctrl/Cmd+C: copy if selection exists; otherwise let SIGINT (\x03) pass through
+    // 7. Smart Ctrl/Cmd+C: copy if selection exists; otherwise let SIGINT (\x03) pass through
     if (mod && !e.shiftKey && !e.altKey && lowerKey === 'c') {
       if (term && term.hasSelection()) {
         const selection = term.getSelection()

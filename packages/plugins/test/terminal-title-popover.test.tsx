@@ -609,6 +609,50 @@ describe('TerminalTitlePopover & topbar title popover', () => {
     assert.ok(popText.includes(formatTerminalFullTimestamp(createdAt)))
     assert.ok(popText.includes(formatTerminalFullTimestamp(lastActivityAt)))
 
+    // Inline Rename & 1-click Copy buttons (Terminal ID / Working dir / tmux session)
+    assert.ok(popover.querySelector('[data-testid="terminal-title-popover-rename"]') !== null)
+    const copyIdBtn = popover.querySelector<HTMLButtonElement>(
+      '[data-testid="terminal-title-popover-copy-id"]',
+    )
+    const copyCwdBtn = popover.querySelector<HTMLButtonElement>(
+      '[data-testid="terminal-title-popover-copy-cwd"]',
+    )
+    const copyTmuxBtn = popover.querySelector<HTMLButtonElement>(
+      '[data-testid="terminal-title-popover-copy-tmux"]',
+    )
+    assert.ok(copyIdBtn !== null)
+    assert.ok(copyCwdBtn !== null)
+    assert.ok(copyTmuxBtn !== null)
+
+    const copiedTexts: string[] = []
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          copiedTexts.push(text)
+        },
+      },
+    })
+    await act(async () => {
+      copyIdBtn.click()
+      copyCwdBtn.click()
+      copyTmuxBtn.click()
+    })
+    assert.deepEqual(copiedTexts, ['term-1', '/srv/app', 'helmx_api_1'])
+
+    const renameBtn = popover.querySelector<HTMLButtonElement>(
+      '[data-testid="terminal-title-popover-rename"]',
+    )!
+    await act(async () => {
+      renameBtn.click()
+    })
+    await flushMicroAndMacro()
+    assert.ok(
+      document.body.querySelector('[data-testid="terminal-rename-dialog-input"]') !== null ||
+        document.body.querySelector('input[value="API Server"]') !== null,
+      '点击标题浮层内的重命名按钮应打开重命名弹窗',
+    )
+
     // Unmount and mount Overview mode (multiDocHosted without params.id)
     act(() => {
       activeRoot?.unmount()

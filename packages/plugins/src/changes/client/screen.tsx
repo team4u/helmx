@@ -55,6 +55,7 @@ export function ChangesInspectorScreen(props: ChangesInspectorScreenProps): Reac
 
   const paramWt = readNonEmptyString(params['wt'])
   const paramConv = parsePositiveIntParam(params['conv'])
+  const paramTerm = readNonEmptyString(params['term'])
   const paramFile = readNonEmptyString(params['file'])
   const paramCommit = readNonEmptyString(params['commit'])
   const paramBase = readNonEmptyString(params['base'])
@@ -62,9 +63,10 @@ export function ChangesInspectorScreen(props: ChangesInspectorScreenProps): Reac
   const activeSelection = useMemo<ChangesTargetSelection | undefined>(() => {
     if (paramWt !== undefined) return { kind: 'worktree', worktreeId: paramWt }
     if (paramConv !== undefined) return { kind: 'workspace', conversationId: paramConv }
+    if (paramTerm !== undefined) return { kind: 'workspace', terminalId: paramTerm }
     if (ctx.conversationId !== undefined) return { kind: 'workspace', conversationId: ctx.conversationId }
     return undefined
-  }, [paramWt, paramConv, ctx.conversationId])
+  }, [paramWt, paramConv, paramTerm, ctx.conversationId])
 
   const worktreeScope = normalizeWorktreeScopeParam(params['scope'])
   const workspaceScope = normalizeWorkspaceScopeParam(params['scope'])
@@ -131,8 +133,18 @@ export function ChangesInspectorScreen(props: ChangesInspectorScreenProps): Reac
     if (targetKey !== '' && !seen.has(targetKey)) {
       opts.unshift({
         value: targetKey,
-        label: activeSelection?.kind === 'worktree' ? activeSelection.worktreeId : `#${activeSelection?.conversationId}`,
-        icon: activeSelection?.kind === 'worktree' ? 'git-branch' : 'folder',
+        label:
+          activeSelection?.kind === 'worktree'
+            ? activeSelection.worktreeId
+            : activeSelection?.terminalId !== undefined
+              ? activeSelection.terminalId
+              : `#${activeSelection?.conversationId}`,
+        icon:
+          activeSelection?.kind === 'worktree'
+            ? 'git-branch'
+            : activeSelection?.terminalId !== undefined
+              ? 'terminal'
+              : 'folder',
       })
     }
     return opts
@@ -153,12 +165,17 @@ export function ChangesInspectorScreen(props: ChangesInspectorScreenProps): Reac
         setSearchQuery('')
         if (next.startsWith('wt:')) {
           updateParams(
-            { wt: next.slice(3), conv: undefined, scope: undefined, commit: undefined, base: undefined, file: undefined },
+            { wt: next.slice(3), conv: undefined, term: undefined, scope: undefined, commit: undefined, base: undefined, file: undefined },
             { push: true },
           )
         } else if (next.startsWith('conv:')) {
           updateParams(
-            { conv: next.slice(5), wt: undefined, scope: undefined, commit: undefined, base: undefined, file: undefined },
+            { conv: next.slice(5), wt: undefined, term: undefined, scope: undefined, commit: undefined, base: undefined, file: undefined },
+            { push: true },
+          )
+        } else if (next.startsWith('term:')) {
+          updateParams(
+            { term: next.slice(5), wt: undefined, conv: undefined, scope: undefined, commit: undefined, base: undefined, file: undefined },
             { push: true },
           )
         }

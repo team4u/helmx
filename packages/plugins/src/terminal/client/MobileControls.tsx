@@ -46,12 +46,14 @@ import {
   applyMobileModifiersToInput,
   consumeOneShotModifiers,
   createKeybindingRunner,
+  extractKeybindingSendBoxText,
   formatKeybindingStepsSummary,
   hasActiveMobileModifier,
   isCompactShortcutKbd,
   isShortcutSummaryRedundant,
   parseMobileBottomPanel,
   parsePreferencesDoc,
+  partitionKeybindingsByPreset,
   resolveMobileToolbarItem,
   syncXtermTextareaMobileLock,
   type CtrlModifierMode,
@@ -214,6 +216,8 @@ export interface MobileControlsProps {
   onModifiersChange?: (next: MobileModifierState) => void
   /** Active terminal ID for SendBox `@` workspace file completion. */
   terminalId?: string
+  /** Active terminal preset ID for preset-scoped shortcut recommendations. */
+  activePresetId?: string
   /** Accessor to the live xterm instance for mobile textarea hard-lock & bracketed paste detection. */
   getXterm?: () => XtermSendBoxTarget | null
   /** Notifies viewport when a bottom deck (`virtual-keyboard` or `shortcuts`) opens/closes. */
@@ -242,6 +246,7 @@ export function MobileControls({
   modifiers: modifiersProp,
   onModifiersChange,
   terminalId,
+  activePresetId,
   getXterm,
   onPanelOpenChange,
   onActivePanelChange,
@@ -282,6 +287,11 @@ export function MobileControls({
   // Auto-focus mobile SendBox only when explicitly opened via the keybar toggle,
   // never when restored from persisted session state across terminal switches.
   const [autoFocusSendBox, setAutoFocusSendBox] = useState(false)
+  const [pendingSendBoxInsert, setPendingSendBoxInsert] = useState<{
+    seq: number
+    text: string
+  } | null>(null)
+  const insertSeqRef = useRef(0)
 
   const effectiveModifiers: MobileModifierState = useMemo(() => {
     if (modifiersProp !== undefined) return modifiersProp
@@ -499,6 +509,14 @@ export function MobileControls({
   const handleRunKeybinding = useCallback(
     (binding: TerminalKeybinding): void => {
       if (disabled) return
+      if (binding.target === 'sendbox') {
+        const text = extractKeybindingSendBoxText(binding)
+        insertSeqRef.current += 1
+        setPendingSendBoxInsert({ seq: insertSeqRef.current, text })
+        setAutoFocusSendBox(true)
+        setActivePanel('sendbox')
+        return
+      }
       const runner = runnerRef.current
       if (!runner) return
       if (runner.activeId() === binding.id) {
@@ -507,8 +525,13 @@ export function MobileControls({
       }
       void runner.run(binding)
     },
-    [disabled],
+    [disabled, setActivePanel],
   )
+
+  const orderedDeckKeybindings = useMemo(() => {
+    const { recommended, others } = partitionKeybindingsByPreset(prefs.keybindings, activePresetId)
+    return [...recommended, ...others]
+  }, [prefs.keybindings, activePresetId])
 
   useEffect(() => {
     if (autoFocusSendBox) {
@@ -572,6 +595,7 @@ export function MobileControls({
           onClearModifiers={clearAllModifiers}
           onClose={() => setActivePanel('none')}
           autoFocus={autoFocusSendBox}
+          pendingInsert={pendingSendBoxInsert}
         />
       ) : null}
 
@@ -850,7 +874,7 @@ export function MobileControls({
 
       {shortcutsOpen ? (
         <MobileShortcutDeck
-          keybindings={prefs.keybindings}
+          keybindings={orderedDeckKeybindings}
           runningId={runningShortcutId}
           disabled={disabled}
           onRunKeybinding={handleRunKeybinding}

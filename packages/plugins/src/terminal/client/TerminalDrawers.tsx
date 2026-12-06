@@ -30,6 +30,7 @@ import {
   Select,
   Stack,
   Textarea,
+  usePersistedState,
   type SelectOption,
 } from '@helmx/ui'
 import {
@@ -40,16 +41,17 @@ import {
 } from '@helmx/plugin-client'
 import {
   TERMINAL_COPY,
-  formatEnvText,
   formatEnvTextError,
   formatErrorMessage,
   formatLineTextError,
   formatPresetModelsText,
   formatTmuxVersionBadge,
   parseEnvText,
+  parsePersistedRecentCwds,
   parsePresetModelsResult,
   parsePresetModelsText,
   parseProbeNodeResult,
+  recordRecentCwd,
   resolvePresetIcon,
   type TerminalCreateInput,
   type TerminalCreateResult,
@@ -61,6 +63,8 @@ import {
 
 const MODEL_DEFAULT_SENTINEL = '__default__'
 const MODEL_CUSTOM_SENTINEL = '__custom__'
+const PROBE_CACHE_TTL_MS = 30_000
+const nodeProbeCache = new Map<string, { result: TerminalProbeNodeResult; expiresAt: number }>()
 
 // ---------------------------------------------------------------------------
 // CreateTerminalDrawer
@@ -116,6 +120,14 @@ export function CreateTerminalDrawer({
   const [probing, setProbing] = useState(false)
   const [probeResult, setProbeResult] = useState<TerminalProbeNodeResult | null>(null)
   const [probeError, setProbeError] = useState<string | null>(null)
+  const [recentCwds, setRecentCwds] = usePersistedState<Record<string, string[]>>(
+    'recent-cwds',
+    {},
+    {
+      tier: 'local',
+      parse: parsePersistedRecentCwds,
+    },
+  )
 
   const prevOpenRef = useRef(false)
   const modelsReqSeqRef = useRef(0)
@@ -203,13 +215,27 @@ export function CreateTerminalDrawer({
   }, [open, hasModelFlag, presetId, nodeId, loadPresetModels])
 
   const runProbe = useCallback(
-    async (targetNodeId: string): Promise<void> => {
+    async (targetNodeId: string, force = false): Promise<void> => {
       if (!targetNodeId) return
+      if (!force) {
+        const cached = nodeProbeCache.get(targetNodeId)
+        if (cached && cached.expiresAt > Date.now()) {
+          setProbeResult(cached.result)
+          setProbeError(null)
+          setProbing(false)
+          return
+        }
+      }
       setProbing(true)
       setProbeError(null)
       try {
         const raw = await ctx.callAction('probe_node', { nodeId: targetNodeId })
-        setProbeResult(parseProbeNodeResult(targetNodeId, raw))
+        const parsed = parseProbeNodeResult(targetNodeId, raw)
+        nodeProbeCache.set(targetNodeId, {
+          result: parsed,
+          expiresAt: Date.now() + PROBE_CACHE_TTL_MS,
+        })
+        setProbeResult(parsed)
       } catch (err) {
         setProbeResult(null)
         setProbeError(formatErrorMessage(err))
@@ -340,6 +366,7 @@ export function CreateTerminalDrawer({
         requestId: `web-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       }
       const res = (await ctx.callAction('create', payload)) as TerminalCreateResult
+      setRecentCwds((prev) => recordRecentCwd(prev, payload.nodeId, payload.cwd))
       const createdId = res?.item?.id ?? res?.terminal?.id ?? res?.id ?? ''
       if (createdId !== '') {
         onCreated(createdId)
@@ -436,16 +463,40 @@ export function CreateTerminalDrawer({
           ) : null}
 
           <Field label={t(TERMINAL_COPY.fieldCwd)} required>
-            <DirectoryInput
-              nodeId={nodeId}
-              value={cwd}
-              onChange={setCwd}
-              placeholder={t(TERMINAL_COPY.fieldCwdPlaceholder)}
-              disabled={submitting}
-              inline={inline}
-              locale={locale}
-              resetKey={nodeId}
-            />
+            <Stack gap="xs">
+              <DirectoryInput
+                nodeId={nodeId}
+                value={cwd}
+                onChange={setCwd}
+                placeholder={t(TERMINAL_COPY.fieldCwdPlaceholder)}
+                disabled={submitting}
+                inline={inline}
+                locale={locale}
+                resetKey={nodeId}
+              />
+              {(recentCwds[nodeId]?.length ?? 0) > 0 ? (
+                <div className="term-recent-cwds" data-testid="terminal-recent-cwds">
+                  <span className="term-recent-cwds-label">
+                    {t(TERMINAL_COPY.recentDirectories)}
+                  </span>
+                  <div className="term-recent-cwds-chips">
+                    {recentCwds[nodeId]!.map((dir) => (
+                      <button
+                        key={dir}
+                        type="button"
+                        disabled={submitting}
+                        title={dir}
+                        className={`term-toolbar-mgr-chip${cwd.trim() === dir ? ' term-toolbar-mgr-chip--active' : ''}`}
+                        onClick={() => setCwd(dir)}
+                      >
+                        <HelmxIcon name="folder" size={11} />
+                        <span className="mono">{dir}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </Stack>
           </Field>
 
           <Field label={t(TERMINAL_COPY.fieldPreset)} htmlFor={false}>
@@ -464,16 +515,7 @@ export function CreateTerminalDrawer({
                     }
                     title={preset.name}
                     meta={
-                      preset.command ? (
-                        <span className="mono">
-                          {preset.command}
-                          {preset.args && preset.args.length > 0
-                            ? ` ${preset.args.join(' ')}`
-                            : ''}
-                        </span>
-                      ) : (
-                        <span>{preset.id}</span>
-                      )
+                      <span className="mono">{preset.id}</span>
                     }
                     trailing={
                       preset.probeBinary !== undefined && probed !== undefined ? (
@@ -626,19 +668,21 @@ function emptyPresetDraft(): PresetDraft {
 }
 
 function presetToDraft(preset: TerminalPreset): PresetDraft {
+  // Launch configuration is private (never projected to the client): the editor opens blank and
+  // saving without re-entering keeps the stored command / arguments.
   return {
     id: preset.id,
     name: preset.name,
     icon: preset.icon ?? 'terminal',
-    command: preset.command ?? '',
-    argsText: (preset.args ?? []).join('\n'),
+    command: '',
+    argsText: '',
     probeBinary: preset.probeBinary ?? '',
     statusStrategy: preset.statusStrategy ?? 'shell',
     blockedPatternsText: (preset.blockedPatterns ?? []).join('\n'),
     modelFlag: preset.modelFlag ?? '',
     defaultModel: preset.defaultModel ?? '',
     modelsText: formatPresetModelsText(preset.models),
-    envText: formatEnvText(preset.env),
+    envText: '',
     isNew: false,
     builtin: preset.builtin === true,
   }
@@ -874,7 +918,7 @@ export function PresetManagerDrawer({
                 title={preset.name}
                 meta={
                   <span className="mono">
-                    {preset.command ?? 'login-shell'}
+                    {preset.id}
                     {preset.probeBinary ? ` · probe:${preset.probeBinary}` : ''}
                   </span>
                 }
@@ -938,6 +982,7 @@ export function PresetManagerDrawer({
                   onChange={(e) => setDraft({ ...draft, envText: e.target.value })}
                 />
               </Field>
+              {!draft.isNew ? <HelperText>{t(TERMINAL_COPY.presetLaunchKeep)}</HelperText> : null}
               <Field label={t(TERMINAL_COPY.presetProbeBinary)}>
                 <Input
                   mono

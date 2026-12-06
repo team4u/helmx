@@ -42,11 +42,40 @@
  * Unified Topbar, Title Detail Popover & `...` Dropdown Menu
  * -------------------------------------------------------------------------- */
 
+.term-title-popover-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.term-title-popover-heading-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .term-title-popover-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+.term-title-popover-copy-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.term-title-popover-copy-val {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .term-more-menu {
@@ -281,7 +310,7 @@
 .term-xterm-container {
   position: absolute;
   inset: 0;
-  padding: 0;
+  padding: 4px 8px;
   box-sizing: border-box;
   overflow: hidden;
   touch-action: none;
@@ -468,6 +497,34 @@
 .term-overview-stage {
   width: 100%;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.term-overview-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.term-recent-cwds {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.term-recent-cwds-label {
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+.term-recent-cwds-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .term-overview-card-subtitle {
@@ -809,6 +866,10 @@
 @media (max-width: 680px) {
   .term-topbar-desktop-only {
     display: none;
+  }
+
+  .term-xterm-container {
+    padding: 2px 4px;
   }
 
   .term-select-overlay-hint {
