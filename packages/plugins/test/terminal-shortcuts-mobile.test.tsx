@@ -51,6 +51,19 @@ const {
   sanitizeBracketedPasteText,
   syncXtermTextareaMobileLock,
 } = await import('../src/terminal/client/keybindings.ts')
+const {
+  MOBILE_HEIGHT_SETTLE_MS,
+  applyTouchPanDelta,
+  attachMobileViewportPan,
+  attachVisualViewportSync,
+  computeCursorPanOffset,
+  createMobileStagePanBus,
+  findAttachedContentBottomRow,
+  isNonKeyboardTerminalData,
+  isOsKeyboardVisible,
+  resolveNextLockedStageSize,
+  resolvePanResetModeForInput,
+} = await import('../src/terminal/client/mobile-helpers.ts')
 const { MobileVirtualKeyboard } = await import('../src/terminal/client/MobileVirtualKeyboard.tsx')
 const { MobileControls } = await import('../src/terminal/client/MobileControls.tsx')
 const { SendBox } = await import('../src/terminal/client/SendBox.tsx')
@@ -563,8 +576,300 @@ describe('builtin:terminal precision 7x2 mobile keybar, virtual keyboard & Compo
         enterBtn.click()
       })
       assert.equal(enters, 1)
+
+      // Bottom 4th row: FN mode switches middle into 4 arrow keys (← ↓ ↑ →) and back to , / space / .
+      const fnToggle = vk.querySelector('[data-testid="vk-fn-toggle"]') as HTMLButtonElement | null
+      assert.ok(fnToggle !== null)
+      assert.ok(vk.querySelector('[data-testid="vk-fn-arrows"]') === null)
+      await act(async () => {
+        fnToggle.click()
+      })
+      assert.equal(vk.getAttribute('data-layout'), 'fn')
+      const fnArrows = vk.querySelector('[data-testid="vk-fn-arrows"]')
+      assert.ok(fnArrows !== null)
+      const arrowButtons = [...fnArrows.querySelectorAll('button')]
+      assert.deepEqual(
+        arrowButtons.map((b) => b.textContent),
+        ['←', '↓', '↑', '→'],
+      )
+      const beforeArrows = inputs.length
+      await act(async () => {
+        arrowButtons[1]!.click()
+      })
+      assert.equal(inputs[beforeArrows], '\x1b[B')
     } finally {
       await mounted.unmount()
+    }
+  })
+
+  test('mobile viewport pan engine detects TUI dropdowns, lifts cursor + dropdown, locks stage height, and routes input pan resets cleanly', TIMEOUT, () => {
+    assert.equal(MOBILE_HEIGHT_SETTLE_MS, 180)
+
+    // 1. findAttachedContentBottomRow: detects 6-row TUI dropdown (with 1 blank separator line) below cursor
+    const dropdownRows = new Set([5, 7, 8, 9, 10, 11, 12]) // row 5 = cursor, row 6 = blank separator, rows 7..12 = 6-row dropdown
+    assert.equal(
+      findAttachedContentBottomRow(30, 5, (row) => dropdownRows.has(row)),
+      12,
+    )
+
+    // Rejects full-screen 20-row buffer (e.g. vim/htop) so top content is never pushed off-screen
+    assert.equal(
+      findAttachedContentBottomRow(30, 5, (row) => row >= 5 && row <= 25),
+      undefined,
+    )
+
+    // 2. computeCursorPanOffset: lifts BOTH cursor and attached 6-row TUI dropdown into visible viewport
+    //    while clamping with maxCursorVisibleOffset so cursor never scrolls above row 0
+    const rowHeight = 20
+    const rows = 30
+    const lockedHeight = rows * rowHeight // 600px
+    const visibleHeight = 260 // 13 rows visible above keyboard
+    const offsetWithDropdown = computeCursorPanOffset({
+      lockedHeight,
+      visibleHeight,
+      rows,
+      cursorY: 10,
+      cellHeight: rowHeight,
+      contentBottomRow: 16, // 6-row dropdown below cursorY=10
+    })
+    // Cursor alone (row 10 + 1 + 1 padding = 240px <= 260px) would yield 0,
+    // but attached dropdown bottom (row 16 + 1 + 1 = 360px) requires 100px lift,
+    // clamped by maxCursorVisibleOffset = (10 - 1) * 20 = 180px -> 100px!
+    assert.equal(offsetWithDropdown, 100)
+
+    // When cursor is near the top (cursorY=2) and dropdown extends 10 rows below,
+    // maxCursorVisibleOffset = (2 - 1) * 20 = 20px ensures cursor never scrolls above row 0!
+    const clampedTopOffset = computeCursorPanOffset({
+      lockedHeight,
+      visibleHeight: 160,
+      rows,
+      cursorY: 2,
+      cellHeight: rowHeight,
+      contentBottomRow: 12,
+    })
+    assert.equal(clampedTopOffset, 20)
+
+    // 3. applyTouchPanDelta: two-stage vertical touch pan with 2px snap tolerance
+    const panned = applyTouchPanDelta(100, 300, 40, 100)
+    assert.equal(panned.nextOffsetY, 60)
+    assert.equal(panned.remainingDeltaY, 0)
+    assert.equal(panned.userPanned, true)
+    const snapped = applyTouchPanDelta(99, 300, -1, 100)
+    assert.equal(snapped.nextOffsetY, 100)
+    assert.equal(snapped.userPanned, false)
+
+    // 4. resolveNextLockedStageSize: locks during keyboard open, refuses shrink on animation frames,
+    //    grows when unlocked height increases, allows explicit shrink, and re-anchors on width/orientation change
+    const initial = resolveNextLockedStageSize(null, {
+      width: 390,
+      height: 700,
+      isKeyboardOpen: false,
+      allowShrinkForLayoutChange: false,
+    })
+    assert.deepEqual(initial, { width: 390, height: 700 })
+
+    // Keyboard open or animation frames with smaller height MUST NOT shrink locked height
+    const duringKb = resolveNextLockedStageSize(initial, {
+      width: 390,
+      height: 360,
+      isKeyboardOpen: true,
+      allowShrinkForLayoutChange: true,
+    })
+    assert.equal(duringKb, initial)
+
+    const animFrameUnlocked = resolveNextLockedStageSize(initial, {
+      width: 390,
+      height: 620,
+      isKeyboardOpen: false,
+      allowShrinkForLayoutChange: false,
+    })
+    assert.equal(animFrameUnlocked, initial)
+
+    // Taller unlocked height (e.g. Safari address bar collapsed) grows locked height
+    const grown = resolveNextLockedStageSize(initial, {
+      width: 390,
+      height: 740,
+      isKeyboardOpen: false,
+      allowShrinkForLayoutChange: false,
+    })
+    assert.deepEqual(grown, { width: 390, height: 740 })
+
+    // Explicit layout change shrink (e.g. opening SendBox while keyboard closed) re-anchors cleanly
+    const explicitShrink = resolveNextLockedStageSize(grown, {
+      width: 390,
+      height: 660,
+      isKeyboardOpen: false,
+      allowShrinkForLayoutChange: true,
+    })
+    assert.deepEqual(explicitShrink, { width: 390, height: 660 })
+
+    // Orientation width change (>2px) immediately re-anchors both dimensions
+    const rotated = resolveNextLockedStageSize(explicitShrink, {
+      width: 844,
+      height: 320,
+      isKeyboardOpen: true,
+      allowShrinkForLayoutChange: false,
+    })
+    assert.deepEqual(rotated, { width: 844, height: 320 })
+
+    // 5. isOsKeyboardVisible tracks same-width maxHeight baseline + 150px threshold + orientation reset
+    const tracker = { width: 0, maxHeight: 0 }
+    assert.equal(isOsKeyboardVisible(390, 844, 844, tracker), false)
+    assert.equal(isOsKeyboardVisible(390, 760, 844, tracker), false) // 84px address bar delta < 150px
+    assert.equal(isOsKeyboardVisible(390, 520, 844, tracker), true) // 324px keyboard delta > 150px
+    assert.equal(isOsKeyboardVisible(844, 390, 390, tracker), false) // orientation width change resets baseline
+
+    // 6. resolvePanResetModeForInput & isNonKeyboardTerminalData
+    assert.equal(resolvePanResetModeForInput('\r'), 'always')
+    assert.equal(resolvePanResetModeForInput('\n'), 'always')
+    assert.equal(resolvePanResetModeForInput('\x1b'), 'always')
+    assert.equal(resolvePanResetModeForInput('\x03'), 'always')
+    assert.equal(resolvePanResetModeForInput('\x04'), 'always')
+    assert.equal(resolvePanResetModeForInput('\x1b[B'), 'if-above-cursor')
+    assert.equal(resolvePanResetModeForInput('\t'), 'if-above-cursor')
+    assert.equal(resolvePanResetModeForInput('abc'), 'if-above-cursor')
+    assert.equal(isNonKeyboardTerminalData('\x1b[<64;10;10M'), true)
+    assert.equal(isNonKeyboardTerminalData('\x1b[I'), true)
+    assert.equal(isNonKeyboardTerminalData('\x1b[B'), false)
+    assert.equal(isNonKeyboardTerminalData('a'), false)
+  })
+
+  test('attachVisualViewportSync resets stray window scroll, toggles data-keyboard-visible, and mobilePanBus drives dropdown pan + reset', TIMEOUT, async () => {
+    ensureHappyDom({ react: React })
+
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+
+    const scrollToCalls: Array<[number, number]> = []
+    let scrollResetCalls = 0
+    const resizeEvents: Array<{ height: number; keyboardOpen: boolean; offsetTop: number }> = []
+    const origScrollTo = window.scrollTo
+    const origVvDesc = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    const origInnerHeightDesc = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    const origScrollYDesc = Object.getOwnPropertyDescriptor(window, 'scrollY')
+    const origScrollXDesc = Object.getOwnPropertyDescriptor(window, 'scrollX')
+
+    let mockScrollY = 48
+    let mockScrollX = 0
+    const vvListeners = new Map<string, Set<() => void>>()
+    const mockVv = {
+      width: 390,
+      height: 844,
+      offsetTop: 12,
+      addEventListener: (type: string, fn: () => void) => {
+        const set = vvListeners.get(type) ?? new Set()
+        set.add(fn)
+        vvListeners.set(type, set)
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        vvListeners.get(type)?.delete(fn)
+      },
+      emit(type: string) {
+        for (const fn of [...(vvListeners.get(type) ?? [])]) fn()
+      },
+    }
+
+    Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true })
+    Object.defineProperty(window, 'scrollY', { get: () => mockScrollY, configurable: true })
+    Object.defineProperty(window, 'scrollX', { get: () => mockScrollX, configurable: true })
+    Object.defineProperty(window, 'visualViewport', { value: mockVv, configurable: true })
+    window.scrollTo = ((x: number | ScrollToOptions, y?: number) => {
+      const rx = typeof x === 'number' ? x : (x.left ?? 0)
+      const ry = typeof x === 'number' ? (y ?? 0) : (x.top ?? 0)
+      scrollToCalls.push([rx, ry])
+      mockScrollX = rx
+      mockScrollY = ry
+    }) as typeof window.scrollTo
+
+    try {
+      const detachVv = attachVisualViewportSync(target, {
+        onResize: (info) => resizeEvents.push(info),
+        onScrollReset: () => {
+          scrollResetCalls += 1
+        },
+      })
+
+      // Initial attach resets stray window scroll & syncs CSS custom properties
+      assert.deepEqual(scrollToCalls, [[0, 0]])
+      assert.equal(target.style.getPropertyValue('--term-vv-height'), '844px')
+      assert.equal(target.style.getPropertyValue('--term-vv-offset-top'), '12px')
+      assert.equal(target.hasAttribute('data-keyboard-visible'), false)
+      assert.ok(scrollResetCalls >= 1)
+
+      // Opening OS keyboard shrinks visualViewport height >150px & triggers data-keyboard-visible
+      mockScrollY = 90
+      mockVv.height = 500
+      mockVv.offsetTop = 24
+      mockVv.emit('resize')
+      await new Promise((r) => setTimeout(r, 30))
+      assert.equal(target.hasAttribute('data-keyboard-visible'), true)
+      assert.equal(target.style.getPropertyValue('--term-vv-height'), '500px')
+      assert.equal(target.style.getPropertyValue('--term-vv-offset-top'), '24px')
+      assert.ok(scrollToCalls.length >= 2)
+      assert.equal(resizeEvents.at(-1)?.keyboardOpen, true)
+
+      // visualViewport scroll immediately resets stray page scroll
+      mockScrollY = 30
+      mockVv.emit('scroll')
+      assert.equal(mockScrollY, 0)
+
+      // Closing OS keyboard removes data-keyboard-visible
+      mockVv.height = 844
+      mockVv.offsetTop = 0
+      mockVv.emit('resize')
+      await new Promise((r) => setTimeout(r, 30))
+      assert.equal(target.hasAttribute('data-keyboard-visible'), false)
+      assert.equal(resizeEvents.at(-1)?.keyboardOpen, false)
+
+      detachVv()
+      assert.equal(target.style.getPropertyValue('--term-vv-height'), '')
+      assert.equal(target.style.getPropertyValue('--term-vv-offset-top'), '')
+      assert.equal(target.hasAttribute('data-keyboard-visible'), false)
+
+      // mobilePanBus + attachMobileViewportPan lifts attached dropdown and honors PanResetMode
+      const panBus = createMobileStagePanBus()
+      const panEl = document.createElement('div')
+      document.body.appendChild(panEl)
+      const pan = attachMobileViewportPan(panEl, () => 0.3, {
+        panBus,
+        getLockedHeight: () => 600,
+        getTermMetrics: () => ({
+          rows: 30,
+          cursorY: 10,
+          cellHeight: 20,
+          contentBottomRow: 16,
+        }),
+      })
+      pan.setActive(true)
+      panBus.setVisibleHeight(260)
+      assert.equal(pan.getOffsetPx(), 100)
+      assert.equal(panEl.style.transform, 'translate3d(0, -100px, 0)')
+
+      // User pans further down to inspect bottom of dropdown -> 'if-above-cursor' preserves manual position
+      pan.consumeVerticalDelta(-40)
+      assert.equal(pan.getOffsetPx(), 140)
+      panBus.resetToCursor('if-above-cursor')
+      assert.equal(pan.getOffsetPx(), 140)
+
+      // Enter / Esc ('always') snaps back to cursor + dropdown target
+      panBus.resetToCursor('always')
+      assert.equal(pan.getOffsetPx(), 100)
+
+      // Keyboard closes (visibleHeight restores to 600) -> transform smoothly resets to ''
+      panBus.setVisibleHeight(600)
+      assert.equal(pan.getOffsetPx(), 0)
+      assert.equal(panEl.style.transform, '')
+
+      pan.dispose()
+      panEl.remove()
+    } finally {
+      window.scrollTo = origScrollTo
+      if (origVvDesc) Object.defineProperty(window, 'visualViewport', origVvDesc)
+      else Reflect.deleteProperty(window, 'visualViewport')
+      if (origInnerHeightDesc) Object.defineProperty(window, 'innerHeight', origInnerHeightDesc)
+      if (origScrollYDesc) Object.defineProperty(window, 'scrollY', origScrollYDesc)
+      if (origScrollXDesc) Object.defineProperty(window, 'scrollX', origScrollXDesc)
+      target.remove()
     }
   })
 

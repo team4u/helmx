@@ -1,8 +1,362 @@
 /**
- * Pure touch-scrolling inertia, 380ms long-press selection trigger, 2-finger pinch zoom,
- * `visualViewport` adaptation, and GPU `translate3d` mobile viewport pan helpers.
+ * Pure mobile viewport pan & locked-height engine (ported from `tern`),
+ * `visualViewport` scroll reset & keyboard detection, touch-scrolling inertia,
+ * 380ms long-press selection trigger, and 2-finger pinch zoom helpers.
  * Kept in a `.ts` module to preserve strict React Fast Refresh on `.tsx` components.
  */
+
+export const MOBILE_HEIGHT_SETTLE_MS = 180
+
+const OS_KEYBOARD_THRESHOLD_PX = 150
+const ORIENTATION_WIDTH_DELTA_PX = 20
+const LOCKED_WIDTH_DELTA_PX = 2
+const CURSOR_SNAP_TOLERANCE_PX = 2
+const MAX_BELOW_CURSOR_LOOKAHEAD_ROWS = 14
+const MAX_CONSECUTIVE_BLANK_ROWS = 1
+const PAN_TRANSITION_CSS = 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)'
+
+export interface KeyboardHeightTracker {
+  width: number
+  maxHeight: number
+}
+
+export type PanResetMode = 'always' | 'if-above-cursor'
+
+/**
+ * Detects whether the current viewport is mobile-sized (`<= 860px`) or coarse-pointer touch.
+ */
+export function isMobileViewport(): boolean {
+  if (typeof window === 'undefined') return false
+  if (typeof window.matchMedia === 'function') {
+    try {
+      if (
+        window.matchMedia('(max-width: 860px)').matches ||
+        window.matchMedia('(pointer: coarse)').matches
+      ) {
+        return true
+      }
+    } catch {
+      /* ignore matchMedia errors in headless environments */
+    }
+  }
+  return typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth <= 860
+}
+
+/**
+ * Detects whether the mobile OS soft keyboard is open by tracking the same-width
+ * maximum baseline height (compatible with both iOS Safari and Android WebView)
+ * while ignoring browser address-bar height deltas smaller than `150px`.
+ */
+export function isOsKeyboardVisible(
+  width: number,
+  height: number,
+  innerHeight: number,
+  tracker: KeyboardHeightTracker,
+): boolean {
+  const baselineHeight = Math.max(height, innerHeight)
+  if (
+    tracker.width <= 0 ||
+    Math.abs(width - tracker.width) > ORIENTATION_WIDTH_DELTA_PX
+  ) {
+    tracker.width = width
+    tracker.maxHeight = baselineHeight
+  } else {
+    tracker.maxHeight = Math.max(tracker.maxHeight, baselineHeight)
+  }
+  return tracker.maxHeight - height > OS_KEYBOARD_THRESHOLD_PX
+}
+
+/**
+ * Probes bounded non-empty content attached immediately below the cursor (such as a TUI
+ * autocomplete dropdown or status hint): scans up to 14 rows below the cursor allowing
+ * at most 1 consecutive blank separator row. If content runs continuously past the
+ * lookahead cap (typical of full-screen editors like `vim`/`less`/`htop`), returns
+ * `undefined` so full-screen buffers are never pushed off the top.
+ */
+export function findAttachedContentBottomRow(
+  rows: number,
+  cursorY: number,
+  isRowNonEmpty: (viewportRow: number) => boolean,
+): number | undefined {
+  if (rows <= 0) {
+    return undefined
+  }
+  const clampedCursorY = Math.min(Math.max(0, cursorY), rows - 1)
+  const scanLimit = Math.min(
+    rows - 1,
+    clampedCursorY + MAX_BELOW_CURSOR_LOOKAHEAD_ROWS + 1,
+  )
+  let lastNonEmptyRow = clampedCursorY
+  let consecutiveBlanks = 0
+
+  for (let y = clampedCursorY + 1; y <= scanLimit; y += 1) {
+    if (isRowNonEmpty(y)) {
+      lastNonEmptyRow = y
+      consecutiveBlanks = 0
+    } else {
+      consecutiveBlanks += 1
+      if (consecutiveBlanks > MAX_CONSECUTIVE_BLANK_ROWS) {
+        break
+      }
+    }
+  }
+
+  if (
+    clampedCursorY + MAX_BELOW_CURSOR_LOOKAHEAD_ROWS + 1 <= rows - 1 &&
+    lastNonEmptyRow === scanLimit
+  ) {
+    return undefined
+  }
+
+  return lastNonEmptyRow > clampedCursorY ? lastNonEmptyRow : undefined
+}
+
+export interface CursorPanInput {
+  lockedHeight: number
+  visibleHeight: number
+  rows: number
+  cursorY: number
+  cellHeight?: number
+  paddingRows?: number
+  contentBottomRow?: number
+}
+
+/**
+ * Computes the upward vertical pixel translation required to keep both the cursor line
+ * and any attached TUI dropdown below it inside the visible viewport above the keyboard,
+ * clamped so the cursor itself never scrolls above the top visible boundary.
+ */
+export function computeCursorPanOffset({
+  lockedHeight,
+  visibleHeight,
+  rows,
+  cursorY,
+  cellHeight,
+  paddingRows = 1,
+  contentBottomRow,
+}: CursorPanInput): number {
+  const maxOffset = Math.max(0, lockedHeight - visibleHeight)
+  if (maxOffset <= 0 || rows <= 0 || visibleHeight <= 0) {
+    return 0
+  }
+  const rowHeight =
+    cellHeight && Number.isFinite(cellHeight) && cellHeight > 0
+      ? cellHeight
+      : lockedHeight / rows
+  const clampedCursorY = Math.min(Math.max(0, cursorY), rows - 1)
+  const effectivePadding = Math.max(0, paddingRows)
+  const cursorBottomPx = Math.min(
+    lockedHeight,
+    (clampedCursorY + 1 + effectivePadding) * rowHeight,
+  )
+  const cursorOffset =
+    cursorBottomPx <= visibleHeight
+      ? 0
+      : Math.min(maxOffset, Math.max(0, Math.round(cursorBottomPx - visibleHeight)))
+
+  if (
+    contentBottomRow !== undefined &&
+    Number.isFinite(contentBottomRow) &&
+    contentBottomRow > clampedCursorY
+  ) {
+    const clampedContentRow = Math.min(rows - 1, Math.floor(contentBottomRow))
+    if (clampedContentRow > clampedCursorY) {
+      const contentBottomPx = Math.min(
+        lockedHeight,
+        (clampedContentRow + 1 + effectivePadding) * rowHeight,
+      )
+      const contentOffset =
+        contentBottomPx <= visibleHeight
+          ? 0
+          : Math.min(maxOffset, Math.max(0, Math.round(contentBottomPx - visibleHeight)))
+      const maxCursorVisibleOffset = Math.max(
+        0,
+        Math.floor((clampedCursorY - 1) * rowHeight),
+      )
+      return Math.min(
+        maxOffset,
+        Math.max(cursorOffset, Math.min(contentOffset, maxCursorVisibleOffset)),
+      )
+    }
+  }
+
+  return cursorOffset
+}
+
+export interface PanDeltaResult {
+  nextOffsetY: number
+  remainingDeltaY: number
+  userPanned: boolean
+}
+
+/**
+ * Two-stage vertical touch gesture consumer:
+ * consumes finger drag to pan within the locked full-screen canvas first, forwarding
+ * only overflow delta to scrollback wheel events. Restores automatic cursor tracking
+ * only when resting within `2px` of the cursor target so manually inspecting the top
+ * of the screen or a dropdown never snaps back unexpectedly.
+ */
+export function applyTouchPanDelta(
+  currentOffsetY: number,
+  maxOffset: number,
+  deltaY: number,
+  cursorTargetOffset: number,
+  _wasUserPanned = false,
+): PanDeltaResult {
+  if (maxOffset <= 0) {
+    return {
+      nextOffsetY: 0,
+      remainingDeltaY: deltaY,
+      userPanned: false,
+    }
+  }
+  const clampedCurrent = Math.min(maxOffset, Math.max(0, currentOffsetY))
+  const clampedTarget = Math.min(maxOffset, Math.max(0, cursorTargetOffset))
+  const rawNext = clampedCurrent - deltaY
+  const nextOffsetY = Math.min(maxOffset, Math.max(0, rawNext))
+  const consumed = clampedCurrent - nextOffsetY
+  const remainingDeltaY = deltaY - consumed
+  const userPanned =
+    remainingDeltaY > 0 ||
+    Math.abs(nextOffsetY - clampedTarget) > CURSOR_SNAP_TOLERANCE_PX
+
+  return {
+    nextOffsetY,
+    remainingDeltaY,
+    userPanned,
+  }
+}
+
+const NON_KEYBOARD_TERMINAL_DATA_PATTERN =
+  /^(?:(?:\x1b\[<\d+;\d+;\d+[Mm])+|(?:\x1b\[\d+;\d+;\d+M)+|(?:\x1b\[M[\s\S]{3})+|\x1b\[[IO]|\x1b\[[?>=][\d;]*c|\x1b\[\??\d+;\d+\$y|\x1b\[\??\d+(?:;\d+)*[Rn]|\x1b\[\d+(?:;\d+)*t|\x1b\]\d+;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP(?:[^\x1b]|\x1b(?!\\))*\x1b\\)+$/
+
+/**
+ * Identifies synthetic non-keyboard protocol payloads emitted via xterm `onData`
+ * (mouse reports, focus reports, DA/DECRPM/CPR/OSC/DCS replies) so they never
+ * reset manual pan position or consume modifiers.
+ */
+export function isNonKeyboardTerminalData(data: string): boolean {
+  if (!data || !data.startsWith('\x1b')) {
+    return false
+  }
+  return NON_KEYBOARD_TERMINAL_DATA_PATTERN.test(data)
+}
+
+/**
+ * Selects the pan reset strategy for user keyboard input:
+ * commit/cancel keys (`\r`, `\n`, Ctrl+C/D, Esc) always reset back to cursor tracking;
+ * navigation and filter typing only reset if the user had panned above the cursor,
+ * preventing a manually revealed TUI dropdown from jumping away while filtering.
+ */
+export function resolvePanResetModeForInput(data: string): PanResetMode {
+  if (
+    data === '\r' ||
+    data === '\n' ||
+    data === '\x03' ||
+    data === '\x04' ||
+    data === '\x1b'
+  ) {
+    return 'always'
+  }
+  return 'if-above-cursor'
+}
+
+export interface LockedStageSize {
+  width: number
+  height: number
+}
+
+export interface LockedStageUpdateInput {
+  width: number
+  height: number
+  isKeyboardOpen: boolean
+  allowShrinkForLayoutChange: boolean
+}
+
+/**
+ * Resolves the mobile locked full-screen terminal stage dimensions:
+ * NEVER shrinks locked height while OS keyboard or bottom panels are open;
+ * only re-anchors on orientation/width change, taller unlocked viewport space,
+ * or an explicit layout change shrink grant.
+ */
+export function resolveNextLockedStageSize(
+  prev: LockedStageSize | null,
+  input: LockedStageUpdateInput,
+): LockedStageSize | null {
+  const { width, height, isKeyboardOpen, allowShrinkForLayoutChange } = input
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return prev
+  }
+  if (!prev) {
+    return { width, height }
+  }
+  if (Math.abs(width - prev.width) > LOCKED_WIDTH_DELTA_PX) {
+    return { width, height }
+  }
+  if (isKeyboardOpen) {
+    return prev
+  }
+  if (height > prev.height) {
+    return { width: prev.width, height }
+  }
+  if (height < prev.height && allowShrinkForLayoutChange) {
+    return { width: prev.width, height }
+  }
+  return prev
+}
+
+export interface MobileStagePanBus {
+  getVisibleHeight(): number
+  setVisibleHeight(height: number): void
+  subscribeVisibleHeight(listener: () => void): () => void
+  resetToCursor(mode?: PanResetMode): void
+  subscribeResetToCursor(listener: (mode: PanResetMode) => void): () => void
+}
+
+/**
+ * Imperative event bus for high-frequency mobile visible-height updates and cursor
+ * pan resets, avoiding React tree re-renders during keyboard animations and typing.
+ */
+export function createMobileStagePanBus(): MobileStagePanBus {
+  let visibleHeight = 0
+  const heightListeners = new Set<() => void>()
+  const resetListeners = new Set<(mode: PanResetMode) => void>()
+
+  return {
+    getVisibleHeight() {
+      return visibleHeight
+    },
+    setVisibleHeight(height: number) {
+      const normalized = Number.isFinite(height) && height >= 0 ? height : 0
+      if (visibleHeight === normalized) return
+      visibleHeight = normalized
+      for (const listener of [...heightListeners]) {
+        listener()
+      }
+    },
+    subscribeVisibleHeight(listener: () => void) {
+      heightListeners.add(listener)
+      return () => {
+        heightListeners.delete(listener)
+      }
+    },
+    resetToCursor(mode: PanResetMode = 'always') {
+      for (const listener of [...resetListeners]) {
+        listener(mode)
+      }
+    },
+    subscribeResetToCursor(listener: (mode: PanResetMode) => void) {
+      resetListeners.add(listener)
+      return () => {
+        resetListeners.delete(listener)
+      }
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Touch Inertia Scrolling, 380ms Long-Press Selection & 2-Finger Pinch Zoom
+// ---------------------------------------------------------------------------
 
 export type PinchZoomDirection = 'in' | 'out'
 
@@ -14,6 +368,9 @@ export interface TouchScrollOptions {
   onLongPress?: (point: { clientX: number; clientY: number }) => void
   /** Triggered on 2-finger pinch gestures to smoothly adjust terminal font size. */
   onPinchZoom?: (direction: PinchZoomDirection) => void
+  /** Called when a single-finger vertical pan drag starts/ends so CSS transitions can pause. */
+  onPanStart?: () => void
+  onPanEnd?: () => void
   /** Optional viewport pan consumer called before wheel scroll; returns unconsumed deltaY. */
   onVerticalPanDelta?: (deltaY: number) => number
 }
@@ -36,13 +393,22 @@ function touchDistance(t1: Touch, t2: Touch): number {
  * with rAF momentum inertia scrolling, 380ms long-press selection trigger, and 2-finger pinch zoom.
  */
 export function attachTouchInertiaScroll(options: TouchScrollOptions): () => void {
-  const { container, getWheelTarget, disabled, onLongPress, onPinchZoom, onVerticalPanDelta } =
-    options
+  const {
+    container,
+    getWheelTarget,
+    disabled,
+    onLongPress,
+    onPinchZoom,
+    onPanStart,
+    onPanEnd,
+    onVerticalPanDelta,
+  } = options
   let startX = 0
   let startY = 0
   let lastY = 0
   let lastX = 0
   let tracking = false
+  let panStarted = false
   let longPressFired = false
   let accumulator = 0
   let momentumRaf: number | null = null
@@ -61,6 +427,13 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     if (longPressTimer !== null) {
       clearTimeout(longPressTimer)
       longPressTimer = null
+    }
+  }
+
+  const endPan = (): void => {
+    if (panStarted) {
+      panStarted = false
+      onPanEnd?.()
     }
   }
 
@@ -89,6 +462,7 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
   const onTouchStart = (e: TouchEvent): void => {
     stopMomentum()
     cancelLongPress()
+    endPan()
     samples = []
     longPressFired = false
 
@@ -111,6 +485,8 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     }
     const touch = e.touches[0]!
     tracking = true
+    panStarted = true
+    onPanStart?.()
     startX = touch.clientX
     startY = touch.clientY
     lastY = touch.clientY
@@ -123,6 +499,7 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
         longPressTimer = null
         longPressFired = true
         tracking = false
+        endPan()
         if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
           try {
             navigator.vibrate(25)
@@ -140,6 +517,7 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
 
     if (e.touches.length === 2 && onPinchZoom) {
       cancelLongPress()
+      endPan()
       if (e.cancelable) e.preventDefault()
       const dist = touchDistance(e.touches[0]!, e.touches[1]!)
       if (pinchLastDist === null) {
@@ -175,6 +553,7 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
 
   const onTouchEnd = (): void => {
     cancelLongPress()
+    endPan()
     pinchLastDist = null
     if (!tracking || longPressFired) {
       tracking = false
@@ -215,6 +594,7 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
   return () => {
     stopMomentum()
     cancelLongPress()
+    endPan()
     container.removeEventListener('touchstart', onTouchStart)
     container.removeEventListener('touchmove', onTouchMove)
     container.removeEventListener('touchend', onTouchEnd)
@@ -223,31 +603,44 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
 }
 
 // ---------------------------------------------------------------------------
-// GPU `translate3d` Mobile Viewport Pan (keeps cursor visible above keyboard)
+// GPU `translate3d` Mobile Viewport Pan (keeps cursor & TUI dropdown visible)
 // ---------------------------------------------------------------------------
 
+export interface MobilePanTermMetrics {
+  rows: number
+  cursorY: number
+  cellHeight?: number
+  contentBottomRow?: number
+  isScrolledUpInNormalBuffer?: boolean
+}
+
 export interface MobileViewportPanOptions {
-  /** Override visible height reader (defaults to `window.visualViewport.height`). */
+  /** Override visible height reader (defaults to `panBus.getVisibleHeight()` or `visualViewport`). */
   getVisibleHeight?: () => number
   /** Override locked canvas height reader (defaults to `viewportEl.offsetHeight`). */
   getLockedHeight?: () => number
+  /** Imperative visible-height & reset event bus. */
+  panBus?: MobileStagePanBus
+  /** Public xterm metrics reader for exact cursor + TUI dropdown pan offsets. */
+  getTermMetrics?: () => MobilePanTermMetrics | null
 }
 
 export interface MobileViewportPanController {
   setActive: (active: boolean) => void
   sync: (animate?: boolean) => void
-  reset: () => void
+  scheduleSync: () => void
+  reset: (mode?: PanResetMode) => void
+  onPanStart: () => void
+  onPanEnd: () => void
   consumeVerticalDelta: (deltaY: number) => number
   getOffsetPx: () => number
   dispose: () => void
 }
 
-const PAN_TRANSITION_CSS = 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)'
-
 /**
- * Smoothly shifts the terminal canvas via GPU `transform: translate3d(0, -offsetPx, 0)` while
- * a mobile soft keyboard or bottom panel is open (`fitFrozen`), keeping the active cursor line
- * visible without resizing remote `tmux` rows.
+ * Smoothly shifts the locked full-height terminal canvas via GPU `transform: translate3d(0, -offsetPx, 0)`
+ * while a mobile soft keyboard or bottom panel reduces visible height, lifting both the active cursor
+ * line and any attached TUI dropdown into view without resizing remote `tmux` rows.
  */
 export function attachMobileViewportPan(
   viewportEl: HTMLElement,
@@ -257,8 +650,11 @@ export function attachMobileViewportPan(
   let active = false
   let offsetPx = 0
   let userPanned = false
+  let isDragging = false
   let disposed = false
   let rafId: number | null = null
+
+  const panBus = options?.panBus
 
   const readLockedHeight = (): number => {
     if (options?.getLockedHeight) return options.getLockedHeight()
@@ -266,9 +662,13 @@ export function attachMobileViewportPan(
     return Math.max(viewportEl.offsetHeight, Math.round(rect.height))
   }
 
-  const readVisibleHeight = (): number => {
+  const readVisibleHeight = (lockedHeight: number): number => {
     if (options?.getVisibleHeight) return options.getVisibleHeight()
-    if (typeof window === 'undefined') return readLockedHeight()
+    if (panBus) {
+      const raw = panBus.getVisibleHeight()
+      return raw > 0 ? raw : lockedHeight
+    }
+    if (typeof window === 'undefined') return lockedHeight
     const vv = window.visualViewport
     const top = viewportEl.getBoundingClientRect().top
     const viewportBottom = vv ? vv.height : window.innerHeight
@@ -278,17 +678,32 @@ export function attachMobileViewportPan(
   const applyTransform = (nextOffset: number, animate: boolean): void => {
     const clamped = Math.max(0, Math.round(nextOffset))
     offsetPx = clamped
-    viewportEl.style.transition = animate ? PAN_TRANSITION_CSS : 'none'
+    viewportEl.style.transition =
+      animate && !isDragging && clamped >= 0 ? PAN_TRANSITION_CSS : 'none'
     viewportEl.style.transform = clamped > 0 ? `translate3d(0, -${clamped}px, 0)` : ''
   }
 
   const computeTargetOffset = (): { target: number; maxOffset: number } => {
     const lockedHeight = readLockedHeight()
-    const visibleHeight = readVisibleHeight()
+    const visibleHeight = readVisibleHeight(lockedHeight)
     const maxOffset = Math.max(0, lockedHeight - visibleHeight)
     if (maxOffset <= 0 || lockedHeight <= 0 || visibleHeight <= 0) {
       return { target: 0, maxOffset: 0 }
     }
+
+    const metrics = options?.getTermMetrics?.() ?? null
+    if (metrics && metrics.rows > 0) {
+      const target = computeCursorPanOffset({
+        lockedHeight,
+        visibleHeight,
+        rows: metrics.rows,
+        cursorY: metrics.cursorY,
+        cellHeight: metrics.cellHeight,
+        contentBottomRow: metrics.contentBottomRow,
+      })
+      return { target, maxOffset }
+    }
+
     const ratio = Math.max(0, Math.min(1, getCursorRowRatio()))
     const paddedRatio = Math.min(1, ratio + 0.08)
     const cursorBottomPx = paddedRatio * lockedHeight
@@ -313,14 +728,20 @@ export function attachMobileViewportPan(
       return
     }
     if (userPanned) {
-      applyTransform(Math.min(maxOffset, offsetPx), animate)
+      applyTransform(Math.min(maxOffset, Math.max(0, offsetPx)), animate)
       return
     }
     applyTransform(target, animate)
   }
 
   const scheduleSync = (): void => {
-    if (disposed || !active) return
+    if (disposed || !active || userPanned || isDragging) return
+    const metrics = options?.getTermMetrics?.() ?? null
+    if (metrics?.isScrolledUpInNormalBuffer) return
+    const lockedHeight = readLockedHeight()
+    const visibleHeight = readVisibleHeight(lockedHeight)
+    if (lockedHeight - visibleHeight <= 0) return
+
     if (typeof requestAnimationFrame !== 'function') {
       sync(true)
       return
@@ -328,14 +749,46 @@ export function attachMobileViewportPan(
     if (rafId !== null) return
     rafId = requestAnimationFrame(() => {
       rafId = null
+      if (disposed || !active || userPanned || isDragging) return
+      const curMetrics = options?.getTermMetrics?.() ?? null
+      if (curMetrics?.isScrolledUpInNormalBuffer) return
       sync(true)
     })
   }
 
-  const vv = typeof window !== 'undefined' ? window.visualViewport : null
+  const reset = (mode: PanResetMode = 'always'): void => {
+    if (disposed || !active || isDragging) return
+    if (mode === 'if-above-cursor' && userPanned) {
+      const { target } = computeTargetOffset()
+      if (offsetPx >= target - CURSOR_SNAP_TOLERANCE_PX) {
+        return
+      }
+    }
+    userPanned = false
+    sync(true)
+  }
+
+  const unsubHeight = panBus
+    ? panBus.subscribeVisibleHeight(() => {
+        if (!disposed && active && !isDragging) {
+          sync(true)
+        }
+      })
+    : null
+  const unsubReset = panBus
+    ? panBus.subscribeResetToCursor((mode) => {
+        reset(mode)
+      })
+    : null
+
+  const vv = !panBus && typeof window !== 'undefined' ? window.visualViewport : null
+  const handleVvEvent = (): void => {
+    if (disposed || !active || isDragging) return
+    sync(true)
+  }
   if (vv) {
-    vv.addEventListener('resize', scheduleSync)
-    vv.addEventListener('scroll', scheduleSync)
+    vv.addEventListener('resize', handleVvEvent)
+    vv.addEventListener('scroll', handleVvEvent)
   }
 
   return {
@@ -347,27 +800,29 @@ export function attachMobileViewportPan(
         applyTransform(0, true)
       } else {
         userPanned = false
-        sync(true)
+        sync(false)
       }
     },
     sync,
-    reset(): void {
-      if (disposed) return
-      userPanned = false
-      sync(true)
+    scheduleSync,
+    reset,
+    onPanStart(): void {
+      isDragging = true
+      viewportEl.style.transition = 'none'
+    },
+    onPanEnd(): void {
+      isDragging = false
     },
     consumeVerticalDelta(deltaY: number): number {
       if (disposed || !active) return deltaY
       const { target, maxOffset } = computeTargetOffset()
       if (maxOffset <= 0) return deltaY
-      const next = Math.min(maxOffset, Math.max(0, offsetPx - deltaY))
-      const consumed = offsetPx - next
-      const remaining = deltaY - consumed
-      if (next !== offsetPx) {
-        userPanned = Math.abs(next - target) > 2
-        applyTransform(next, false)
+      const result = applyTouchPanDelta(offsetPx, maxOffset, deltaY, target, userPanned)
+      userPanned = result.userPanned
+      if (result.nextOffsetY !== offsetPx) {
+        applyTransform(result.nextOffsetY, false)
       }
-      return remaining
+      return result.remainingDeltaY
     },
     getOffsetPx(): number {
       return offsetPx
@@ -379,9 +834,11 @@ export function attachMobileViewportPan(
         cancelAnimationFrame(rafId)
         rafId = null
       }
+      unsubHeight?.()
+      unsubReset?.()
       if (vv) {
-        vv.removeEventListener('resize', scheduleSync)
-        vv.removeEventListener('scroll', scheduleSync)
+        vv.removeEventListener('resize', handleVvEvent)
+        vv.removeEventListener('scroll', handleVvEvent)
       }
       viewportEl.style.transform = ''
       viewportEl.style.transition = ''
@@ -389,72 +846,124 @@ export function attachMobileViewportPan(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Visual Viewport Scroll Reset & `data-keyboard-visible` Sync (tern 1:1)
+// ---------------------------------------------------------------------------
+
+export interface VisualViewportSyncInfo {
+  height: number
+  keyboardOpen: boolean
+  offsetTop: number
+}
+
+export interface VisualViewportSyncOptions {
+  onResize?: (info: VisualViewportSyncInfo) => void
+  onScrollReset?: () => void
+}
+
 /**
- * Observes `window.visualViewport` resize/scroll so mobile terminal stages track
- * OS virtual keyboard visibility cleanly without pushing the topbar out of view.
+ * Observes `window.visualViewport` `resize` and `scroll` (matching `tern`'s `useVisualViewport`):
+ * - Immediately resets stray Safari/Chrome page scroll (`window.scrollTo(0, 0)`) and invokes `onScrollReset`
+ *   so hidden native container `scrollTop` offsets never linger after keyboard open/close;
+ * - Syncs `--term-vv-offset-top` and `--term-vv-height` (with 2px delta filter);
+ * - Toggles `data-keyboard-visible` on `target` using `isOsKeyboardVisible` and notifies `onResize`.
  */
 export function attachVisualViewportSync(
   target: HTMLElement,
-  onResize?: (info: { height: number; keyboardOpen: boolean }) => void,
+  onResizeOrOptions?: ((info: VisualViewportSyncInfo) => void) | VisualViewportSyncOptions,
 ): () => void {
   if (typeof window === 'undefined') return () => {}
+  const opts: VisualViewportSyncOptions =
+    typeof onResizeOrOptions === 'function'
+      ? { onResize: onResizeOrOptions }
+      : (onResizeOrOptions ?? {})
+
   const vv = window.visualViewport
   let raf: number | null = null
-  let lastHeight = 0
-  let baselineWidth = 0
-  let baselineMaxHeight = 0
-  const KEYBOARD_SHRINK_THRESHOLD_PX = 150
+  let lastAppliedHeight = 0
+  let lastAppliedOffsetTop = -1
+  let lastKeyboardOpen: boolean | null = null
+  const keyboardTracker: KeyboardHeightTracker = { width: 0, maxHeight: 0 }
 
-  const apply = (): void => {
+  const syncOffsetTop = (): number => {
+    const offsetTop = Math.max(0, Math.round(vv?.offsetTop ?? 0))
+    if (lastAppliedOffsetTop === -1 || Math.abs(offsetTop - lastAppliedOffsetTop) >= 1) {
+      lastAppliedOffsetTop = offsetTop
+      target.style.setProperty('--term-vv-offset-top', `${offsetTop}px`)
+    }
+    return offsetTop
+  }
+
+  const resetViewportScroll = (): number => {
+    if (window.scrollY !== 0 || window.scrollX !== 0) {
+      window.scrollTo(0, 0)
+    }
+    const offsetTop = syncOffsetTop()
+    opts.onScrollReset?.()
+    return offsetTop
+  }
+
+  const updateCssViewport = (): void => {
     raf = null
     const width = Math.round(vv?.width ?? window.innerWidth)
     const height = Math.round(vv?.height ?? window.innerHeight)
-    const fullHeight = Math.max(height, Math.round(window.innerHeight))
-    if (baselineWidth === 0 || Math.abs(width - baselineWidth) > 24) {
-      baselineWidth = width
-      baselineMaxHeight = fullHeight
-    } else {
-      baselineMaxHeight = Math.max(baselineMaxHeight, fullHeight)
-    }
-    const keyboardOpen = baselineMaxHeight - height > KEYBOARD_SHRINK_THRESHOLD_PX
 
-    if (height > 0 && Math.abs(height - lastHeight) >= 2) {
-      lastHeight = height
+    const isInitial = lastAppliedHeight === 0
+    const heightDelta = Math.abs(height - lastAppliedHeight)
+    if (height > 0 && (isInitial || heightDelta >= 2)) {
+      lastAppliedHeight = height
       target.style.setProperty('--term-vv-height', `${height}px`)
-      onResize?.({ height, keyboardOpen })
+    }
+
+    const keyboardOpen = isOsKeyboardVisible(
+      width,
+      height,
+      Math.round(window.innerHeight),
+      keyboardTracker,
+    )
+    target.toggleAttribute('data-keyboard-visible', keyboardOpen)
+    const offsetTop = resetViewportScroll()
+
+    const keyboardChanged = lastKeyboardOpen !== keyboardOpen
+    if (isInitial || heightDelta >= 2 || keyboardChanged) {
+      lastKeyboardOpen = keyboardOpen
+      opts.onResize?.({ height, keyboardOpen, offsetTop })
     }
   }
 
-  const schedule = (): void => {
+  const scheduleUpdate = (): void => {
     if (raf !== null) return
     if (typeof requestAnimationFrame === 'function') {
-      raf = requestAnimationFrame(apply)
+      raf = requestAnimationFrame(updateCssViewport)
     } else {
-      apply()
+      updateCssViewport()
     }
   }
 
   if (vv) {
-    vv.addEventListener('resize', schedule)
-    vv.addEventListener('scroll', schedule)
+    vv.addEventListener('resize', scheduleUpdate)
+    vv.addEventListener('scroll', resetViewportScroll)
   } else {
-    window.addEventListener('resize', schedule)
+    window.addEventListener('resize', scheduleUpdate)
   }
-  window.addEventListener('orientationchange', schedule)
-  schedule()
+  window.addEventListener('orientationchange', scheduleUpdate)
+  updateCssViewport()
 
   return () => {
     if (raf !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(raf)
+      raf = null
     }
     if (vv) {
-      vv.removeEventListener('resize', schedule)
-      vv.removeEventListener('scroll', schedule)
+      vv.removeEventListener('resize', scheduleUpdate)
+      vv.removeEventListener('scroll', resetViewportScroll)
     } else {
-      window.removeEventListener('resize', schedule)
+      window.removeEventListener('resize', scheduleUpdate)
     }
-    window.removeEventListener('orientationchange', schedule)
+    window.removeEventListener('orientationchange', scheduleUpdate)
     target.style.removeProperty('--term-vv-height')
+    target.style.removeProperty('--term-vv-offset-top')
+    target.removeAttribute('data-keyboard-visible')
   }
 }
 

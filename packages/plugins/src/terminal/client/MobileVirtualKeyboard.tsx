@@ -90,6 +90,8 @@ const FN_ROWS: readonly (readonly FnKeyItem[])[] = [
     { id: 'f12', label: 'F12', sequence: '\x1b[24~' },
   ],
   [
+    { id: 'esc', label: 'ESC', sequence: '\x1b' },
+    { id: 'tab', label: 'TAB', sequence: '\t' },
     { id: 'home', label: 'Home', sequence: '\x1b[H' },
     { id: 'end', label: 'End', sequence: '\x1b[F' },
     { id: 'pgup', label: 'PgUp', sequence: '\x1b[5~' },
@@ -97,6 +99,13 @@ const FN_ROWS: readonly (readonly FnKeyItem[])[] = [
     { id: 'ins', label: 'Ins', sequence: '\x1b[2~' },
     { id: 'del', label: 'Del', sequence: '\x1b[3~' },
   ],
+]
+
+const FN_ARROW_KEYS: readonly FnKeyItem[] = [
+  { id: 'arrow-left', label: '←', sequence: '\x1b[D' },
+  { id: 'arrow-down', label: '↓', sequence: '\x1b[B' },
+  { id: 'arrow-up', label: '↑', sequence: '\x1b[A' },
+  { id: 'arrow-right', label: '→', sequence: '\x1b[C' },
 ]
 
 const BACKSPACE_REPEAT_DELAY_MS = 350
@@ -383,7 +392,7 @@ export function MobileVirtualKeyboard({
             <button
               type="button"
               disabled={disabled}
-              className={`term-vk-key term-vk-key--wide${shiftClass}`}
+              className={`term-vk-key term-vk-key--mod term-vk-key--side-abc${shiftClass}`}
               aria-label={t(TERMINAL_INPUT_COPY.vkShift)}
               aria-pressed={shift !== 'off'}
               data-shift-state={shift}
@@ -393,14 +402,14 @@ export function MobileVirtualKeyboard({
               onTouchStart={preventFocusEvent}
               onClick={handleShiftPress}
             >
-              <HelmxIcon name="arrow-up" size={14} />
+              <HelmxIcon name="arrow-up" size={16} />
               {shift === 'locked' ? <span className="term-vk-caps-bar" /> : null}
             </button>
           ) : (
             <button
               type="button"
               disabled={disabled}
-              className="term-vk-key term-vk-key--wide term-vk-key--mod"
+              className="term-vk-key term-vk-key--mod term-vk-key--side-sym"
               data-testid="vk-sym-toggle"
               onPointerDown={preventFocusEvent}
               onMouseDown={preventFocusEvent}
@@ -414,7 +423,7 @@ export function MobileVirtualKeyboard({
           <button
             type="button"
             disabled={disabled}
-            className={`term-vk-key term-vk-key--wide${backspacePressed ? ' term-vk-key--pressed' : ''}`}
+            className={`term-vk-key term-vk-key--mod ${charLayout === 'abc' ? 'term-vk-key--side-abc' : 'term-vk-key--side-sym'}${backspacePressed ? ' term-vk-key--pressed' : ''}`}
             aria-label={t(TERMINAL_INPUT_COPY.vkBackspace)}
             data-testid="vk-backspace-key"
             onPointerDown={handleBackspacePointerDown}
@@ -426,7 +435,7 @@ export function MobileVirtualKeyboard({
             onTouchStart={preventFocusEvent}
             onClick={handleBackspaceClickFallback}
           >
-            <HelmxIcon name="arrow-left" size={14} />
+            <HelmxIcon name="arrow-left" size={16} />
           </button>
         </div>
       </>
@@ -480,7 +489,7 @@ export function MobileVirtualKeyboard({
         <button
           type="button"
           disabled={disabled}
-          className="term-vk-key term-vk-key--wide term-vk-key--mod"
+          className="term-vk-key term-vk-key--mod term-vk-key--w13"
           data-testid="vk-layout-toggle"
           onPointerDown={preventFocusEvent}
           onMouseDown={preventFocusEvent}
@@ -492,31 +501,78 @@ export function MobileVirtualKeyboard({
         <button
           type="button"
           disabled={disabled}
-          className={`term-vk-key term-vk-key--mod${layout === 'fn' ? ' term-vk-key--active' : ''}`}
+          className={`term-vk-key term-vk-key--mod term-vk-key--w11${layout === 'fn' ? ' term-vk-key--active' : ''}`}
           aria-pressed={layout === 'fn'}
+          data-testid="vk-fn-toggle"
           onPointerDown={preventFocusEvent}
           onMouseDown={preventFocusEvent}
           onTouchStart={preventFocusEvent}
           onClick={() => setLayout((prev) => (prev === 'fn' ? 'abc' : 'fn'))}
         >
-          Fn
+          FN
         </button>
+        {layout === 'fn' ? (
+          <div className="term-vk-arrow-group" data-testid="vk-fn-arrows">
+            {FN_ARROW_KEYS.map((arrow) => (
+              <button
+                key={arrow.id}
+                type="button"
+                disabled={disabled}
+                className="term-vk-key"
+                aria-label={arrow.label}
+                onPointerDown={preventFocusEvent}
+                onMouseDown={preventFocusEvent}
+                onTouchStart={preventFocusEvent}
+                onClick={() => {
+                  if (!disabled) onInput(arrow.sequence)
+                }}
+              >
+                {arrow.label}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <>
+            <button
+              type="button"
+              disabled={disabled}
+              className="term-vk-key term-vk-key--w9"
+              onPointerDown={preventFocusEvent}
+              onMouseDown={preventFocusEvent}
+              onTouchStart={preventFocusEvent}
+              onClick={() => emitChar(layout === 'abc' ? ',' : '-')}
+            >
+              {layout === 'abc' ? ',' : '-'}
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              className="term-vk-key term-vk-key--space"
+              aria-label={t(TERMINAL_INPUT_COPY.vkSpace)}
+              onPointerDown={preventFocusEvent}
+              onMouseDown={preventFocusEvent}
+              onTouchStart={preventFocusEvent}
+              onClick={() => emitChar(' ')}
+            >
+              space
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              className="term-vk-key term-vk-key--w9"
+              onPointerDown={preventFocusEvent}
+              onMouseDown={preventFocusEvent}
+              onTouchStart={preventFocusEvent}
+              onClick={() => emitChar(layout === 'abc' ? '.' : '/')}
+            >
+              {layout === 'abc' ? '.' : '/'}
+            </button>
+          </>
+        )}
         <button
           type="button"
           disabled={disabled}
-          className="term-vk-key term-vk-key--space"
-          aria-label={t(TERMINAL_INPUT_COPY.vkSpace)}
-          onPointerDown={preventFocusEvent}
-          onMouseDown={preventFocusEvent}
-          onTouchStart={preventFocusEvent}
-          onClick={() => emitChar(' ')}
-        >
-          Space
-        </button>
-        <button
-          type="button"
-          disabled={disabled}
-          className="term-vk-key term-vk-key--wide term-vk-key--accent"
+          className="term-vk-key term-vk-key--accent term-vk-key--w16"
           aria-label={t(TERMINAL_INPUT_COPY.vkEnter)}
           onPointerDown={preventFocusEvent}
           onMouseDown={preventFocusEvent}
@@ -526,18 +582,19 @@ export function MobileVirtualKeyboard({
           }}
         >
           <HelmxIcon name="corner-down-right" size={14} />
+          <span className="term-vk-return-label">return</span>
         </button>
         {onClose ? (
           <button
             type="button"
-            className="term-vk-key term-vk-key--mod"
+            className="term-vk-key term-vk-key--mod term-vk-key--w9"
             aria-label={t(TERMINAL_INPUT_COPY.vkClose)}
             onPointerDown={preventFocusEvent}
             onMouseDown={preventFocusEvent}
             onTouchStart={preventFocusEvent}
             onClick={onClose}
           >
-            <HelmxIcon name="chevron-down" size={14} />
+            <HelmxIcon name="chevron-down" size={15} />
           </button>
         ) : null}
       </div>

@@ -8,7 +8,7 @@
  *   and zero-reflow floating desktop Composer-grade `SendBox`);
  * - Mounts xterm.js INSIDE the plugin root (zero `document.body` offscreen DOM);
  * - Enforces `active && !fitFrozen && width > 0 && height > 0` ResizeObserver guard via `XtermManager`;
- * - Permanently locks xterm canvas to the authentic dark `#151519` theme with ±1..±3 WebGL atlas isolation
+ * - Permanently locks xterm canvas to the Dracula-family dark `#1e1e1e` theme with ±1..±3 WebGL atlas isolation
  *   and public `clearTextureAtlas()`, while surrounding Helmx chrome tracks Light/Dark theme tokens;
  * - Complete clipboard suite, URL Extractor `<DetailDrawer>`, opt-in Desktop Notifications,
  *   touch inertia scrolling, 380ms long-press selection trigger, 2-finger pinch zoom, and
@@ -68,14 +68,22 @@ import {
 } from './ws-client.ts'
 import {
   XtermManager,
+  stripTerminalQueryResponses,
   type SearchResultsSnapshot,
   type XtermAddonConstructors,
 } from './xterm-manager.ts'
 import {
+  MOBILE_HEIGHT_SETTLE_MS,
   applyCtrlModifier,
   attachMobileViewportPan,
   attachTouchInertiaScroll,
   attachVisualViewportSync,
+  createMobileStagePanBus,
+  isMobileViewport,
+  isNonKeyboardTerminalData,
+  resolveNextLockedStageSize,
+  resolvePanResetModeForInput,
+  type LockedStageSize,
   type MobileViewportPanController,
 } from './mobile-helpers.ts'
 import {
@@ -84,7 +92,7 @@ import {
   isDesktopNotificationSupported,
   type ExtractedTerminalUrl,
 } from './clipboard-links.ts'
-import type { CtrlModifierMode } from './keybindings.ts'
+import type { CtrlModifierMode, MobileBottomPanel } from './keybindings.ts'
 import { MobileControls } from './MobileControls.tsx'
 import { SendBox } from './SendBox.tsx'
 import { UrlExtractorDrawer } from './UrlExtractorDrawer.tsx'
@@ -503,17 +511,33 @@ export function TerminalViewport({
   const [desktopSendBoxOpen, setDesktopSendBoxOpen] = useState(false)
   const [mobileKeyboardOpen, setMobileKeyboardOpen] = useState(false)
   const [mobilePanelLocked, setMobilePanelLocked] = useState(false)
+  const [mobileActivePanel, setMobileActivePanel] = useState<MobileBottomPanel>('none')
+  const [isMobileLayout, setIsMobileLayout] = useState<boolean>(() => isMobileViewport())
+  const [lockedStageSize, setLockedStageSize] = useState<LockedStageSize | null>(null)
   const [pageVisible, setPageVisible] = useState<boolean>(() =>
     typeof document === 'undefined' ? true : document.visibilityState === 'visible',
   )
 
+  const mobilePanBus = useMemo(() => createMobileStagePanBus(), [])
   const stageRef = useRef<HTMLDivElement | null>(null)
+  const canvasHostRef = useRef<HTMLDivElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const managerRef = useRef<XtermManager | null>(null)
   const wsClientRef = useRef<TerminalWsClient | null>(null)
   const panControllerRef = useRef<MobileViewportPanController | null>(null)
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lockedStageSizeRef = useRef<LockedStageSize | null>(null)
+  lockedStageSizeRef.current = lockedStageSize
+  const mobileKeyboardOpenRef = useRef(mobileKeyboardOpen)
+  const mobilePanelLockedRef = useRef(mobilePanelLocked)
+  mobilePanelLockedRef.current = mobilePanelLocked
+  const prevBottomPanelOpenRef = useRef(false)
+  const prevMobileSendBoxRef = useRef(false)
+  const allowShrinkOnceRef = useRef(false)
+  const pendingShrinkOnKeyboardCloseRef = useRef(false)
+  const shrinkSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const syncStageSizeRef = useRef<() => void>(() => {})
   const focusedRef = useRef(false)
   const ctrlModeRef = useRef<CtrlModifierMode>(ctrlMode)
   ctrlModeRef.current = ctrlMode
@@ -667,14 +691,17 @@ export function TerminalViewport({
       ctors: xtermCtors,
       onData: (data) => {
         if (wsClient.isInputLocked) return
+        let finalData = data
         if (ctrlModeRef.current !== 'off' && data.length === 1) {
-          wsClient.sendData(applyCtrlModifier(data))
+          finalData = applyCtrlModifier(data)
           if (ctrlModeRef.current === 'once') {
             setCtrlMode('off')
           }
-          return
         }
-        wsClient.sendData(data)
+        if (!isNonKeyboardTerminalData(finalData)) {
+          mobilePanBus.resetToCursor(resolvePanResetModeForInput(finalData))
+        }
+        wsClient.sendData(finalData)
       },
       onResize: (cols, rows) => {
         wsClient.sendResize(cols, rows)
@@ -720,7 +747,7 @@ export function TerminalViewport({
         fireDesktopAlert(payload.title, payload.body)
       },
       onWriteParsed: () => {
-        panControllerRef.current?.sync(true)
+        panControllerRef.current?.scheduleSync()
       },
       onScrollPositionChange: (atBottom) => {
         setIsAtBottom(atBottom)
@@ -730,7 +757,20 @@ export function TerminalViewport({
     manager.mount(container)
     wsClient.connect()
 
-    const panController = attachMobileViewportPan(container, () => manager.getCursorRowRatio())
+    const panController = attachMobileViewportPan(
+      container,
+      () => manager.getCursorRowRatio(),
+      {
+        panBus: mobilePanBus,
+        getLockedHeight: () => {
+          const locked = lockedStageSizeRef.current?.height
+          if (locked && locked > 0) return locked
+          const rect = container.getBoundingClientRect()
+          return Math.max(container.offsetHeight, Math.round(rect.height))
+        },
+        getTermMetrics: () => manager.getMobilePanMetrics(),
+      },
+    )
     panControllerRef.current = panController
 
     const detachTouch = attachTouchInertiaScroll({
@@ -743,6 +783,8 @@ export function TerminalViewport({
       onPinchZoom: (dir) => {
         handleAdjustFontSizeRef.current(dir === 'in' ? 1 : -1)
       },
+      onPanStart: () => panController.onPanStart(),
+      onPanEnd: () => panController.onPanEnd(),
       onVerticalPanDelta: (dy) => panController.consumeVerticalDelta(dy),
     })
 
@@ -784,20 +826,219 @@ export function TerminalViewport({
     managerRef.current?.setCopyOnSelectEnabled(copyOnSelect)
   }, [copyOnSelect])
 
-  // Sync mobile visualViewport height state when OS soft keyboard opens/closes.
+  // Track mobile breakpoint / coarse pointer state for locked-height mobile viewport pan.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const update = (): void => {
+      setIsMobileLayout(isMobileViewport())
+    }
+    update()
+    window.addEventListener('resize', update)
+    const mqs: MediaQueryList[] = []
+    if (typeof window.matchMedia === 'function') {
+      for (const query of ['(max-width: 860px)', '(pointer: coarse)']) {
+        try {
+          const mq = window.matchMedia(query)
+          if (typeof mq.addEventListener === 'function') {
+            mq.addEventListener('change', update)
+            mqs.push(mq)
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    return () => {
+      window.removeEventListener('resize', update)
+      for (const mq of mqs) {
+        mq.removeEventListener('change', update)
+      }
+    }
+  }, [])
+
+  // Lock full-screen mobile canvas height via ResizeObserver on `.term-canvas-host` + `mobilePanBus`
+  // so opening/closing the OS keyboard, SendBox, or Virtual Keyboard NEVER triggers tmux row shrinkage.
+  useEffect(() => {
+    const clearShrinkTimer = (): void => {
+      if (shrinkSettleTimerRef.current !== null) {
+        clearTimeout(shrinkSettleTimerRef.current)
+        shrinkSettleTimerRef.current = null
+      }
+    }
+
+    if (!isMobileLayout || !active) {
+      clearShrinkTimer()
+      allowShrinkOnceRef.current = false
+      pendingShrinkOnKeyboardCloseRef.current = false
+      syncStageSizeRef.current = () => {}
+      if (!isMobileLayout) {
+        mobilePanBus.setVisibleHeight(0)
+        if (lockedStageSizeRef.current !== null) {
+          lockedStageSizeRef.current = null
+          setLockedStageSize(null)
+        }
+      }
+      return
+    }
+
+    const stageEl = canvasHostRef.current
+    if (!stageEl) return
+
+    const syncStageSize = (): void => {
+      const rect = stageEl.getBoundingClientRect()
+      const width = Math.round(stageEl.clientWidth > 0 ? stageEl.clientWidth : rect.width)
+      const height = Math.round(stageEl.clientHeight > 0 ? stageEl.clientHeight : rect.height)
+      if (width <= 0 || height <= 0) return
+
+      if (stageEl.scrollTop !== 0) {
+        stageEl.scrollTop = 0
+      }
+
+      mobilePanBus.setVisibleHeight(height)
+
+      const osKeyboardOpen =
+        mobileKeyboardOpenRef.current ||
+        Boolean(stageRef.current?.hasAttribute('data-keyboard-visible'))
+      const isKeyboardOpen = mobilePanelLockedRef.current || osKeyboardOpen
+
+      if (isKeyboardOpen) {
+        clearShrinkTimer()
+      } else if (
+        pendingShrinkOnKeyboardCloseRef.current &&
+        shrinkSettleTimerRef.current === null
+      ) {
+        shrinkSettleTimerRef.current = setTimeout(() => {
+          shrinkSettleTimerRef.current = null
+          if (!pendingShrinkOnKeyboardCloseRef.current) return
+          const stillOpen =
+            mobilePanelLockedRef.current ||
+            mobileKeyboardOpenRef.current ||
+            Boolean(stageRef.current?.hasAttribute('data-keyboard-visible'))
+          if (stillOpen) return
+          pendingShrinkOnKeyboardCloseRef.current = false
+          allowShrinkOnceRef.current = true
+          syncStageSize()
+        }, MOBILE_HEIGHT_SETTLE_MS)
+      }
+
+      const next = resolveNextLockedStageSize(lockedStageSizeRef.current, {
+        width,
+        height,
+        isKeyboardOpen,
+        allowShrinkForLayoutChange: allowShrinkOnceRef.current,
+      })
+
+      if (next !== lockedStageSizeRef.current) {
+        lockedStageSizeRef.current = next
+        allowShrinkOnceRef.current = false
+        pendingShrinkOnKeyboardCloseRef.current = false
+        clearShrinkTimer()
+        setLockedStageSize(next)
+      } else if (!isKeyboardOpen && allowShrinkOnceRef.current) {
+        allowShrinkOnceRef.current = false
+      }
+
+      const lockedH = lockedStageSizeRef.current?.height ?? 0
+      if (!isKeyboardOpen && lockedH > 0 && height >= lockedH) {
+        if (typeof window !== 'undefined' && (window.scrollY !== 0 || window.scrollX !== 0)) {
+          window.scrollTo(0, 0)
+        }
+        managerRef.current?.refreshCanvas()
+      }
+    }
+
+    syncStageSizeRef.current = syncStageSize
+    syncStageSize()
+
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        syncStageSizeRef.current = () => {}
+        clearShrinkTimer()
+      }
+    }
+
+    const observer = new ResizeObserver(() => {
+      syncStageSize()
+    })
+    observer.observe(stageEl)
+
+    return () => {
+      observer.disconnect()
+      syncStageSizeRef.current = () => {}
+      clearShrinkTimer()
+    }
+  }, [isMobileLayout, active, mobilePanBus])
+
+  // Re-anchor locked stage height once when user explicitly toggles mobile SendBox open
+  // while no keyboard/bottom panel is active (never shrinking during multi-line typing).
+  const showMobileSendBox = mobileActivePanel === 'sendbox'
+  useEffect(() => {
+    const prevBottomPanelOpen = prevBottomPanelOpenRef.current
+    const prevSendBox = prevMobileSendBoxRef.current
+    prevBottomPanelOpenRef.current = mobilePanelLocked
+    prevMobileSendBoxRef.current = showMobileSendBox
+
+    if (!isMobileLayout || !active) return
+
+    if (!prevBottomPanelOpen && !mobilePanelLocked && !prevSendBox && showMobileSendBox) {
+      const osKeyboardOpen =
+        mobileKeyboardOpenRef.current ||
+        Boolean(stageRef.current?.hasAttribute('data-keyboard-visible'))
+      if (!osKeyboardOpen) {
+        allowShrinkOnceRef.current = true
+        pendingShrinkOnKeyboardCloseRef.current = false
+        syncStageSizeRef.current()
+      } else {
+        pendingShrinkOnKeyboardCloseRef.current = true
+      }
+    }
+  }, [isMobileLayout, active, showMobileSendBox, mobilePanelLocked])
+
+  // Sync mobile visualViewport height, scroll reset, and `data-keyboard-visible` synchronously.
   useEffect(() => {
     const el = stageRef.current
     if (!el) return
-    return attachVisualViewportSync(el, ({ keyboardOpen }) => {
-      setMobileKeyboardOpen(keyboardOpen)
+    return attachVisualViewportSync(el, {
+      onResize: ({ keyboardOpen }) => {
+        const wasOpen = mobileKeyboardOpenRef.current
+        mobileKeyboardOpenRef.current = keyboardOpen
+        managerRef.current?.setFitFrozen(
+          mobilePanelLockedRef.current || selectModeRef.current || keyboardOpen,
+        )
+        if (canvasHostRef.current && canvasHostRef.current.scrollTop !== 0) {
+          canvasHostRef.current.scrollTop = 0
+        }
+        syncStageSizeRef.current()
+        if (wasOpen && !keyboardOpen) {
+          if (typeof window !== 'undefined' && (window.scrollY !== 0 || window.scrollX !== 0)) {
+            window.scrollTo(0, 0)
+          }
+          panControllerRef.current?.sync(true)
+          managerRef.current?.refreshCanvas()
+        }
+        setMobileKeyboardOpen(keyboardOpen)
+      },
+      onScrollReset: () => {
+        if (canvasHostRef.current && canvasHostRef.current.scrollTop !== 0) {
+          canvasHostRef.current.scrollTop = 0
+        }
+      },
     })
   }, [])
+
+  const mobileLockedHeight = isMobileLayout ? (lockedStageSize?.height ?? null) : null
 
   // Coordinate FitAddon freeze and GPU viewport pan across OS soft keyboard, mobile panels, and select mode.
   useEffect(() => {
     managerRef.current?.setFitFrozen(mobilePanelLocked || selectMode || mobileKeyboardOpen)
-    panControllerRef.current?.setActive(mobileKeyboardOpen || mobilePanelLocked)
-  }, [mobilePanelLocked, selectMode, mobileKeyboardOpen, terminal.id, compact])
+    panControllerRef.current?.setActive(isMobileLayout || mobileKeyboardOpen || mobilePanelLocked)
+  }, [isMobileLayout, mobilePanelLocked, selectMode, mobileKeyboardOpen, terminal.id, compact])
+
+  // Sync viewport pan cleanly without animation when locked height updates on mobile.
+  useEffect(() => {
+    if (!isMobileLayout || !active) return
+    panControllerRef.current?.sync(false)
+  }, [isMobileLayout, active, mobileLockedHeight])
 
   // Fire opt-in desktop notifications on background attention / unread done transitions.
   const prevSignalRef = useRef<{ kind: string; unread: boolean }>({
@@ -1039,9 +1280,17 @@ export function TerminalViewport({
     [ctx, profiles, terminal.id, terminal.title, terminal.nodeId, terminal.cwd],
   )
 
-  const handleSendMobileSequence = useCallback((seq: string): void => {
-    wsClientRef.current?.sendData(seq)
-  }, [])
+  const handleSendMobileSequence = useCallback(
+    (seq: string): void => {
+      const cleaned = stripTerminalQueryResponses(seq)
+      if (cleaned.length === 0) return
+      if (!isNonKeyboardTerminalData(cleaned)) {
+        mobilePanBus.resetToCursor(resolvePanResetModeForInput(cleaned))
+      }
+      wsClientRef.current?.sendData(cleaned)
+    },
+    [mobilePanBus],
+  )
 
   const getXterm = useCallback(() => managerRef.current?.getTerminal() ?? null, [])
 
@@ -1117,10 +1366,11 @@ export function TerminalViewport({
       ) : null}
 
       {/* Edge-to-edge xterm canvas + zero-footprint floating overlays */}
-      <div className="term-canvas-host">
+      <div ref={canvasHostRef} className="term-canvas-host">
         <div
           ref={containerRef}
-          className="term-xterm-container"
+          className={`term-xterm-container${mobileLockedHeight ? ' term-xterm-container--locked' : ''}`}
+          style={mobileLockedHeight ? { height: `${mobileLockedHeight}px` } : undefined}
           data-testid="terminal-xterm-container"
           onClick={() => {
             if (!selectMode) managerRef.current?.focus()
@@ -1268,6 +1518,7 @@ export function TerminalViewport({
         onCtrlModeChange={setCtrlMode}
         getXterm={getXterm}
         onPanelOpenChange={setMobilePanelLocked}
+        onActivePanelChange={setMobileActivePanel}
         onSendSequence={handleSendMobileSequence}
         onOpenSelectMode={handleOpenSelectMode}
       />

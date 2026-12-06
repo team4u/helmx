@@ -1,11 +1,14 @@
 /**
  * xterm.js lifecycle manager for `builtin:terminal`:
- * - Module-scoped single-lease WebGL manager (only the active visible terminal holds a WebGL context;
- *   background or `<Activity mode="hidden">` terminals immediately release WebGL back to DOM/Canvas);
- * - Permanent authentic dark terminal theme (`#151519` + dark ANSI palette) with deterministic ±1..±3 RGB
- *   channel micro-offset and public `term.clearTextureAtlas()` on theme refresh & WebGL context restore (ZERO private `_core` access);
- * - Safe `ResizeObserver` guard (`active && !fitFrozen && width > 0 && height > 0`) so `<Activity mode="hidden">`
- *   and open mobile keyboards/panels NEVER shrink remote `tmux` rows;
+ * - Module-scoped single-lease WebGL manager with 1000ms delayed release grace on `setActive(false)`
+ *   (fast tab switching keeps WebGL warm; another terminal acquiring the lease still yields immediately);
+ * - Permanent Dracula-family dark terminal theme (`TERMINAL_THEME` on `#1e1e1e`) with deterministic ±1..±3 RGB
+ *   channel micro-offset and public `term.clearTextureAtlas()` on theme refresh & WebGL context restore
+ *   (100% public xterm.js APIs, ZERO private `_core` access);
+ * - Pixel-idempotent `lastContainerSize` cache, rAF-coalesced local `fit()`, decoupled 150ms remote resize
+ *   trailing debounce, `document.fonts.ready` calibration, and 180ms mobile same-width height-settle guard
+ *   so `<Activity mode="hidden">` and open mobile keyboards/panels NEVER shrink remote `tmux` rows;
+ * - `rescaleOverlappingGlyphs: true` for crisp CJK / box-drawing / spinner glyphs;
  * - Complete clipboard suite (copy-on-select >4px drag, smart Ctrl/Cmd+C, Ctrl+Shift+C/V, headless
  *   right-click copy-if-selection, OSC 52 write-only 1 MiB cap, host Mod+K / search / zoom pass-through);
  * - Multi-line wrapped URL `ILinkProvider`, SearchAddon result count subscription, and OSC 9/777/99 notifications.
@@ -21,6 +24,12 @@ import type { WebLinksAddon } from '@xterm/addon-web-links'
 import * as webglMod from '@xterm/addon-webgl'
 import type { WebglAddon } from '@xterm/addon-webgl'
 import type { TerminalResetFrame } from './types.ts'
+import {
+  MOBILE_HEIGHT_SETTLE_MS,
+  findAttachedContentBottomRow,
+  isMobileViewport,
+  type MobilePanTermMetrics,
+} from './mobile-helpers.ts'
 import {
   attachCanvasRightClickCopy,
   attachCopyOnSelect,
@@ -53,6 +62,9 @@ const DefaultWebLinksAddonCtor = (): typeof WebLinksAddon =>
 const DefaultWebglAddonCtor = (): typeof WebglAddon => resolveCjsExport<typeof WebglAddon>(webglMod, 'WebglAddon')
 
 export const RESIZE_DEBOUNCE_MS = 80
+export const REMOTE_REPORT_DEBOUNCE_MS = 150
+export const WEBGL_RELEASE_GRACE_MS = 1000
+export { MOBILE_HEIGHT_SETTLE_MS }
 
 const TERMINAL_QUERY_RESPONSE_RE =
   /\x1b\[\?[0-9;]*\$y|\x1b\[[?>][0-9;]*c|\x1b\]1[012];rgb:[^\x07\x1b]*(?:\x07|\x1b\\)/g
@@ -106,14 +118,36 @@ export function resetWebglLeaseRegistryForTest(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Quiet Surface CSS variable theme builder with ±3 RGB atlas micro-offset
+// Shared Dracula-family xterm color theme (`#1e1e1e`) with ±1..±3 RGB atlas offset
 // ---------------------------------------------------------------------------
 
-function readCssVar(style: CSSStyleDeclaration | null, name: string, fallback: string): string {
-  if (!style) return fallback
-  const val = style.getPropertyValue(name).trim()
-  return val !== '' ? val : fallback
-}
+/**
+ * Shared xterm color theme (Dracula-family, WCAG-AAA calibrated greens, parity with `tern`).
+ */
+export const TERMINAL_THEME = {
+  background: '#1e1e1e',
+  foreground: '#f8f8f2',
+  cursor: '#a78bfa',
+  cursorAccent: '#1e1e1e',
+  selectionBackground: '#3e3e3e',
+  selectionForeground: '#ffffff',
+  black: '#21222c',
+  red: '#ff5555',
+  green: '#50fa7b',
+  yellow: '#f1fa8c',
+  blue: '#61afef',
+  magenta: '#ff79c6',
+  cyan: '#8be9fd',
+  white: '#f8f8f2',
+  brightBlack: '#6272a4',
+  brightRed: '#ff6e6e',
+  brightGreen: '#69ff94',
+  brightYellow: '#ffffa5',
+  brightBlue: '#80bfff',
+  brightMagenta: '#ff92df',
+  brightCyan: '#a4ffff',
+  brightWhite: '#ffffff',
+} as const
 
 function parseColorRgb(raw: string): [number, number, number] | null {
   const s = raw.trim()
@@ -174,53 +208,14 @@ function computeAtlasOffset(atlasBucket?: string | number): number {
 }
 
 export function buildXtermTheme(atlasBucket?: string | number): ITheme {
-  const style =
-    typeof window !== 'undefined' && typeof document !== 'undefined' && typeof window.getComputedStyle === 'function'
-      ? window.getComputedStyle(document.documentElement)
-      : null
-  const docTheme =
-    typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-theme') : null
-  // Only sample host CSS variables when the document is actively in Dark Mode;
-  // in Light Mode, fall back to the canonical #151519 dark palette so light shell CSS vars never leak onto the canvas.
-  const activeStyle = style !== null && docTheme === 'dark' ? style : null
-
   const offset = computeAtlasOffset(atlasBucket)
-  const rawBg = readCssVar(activeStyle, '--code-bg', readCssVar(activeStyle, '--bg', '#151519'))
-  const rawFg = readCssVar(activeStyle, '--fg', '#ededf1')
-  const background = applyAtlasColorOffset(rawBg, offset)
-  const foreground = applyAtlasColorOffset(rawFg, -offset)
-  const cursor = readCssVar(activeStyle, '--accent', '#a5b4fc')
-  const selectionBg = readCssVar(activeStyle, '--accent-bg', '#2b2c47')
-  const ok = readCssVar(activeStyle, '--ok', '#6fd99b')
-  const warn = readCssVar(activeStyle, '--warn', '#f2b544')
-  const err = readCssVar(activeStyle, '--err', '#f28b82')
-  const blue = readCssVar(activeStyle, '--code-token-keyword', '#69add0')
-  const magenta = readCssVar(activeStyle, '--code-token-type', '#a798d7')
-  const cyan = readCssVar(activeStyle, '--code-token-variable', '#5db3ba')
-  const muted = readCssVar(activeStyle, '--fg-muted', '#8b8b94')
+  const background = applyAtlasColorOffset(TERMINAL_THEME.background, offset)
+  const foreground = applyAtlasColorOffset(TERMINAL_THEME.foreground, -offset)
   return {
+    ...TERMINAL_THEME,
     background,
     foreground,
-    cursor,
     cursorAccent: background,
-    selectionBackground: selectionBg,
-    selectionForeground: foreground,
-    black: '#232327',
-    red: err,
-    green: ok,
-    yellow: warn,
-    blue,
-    magenta,
-    cyan,
-    white: '#d9d9e0',
-    brightBlack: muted,
-    brightRed: '#f87171',
-    brightGreen: '#86efac',
-    brightYellow: '#fcd34d',
-    brightBlue: '#a5b4fc',
-    brightMagenta: '#c4b5fd',
-    brightCyan: '#67e8f9',
-    brightWhite: '#f8fafc',
   }
 }
 
@@ -254,7 +249,14 @@ export interface XtermManagerOptions {
   leaseId: string
   fontSize: number
   active: boolean
+  /** Trailing debounce for remote `onResize` reporting (defaults to `REMOTE_REPORT_DEBOUNCE_MS = 150`). */
   resizeDebounceMs?: number
+  /** Mobile same-width height-settle window (defaults to `MOBILE_HEIGHT_SETTLE_MS = 180`). */
+  mobileHeightSettleMs?: number
+  /** Delayed WebGL release grace window on `setActive(false)` (defaults to `WEBGL_RELEASE_GRACE_MS = 1000`). */
+  webglReleaseGraceMs?: number
+  /** Override mobile viewport detector (defaults to `isMobileViewport`). */
+  isMobile?: () => boolean
   copyOnSelectEnabled?: boolean
   defaultNotificationTitle?: string
   onData?: (data: string) => void
@@ -279,7 +281,10 @@ export class XtermManager {
   private readonly searchAddon: SearchAddon
   private readonly webLinksAddon: WebLinksAddon
   private readonly WebglAddonCtor: typeof WebglAddon
-  private readonly resizeDebounceMs: number
+  private readonly remoteReportDebounceMs: number
+  private readonly mobileHeightSettleMs: number
+  private readonly webglReleaseGraceMs: number
+  private readonly isMobileFn: () => boolean
   private readonly onResizeCb?: (cols: number, rows: number) => void
   private readonly onFocusChangeCb?: (focused: boolean) => void
   private readonly onClipboardCopyCb?: (text: string) => void
@@ -287,15 +292,22 @@ export class XtermManager {
 
   private webglAddon: WebglAddon | null = null
   private webglRestoreTimer: ReturnType<typeof setTimeout> | null = null
+  private webglReleaseTimer: ReturnType<typeof setTimeout> | null = null
   private container: HTMLElement | null = null
   private resizeObserver: ResizeObserver | null = null
   private resizeTimer: ReturnType<typeof setTimeout> | null = null
+  private remoteReportTimer: ReturnType<typeof setTimeout> | null = null
+  private mobileHeightSettleTimer: ReturnType<typeof setTimeout> | null = null
+  private unfreezeTimer: ReturnType<typeof setTimeout> | null = null
   private rafId: number | null = null
   private active: boolean
   private fitFrozen = false
+  private frozenDirty = false
+  private frozenForce = false
   private copyOnSelectEnabled: boolean
   private disposed = false
   private lastIsAtBottom = true
+  private lastContainerSize: { width: number; height: number } = { width: 0, height: 0 }
   private lastEmittedSize: { cols: number; rows: number } | null = null
   private readonly disposables: Array<{ dispose(): void }> = []
   private containerCleanups: Array<() => void> = []
@@ -303,7 +315,10 @@ export class XtermManager {
   constructor(options: XtermManagerOptions) {
     this.leaseId = options.leaseId
     this.active = options.active
-    this.resizeDebounceMs = options.resizeDebounceMs ?? RESIZE_DEBOUNCE_MS
+    this.remoteReportDebounceMs = options.resizeDebounceMs ?? REMOTE_REPORT_DEBOUNCE_MS
+    this.mobileHeightSettleMs = options.mobileHeightSettleMs ?? MOBILE_HEIGHT_SETTLE_MS
+    this.webglReleaseGraceMs = options.webglReleaseGraceMs ?? WEBGL_RELEASE_GRACE_MS
+    this.isMobileFn = options.isMobile ?? isMobileViewport
     this.copyOnSelectEnabled = options.copyOnSelectEnabled ?? true
     this.onResizeCb = options.onResize
     this.onFocusChangeCb = options.onFocusChange
@@ -324,6 +339,7 @@ export class XtermManager {
       cursorBlink: true,
       scrollback: 5000,
       allowProposedApi: true,
+      rescaleOverlappingGlyphs: true,
       convertEol: false,
       macOptionIsMeta: true,
     })
@@ -511,18 +527,62 @@ export class XtermManager {
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver((entries) => {
-        if (this.disposed || !this.active || this.fitFrozen) return
+        if (this.disposed || !this.active) return
+        if (this.fitFrozen) {
+          this.frozenDirty = true
+          return
+        }
         const entry = entries[entries.length - 1]
-        const rect = entry?.contentRect ?? container.getBoundingClientRect()
-        if (!rect || rect.width <= 0 || rect.height <= 0) return
+        const { width, height } = this.readContainerSize(entry)
+        if (width <= 0 || height <= 0) return
+
+        // Mobile same-width height-only settle guard (matching tern MOBILE_HEIGHT_SETTLE_MS = 180):
+        // holds intermediate keyboard animation frames so tmux never receives a transient row shrink.
+        if (
+          this.isMobileFn() &&
+          this.lastContainerSize.width > 0 &&
+          width === this.lastContainerSize.width &&
+          height !== this.lastContainerSize.height
+        ) {
+          this.clearUnfreezeTimer()
+          this.clearMobileHeightSettleTimer()
+          this.mobileHeightSettleTimer = setTimeout(() => {
+            this.mobileHeightSettleTimer = null
+            if (this.disposed || !this.active) return
+            if (this.fitFrozen) {
+              this.frozenDirty = true
+              return
+            }
+            this.fitIfVisible(false, true)
+            this.refreshCanvas()
+          }, this.mobileHeightSettleMs)
+          return
+        }
+
+        this.clearUnfreezeTimer()
+        this.clearMobileHeightSettleTimer()
         this.scheduleFit(false)
       })
       this.resizeObserver.observe(container)
     }
 
+    // Calibrate once when web fonts finish loading so character metrics align cleanly.
+    if (
+      typeof document !== 'undefined' &&
+      'fonts' in document &&
+      document.fonts &&
+      document.fonts.status !== 'loaded' &&
+      typeof document.fonts.ready?.then === 'function'
+    ) {
+      void document.fonts.ready.then(() => {
+        if (this.disposed || !this.active || this.fitFrozen) return
+        this.fitIfVisible(true, false)
+      })
+    }
+
     if (this.active) {
       this.tryAttachWebgl()
-      this.fitIfVisible(false)
+      this.fitIfVisible(false, true)
     }
   }
 
@@ -532,9 +592,11 @@ export class XtermManager {
     this.active = nextActive
     if (!nextActive) {
       this.cancelPendingFit()
-      this.detachWebgl()
+      this.clearWebglRestoreTimer()
+      this.scheduleDelayedWebglRelease()
       return
     }
+    this.clearWebglReleaseTimer()
     this.tryAttachWebgl()
     if (!wasActive && !this.fitFrozen) {
       this.scheduleFitOnNextFrame(false)
@@ -543,17 +605,40 @@ export class XtermManager {
 
   /**
    * Freezes `FitAddon.fit()` and `onResize` emissions while mobile soft keyboard or bottom
-   * panel is open so remote `tmux` rows are never shrunk; flushes one debounced fit on unfreeze.
+   * panel is open so remote `tmux` rows are never shrunk; on unfreeze, waits for mobile
+   * height stabilization (`MOBILE_HEIGHT_SETTLE_MS`) and repaints the canvas cleanly.
    */
   setFitFrozen(frozen: boolean): void {
     if (this.disposed || this.fitFrozen === frozen) return
     this.fitFrozen = frozen
     if (frozen) {
+      if (
+        this.resizeTimer !== null ||
+        this.rafId !== null ||
+        this.mobileHeightSettleTimer !== null
+      ) {
+        this.frozenDirty = true
+      }
       this.cancelPendingFit()
       return
     }
-    if (this.active) {
-      this.scheduleFit(false)
+    if (!this.active) return
+
+    const force = this.frozenForce
+    this.frozenDirty = false
+    this.frozenForce = false
+    this.refreshCanvas()
+
+    if (this.isMobileFn()) {
+      this.clearUnfreezeTimer()
+      this.unfreezeTimer = setTimeout(() => {
+        this.unfreezeTimer = null
+        if (this.disposed || !this.active || this.fitFrozen) return
+        this.fitIfVisible(force, true)
+        this.refreshCanvas()
+      }, this.mobileHeightSettleMs)
+    } else {
+      this.scheduleFit(force)
     }
   }
 
@@ -574,12 +659,25 @@ export class XtermManager {
     }
   }
 
+  /** Repaints all visible rows through xterm's public `refresh(0, rows - 1)` API. */
+  refreshCanvas(): void {
+    if (this.disposed) return
+    const rows = this.terminal.rows
+    if (rows > 0 && typeof this.terminal.refresh === 'function') {
+      try {
+        this.terminal.refresh(0, rows - 1)
+      } catch {
+        /* ignore in headless DOM */
+      }
+    }
+  }
+
   setFontSize(size: number): void {
     if (this.disposed) return
     if (this.terminal.options.fontSize === size) return
     this.terminal.options.fontSize = size
     this.clearTextureAtlas()
-    this.fitIfVisible(false)
+    this.fitIfVisible(true, true)
   }
 
   writeBinary(bytes: Uint8Array): void {
@@ -606,10 +704,24 @@ export class XtermManager {
     this.terminal.write(seq)
   }
 
-  fitIfVisible(forceEmit = false): boolean {
-    if (this.disposed || !this.active || this.fitFrozen || !this.container) return false
-    const rect = this.container.getBoundingClientRect()
-    if (rect.width <= 0 || rect.height <= 0) return false
+  fitIfVisible(forceEmit = false, immediateReport = false): boolean {
+    if (this.disposed || !this.active || !this.container) return false
+    if (this.fitFrozen) {
+      this.frozenDirty = true
+      if (forceEmit) this.frozenForce = true
+      return false
+    }
+    const { width, height } = this.readContainerSize()
+    if (width <= 0 || height <= 0) return false
+
+    const sizeChanged =
+      this.lastContainerSize.width !== width || this.lastContainerSize.height !== height
+    const isUninitializedDefault =
+      this.lastEmittedSize === null || (this.terminal.cols === 80 && this.terminal.rows === 24)
+    if (!forceEmit && !isUninitializedDefault && !sizeChanged) {
+      return false
+    }
+
     try {
       this.fitAddon.fit()
     } catch {
@@ -618,23 +730,19 @@ export class XtermManager {
     const cols = this.terminal.cols
     const rows = this.terminal.rows
     if (cols <= 0 || rows <= 0) return false
-    if (!forceEmit && this.lastEmittedSize?.cols === cols && this.lastEmittedSize?.rows === rows) {
-      return false
-    }
-    this.lastEmittedSize = { cols, rows }
-    this.onResizeCb?.(cols, rows)
-    return true
+
+    this.lastContainerSize = { width, height }
+    return this.reportDimensionsIfChanged(cols, rows, forceEmit, immediateReport)
   }
 
   scheduleFit(forceEmit = false): void {
-    if (this.disposed || !this.active || this.fitFrozen) return
-    if (this.resizeTimer !== null) {
-      clearTimeout(this.resizeTimer)
+    if (this.disposed || !this.active) return
+    if (this.fitFrozen) {
+      this.frozenDirty = true
+      if (forceEmit) this.frozenForce = true
+      return
     }
-    this.resizeTimer = setTimeout(() => {
-      this.resizeTimer = null
-      this.fitIfVisible(forceEmit)
-    }, this.resizeDebounceMs)
+    this.scheduleFitOnNextFrame(forceEmit)
   }
 
   focus(): void {
@@ -717,6 +825,44 @@ export class XtermManager {
     return Math.max(0, Math.min(1, (cursorY + 1) / rows))
   }
 
+  /**
+   * Reads cursor & attached TUI dropdown metrics strictly through public xterm.js & DOM APIs
+   * (ZERO private `_core` access).
+   */
+  getMobilePanMetrics(): MobilePanTermMetrics | null {
+    if (this.disposed) return null
+    const rows = this.terminal.rows
+    if (!rows || rows <= 0) return null
+    const active = this.terminal.buffer?.active
+    const cursorY = active?.cursorY ?? 0
+    const baseY = active?.baseY ?? 0
+    const viewportY = active?.viewportY ?? baseY
+    const contentBottomRow =
+      typeof active?.getLine === 'function'
+        ? findAttachedContentBottomRow(rows, cursorY, (row) =>
+            Boolean(active.getLine(baseY + row)?.translateToString(true).trim().length),
+          )
+        : undefined
+    let cellHeight: number | undefined
+    const firstRowEl = this.container?.querySelector('.xterm-rows > div') as HTMLElement | null
+    if (firstRowEl && typeof firstRowEl.getBoundingClientRect === 'function') {
+      const measured = firstRowEl.getBoundingClientRect().height
+      if (Number.isFinite(measured) && measured > 0) {
+        cellHeight = measured
+      }
+    }
+    const isScrolledUpInNormalBuffer = Boolean(
+      active && active.type === 'normal' && baseY > 0 && viewportY < baseY,
+    )
+    return {
+      rows,
+      cursorY,
+      ...(cellHeight !== undefined ? { cellHeight } : {}),
+      ...(contentBottomRow !== undefined ? { contentBottomRow } : {}),
+      isScrolledUpInNormalBuffer,
+    }
+  }
+
   extractUrls(maxLines = 4000): ExtractedTerminalUrl[] {
     if (this.disposed) return []
     return extractTerminalUrls(this.terminal, maxLines)
@@ -750,10 +896,9 @@ export class XtermManager {
     this.disposed = true
     this.active = false
     this.cancelPendingFit()
-    if (this.webglRestoreTimer !== null) {
-      clearTimeout(this.webglRestoreTimer)
-      this.webglRestoreTimer = null
-    }
+    this.clearRemoteReportTimer()
+    this.clearWebglRestoreTimer()
+    this.clearWebglReleaseTimer()
     if (this.resizeObserver) {
       this.resizeObserver.disconnect()
       this.resizeObserver = null
@@ -783,16 +928,116 @@ export class XtermManager {
     this.container = null
   }
 
+  private readContainerSize(entry?: ResizeObserverEntry): { width: number; height: number } {
+    const container = this.container
+    if (!container) return { width: 0, height: 0 }
+    if (container.clientWidth > 0 && container.clientHeight > 0) {
+      return {
+        width: Math.round(container.clientWidth),
+        height: Math.round(container.clientHeight),
+      }
+    }
+    if (entry?.contentRect && (entry.contentRect.width > 0 || entry.contentRect.height > 0)) {
+      return {
+        width: Math.round(entry.contentRect.width),
+        height: Math.round(entry.contentRect.height),
+      }
+    }
+    const rect = container.getBoundingClientRect()
+    return {
+      width: Math.round(rect?.width ?? 0),
+      height: Math.round(rect?.height ?? 0),
+    }
+  }
+
+  private reportDimensionsIfChanged(
+    cols: number,
+    rows: number,
+    forceEmit: boolean,
+    immediateReport: boolean,
+  ): boolean {
+    if (
+      !forceEmit &&
+      this.lastEmittedSize?.cols === cols &&
+      this.lastEmittedSize?.rows === rows
+    ) {
+      return false
+    }
+
+    if (immediateReport || forceEmit || this.lastEmittedSize === null) {
+      this.clearRemoteReportTimer()
+      this.lastEmittedSize = { cols, rows }
+      this.onResizeCb?.(cols, rows)
+      return true
+    }
+
+    this.clearRemoteReportTimer()
+    this.remoteReportTimer = setTimeout(() => {
+      this.remoteReportTimer = null
+      if (this.disposed || !this.active || this.fitFrozen) return
+      const curCols = this.terminal.cols
+      const curRows = this.terminal.rows
+      if (curCols <= 0 || curRows <= 0) return
+      if (this.lastEmittedSize?.cols === curCols && this.lastEmittedSize?.rows === curRows) {
+        return
+      }
+      this.lastEmittedSize = { cols: curCols, rows: curRows }
+      this.onResizeCb?.(curCols, curRows)
+    }, this.remoteReportDebounceMs)
+    return true
+  }
+
   private scheduleFitOnNextFrame(forceEmit: boolean): void {
     if (this.disposed || !this.active || this.fitFrozen) return
     if (typeof requestAnimationFrame === 'function') {
       if (this.rafId !== null) cancelAnimationFrame(this.rafId)
       this.rafId = requestAnimationFrame(() => {
         this.rafId = null
-        this.fitIfVisible(forceEmit)
+        this.fitIfVisible(forceEmit, false)
       })
     } else {
-      this.scheduleFit(forceEmit)
+      if (this.resizeTimer !== null) {
+        clearTimeout(this.resizeTimer)
+      }
+      this.resizeTimer = setTimeout(() => {
+        this.resizeTimer = null
+        this.fitIfVisible(forceEmit, false)
+      }, 0)
+    }
+  }
+
+  private clearMobileHeightSettleTimer(): void {
+    if (this.mobileHeightSettleTimer !== null) {
+      clearTimeout(this.mobileHeightSettleTimer)
+      this.mobileHeightSettleTimer = null
+    }
+  }
+
+  private clearUnfreezeTimer(): void {
+    if (this.unfreezeTimer !== null) {
+      clearTimeout(this.unfreezeTimer)
+      this.unfreezeTimer = null
+    }
+  }
+
+  private clearRemoteReportTimer(): void {
+    if (this.remoteReportTimer !== null) {
+      clearTimeout(this.remoteReportTimer)
+      this.remoteReportTimer = null
+    }
+  }
+
+  private clearWebglRestoreTimer(): void {
+    if (this.webglRestoreTimer !== null) {
+      clearTimeout(this.webglRestoreTimer)
+      this.webglRestoreTimer = null
+    }
+  }
+
+  private clearWebglReleaseTimer(): void {
+    if (this.webglReleaseTimer !== null) {
+      clearTimeout(this.webglReleaseTimer)
+      this.webglReleaseTimer = null
     }
   }
 
@@ -801,15 +1046,41 @@ export class XtermManager {
       clearTimeout(this.resizeTimer)
       this.resizeTimer = null
     }
+    this.clearMobileHeightSettleTimer()
+    this.clearUnfreezeTimer()
     if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this.rafId)
       this.rafId = null
     }
   }
 
+  private scheduleDelayedWebglRelease(): void {
+    if (this.webglAddon === null) return
+    this.clearWebglReleaseTimer()
+    if (this.webglReleaseGraceMs <= 0) {
+      this.detachWebgl()
+      return
+    }
+    this.webglReleaseTimer = setTimeout(() => {
+      this.webglReleaseTimer = null
+      if (!this.disposed && !this.active) {
+        this.detachWebgl()
+      }
+    }, this.webglReleaseGraceMs)
+  }
+
   private tryAttachWebgl(): void {
-    if (this.disposed || !this.active || !this.container || this.webglAddon !== null) return
+    if (this.disposed || !this.active || !this.container) return
+    this.clearWebglReleaseTimer()
+    if (this.webglAddon !== null) {
+      acquireWebglLease(this.leaseId, () => {
+        this.clearWebglReleaseTimer()
+        this.detachWebglInternal()
+      })
+      return
+    }
     acquireWebglLease(this.leaseId, () => {
+      this.clearWebglReleaseTimer()
       this.detachWebglInternal()
     })
     try {
@@ -818,7 +1089,7 @@ export class XtermManager {
         this.detachWebgl()
         this.clearTextureAtlas()
         if (!this.disposed && this.active) {
-          if (this.webglRestoreTimer !== null) clearTimeout(this.webglRestoreTimer)
+          this.clearWebglRestoreTimer()
           this.webglRestoreTimer = setTimeout(() => {
             this.webglRestoreTimer = null
             if (!this.disposed && this.active) {
@@ -839,6 +1110,7 @@ export class XtermManager {
   }
 
   private detachWebgl(): void {
+    this.clearWebglReleaseTimer()
     releaseWebglLease(this.leaseId)
     this.detachWebglInternal()
   }

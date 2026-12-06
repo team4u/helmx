@@ -249,8 +249,8 @@
   min-height: 0;
   position: relative;
   overflow: hidden;
-  background: #151519;
-  background-color: #151519;
+  background: #1e1e1e;
+  background-color: #1e1e1e;
 }
 
 .term-xterm-container {
@@ -260,18 +260,26 @@
   box-sizing: border-box;
   overflow: hidden;
   touch-action: none;
-  background: #151519;
-  background-color: #151519;
+  background: #1e1e1e;
+  background-color: #1e1e1e;
+  will-change: transform;
+}
+
+.term-xterm-container--locked {
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: auto;
 }
 
 .term-canvas-host .xterm .xterm-viewport {
-  background: #151519;
-  background-color: #151519;
+  background: #1e1e1e;
+  background-color: #1e1e1e;
 }
 
 .term-canvas-host .xterm .composition-view {
-  background: #151519;
-  color: #ededf1;
+  background: #1e1e1e;
+  color: #f8f8f2;
 }
 
 /* Floating Top-Right Search Pill (0px height when closed) */

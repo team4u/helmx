@@ -74,6 +74,10 @@ const {
   TerminalWsClient,
 } = await import('../src/terminal/client/ws-client.ts')
 const {
+  MOBILE_HEIGHT_SETTLE_MS,
+  REMOTE_REPORT_DEBOUNCE_MS,
+  TERMINAL_THEME,
+  WEBGL_RELEASE_GRACE_MS,
   XtermManager,
   buildXtermTheme,
   getActiveWebglLeaseOwner,
@@ -174,6 +178,7 @@ class FakeTerminal {
   mountedInto: HTMLElement | null = null
   written: Array<string | Uint8Array> = []
   resetCount = 0
+  refreshCount = 0
   scrollBottomCount = 0
   clearAtlasCount = 0
   selectionText = ''
@@ -199,7 +204,10 @@ class FakeTerminal {
 
   buffer = {
     active: {
+      type: 'normal' as 'normal' | 'alternate',
       cursorY: 0,
+      baseY: 0,
+      viewportY: 0,
       get length() {
         return 0
       },
@@ -213,7 +221,10 @@ class FakeTerminal {
     const bufferLines = this.bufferLines
     this.buffer = {
       active: {
+        type: 'normal' as 'normal' | 'alternate',
         cursorY: 0,
+        baseY: 0,
+        viewportY: 0,
         get length() {
           return bufferLines.length
         },
@@ -251,6 +262,10 @@ class FakeTerminal {
 
   reset(): void {
     this.resetCount += 1
+  }
+
+  refresh(): void {
+    this.refreshCount += 1
   }
 
   clearTextureAtlas(): void {
@@ -952,11 +967,11 @@ describe('builtin:terminal client frontend', () => {
     assert.equal(tracker.fits, fitsBeforeHidden)
     assert.equal(resizeEventsA.length, 1)
 
-    // Permanent dark theme with deterministic atlas micro-offset & refreshTheme()
+    // Permanent Dracula-family dark theme (`#1e1e1e`) with deterministic atlas micro-offset & refreshTheme()
     const defaultDarkTheme = buildXtermTheme()
     const bucketDarkTheme = buildXtermTheme('bucket-a')
-    assert.equal(defaultDarkTheme.background, '#18181c')
-    assert.ok(typeof bucketDarkTheme.background === 'string' && /^#1[678]1[678]1[abc]$/.test(bucketDarkTheme.background))
+    assert.equal(defaultDarkTheme.background, '#212121')
+    assert.ok(typeof bucketDarkTheme.background === 'string' && /^#(1f1f1f|202020|212121)$/.test(bucketDarkTheme.background))
     mgrA.refreshTheme('bucket-a')
     assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, bucketDarkTheme.background)
 
@@ -2190,7 +2205,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('buildXtermTheme always produces the dark #151519 palette even in Light Mode, XtermManager omits minimumContrastRatio workaround, and ... menu omits redundant Always Dark Canvas toggle', TIMEOUT, async () => {
+  test('buildXtermTheme always produces the Dracula-family #1e1e1e TERMINAL_THEME even in Light Mode, XtermManager omits minimumContrastRatio workaround, and ... menu omits redundant Always Dark Canvas toggle', TIMEOUT, async () => {
     const parseHexRgb = (hex: string | undefined): [number, number, number] => {
       assert.ok(typeof hex === 'string' && /^#[0-9a-f]{6}$/i.test(hex), `expected 6-digit hex, got ${String(hex)}`)
       return [
@@ -2207,7 +2222,12 @@ describe('builtin:terminal client frontend', () => {
       return 0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
-    // 1. In Light Mode, light shell CSS vars MUST NEVER leak onto the dark canvas
+    assert.equal(TERMINAL_THEME.background, '#1e1e1e')
+    assert.equal(TERMINAL_THEME.foreground, '#f8f8f2')
+    assert.equal(TERMINAL_THEME.cursor, '#a78bfa')
+    assert.equal(TERMINAL_THEME.green, '#50fa7b')
+
+    // 1. In Light Mode, light shell CSS vars MUST NEVER leak onto the Dracula dark canvas
     ensureHappyDom({ react: React })
     document.documentElement.dataset.theme = 'light'
     document.documentElement.style.setProperty('--code-bg', '#f8f8fa')
@@ -2215,11 +2235,12 @@ describe('builtin:terminal client frontend', () => {
     document.documentElement.style.setProperty('--accent', '#4f46e5')
     try {
       const darkInLightShell = buildXtermTheme()
-      assert.equal(darkInLightShell.background, '#18181c')
-      assert.equal(darkInLightShell.foreground, '#eaeaee')
-      assert.equal(darkInLightShell.cursor, '#a5b4fc')
-      assert.equal(darkInLightShell.white, '#d9d9e0')
-      assert.equal(darkInLightShell.brightWhite, '#f8fafc')
+      assert.equal(darkInLightShell.background, '#212121')
+      assert.equal(darkInLightShell.foreground, '#f5f5ef')
+      assert.equal(darkInLightShell.cursor, '#a78bfa')
+      assert.equal(darkInLightShell.selectionBackground, '#3e3e3e')
+      assert.equal(darkInLightShell.white, '#f8f8f2')
+      assert.equal(darkInLightShell.brightWhite, '#ffffff')
       assert.ok(relativeLuminance(darkInLightShell.background) < 0.05)
       assert.ok(relativeLuminance(darkInLightShell.foreground) > 0.7)
     } finally {
@@ -2228,14 +2249,15 @@ describe('builtin:terminal client frontend', () => {
       document.documentElement.style.removeProperty('--accent')
     }
 
-    // 2. In Dark Mode, dark host CSS vars are sampled cleanly with ±3 RGB atlas offset
+    // 2. In Dark Mode, buildXtermTheme still returns canonical TERMINAL_THEME with ±3 RGB atlas offset
     document.documentElement.dataset.theme = 'dark'
     document.documentElement.style.setProperty('--code-bg', '#101014')
     document.documentElement.style.setProperty('--accent', '#818cf8')
     try {
       const darkInDarkShell = buildXtermTheme()
-      assert.equal(darkInDarkShell.background, '#131317')
-      assert.equal(darkInDarkShell.cursor, '#818cf8')
+      assert.equal(darkInDarkShell.background, '#212121')
+      assert.equal(darkInDarkShell.cursor, '#a78bfa')
+      assert.equal(darkInDarkShell.green, '#50fa7b')
     } finally {
       document.documentElement.style.removeProperty('--code-bg')
       document.documentElement.style.removeProperty('--accent')
@@ -2319,6 +2341,145 @@ describe('builtin:terminal client frontend', () => {
       )
     } finally {
       await mounted.unmount()
+    }
+  })
+
+  test('XtermManager holds mobile same-width height-only ResizeObserver events for 180ms, debounces remote resizes, keeps WebGL warm within 1000ms grace, and sets rescaleOverlappingGlyphs', TIMEOUT, async () => {
+    assert.equal(MOBILE_HEIGHT_SETTLE_MS, 180)
+    assert.equal(REMOTE_REPORT_DEBOUNCE_MS, 150)
+    assert.equal(WEBGL_RELEASE_GRACE_MS, 1000)
+
+    ensureHappyDom({ react: React })
+    const { ctors, tracker } = createFakeXtermCtors()
+    const resizeEvents: Array<{ cols: number; rows: number }> = []
+    let roCallback: ((entries: Array<{ contentRect: { width: number; height: number } }>) => void) | null = null
+
+    class MobileTestResizeObserver {
+      constructor(cb: (entries: Array<{ contentRect: { width: number; height: number } }>) => void) {
+        roCallback = cb
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    ;(globalThis as Record<string, unknown>).ResizeObserver = MobileTestResizeObserver
+
+    // Custom FitAddon that adjusts rows proportionally to container height so resize changes are observable
+    let rect = { width: 390, height: 700 }
+    class DynamicFitAddon {
+      private term: FakeTerminal | null = null
+      activate(term: FakeTerminal): void {
+        this.term = term
+      }
+      fit(): void {
+        tracker.fits += 1
+        if (this.term) {
+          this.term.cols = Math.max(20, Math.floor(rect.width / 8))
+          this.term.rows = Math.max(5, Math.floor(rect.height / 20))
+        }
+      }
+      dispose(): void {}
+    }
+    const dynCtors: XtermAddonConstructors = {
+      ...ctors,
+      FitAddonCtor: DynamicFitAddon as unknown as XtermAddonConstructors['FitAddonCtor'],
+    }
+
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    el.getBoundingClientRect = () =>
+      ({ ...rect, top: 0, left: 0, right: rect.width, bottom: rect.height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+
+    const mgr = new XtermManager({
+      leaseId: 'term-mobile-guard',
+      fontSize: 13,
+      active: true,
+      isMobile: () => true,
+      resizeDebounceMs: 40,
+      webglReleaseGraceMs: 60,
+      onResize: (cols, rows) => resizeEvents.push({ cols, rows }),
+      ctors: dynCtors,
+    })
+
+    try {
+      mgr.mount(el)
+      const fakeTerm = tracker.terminals[tracker.terminals.length - 1]!
+      assert.equal(fakeTerm.options['rescaleOverlappingGlyphs'], true)
+      assert.equal(resizeEvents.length, 1)
+      assert.deepEqual(resizeEvents[0], { cols: 48, rows: 35 })
+
+      // 1. Pixel-idempotent fitIfVisible skips redundant fit when container dimensions are unchanged
+      const fitsAfterMount = tracker.fits
+      assert.equal(mgr.fitIfVisible(false), false)
+      assert.equal(tracker.fits, fitsAfterMount)
+
+      // 2. Mobile same-width height-only ResizeObserver event (keyboard opening animation frame)
+      //    is held for 180ms; engaging setFitFrozen(true) during that window cancels it with ZERO onResize!
+      rect = { width: 390, height: 420 }
+      roCallback?.([{ contentRect: { width: 390, height: 420 } }])
+      await new Promise((r) => setTimeout(r, 60))
+      assert.equal(tracker.fits, fitsAfterMount)
+      assert.equal(resizeEvents.length, 1)
+
+      mgr.setFitFrozen(true)
+      await new Promise((r) => setTimeout(r, 180))
+      assert.equal(tracker.fits, fitsAfterMount)
+      assert.equal(resizeEvents.length, 1)
+
+      // Keyboard closes back to original 390x700 -> unfreeze waits 180ms and repaints cleanly with ZERO tmux shrink
+      rect = { width: 390, height: 700 }
+      const refreshesBefore = fakeTerm.refreshCount
+      mgr.setFitFrozen(false)
+      assert.ok(fakeTerm.refreshCount > refreshesBefore)
+      await new Promise((r) => setTimeout(r, 210))
+      assert.equal(resizeEvents.length, 1)
+
+      // 3. Same-width height-only change that stays unfrozen past 180ms (e.g. address bar settled)
+      //    commits a single clean fit + refresh!
+      rect = { width: 390, height: 640 }
+      roCallback?.([{ contentRect: { width: 390, height: 640 } }])
+      await new Promise((r) => setTimeout(r, 60))
+      assert.equal(resizeEvents.length, 1)
+      await new Promise((r) => setTimeout(r, 160))
+      assert.equal(resizeEvents.length, 2)
+      assert.deepEqual(resizeEvents[1], { cols: 48, rows: 32 })
+
+      // 4. Delayed WebGL lease release: setActive(false) -> setActive(true) within grace keeps WebGL warm!
+      const webglDisposalsBefore = tracker.webglDisposals
+      const webglCreationsBefore = tracker.webglCreations
+      mgr.setActive(false)
+      await new Promise((r) => setTimeout(r, 20))
+      assert.equal(mgr.hasWebgl, true)
+      assert.equal(tracker.webglDisposals, webglDisposalsBefore)
+      mgr.setActive(true)
+      await new Promise((r) => setTimeout(r, 70))
+      assert.equal(mgr.hasWebgl, true)
+      assert.equal(tracker.webglDisposals, webglDisposalsBefore)
+      assert.equal(tracker.webglCreations, webglCreationsBefore)
+
+      // Staying inactive past grace window releases WebGL cleanly
+      mgr.setActive(false)
+      await new Promise((r) => setTimeout(r, 85))
+      assert.equal(mgr.hasWebgl, false)
+      assert.equal(tracker.webglDisposals, webglDisposalsBefore + 1)
+
+      // 5. Public getMobilePanMetrics() detects attached dropdown rows with ZERO `_core` access
+      fakeTerm.bufferLines.length = 0
+      for (let i = 0; i < 12; i += 1) {
+        fakeTerm.bufferLines.push({
+          text: i === 2 ? '> /model' : i >= 4 && i <= 7 ? `  option-${i}` : '',
+          isWrapped: false,
+        })
+      }
+      fakeTerm.buffer.active.cursorY = 2
+      fakeTerm.buffer.active.baseY = 0
+      const metrics = mgr.getMobilePanMetrics()
+      assert.ok(metrics !== null)
+      assert.equal(metrics.cursorY, 2)
+      assert.equal(metrics.contentBottomRow, 7)
+    } finally {
+      mgr.dispose()
+      el.remove()
     }
   })
 })

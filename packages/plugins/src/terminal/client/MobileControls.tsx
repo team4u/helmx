@@ -60,6 +60,8 @@ export interface MobileControlsProps {
   getXterm?: () => XtermSendBoxTarget | null
   /** Notifies viewport when virtual keyboard locks/unlocks xterm textarea & fit freeze. */
   onPanelOpenChange?: (locked: boolean) => void
+  /** Notifies viewport of active mobile bottom panel transitions (`none` | `sendbox` | `virtual-keyboard`). */
+  onActivePanelChange?: (panel: MobileBottomPanel) => void
 }
 
 const REPEAT_DELAY_MS = 350
@@ -83,6 +85,7 @@ export function MobileControls({
   terminalId,
   getXterm,
   onPanelOpenChange,
+  onActivePanelChange,
 }: MobileControlsProps): ReactNode {
   const t = usePluginTranslator()
 
@@ -122,6 +125,8 @@ export function MobileControls({
   getXtermRef.current = getXterm
   const onPanelOpenChangeRef = useRef(onPanelOpenChange)
   onPanelOpenChangeRef.current = onPanelOpenChange
+  const onActivePanelChangeRef = useRef(onActivePanelChange)
+  onActivePanelChangeRef.current = onActivePanelChange
   const wasLockedRef = useRef(false)
   const lastCtrlTapAtRef = useRef(0)
   const yesEnterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -149,8 +154,14 @@ export function MobileControls({
     }
   }, [shouldLockXterm])
 
+  const effectivePanel: MobileBottomPanel = visibility === 'hide' ? 'none' : activePanel
+  useEffect(() => {
+    onActivePanelChangeRef.current?.(effectivePanel)
+  }, [effectivePanel])
+
   useEffect(() => {
     return () => {
+      onActivePanelChangeRef.current?.('none')
       if (wasLockedRef.current) {
         wasLockedRef.current = false
         const term = getXtermRef.current?.() ?? null

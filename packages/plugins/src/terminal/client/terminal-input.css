@@ -221,15 +221,15 @@
 
 .term-mobile-keybar {
   display: flex;
-  align-items: stretch;
-  gap: 5px;
-  padding: 8px max(8px, env(safe-area-inset-right, 0px))
-    max(16px, calc(env(safe-area-inset-bottom, 0px) + 12px))
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px max(8px, env(safe-area-inset-right, 0px))
+    max(6px, env(safe-area-inset-bottom, 0px))
     max(8px, env(safe-area-inset-left, 0px));
 }
 
 .term-mobile-controls--vk-open .term-mobile-keybar {
-  padding-bottom: 6px;
+  padding-bottom: 4px;
 }
 
 .term-mobile-keybar-keys {
@@ -240,33 +240,33 @@
 .term-mobile-keybar-keys--grid {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 5px;
+  gap: 6px;
 }
 
 .term-mobile-keybar-keys--scroll {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   overflow-x: auto;
   scrollbar-width: none;
 }
 
 .term-mobile-keybar-keys--scroll .term-keycap {
   flex-shrink: 0;
-  min-width: 40px;
+  min-width: 32px;
   padding: 0 8px;
 }
 
 .term-keycap {
   position: relative;
-  height: 34px;
-  min-width: 0;
+  height: 32px;
+  min-width: 32px;
   padding: 0 2px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 7px;
+  border-radius: 5px;
   border: 1px solid var(--border);
   background: var(--bg-elevated);
   color: var(--fg);
@@ -319,14 +319,15 @@
 }
 
 .term-mobile-keybar-toggle {
-  width: 28px;
-  min-width: 28px;
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
   padding: 0;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 7px;
+  border-radius: 5px;
   border: 1px solid var(--border);
   background: var(--bg-elevated);
   color: var(--fg-muted);
@@ -337,31 +338,43 @@
 }
 
 /* --------------------------------------------------------------------------
- * Built-in Mobile Virtual Keyboard (Generous Safe-Area & 42px Tactile Keys)
+ * Built-in Mobile Virtual Keyboard (Exact `tern` 44px Tactile Layout)
  * -------------------------------------------------------------------------- */
 
 .term-vk-root {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   padding: 8px max(6px, env(safe-area-inset-right, 0px))
-    max(22px, calc(env(safe-area-inset-bottom, 0px) + 14px))
+    max(8px, env(safe-area-inset-bottom, 0px))
     max(6px, env(safe-area-inset-left, 0px));
   background: var(--bg);
   border-top: 1px solid var(--border);
   user-select: none;
   -webkit-user-select: none;
+  touch-action: none;
+  box-sizing: border-box;
 }
 
 .term-vk-row {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .term-vk-row--indent {
-  padding: 0 12px;
+  padding: 0 4.5%;
+}
+
+.term-vk-arrow-group {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .term-vk-key-slot {
@@ -374,20 +387,22 @@
 .term-vk-key {
   flex: 1 1 0;
   min-width: 0;
-  height: 42px;
+  height: 44px;
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 4px;
   position: relative;
-  border-radius: 7px;
+  border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--bg-elevated);
   color: var(--fg);
   font-family: var(--font-mono);
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 500;
   cursor: pointer;
   touch-action: manipulation;
+  box-sizing: border-box;
 }
 
 .term-vk-key:disabled {
@@ -395,28 +410,78 @@
   cursor: not-allowed;
 }
 
-.term-vk-key--wide {
-  flex: 1.5 1 0;
+.term-vk-key--mod {
+  background: var(--bg-muted);
+  font-size: 12px;
+  font-weight: 600;
 }
 
-.term-vk-key--mod {
-  flex: 1.2 1 0;
-  background: var(--bg-muted);
+.term-vk-key--side-abc {
+  flex: 0 0 14.5%;
+  width: 14.5%;
+}
+
+.term-vk-key--side-sym {
+  flex: 0 0 16%;
+  width: 16%;
+}
+
+.term-vk-key--w13 {
+  flex: 0 0 13%;
+  width: 13%;
+}
+
+.term-vk-key--w11 {
+  flex: 0 0 11%;
+  width: 11%;
+}
+
+.term-vk-key--w9 {
+  flex: 0 0 9%;
+  width: 9%;
+}
+
+.term-vk-key--w16 {
+  flex: 0 0 16%;
+  width: 16%;
 }
 
 .term-vk-key--space {
-  flex: 4 1 0;
+  flex: 1 1 0;
+  min-width: 0;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--fg-muted);
+  letter-spacing: 0.02em;
 }
 
 .term-vk-key--fn {
   font-size: 11.5px;
 }
 
-.term-vk-key--active,
-.term-vk-key--accent {
+.term-vk-key--active {
   background: var(--accent-bg);
   border-color: var(--accent-border);
   color: var(--accent);
+}
+
+.term-vk-key--accent {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--fg-on-solid);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.term-vk-return-label {
+  display: none;
+  font-family: var(--font-sans);
+}
+
+@media (min-width: 420px) {
+  .term-vk-return-label {
+    display: inline;
+  }
 }
 
 .term-vk-key--pressed {
@@ -489,5 +554,10 @@
 
   .term-vk-key:hover:not(:disabled) {
     background: var(--bg-hover);
+  }
+
+  .term-vk-key--accent:hover:not(:disabled) {
+    background: var(--accent);
+    filter: brightness(1.06);
   }
 }
