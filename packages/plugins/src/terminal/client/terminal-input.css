@@ -341,9 +341,19 @@
 }
 
 .term-keycap--icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 32px;
+  min-width: 32px;
+  height: 32px;
   padding: 0;
   color: var(--fg-secondary);
+}
+
+.term-keycap--icon > svg {
+  display: block;
+  flex-shrink: 0;
 }
 
 .term-keycap--macro {
