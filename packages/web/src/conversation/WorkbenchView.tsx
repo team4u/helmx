@@ -18,6 +18,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { artifactsApi } from '../lib/api.js'
 import { formatBytes, formatFullTimestamp, formatMessageTime } from '../lib/format.js'
+import { useKeepAliveBlobUrl } from './use-keep-alive-blob-url.js'
 import {
   artifactFormatLabel,
   artifactIconName,
@@ -31,32 +32,11 @@ import {
 } from './workbench-model.js'
 
 function ArtifactThumb({ artifactId, filename }: { artifactId: string; filename: string }) {
-  const [thumbUrl, setThumbUrl] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (
-      typeof URL === 'undefined' ||
-      typeof URL.createObjectURL !== 'function' ||
-      typeof URL.revokeObjectURL !== 'function'
-    ) {
-      return
-    }
-    let cancelled = false
-    let objectUrl: string | null = null
-    void artifactsApi.fetchBlob(artifactId, true)
-      .then((blob) => {
-        if (cancelled || !blob || blob.size === 0) return
-        objectUrl = URL.createObjectURL(blob)
-        setThumbUrl(objectUrl)
-      })
-      .catch(() => {
-        /* Keep the default icon placeholder when thumbnail loading fails */
-      })
-    return () => {
-      cancelled = true
-      if (objectUrl !== null) URL.revokeObjectURL(objectUrl)
-    }
-  }, [artifactId])
+  const { url: thumbUrl } = useKeepAliveBlobUrl(
+    artifactId,
+    (signal) => artifactsApi.fetchBlob(artifactId, true, signal),
+    { rejectEmpty: true },
+  )
 
   if (thumbUrl !== null) {
     return <img src={thumbUrl} alt={filename} className="artifact-thumb-img" loading="lazy" />

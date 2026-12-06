@@ -1,7 +1,6 @@
 /**
  * Attachment image thumbnail and non-image chip rendering for timeline rows.
  */
-import { useEffect, useState } from 'react'
 import type { ConversationAttachmentRef } from '@helmx/protocol/browser'
 import { HelmxIcon } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -9,36 +8,14 @@ import { artifactsApi } from '../lib/api.js'
 import { formatBytes } from '../lib/format.js'
 import { useStoreActions } from '../lib/store-context.js'
 import { LazyMount } from '../ui/LazyMount.js'
+import { useKeepAliveBlobUrl } from './use-keep-alive-blob-url.js'
 
 function AttachmentImage({ att, conversationId }: { att: ConversationAttachmentRef; conversationId: number }) {
-  const [url, setUrl] = useState<string | null>(null)
-  const [failed, setFailed] = useState<string | null>(null)
+  const { url, error: failed } = useKeepAliveBlobUrl(att.id, (signal) =>
+    artifactsApi.fetchBlob(att.id, true, signal),
+  )
   const { openArtifactPreview } = useStoreActions()
   const { t } = useWebLocale()
-
-  useEffect(() => {
-    let active = true
-    let objectUrl: string | null = null
-    const controller = new AbortController()
-    setUrl(null)
-    setFailed(null)
-    void artifactsApi
-      .fetchBlob(att.id, true, controller.signal)
-      .then((blob) => {
-        if (!active) return
-        objectUrl = URL.createObjectURL(blob)
-        setUrl(objectUrl)
-      })
-      .catch((err: unknown) => {
-        if (!active || controller.signal.aborted) return
-        setFailed(err instanceof Error ? err.message : String(err))
-      })
-    return () => {
-      active = false
-      controller.abort()
-      if (objectUrl !== null) URL.revokeObjectURL(objectUrl)
-    }
-  }, [att.id])
 
   if (failed !== null) {
     return (

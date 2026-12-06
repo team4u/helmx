@@ -1,4 +1,5 @@
-import { Activity, useContext, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useLayoutEffect, useRef, useState } from 'react'
+import { KeepAliveBoundary } from '@helmx/ui'
 import { HelmxExternalStoreContext, useConversations, useStoreActions } from '../lib/store-context.js'
 import { ConversationPane } from './ConversationPane.js'
 import {
@@ -110,9 +111,9 @@ function ConversationWindowFrame({ conversationId, visible }: ConversationWindow
 
   return (
     <ConversationDirtySinkContext.Provider value={dirtySink}>
-      <Activity mode={visible ? 'visible' : 'hidden'}>
+      <KeepAliveBoundary active={visible}>
         <ConversationPane conversationId={conversationId} staged={visible} />
-      </Activity>
+      </KeepAliveBoundary>
     </ConversationDirtySinkContext.Provider>
   )
 }

@@ -2,9 +2,12 @@
  * Pure hook managing `URL.createObjectURL` thumbnails for local `File` attachments:
  * - creates object URLs only for `image/*` MIME types when `URL.createObjectURL` is available (SSR-safe);
  * - reuses URLs across renders for unchanged `(key, file)` pairs;
- * - revokes removed URLs on change and revokes every remaining URL on unmount.
+ * - revokes removed URLs on change immediately and binds remaining URL cleanup to
+ *   `useKeepAliveCleanup` so `<Activity mode="hidden">` tab switches preserve draft thumbnails
+ *   while real unmount / frame eviction revokes every remaining URL deterministically.
  */
 import { useEffect, useRef, useState } from 'react'
+import { useKeepAliveCleanup } from '@helmx/ui'
 
 export interface ImagePreviewSourceItem {
   readonly key: string
@@ -80,15 +83,13 @@ export function useLocalFilePreviewUrls(
     }
   }, [items])
 
-  useEffect(() => {
+  useKeepAliveCleanup(() => {
     const cache = cacheRef.current
-    return () => {
-      for (const entry of cache.values()) {
-        revokeObjectUrlSafely(entry.url)
-      }
-      cache.clear()
+    for (const entry of cache.values()) {
+      revokeObjectUrlSafely(entry.url)
     }
-  }, [])
+    cache.clear()
+  })
 
   return urlMap
 }
