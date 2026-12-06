@@ -39,6 +39,12 @@ export const shellMessages = {
   'shell.tabs.noMatchingTabs': { en: 'No matching tabs', 'zh-CN': '没有匹配的标签页' },
   'shell.tabs.emptyTabs': { en: 'No open tabs', 'zh-CN': '暂无已打开标签页' },
   'shell.tabs.mobileSwitcherAria': { en: 'Open tabs ({count})', 'zh-CN': '已打开标签页（{count}）' },
+  'shell.tabs.groupConversations': { en: 'Conversations', 'zh-CN': '对话' },
+  'shell.tabs.groupViews': { en: 'Views', 'zh-CN': '视图' },
+  'shell.tabs.groupSettings': { en: 'Settings', 'zh-CN': '设置' },
+  'shell.tabs.directory': { en: 'Directory', 'zh-CN': '目录' },
+  'shell.tabs.openGroupDirectory': { en: 'Open {group} directory', 'zh-CN': '打开{group}目录' },
+  'shell.tabs.closeGroup': { en: 'Close group', 'zh-CN': '关闭本组' },
   'shell.split.resizeAria': { en: 'Resize split panes', 'zh-CN': '调整分屏宽度' },
   'shell.split.resizeHint': {
     en: 'Drag to resize split panes (double-click to reset)',

@@ -107,7 +107,7 @@ helmx terminal close --id <termId>
 | `rename` | `helmx terminal rename --id <id> --title <str>` | 否 | 修改终端标题（`1..120` 可打印字符） |
 | `close` | `helmx terminal close --id <id>` | 否 | 销毁远端 `tmux` 会话并移除记录（离线写 `closing` 墓碑） |
 | `presets_list` | `helmx terminal presets` | 是 | 列出全部生效的内置与自定义 Preset |
-| `preset_save` | `helmx terminal preset-save --id <id> --name <name>` | 否 | 新增或覆写声明式 CLI Preset（支持 `modelFlag`、`defaultModel`、`env`） |
+| `preset_save` | `helmx terminal preset-save --id <id> --name <name>` | 否 | 新增或覆写声明式 CLI Preset（支持 `modelFlag`、`defaultModel`、`models`、`env`） |
 | `preset_delete` | `helmx terminal preset-delete --id <id>` | 否 | 删除自定义 Preset 或重置内置 Preset 覆写 |
 | `preset_models` | `helmx terminal preset-models --preset-id <id> [--node-id <id>] [--refresh]` | 是 | 列出指定 Preset 的静态推荐模型与节点实时 CLI 探测模型（`agy models`，120s 缓存） |
 | `list_workspace_files` | `helmx terminal workspace-files --id <id> [--query <q>] [--limit <n>]` | 是 | 检索终端工作目录内的文件候选（驱动 `SendBox` `@` 补全，受 `restrictToCwd` 守卫） |

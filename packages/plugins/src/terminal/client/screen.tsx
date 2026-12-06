@@ -120,6 +120,7 @@ interface SidebarListProps {
   nodeNames: ReadonlyMap<string, string>
   collapsedNodes: Readonly<Record<string, boolean>>
   onToggleNode: (nodeId: string) => void
+  onOpenOverview: () => void
   onSelectTerminal: (id: string) => void
   onRequestRename: (item: TerminalListItem) => void
   onRequestClose: (item: TerminalListItem) => void
@@ -135,6 +136,7 @@ function TerminalSidebar({
   nodeNames,
   collapsedNodes,
   onToggleNode,
+  onOpenOverview,
   onSelectTerminal,
   onRequestRename,
   onRequestClose,
@@ -179,6 +181,23 @@ function TerminalSidebar({
           placeholder={t(TERMINAL_COPY.searchTerminals)}
           onChange={onSearchChange}
         />
+      </div>
+
+      <div
+        className={`term-sidebar-row term-sidebar-overview-row${activeId === '' ? ' term-sidebar-row--active' : ''}`}
+      >
+        <button
+          type="button"
+          className="term-sidebar-row-main"
+          data-sidebar-nav-close="true"
+          data-testid="terminal-sidebar-all-btn"
+          aria-current={activeId === '' ? 'page' : undefined}
+          onClick={onOpenOverview}
+        >
+          <HelmxIcon name="layout-grid" size={14} />
+          <span className="term-sidebar-row-title">{t(TERMINAL_COPY.allTerminals)}</span>
+          <span className="term-node-group-count term-sidebar-overview-count">{items.length}</span>
+        </button>
       </div>
 
       <div className="term-sidebar-groups">
@@ -557,6 +576,15 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     })
   }, [])
 
+  const handleOpenOverview = useCallback((): void => {
+    setSidebarPopoverOpen(false)
+    if (tabHost.multiDocHosted) {
+      ctx.openScreen(buildTerminalScreenTarget(), { history: 'push' })
+    } else {
+      updateParams({ id: undefined }, { push: true })
+    }
+  }, [tabHost.multiDocHosted, ctx, updateParams])
+
   const handleSelectTerminal = useCallback(
     (id: string): void => {
       setSidebarPopoverOpen(false)
@@ -657,6 +685,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           [nodeId]: !collapsedNodes[nodeId],
         })
       }
+      onOpenOverview={handleOpenOverview}
       onSelectTerminal={handleSelectTerminal}
       onRequestRename={(item) => {
         setRenamingItem(item)

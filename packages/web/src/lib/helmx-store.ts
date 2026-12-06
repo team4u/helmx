@@ -322,6 +322,7 @@ export class HelmxExternalStore {
       closeOtherWorkspaceTabs: this.workspaceTabs.closeOtherTabs,
       closeWorkspaceTabsToRight: this.workspaceTabs.closeTabsToRight,
       closeAllWorkspaceTabs: this.workspaceTabs.closeAllTabs,
+      closeWorkspaceTabGroup: this.workspaceTabs.closeGroupTabs,
       reopenLastClosedWorkspaceTab: this.workspaceTabs.reopenLastClosedTab,
       setFocusedPanel: this.navActions.setFocusedPanel,
       setSidebarCollapsed: this.navActions.setSidebarCollapsed,

@@ -432,9 +432,11 @@ test('RPC input validation rejects non-objects, unknown fields, and bad types as
 test('upgrade success path: draining gate activates, commits once, invokes host callback, and pauses reconnect', { timeout: 60_000 }, async (t) => {
   const dir = await tempDir('helmx-node-upok-');
   const hub = await startHubFixture({ expectedToken: 'up-a:secret-a' });
+  let activeHub: HubFixture | undefined = hub;
   const stub = await startManagedDaemon({ hubUrl: hub.url, dataDir: dir, withPrepare: true });
   t.after(async () => {
     await stub.daemon.close().catch(() => undefined);
+    await activeHub?.close().catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true });
   }, { timeout: 60_000 });
   assert.equal(await stub.daemon.waitUntilRegistered(10_000), true);
@@ -464,10 +466,13 @@ test('upgrade success path: draining gate activates, commits once, invokes host 
 
   // Upgrade committed: after disconnect old daemon must not reconnect (awaiting host exit)
   await hub.close();
+  activeHub = undefined;
   const hub2 = await startHubFixture({ expectedToken: 'up-a:secret-a', port: hub.port });
+  activeHub = hub2;
   await delay(180);
   assert.equal(hub2.registrations.length, 0, 'old daemon must not reconnect after upgrade commit');
   await hub2.close();
+  activeHub = undefined;
 });
 
 // ---------------------------------------------------------------------------
@@ -477,10 +482,11 @@ test('upgrade success path: draining gate activates, commits once, invokes host 
 test('upgrade same-version no-op (upgraded:false) restores flags/gate and stays reconnectable', { timeout: 60_000 }, async (t) => {
   const dir = await tempDir('helmx-node-upnoop-');
   const hub = await startHubFixture({ expectedToken: 'up-a:secret-a' });
+  let activeHub: HubFixture | undefined = hub;
   const stub = await startManagedDaemon({ hubUrl: hub.url, dataDir: dir, withPrepare: true });
   t.after(async () => {
     await stub.daemon.close().catch(() => undefined);
-    await hub.close();
+    await activeHub?.close().catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true });
   }, { timeout: 60_000 });
   assert.equal(await stub.daemon.waitUntilRegistered(10_000), true);
@@ -499,7 +505,9 @@ test('upgrade same-version no-op (upgraded:false) restores flags/gate and stays 
   assert.equal(exec.ok, true, `commands should run after no-op: ${!exec.ok && exec.error.message}`);
 
   await hub.close();
+  activeHub = undefined;
   const hub2 = await startHubFixture({ expectedToken: 'up-a:secret-a', port: hub.port });
+  activeHub = hub2;
   await waitFor(
     () => hub2.registrations.length === 1 && stub.daemon.isConnected(),
     15_000,
@@ -507,6 +515,7 @@ test('upgrade same-version no-op (upgraded:false) restores flags/gate and stays 
   );
   assert.equal(hub2.registrations.length, 1, 'should remain reconnectable after no-op');
   await hub2.close();
+  activeHub = undefined;
 });
 
 // ---------------------------------------------------------------------------
@@ -515,10 +524,11 @@ test('upgrade same-version no-op (upgraded:false) restores flags/gate and stays 
 
 test('upgrade failure rolls back, clears gate, restores reconnect, and accepts commands afterward', { timeout: 60_000 }, async (t) => {
   const dir = await tempDir('helmx-node-upfail-');
-  let hub = await startHubFixture({ expectedToken: 'up-a:secret-a' });
+  let hub: HubFixture | undefined = await startHubFixture({ expectedToken: 'up-a:secret-a' });
   const stub = await startManagedDaemon({ hubUrl: hub.url, dataDir: dir, withPrepare: true });
   t.after(async () => {
     await stub.daemon.close().catch(() => undefined);
+    await hub?.close().catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true });
   }, { timeout: 60_000 });
   assert.equal(await stub.daemon.waitUntilRegistered(10_000), true);
@@ -528,6 +538,7 @@ test('upgrade failure rolls back, clears gate, restores reconnect, and accepts c
   stub.behavior.commitError = new Error('candidate register failed at hub');
 
   await hub.close();
+  hub = undefined;
   await assert.rejects(
     () => stub.daemon.upgrade({ targetVersion: '8.8.8', attemptId: 'att-fail-1' }),
     (error: Error & { code?: string }) => /rolled back/.test(error.message),
@@ -540,7 +551,7 @@ test('upgrade failure rolls back, clears gate, restores reconnect, and accepts c
 
   hub = await startHubFixture({ expectedToken: 'up-a:secret-a', port });
   await waitFor(
-    () => hub.registrations.length === 1 && stub.daemon.isConnected(),
+    () => (hub?.registrations.length ?? 0) === 1 && stub.daemon.isConnected(),
     15_000,
     'should resume reconnecting after failure',
   );
@@ -550,6 +561,7 @@ test('upgrade failure rolls back, clears gate, restores reconnect, and accepts c
   const exec = await rpc.envExec({ execId: 'after-fail', command: 'echo recovered', timeout: 10 });
   assert.equal(exec.ok, true, `new commands should execute after rollback: ${!exec.ok && exec.error.message}`);
   await hub.close();
+  hub = undefined;
 });
 
 // ---------------------------------------------------------------------------
@@ -709,10 +721,12 @@ test('pendingActivation candidate rejects new commands until confirmUpgrade reco
 
 test('commit survives disconnect in memory and retries in heartbeats on new connection', { timeout: 60_000 }, async (t) => {
   const dir = await tempDir('helmx-node-commitretry-');
-  let hub = await startHubFixture({ expectedToken: 'up-a:secret-a', heartbeatMs: 60 });
+  let hub: HubFixture | undefined = await startHubFixture({ expectedToken: 'up-a:secret-a', heartbeatMs: 60 });
+  const port = hub.port;
   const stub = await startManagedDaemon({ hubUrl: hub.url, dataDir: dir, withPrepare: false });
   t.after(async () => {
     await stub.daemon.close().catch(() => undefined);
+    await hub?.close().catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true });
   }, { timeout: 60_000 });
   assert.equal(await stub.daemon.waitUntilRegistered(10_000), true);
@@ -720,28 +734,30 @@ test('commit survives disconnect in memory and retries in heartbeats on new conn
   // Non-candidate daemon confirmUpgrade skips identity check (ordinary heartbeat reporting path)
   await stub.daemon.confirmUpgrade({ attemptId: 'att-retry-1', version: '5.5.5', previousVersion: '5.5.4', pid: 777 });
   await waitFor(
-    () => hub.heartbeatInputs().some((input) => input.upgradeCommit?.attemptId === 'att-retry-1'),
+    () => (hub?.heartbeatInputs() ?? []).some((input) => input.upgradeCommit?.attemptId === 'att-retry-1'),
     10_000,
     'first heartbeat carrying commit',
   );
   assert.ok(hub.heartbeatInputs().some((input) => input.upgradeCommit?.attemptId === 'att-retry-1'));
 
   await hub.close();
-  hub = await startHubFixture({ expectedToken: 'up-a:secret-a', heartbeatMs: 60, port: hub.port });
+  hub = undefined;
+  hub = await startHubFixture({ expectedToken: 'up-a:secret-a', heartbeatMs: 60, port });
   await waitFor(
-    () => hub.registrations.length === 1 && stub.daemon.isConnected(),
+    () => (hub?.registrations.length ?? 0) === 1 && stub.daemon.isConnected(),
     15_000,
     'should reconnect successfully',
   );
   assert.equal(hub.registrations.length, 1, 'should reconnect successfully');
   await waitFor(
-    () => hub.heartbeatInputs().some((input) => input.upgradeCommit?.attemptId === 'att-retry-1'),
+    () => (hub?.heartbeatInputs() ?? []).some((input) => input.upgradeCommit?.attemptId === 'att-retry-1'),
     10_000,
     'heartbeat continues carrying commit after reconnect',
   );
   const retried = hub.heartbeatInputs().filter((input) => input.upgradeCommit?.attemptId === 'att-retry-1');
   assert.ok(retried.length >= 1, 'heartbeat after reconnect should keep carrying commit');
   await hub.close();
+  hub = undefined;
 });
 
 test('pushHeartbeatSoon coordinates with in-flight heartbeat without overlapping and marks commitAcked once acked', { timeout: 60_000 }, async (t) => {
@@ -803,4 +819,44 @@ test('pushHeartbeatSoon coordinates with in-flight heartbeat without overlapping
   assert.equal(maxConcurrentHeartbeats, 1, 'heartbeats must never overlap');
   const commitCount = heartbeatInputs.filter((i) => i.upgradeCommit !== undefined).length;
   assert.equal(commitCount, 1, 'once commit is acknowledged, subsequent periodic heartbeats stop resending upgradeCommit');
+});
+
+test('heartbeat racing with abrupt hub disconnect never leaks an unhandled birpc rejection across reconnect cycles', { timeout: 60_000 }, async (t) => {
+  const dir = await tempDir('helmx-node-hbrace-');
+  let hub: HubFixture | undefined = await startHubFixture({ expectedToken: 'up-a:secret-a', heartbeatMs: 15 });
+  const port = hub.port;
+  const stub = await startManagedDaemon({ hubUrl: hub.url, dataDir: dir, withPrepare: false });
+  t.after(async () => {
+    await stub.daemon.close().catch(() => undefined);
+    await hub?.close().catch(() => undefined);
+    await fs.rm(dir, { recursive: true, force: true });
+  }, { timeout: 60_000 });
+
+  assert.equal(await stub.daemon.waitUntilRegistered(10_000), true);
+  // Hammer disconnect right alongside pushHeartbeatSoon() across several cycles to stress the
+  // birpc post-throw -> onGeneralError -> retireGeneration($close) race window.
+  for (let round = 0; round < 6; round += 1) {
+    const closing = hub.close();
+    hub = undefined;
+    void stub.daemon
+      .confirmUpgrade({
+        attemptId: `att-race-${round}`,
+        version: '5.5.5',
+        previousVersion: '5.5.4',
+        pid: process.pid,
+      })
+      .catch(() => undefined);
+    await closing;
+    hub = await startHubFixture({ expectedToken: 'up-a:secret-a', heartbeatMs: 15, port });
+    await waitFor(
+      () => (hub?.registrations.length ?? 0) === 1 && stub.daemon.isConnected(),
+      15_000,
+      `reconnect after abrupt disconnect round ${round}`,
+    );
+  }
+  await waitFor(
+    () => (hub?.heartbeatInputs() ?? []).some((input) => input.upgradeCommit?.attemptId === 'att-race-5'),
+    10_000,
+    'final commit delivered after repeated heartbeat/disconnect races',
+  );
 });

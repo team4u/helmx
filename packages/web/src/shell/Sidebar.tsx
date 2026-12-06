@@ -47,12 +47,17 @@ import { LocaleMenuButton } from '../ui/LocaleMenuButton.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
+  isSameResolvedTarget,
   resolveTargetString,
   CENTER_TARGETS,
   spaceForTarget,
   type ResolvedTarget,
   type SidebarSpace,
 } from '../lib/types.js'
+import {
+  isMultiDocBaseTabKey,
+  targetToWorkspaceTabKey,
+} from './workspace-tabs-model.js'
 import { readBrowserNotificationPermission } from '../lib/browser-notification.js'
 import { formatModShortcut } from './shortcuts-model.js'
 import {
@@ -466,8 +471,20 @@ function ActivityRail({
                     const pinned = isPinnedOpenClickEvent(e)
                     if (pinned) e.preventDefault()
                     if (entryActive && !pinned) {
-                      if (sidebarCollapsed && !drawerMode && hasActivePluginSidebar) {
-                        onExpandSidebar?.()
+                      if (sidebarCollapsed && !drawerMode) {
+                        if (hasActivePluginSidebar) {
+                          onExpandSidebar?.()
+                        }
+                        return
+                      }
+                      const entryKey = targetToWorkspaceTabKey(entry.target, store.groupedUi.screens)
+                      if (
+                        isMultiDocBaseTabKey(entryKey, store.groupedUi.screens) &&
+                        !isSameResolvedTarget(store.primaryTarget, entry.target)
+                      ) {
+                        onQuickEntrySelect?.()
+                        store.openTarget(entry.target, { history: 'push' })
+                        onNavigate?.()
                       }
                       return
                     }
