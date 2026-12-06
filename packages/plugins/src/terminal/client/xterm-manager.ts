@@ -25,6 +25,7 @@ import * as webglMod from '@xterm/addon-webgl'
 import type { WebglAddon } from '@xterm/addon-webgl'
 import type { TerminalResetFrame } from './types.ts'
 import {
+  MAX_TUI_CLICKS_PER_EVENT,
   MOBILE_HEIGHT_SETTLE_MS,
   TUI_MOUSE_WHEEL_STEP_PX,
   findAttachedContentBottomRow,
@@ -67,22 +68,27 @@ const DefaultWebglAddonCtor = (): typeof WebglAddon => resolveCjsExport<typeof W
 export const RESIZE_DEBOUNCE_MS = 80
 export const REMOTE_REPORT_DEBOUNCE_MS = 150
 export const WEBGL_RELEASE_GRACE_MS = 1000
-export { MOBILE_HEIGHT_SETTLE_MS }
+export { MAX_TUI_CLICKS_PER_EVENT, MOBILE_HEIGHT_SETTLE_MS }
 
 const TUI_TRACKPAD_IDLE_RESET_MS = 180
 
 /**
- * Creates a custom wheel event handler for `terminal.attachCustomWheelEventHandler` that throttles
- * high-frequency desktop precision trackpad (`DOM_DELTA_PIXEL`) events in mouse-reporting TUIs so
- * xterm.js emits 1 SGR wheel click per `stepPx` instead of flooding the TUI at 60–120Hz.
- * Synthetic mobile touch wheels, normal buffers, non-mouse alternate screens (`less`), and discrete
- * mouse wheels (`DOM_DELTA_LINE` / `DOM_DELTA_PAGE`) pass straight through untouched.
+ * Creates a custom wheel event handler for `terminal.attachCustomWheelEventHandler` that performs
+ * pure 1:1 linear displacement accumulation in mouse-reporting TUIs (respecting native OS trackpad
+ * acceleration without double-acceleration):
+ * - Smooth precision trackpad (`DOM_DELTA_PIXEL`) accumulates at `stepPx` and emits up to
+ *   `MAX_TUI_CLICKS_PER_EVENT` discrete clicks per frame while preserving fractional remainders;
+ * - Fast multi-notch mouse wheel (`DOM_DELTA_LINE` with `|deltaY| > 3`) fans out proportionally
+ *   via `emitClicks` while single-notch (`|deltaY| <= 3`) passes straight through;
+ * - Synthetic wheel dispatches, normal buffers, and non-mouse alternate screens (`less`) pass
+ *   straight through untouched.
  */
 export function createTuiTrackpadWheelGuard(
   isMouseReporting: () => boolean,
   isSyntheticWheel?: () => boolean,
   stepPx = TUI_MOUSE_WHEEL_STEP_PX,
   nowFn: () => number = () => (typeof performance !== 'undefined' ? performance.now() : Date.now()),
+  emitClicks?: (clicks: number, sourceEvent: WheelEvent) => void,
 ): (event: WheelEvent) => boolean {
   let acc = 0
   let lastEventTime = 0
@@ -100,10 +106,21 @@ export function createTuiTrackpadWheelGuard(
       typeof WheelEvent !== 'undefined' && typeof WheelEvent.DOM_DELTA_PIXEL === 'number'
         ? WheelEvent.DOM_DELTA_PIXEL
         : 0
-    if (event.deltaMode !== deltaPixel) {
+    const deltaLine =
+      typeof WheelEvent !== 'undefined' && typeof WheelEvent.DOM_DELTA_LINE === 'number'
+        ? WheelEvent.DOM_DELTA_LINE
+        : 1
+    if (event.deltaMode === deltaLine) {
+      if (emitClicks !== undefined && Number.isFinite(event.deltaY) && Math.abs(event.deltaY) > 3) {
+        const clicks =
+          Math.sign(event.deltaY) *
+          Math.min(MAX_TUI_CLICKS_PER_EVENT, Math.round(Math.abs(event.deltaY) / 3))
+        emitClicks(clicks, event)
+        return false
+      }
       return true
     }
-    if (!Number.isFinite(event.deltaY) || event.deltaY === 0) {
+    if (event.deltaMode !== deltaPixel || !Number.isFinite(event.deltaY) || event.deltaY === 0) {
       return true
     }
 
@@ -117,12 +134,18 @@ export function createTuiTrackpadWheelGuard(
     lastEventTime = now
     acc += event.deltaY
 
-    if (Math.abs(acc) < stepPx) {
+    const rawClicks = Math.trunc(acc / stepPx)
+    acc -= rawClicks * stepPx
+    const clicks = Math.sign(rawClicks) * Math.min(MAX_TUI_CLICKS_PER_EVENT, Math.abs(rawClicks))
+
+    if (emitClicks !== undefined) {
+      if (clicks !== 0) {
+        emitClicks(clicks, event)
+      }
       return false
     }
 
-    acc %= stepPx
-    return true
+    return clicks !== 0
   }
 }
 
@@ -413,6 +436,8 @@ export interface XtermManagerOptions {
   isMobile?: () => boolean
   /** Returns true while synthetic mobile touch wheel events are being dispatched (avoids double-throttling). */
   isSyntheticWheel?: () => boolean
+  /** Wraps synthetic multi-click wheel dispatches so callers can coalesce SGR output into one WS frame. */
+  onSyntheticDispatch?: (run: () => void) => void
   copyOnSelectEnabled?: boolean
   defaultNotificationTitle?: string
   onData?: (data: string) => void
@@ -639,12 +664,54 @@ export class XtermManager {
       )
     }
 
-    // Desktop precision trackpad throttling for mouse-reporting TUIs (avoids 60–120Hz SGR wheel floods)
+    // Desktop precision trackpad & multi-notch mouse wheel handling for mouse-reporting TUIs
     if (typeof this.terminal.attachCustomWheelEventHandler === 'function') {
+      let syntheticWheelDepth = 0
+      const runSynthetic = (fn: () => void): void => {
+        syntheticWheelDepth += 1
+        try {
+          if (options.onSyntheticDispatch) {
+            options.onSyntheticDispatch(fn)
+          } else {
+            fn()
+          }
+        } finally {
+          syntheticWheelDepth -= 1
+        }
+      }
       this.terminal.attachCustomWheelEventHandler(
         createTuiTrackpadWheelGuard(
           () => (this.container ? isMouseReportingActive(this.container) : false),
-          options.isSyntheticWheel,
+          () => syntheticWheelDepth > 0 || Boolean(options.isSyntheticWheel?.()),
+          TUI_MOUSE_WHEEL_STEP_PX,
+          undefined,
+          (clicks, sourceEvent) => {
+            if (this.disposed || typeof WheelEvent === 'undefined') return
+            const target = this.container?.querySelector('.xterm-screen') ?? sourceEvent.target
+            if (!target || typeof target.dispatchEvent !== 'function') return
+            const count = Math.abs(clicks)
+            if (count === 0) return
+            const deltaY = clicks > 0 ? 1 : -1
+            const deltaLineMode =
+              typeof WheelEvent.DOM_DELTA_LINE === 'number' ? WheelEvent.DOM_DELTA_LINE : 1
+            runSynthetic(() => {
+              for (let i = 0; i < count; i += 1) {
+                target.dispatchEvent(
+                  new WheelEvent('wheel', {
+                    deltaY,
+                    deltaMode: deltaLineMode,
+                    bubbles: true,
+                    cancelable: true,
+                    clientX: sourceEvent.clientX,
+                    clientY: sourceEvent.clientY,
+                    ctrlKey: sourceEvent.ctrlKey,
+                    altKey: sourceEvent.altKey,
+                    shiftKey: sourceEvent.shiftKey,
+                  }),
+                )
+              }
+            })
+          },
         ),
       )
     }

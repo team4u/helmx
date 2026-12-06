@@ -74,6 +74,7 @@ const {
   TerminalWsClient,
 } = await import('../src/terminal/client/ws-client.ts')
 const {
+  MAX_TUI_CLICKS_PER_EVENT: XTERM_MAX_TUI_CLICKS_PER_EVENT,
   MOBILE_HEIGHT_SETTLE_MS,
   REMOTE_REPORT_DEBOUNCE_MS,
   TERMINAL_THEME,
@@ -96,6 +97,7 @@ const {
   FLICK_HOLD_STALE_MS,
   LONG_PRESS_MS,
   MAX_FLICK_VELOCITY_PX_MS,
+  MAX_TUI_CLICKS_PER_EVENT,
   MIN_FLICK_VELOCITY_PX_MS,
   MOVE_SLOP_PX,
   NORMAL_FLICK_FRICTION,
@@ -4270,16 +4272,18 @@ describe('builtin:terminal client frontend', () => {
     client.dispose()
   })
 
-  test('natural 1:1 touch scroll physics: normal buffer emits exact pixel deltas with sub-pixel accumulation, mouse-reporting TUI emits 1 DOM_DELTA_LINE per 44px with clean direction reversal', TIMEOUT, async () => {
+  test('natural 1:1 touch scroll physics: normal buffer emits exact pixel deltas with sub-pixel accumulation, mouse-reporting TUI emits linear 40px steps batched in one synthetic dispatch and capped at 6 clicks/frame', TIMEOUT, async () => {
     ensureHappyDom({ react: React })
 
-    assert.equal(TUI_MOUSE_WHEEL_STEP_PX, 44)
+    assert.equal(TUI_MOUSE_WHEEL_STEP_PX, 40)
+    assert.equal(MAX_TUI_CLICKS_PER_EVENT, 6)
+    assert.equal(XTERM_MAX_TUI_CLICKS_PER_EVENT, 6)
     assert.equal(MIN_FLICK_VELOCITY_PX_MS, 0.28)
-    assert.equal(MAX_FLICK_VELOCITY_PX_MS, 2.6)
+    assert.equal(MAX_FLICK_VELOCITY_PX_MS, 6.5)
     assert.equal(STOP_FLICK_VELOCITY_PX_MS, 0.04)
     assert.equal(FLICK_HOLD_STALE_MS, 50)
-    assert.equal(NORMAL_FLICK_FRICTION, 0.94)
-    assert.equal(TUI_FLICK_FRICTION, 0.88)
+    assert.equal(NORMAL_FLICK_FRICTION, 0.95)
+    assert.equal(TUI_FLICK_FRICTION, 0.92)
 
     const makeTouchEvent = (
       type: string,
@@ -4306,21 +4310,36 @@ describe('builtin:terminal client frontend', () => {
     document.body.appendChild(container)
 
     const emitted: Array<{ deltaY: number; deltaMode: number }> = []
+    let syntheticBatchCalls = 0
+    let syntheticDepth = 0
+    const batchSizes: number[] = []
     screen.addEventListener('wheel', (ev) => {
       const we = ev as WheelEvent
+      assert.equal(syntheticDepth, 1)
       emitted.push({ deltaY: we.deltaY, deltaMode: we.deltaMode })
     })
 
     const detach = attachTouchInertiaScroll({
       container,
       getWheelTarget: () => screen,
+      onSyntheticDispatch: (run) => {
+        syntheticBatchCalls += 1
+        const before = emitted.length
+        syntheticDepth += 1
+        try {
+          run()
+        } finally {
+          syntheticDepth -= 1
+          batchSizes.push(emitted.length - before)
+        }
+      },
     })
 
     try {
       const DOM_DELTA_PIXEL = WheelEvent.DOM_DELTA_PIXEL ?? 0
       const DOM_DELTA_LINE = WheelEvent.DOM_DELTA_LINE ?? 1
 
-      // 1. Normal buffer (and non-mouse alternate screen like `less`): 25px drag -> exact -25px (1:1, NOT -100px 5x)
+      // 1. Normal buffer (and non-mouse alternate screen like `less`): 25px drag -> exact -25px (1:1)
       assert.equal(isMouseReportingActive(container), false)
       container.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 50, clientY: 100 }]))
       container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 50, clientY: 125 }]))
@@ -4342,38 +4361,76 @@ describe('builtin:terminal client frontend', () => {
       container.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 50, clientY: 127.0 }]))
 
       // 2. Mouse-reporting TUI (.xterm.enable-mouse-events):
-      //    20px drag emits 0 events; 44px total emits exactly 1 DOM_DELTA_LINE (deltaY: -1);
-      //    reversing direction resets accumulator cleanly.
+      //    Strictly 1:1 displacement at 40px steps; direction reversal resets accumulator cleanly.
       xtermEl.classList.add('enable-mouse-events')
       assert.equal(isMouseReportingActive(container), true)
       emitted.length = 0
+      batchSizes.length = 0
+      syntheticBatchCalls = 0
 
       container.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 50, clientY: 100 }]))
       container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 50, clientY: 120 }]))
       assert.equal(emitted.length, 0)
+      assert.equal(syntheticBatchCalls, 0)
 
-      // Additional 24px (total 44px down -> scroll up deltaY: -1)
-      container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 50, clientY: 144 }]))
+      // Additional 20px (total 40px down -> 1 scroll-up click with deltaY: -1)
+      container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 50, clientY: 140 }]))
       assert.deepEqual(emitted, [{ deltaY: -1, deltaMode: DOM_DELTA_LINE }])
+      assert.equal(syntheticBatchCalls, 1)
+      assert.deepEqual(batchSizes, [1])
 
-      // Accumulate +30px down (still < 44px -> 0 events), then reverse -30px up -> resets to 0 then -30 (still < 44px -> 0 events),
-      // then -14px more up -> reaches -44px -> emits 1 DOM_DELTA_LINE (deltaY: +1)!
+      // Accumulate +30px down (< 40px -> 0), reverse -30px up (resets to 0 then -30 -> 0),
+      // then -10px more up -> reaches -40px -> emits 1 DOM_DELTA_LINE (deltaY: +1)!
       emitted.length = 0
-      container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 50, clientY: 174 }]))
+      batchSizes.length = 0
+      syntheticBatchCalls = 0
+      container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 50, clientY: 170 }]))
       assert.equal(emitted.length, 0)
-      container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 50, clientY: 144 }]))
+      container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 50, clientY: 140 }]))
       assert.equal(emitted.length, 0)
       container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 50, clientY: 130 }]))
       assert.deepEqual(emitted, [{ deltaY: 1, deltaMode: DOM_DELTA_LINE }])
-      container.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 50, clientY: 130 }]))
+      assert.equal(syntheticBatchCalls, 1)
+
+      // 3. Large single-frame drag: 200px -> 5 clicks in ONE onSyntheticDispatch call;
+      //    400px -> capped at MAX_TUI_CLICKS_PER_EVENT (6) clicks in ONE onSyntheticDispatch call.
+      emitted.length = 0
+      batchSizes.length = 0
+      syntheticBatchCalls = 0
+      container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 50, clientY: 330 }]))
+      assert.equal(emitted.length, 5)
+      assert.ok(emitted.every((e) => e.deltaY === -1 && e.deltaMode === DOM_DELTA_LINE))
+      assert.equal(syntheticBatchCalls, 1)
+      assert.deepEqual(batchSizes, [5])
+
+      emitted.length = 0
+      batchSizes.length = 0
+      syntheticBatchCalls = 0
+      container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 50, clientY: 730 }]))
+      assert.equal(emitted.length, MAX_TUI_CLICKS_PER_EVENT)
+      assert.ok(emitted.every((e) => e.deltaY === -1 && e.deltaMode === DOM_DELTA_LINE))
+      assert.equal(syntheticBatchCalls, 1)
+      assert.deepEqual(batchSizes, [6])
+
+      container.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 50, clientY: 730 }]))
     } finally {
       detach()
       container.remove()
     }
   })
 
-  test('computeFlickVelocity uses exact position delta, eliminates 2x spike, cancels hold-still ghost flings, and clamps extremes', TIMEOUT, () => {
-    // 2-sample flick (y: 100 -> 120 over t: 100 -> 110) -> exact 2.0 px/ms (NOT 4.0!)
+  test('computeFlickVelocity preserves brisk tail velocity (<=55ms), scales linearly up to 6.5 px/ms, cancels hold-still ghost flings, and clamps extremes', TIMEOUT, () => {
+    // Distinguishes slow (0.5), medium (2.0), and fast (5.0) flicks linearly
+    assert.equal(
+      computeFlickVelocity(
+        [
+          { y: 100, t: 100 },
+          { y: 120, t: 140 },
+        ],
+        145,
+      ),
+      0.5,
+    )
     assert.equal(
       computeFlickVelocity(
         [
@@ -4383,6 +4440,65 @@ describe('builtin:terminal client frontend', () => {
         115,
       ),
       2.0,
+    )
+    assert.equal(
+      computeFlickVelocity(
+        [
+          { y: 100, t: 100 },
+          { y: 200, t: 120 },
+        ],
+        125,
+      ),
+      5.0,
+    )
+
+    // Slow swipe start + brisk tail (<= 55ms): vWindow = 210/100 = 2.1, vTail = (210-10)/(100-60) = 5.0 -> picks vTail!
+    assert.equal(
+      computeFlickVelocity(
+        [
+          { y: 0, t: 0 },
+          { y: 10, t: 60 },
+          { y: 210, t: 100 },
+        ],
+        105,
+      ),
+      5.0,
+    )
+    // Negative direction brisk tail: vWindow = -2.1, vTail = -5.0 -> picks -5.0
+    assert.equal(
+      computeFlickVelocity(
+        [
+          { y: 210, t: 0 },
+          { y: 200, t: 60 },
+          { y: 0, t: 100 },
+        ],
+        105,
+      ),
+      -5.0,
+    )
+    // Decelerating tail (vTail < vWindow in magnitude): keeps vWindow instead of slowing down
+    assert.equal(
+      computeFlickVelocity(
+        [
+          { y: 0, t: 0 },
+          { y: 180, t: 60 },
+          { y: 200, t: 100 },
+        ],
+        105,
+      ),
+      2.0,
+    )
+    // Opposite-sign tail does not override vWindow
+    assert.equal(
+      computeFlickVelocity(
+        [
+          { y: 0, t: 0 },
+          { y: 200, t: 60 },
+          { y: 150, t: 100 },
+        ],
+        105,
+      ),
+      1.5,
     )
 
     // Hold-still before lift (now - last.t = 60 > 50ms) -> 0 (zero ghost fling)
@@ -4397,7 +4513,7 @@ describe('builtin:terminal client frontend', () => {
       0,
     )
 
-    // Extreme positive & negative velocities clamp cleanly to ±MAX_FLICK_VELOCITY_PX_MS (2.6)
+    // Extreme positive & negative velocities clamp cleanly to ±MAX_FLICK_VELOCITY_PX_MS (6.5)
     assert.equal(
       computeFlickVelocity(
         [
@@ -4443,89 +4559,310 @@ describe('builtin:terminal client frontend', () => {
     )
   })
 
-  test('createTuiTrackpadWheelGuard passes through normal/line/synthetic events, throttles TUI pixel trackpad bursts at 44px, and wires into XtermManager', TIMEOUT, () => {
+  test('createTuiTrackpadWheelGuard accumulates 1:1 linear clicks at 40px, fans out multi-click bursts up to 6/frame, preserves fractional remainders, and wires non-recursively into XtermManager', TIMEOUT, () => {
     ensureHappyDom({ react: React })
 
     const DOM_DELTA_PIXEL = WheelEvent.DOM_DELTA_PIXEL ?? 0
     const DOM_DELTA_LINE = WheelEvent.DOM_DELTA_LINE ?? 1
+    const makeWheel = (deltaY: number, deltaMode = DOM_DELTA_PIXEL): WheelEvent =>
+      new WheelEvent('wheel', { deltaY, deltaMode, bubbles: true, cancelable: true })
+
+    // --- Part A: emitClicks mode (used by XtermManager) ---
     let mouseReporting = false
     let synthetic = false
     let nowMs = 1000
-
+    const emittedClicks: number[] = []
     const guard = createTuiTrackpadWheelGuard(
       () => mouseReporting,
       () => synthetic,
       TUI_MOUSE_WHEEL_STEP_PX,
       () => nowMs,
+      (clicks) => {
+        emittedClicks.push(clicks)
+      },
     )
-
-    const makeWheel = (deltaY: number, deltaMode = DOM_DELTA_PIXEL): WheelEvent =>
-      new WheelEvent('wheel', { deltaY, deltaMode, bubbles: true, cancelable: true })
 
     // 1. Normal buffer (!isMouseReporting) -> always passes through untouched
     assert.equal(guard(makeWheel(10)), true)
-    assert.equal(guard(makeWheel(5)), true)
+    assert.equal(guard(makeWheel(200)), true)
+    assert.deepEqual(emittedClicks, [])
 
-    // 2. Mouse-reporting TUI active: discrete line wheels & synthetic touch wheels pass through untouched
+    // 2. Mouse-reporting TUI active: synthetic wheels pass through; 1-notch line wheels (<=3) pass through;
+    //    fast multi-notch line wheels (>3) fan out via emitClicks and return false
     mouseReporting = true
-    assert.equal(guard(makeWheel(-1, DOM_DELTA_LINE)), true)
     synthetic = true
-    assert.equal(guard(makeWheel(10, DOM_DELTA_PIXEL)), true)
+    assert.equal(guard(makeWheel(200, DOM_DELTA_PIXEL)), true)
     synthetic = false
+    assert.equal(guard(makeWheel(-1, DOM_DELTA_LINE)), true)
+    assert.equal(guard(makeWheel(3, DOM_DELTA_LINE)), true)
+    assert.equal(guard(makeWheel(-3, DOM_DELTA_LINE)), true)
+    assert.deepEqual(emittedClicks, [])
 
-    // 3. Desktop precision trackpad DOM_DELTA_PIXEL: 10px x 4 suppressed, 5th crosses 44px -> true
-    assert.equal(guard(makeWheel(10)), false)
-    assert.equal(guard(makeWheel(10)), false)
-    assert.equal(guard(makeWheel(10)), false)
-    assert.equal(guard(makeWheel(10)), false)
-    assert.equal(guard(makeWheel(10)), true)
+    assert.equal(guard(makeWheel(9, DOM_DELTA_LINE)), false)
+    assert.equal(guard(makeWheel(-9, DOM_DELTA_LINE)), false)
+    assert.equal(guard(makeWheel(30, DOM_DELTA_LINE)), false)
+    assert.deepEqual(emittedClicks, [3, -3, MAX_TUI_CLICKS_PER_EVENT])
+    emittedClicks.length = 0
 
-    // Remainder 6px preserved: 4 more x 10px -> 16, 26, 36 (false), 46 (true)
+    // 3. Slow trackpad pixel events: 10px x 3 suppressed, 4th reaches 40px -> 1 click (returns false)
     assert.equal(guard(makeWheel(10)), false)
     assert.equal(guard(makeWheel(10)), false)
     assert.equal(guard(makeWheel(10)), false)
-    assert.equal(guard(makeWheel(10)), true)
+    assert.deepEqual(emittedClicks, [])
+    assert.equal(guard(makeWheel(10)), false)
+    assert.deepEqual(emittedClicks, [1])
+    emittedClicks.length = 0
 
-    // 4. Direction reversal resets accumulator cleanly
+    // 4. Fast trackpad pixel burst: 200px -> 5 clicks in 1 frame (not clamped to 1!), 400px -> capped at 6
+    assert.equal(guard(makeWheel(200)), false)
+    assert.equal(guard(makeWheel(-200)), false)
+    assert.equal(guard(makeWheel(400)), false)
+    assert.equal(guard(makeWheel(-400)), false)
+    assert.deepEqual(emittedClicks, [5, -5, MAX_TUI_CLICKS_PER_EVENT, -MAX_TUI_CLICKS_PER_EVENT])
+    emittedClicks.length = 0
+
+    // 5. Fractional remainder preserved: 95px -> 2 clicks + 15px remainder; next 25px -> 40px -> 1 click
+    assert.equal(guard(makeWheel(95)), false)
+    assert.deepEqual(emittedClicks, [2])
+    assert.equal(guard(makeWheel(25)), false)
+    assert.deepEqual(emittedClicks, [2, 1])
+    emittedClicks.length = 0
+
+    // 6. Direction flip resets accumulator cleanly
     assert.equal(guard(makeWheel(30)), false)
     assert.equal(guard(makeWheel(-30)), false)
-    assert.equal(guard(makeWheel(-14)), true)
+    assert.deepEqual(emittedClicks, [])
+    assert.equal(guard(makeWheel(-10)), false)
+    assert.deepEqual(emittedClicks, [-1])
+    emittedClicks.length = 0
 
-    // 5. > 180ms idle gap resets accumulator
+    // 7. > 180ms idle gap resets accumulator
     assert.equal(guard(makeWheel(35)), false)
     nowMs += 200
     assert.equal(guard(makeWheel(15)), false)
+    assert.deepEqual(emittedClicks, [])
 
-    // 6. XtermManager wires attachCustomWheelEventHandler with container mouse-reporting & isSyntheticWheel
+    // --- Part B: Standalone guard without emitClicks ---
+    let standaloneNow = 2000
+    const standalone = createTuiTrackpadWheelGuard(
+      () => true,
+      () => false,
+      TUI_MOUSE_WHEEL_STEP_PX,
+      () => standaloneNow,
+    )
+    assert.equal(standalone(makeWheel(10)), false)
+    assert.equal(standalone(makeWheel(10)), false)
+    assert.equal(standalone(makeWheel(10)), false)
+    assert.equal(standalone(makeWheel(10)), true)
+    assert.equal(standalone(makeWheel(35)), false)
+    standaloneNow += 200
+    assert.equal(standalone(makeWheel(15)), false)
+
+    // --- Part C: XtermManager integration (multi-click synthetic batch, zero recursion with & without onSyntheticDispatch) ---
     const { ctors, tracker } = createFakeXtermCtors()
-    let isSynth = false
     const container = document.createElement('div')
     const xtermRoot = document.createElement('div')
-    xtermRoot.className = 'terminal xterm'
+    xtermRoot.className = 'terminal xterm enable-mouse-events'
     container.appendChild(xtermRoot)
     document.body.appendChild(container)
+
+    let synthBatchCount = 0
+    let inSynthBatch = false
+    const dispatchedOnScreen: Array<{ deltaY: number; deltaMode: number; inBatch: boolean }> = []
     const mgr = new XtermManager({
       leaseId: 'term-wheel-guard',
       fontSize: 13,
       active: false,
-      isSyntheticWheel: () => isSynth,
+      onSyntheticDispatch: (run) => {
+        synthBatchCount += 1
+        inSynthBatch = true
+        try {
+          run()
+        } finally {
+          inSynthBatch = false
+        }
+      },
       ctors,
     })
     try {
       mgr.mount(container)
       const fakeTerm = tracker.terminals[0]!
+      const screen = container.querySelector('.xterm-screen')!
       assert.ok(typeof fakeTerm.customWheelEventHandler === 'function')
-      // Normal buffer -> passes through
-      assert.equal(fakeTerm.customWheelEventHandler(makeWheel(10)), true)
-      // Enable mouse reporting -> throttles small pixel steps, lets synthetic through
-      xtermRoot.classList.add('enable-mouse-events')
-      assert.equal(fakeTerm.customWheelEventHandler(makeWheel(10)), false)
-      isSynth = true
-      assert.equal(fakeTerm.customWheelEventHandler(makeWheel(10)), true)
-      isSynth = false
+
+      // Simulate xterm's wheel listener re-invoking customWheelEventHandler on every wheel event
+      screen.addEventListener('wheel', (ev) => {
+        const we = ev as WheelEvent
+        const allowed = fakeTerm.customWheelEventHandler!(we)
+        if (allowed) {
+          dispatchedOnScreen.push({
+            deltaY: we.deltaY,
+            deltaMode: we.deltaMode,
+            inBatch: inSynthBatch,
+          })
+        }
+      })
+
+      // Fast desktop pixel wheel (deltaY = 200) -> 5 synthetic DOM_DELTA_LINE events in ONE batch, zero recursion!
+      screen.dispatchEvent(makeWheel(200, DOM_DELTA_PIXEL))
+      assert.equal(synthBatchCount, 1)
+      assert.equal(dispatchedOnScreen.length, 5)
+      assert.ok(
+        dispatchedOnScreen.every(
+          (e) => e.deltaY === 1 && e.deltaMode === DOM_DELTA_LINE && e.inBatch === true,
+        ),
+      )
     } finally {
       mgr.dispose()
       container.remove()
+    }
+
+    // Verify zero recursion even when options.onSyntheticDispatch is omitted
+    const { ctors: ctors2, tracker: tracker2 } = createFakeXtermCtors()
+    const container2 = document.createElement('div')
+    const xtermRoot2 = document.createElement('div')
+    xtermRoot2.className = 'terminal xterm enable-mouse-events'
+    container2.appendChild(xtermRoot2)
+    document.body.appendChild(container2)
+    const mgr2 = new XtermManager({
+      leaseId: 'term-wheel-guard-no-cb',
+      fontSize: 13,
+      active: false,
+      ctors: ctors2,
+    })
+    try {
+      mgr2.mount(container2)
+      const fakeTerm2 = tracker2.terminals[0]!
+      const screen2 = container2.querySelector('.xterm-screen')!
+      let allowedCount = 0
+      screen2.addEventListener('wheel', (ev) => {
+        if (fakeTerm2.customWheelEventHandler!(ev as WheelEvent)) {
+          allowedCount += 1
+        }
+      })
+      screen2.dispatchEvent(makeWheel(160, DOM_DELTA_PIXEL))
+      assert.equal(allowedCount, 4)
+    } finally {
+      mgr2.dispose()
+      container2.remove()
+    }
+  })
+
+  test('TerminalViewport coalesces multi-click synthetic wheel batches into ONE WebSocket data frame for both desktop trackpad and mobile touch', TIMEOUT, async () => {
+    ensureHappyDom({ react: React })
+    const harness = createHarness({ locale: 'en', theme: 'dark' })
+    const { ctors, tracker } = createFakeXtermCtors()
+    const sockets: FakeWebSocket[] = []
+
+    const terminal = {
+      id: 'term_coalesce_sgr',
+      title: 'TUI Coalesce',
+      nodeId: 'local',
+      cwd: '/repo',
+      presetId: 'shell',
+      generation: 1,
+      createdAt: 1000,
+      desiredState: 'open' as const,
+      processState: 'running' as const,
+      agentSignal: {
+        kind: 'working' as const,
+        confidence: 'high' as const,
+        source: 'hook' as const,
+        updatedAt: 1000,
+      },
+      unreadAttention: false,
+      attachedClients: 1,
+      nodeOnline: true,
+    }
+
+    const mounted = await mountInHost(
+      React.createElement(TerminalViewport, {
+        terminal,
+        active: true,
+        wsOptionsOverride: {
+          requestTicket: async () => 'tkt-coalesce',
+          webSocketFactory: (url) => {
+            const ws = new FakeWebSocket(url)
+            sockets.push(ws)
+            return ws
+          },
+        },
+        xtermCtors: ctors,
+      }),
+      harness,
+    )
+
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+      const ws = sockets[0]!
+      await act(async () => {
+        ws.emitOpen()
+        ws.emitJson({ type: 'ok' })
+        ws.emitJson({ type: 'status', phase: 'ready' })
+      })
+
+      const xtermHost = mounted.container.querySelector(
+        '[data-testid="terminal-xterm-container"]',
+      ) as HTMLElement
+      const screen = xtermHost.querySelector('.xterm-screen') as HTMLElement
+      const fakeTerm = tracker.terminals[0]!
+      xtermHost.classList.add('enable-mouse-events')
+
+      // Wire xterm-like wheel handling: if customWheelEventHandler returns true, xterm emits an SGR mouse wheel report
+      screen.addEventListener('wheel', (ev) => {
+        const we = ev as WheelEvent
+        if (fakeTerm.customWheelEventHandler!(we)) {
+          const code = we.deltaY < 0 ? 64 : 65
+          fakeTerm.emitUserInput(`\x1b[<${code};10;5M`)
+        }
+      })
+
+      const readDataFrames = (): string[] =>
+        ws.sent
+          .filter((f): f is string => typeof f === 'string')
+          .map((f) => JSON.parse(f) as { type: string; data?: string })
+          .filter((m) => m.type === 'data' && typeof m.data === 'string')
+          .map((m) => m.data!)
+
+      // 1. Desktop fast trackpad burst (deltaY = 200 -> 5 clicks): MUST send ONE concatenated WS frame!
+      const beforeDesktop = readDataFrames().length
+      screen.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: 200,
+          deltaMode: WheelEvent.DOM_DELTA_PIXEL ?? 0,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      const desktopFrames = readDataFrames().slice(beforeDesktop)
+      assert.deepEqual(desktopFrames, ['\x1b[<65;10;5M'.repeat(5)])
+
+      // 2. Mobile touch drag (200px down -> 5 scroll-up clicks): MUST send ONE concatenated WS frame!
+      const makeTouchEvent = (
+        type: string,
+        touches: Array<{ clientX: number; clientY: number }>,
+        changedTouches = touches,
+      ): TouchEvent => {
+        const ev = new Event(type, { bubbles: true, cancelable: true }) as unknown as TouchEvent
+        Object.defineProperty(ev, 'touches', {
+          value: touches.map((p) => ({ ...p, screenX: p.clientX, screenY: p.clientY })),
+        })
+        Object.defineProperty(ev, 'changedTouches', {
+          value: changedTouches.map((p) => ({ ...p, screenX: p.clientX, screenY: p.clientY })),
+        })
+        return ev
+      }
+
+      const beforeTouch = readDataFrames().length
+      xtermHost.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 50, clientY: 100 }]))
+      xtermHost.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 50, clientY: 300 }]))
+      xtermHost.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 50, clientY: 300 }]))
+      const touchFrames = readDataFrames().slice(beforeTouch)
+      assert.deepEqual(touchFrames, ['\x1b[<64;10;5M'.repeat(5)])
+    } finally {
+      await mounted.unmount()
     }
   })
 })

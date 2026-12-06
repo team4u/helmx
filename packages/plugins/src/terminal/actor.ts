@@ -148,6 +148,33 @@ const MATCH_TEXT_DEFAULT_WAIT_TARGETS: readonly TerminalWaitTarget[] = ['exited'
 const SUBSCRIPTION_NAME = 'helmx_meta'
 const REHYDRATE_DEBOUNCE_MS = 120
 const AGY_MODEL_LINE_REGEX = /^([A-Za-z0-9][A-Za-z0-9._:/@-]{0,127})\t(.+)$/
+const PURE_SGR_MOUSE_WHEEL_RE = /^(?:\x1b\[<6[4-7];\d+;\d+M)+$/
+
+/**
+ * Returns true when `input` consists solely of SGR mouse-wheel reports
+ * (`\x1b[<64..67;col;rowM` repeated 1+ times) with no keys, steps, or Enter submit,
+ * so passive scrolling in a TUI does not clear `unreadAttention` or mark active typing.
+ */
+export function isPureMouseWheelInput(input: {
+  text?: string | Uint8Array
+  enter?: boolean
+  keys?: readonly string[]
+  steps?: readonly TerminalSendStep[]
+}): boolean {
+  if (
+    input.enter === true ||
+    (input.keys !== undefined && input.keys.length > 0) ||
+    (input.steps !== undefined && input.steps.length > 0) ||
+    input.text === undefined
+  ) {
+    return false
+  }
+  const text = typeof input.text === 'string' ? input.text : utf8Decoder.decode(input.text)
+  if (text.length === 0 || text.charCodeAt(0) !== 0x1b) {
+    return false
+  }
+  return PURE_SGR_MOUSE_WHEEL_RE.test(text)
+}
 
 function abortableSleep(ms: number, signal?: AbortSignal): Promise<boolean> {
   if (ms <= 0) return Promise.resolve(!signal?.aborted)
@@ -1313,10 +1340,12 @@ export class TerminalActor {
       )
       const submitted = input.enter === true || keysHasEnter || textHasEnter || stepsHasEnter
 
-      if (input.humanInteraction) {
-        this.#lastHumanInteractionAt = this.#now()
+      if (!isPureMouseWheelInput(input)) {
+        if (input.humanInteraction) {
+          this.#lastHumanInteractionAt = this.#now()
+        }
+        this.#stateMachine.onUserInput({ submitted })
       }
-      this.#stateMachine.onUserInput({ submitted })
 
       const assertNotAborted = (): void => {
         if (linked.signal.aborted || this.#disposed) {

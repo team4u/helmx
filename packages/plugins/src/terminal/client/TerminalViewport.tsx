@@ -639,6 +639,7 @@ export function TerminalViewport({
   const touchSelectingRef = useRef(touchSelecting)
   touchSelectingRef.current = touchSelecting
   const syntheticDispatchDepthRef = useRef(0)
+  const syntheticDataBatchRef = useRef<string[] | null>(null)
 
   // Mirror tern's native keyboard mutual exclusion (`enableNativeKeyboard = active && !selectMode && !touchSelecting && mobileActivePanel === 'none'`):
   // hard-lock `.xterm-helper-textarea` whenever viewport is inactive, in select mode, touch-selecting,
@@ -866,12 +867,32 @@ export function TerminalViewport({
     })
     wsClientRef.current = wsClient
 
+    const runSyntheticDispatch = (run: () => void): void => {
+      if (syntheticDispatchDepthRef.current === 0) {
+        syntheticDataBatchRef.current = []
+      }
+      syntheticDispatchDepthRef.current += 1
+      try {
+        run()
+      } finally {
+        syntheticDispatchDepthRef.current -= 1
+        if (syntheticDispatchDepthRef.current === 0) {
+          const batch = syntheticDataBatchRef.current
+          syntheticDataBatchRef.current = null
+          if (batch && batch.length > 0) {
+            wsClient.sendData(batch.join(''))
+          }
+        }
+      }
+    }
+
     const manager = new XtermManager({
       leaseId: `${terminal.id}:${compact ? 'wb' : 'main'}`,
       fontSize: fontSizeRef.current,
       active: activeRef.current,
       isMobile: () => isMobileLayoutRef.current,
       isSyntheticWheel: () => syntheticDispatchDepthRef.current > 0,
+      onSyntheticDispatch: runSyntheticDispatch,
       copyOnSelectEnabled: copyOnSelectRef.current,
       defaultNotificationTitle: tRef.current(TERMINAL_COPY.notificationBellTitle),
       ctors: xtermCtors,
@@ -891,8 +912,14 @@ export function TerminalViewport({
             setModifiers(nextModifiers)
           }
         }
+        finalData = stripTerminalQueryResponses(finalData)
+        if (finalData.length === 0) return
         if (!isSynthetic && !isNonKeyboardTerminalData(finalData)) {
           mobilePanBus.resetToCursor(resolvePanResetModeForInput(finalData))
+        }
+        if (isSynthetic && syntheticDataBatchRef.current !== null) {
+          syntheticDataBatchRef.current.push(finalData)
+          return
         }
         wsClient.sendData(finalData)
       },
@@ -991,14 +1018,7 @@ export function TerminalViewport({
           )
         }
       },
-      onSyntheticDispatch: (run) => {
-        syntheticDispatchDepthRef.current += 1
-        try {
-          run()
-        } finally {
-          syntheticDispatchDepthRef.current -= 1
-        }
-      },
+      onSyntheticDispatch: runSyntheticDispatch,
       onCopied: () => {
         flashCopiedNotice()
       },
@@ -1012,6 +1032,7 @@ export function TerminalViewport({
 
     return () => {
       detachTouch()
+      syntheticDataBatchRef.current = null
       panController.dispose()
       panControllerRef.current = null
       wsClient.dispose()

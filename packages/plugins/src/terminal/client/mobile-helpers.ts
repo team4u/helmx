@@ -436,26 +436,30 @@ export type TouchInertiaScrollOptions = TouchScrollOptions
 export const LONG_PRESS_MS = 320
 export const MOVE_SLOP_PX = 8
 export const LONG_PRESS_MOVE_SLOP_PX = MOVE_SLOP_PX
-/** Distance (px) per discrete SGR mouse-wheel tick in mouse-reporting TUIs (~2.75–3 row heights for 1:1 speed). */
-export const TUI_MOUSE_WHEEL_STEP_PX = 44
+/** Distance (px) per discrete SGR mouse-wheel tick in mouse-reporting TUIs (~2.5 row heights for 1:1 speed). */
+export const TUI_MOUSE_WHEEL_STEP_PX = 40
+/** Maximum discrete SGR wheel clicks emitted per single input/animation frame. */
+export const MAX_TUI_CLICKS_PER_EVENT = 6
 export const MIN_FLICK_VELOCITY_PX_MS = 0.28
-export const MAX_FLICK_VELOCITY_PX_MS = 2.6
+export const MAX_FLICK_VELOCITY_PX_MS = 6.5
 export const STOP_FLICK_VELOCITY_PX_MS = 0.04
 /** Pausing finger still longer than 50ms before lift cancels momentum inertia (zero ghost fling). */
 export const FLICK_HOLD_STALE_MS = 50
-export const NORMAL_FLICK_FRICTION = 0.94
-export const TUI_FLICK_FRICTION = 0.88
+export const NORMAL_FLICK_FRICTION = 0.95
+export const TUI_FLICK_FRICTION = 0.92
 
 const DIRECTION_LOCK_PX = 6
 const PINCH_STEP_PX = 24
 const VELOCITY_WINDOW_MS = 100
+const FLICK_TAIL_WINDOW_MS = 55
 const MIN_FLICK_DT_MS = 8
 
 /**
- * Computes exact end-of-gesture vertical flick velocity (px/ms) from recent `{ y, t }` touch samples.
- * Returns `0` when fewer than 2 samples exist, the user paused longer than `FLICK_HOLD_STALE_MS`,
- * the time span is under 8ms, or velocity falls below `MIN_FLICK_VELOCITY_PX_MS`; otherwise clamps
- * to `[-MAX_FLICK_VELOCITY_PX_MS, MAX_FLICK_VELOCITY_PX_MS]`.
+ * Computes linear end-of-gesture vertical flick velocity (px/ms) from recent `{ y, t }` touch
+ * samples, preferring the brisk release-tail window (`<= FLICK_TAIL_WINDOW_MS`) when it moves
+ * faster in the same direction than the full window. Returns `0` when fewer than 2 samples exist,
+ * the user paused longer than `FLICK_HOLD_STALE_MS`, the time span is under 8ms, or velocity falls
+ * below `MIN_FLICK_VELOCITY_PX_MS`; otherwise clamps linearly to `±MAX_FLICK_VELOCITY_PX_MS`.
  */
 export function computeFlickVelocity(
   samples: readonly { y: number; t: number }[],
@@ -467,7 +471,24 @@ export function computeFlickVelocity(
   const first = samples[0]!
   const dt = last.t - first.t
   if (dt < MIN_FLICK_DT_MS) return 0
-  const raw = (last.y - first.y) / dt
+  const vWindow = (last.y - first.y) / dt
+  let vTail: number | null = null
+  for (let i = 0; i < samples.length - 1; i += 1) {
+    const s = samples[i]!
+    if (last.t - s.t <= FLICK_TAIL_WINDOW_MS) {
+      const tailDt = last.t - s.t
+      if (tailDt >= MIN_FLICK_DT_MS) {
+        vTail = (last.y - s.y) / tailDt
+      }
+      break
+    }
+  }
+  const raw =
+    vTail !== null &&
+    Math.sign(vTail) === Math.sign(vWindow) &&
+    Math.abs(vTail) > Math.abs(vWindow)
+      ? vTail
+      : vWindow
   if (Math.abs(raw) < MIN_FLICK_VELOCITY_PX_MS) return 0
   return Math.max(-MAX_FLICK_VELOCITY_PX_MS, Math.min(MAX_FLICK_VELOCITY_PX_MS, raw))
 }
@@ -691,10 +712,14 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
         tuiStepAccumulator = 0
       }
       tuiStepAccumulator += remaining
+      const rawClicks = Math.trunc(tuiStepAccumulator / TUI_MOUSE_WHEEL_STEP_PX)
+      if (rawClicks === 0) return
+      tuiStepAccumulator -= rawClicks * TUI_MOUSE_WHEEL_STEP_PX
+      const clickCount = Math.min(MAX_TUI_CLICKS_PER_EVENT, Math.abs(rawClicks))
+      const wheelDelta = rawClicks > 0 ? -1 : 1
       const deltaLineMode = typeof WheelEvent.DOM_DELTA_LINE === 'number' ? WheelEvent.DOM_DELTA_LINE : 1
-      while (Math.abs(tuiStepAccumulator) >= TUI_MOUSE_WHEEL_STEP_PX) {
-        const wheelDelta = tuiStepAccumulator > 0 ? -1 : 1
-        runSynthetic(() => {
+      runSynthetic(() => {
+        for (let i = 0; i < clickCount; i += 1) {
           target.dispatchEvent(
             new WheelEvent('wheel', {
               deltaY: wheelDelta,
@@ -705,10 +730,8 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
               clientY,
             }),
           )
-        })
-        tuiStepAccumulator +=
-          tuiStepAccumulator > 0 ? -TUI_MOUSE_WHEEL_STEP_PX : TUI_MOUSE_WHEEL_STEP_PX
-      }
+        }
+      })
       return
     }
 

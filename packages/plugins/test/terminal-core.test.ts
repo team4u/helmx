@@ -13,6 +13,7 @@ import {
   TerminalActor,
   TerminalManager,
   buildHydrationSnapshotPayload,
+  isPureMouseWheelInput,
   mergePresetModelItems,
   parseAgyModelsOutput,
   type TerminalChannelClient,
@@ -3600,6 +3601,111 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
       mobileClient.concatBinaryUtf8(),
       'line-1\r\nline-2\r\nprompt$ \x1b[0m\x1b[?25h\x1b[3;4H',
     )
+
+    actor.dispose()
+  })
+
+  it('isPureMouseWheelInput matches pure SGR wheel payloads and actor.sendInput forwards them to tmux without clearing unreadAttention', TEST_TIMEOUT, async () => {
+    const encoder = new TextEncoder()
+    assert.equal(isPureMouseWheelInput({ text: '\x1b[<64;10;5M' }), true)
+    assert.equal(isPureMouseWheelInput({ text: '\x1b[<64;10;5M\x1b[<65;10;5M\x1b[<66;1;2M\x1b[<67;3;4M' }), true)
+    assert.equal(isPureMouseWheelInput({ text: encoder.encode('\x1b[<64;10;5M\x1b[<64;10;5M') }), true)
+    assert.equal(isPureMouseWheelInput({ text: '\x1b[<64;10;5M', enter: true }), false)
+    assert.equal(isPureMouseWheelInput({ text: '\x1b[<64;10;5M', keys: ['Up'] }), false)
+    assert.equal(isPureMouseWheelInput({ text: '\x1b[<64;10;5M', steps: [{ text: 'a' }] }), false)
+    assert.equal(isPureMouseWheelInput({ text: '\x1b[<64;10;5Mhello' }), false)
+    assert.equal(isPureMouseWheelInput({ text: '\x1b[<0;10;5M' }), false)
+    assert.equal(isPureMouseWheelInput({ text: '' }), false)
+    assert.equal(isPureMouseWheelInput({}), false)
+
+    let cmdSeq = 1
+    let currentPipe: FakePipeHandle | undefined
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        currentPipe = new FakePipeHandle((cmdLine, pipe) => {
+          const n = cmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t80\t24\t0\t\tclaude\tclaude\tneeds_attention:Approve deploy?\n%end 1700000000 ${n} 1\n`,
+            )
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+        return currentPipe
+      },
+      async exec() {
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    }
+
+    const actor = new TerminalActor({
+      session: {
+        id: 'term_wheel_attention',
+        nodeId: 'local',
+        cwd: '/repo',
+        title: 'Wheel Attention Guard',
+        presetId: 'shell',
+        tmuxSessionName: 'term_wheel_attention',
+        ownerId: 'aabbccddeeff',
+        generation: 1,
+        createdAt: Date.now(),
+        desiredState: 'open',
+      },
+      preset: BUILTIN_TERMINAL_PRESETS[0],
+      capabilities: {
+        platform: 'linux',
+        supported: true,
+        tmuxAvailable: true,
+        tmuxVersion: 'tmux 3.5a',
+        supportsControlMode: true,
+        supportsExtendedKeys: true,
+        supportsAllowPassthrough: true,
+        supportsSubscription: false,
+        supportsPauseAfter: false,
+        supportsSendKeysHexUtf8: true,
+        installedBinaries: {},
+        probedAt: Date.now(),
+      },
+      provider,
+      onStateChange: () => undefined,
+      onClientCountChange: () => undefined,
+    })
+
+    await actor.attach()
+    assert.ok(currentPipe !== undefined)
+    assert.equal(actor.getDetailedRuntime().agentSignal.kind, 'needs_attention')
+    assert.equal(actor.getDetailedRuntime().unreadAttention, true)
+    assert.equal(actor.lastHumanInteractionAt, 0)
+
+    const beforeWheelCount = currentPipe.writtenCommands.length
+    await actor.sendInput({
+      text: '\x1b[<64;10;5M\x1b[<64;10;5M',
+      bracketedPaste: false,
+      humanInteraction: true,
+    })
+    await actor.sendInput({
+      text: encoder.encode('\x1b[<65;10;5M'),
+      bracketedPaste: false,
+      humanInteraction: true,
+    })
+
+    // Bytes MUST still be forwarded to tmux normally, while unreadAttention & lastHumanInteractionAt stay untouched
+    const wheelCommands = currentPipe.writtenCommands.slice(beforeWheelCount)
+    assert.equal(wheelCommands.length, 2)
+    assert.ok(wheelCommands.every((cmd) => cmd.startsWith('send-keys ')))
+    assert.equal(actor.getDetailedRuntime().unreadAttention, true)
+    assert.equal(actor.lastHumanInteractionAt, 0)
+
+    // Normal keyboard input DOES clear unreadAttention and record humanInteraction
+    await actor.sendInput({
+      text: 'y',
+      bracketedPaste: false,
+      humanInteraction: true,
+    })
+    assert.equal(actor.getDetailedRuntime().unreadAttention, false)
+    assert.ok(actor.lastHumanInteractionAt > 0)
 
     actor.dispose()
   })
