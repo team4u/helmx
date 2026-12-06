@@ -837,6 +837,7 @@ export function TerminalViewport({
     const wsClient = new TerminalWsClient({
       terminalId: terminal.id,
       ctx,
+      getInitialSize: () => managerRef.current?.getFittedSize() ?? null,
       ...wsOptionsOverride,
       onPhaseChange: (phase, reason) => {
         setConnectionPhase(phase)

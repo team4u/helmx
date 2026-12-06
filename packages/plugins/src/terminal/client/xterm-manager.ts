@@ -629,6 +629,15 @@ export class XtermManager {
     return this.disposed ? null : this.terminal
   }
 
+  /** Returns the real fitted grid size once the container has been measured, or `null` before first fit. */
+  getFittedSize(): { cols: number; rows: number } | null {
+    if (this.disposed || this.lastEmittedSize === null) return null
+    const cols = this.terminal.cols
+    const rows = this.terminal.rows
+    if (cols <= 0 || rows <= 0) return null
+    return { cols, rows }
+  }
+
   get hasWebgl(): boolean {
     return this.webglAddon !== null
   }
@@ -853,14 +862,31 @@ export class XtermManager {
       this.scrollbackNewLines = 0
       this.onScrollbackStateChangeCb?.({ scrolledUp: false, newLines: 0 })
     }
-    let seq = ''
-    if (frame.alternateOn) {
-      seq += '\x1b[?1049h'
+    // Pre-snapshot dimension guard: when container hasn't yet reported a valid fitted size,
+    // match server cols/rows before snapshot bytes arrive so lines never soft-wrap prematurely.
+    if (
+      !this.fitFrozen &&
+      this.lastEmittedSize === null &&
+      Number.isFinite(frame.cols) &&
+      Number.isFinite(frame.rows) &&
+      frame.cols > 0 &&
+      frame.rows > 0
+    ) {
+      const targetCols = Math.floor(frame.cols)
+      const targetRows = Math.floor(frame.rows)
+      if (
+        (this.terminal.cols !== targetCols || this.terminal.rows !== targetRows) &&
+        typeof this.terminal.resize === 'function'
+      ) {
+        this.terminal.resize(targetCols, targetRows)
+      }
     }
-    seq += frame.cursorVisible ? '\x1b[?25h' : '\x1b[?25l'
-    const row = Math.max(1, Math.floor(frame.cursorY) + 1)
-    const col = Math.max(1, Math.floor(frame.cursorX) + 1)
-    seq += `\x1b[${row};${col}H`
+    // Keep cursor at (1, 1) before snapshot bytes arrive; moving to frame.cursorY beforehand
+    // would push `cursorY` blank lines into scrollback above line 1. Final cursor position is
+    // restored by the server at the end of the snapshot payload.
+    const seq =
+      (frame.alternateOn ? '\x1b[?1049h\x1b[H' : '\x1b[H') +
+      (frame.cursorVisible ? '\x1b[?25h' : '\x1b[?25l')
     this.terminal.write(seq)
   }
 

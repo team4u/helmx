@@ -12,6 +12,7 @@ import { HelmxError } from '@helmx/protocol'
 import {
   TerminalActor,
   TerminalManager,
+  buildHydrationSnapshotPayload,
   mergePresetModelItems,
   parseAgyModelsOutput,
   type TerminalChannelClient,
@@ -3383,5 +3384,223 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     await manager.onNodeChanged('local', true)
     await manager.close({ id: termId })
     await manager.stop()
+  })
+})
+
+describe('builtin:terminal hydration scrollback & pre-hydration resize invariants', () => {
+  it('buildHydrationSnapshotPayload trims trailing blanks on first screen (historyCount === 0) and places cursor restore at the end', TEST_TIMEOUT, () => {
+    // 1. 32-row pane with 3 non-empty lines and cursorY = 2 -> ONLY 3 lines + cursor restore
+    const sparseLines = ['prompt$ echo hi', 'hi', 'prompt$ ', ...Array.from({ length: 29 }, () => '')]
+    const sparsePayload = buildHydrationSnapshotPayload({
+      lines: sparseLines,
+      rows: 32,
+      alternateOn: false,
+      cursorX: 0,
+      cursorY: 2,
+      cursorVisible: true,
+    })
+    assert.equal(sparsePayload, 'prompt$ echo hi\r\nhi\r\nprompt$ \x1b[0m\x1b[?25h\x1b[3;1H')
+
+    // 2. All-blank 32-row pane with cursorY = 0 -> empty body, 0 lines pushed
+    const emptyPayload = buildHydrationSnapshotPayload({
+      lines: Array.from({ length: 32 }, () => ''),
+      rows: 32,
+      alternateOn: false,
+      cursorX: 0,
+      cursorY: 0,
+      cursorVisible: true,
+    })
+    assert.equal(emptyPayload, '\x1b[0m\x1b[?25h\x1b[1;1H')
+
+    // 3. 32-row pane with cursorY = 28 and content on rows 0..28 -> starts at row 1, cursor move AT THE END
+    const filledLines = [
+      ...Array.from({ length: 29 }, (_, idx) => `row-${idx}`),
+      '',
+      '',
+      '',
+    ]
+    const filledPayload = buildHydrationSnapshotPayload({
+      lines: filledLines,
+      rows: 32,
+      alternateOn: false,
+      cursorX: 7,
+      cursorY: 28,
+      cursorVisible: true,
+    })
+    assert.ok(filledPayload.startsWith('row-0\r\nrow-1\r\n'))
+    assert.ok(filledPayload.endsWith('row-28\x1b[0m\x1b[?25h\x1b[29;8H'))
+    assert.equal(filledPayload.indexOf('\x1b[29;8H'), filledPayload.length - '\x1b[29;8H'.length)
+  })
+
+  it('buildHydrationSnapshotPayload trims leading blank history lines, preserves exact visible rows when history exists, and falls back cleanly when all history is blank', TEST_TIMEOUT, () => {
+    // 1. Real history after leading blank voids (e.g. from `clear` / resize)
+    const rows = 8
+    const linesWithHistory = [
+      '',
+      '\x1b[0m   ',
+      '',
+      'hist-1',
+      'hist-2',
+      'vis-0',
+      'vis-1',
+      'vis-2',
+      'vis-3',
+      'vis-4',
+      'vis-5',
+      '',
+      '',
+    ]
+    const payload = buildHydrationSnapshotPayload({
+      lines: linesWithHistory,
+      rows,
+      alternateOn: false,
+      cursorX: 4,
+      cursorY: 5,
+      cursorVisible: true,
+    })
+    // Must drop the 3 leading blank history lines, keep hist-1 & hist-2, AND keep ALL 8 visible rows
+    // so hist-1/hist-2 scroll cleanly into scrollback and cursorY = 5 lands on visible row 6.
+    const expectedBody = ['hist-1', 'hist-2', 'vis-0', 'vis-1', 'vis-2', 'vis-3', 'vis-4', 'vis-5', '', ''].join(
+      '\r\n',
+    )
+    assert.equal(payload, `${expectedBody}\x1b[0m\x1b[?25h\x1b[6;5H`)
+
+    // 2. All historyLines are blank -> trimmed to 0 -> falls back to historyCount === 0 trailing-blank trim!
+    const allBlankHistory = [
+      '',
+      '   ',
+      '\x1b[0m',
+      'prompt$ ls',
+      'README.md',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+    ]
+    const fallbackPayload = buildHydrationSnapshotPayload({
+      lines: allBlankHistory,
+      rows,
+      alternateOn: false,
+      cursorX: 2,
+      cursorY: 1,
+      cursorVisible: true,
+    })
+    assert.equal(fallbackPayload, 'prompt$ ls\r\nREADME.md\x1b[0m\x1b[?25h\x1b[2;3H')
+  })
+
+  it('buildHydrationSnapshotPayload clamps alternate screen to rows and restores cursor visibility/position at the end', TEST_TIMEOUT, () => {
+    const altLines = Array.from({ length: 12 }, (_, idx) => `alt-${idx}`)
+    const payload = buildHydrationSnapshotPayload({
+      lines: altLines,
+      rows: 6,
+      alternateOn: true,
+      cursorX: 10,
+      cursorY: 9, // clamped to rows - 1 = 5 -> row 6
+      cursorVisible: false,
+    })
+    const expectedBody = ['alt-0', 'alt-1', 'alt-2', 'alt-3', 'alt-4', 'alt-5'].join('\r\n')
+    assert.equal(payload, `${expectedBody}\x1b[0m\x1b[?25l\x1b[6;11H`)
+  })
+
+  it('actor.attachClient with initialSize emits refresh-client -C BEFORE display-message and capture-pane during hydration', TEST_TIMEOUT, async () => {
+    let cmdSeq = 1
+    let paneCols = 120
+    let paneRows = 32
+    let currentPipe: FakePipeHandle | undefined
+
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        currentPipe = new FakePipeHandle((cmdLine, pipe) => {
+          const n = cmdSeq++
+          const resizeMatch = /^refresh-client -C (\d+)x(\d+)$/.exec(cmdLine)
+          if (resizeMatch) {
+            paneCols = Number(resizeMatch[1])
+            paneRows = Number(resizeMatch[2])
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          } else if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t3\t2\t1\t${paneCols}\t${paneRows}\t0\t\tbash\tshell\t\n%end 1700000000 ${n} 1\n`,
+            )
+          } else if (cmdLine.startsWith('capture-pane')) {
+            const captured = ['line-1', 'line-2', 'prompt$ ', ...Array.from({ length: paneRows - 3 }, () => '')]
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n${captured.join('\n')}\n%end 1700000000 ${n} 1\n`)
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+        return currentPipe
+      },
+      async exec() {
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    }
+
+    const actor = new TerminalActor({
+      session: {
+        id: 'term_pre_resize',
+        nodeId: 'local',
+        cwd: '/repo',
+        title: 'Pre-Hydration Resize Test',
+        presetId: 'shell',
+        tmuxSessionName: 'term_pre_resize',
+        ownerId: 'aabbccddeeff',
+        generation: 1,
+        createdAt: Date.now(),
+        desiredState: 'open',
+      },
+      preset: BUILTIN_TERMINAL_PRESETS[0],
+      capabilities: {
+        platform: 'linux',
+        supported: true,
+        tmuxAvailable: true,
+        tmuxVersion: 'tmux 3.5a',
+        supportsControlMode: true,
+        supportsExtendedKeys: true,
+        supportsAllowPassthrough: true,
+        supportsSubscription: false,
+        supportsPauseAfter: false,
+        supportsSendKeysHexUtf8: true,
+        installedBinaries: {},
+        probedAt: Date.now(),
+      },
+      provider,
+      onStateChange: () => undefined,
+      onClientCountChange: () => undefined,
+    })
+
+    await actor.attach()
+    assert.ok(currentPipe !== undefined)
+    const commandsBeforeAttach = currentPipe.writtenCommands.length
+
+    const mobileClient = new FakeChannelClient()
+    actor.attachClient(mobileClient, { cols: 48, rows: 22 })
+
+    await waitForCondition(() =>
+      mobileClient.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'),
+    )
+
+    const hydrationCommands = currentPipe.writtenCommands.slice(commandsBeforeAttach)
+    const resizeIdx = hydrationCommands.findIndex((c) => c === 'refresh-client -C 48x22')
+    const displayIdx = hydrationCommands.findIndex((c) => c.startsWith('display-message'))
+    const captureIdx = hydrationCommands.findIndex((c) => c.startsWith('capture-pane'))
+
+    assert.ok(resizeIdx >= 0, `expected refresh-client -C 48x22 in ${JSON.stringify(hydrationCommands)}`)
+    assert.ok(displayIdx > resizeIdx, 'refresh-client -C must precede display-message')
+    assert.ok(captureIdx > resizeIdx, 'refresh-client -C must precede capture-pane')
+
+    const resetFrame = mobileClient.jsonMessages.find((m) => m.type === 'reset')
+    assert.ok(resetFrame !== undefined && resetFrame.type === 'reset')
+    assert.equal(resetFrame.cols, 48)
+    assert.equal(resetFrame.rows, 22)
+
+    assert.equal(
+      mobileClient.concatBinaryUtf8(),
+      'line-1\r\nline-2\r\nprompt$ \x1b[0m\x1b[?25h\x1b[3;4H',
+    )
+
+    actor.dispose()
   })
 })

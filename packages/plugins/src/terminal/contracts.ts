@@ -505,6 +505,8 @@ export interface TerminalCompletionItem {
 
 export interface TerminalChannelGrantedScope {
   terminalId: string
+  cols?: number
+  rows?: number
 }
 
 export type TerminalWsStatusPhase = 'reconnecting' | 'hydrating' | 'ready' | 'error'

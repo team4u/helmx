@@ -242,6 +242,93 @@ export function parseAgyModelsOutput(rawOutput: string): TerminalPresetModelOpti
   return items
 }
 
+/**
+ * Pure VT100 hydration snapshot payload builder.
+ *
+ * Invariants:
+ * - Client `applyReset` leaves cursor at `(1, 1)` (`\x1b[H`); this builder emits
+ *   the screen content first and restores SGR + cursor visibility + final cursor
+ *   position AT THE END so writing lines never pushes `cursorY` blank rows into
+ *   scrollback above line 1;
+ * - Alternate screen (`alternateOn === true`): emits at most `safeRows` visible
+ *   lines (zero scrollback);
+ * - Normal buffer (`alternateOn === false`): splits into `historyLines` and
+ *   `visibleLines`, strips leading blank lines ONLY from `historyLines` (clearing
+ *   top black voids from `clear`/resize without shifting visible row coordinates):
+ *   - If `historyLines.length === 0`: trims trailing empty lines after
+ *     `max(lastNonEmptyIdx, safeCursorY)` (empty snapshot when all blank and
+ *     `safeCursorY === 0`);
+ *   - If `historyLines.length > 0`: preserves exact `safeRows` visible lines so
+ *     all real history scrolls into scrollback, visible rows map 1:1 to viewport
+ *     rows `1..safeRows`, and the trailing cursor move never overwrites history.
+ */
+export interface HydrationSnapshotInput {
+  lines: readonly string[]
+  rows: number
+  alternateOn: boolean
+  cursorX: number
+  cursorY: number
+  cursorVisible: boolean
+}
+
+export function buildHydrationSnapshotPayload(input: HydrationSnapshotInput): string {
+  const safeRows = Math.max(1, Math.floor(Number.isFinite(input.rows) ? input.rows : 1))
+  const safeCursorY = Math.max(
+    0,
+    Math.min(safeRows - 1, Math.floor(Number.isFinite(input.cursorY) ? input.cursorY : 0)),
+  )
+  const safeCursorX = Math.max(0, Math.floor(Number.isFinite(input.cursorX) ? input.cursorX : 0))
+
+  let body = ''
+  if (input.alternateOn) {
+    const visible = input.lines.slice(0, safeRows)
+    body = visible.join('\r\n')
+  } else {
+    const historyCount = Math.max(0, input.lines.length - safeRows)
+    let historyLines = input.lines.slice(0, historyCount)
+    const visibleLines = input.lines.slice(historyCount)
+
+    let firstNonBlankHistory = 0
+    while (
+      firstNonBlankHistory < historyLines.length &&
+      stripAnsiAndControl(historyLines[firstNonBlankHistory]!, false).trim() === ''
+    ) {
+      firstNonBlankHistory += 1
+    }
+    historyLines = historyLines.slice(firstNonBlankHistory)
+
+    let outputLines: string[]
+    if (historyLines.length === 0) {
+      let lastNonEmptyIdx = -1
+      for (let i = visibleLines.length - 1; i >= 0; i -= 1) {
+        if (stripAnsiAndControl(visibleLines[i]!, false).trim() !== '') {
+          lastNonEmptyIdx = i
+          break
+        }
+      }
+      if (lastNonEmptyIdx === -1 && safeCursorY === 0) {
+        outputLines = []
+      } else {
+        const keepEnd = Math.min(visibleLines.length - 1, Math.max(lastNonEmptyIdx, safeCursorY))
+        outputLines = keepEnd >= 0 ? visibleLines.slice(0, keepEnd + 1) : []
+      }
+    } else {
+      const exactVisibleLines = visibleLines.slice(0, safeRows)
+      while (exactVisibleLines.length < safeRows) {
+        exactVisibleLines.push('')
+      }
+      outputLines = [...historyLines, ...exactVisibleLines]
+    }
+    body = outputLines.join('\r\n')
+  }
+
+  const cursorRestore =
+    '\x1b[0m' +
+    (input.cursorVisible ? '\x1b[?25h' : '\x1b[?25l') +
+    `\x1b[${safeCursorY + 1};${safeCursorX + 1}H`
+  return body + cursorRestore
+}
+
 /** Merge live CLI-probed models with curated static models, deduplicated by `id`. */
 export function mergePresetModelItems(
   cliModels: readonly TerminalPresetModelOption[],
@@ -759,13 +846,25 @@ export class TerminalActor {
   }
 
   /** Attach an interactive browser WS client and start best-effort hydration. */
-  attachClient(conn: TerminalChannelClient): string {
+  attachClient(
+    conn: TerminalChannelClient,
+    initialSize?: { cols: number; rows: number },
+  ): string {
     const clientId = randomUUID()
+    const hasInitialSize =
+      initialSize !== undefined &&
+      Number.isFinite(initialSize.cols) &&
+      Number.isFinite(initialSize.rows) &&
+      initialSize.cols > 0 &&
+      initialSize.rows > 0
     const attachment: ClientAttachment = {
       clientId,
       conn,
       phase: 'hydrating',
       focused: false,
+      ...(hasInitialSize
+        ? { cols: clampCols(initialSize.cols), rows: clampRows(initialSize.rows) }
+        : {}),
       hydrationQueue: [],
       hydrationQueueBytes: 0,
       rehydrateTimer: undefined,
@@ -1389,6 +1488,25 @@ export class TerminalActor {
     const target = this.#paneId ?? this.#session.tmuxSessionName
     void (async () => {
       try {
+        // Resize tmux synchronously BEFORE querying metadata / capture-pane when the client
+        // already reported its fitted viewport size (e.g. mobile 48x22), avoiding desktop-to-mobile
+        // soft-wrap overflow and post-attach resize double-dumps.
+        if (client.cols !== undefined && client.rows !== undefined) {
+          const targetCols = clampCols(client.cols)
+          const targetRows = clampRows(client.rows)
+          if (targetCols !== this.#cols || targetRows !== this.#rows) {
+            if (this.#resizeTimer !== undefined) {
+              clearTimeout(this.#resizeTimer)
+              this.#resizeTimer = undefined
+              this.#pendingResize = undefined
+            }
+            await this.#sendControlCommand(buildControlResizeCommand(targetCols, targetRows))
+            if (client.closed || client.phase !== 'hydrating') return
+            this.#cols = targetCols
+            this.#rows = targetRows
+          }
+        }
+
         const metaRes = await this.#sendControlCommand(buildControlHydrationQueryCommand(target))
         if (client.closed || client.phase !== 'hydrating') return
         const meta = parseHydrationQueryOutput(metaRes.lines[0] ?? '')
@@ -1428,12 +1546,28 @@ export class TerminalActor {
         )
         if (client.closed || client.phase !== 'hydrating') return
 
-        const snapshotText = captureRes.lines.join('\r\n')
+        const snapshotText = buildHydrationSnapshotPayload({
+          lines: captureRes.lines,
+          rows,
+          alternateOn,
+          cursorX,
+          cursorY,
+          cursorVisible,
+        })
         const snapshotBytes = utf8Encoder.encode(snapshotText)
 
         // Seed ring buffer if empty so immediate cached_tail reads have context.
         if (this.#ringBuffer.byteLength === 0 && captureRes.lines.length > 0) {
-          this.#ringBuffer.replaceFromSnapshot(captureRes.lines.join('\n'))
+          let firstNonBlank = 0
+          while (
+            firstNonBlank < captureRes.lines.length &&
+            stripAnsiAndControl(captureRes.lines[firstNonBlank]!, false).trim() === ''
+          ) {
+            firstNonBlank += 1
+          }
+          if (firstNonBlank < captureRes.lines.length) {
+            this.#ringBuffer.replaceFromSnapshot(captureRes.lines.slice(firstNonBlank).join('\n'))
+          }
         }
 
         // 1. Reset frame
@@ -2070,10 +2204,14 @@ export class TerminalManager {
   }
 
   /** Attach an authenticated interactive WS connection to the terminal's singleton actor. */
-  attachClient(terminalId: string, conn: TerminalChannelClient): string {
+  attachClient(
+    terminalId: string,
+    conn: TerminalChannelClient,
+    initialSize?: { cols: number; rows: number },
+  ): string {
     const session = this.#requireOpenSession(terminalId)
     const actor = this.#ensureActor(session)
-    return actor.attachClient(conn)
+    return actor.attachClient(conn, initialSize)
   }
 
   // -------------------------------------------------------------------------

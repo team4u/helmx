@@ -55,7 +55,12 @@ export interface TerminalWsClientOptions {
   terminalId: string
   ctx?: PluginClientContext & ChannelTicketCapableContext
   /** Custom ticket requester (for tests or Wave 2 host bridge override). */
-  requestTicket?: (terminalId: string) => Promise<string>
+  requestTicket?: (
+    terminalId: string,
+    initialSize?: { cols: number; rows: number },
+  ) => Promise<string>
+  /** Optional fitted viewport size provider so the server resizes tmux before hydration. */
+  getInitialSize?: () => { cols: number; rows: number } | null
   /** Optional auth Bearer header provider when not using `ctx.requestChannelTicket`. */
   getAuthHeader?: () => string | null | undefined
   /** Injectable `fetch` implementation (defaults to `globalThis.fetch`). */
@@ -105,13 +110,24 @@ function resolveWsUrl(originOverride?: string): string {
   return `ws://localhost${TERMINAL_WS_PATH}`
 }
 
-async function defaultRequestTicket(options: TerminalWsClientOptions): Promise<string> {
+async function defaultRequestTicket(
+  options: TerminalWsClientOptions,
+  initialSize?: { cols: number; rows: number } | null,
+): Promise<string> {
+  const sizePayload =
+    initialSize && initialSize.cols > 0 && initialSize.rows > 0
+      ? { cols: initialSize.cols, rows: initialSize.rows }
+      : undefined
   if (options.requestTicket !== undefined) {
-    return await options.requestTicket(options.terminalId)
+    return await options.requestTicket(options.terminalId, sizePayload)
+  }
+  const scope: Record<string, unknown> = {
+    terminalId: options.terminalId,
+    ...(sizePayload ?? {}),
   }
   const ctxTicketFn = options.ctx?.requestChannelTicket
   if (typeof ctxTicketFn === 'function') {
-    const res = await ctxTicketFn(TERMINAL_CHANNEL_ID, { terminalId: options.terminalId })
+    const res = await ctxTicketFn(TERMINAL_CHANNEL_ID, scope)
     const ticket = typeof res === 'string' ? res : res?.ticket
     if (typeof ticket === 'string' && ticket.trim() !== '') return ticket
     throw new Error('Channel ticket response missing ticket')
@@ -142,7 +158,7 @@ async function defaultRequestTicket(options: TerminalWsClientOptions): Promise<s
     method: 'POST',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({ terminalId: options.terminalId }),
+    body: JSON.stringify(scope),
   })
 
   if (!res.ok) {
@@ -190,6 +206,7 @@ export class TerminalWsClient {
   private lastActivityAt = 0
   private lastSeq: number | null = null
   private pendingResize: { cols: number; rows: number } | null = null
+  private ticketSentSize: { cols: number; rows: number } | null = null
   private pendingFocus: boolean | null = null
 
   constructor(options: TerminalWsClientOptions) {
@@ -269,10 +286,20 @@ export class TerminalWsClient {
     this.setPhase('closed')
   }
 
+  private resolveInitialSize(): { cols: number; rows: number } | null {
+    const raw = this.pendingResize ?? this.options.getInitialSize?.() ?? null
+    if (!raw) return null
+    if (!Number.isFinite(raw.cols) || !Number.isFinite(raw.rows) || raw.cols <= 0 || raw.rows <= 0) {
+      return null
+    }
+    return { cols: Math.floor(raw.cols), rows: Math.floor(raw.rows) }
+  }
+
   private async openWithTicket(gen: number): Promise<void> {
+    const initialSize = this.resolveInitialSize()
     let ticket: string
     try {
-      ticket = await defaultRequestTicket(this.options)
+      ticket = await defaultRequestTicket(this.options, initialSize)
     } catch (err) {
       if (this.disposed || gen !== this.connectGen) return
       const status = (err as { status?: number })?.status
@@ -287,6 +314,7 @@ export class TerminalWsClient {
     }
 
     if (this.disposed || gen !== this.connectGen) return
+    this.ticketSentSize = this.options.requestTicket === undefined ? initialSize : null
 
     const url = resolveWsUrl(this.options.origin)
     let ws: WebSocketLike
@@ -371,7 +399,12 @@ export class TerminalWsClient {
         this.markActivity()
         this.startHeartbeat()
         this.setPhase('connected')
-        if (this.pendingResize !== null) {
+        if (
+          this.pendingResize !== null &&
+          (this.ticketSentSize === null ||
+            this.ticketSentSize.cols !== this.pendingResize.cols ||
+            this.ticketSentSize.rows !== this.pendingResize.rows)
+        ) {
           this.sendControl({
             type: 'resize',
             cols: this.pendingResize.cols,
@@ -508,6 +541,7 @@ export class TerminalWsClient {
     const ws = this.ws
     this.ws = null
     this.authenticated = false
+    this.ticketSentSize = null
     this.stopHeartbeat()
     if (!ws) return
     ws.onopen = null

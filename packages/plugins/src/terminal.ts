@@ -169,6 +169,7 @@ import {
   type TerminalPreferencesSaveInput,
   type TerminalScopeGuardContext,
 } from './terminal/presets.js'
+import { clampCols, clampRows } from './terminal/tmux-commands.js'
 
 export {
   ALLOWED_NAMED_KEYS,
@@ -612,10 +613,10 @@ export function createTerminalPlugin(): PluginDefinition {
           }
           const rec = rawScope as Record<string, unknown>
           const keys = Object.keys(rec)
-          if (keys.some((k) => k !== 'terminalId')) {
+          if (keys.some((k) => k !== 'terminalId' && k !== 'cols' && k !== 'rows')) {
             throw new HelmxError(
               'validation_error',
-              'channel ticket scope only accepts terminalId',
+              'channel ticket scope only accepts terminalId, cols, and rows',
               400,
             )
           }
@@ -623,11 +624,39 @@ export function createTerminalPlugin(): PluginDefinition {
           if (terminalId.length === 0) {
             throw new HelmxError('validation_error', 'terminalId is required in channel scope', 400)
           }
-          return manager.authorizeTerminalChannel(terminalId)
+          const rawCols = rec['cols']
+          const rawRows = rec['rows']
+          let initialSize: { cols: number; rows: number } | undefined
+          if (rawCols !== undefined || rawRows !== undefined) {
+            if (
+              typeof rawCols !== 'number' ||
+              !Number.isFinite(rawCols) ||
+              rawCols <= 0 ||
+              typeof rawRows !== 'number' ||
+              !Number.isFinite(rawRows) ||
+              rawRows <= 0
+            ) {
+              throw new HelmxError(
+                'validation_error',
+                'channel ticket scope cols and rows must both be positive numbers when provided',
+                400,
+              )
+            }
+            initialSize = { cols: clampCols(rawCols), rows: clampRows(rawRows) }
+          }
+          const granted = manager.authorizeTerminalChannel(terminalId)
+          return {
+            ...granted,
+            ...(initialSize !== undefined ? initialSize : {}),
+          }
         },
         onConnect(conn, grantedScope) {
           try {
-            manager.attachClient(grantedScope.terminalId, conn)
+            const initialSize =
+              grantedScope.cols !== undefined && grantedScope.rows !== undefined
+                ? { cols: grantedScope.cols, rows: grantedScope.rows }
+                : undefined
+            manager.attachClient(grantedScope.terminalId, conn, initialSize)
           } catch (err) {
             const code = err instanceof HelmxError && err.status === 404 ? 4004 : 4003
             const reason =

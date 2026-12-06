@@ -112,6 +112,7 @@ const { NodeTerminalsSection, TerminalSettingsPanel } = await import(
 
 import type { WebSocketLike } from '../src/terminal/client/ws-client.ts'
 import type { XtermAddonConstructors } from '../src/terminal/client/xterm-manager.ts'
+import { buildHydrationSnapshotPayload } from '../src/terminal/actor.js'
 
 const TIMEOUT = { timeout: 60_000 } as const
 const PLUGINS_PKG_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -184,6 +185,7 @@ class FakeTerminal {
   textarea: HTMLTextAreaElement | null = null
   mountedInto: HTMLElement | null = null
   written: Array<string | Uint8Array> = []
+  resizeCalls: Array<{ cols: number; rows: number }> = []
   resetCount = 0
   refreshCount = 0
   scrollBottomCount = 0
@@ -279,6 +281,12 @@ class FakeTerminal {
 
   reset(): void {
     this.resetCount += 1
+  }
+
+  resize(cols: number, rows: number): void {
+    this.cols = cols
+    this.rows = rows
+    this.resizeCalls.push({ cols, rows })
   }
 
   refresh(): void {
@@ -4051,5 +4059,194 @@ describe('builtin:terminal client frontend', () => {
     } finally {
       await activeMount.unmount()
     }
+  })
+
+  test('XtermManager.applyReset keeps cursor at (1, 1) before snapshot, guards pre-fit dimensions, and preserves baseY === 0 with buildHydrationSnapshotPayload even when cursorY = 20', TIMEOUT, async () => {
+    const { ctors, tracker } = createFakeXtermCtors()
+    const mgr = new XtermManager({
+      leaseId: 'reset-order-test',
+      fontSize: 13,
+      active: false, // un-fitted container (lastEmittedSize === null)
+      ctors,
+    })
+
+    const fakeTerm = tracker.terminals[0]!
+    assert.equal(fakeTerm.cols, 80)
+    assert.equal(fakeTerm.rows, 24)
+
+    // 1. applyReset on unfitted manager resizes to server frame dims and keeps cursor at (1, 1), NEVER frame.cursorY
+    mgr.applyReset({
+      type: 'reset',
+      seq: 7,
+      cols: 120,
+      rows: 32,
+      alternateOn: false,
+      cursorX: 12,
+      cursorY: 20,
+      cursorVisible: true,
+    })
+    assert.equal(fakeTerm.resetCount, 1)
+    assert.deepEqual(fakeTerm.resizeCalls, [{ cols: 120, rows: 32 }])
+    assert.equal(fakeTerm.written.at(-1), '\x1b[H\x1b[?25h')
+    assert.equal(String(fakeTerm.written.at(-1)).includes('\x1b[21;'), false)
+
+    // Alternate screen reset switches to alt screen AND homes cursor at (1, 1)
+    mgr.applyReset({
+      type: 'reset',
+      seq: 8,
+      cols: 120,
+      rows: 32,
+      alternateOn: true,
+      cursorX: 5,
+      cursorY: 10,
+      cursorVisible: false,
+    })
+    assert.equal(fakeTerm.written.at(-1), '\x1b[?1049h\x1b[H\x1b[?25l')
+    mgr.dispose()
+
+    // 2. Real @xterm/xterm buffer verification: applyReset + buildHydrationSnapshotPayload with cursorY = 20 -> baseY === 0!
+    const xtermMod = (await import('@xterm/xterm')) as Record<string, unknown>
+    const RealTerminalCtor = (xtermMod['Terminal'] ??
+      (xtermMod['default'] as Record<string, unknown> | undefined)?.['Terminal']) as typeof import('@xterm/xterm').Terminal
+    const realAddons = createFakeXtermCtors().ctors
+
+    const realMgr = new XtermManager({
+      leaseId: 'real-xterm-hydration-test',
+      fontSize: 13,
+      active: false,
+      ctors: {
+        ...realAddons,
+        TerminalCtor: RealTerminalCtor,
+      },
+    })
+    const realTerm = realMgr.instance
+    const flushXtermWrite = async (payload: string): Promise<void> => {
+      await new Promise<void>((resolveWrite) => {
+        realTerm.write(payload, () => resolveWrite())
+      })
+    }
+
+    // 2a. First screen (32 rows), content on rows 0..20, cursorY = 20 -> ZERO blank lines in scrollback (baseY === 0)!
+    realMgr.applyReset({
+      type: 'reset',
+      seq: 1,
+      cols: 80,
+      rows: 32,
+      alternateOn: false,
+      cursorX: 6,
+      cursorY: 20,
+      cursorVisible: true,
+    })
+    const firstScreenLines = [
+      ...Array.from({ length: 21 }, (_, idx) => `line-${idx}`),
+      ...Array.from({ length: 11 }, () => ''),
+    ]
+    const firstScreenPayload = buildHydrationSnapshotPayload({
+      lines: firstScreenLines,
+      rows: 32,
+      alternateOn: false,
+      cursorX: 6,
+      cursorY: 20,
+      cursorVisible: true,
+    })
+    await flushXtermWrite(firstScreenPayload)
+    assert.equal(realTerm.rows, 32)
+    assert.equal(realTerm.buffer.active.baseY, 0, 'first screen hydration with cursorY=20 must leave baseY === 0')
+    assert.equal(realTerm.buffer.active.cursorY, 20)
+    assert.equal(realTerm.buffer.active.cursorX, 6)
+    assert.equal(realTerm.buffer.active.getLine(0)?.translateToString(true), 'line-0')
+    assert.equal(realTerm.buffer.active.getLine(20)?.translateToString(true), 'line-20')
+
+    // 2b. History + leading blank lines: leading blanks trimmed, real history scrolls into scrollback,
+    //     cursorY = 5 lands on visible row 6 without overwriting scrollback history!
+    realMgr.applyReset({
+      type: 'reset',
+      seq: 2,
+      cols: 80,
+      rows: 8,
+      alternateOn: false,
+      cursorX: 3,
+      cursorY: 5,
+      cursorVisible: true,
+    })
+    const historyAndVisible = [
+      '',
+      '\x1b[0m   ',
+      'hist-A',
+      'hist-B',
+      'vis-0',
+      'vis-1',
+      'vis-2',
+      'vis-3',
+      'vis-4',
+      'vis-5',
+      '',
+      '',
+    ]
+    const historyPayload = buildHydrationSnapshotPayload({
+      lines: historyAndVisible,
+      rows: 8,
+      alternateOn: false,
+      cursorX: 3,
+      cursorY: 5,
+      cursorVisible: true,
+    })
+    await flushXtermWrite(historyPayload)
+    assert.equal(realTerm.rows, 8)
+    assert.equal(realTerm.buffer.active.baseY, 2, 'only the 2 non-blank history lines should occupy scrollback')
+    assert.equal(realTerm.buffer.active.getLine(0)?.translateToString(true), 'hist-A')
+    assert.equal(realTerm.buffer.active.getLine(1)?.translateToString(true), 'hist-B')
+    assert.equal(realTerm.buffer.active.getLine(2)?.translateToString(true), 'vis-0')
+    assert.equal(realTerm.buffer.active.cursorY, 5)
+    assert.equal(realTerm.buffer.active.cursorX, 3)
+
+    realMgr.dispose()
+  })
+
+  test('TerminalWsClient sends fitted cols/rows in channel ticket scope while keeping WS first auth frame strictly ticket-only', TIMEOUT, async () => {
+    const sockets: FakeWebSocket[] = []
+    const ticketBodies: unknown[] = []
+    const fakeFetch: typeof fetch = async (_input, init) => {
+      ticketBodies.push(JSON.parse(String(init?.body ?? '{}')))
+      return new Response(JSON.stringify({ ticket: 'tkt-sized-1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+
+    const client = new TerminalWsClient({
+      terminalId: 'term-mobile-1',
+      getAuthHeader: () => 'Bearer tok',
+      getInitialSize: () => ({ cols: 48, rows: 22 }),
+      fetchImpl: fakeFetch,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url)
+        sockets.push(ws)
+        return ws
+      },
+      origin: 'http://localhost:3202',
+    })
+
+    // Simulate manager.mount() initial fit calling sendResize before connect()
+    client.sendResize(48, 22)
+    client.connect()
+    await new Promise((r) => setTimeout(r, 10))
+
+    assert.deepEqual(ticketBodies, [{ terminalId: 'term-mobile-1', cols: 48, rows: 22 }])
+    assert.equal(sockets.length, 1)
+    const ws = sockets[0]!
+    ws.emitOpen()
+    // First WS frame stays strictly `{ type: 'auth', ticket }` per @helmx/hub-http security gate!
+    assert.deepEqual(JSON.parse(ws.sent[0] as string), { type: 'auth', ticket: 'tkt-sized-1' })
+
+    // Server `ok` must NOT emit a redundant duplicate `{ type: 'resize', cols: 48, rows: 22 }`
+    ws.emitJson({ type: 'ok' })
+    const resizeFramesAfterOk = ws.sent
+      .filter((f): f is string => typeof f === 'string')
+      .map((f) => JSON.parse(f) as { type: string })
+      .filter((m) => m.type === 'resize')
+    assert.equal(resizeFramesAfterOk.length, 0)
+
+    client.dispose()
   })
 })
