@@ -160,6 +160,7 @@ const SUBSCRIPTION_NAME = 'helmx_meta'
 const REHYDRATE_DEBOUNCE_MS = 120
 const AGY_MODEL_LINE_REGEX = /^([A-Za-z0-9][A-Za-z0-9._:/@-]{0,127})\t(.+)$/
 const PURE_SGR_MOUSE_WHEEL_RE = /^(?:\x1b\[<6[4-7];\d+;\d+M)+$/
+const MAX_PENDING_TERMINAL_INPUTS = 128
 
 /**
  * Returns true when `input` consists solely of SGR mouse-wheel reports
@@ -539,6 +540,8 @@ export class TerminalActor {
   #lastHumanInteractionAt = 0
   #disposed = false
   #attachingPromise: Promise<void> | undefined
+  #inputTail: Promise<void> = Promise.resolve()
+  #pendingInputs = 0
 
   #pendingResize: { cols: number; rows: number } | undefined
   #resizeTimer: ReturnType<typeof setTimeout> | undefined
@@ -1279,6 +1282,35 @@ export class TerminalActor {
    * delay), allowlisted named keys, and/or controlled multi-step sequences.
    */
   async sendInput(input: {
+    text?: string | Uint8Array
+    enter?: boolean
+    keys?: readonly string[]
+    bracketedPaste?: TerminalBracketedPasteMode
+    enterDelayMs?: number
+    steps?: readonly TerminalSendStep[]
+    humanInteraction?: boolean
+    signal?: AbortSignal
+  }): Promise<void> {
+    if (this.#pendingInputs >= MAX_PENDING_TERMINAL_INPUTS) {
+      throw new HelmxError(
+        'terminal_input_queue_full',
+        `Terminal '${this.#session.id}' input queue is full`,
+        429,
+        { id: this.#session.id, maxPendingInputs: MAX_PENDING_TERMINAL_INPUTS },
+      )
+    }
+    this.#pendingInputs += 1
+    const run = this.#inputTail.then(() => this.#sendInputNow(input))
+    this.#inputTail = run.then(
+      () => undefined,
+      () => undefined,
+    ).finally(() => {
+      this.#pendingInputs -= 1
+    })
+    return run
+  }
+
+  async #sendInputNow(input: {
     text?: string | Uint8Array
     enter?: boolean
     keys?: readonly string[]

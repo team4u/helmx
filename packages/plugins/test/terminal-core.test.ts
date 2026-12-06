@@ -4607,6 +4607,82 @@ describe('builtin:terminal review regression hardening', () => {
     actor.dispose()
   })
 
+  it('serializes concurrent input batches so WebSocket frames cannot interleave text and submit keys', TEST_TIMEOUT, async () => {
+    let cmdSeq = 1
+    let currentPipe: FakePipeHandle | undefined
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        currentPipe = new FakePipeHandle((cmdLine, pipe) => {
+          const n = cmdSeq++
+          const respond = (): void => {
+            if (cmdLine.startsWith('display-message')) {
+              pipe.pushStdout(
+                `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t120\t32\t0\t\tbash\tshell\t\n%end 1700000000 ${n} 1\n`,
+              )
+            } else {
+              pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+            }
+          }
+          if (cmdLine.startsWith('send-keys')) setTimeout(respond, 10)
+          else respond()
+        })
+        return currentPipe
+      },
+      async exec() {
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    }
+    const actor = new TerminalActor({
+      session: {
+        id: 'term_serial1',
+        nodeId: 'local',
+        cwd: '/repo',
+        title: 'Serial Input',
+        presetId: 'shell',
+        tmuxSessionName: 'term_serial1',
+        ownerId: 'aabbccddeeff',
+        generation: 1,
+        createdAt: Date.now(),
+        desiredState: 'open',
+      },
+      preset: BUILTIN_TERMINAL_PRESETS[0],
+      capabilities: {
+        platform: 'linux',
+        supported: true,
+        tmuxAvailable: true,
+        supportsControlMode: true,
+        supportsExtendedKeys: true,
+        supportsAllowPassthrough: true,
+        supportsSubscription: false,
+        supportsPauseAfter: false,
+        supportsSendKeysHexUtf8: true,
+        installedBinaries: {},
+        probedAt: Date.now(),
+      },
+      provider,
+      onStateChange: () => undefined,
+      onClientCountChange: () => undefined,
+    })
+    await actor.attach()
+
+    await Promise.all([
+      actor.sendInput({ text: 'first', enter: true }),
+      actor.sendInput({ text: 'second', enter: true }),
+    ])
+
+    assert.deepEqual(
+      currentPipe!.writtenCommands.filter((command) => command.startsWith('send-keys')),
+      [
+        ...buildControlSendLiteralCommands('%0', 'first', true),
+        buildControlSendNamedKeyCommand('%0', 'Enter'),
+        ...buildControlSendLiteralCommands('%0', 'second', true),
+        buildControlSendNamedKeyCommand('%0', 'Enter'),
+      ],
+    )
+    actor.dispose()
+  })
+
   it('hydration snapshot honours the byte budget (newest lines kept) and desyncs congested clients instead of buffering unboundedly', TEST_TIMEOUT, async () => {
     let cmdSeq = 1
     let currentPipe: FakePipeHandle | undefined

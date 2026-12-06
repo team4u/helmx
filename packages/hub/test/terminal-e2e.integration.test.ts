@@ -802,6 +802,14 @@ test(
       maxBytes: 4_096,
     })
     assert.ok(scopedResolved.content.startsWith(`[Terminal ${scopedTerm.item.id}`))
+    await assert.rejects(
+      termResolver.resolve({
+        reference: { provider: TERMINAL_PLUGIN_ID, id: scopedTerm.item.id, label: 'missing profile' },
+        conversation: { ...scopedSummary, profileId: 'missing-profile' },
+        maxBytes: 4_096,
+      }),
+      scopeRefused,
+    )
 
     // Mod+K search / suggest only surface in-scope terminals and return nothing when scope is unverifiable.
     const searchSignal = new AbortController().signal

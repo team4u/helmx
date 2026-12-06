@@ -609,7 +609,15 @@ export function createTerminalPlugin(): PluginDefinition {
             { conversationId: conv.id, profileId: conv.profileId },
           )
         }
-        if (profile?.restrictToCwd !== true) return undefined
+        if (profile === undefined) {
+          throw new HelmxError(
+            'path_outside_workspace',
+            `path_outside_workspace: profile '${conv.profileId}' for conversation #${conv.id} no longer exists; refusing to operate with an unverified scope`,
+            403,
+            { conversationId: conv.id, profileId: conv.profileId },
+          )
+        }
+        if (profile.restrictToCwd !== true) return undefined
         const convNodeId = conv.nodeId ?? 'local'
         const rawPlatform =
           ctx.host.nodeIpc.nodePlatform?.(convNodeId) ??
