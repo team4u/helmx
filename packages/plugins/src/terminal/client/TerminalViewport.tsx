@@ -11,7 +11,7 @@
  * - Permanently locks xterm canvas to the Dracula-family dark `#1e1e1e` theme with ±1..±3 WebGL atlas isolation
  *   and public `clearTextureAtlas()`, while surrounding Helmx chrome tracks Light/Dark theme tokens;
  * - Complete clipboard suite, URL Extractor `<DetailDrawer>`, opt-in Desktop Notifications,
- *   touch inertia scrolling, 380ms long-press selection trigger, 2-finger pinch zoom, and
+ *   touch inertia scrolling, 320ms long-press selection trigger, 2-finger pinch zoom, and
  *   GPU `translate3d` mobile viewport pan while mobile soft keyboard is open (`fitFrozen`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
@@ -148,6 +148,11 @@ function detectMobileKeybarDefault(): boolean {
     return false
   }
 }
+
+const TOUCH_SELECTING_HINT = {
+  en: 'Drag to select, release to copy',
+  'zh-CN': '拖动划选，松手自动复制',
+} as const
 
 export interface TerminalMoreMenuProps {
   terminal?: TerminalListItem
@@ -579,6 +584,7 @@ export function TerminalViewport({
     resultCount: 0,
   })
   const [selectMode, setSelectMode] = useState(false)
+  const [touchSelecting, setTouchSelecting] = useState(false)
   const [selectSnapshot, setSelectSnapshot] = useState('')
   const [urlDrawerOpen, setUrlDrawerOpen] = useState(false)
   const [extractedUrls, setExtractedUrls] = useState<ExtractedTerminalUrl[]>([])
@@ -630,6 +636,21 @@ export function TerminalViewport({
   modifiersRef.current = modifiers
   const selectModeRef = useRef(selectMode)
   selectModeRef.current = selectMode
+  const touchSelectingRef = useRef(touchSelecting)
+  touchSelectingRef.current = touchSelecting
+  const syntheticDispatchDepthRef = useRef(0)
+
+  // Mirror tern's native keyboard mutual exclusion (`enableNativeKeyboard = active && !selectMode && !touchSelecting && mobileActivePanel === 'none'`):
+  // hard-lock `.xterm-helper-textarea` whenever viewport is inactive, in select mode, touch-selecting,
+  // or any mobile bottom panel (SendBox or VirtualKeyboard) is open so tapping/selecting never pops the OS keyboard.
+  const baseXtermNativeKeyboardDisabled =
+    !active || selectMode || (keybarVisibility !== 'hide' && mobileActivePanel !== 'none')
+  const baseXtermNativeKeyboardDisabledRef = useRef(baseXtermNativeKeyboardDisabled)
+  baseXtermNativeKeyboardDisabledRef.current = baseXtermNativeKeyboardDisabled
+
+  const xtermNativeKeyboardDisabled = baseXtermNativeKeyboardDisabled || touchSelecting
+  const xtermNativeKeyboardDisabledRef = useRef(xtermNativeKeyboardDisabled)
+  xtermNativeKeyboardDisabledRef.current = xtermNativeKeyboardDisabled
   const copyOnSelectRef = useRef(copyOnSelect)
   copyOnSelectRef.current = copyOnSelect
   const desktopNotificationsRef = useRef(desktopNotifications)
@@ -854,8 +875,13 @@ export function TerminalViewport({
       ctors: xtermCtors,
       onData: (data) => {
         if (wsClient.isInputLocked) return
+        const isSynthetic = syntheticDispatchDepthRef.current > 0
         let finalData = data
-        if (hasActiveMobileModifier(modifiersRef.current) && !isNonKeyboardTerminalData(data)) {
+        if (
+          !isSynthetic &&
+          hasActiveMobileModifier(modifiersRef.current) &&
+          !isNonKeyboardTerminalData(data)
+        ) {
           finalData = applyMobileModifiersToInput(data, modifiersRef.current)
           const nextModifiers = consumeOneShotModifiers(modifiersRef.current)
           if (nextModifiers !== modifiersRef.current) {
@@ -863,7 +889,7 @@ export function TerminalViewport({
             setModifiers(nextModifiers)
           }
         }
-        if (!isNonKeyboardTerminalData(finalData)) {
+        if (!isSynthetic && !isNonKeyboardTerminalData(finalData)) {
           mobilePanBus.resetToCursor(resolvePanResetModeForInput(finalData))
         }
         wsClient.sendData(finalData)
@@ -948,6 +974,29 @@ export function TerminalViewport({
       getWheelTarget: () => container.querySelector('.xterm-screen'),
       getTerm: () => managerRef.current?.getTerminal() ?? null,
       disabled: () => selectModeRef.current,
+      onSelectionActiveChange: (selecting) => {
+        touchSelectingRef.current = selecting
+        if (selecting) {
+          panController.onPanStart()
+          syncXtermTextareaMobileLock(managerRef.current?.getTerminal() ?? null, true)
+          setTouchSelecting(true)
+        } else {
+          panController.onPanEnd()
+          setTouchSelecting(false)
+          syncXtermTextareaMobileLock(
+            managerRef.current?.getTerminal() ?? null,
+            baseXtermNativeKeyboardDisabledRef.current,
+          )
+        }
+      },
+      onSyntheticDispatch: (run) => {
+        syntheticDispatchDepthRef.current += 1
+        try {
+          run()
+        } finally {
+          syntheticDispatchDepthRef.current -= 1
+        }
+      },
       onCopied: () => {
         flashCopiedNotice()
       },
@@ -976,14 +1025,6 @@ export function TerminalViewport({
   useEffect(() => {
     managerRef.current?.setActive(active)
   }, [active])
-
-  // Mirror tern's native keyboard mutual exclusion (`enableNativeKeyboard = active && !selectMode && mobileActivePanel === 'none'`):
-  // hard-lock `.xterm-helper-textarea` whenever viewport is inactive, in select mode, or any mobile
-  // bottom panel (SendBox or VirtualKeyboard) is open so tapping the terminal never pops the OS keyboard.
-  const xtermNativeKeyboardDisabled =
-    !active || selectMode || (keybarVisibility !== 'hide' && mobileActivePanel !== 'none')
-  const xtermNativeKeyboardDisabledRef = useRef(xtermNativeKeyboardDisabled)
-  xtermNativeKeyboardDisabledRef.current = xtermNativeKeyboardDisabled
 
   useEffect(() => {
     syncXtermTextareaMobileLock(
@@ -1199,7 +1240,9 @@ export function TerminalViewport({
           if (typeof window !== 'undefined' && (window.scrollY !== 0 || window.scrollX !== 0)) {
             window.scrollTo(0, 0)
           }
-          panControllerRef.current?.sync(true)
+          if (!touchSelectingRef.current) {
+            panControllerRef.current?.sync(true)
+          }
           managerRef.current?.refreshCanvas()
         }
         setMobileKeyboardOpen(keyboardOpen)
@@ -1222,7 +1265,7 @@ export function TerminalViewport({
 
   // Sync viewport pan cleanly without animation when locked height updates on mobile.
   useEffect(() => {
-    if (!isMobileLayout || !active) return
+    if (!isMobileLayout || !active || touchSelectingRef.current) return
     panControllerRef.current?.sync(false)
   }, [isMobileLayout, active, mobileLockedHeight])
 
@@ -1595,11 +1638,13 @@ export function TerminalViewport({
       >
         <div
           ref={containerRef}
-          className={`term-xterm-container${mobileLockedHeight ? ' term-xterm-container--locked' : ''}`}
+          className={`term-xterm-container${mobileLockedHeight ? ' term-xterm-container--locked' : ''}${touchSelecting ? ' term-touch-selecting' : ''}`}
           style={mobileLockedHeight ? { height: `${mobileLockedHeight}px` } : undefined}
           data-testid="terminal-xterm-container"
           onClick={() => {
-            if (!xtermNativeKeyboardDisabled) managerRef.current?.focus()
+            if (!xtermNativeKeyboardDisabled && !touchSelectingRef.current) {
+              managerRef.current?.focus()
+            }
           }}
         />
 
@@ -1681,8 +1726,20 @@ export function TerminalViewport({
           </div>
         ) : null}
 
+        {/* Floating Top-Right Touch-Selection Hint Pill (non-interactive) */}
+        {touchSelecting ? (
+          <div
+            className={`term-copied-pill${searchOpen ? ' term-copied-pill--below-search' : ''}`}
+            role="status"
+            data-testid="terminal-touch-selecting-indicator"
+          >
+            <HelmxIcon name="copy" size={12} />
+            <span>{t(TOUCH_SELECTING_HINT)}</span>
+          </div>
+        ) : null}
+
         {/* Floating Top-Right Subtle Copied Pill (1.5s auto-fade, zero layout shift) */}
-        {copiedNotice ? (
+        {copiedNotice && !touchSelecting ? (
           <div
             className={`term-copied-pill${searchOpen ? ' term-copied-pill--below-search' : ''}`}
             role="status"

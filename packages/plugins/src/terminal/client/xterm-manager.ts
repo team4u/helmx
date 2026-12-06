@@ -446,6 +446,7 @@ export class XtermManager {
       rescaleOverlappingGlyphs: true,
       convertEol: false,
       macOptionIsMeta: true,
+      macOptionClickForcesSelection: true,
       linkHandler: {
         activate: (event, text) => {
           this.handleLinkActivate(event, text)

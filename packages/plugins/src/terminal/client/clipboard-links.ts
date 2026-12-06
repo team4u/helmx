@@ -290,6 +290,7 @@ export function attachCopyOnSelect(options: CopyOnSelectOptions): () => void {
   let lastAutoCopied = ''
 
   const onPointerDown = (e: MouseEvent): void => {
+    if ('pointerType' in e && (e as PointerEvent).pointerType === 'touch') return
     if (e.button !== 0) return
     pointerDown = true
     downX = e.clientX
@@ -313,6 +314,7 @@ export function attachCopyOnSelect(options: CopyOnSelectOptions): () => void {
   }
 
   const onPointerUp = (e: MouseEvent): void => {
+    if ('pointerType' in e && (e as PointerEvent).pointerType === 'touch') return
     if (!pointerDown || e.button !== 0) return
     pointerDown = false
     if (!isEnabled()) return

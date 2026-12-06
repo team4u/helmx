@@ -93,8 +93,10 @@ const {
 } = await import('../src/terminal/client/clipboard-links.ts')
 const {
   LONG_PRESS_MS,
+  MOVE_SLOP_PX,
   attachMobileViewportPan,
   attachTouchInertiaScroll,
+  resolveTouchSelectionModifiers,
 } = await import('../src/terminal/client/mobile-helpers.ts')
 const { UrlExtractorDrawer } = await import('../src/terminal/client/UrlExtractorDrawer.tsx')
 const { TerminalViewport } = await import('../src/terminal/client/TerminalViewport.tsx')
@@ -2792,7 +2794,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('attachTouchInertiaScroll triggers 380ms long-press drag-selection (mousedown/mousemove/mouseup), vibrates 40ms, auto-copies selection, and cancels when moved >10px', TIMEOUT, async () => {
+  test('attachTouchInertiaScroll triggers 320ms long-press drag-selection (mousedown/mousemove/mouseup), vibrates 40ms, auto-copies selection without clearing it, suppresses ghost-click touchend, and cancels when moved >8px', TIMEOUT, async () => {
     ensureHappyDom({ react: React })
     const container = document.createElement('div')
     const screen = document.createElement('div')
@@ -2800,7 +2802,15 @@ describe('builtin:terminal client frontend', () => {
     container.appendChild(screen)
     document.body.appendChild(container)
 
-    const mouseEvents: Array<{ type: string; clientX: number; clientY: number; button: number; buttons: number }> = []
+    const mouseEvents: Array<{
+      type: string
+      clientX: number
+      clientY: number
+      button: number
+      buttons: number
+      shiftKey: boolean
+      altKey: boolean
+    }> = []
     for (const type of ['mousedown', 'mousemove', 'mouseup'] as const) {
       screen.addEventListener(type, (ev) => {
         const me = ev as MouseEvent
@@ -2810,6 +2820,8 @@ describe('builtin:terminal client frontend', () => {
           clientY: me.clientY,
           button: me.button,
           buttons: me.buttons,
+          shiftKey: me.shiftKey,
+          altKey: me.altKey,
         })
       })
     }
@@ -2827,6 +2839,7 @@ describe('builtin:terminal client frontend', () => {
     const copiedTexts: string[] = []
     const notifiedCopied: string[] = []
     let currentSelection = ''
+    let clearSelectionCalls = 0
 
     const detach = attachTouchInertiaScroll({
       container,
@@ -2834,7 +2847,11 @@ describe('builtin:terminal client frontend', () => {
       getTerm: () => ({
         hasSelection: () => currentSelection.length > 0,
         getSelection: () => currentSelection,
-      }),
+        clearSelection: () => {
+          clearSelectionCalls += 1
+          currentSelection = ''
+        },
+      } as unknown as import('../src/terminal/client/mobile-helpers.ts').XtermTouchSelectionTarget),
       copyImpl: async (text) => {
         copiedTexts.push(text)
         return true
@@ -2858,18 +2875,27 @@ describe('builtin:terminal client frontend', () => {
     }
 
     try {
-      assert.equal(LONG_PRESS_MS, 380)
+      assert.equal(LONG_PRESS_MS, 320)
+      assert.equal(MOVE_SLOP_PX, 8)
 
-      // 1. Moving > 10px before 380ms cancels long-press selection (zero mousedown)
+      // 1. Moving > 8px before 320ms cancels long-press selection (zero mousedown) & normal touchend is NOT prevented
       container.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 50, clientY: 50 }]))
-      container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 65, clientY: 50 }]))
-      await new Promise((r) => setTimeout(r, 410))
-      container.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 65, clientY: 50 }]))
+      container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 60, clientY: 50 }]))
+      await new Promise((r) => setTimeout(r, 350))
+      const cancelTapEnd = makeTouchEvent('touchend', [], [{ clientX: 60, clientY: 50 }])
+      container.dispatchEvent(cancelTapEnd)
       assert.equal(mouseEvents.length, 0)
+      assert.equal(cancelTapEnd.defaultPrevented, false)
 
-      // 2. Stationary hold >= 380ms -> mousedown (button 0, buttons 1) + vibrate(40) -> drag mousemove -> touchend mouseup + auto-copy
+      // 2. Normal quick tap does NOT call preventDefault() on touchend
+      container.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 40, clientY: 40 }]))
+      const normalTapEnd = makeTouchEvent('touchend', [], [{ clientX: 40, clientY: 40 }])
+      container.dispatchEvent(normalTapEnd)
+      assert.equal(normalTapEnd.defaultPrevented, false)
+
+      // 3. Stationary hold >= 320ms -> mousedown (button 0, buttons 1) + vibrate(40) -> drag mousemove -> touchend preventDefault + mouseup + auto-copy (selection kept!)
       container.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 100, clientY: 120 }]))
-      await new Promise((r) => setTimeout(r, 410))
+      await new Promise((r) => setTimeout(r, 350))
       assert.equal(vibrated[0], 40)
       assert.equal(mouseEvents.length, 1)
       assert.deepEqual(mouseEvents[0], {
@@ -2878,6 +2904,8 @@ describe('builtin:terminal client frontend', () => {
         clientY: 120,
         button: 0,
         buttons: 1,
+        shiftKey: false,
+        altKey: false,
       })
 
       const moveEv = makeTouchEvent('touchmove', [{ clientX: 180, clientY: 125 }])
@@ -2890,11 +2918,15 @@ describe('builtin:terminal client frontend', () => {
         clientY: 125,
         button: 0,
         buttons: 1,
+        shiftKey: false,
+        altKey: false,
       })
 
       currentSelection = 'selected-command-output'
-      container.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 180, clientY: 125 }]))
+      const selectEndEv = makeTouchEvent('touchend', [], [{ clientX: 180, clientY: 125 }])
+      container.dispatchEvent(selectEndEv)
       await Promise.resolve()
+      assert.equal(selectEndEv.defaultPrevented, true)
       assert.equal(mouseEvents.length, 3)
       assert.deepEqual(mouseEvents[2], {
         type: 'mouseup',
@@ -2902,13 +2934,423 @@ describe('builtin:terminal client frontend', () => {
         clientY: 125,
         button: 0,
         buttons: 0,
+        shiftKey: false,
+        altKey: false,
       })
       assert.deepEqual(copiedTexts, ['selected-command-output'])
       assert.deepEqual(notifiedCopied, ['selected-command-output'])
+      // Selection highlight MUST remain visible after touchend (never clearSelection)
+      assert.equal(clearSelectionCalls, 0)
+      assert.equal(currentSelection, 'selected-command-output')
     } finally {
       detach()
       Object.defineProperty(navigator, 'vibrate', { configurable: true, value: origVibrate })
       container.remove()
+    }
+  })
+
+  test('mobile TUI touch-selection captures touchmove before .xterm-screen, enforces force-selection modifiers, locks textarea before mousedown, dispatches deterministically on .xterm-screen, and deduplicates touch copy', TIMEOUT, async () => {
+    ensureHappyDom({ react: React })
+
+    const makeTouchEvent = (
+      type: string,
+      touches: Array<{ clientX: number; clientY: number }>,
+      changedTouches = touches,
+    ): TouchEvent => {
+      const ev = new Event(type, { bubbles: true, cancelable: true }) as unknown as TouchEvent
+      Object.defineProperty(ev, 'touches', {
+        value: touches.map((p) => ({ ...p, screenX: p.clientX, screenY: p.clientY })),
+      })
+      Object.defineProperty(ev, 'changedTouches', {
+        value: changedTouches.map((p) => ({ ...p, screenX: p.clientX, screenY: p.clientY })),
+      })
+      return ev
+    }
+
+    // 1. resolveTouchSelectionModifiers matches @xterm/xterm platform & mouse-reporting predicates
+    const modContainer = document.createElement('div')
+    const xtermRoot = document.createElement('div')
+    xtermRoot.className = 'terminal xterm'
+    modContainer.appendChild(xtermRoot)
+    document.body.appendChild(modContainer)
+
+    try {
+      // Normal shell (no .enable-mouse-events) -> neither modifier (avoids _handleIncrementalClick)
+      assert.deepEqual(resolveTouchSelectionModifiers(modContainer, 'iPhone'), {
+        shiftKey: false,
+        altKey: false,
+      })
+      assert.deepEqual(resolveTouchSelectionModifiers(modContainer, 'MacIntel'), {
+        shiftKey: false,
+        altKey: false,
+      })
+
+      // Mouse-reporting TUI (.xterm.enable-mouse-events) -> shiftKey on non-Mac, altKey on Mac
+      xtermRoot.classList.add('enable-mouse-events')
+      assert.deepEqual(resolveTouchSelectionModifiers(modContainer, 'iPhone'), {
+        shiftKey: true,
+        altKey: false,
+      })
+      assert.deepEqual(resolveTouchSelectionModifiers(modContainer, 'Linux armv8l'), {
+        shiftKey: true,
+        altKey: false,
+      })
+      assert.deepEqual(resolveTouchSelectionModifiers(modContainer, 'Win32'), {
+        shiftKey: true,
+        altKey: false,
+      })
+      assert.deepEqual(resolveTouchSelectionModifiers(modContainer, 'MacIntel'), {
+        shiftKey: false,
+        altKey: true,
+      })
+      assert.deepEqual(resolveTouchSelectionModifiers(modContainer, 'Macintosh'), {
+        shiftKey: false,
+        altKey: true,
+      })
+    } finally {
+      modContainer.remove()
+    }
+
+    // 2. XtermManager enables macOptionClickForcesSelection: true for iPadOS / MacIntel TUI selection
+    const { ctors, tracker } = createFakeXtermCtors()
+    const optMgr = new XtermManager({
+      leaseId: 'term-mac-opt-force',
+      fontSize: 13,
+      active: false,
+      ctors,
+    })
+    assert.equal(tracker.terminals[0]!.options['macOptionClickForcesSelection'], true)
+    optMgr.dispose()
+
+    // 3. Capture-phase touchmove stops child .xterm-screen touchmove scroll & wheel emission,
+    //    fires onSelectionActiveChange(true) BEFORE mousedown & (false) AFTER mouseup,
+    //    always dispatches directly on .xterm-screen even when pointer is outside container bounds,
+    //    and carries exact force-selection modifier across mousedown/mousemove/mouseup.
+    const container = document.createElement('div')
+    const xtermEl = document.createElement('div')
+    xtermEl.className = 'terminal xterm enable-mouse-events'
+    const screen = document.createElement('div')
+    screen.className = 'xterm-screen'
+    const helperTa = document.createElement('textarea')
+    helperTa.className = 'xterm-helper-textarea'
+    const keybarOutside = document.createElement('div')
+    keybarOutside.className = 'term-mobile-keybar'
+    xtermEl.appendChild(screen)
+    container.appendChild(xtermEl)
+    container.appendChild(helperTa)
+    document.body.appendChild(container)
+    document.body.appendChild(keybarOutside)
+
+    const origPlatformDesc = Object.getOwnPropertyDescriptor(navigator, 'platform')
+    const origElementFromPoint = document.elementFromPoint
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'iPhone' })
+    document.elementFromPoint = () => keybarOutside
+
+    let childScreenTouchMoves = 0
+    let wheelEvents = 0
+    let panStartCalls = 0
+    let panEndCalls = 0
+    let panDeltaCalls = 0
+    let syntheticWrappedCount = 0
+    const timeline: string[] = []
+    const capturedMouseEvents: Array<{
+      type: string
+      targetIsScreen: boolean
+      clientX: number
+      clientY: number
+      shiftKey: boolean
+      altKey: boolean
+      textareaLockedAtEvent: boolean
+    }> = []
+
+    // Child listener simulates @xterm/xterm's built-in `.xterm-screen` `touchmove -> viewport.handleTouchMove`
+    screen.addEventListener('touchmove', () => {
+      childScreenTouchMoves += 1
+    })
+    screen.addEventListener('wheel', () => {
+      wheelEvents += 1
+    })
+    for (const type of ['mousedown', 'mousemove', 'mouseup'] as const) {
+      screen.addEventListener(type, (ev) => {
+        const me = ev as MouseEvent
+        timeline.push(type)
+        capturedMouseEvents.push({
+          type,
+          targetIsScreen: ev.target === screen,
+          clientX: me.clientX,
+          clientY: me.clientY,
+          shiftKey: me.shiftKey,
+          altKey: me.altKey,
+          textareaLockedAtEvent: helperTa.readOnly && helperTa.inputMode === 'none',
+        })
+      })
+    }
+
+    const detach = attachTouchInertiaScroll({
+      container,
+      getWheelTarget: () => screen,
+      getTerm: () => ({
+        hasSelection: () => true,
+        getSelection: () => 'tui-line-selected',
+        textarea: helperTa,
+      }),
+      onSelectionActiveChange: (active) => {
+        timeline.push(`selection:${active}`)
+        if (active) {
+          helperTa.readOnly = true
+          helperTa.setAttribute('inputmode', 'none')
+          helperTa.inputMode = 'none'
+        } else {
+          helperTa.readOnly = false
+          helperTa.removeAttribute('inputmode')
+          helperTa.inputMode = 'text'
+        }
+      },
+      onSyntheticDispatch: (run) => {
+        syntheticWrappedCount += 1
+        run()
+      },
+      onPanStart: () => {
+        panStartCalls += 1
+      },
+      onPanEnd: () => {
+        panEndCalls += 1
+      },
+      onVerticalPanDelta: (dy) => {
+        panDeltaCalls += 1
+        return dy
+      },
+      copyImpl: async () => true,
+    })
+
+    try {
+      // 3a. touchstart alone MUST NOT eagerly call onPanStart; horizontal drag locks horizontal with ZERO wheel/pan
+      screen.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 50, clientY: 50 }]))
+      assert.equal(panStartCalls, 0)
+      screen.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 80, clientY: 52 }]))
+      assert.equal(panStartCalls, 0)
+      assert.equal(wheelEvents, 0)
+      screen.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 80, clientY: 52 }]))
+
+      // 3b. Long-press 320ms -> drag down past container bounds (y = 9999 onto keybarOutside):
+      //     capture-phase touchmove MUST block child .xterm-screen touchmove AND emit zero wheel/pan!
+      childScreenTouchMoves = 0
+      wheelEvents = 0
+      panDeltaCalls = 0
+      screen.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 100, clientY: 120 }]))
+      await new Promise((r) => setTimeout(r, 350))
+      assert.equal(container.classList.contains('term-touch-selecting'), true)
+
+      const dragDownEv = makeTouchEvent('touchmove', [{ clientX: 120, clientY: 9999 }])
+      screen.dispatchEvent(dragDownEv)
+      assert.equal(dragDownEv.defaultPrevented, true)
+      assert.equal(childScreenTouchMoves, 0)
+      assert.equal(wheelEvents, 0)
+      assert.equal(panDeltaCalls, 0)
+      assert.equal(panStartCalls, 0)
+
+      const endEv = makeTouchEvent('touchend', [], [{ clientX: 120, clientY: 9999 }])
+      screen.dispatchEvent(endEv)
+      assert.equal(endEv.defaultPrevented, true)
+      assert.equal(container.classList.contains('term-touch-selecting'), false)
+      assert.equal(helperTa.readOnly, false)
+
+      // Exact ordering: selection:true BEFORE mousedown, selection:false AFTER mouseup
+      assert.deepEqual(timeline, [
+        'selection:true',
+        'mousedown',
+        'mousemove',
+        'mouseup',
+        'selection:false',
+      ])
+      assert.equal(capturedMouseEvents.length, 3)
+      for (const me of capturedMouseEvents) {
+        assert.equal(me.targetIsScreen, true)
+        assert.equal(me.shiftKey, true)
+        assert.equal(me.altKey, false)
+        assert.equal(me.textareaLockedAtEvent, true)
+      }
+      assert.equal(capturedMouseEvents[1]!.clientY, 9999)
+      assert.equal(syntheticWrappedCount, 3)
+
+      // 3c. Normal vertical scroll drag locks vertical, captures before child .xterm-screen, lazily starts pan, and emits wheel
+      childScreenTouchMoves = 0
+      wheelEvents = 0
+      screen.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 100, clientY: 200 }]))
+      assert.equal(panStartCalls, 0)
+      screen.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 100, clientY: 160 }]))
+      assert.equal(panStartCalls, 1)
+      assert.equal(childScreenTouchMoves, 0)
+      assert.ok(wheelEvents >= 1)
+      screen.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 100, clientY: 160 }]))
+      assert.equal(panEndCalls, 1)
+    } finally {
+      detach()
+      if (origPlatformDesc) {
+        Object.defineProperty(navigator, 'platform', origPlatformDesc)
+      } else {
+        Object.defineProperty(navigator, 'platform', { configurable: true, value: '' })
+      }
+      document.elementFromPoint = origElementFromPoint
+      container.remove()
+      keybarOutside.remove()
+    }
+
+    // 4. attachCopyOnSelect ignores PointerEvent with pointerType === 'touch' while still auto-copying mouse drag
+    if (typeof PointerEvent !== 'undefined') {
+      const copyContainer = document.createElement('div')
+      document.body.appendChild(copyContainer)
+      const copied: string[] = []
+      const fakeTerm = {
+        hasSelection: () => true,
+        getSelection: () => 'copied-once-only',
+      }
+      const detachCopy = attachCopyOnSelect({
+        container: copyContainer,
+        getTerminal: () => fakeTerm as never,
+        isEnabled: () => true,
+        copyImpl: async (txt) => {
+          copied.push(txt)
+          return true
+        },
+      })
+      try {
+        // Touch pointer drag -> MUST be ignored (mobile-helpers owns touch copy)
+        copyContainer.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            pointerType: 'touch',
+            clientX: 10,
+            clientY: 10,
+            button: 0,
+          }),
+        )
+        copyContainer.dispatchEvent(
+          new PointerEvent('pointerup', {
+            pointerType: 'touch',
+            clientX: 80,
+            clientY: 40,
+            button: 0,
+          }),
+        )
+        await Promise.resolve()
+        assert.equal(copied.length, 0)
+
+        // Mouse pointer drag -> MUST auto-copy
+        copyContainer.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            pointerType: 'mouse',
+            clientX: 10,
+            clientY: 10,
+            button: 0,
+          }),
+        )
+        copyContainer.dispatchEvent(
+          new PointerEvent('pointerup', {
+            pointerType: 'mouse',
+            clientX: 80,
+            clientY: 40,
+            button: 0,
+          }),
+        )
+        await Promise.resolve()
+        assert.deepEqual(copied, ['copied-once-only'])
+      } finally {
+        detachCopy()
+        copyContainer.remove()
+      }
+    }
+
+    // 5. TerminalViewport integration: long-press synchronously locks textarea BEFORE mousedown,
+    //    renders floating selection hint pill + .term-touch-selecting class, blocks click focus,
+    //    and restores textarea lock on touchend.
+    const vpSockets: FakeWebSocket[] = []
+    const vpSetup = createFakeXtermCtors()
+    const vpHarness = createHarness({ locale: 'zh-CN', theme: 'dark' })
+    const vpTerminal = {
+      id: 'term-touch-select-vp',
+      nodeId: 'local',
+      cwd: '/workspace/app',
+      title: 'tui @ mobile',
+      presetId: 'shell',
+      generation: 1,
+      createdAt: 1000,
+      desiredState: 'open' as const,
+      processState: 'running' as const,
+      agentSignal: {
+        kind: 'unknown' as const,
+        source: 'none' as const,
+        confidence: 'low' as const,
+        updatedAt: 0,
+      },
+      unreadAttention: false,
+      attachedClients: 1,
+      nodeOnline: true,
+    }
+    const mountedVp = await mountInHost(
+      React.createElement(TerminalViewport, {
+        terminal: vpTerminal,
+        active: true,
+        wsOptionsOverride: {
+          requestTicket: async () => 'tkt-touch-vp',
+          webSocketFactory: (url) => {
+            const ws = new FakeWebSocket(url)
+            vpSockets.push(ws)
+            return ws
+          },
+        },
+        xtermCtors: vpSetup.ctors,
+      }),
+      vpHarness,
+    )
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+      const liveTerm = vpSetup.tracker.terminals[vpSetup.tracker.terminals.length - 1]!
+      const helper = liveTerm.textarea!
+      const xtermHost = mountedVp.container.querySelector(
+        '[data-testid="terminal-xterm-container"]',
+      ) as HTMLElement
+      const screenEl = xtermHost.querySelector('.xterm-screen') as HTMLElement
+
+      let lockedWhenMousedownFired = false
+      screenEl.addEventListener('mousedown', () => {
+        lockedWhenMousedownFired = helper.readOnly && helper.inputMode === 'none'
+      })
+
+      await act(async () => {
+        screenEl.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 60, clientY: 60 }]))
+        await new Promise((r) => setTimeout(r, 350))
+      })
+
+      assert.equal(lockedWhenMousedownFired, true)
+      assert.equal(xtermHost.classList.contains('term-touch-selecting'), true)
+      const hintPill = mountedVp.container.querySelector(
+        '[data-testid="terminal-touch-selecting-indicator"]',
+      )
+      assert.ok(hintPill !== null)
+      assert.ok((hintPill.textContent ?? '').includes('拖动划选，松手自动复制'))
+
+      // Clicking container mid-selection MUST NOT call xterm focus()
+      const focusBefore = liveTerm.focusCount
+      await act(async () => {
+        xtermHost.click()
+      })
+      assert.equal(liveTerm.focusCount, focusBefore)
+
+      // Lifting finger ends touch-selection, hides hint pill, and restores textarea unlock
+      await act(async () => {
+        screenEl.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 120, clientY: 160 }]))
+      })
+      assert.equal(xtermHost.classList.contains('term-touch-selecting'), false)
+      assert.ok(
+        mountedVp.container.querySelector('[data-testid="terminal-touch-selecting-indicator"]') ===
+          null,
+      )
+      assert.equal(helper.readOnly, false)
+      assert.equal(helper.inputMode, 'text')
+    } finally {
+      await mountedVp.unmount()
     }
   })
 

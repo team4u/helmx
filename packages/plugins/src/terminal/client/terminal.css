@@ -282,6 +282,20 @@
   bottom: auto;
 }
 
+.term-xterm-container.term-touch-selecting {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.term-xterm-container.term-touch-selecting::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: var(--z-floating, 30);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
 .term-canvas-host .xterm .xterm-viewport {
   background: #1e1e1e;
   background-color: #1e1e1e;
