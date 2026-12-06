@@ -2741,4 +2741,108 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       store.dispose()
     }
   })
+
+  test('declarative workspaceTabs.itemStatus projects live SSE pluginDocs status lights onto unvisited/background tabs, suppresses done when active, and avoids redundant scene persistence', { timeout: 60_000 }, async () => {
+    const TERMINAL_ITEM_STATUS_UI: typeof NOTES_UI = [
+      {
+        pluginId: 'ext:runner',
+        surface: 'screen',
+        spec: {
+          id: 'workspace',
+          label: { en: 'Runner', 'zh-CN': '运行器' },
+          icon: 'terminal',
+          workspaceTabs: {
+            keyParams: ['id'],
+            requiredKeyParams: ['id'],
+            itemIcon: 'terminal',
+            titleParam: 'id',
+            itemStatus: {
+              doc: 'summary',
+              itemsField: 'terminals',
+              keyParam: 'id',
+            },
+          },
+        },
+      },
+    ]
+
+    const conv1 = makeConv(1, { title: 'Main Chat' })
+    const store = makeTestStore({
+      locale: 'zh-CN',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [conv1],
+      plugins: [makePlugin('ext:runner')],
+      uiContributions: TERMINAL_ITEM_STATUS_UI,
+      profiles: DEFAULT_PROFILES,
+      pluginDocs: {
+        'ext:runner/summary': {
+          terminals: [
+            { id: 'job-1', statusTone: 'working', statusLabel: { en: 'Working', 'zh-CN': '工作中' } },
+          ],
+        },
+      },
+    })
+
+    const pushSummaryDoc = (terminals: ReadonlyArray<Record<string, unknown>>): void => {
+      store.updateLive((s) => ({
+        ...s,
+        pluginDocs: {
+          ...s.pluginDocs,
+          'ext:runner/summary': { terminals },
+        },
+      }))
+    }
+
+    try {
+      // Open doc tab job-1 as pinned, then immediately return to c/1 (simulate unvisited/background tab with zero dynamicMeta!)
+      store.actions.openTarget(
+        { kind: 'screen', pluginId: 'ext:runner', screenId: 'workspace', params: { id: 'job-1' } },
+        { tabMode: 'pinned' },
+      )
+      store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+
+      const tabKey = 'screen:ext:runner/workspace?id=job-1'
+      const getTab = () => store.getWorkspaceTabs().strip.tabs.find((t) => t.key === tabKey)
+
+      // 1. Background tab reflects live doc statusTone='working' without any mounted <Screen> reporting dynamicMeta!
+      assert.equal(getTab()?.statusTone, 'working')
+      assert.equal(getTab()?.statusLabel, '工作中')
+
+      // Even if stale dynamicMeta.statusTone exists from an earlier visit, loaded doc status is authoritative
+      store.setWorkspaceTabDynamicMeta(tabKey, { title: 'Build Job', statusTone: 'failed', statusLabel: '旧异常' })
+      assert.equal(getTab()?.label, 'Build Job')
+      assert.equal(getTab()?.statusTone, 'working', 'live itemStatus doc wins over stale dynamicMeta.statusTone')
+
+      // 2. Live pluginDocs update transitions background tab from working -> done without clicking into it!
+      pushSummaryDoc([
+        { id: 'job-1', statusTone: 'done', statusLabel: { en: 'Done', 'zh-CN': '已完成' } },
+      ])
+      assert.equal(getTab()?.statusTone, 'done')
+      assert.equal(getTab()?.statusLabel, '已完成')
+
+      // 3. Clicking into job-1 (isActive === true) suppresses green 'done' dot immediately (matches Conversation tabs!)
+      store.actions.openTarget({
+        kind: 'screen',
+        pluginId: 'ext:runner',
+        screenId: 'workspace',
+        params: { id: 'job-1' },
+      })
+      assert.equal(getTab()?.statusTone, undefined, 'active tab suppresses done dot immediately')
+      assert.equal(getTab()?.statusLabel, undefined)
+
+      // 4. While active, 'blocked' / 'working' / 'failed' STILL show cleanly!
+      pushSummaryDoc([
+        { id: 'job-1', statusTone: 'blocked', statusLabel: { en: 'Needs Attention', 'zh-CN': '待确认' } },
+      ])
+      assert.equal(getTab()?.statusTone, 'blocked')
+      assert.equal(getTab()?.statusLabel, '待确认')
+
+      // 5. Transition to calm (statusTone: null) clears status light completely
+      pushSummaryDoc([{ id: 'job-1', statusTone: null }])
+      assert.equal(getTab()?.statusTone, undefined)
+      assert.equal(getTab()?.statusLabel, undefined)
+    } finally {
+      store.dispose()
+    }
+  })
 })

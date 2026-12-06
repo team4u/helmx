@@ -1230,10 +1230,13 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     )
   })
 
-  it('projects lightweight summary doc with ONLY 3 badge scalars + 5 discrete fields per terminal (zero ms timestamps)', TEST_TIMEOUT, () => {
+  it('projects lightweight summary doc with discrete statusTone/statusLabel per terminal (zero ms timestamps)', TEST_TIMEOUT, () => {
     const s1 = projectTerminalSummary([
       { id: 't1', processState: 'running', signalKind: 'needs_attention', unreadAttention: false, attachedClients: 1 },
       { id: 't2', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 },
+      { id: 't3', processState: 'running', signalKind: 'idle_hint', unreadAttention: false, attachedClients: 0 },
+      { id: 't4', processState: 'offline', signalKind: 'unknown', unreadAttention: false, attachedClients: 0 },
+      { id: 't5', processState: 'error', signalKind: 'unknown', unreadAttention: false, attachedClients: 0 },
     ])
     assert.equal(s1.attentionCount, 1)
     assert.equal(s1.attentionTone, 'warn')
@@ -1244,16 +1247,29 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
       'id',
       'processState',
       'signalKind',
+      'statusLabel',
+      'statusTone',
       'unreadAttention',
     ])
+    assert.equal(s1.terminals[0]!.statusTone, 'blocked')
+    assert.equal(s1.terminals[1]!.statusTone, 'working')
+    assert.equal(s1.terminals[2]!.statusTone, null)
+    assert.equal(s1.terminals[2]!.statusLabel, undefined)
+    assert.equal(s1.terminals[3]!.statusTone, 'idle')
+    assert.equal(s1.terminals[4]!.statusTone, 'failed')
 
-    // Unread exit / idle without needs_attention -> ok tone
+    // Unread exit / idle without needs_attention -> ok tone + done/failed statusTone
     const s2 = projectTerminalSummary([
-      { id: 't1', processState: 'exited', signalKind: 'unknown', unreadAttention: true, attachedClients: 0 },
+      { id: 't1', processState: 'exited', signalKind: 'unknown', unreadAttention: true, attachedClients: 0, exitCode: 0 },
+      { id: 't2', processState: 'exited', signalKind: 'unknown', unreadAttention: false, attachedClients: 0, exitCode: 0 },
+      { id: 't3', processState: 'exited', signalKind: 'unknown', unreadAttention: true, attachedClients: 0, exitCode: 1 },
     ])
-    assert.equal(s2.attentionCount, 1)
+    assert.equal(s2.attentionCount, 2)
     assert.equal(s2.attentionTone, 'ok')
     assert.equal(s2.hasWorking, false)
+    assert.equal(s2.terminals[0]!.statusTone, 'done')
+    assert.equal(s2.terminals[1]!.statusTone, null)
+    assert.equal(s2.terminals[2]!.statusTone, 'failed')
 
     // Only working -> attentionCount 0, hasWorking true
     const s3 = projectTerminalSummary([
@@ -1262,6 +1278,7 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     assert.equal(s3.attentionCount, 0)
     assert.equal(s3.attentionTone, 'accent')
     assert.equal(s3.hasWorking, true)
+    assert.equal(s3.terminals[0]!.statusTone, 'working')
 
     assert.equal(areTerminalSummariesEqual(s1, structuredClone(s1)), true)
     assert.equal(areTerminalSummariesEqual(s1, s2), false)

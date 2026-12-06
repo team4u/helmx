@@ -2389,13 +2389,9 @@ describe('builtin:terminal client frontend', () => {
     )
 
     try {
-      // 1. Strongly-typed Screen tabStatusTone & tabStatusLabel pushed to host tab
-      assert.ok(tabMetaUpdates.some((m) => m.statusTone === 'blocked'))
-      assert.ok(
-        tabMetaUpdates.some(
-          (m) => typeof m.statusLabel === 'string' && m.statusLabel.includes('Needs Attention'),
-        ),
-      )
+      // 1. Dynamic tabTitle / tabIcon / tabTooltip pushed to host tab (status lights are projected declaratively via workspaceTabs.itemStatus)
+      assert.ok(tabMetaUpdates.some((m) => m.title === 'agy · helmx'))
+      assert.ok(tabMetaUpdates.every((m) => m.statusTone === undefined))
 
       // 2. Single unified topbar: ZERO `.term-viewport-bar` and ZERO `node · cwd` inside `.pane-actions`
       assert.ok(mounted.container.querySelector('.term-viewport-bar') === null)
@@ -4796,5 +4792,98 @@ describe('builtin:terminal client frontend', () => {
     } finally {
       await mounted.unmount()
     }
+  })
+
+  test('synthesizeTerminalList prefers live SSE summary discrete status over stale runtimeById snapshots', TIMEOUT, async () => {
+    const { synthesizeTerminalList } = await import('../src/terminal/client/types.ts')
+    const sessions = [
+      {
+        id: 'term-a',
+        nodeId: 'local',
+        cwd: '/repo',
+        title: 'Claude Work',
+        presetId: 'claude',
+        generation: 1,
+        createdAt: 1000,
+        desiredState: 'open' as const,
+      },
+    ]
+    const staleRuntimeById = new Map([
+      [
+        'term-a',
+        {
+          id: 'term-a',
+          processState: 'running' as const,
+          foregroundCommand: 'claude',
+          cols: 120,
+          rows: 40,
+          attachedClients: 1,
+          unreadAttention: false,
+          agentSignal: {
+            kind: 'working' as const,
+            source: 'tmux_meta' as const,
+            confidence: 'medium' as const,
+            summary: 'Running tools',
+            updatedAt: 2000,
+          },
+        },
+      ],
+    ])
+
+    // 1. Live summary still matches runtime kind ('working'): keeps rich runtime summary & cols/rows
+    const liveWorking = new Map([
+      [
+        'term-a',
+        {
+          id: 'term-a',
+          processState: 'running' as const,
+          signalKind: 'working' as const,
+          unreadAttention: false,
+          attachedClients: 0,
+        },
+      ],
+    ])
+    const list1 = synthesizeTerminalList(sessions, liveWorking, staleRuntimeById, undefined)
+    assert.equal(list1[0]!.agentSignal.kind, 'working')
+    assert.equal(list1[0]!.agentSignal.summary, 'Running tools')
+    assert.equal(list1[0]!.attachedClients, 0, 'summary attachedClients wins over stale runtime')
+    assert.equal(list1[0]!.cols, 120)
+
+    // 2. Background transition in live summary ('working' -> 'idle_hint' + unreadAttention: true):
+    // MUST override stale runtimeById immediately so sidebar/overview status lights stay live!
+    const liveDone = new Map([
+      [
+        'term-a',
+        {
+          id: 'term-a',
+          processState: 'running' as const,
+          signalKind: 'idle_hint' as const,
+          unreadAttention: true,
+          attachedClients: 0,
+        },
+      ],
+    ])
+    const list2 = synthesizeTerminalList(sessions, liveDone, staleRuntimeById, undefined)
+    assert.equal(list2[0]!.agentSignal.kind, 'idle_hint')
+    assert.equal(list2[0]!.agentSignal.summary, undefined, 'stale working summary cleared on kind change')
+    assert.equal(list2[0]!.unreadAttention, true)
+    assert.equal(list2[0]!.foregroundCommand, 'claude', 'non-discrete runtime metadata preserved')
+
+    // 3. Process exits in background summary while runtimeById still says 'running'
+    const liveExited = new Map([
+      [
+        'term-a',
+        {
+          id: 'term-a',
+          processState: 'exited' as const,
+          signalKind: 'unknown' as const,
+          unreadAttention: true,
+          attachedClients: 0,
+        },
+      ],
+    ])
+    const list3 = synthesizeTerminalList(sessions, liveExited, staleRuntimeById, undefined)
+    assert.equal(list3[0]!.processState, 'exited')
+    assert.equal(list3[0]!.unreadAttention, true)
   })
 })

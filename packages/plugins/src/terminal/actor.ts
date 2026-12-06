@@ -1858,21 +1858,33 @@ export class TerminalActor {
    * Event-driven throttled screen inspection:
    * runs ONLY when `%output` has arrived (throttled ~500ms during continuous
    * output + one final capture ~800ms after output settles; zero polling when quiet).
+   * On legacy `tmux 3.0/3.1` lacking `refresh-client -B` subscriptions, the settle
+   * callback also refreshes pane metadata so foreground/agent/exit transitions are
+   * detected in the background without attached clients.
    */
   #scheduleThrottledScreenInspect(): void {
-    if (!this.#shouldInspectScreen()) return
-    this.#outputDirtyForInspect = true
+    const canInspect = this.#shouldInspectScreen()
+    const needsMetadataSettleFallback =
+      !this.#capabilities.supportsSubscription &&
+      !this.#disposed &&
+      this.#pipe !== undefined &&
+      this.#stateMachine.snapshot.processState === 'running'
+    if (!canInspect && !needsMetadataSettleFallback) return
 
-    if (this.#screenInspectThrottleTimer === undefined && !this.#screenInspectInFlight) {
-      const elapsed = this.#now() - this.#lastScreenInspectAt
-      const delay = elapsed >= SCREEN_INSPECT_THROTTLE_MS ? 20 : SCREEN_INSPECT_THROTTLE_MS - elapsed
-      this.#screenInspectThrottleTimer = setTimeout(() => {
-        this.#screenInspectThrottleTimer = undefined
-        if (this.#outputDirtyForInspect && this.#shouldInspectScreen()) {
-          void this.#inspectScreen().catch(() => undefined)
-        }
-      }, delay)
-      this.#screenInspectThrottleTimer.unref?.()
+    if (canInspect) {
+      this.#outputDirtyForInspect = true
+
+      if (this.#screenInspectThrottleTimer === undefined && !this.#screenInspectInFlight) {
+        const elapsed = this.#now() - this.#lastScreenInspectAt
+        const delay = elapsed >= SCREEN_INSPECT_THROTTLE_MS ? 20 : SCREEN_INSPECT_THROTTLE_MS - elapsed
+        this.#screenInspectThrottleTimer = setTimeout(() => {
+          this.#screenInspectThrottleTimer = undefined
+          if (this.#outputDirtyForInspect && this.#shouldInspectScreen()) {
+            void this.#inspectScreen().catch(() => undefined)
+          }
+        }, delay)
+        this.#screenInspectThrottleTimer.unref?.()
+      }
     }
 
     if (this.#screenInspectSettleTimer !== undefined) {
@@ -1880,6 +1892,11 @@ export class TerminalActor {
     }
     this.#screenInspectSettleTimer = setTimeout(() => {
       this.#screenInspectSettleTimer = undefined
+      if (this.#disposed || this.#pipe === undefined) return
+      if (!this.#capabilities.supportsSubscription) {
+        void this.refreshMetadata().catch(() => undefined)
+        return
+      }
       if (this.#shouldInspectScreen()) {
         void this.#inspectScreen().catch(() => undefined)
       }
@@ -3735,6 +3752,7 @@ export class TerminalManager {
             signalKind: rt.agentSignal.kind,
             unreadAttention: rt.unreadAttention,
             attachedClients: rt.attachedClients,
+            ...(rt.exitCode !== undefined ? { exitCode: rt.exitCode } : {}),
           }
         }
         const node = this.#provider.getNodeInfo(session.nodeId)

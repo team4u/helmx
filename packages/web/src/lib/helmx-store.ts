@@ -245,6 +245,10 @@ export class HelmxExternalStore {
       getConversationBackgroundSlice: this.getConversationBackgroundSlice,
       getPlugins: this.getPlugins,
       getGroupedUi: this.getGroupedUi,
+      getPluginDocsMap: this.getPluginDocsMap,
+      ensurePluginDoc: (pluginId, docName) => {
+        void this.requestActions.ensurePluginDoc(pluginId, docName)
+      },
       getProfilesSlice: this.getProfilesSlice,
       getLocale: this.getLocale,
       openTarget: (target, opts) => this.navActions.openTarget(target, opts),

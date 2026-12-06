@@ -10,7 +10,6 @@ import {
   type HelmxIconName,
   type HelmxLocale,
   type LocalizedText,
-  type ScreenProps as UiScreenProps,
   type StatusLightTone,
 } from '@helmx/ui'
 import type { HostNodesSlice, NodeInfo, PluginSummary } from '@helmx/protocol/browser'
@@ -735,12 +734,15 @@ export function synthesizeTerminalList(
       const nodeOnline = runtime?.nodeOnline ?? (node !== undefined ? node.online : session.nodeId === 'local')
       const processState: TerminalProcessState = !nodeOnline
         ? 'offline'
-        : (runtime?.processState ?? summary?.processState ?? 'running')
+        : (summary?.processState ?? runtime?.processState ?? 'running')
       const signalKind: TerminalAgentSignalKind =
-        runtime?.agentSignal?.kind ?? summary?.signalKind ?? 'unknown'
-      const agentSignal: TerminalAgentSignal = runtime?.agentSignal ?? defaultAgentSignal(signalKind)
-      const unreadAttention = runtime?.unreadAttention ?? summary?.unreadAttention ?? false
-      const attachedClients = runtime?.attachedClients ?? summary?.attachedClients ?? 0
+        summary?.signalKind ?? runtime?.agentSignal?.kind ?? 'unknown'
+      const agentSignal: TerminalAgentSignal =
+        runtime?.agentSignal !== undefined && runtime.agentSignal.kind === signalKind
+          ? runtime.agentSignal
+          : defaultAgentSignal(signalKind)
+      const unreadAttention = summary?.unreadAttention ?? runtime?.unreadAttention ?? false
+      const attachedClients = summary?.attachedClients ?? runtime?.attachedClients ?? 0
 
       return {
         ...session,
@@ -892,19 +894,6 @@ export function resolveTerminalStatusPresentation(
   return {
     tone: null,
     tooltip: item.foregroundCommand ? `${idleLabel} · ${item.foregroundCommand}` : idleLabel,
-  }
-}
-
-/**
- * Prepares strongly-typed host workspace tab status metadata props for `<Screen>`.
- */
-export function buildTerminalTabMetaProps(
-  tone: StatusLightTone | null,
-  label: string | undefined,
-): Pick<UiScreenProps, 'tabStatusTone' | 'tabStatusLabel'> {
-  return {
-    tabStatusTone: tone,
-    ...(label !== undefined && label !== '' ? { tabStatusLabel: label } : {}),
   }
 }
 

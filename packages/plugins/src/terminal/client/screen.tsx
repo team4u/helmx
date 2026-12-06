@@ -56,7 +56,6 @@ import {
   TERMINAL_SUMMARY_DOC,
   buildChangesSplitTarget,
   buildTerminalScreenTarget,
-  buildTerminalTabMetaProps,
   formatErrorMessage,
   isPluginActive,
   parsePersistedCollapsedNodes,
@@ -660,10 +659,6 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   )
 
   const isMultiDocTerminalTab = tabHost.multiDocHosted && paramId !== ''
-  const activeStatus = useMemo(
-    () => (activeTerminal ? resolveTerminalStatusPresentation(activeTerminal, locale) : null),
-    [activeTerminal, locale],
-  )
   const tabStripItems = useMemo<TabStripItem[]>(() => {
     if (tabHost.multiDocHosted) return []
     return terminals.map((item) => {
@@ -841,16 +836,6 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       tabTooltip={
         isMultiDocTerminalTab && activeTerminal
           ? `${activeTerminal.nodeId} · ${activeTerminal.cwd}`
-          : undefined
-      }
-      tabStatusTone={
-        isMultiDocTerminalTab
-          ? buildTerminalTabMetaProps(activeStatus?.tone ?? null, activeStatus?.tooltip).tabStatusTone
-          : undefined
-      }
-      tabStatusLabel={
-        isMultiDocTerminalTab
-          ? buildTerminalTabMetaProps(activeStatus?.tone ?? null, activeStatus?.tooltip).tabStatusLabel
           : undefined
       }
       actions={topbarActions}

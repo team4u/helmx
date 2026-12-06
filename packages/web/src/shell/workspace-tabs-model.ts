@@ -29,6 +29,7 @@ import {
   type TabStripState,
 } from '@helmx/ui'
 import {
+  WORKSPACE_TAB_STATUS_TONES,
   resolveLocalizedText,
   type ConversationSummary,
   type HelmxLocale,
@@ -115,6 +116,8 @@ export interface WorkspaceTabsCatalog {
   pluginsLoaded: boolean
   groupedUi: Pick<GroupedUiSpecs, 'screens' | 'sidebarItems'> &
     Partial<Pick<GroupedUiSpecs, 'workbenchPanels'>>
+  /** Optional live plugin public docs map (`${pluginId}/${docName}` -> value) for declarative `workspaceTabs.itemStatus`. */
+  pluginDocs?: Readonly<Record<string, unknown>>
   profiles: ReadonlyArray<Profile>
   locale: HelmxLocale
   t: WebMessageTranslator
@@ -455,6 +458,158 @@ function resolveAgentProfileLabel(profileId: string, catalog: WorkspaceTabsCatal
   return profile?.name?.trim() || profileId
 }
 
+const VALID_WORKSPACE_TAB_STATUS_TONES: ReadonlySet<string> = new Set<string>(
+  WORKSPACE_TAB_STATUS_TONES,
+)
+
+/** Collect all `${pluginId}/${doc}` keys declared via `screen.workspaceTabs.itemStatus`. */
+export function collectScreenItemStatusDocKeys(
+  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+): Set<string> {
+  const keys = new Set<string>()
+  for (const entry of screens) {
+    const doc = entry.spec.workspaceTabs?.itemStatus?.doc
+    if (doc !== undefined && doc !== '') {
+      keys.add(`${entry.pluginId}/${doc}`)
+    }
+  }
+  return keys
+}
+
+/** Collect unloaded `{ pluginId, doc }` pairs referenced by currently open document tabs with `workspaceTabs.itemStatus`. */
+export function collectMissingWorkspaceTabStatusDocs(
+  tabs: ReadonlyArray<TabStripItem>,
+  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+  pluginDocs: Readonly<Record<string, unknown>> | undefined,
+): Array<{ pluginId: string; doc: string }> {
+  if (tabs.length === 0 || screens.length === 0) return []
+  const screenByCoord = new Map<string, QualifiedUiSpec<ScreenSpec>>()
+  for (const entry of screens) {
+    if (entry.spec.workspaceTabs?.itemStatus !== undefined) {
+      screenByCoord.set(`${entry.pluginId}/${entry.spec.id}`, entry)
+    }
+  }
+  if (screenByCoord.size === 0) return []
+  const seen = new Set<string>()
+  const missing: Array<{ pluginId: string; doc: string }> = []
+  for (const tab of tabs) {
+    if (!tab.key.startsWith('screen:')) continue
+    const parsed = parseScreenTabKey(tab.key)
+    if (parsed === null || parsed.params === undefined || Object.keys(parsed.params).length === 0) {
+      continue
+    }
+    const matched = screenByCoord.get(`${parsed.pluginId}/${parsed.screenId}`)
+    const doc = matched?.spec.workspaceTabs?.itemStatus?.doc
+    if (matched === undefined || doc === undefined) continue
+    const docKey = `${matched.pluginId}/${doc}`
+    if (seen.has(docKey)) continue
+    seen.add(docKey)
+    if (pluginDocs === undefined || !Object.hasOwn(pluginDocs, docKey)) {
+      missing.push({ pluginId: matched.pluginId, doc })
+    }
+  }
+  return missing
+}
+
+/**
+ * Whether `next` changed any persisted workspace-scene field compared to `prev`
+ * (ignoring ephemeral UI-only fields like `statusTone`, `statusLabel`, `dirty`, `icon`, `title`).
+ */
+export function hasPersistedWorkspaceTabsChanged(
+  prev: WorkspaceTabsControllerState,
+  next: WorkspaceTabsControllerState,
+): boolean {
+  if (prev === next) return false
+  if (
+    prev.strip.activeKey !== next.strip.activeKey ||
+    prev.strip.tabs.length !== next.strip.tabs.length ||
+    prev.strip.mru.length !== next.strip.mru.length ||
+    prev.recentlyClosed !== next.recentlyClosed ||
+    prev.persistedLabels !== next.persistedLabels ||
+    prev.targetByKey !== next.targetByKey
+  ) {
+    return true
+  }
+  for (let i = 0; i < prev.strip.mru.length; i += 1) {
+    if (prev.strip.mru[i] !== next.strip.mru[i]) return true
+  }
+  for (let i = 0; i < prev.strip.tabs.length; i += 1) {
+    const a = prev.strip.tabs[i]!
+    const b = next.strip.tabs[i]!
+    if (
+      a.key !== b.key ||
+      a.label !== b.label ||
+      a.preview !== b.preview ||
+      a.fixed !== b.fixed
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function resolveScreenTabDocStatus(
+  pluginId: string,
+  wsSpec: ScreenWorkspaceTabsSpec | undefined,
+  params: Readonly<Record<string, string>> | undefined,
+  pluginDocs: Readonly<Record<string, unknown>> | undefined,
+  locale: HelmxLocale,
+  isActive: boolean,
+): { hasDoc: boolean; statusTone?: StatusLightTone; statusLabel?: string } {
+  if (wsSpec === undefined) return { hasDoc: false }
+  const itemStatus = wsSpec.itemStatus
+  if (itemStatus === undefined || params === undefined || pluginDocs === undefined) {
+    return { hasDoc: false }
+  }
+  const docKey = `${pluginId}/${itemStatus.doc}`
+  if (!Object.hasOwn(pluginDocs, docKey)) {
+    return { hasDoc: false }
+  }
+  const rawDoc = pluginDocs[docKey]
+  if (rawDoc === null || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) {
+    return { hasDoc: true }
+  }
+  const itemsField = itemStatus.itemsField ?? 'items'
+  const rawItems = (rawDoc as Record<string, unknown>)[itemsField]
+  if (!Array.isArray(rawItems)) {
+    return { hasDoc: true }
+  }
+  const matchKey = itemStatus.keyParam ?? wsSpec.keyParams[0]
+  const matchValue = matchKey !== undefined ? params[matchKey] : undefined
+  if (matchValue === undefined || matchValue === '') {
+    return { hasDoc: true }
+  }
+  for (const entry of rawItems) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const record = entry as Record<string, unknown>
+    const rawId = record['id']
+    const idStr =
+      typeof rawId === 'string' ? rawId : typeof rawId === 'number' ? String(rawId) : ''
+    if (idStr !== matchValue) continue
+    const rawTone = record['statusTone']
+    if (typeof rawTone !== 'string' || !VALID_WORKSPACE_TAB_STATUS_TONES.has(rawTone)) {
+      return { hasDoc: true }
+    }
+    const tone = rawTone as StatusLightTone
+    // Align with Conversation tabs (`showDone: conv.unread && !isActive`):
+    // suppress the green `done` dot while the user is actively viewing this tab.
+    if (isActive && tone === 'done') {
+      return { hasDoc: true }
+    }
+    const rawLabel = record['statusLabel']
+    const resolvedLabel =
+      rawLabel !== undefined
+        ? resolveLocalizedText(rawLabel as LocalizedText, locale).trim()
+        : ''
+    return {
+      hasDoc: true,
+      statusTone: tone,
+      ...(resolvedLabel !== '' ? { statusLabel: resolvedLabel } : {}),
+    }
+  }
+  return { hasDoc: true }
+}
+
 /** Build display metadata (`label`, `icon`, `statusTone`, `statusLabel`, `title`, `dirty`) for a canonical tab key. */
 export function buildWorkspaceTabItem(
   key: string,
@@ -545,13 +700,26 @@ export function buildWorkspaceTabItem(
       (matched?.spec.icon?.trim() || 'layout-grid')
     ) as HelmxIconName
     const tooltip = dynamicMeta?.tooltip?.trim() || label
-    const statusTone =
-      dynamicMeta?.statusTone !== undefined && dynamicMeta.statusTone !== null
+    const docStatus = isDocTab
+      ? resolveScreenTabDocStatus(
+          pluginId,
+          wsSpec,
+          parsed?.params,
+          catalog.pluginDocs,
+          catalog.locale,
+          isActive,
+        )
+      : { hasDoc: false }
+    const statusTone = docStatus.hasDoc
+      ? docStatus.statusTone
+      : dynamicMeta?.statusTone !== undefined && dynamicMeta.statusTone !== null
         ? dynamicMeta.statusTone
         : undefined
-    const trimmedStatusLabel = dynamicMeta?.statusLabel?.trim() || ''
+    const rawStatusLabel = docStatus.hasDoc
+      ? (docStatus.statusLabel ?? '')
+      : (dynamicMeta?.statusLabel?.trim() || '')
     const statusLabel =
-      statusTone !== undefined && trimmedStatusLabel !== '' ? trimmedStatusLabel : undefined
+      statusTone !== undefined && rawStatusLabel !== '' ? rawStatusLabel : undefined
     return {
       key,
       label,

@@ -623,5 +623,85 @@ test('screen: workspaceTabs declarative multi-doc spec accepts valid config and 
       'workspaceTabs.itemIcon',
     );
   }
+
+  // itemStatus: valid declarative doc-driven tab status spec
+  validateUiSpecLate(
+    'screen',
+    {
+      id: 'ok-item-status',
+      workspaceTabs: {
+        keyParams: ['id'],
+        requiredKeyParams: ['id'],
+        itemIcon: 'terminal',
+        titleParam: 'id',
+        itemStatus: {
+          doc: 'summary',
+          itemsField: 'terminals',
+          keyParam: 'id',
+        },
+      },
+    },
+    'ok-item-status',
+    ctx,
+  );
+
+  // itemStatus: rejects extra unknown properties
+  expectThrow(
+    () =>
+      validateUiSpecLate(
+        'screen',
+        {
+          id: 'bad-item-status-extra',
+          workspaceTabs: {
+            keyParams: ['id'],
+            itemStatus: { doc: 'summary', extra: true },
+          },
+        },
+        'bad-item-status-extra',
+        ctx,
+      ),
+    'invalid_ui_spec',
+    'workspaceTabs.itemStatus',
+  );
+
+  // itemStatus.keyParam must be declared in keyParams
+  expectThrow(
+    () =>
+      validateUiSpecLate(
+        'screen',
+        {
+          id: 'bad-item-status-keyparam',
+          workspaceTabs: {
+            keyParams: ['vault'],
+            itemStatus: { doc: 'summary', keyParam: 'id' },
+          },
+        },
+        'bad-item-status-keyparam',
+        ctx,
+      ),
+    'invalid_ui_spec',
+    'workspaceTabs.itemStatus.keyParam',
+  );
+
+  // itemStatus.itemsField rejects prototype keys
+  for (const unsafeField of ['__proto__', 'constructor', 'prototype']) {
+    expectThrow(
+      () =>
+        validateUiSpecLate(
+          'screen',
+          {
+            id: 'bad-item-status-proto',
+            workspaceTabs: {
+              keyParams: ['id'],
+              itemStatus: { doc: 'summary', itemsField: unsafeField },
+            },
+          },
+          'bad-item-status-proto',
+          ctx,
+        ),
+      'invalid_ui_spec',
+      'forbidden (prototype key)',
+    );
+  }
 });
 

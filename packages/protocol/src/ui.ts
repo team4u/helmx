@@ -121,6 +121,46 @@ export interface SidebarItemSpec extends UiSpecBase {
 
 // 2. screen (full-screen custom view, supports left/right split view side by side)
 
+/** Valid live status light tones for declarative workspace tab item status (mirrors `@helmx/ui` `STATUS_LIGHT_TONES`; `null`/omitted = calm). */
+export const WORKSPACE_TAB_STATUS_TONES = [
+  'working',
+  'background',
+  'blocked',
+  'done',
+  'failed',
+  'aborted',
+  'pending',
+  'idle',
+] as const
+
+export type WorkspaceTabStatusTone = (typeof WORKSPACE_TAB_STATUS_TONES)[number]
+
+/** Standard entry shape inside a public doc array referenced by `ScreenWorkspaceTabItemStatusSpec`. */
+export interface WorkspaceTabStatusItem {
+  /** Document identifier matched against `params[itemStatus.keyParam ?? workspaceTabs.keyParams[0]]`. */
+  id: string
+  /** Live status light tone (`null` or omitted = calm / no light). */
+  statusTone?: WorkspaceTabStatusTone | null
+  /** Optional localized hover tooltip for the status light. */
+  statusLabel?: LocalizedText
+}
+
+/**
+ * Declarative doc-driven status light contract for multi-document workspace tabs:
+ * the host subscribes to `doc` in global SSE `pluginDocs` and resolves each tab's
+ * status light purely from `WorkspaceTabStatusItem` entries — so background, hidden
+ * (`<Activity mode="hidden">`), evicted, and unvisited restored tabs stay live
+ * without mounting or focusing the screen.
+ */
+export interface ScreenWorkspaceTabItemStatusSpec {
+  /** Plugin public doc name containing the `WorkspaceTabStatusItem[]` array (e.g. `'summary'`). */
+  doc: string
+  /** Top-level array field on the doc (defaults to `'items'`; e.g. `'terminals'`). */
+  itemsField?: string
+  /** Optional key in `workspaceTabs.keyParams` matched against `item.id` (defaults to `keyParams[0]`). */
+  keyParam?: string
+}
+
 /** Declarative multi-document workspace tab flattening spec for a plugin screen. */
 export interface ScreenWorkspaceTabsSpec {
   /** Ordered non-empty unique `sp.*` param keys forming a document tab identity (e.g. `['vault', 'path']`). */
@@ -131,6 +171,8 @@ export interface ScreenWorkspaceTabsSpec {
   itemIcon?: string
   /** Optional key in `keyParams` whose basename is used as immediate fallback tab label before dynamic `tabTitle` arrives (e.g. `'path'`). */
   titleParam?: string
+  /** Optional declarative doc-driven live status light contract for peer document tabs. */
+  itemStatus?: ScreenWorkspaceTabItemStatusSpec
 }
 
 export interface ScreenSpec extends UiSpecBase {

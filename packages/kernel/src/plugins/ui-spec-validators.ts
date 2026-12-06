@@ -603,7 +603,7 @@ function validateScreenSpec(spec: Record<string, unknown>, id: string, ctx: UiSp
   if (spec['workspaceTabs'] !== undefined && !isPlainObject(spec['workspaceTabs'])) {
     throw new HelmxError(
       'invalid_ui_spec',
-      `plugin ${pluginId} ui.screen workspaceTabs must be a plain object { keyParams, requiredKeyParams?, itemIcon?, titleParam? }`,
+      `plugin ${pluginId} ui.screen workspaceTabs must be a plain object { keyParams, requiredKeyParams?, itemIcon?, titleParam?, itemStatus? }`,
       400,
       { pluginId, id },
     );
@@ -615,6 +615,10 @@ function validateScreenSpec(spec: Record<string, unknown>, id: string, ctx: UiSp
       '/workspaceTabs/requiredKeyParams',
       '/workspaceTabs/itemIcon',
       '/workspaceTabs/titleParam',
+      '/workspaceTabs/itemStatus/doc',
+      '/workspaceTabs/itemStatus/itemsField',
+      '/workspaceTabs/itemStatus/keyParam',
+      '/workspaceTabs/itemStatus',
       '/workspaceTabs',
     ]);
     const p = err?.instancePath ?? '';
@@ -642,9 +646,33 @@ function validateScreenSpec(spec: Record<string, unknown>, id: string, ctx: UiSp
         details: { pluginId, id },
       };
     }
+    if (p.startsWith('/workspaceTabs/itemStatus/doc')) {
+      return {
+        message: `plugin ${pluginId} ui.screen workspaceTabs.itemStatus.doc must be a valid doc name (/^[a-zA-Z0-9._-]+$/)`,
+        details: { pluginId, id },
+      };
+    }
+    if (p.startsWith('/workspaceTabs/itemStatus/itemsField')) {
+      return {
+        message: `plugin ${pluginId} ui.screen workspaceTabs.itemStatus.itemsField must be a valid field identifier (/^[a-zA-Z0-9._-]+$/)`,
+        details: { pluginId, id },
+      };
+    }
+    if (p.startsWith('/workspaceTabs/itemStatus/keyParam')) {
+      return {
+        message: `plugin ${pluginId} ui.screen workspaceTabs.itemStatus.keyParam must be a valid param key (/^[A-Za-z0-9._-]+$/)`,
+        details: { pluginId, id },
+      };
+    }
+    if (p.startsWith('/workspaceTabs/itemStatus')) {
+      return {
+        message: `plugin ${pluginId} ui.screen workspaceTabs.itemStatus only allows { doc, itemsField?, keyParam? }`,
+        details: { pluginId, id },
+      };
+    }
     if (p.startsWith('/workspaceTabs')) {
       return {
-        message: `plugin ${pluginId} ui.screen workspaceTabs only allows { keyParams, requiredKeyParams?, itemIcon?, titleParam? }`,
+        message: `plugin ${pluginId} ui.screen workspaceTabs only allows { keyParams, requiredKeyParams?, itemIcon?, titleParam?, itemStatus? }`,
         details: { pluginId, id },
       };
     }
@@ -702,6 +730,28 @@ function validateScreenSpec(spec: Record<string, unknown>, id: string, ctx: UiSp
       400,
       { pluginId, id, titleParam },
     );
+  }
+
+  const itemStatus = workspaceTabs['itemStatus'] as
+    | { doc: string; itemsField?: string; keyParam?: string }
+    | undefined;
+  if (itemStatus !== undefined) {
+    if (itemStatus.itemsField !== undefined && UNSAFE_TOP_LEVEL_KEYS.has(itemStatus.itemsField)) {
+      throw new HelmxError(
+        'invalid_ui_spec',
+        `plugin ${pluginId} ui.screen workspaceTabs.itemStatus.itemsField "${itemStatus.itemsField}" is forbidden (prototype key)`,
+        400,
+        { pluginId, id, itemsField: itemStatus.itemsField },
+      );
+    }
+    if (itemStatus.keyParam !== undefined && !keyParamSet.has(itemStatus.keyParam)) {
+      throw new HelmxError(
+        'invalid_ui_spec',
+        `plugin ${pluginId} ui.screen workspaceTabs.itemStatus.keyParam "${itemStatus.keyParam}" must be declared in workspaceTabs.keyParams`,
+        400,
+        { pluginId, id, keyParam: itemStatus.keyParam },
+      );
+    }
   }
 }
 

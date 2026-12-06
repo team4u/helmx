@@ -24,6 +24,7 @@ import {
   type MarkdownCodeBlockSpec,
   type PluginSlotContributionSpec,
   type ScreenSpec,
+  type ScreenWorkspaceTabItemStatusSpec,
   type ScreenWorkspaceTabsSpec,
   type SettingsPanelSpec,
   type SidebarItemBadgeSpec,
@@ -83,12 +84,22 @@ const CompleterDocNameSchema = Type.String({ pattern: UI_SPEC_PATTERNS.completer
 const CompleterItemsFieldSchema = Type.String({ pattern: UI_SPEC_PATTERNS.completerItemsField.source })
 const ScreenParamKeySchema = Type.String({ minLength: 1, pattern: UI_SPEC_PATTERNS.screenParamKey.source })
 
+const ScreenWorkspaceTabItemStatusSchema = Type.Object(
+  {
+    doc: CompleterDocNameSchema,
+    itemsField: Type.Optional(CompleterItemsFieldSchema),
+    keyParam: Type.Optional(ScreenParamKeySchema),
+  },
+  { additionalProperties: false },
+)
+
 const ScreenWorkspaceTabsSchema = Type.Object(
   {
     keyParams: Type.Array(ScreenParamKeySchema, { minItems: 1 }),
     requiredKeyParams: Type.Optional(Type.Array(ScreenParamKeySchema, { minItems: 1 })),
     itemIcon: Type.Optional(SearchKeywordSchema),
     titleParam: Type.Optional(ScreenParamKeySchema),
+    itemStatus: Type.Optional(ScreenWorkspaceTabItemStatusSchema),
   },
   { additionalProperties: false },
 )
@@ -236,6 +247,7 @@ const _uiSchemaParityLocks: [
     Static<typeof CommandPaletteSpecSchema>,
     Pick<CommandSpec, 'slash' | 'acceptsArgs' | 'argField' | 'actionId' | 'actionPluginId' | 'shortcut' | 'target' | 'keywords' | 'surfaces' | 'screenIds'>
   >,
+  AssertExact<Static<typeof ScreenWorkspaceTabItemStatusSchema>, ScreenWorkspaceTabItemStatusSpec>,
   AssertExact<Static<typeof ScreenWorkspaceTabsSchema>, ScreenWorkspaceTabsSpec>,
   AssertExact<Static<typeof ScreenSpecSchema>, Pick<ScreenSpec, 'keywords' | 'workspaceTabs'>>,
   AssertExact<Static<typeof SettingsPanelSpecSchema>, Pick<SettingsPanelSpec, 'keywords'>>,
@@ -252,6 +264,6 @@ const _uiSchemaParityLocks: [
   AssertExact<Static<typeof SidebarItemBadgeSchema>, SidebarItemBadgeSpec>,
   AssertExact<Static<typeof SidebarItemSpecSchema>, Pick<SidebarItemSpec, 'badge'>>,
 ] = [
-  true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+  true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
 ]
 void _uiSchemaParityLocks

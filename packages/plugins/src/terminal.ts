@@ -1335,6 +1335,11 @@ export function createTerminalPlugin(): PluginDefinition {
           requiredKeyParams: ['id'],
           itemIcon: 'terminal',
           titleParam: 'id',
+          itemStatus: {
+            doc: TERMINAL_SUMMARY_DOC,
+            itemsField: 'terminals',
+            keyParam: 'id',
+          },
         },
         client: { module: 'screen.tsx', export: 'TerminalWorkspaceScreen' },
       })

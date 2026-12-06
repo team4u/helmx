@@ -14,6 +14,7 @@
  * 4. `TerminalSummaryDoc`: contains ONLY 3 badge scalars + 5 discrete fields per terminal
  *    (zero millisecond timestamps or high-frequency telemetry).
  */
+import type { LocalizedText, WorkspaceTabStatusTone } from '@helmx/protocol'
 import {
   MAX_SUMMARY_LENGTH,
   PENDING_IDLE_CONFIRM_MS,
@@ -1373,11 +1374,56 @@ export interface TerminalSummarySourceItem {
   signalKind: TerminalAgentSignalKind
   unreadAttention: boolean
   attachedClients: number
+  exitCode?: number | null
+}
+
+const SUMMARY_STATUS_LABELS = {
+  offline: { en: 'Node offline', 'zh-CN': '节点离线' } as LocalizedText,
+  error: { en: 'Error', 'zh-CN': '错误' } as LocalizedText,
+  exited: { en: 'Exited', 'zh-CN': '已退出' } as LocalizedText,
+  starting: { en: 'Starting', 'zh-CN': '启动中' } as LocalizedText,
+  blocked: { en: 'Needs Attention', 'zh-CN': '待确认' } as LocalizedText,
+  working: { en: 'Working', 'zh-CN': '工作中' } as LocalizedText,
+  done: { en: 'Done', 'zh-CN': '已完成' } as LocalizedText,
+} as const
+
+function resolveSummaryStatusLight(item: TerminalSummarySourceItem): {
+  statusTone: WorkspaceTabStatusTone | null
+  statusLabel?: LocalizedText
+} {
+  if (item.processState === 'offline') {
+    return { statusTone: 'idle', statusLabel: SUMMARY_STATUS_LABELS.offline }
+  }
+  if (item.processState === 'error') {
+    return { statusTone: 'failed', statusLabel: SUMMARY_STATUS_LABELS.error }
+  }
+  if (item.processState === 'exited') {
+    if (!item.unreadAttention) return { statusTone: null }
+    const isErrorExit =
+      item.exitCode !== undefined && item.exitCode !== null && item.exitCode !== 0
+    return {
+      statusTone: isErrorExit ? 'failed' : 'done',
+      statusLabel: SUMMARY_STATUS_LABELS.exited,
+    }
+  }
+  if (item.processState === 'starting') {
+    return { statusTone: 'working', statusLabel: SUMMARY_STATUS_LABELS.starting }
+  }
+  if (item.signalKind === 'needs_attention') {
+    return { statusTone: 'blocked', statusLabel: SUMMARY_STATUS_LABELS.blocked }
+  }
+  if (item.signalKind === 'working') {
+    return { statusTone: 'working', statusLabel: SUMMARY_STATUS_LABELS.working }
+  }
+  if (item.unreadAttention) {
+    return { statusTone: 'done', statusLabel: SUMMARY_STATUS_LABELS.done }
+  }
+  return { statusTone: null }
 }
 
 /**
  * Project the global public `summary` doc strictly into 3 badge scalars and
- * 5 discrete fields per terminal (no timestamps, byte counters, or summaries).
+ * discrete per-terminal status fields (no timestamps, byte counters, or text summaries).
  */
 export function projectTerminalSummary(
   items: ReadonlyArray<TerminalSummarySourceItem>,
@@ -1396,12 +1442,15 @@ export function projectTerminalSummary(
     if (item.processState === 'running' && item.signalKind === 'working') {
       hasWorking = true
     }
+    const statusLight = resolveSummaryStatusLight(item)
     return {
       id: item.id,
       processState: item.processState,
       signalKind: item.signalKind,
       unreadAttention: item.unreadAttention,
       attachedClients: item.attachedClients,
+      statusTone: statusLight.statusTone,
+      ...(statusLight.statusLabel !== undefined ? { statusLabel: statusLight.statusLabel } : {}),
     }
   })
 
@@ -1443,7 +1492,8 @@ export function areTerminalSummariesEqual(
       x.processState !== y.processState ||
       x.signalKind !== y.signalKind ||
       x.unreadAttention !== y.unreadAttention ||
-      x.attachedClients !== y.attachedClients
+      x.attachedClients !== y.attachedClients ||
+      x.statusTone !== y.statusTone
     ) {
       return false
     }

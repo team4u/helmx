@@ -6,6 +6,8 @@
  * to satisfy `plugin-display-metadata.test.ts` execution-copy invariants.
  */
 
+import type { LocalizedText, WorkspaceTabStatusItem, WorkspaceTabStatusTone } from '@helmx/protocol'
+
 export const TERMINAL_PLUGIN_ID = 'builtin:terminal' as const
 export const TERMINAL_SCREEN_ID = 'workspace' as const
 export const TERMINAL_PANEL_ID = 'terminal' as const
@@ -355,22 +357,25 @@ export interface TerminalSessionsDoc {
 
 /**
  * Lightweight per-terminal discrete state published inside `summary` doc.
- * Strictly 5 discrete fields — NEVER millisecond timestamps, byte rates, or
- * high-frequency telemetry.
+ * Strictly discrete fields — NEVER millisecond timestamps, byte rates, or
+ * high-frequency telemetry. Implements `WorkspaceTabStatusItem` so host
+ * workspace tabs project live status lights directly from SSE `pluginDocs`.
  */
-export interface TerminalSummaryEntry {
+export interface TerminalSummaryEntry extends WorkspaceTabStatusItem {
   id: string
   processState: TerminalProcessState
   signalKind: TerminalAgentSignalKind
   unreadAttention: boolean
   attachedClients: number
+  statusTone: WorkspaceTabStatusTone | null
+  statusLabel?: LocalizedText
 }
 
 export type TerminalAttentionTone = 'warn' | 'ok' | 'accent' | 'neutral'
 
 /**
- * Low-frequency global public doc driving Activity Rail badge & sidebar state.
- * Contains ONLY 3 badge scalars + 5 discrete fields per terminal.
+ * Low-frequency global public doc driving Activity Rail badge, workspace tab
+ * status lights, and sidebar live state.
  */
 export interface TerminalSummaryDoc {
   attentionCount: number

@@ -30,7 +30,10 @@ import {
   activateWorkspaceTab,
   applyWorkspaceTabDynamicMeta,
   closeWorkspaceTabSet,
+  collectMissingWorkspaceTabStatusDocs,
+  collectScreenItemStatusDocKeys,
   createEmptyWorkspaceTabsState,
+  hasPersistedWorkspaceTabsChanged,
   isPluginRightStageFramePruned,
   isRightStageFramePruned,
   isWorkspaceTabKeyPruned,
@@ -120,6 +123,8 @@ export interface StoreWorkspaceTabsDeps {
   readonly getConversationBackgroundSlice: () => ConversationBackgroundSlice
   readonly getPlugins: () => ReadonlyArray<PluginSummary>
   readonly getGroupedUi: () => GroupedUiSpecs
+  readonly getPluginDocsMap?: () => Readonly<Record<string, unknown>>
+  readonly ensurePluginDoc?: (pluginId: string, docName: string) => void
   readonly getProfilesSlice: () => ProfilesSlice
   readonly getLocale: () => HelmxLocale
   readonly openTarget: (
@@ -416,6 +421,7 @@ export class StoreWorkspaceTabsController {
       plugins,
       pluginsLoaded: this.pluginsLoaded,
       groupedUi: this.deps.getGroupedUi(),
+      ...(this.deps.getPluginDocsMap !== undefined ? { pluginDocs: this.deps.getPluginDocsMap() } : {}),
       profiles,
       locale,
       t: createWebTranslator(locale),
@@ -568,8 +574,18 @@ export class StoreWorkspaceTabsController {
 
   reconcileFromPlan(plan: NotifyPlan): ResolvedTarget | null {
     if (this.reconciling) return null
+    const hasRelevantPluginDocChange =
+      plan.pluginDocKeys.size > 0 &&
+      (() => {
+        const watchedKeys = collectScreenItemStatusDocKeys(this.deps.getGroupedUi().screens)
+        for (const docKey of plan.pluginDocKeys) {
+          if (watchedKeys.has(docKey)) return true
+        }
+        return false
+      })()
     if (
       !this.sceneDirty &&
+      !hasRelevantPluginDocChange &&
       !WORKSPACE_TAB_RECONCILE_DOMAINS.some((domain) => plan.domains.has(domain))
     ) {
       return null
@@ -580,6 +596,8 @@ export class StoreWorkspaceTabsController {
     }
 
     this.reconciling = true
+    let missingStatusDocs: Array<{ pluginId: string; doc: string }> = []
+    let fallbackTarget: ResolvedTarget | null = null
     try {
       const catalog = this.buildCatalog()
       let next = this.state
@@ -738,6 +756,7 @@ export class StoreWorkspaceTabsController {
         sceneChanged = true
       }
 
+      const prevState = this.state
       next = reconcileWorkspaceTabsCatalog(next, catalog, this.dynamicMetaByKey)
       next = this.applyAutoPinDirty(next)
 
@@ -745,11 +764,21 @@ export class StoreWorkspaceTabsController {
         this.state = next
         plan.domains.add('workspaceTabs')
         plan.domains.add('all')
-        sceneChanged = true
+        if (hasPersistedWorkspaceTabsChanged(prevState, next)) {
+          sceneChanged = true
+        }
       }
 
       if (sceneChanged) {
         this.persistScene()
+      }
+
+      if (this.deps.ensurePluginDoc !== undefined) {
+        missingStatusDocs = collectMissingWorkspaceTabStatusDocs(
+          next.strip.tabs,
+          catalog.groupedUi.screens,
+          catalog.pluginDocs,
+        )
       }
 
       const isUnseenInitialConvDeepLink =
@@ -762,13 +791,18 @@ export class StoreWorkspaceTabsController {
       if (primaryWasJustPruned && next.strip.activeKey !== '') {
         const neighbor = resolveWorkspaceTabTarget(next, next.strip.activeKey)
         if (neighbor !== null && !isSameResolvedTarget(neighbor, primaryTarget)) {
-          return neighbor
+          fallbackTarget = neighbor
         }
       }
 
-      return null
+      return fallbackTarget
     } finally {
       this.reconciling = false
+      if (missingStatusDocs.length > 0 && this.deps.ensurePluginDoc !== undefined) {
+        for (const ref of missingStatusDocs) {
+          this.deps.ensurePluginDoc(ref.pluginId, ref.doc)
+        }
+      }
     }
   }
 
