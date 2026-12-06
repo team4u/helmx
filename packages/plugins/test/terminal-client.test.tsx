@@ -31,6 +31,7 @@ import type {
   Profile,
 } from '@helmx/protocol/browser'
 import {
+  KeepAliveBoundary,
   ScreenHostContext,
   UiLocaleProvider,
   UiScope,
@@ -696,7 +697,11 @@ async function mountInHost(
   element: React.ReactElement,
   harness: SpyHarness,
   screenHost?: Partial<ScreenHostState>,
-): Promise<{ container: HTMLDivElement; unmount: () => Promise<void> }> {
+): Promise<{
+  container: HTMLDivElement
+  rerender: (nextElement: React.ReactElement, nextHarness?: SpyHarness) => Promise<void>
+  unmount: () => Promise<void>
+}> {
   ensureHappyDom({ react: React })
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -713,41 +718,48 @@ async function mountInHost(
       }
     : null
 
-  const wrapped = React.createElement(
-    UiLocaleProvider,
-    { locale: harness.ctx.locale },
+  const wrapElement = (el: React.ReactElement, activeHarness: SpyHarness): React.ReactElement =>
     React.createElement(
-      UiStateProvider,
-      { store: harness.uiStore },
+      UiLocaleProvider,
+      { locale: activeHarness.ctx.locale },
       React.createElement(
-        UiStateScope,
-        { owner: `plugin:${TERMINAL_PLUGIN_ID}`, lockOwner: true },
+        UiStateProvider,
+        { store: activeHarness.uiStore },
         React.createElement(
-          UiScope,
-          { pluginId: TERMINAL_PLUGIN_ID },
+          UiStateScope,
+          { owner: `plugin:${TERMINAL_PLUGIN_ID}`, lockOwner: true },
           React.createElement(
-            PluginClientHostContext.Provider,
-            { value: harness.hostPort },
+            UiScope,
+            { pluginId: TERMINAL_PLUGIN_ID },
             React.createElement(
-              PluginClientContext.Provider,
-              { value: harness.ctx },
-              hostValue
-                ? React.createElement(ScreenHostContext.Provider, { value: hostValue }, element)
-                : element,
+              PluginClientHostContext.Provider,
+              { value: activeHarness.hostPort },
+              React.createElement(
+                PluginClientContext.Provider,
+                { value: activeHarness.ctx },
+                hostValue
+                  ? React.createElement(ScreenHostContext.Provider, { value: hostValue }, el)
+                  : el,
+              ),
             ),
           ),
         ),
       ),
-    ),
-  )
+    )
 
   await act(async () => {
-    root.render(wrapped)
+    root.render(wrapElement(element, harness))
     await Promise.resolve()
   })
 
   return {
     container,
+    rerender: async (nextElement: React.ReactElement, nextHarness?: SpyHarness) => {
+      await act(async () => {
+        root.render(wrapElement(nextElement, nextHarness ?? harness))
+        await Promise.resolve()
+      })
+    },
     unmount: async () => {
       await act(async () => {
         root.unmount()
@@ -2808,6 +2820,52 @@ describe('builtin:terminal client frontend', () => {
         ({ width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
       const fallback = proposeExactDimensions(term, container, () => ({ cols: 77, rows: 22 }), false)
       assert.deepEqual(fallback, { cols: 77, rows: 22 })
+
+      // 5. Cold open before first layout paint: screenRect is 0x0, but xterm/WebGL already wrote
+      //    inline `.xterm-screen` CSS dimensions -> computes exact cols/rows on frame 0 (zero col jump)
+      container.style.padding = '0px'
+      screen.style.width = '640px'
+      screen.style.height = '384px'
+      assert.deepEqual(proposeExactDimensions(term, container, () => ({ cols: 98, rows: 30 }), false), {
+        cols: 99,
+        rows: 30,
+      })
+      assert.deepEqual(proposeExactDimensions(term, container, () => ({ cols: 98, rows: 30 }), true), {
+        cols: 100,
+        rows: 30,
+      })
+
+      // 6. Cold open before inline screen dimensions: `.xterm-char-measure-element` computes exact cols
+      screen.style.width = ''
+      screen.style.height = ''
+      const charMeasure = document.createElement('span')
+      charMeasure.className = 'xterm-char-measure-element'
+      charMeasure.textContent = 'W'.repeat(32)
+      charMeasure.getBoundingClientRect = () =>
+        ({ width: 256, height: 16, top: 0, left: 0, right: 256, bottom: 16, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+      container.appendChild(charMeasure)
+      assert.deepEqual(proposeExactDimensions(term, container, () => ({ cols: 98, rows: 30 }), false), {
+        cols: 99,
+        rows: 30,
+      })
+      assert.deepEqual(proposeExactDimensions(term, container, () => ({ cols: 98, rows: 30 }), true), {
+        cols: 100,
+        rows: 30,
+      })
+      charMeasure.remove()
+
+      // 7. Cold open with OffscreenCanvas measurer (no char-measure-element, only `.xterm-viewport` present):
+      //    compensates FitAddon's 15px scrollbar subtraction against desktop 4px scrollbar
+      const viewport = document.createElement('div')
+      viewport.className = 'xterm-viewport'
+      Object.defineProperty(viewport, 'offsetWidth', { configurable: true, get: () => 800 })
+      container.appendChild(viewport)
+      // FitAddon subtracted 15px: floor((800 - 15) / 8) = 98 cols -> compensated desktop (4px) = 99 cols
+      assert.deepEqual(proposeExactDimensions(term, container, () => ({ cols: 98, rows: 30 }), false), {
+        cols: 99,
+        rows: 30,
+      })
+      viewport.remove()
     } finally {
       container.remove()
     }
@@ -3949,6 +4007,7 @@ describe('builtin:terminal client frontend', () => {
       ws.sent.length = 0
       await act(async () => {
         shiftTabItem.click()
+        await new Promise((r) => setTimeout(r, 0))
       })
       assert.ok(
         ws.sent.some(
@@ -4885,5 +4944,320 @@ describe('builtin:terminal client frontend', () => {
     const list3 = synthesizeTerminalList(sessions, liveExited, staleRuntimeById, undefined)
     assert.equal(list3[0]!.processState, 'exited')
     assert.equal(list3[0]!.unreadAttention, true)
+  })
+
+  test('TerminalViewport inside KeepAliveBoundary preserves live xterm/WS runtime across active true->false->true with zero reconnect, zero reset, zero SIGWINCH, zero redundant atlas clear, exact focus sync, and bottom-pinning on wake', TIMEOUT, async () => {
+    const sockets: FakeWebSocket[] = []
+    let ticketRequests = 0
+    const { ctors, tracker } = createFakeXtermCtors()
+    const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
+
+    const makeTerminal = (id: string, title: string) => ({
+      id,
+      title,
+      nodeId: 'local',
+      cwd: '/repo',
+      presetId: 'shell',
+      generation: 1,
+      createdAt: 1000,
+      desiredState: 'open' as const,
+      processState: 'running' as const,
+      agentSignal: {
+        kind: 'working' as const,
+        confidence: 'high' as const,
+        source: 'hook' as const,
+        updatedAt: 1000,
+      },
+      unreadAttention: false,
+      attachedClients: 1,
+      nodeOnline: true,
+    })
+
+    const termA = makeTerminal('term_keepalive_a', 'KeepAlive A')
+
+    // Give the xterm container stable non-zero geometry so initial fit emits once and wake is pixel-idempotent.
+    const origGetBcr = HTMLElement.prototype.getBoundingClientRect
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement): DOMRect {
+      if (this.getAttribute('data-testid') === 'terminal-xterm-container') {
+        return {
+          width: 800,
+          height: 480,
+          top: 0,
+          left: 0,
+          right: 800,
+          bottom: 480,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect
+      }
+      return origGetBcr.call(this)
+    }
+
+    const wsOptionsOverride = {
+      requestTicket: async () => {
+        ticketRequests += 1
+        return `tkt-keepalive-${ticketRequests}`
+      },
+      webSocketFactory: (url: string) => {
+        const ws = new FakeWebSocket(url)
+        sockets.push(ws)
+        return ws
+      },
+    }
+
+    const renderTree = (active: boolean, term = termA) =>
+      React.createElement(
+        KeepAliveBoundary,
+        { active },
+        React.createElement(TerminalViewport, {
+          terminal: term,
+          active,
+          wsOptionsOverride,
+          xtermCtors: ctors,
+        }),
+      )
+
+    const mounted = await mountInHost(renderTree(true), harness)
+
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+
+      assert.equal(ticketRequests, 1)
+      assert.equal(sockets.length, 1)
+      assert.equal(tracker.terminals.length, 1)
+      const ws = sockets[0]!
+      const fakeTerm = tracker.terminals[0]!
+
+      // Authenticate and finish initial hydration
+      await act(async () => {
+        ws.emitOpen()
+        ws.emitJson({ type: 'ok' })
+        ws.emitJson({ type: 'status', phase: 'ready' })
+      })
+
+      // Host scroll restoration opt-out attribute must be stamped on `.term-canvas-host`
+      const canvasHost = mounted.container.querySelector('.term-canvas-host') as HTMLElement | null
+      assert.ok(canvasHost !== null)
+      assert.equal(canvasHost.getAttribute('data-activity-scroll'), 'manual')
+
+      const readFrames = (sock: FakeWebSocket): Array<Record<string, unknown>> =>
+        sock.sent
+          .filter((f): f is string => typeof f === 'string')
+          .map((f) => JSON.parse(f) as Record<string, unknown>)
+
+      const focusFramesBeforeHide = readFrames(ws).filter((m) => m['type'] === 'focus')
+      assert.deepEqual(focusFramesBeforeHide, [{ type: 'focus', focused: true }])
+
+      const resizeCountBeforeHide = readFrames(ws).filter((m) => m['type'] === 'resize').length
+      const fitsBeforeHide = tracker.fits
+      const atlasClearsBeforeHide = tracker.atlasClears
+      const resetCountBeforeHide = fakeTerm.resetCount
+      const scrollBottomBeforeHide = fakeTerm.scrollBottomCount
+      const refreshBeforeHide = fakeTerm.refreshCount
+      const hostNodeBeforeHide = mounted.container.querySelector('[data-testid="terminal-xterm-container"]')
+
+      // 1. Hide inside <KeepAliveBoundary active={false}>:
+      //    - MUST NOT dispose wsClient or manager;
+      //    - MUST emit `{ type: 'focus', focused: false }` immediately!
+      await mounted.rerender(renderTree(false))
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20))
+      })
+
+      assert.equal(ws.closedWith, null, 'WS must stay open across <Activity mode="hidden">')
+      assert.equal(fakeTerm.disposed, false, 'XtermManager must stay alive across <Activity mode="hidden">')
+      assert.equal(ticketRequests, 1)
+      assert.equal(sockets.length, 1)
+      assert.equal(tracker.terminals.length, 1)
+      assert.deepEqual(
+        readFrames(ws).filter((m) => m['type'] === 'focus'),
+        [
+          { type: 'focus', focused: true },
+          { type: 'focus', focused: false },
+        ],
+        'hiding inside <Activity mode="hidden"> must drop server focus to false immediately',
+      )
+
+      // Live background output arrives while hidden (user was at bottom -> lastScrolledUp === false)
+      await act(async () => {
+        ws.emitBinary(new TextEncoder().encode('background output line 1\r\n'))
+        fakeTerm.buffer.active.baseY = 40
+        fakeTerm.buffer.active.viewportY = 40
+        fakeTerm.emitWriteParsed()
+      })
+      assert.ok(fakeTerm.written.length > 0, 'kept-alive WS keeps streaming output into xterm while hidden')
+
+      // 2. Wake (`active: false -> true`) with unchanged theme and unchanged container geometry:
+      //    - ZERO reconnect / second ticket / second terminal
+      //    - ZERO terminal.reset()
+      //    - ZERO resize / SIGWINCH / FitAddon.fit()
+      //    - ZERO redundant clearTextureAtlas()
+      //    - `sendFocus(true)` sent on wake
+      //    - `scrollToBottom()` & `refreshCanvas()` invoked pre-paint so live output stays pinned to bottom!
+      await mounted.rerender(renderTree(true))
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 40))
+      })
+
+      assert.equal(ticketRequests, 1, 'no second ticket on wake')
+      assert.equal(sockets.length, 1, 'no second WebSocket on wake')
+      assert.equal(tracker.terminals.length, 1, 'no recreated Terminal on wake')
+      assert.equal(ws.closedWith, null, 'original WS never disposed on wake')
+      assert.equal(fakeTerm.disposed, false)
+      assert.equal(fakeTerm.resetCount, resetCountBeforeHide, '0 terminal.reset() on wake')
+      assert.equal(tracker.fits, fitsBeforeHide, '0 redundant FitAddon.fit() on unchanged geometry')
+      assert.equal(
+        readFrames(ws).filter((m) => m['type'] === 'resize').length,
+        resizeCountBeforeHide,
+        '0 SIGWINCH resize frames on unchanged geometry',
+      )
+      assert.equal(
+        tracker.atlasClears,
+        atlasClearsBeforeHide,
+        '0 redundant clearTextureAtlas() when host theme unchanged',
+      )
+      assert.ok(
+        fakeTerm.scrollBottomCount > scrollBottomBeforeHide,
+        'wake restores bottom-pinning when user was not scrolled up',
+      )
+      assert.ok(
+        fakeTerm.refreshCount > refreshBeforeHide,
+        'wake repaints canvas pre-paint via refreshCanvas()',
+      )
+      assert.deepEqual(
+        readFrames(ws).filter((m) => m['type'] === 'focus'),
+        [
+          { type: 'focus', focused: true },
+          { type: 'focus', focused: false },
+          { type: 'focus', focused: true },
+        ],
+      )
+      assert.ok(
+        mounted.container.querySelector('[data-testid="terminal-xterm-container"]') === hostNodeBeforeHide,
+        'same DOM container node preserved across hide/wake',
+      )
+
+      // 3. When user IS intentionally scrolled up reading scrollback (`lastScrolledUp === true`),
+      //    hide -> wake must NOT yank them back to bottom!
+      await act(async () => {
+        fakeTerm.buffer.active.baseY = 50
+        fakeTerm.buffer.active.viewportY = 10
+        fakeTerm.emitScroll()
+      })
+      const scrollBottomBeforeScrolledUpCycle = fakeTerm.scrollBottomCount
+      await mounted.rerender(renderTree(false))
+      await mounted.rerender(renderTree(true))
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      assert.equal(
+        fakeTerm.scrollBottomCount,
+        scrollBottomBeforeScrolledUpCycle,
+        'wake must NOT call scrollToBottom() when user is scrolled up in history',
+      )
+
+      // 4. Genuine theme change (`dark -> light`) DOES trigger refreshTheme() / clearTextureAtlas()
+      const atlasBeforeThemeChange = tracker.atlasClears
+      const lightHarness = createHarness({ locale: 'zh-CN', theme: 'light' })
+      await mounted.rerender(renderTree(true), lightHarness)
+      assert.ok(
+        tracker.atlasClears > atlasBeforeThemeChange,
+        'real host theme change must refresh theme and clear texture atlas',
+      )
+
+      // 5. Changing `terminal.id` while visible (`active={true}`) immediately disposes old runtime and mounts new one
+      const termB = makeTerminal('term_keepalive_b', 'KeepAlive B')
+      await mounted.rerender(renderTree(true, termB), lightHarness)
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+      assert.ok(ws.closedWith !== null, 'old WS disposed immediately on visible terminal.id change')
+      assert.equal(fakeTerm.disposed, true, 'old XtermManager disposed immediately on visible terminal.id change')
+      assert.equal(ticketRequests, 2, 'new terminal.id acquires a fresh ticket')
+      assert.equal(sockets.length, 2, 'new terminal.id opens a fresh WS')
+      assert.equal(tracker.terminals.length, 2, 'new terminal.id creates a fresh Terminal')
+      const wsB = sockets[1]!
+      const termInstB = tracker.terminals[1]!
+      assert.equal(termInstB.disposed, false)
+
+      // 6. Unmounting <KeepAliveBoundary> while hidden (`active={false}`) immediately disposes live runtime (zero zombie sockets)
+      await mounted.rerender(renderTree(false, termB), lightHarness)
+      assert.equal(wsB.closedWith, null, 'termB stays alive while hidden')
+      assert.equal(termInstB.disposed, false)
+      await mounted.unmount()
+      assert.ok(wsB.closedWith !== null, 'unmounting hidden KeepAliveBoundary disposes WS immediately')
+      assert.equal(wsB.closedWith?.code, 1000)
+      assert.equal(termInstB.disposed, true, 'unmounting hidden KeepAliveBoundary disposes XtermManager immediately')
+      assert.equal(getActiveWebglLeaseOwner(), null, 'WebGL lease released on hidden unmount')
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = origGetBcr
+      await mounted.unmount().catch(() => {})
+    }
+  })
+
+  test('TerminalViewport rendered outside any KeepAliveBoundary disposes WS and XtermManager immediately on unmount', TIMEOUT, async () => {
+    const sockets: FakeWebSocket[] = []
+    const { ctors, tracker } = createFakeXtermCtors()
+    const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
+
+    const terminal = {
+      id: 'term_no_boundary',
+      title: 'No Boundary',
+      nodeId: 'local',
+      cwd: '/repo',
+      presetId: 'shell',
+      generation: 1,
+      createdAt: 1000,
+      desiredState: 'open' as const,
+      processState: 'running' as const,
+      agentSignal: {
+        kind: 'idle_hint' as const,
+        confidence: 'medium' as const,
+        source: 'tmux_meta' as const,
+        updatedAt: 1000,
+      },
+      unreadAttention: false,
+      attachedClients: 1,
+      nodeOnline: true,
+    }
+
+    const mounted = await mountInHost(
+      React.createElement(TerminalViewport, {
+        terminal,
+        active: true,
+        wsOptionsOverride: {
+          requestTicket: async () => 'tkt-no-boundary',
+          webSocketFactory: (url) => {
+            const ws = new FakeWebSocket(url)
+            sockets.push(ws)
+            return ws
+          },
+        },
+        xtermCtors: ctors,
+      }),
+      harness,
+    )
+
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+      assert.equal(sockets.length, 1)
+      assert.equal(tracker.terminals.length, 1)
+      const ws = sockets[0]!
+      const fakeTerm = tracker.terminals[0]!
+      assert.equal(ws.closedWith, null)
+      assert.equal(fakeTerm.disposed, false)
+
+      await mounted.unmount()
+      assert.ok(ws.closedWith !== null, 'WS disposed immediately when unmounted without KeepAliveBoundary')
+      assert.equal(ws.closedWith?.code, 1000)
+      assert.equal(fakeTerm.disposed, true, 'XtermManager disposed immediately when unmounted without KeepAliveBoundary')
+    } finally {
+      await mounted.unmount().catch(() => {})
+    }
   })
 })

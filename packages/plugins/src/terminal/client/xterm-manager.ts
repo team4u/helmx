@@ -242,14 +242,66 @@ export type ExactDimensionsTerminal = Pick<Terminal, 'cols' | 'rows'> & {
   element?: HTMLElement | null
 }
 
+function readContainerPadding(container: HTMLElement): {
+  left: number
+  right: number
+  top: number
+  bottom: number
+} {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    return { left: 0, right: 0, top: 0, bottom: 0 }
+  }
+  const style = window.getComputedStyle(container)
+  return {
+    left: parseFloat(style.getPropertyValue('padding-left')) || 0,
+    right: parseFloat(style.getPropertyValue('padding-right')) || 0,
+    top: parseFloat(style.getPropertyValue('padding-top')) || 0,
+    bottom: parseFloat(style.getPropertyValue('padding-bottom')) || 0,
+  }
+}
+
+function measureInlineBoxSize(el: HTMLElement | null): { width: number; height: number } {
+  if (!el || !el.style) return { width: 0, height: 0 }
+  const width = parseFloat(el.style.width)
+  const height = parseFloat(el.style.height)
+  return {
+    width: Number.isFinite(width) && width > 0 ? width : 0,
+    height: Number.isFinite(height) && height > 0 ? height : 0,
+  }
+}
+
+function measureCharElementCellWidth(rootEl: HTMLElement): number {
+  if (typeof rootEl.querySelectorAll !== 'function') return 0
+  const measureEls = rootEl.querySelectorAll('.xterm-char-measure-element')
+  let bestWidth = 0
+  let bestLen = 0
+  for (const node of measureEls) {
+    const el = node as HTMLElement
+    const text = el.textContent ?? ''
+    if (text.length === 0) continue
+    const rectWidth =
+      typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect().width : 0
+    const width = rectWidth > 0 ? rectWidth : el.offsetWidth
+    if (Number.isFinite(width) && width > 0 && text.length >= bestLen) {
+      bestLen = text.length
+      bestWidth = width / text.length
+    }
+  }
+  return bestWidth
+}
+
 /**
  * Computes exact terminal grid `{ cols, rows }` using strictly public DOM APIs:
- * - Eliminates `@xterm/addon-fit`'s hardcoded `14px` native scrollbar subtraction
+ * - Eliminates `@xterm/addon-fit`'s hardcoded `14px`/`15px` native scrollbar subtraction
  *   by subtracting only the actual CSS scrollbar width (`0px` on mobile, `4px` on desktop)
  *   and container CSS padding;
- * - Measures real rendered cell dimensions from `.xterm-screen`'s bounding box divided by
- *   `term.cols` / `term.rows`, falling back cleanly to `fallbackPropose()` before first
- *   render or inside headless DOM test environments.
+ * - Measures real rendered cell dimensions from `.xterm-screen`'s bounding box (or inline CSS
+ *   canvas dimensions written synchronously by xterm/WebGL before first layout paint) divided
+ *   by `term.cols` / `term.rows`;
+ * - On cold open before `.xterm-screen` has size, uses `.xterm-char-measure-element` or adjusts
+ *   `fallbackPropose()`'s horizontal scrollbar delta against `.xterm-viewport` so first mount
+ *   avoids a 1-2 col jump (second `SIGWINCH`) one frame later, while still falling back cleanly
+ *   to `fallbackPropose()` in headless DOM test environments.
  */
 export function proposeExactDimensions(
   term: ExactDimensionsTerminal,
@@ -268,6 +320,12 @@ export function proposeExactDimensions(
     return undefined
   }
 
+  const padding = readContainerPadding(container)
+  const scrollbarWidth = isMobile ? 0 : 4
+  const availableWidthNoScrollbar = Math.max(0, rawWidth - padding.left - padding.right)
+  const availableWidth = Math.max(0, availableWidthNoScrollbar - scrollbarWidth)
+  const availableHeight = Math.max(0, rawHeight - padding.top - padding.bottom)
+
   let cellWidth = 0
   let cellHeight = 0
 
@@ -276,46 +334,84 @@ export function proposeExactDimensions(
     typeof rootEl.querySelector === 'function'
       ? (rootEl.querySelector('.xterm-screen') as HTMLElement | null)
       : null
-  if (
-    screenEl &&
-    typeof screenEl.getBoundingClientRect === 'function' &&
-    term.cols > 0 &&
-    term.rows > 0
-  ) {
-    const screenRect = screenEl.getBoundingClientRect()
-    if (
-      Number.isFinite(screenRect.width) &&
-      screenRect.width > 0 &&
-      Number.isFinite(screenRect.height) &&
-      screenRect.height > 0
-    ) {
-      cellWidth = screenRect.width / term.cols
-      cellHeight = screenRect.height / term.rows
+  if (screenEl && term.cols > 0 && term.rows > 0) {
+    const screenRect =
+      typeof screenEl.getBoundingClientRect === 'function'
+        ? screenEl.getBoundingClientRect()
+        : null
+    let screenWidth =
+      screenRect && Number.isFinite(screenRect.width) && screenRect.width > 0
+        ? screenRect.width
+        : 0
+    let screenHeight =
+      screenRect && Number.isFinite(screenRect.height) && screenRect.height > 0
+        ? screenRect.height
+        : 0
+
+    if (screenWidth === 0 || screenHeight === 0) {
+      const inlineScreen = measureInlineBoxSize(screenEl)
+      if (inlineScreen.width > 0 && inlineScreen.height > 0) {
+        screenWidth = inlineScreen.width
+        screenHeight = inlineScreen.height
+      } else if (typeof screenEl.querySelector === 'function') {
+        const canvasEl = screenEl.querySelector('canvas') as HTMLElement | null
+        const inlineCanvas = measureInlineBoxSize(canvasEl)
+        if (inlineCanvas.width > 0 && inlineCanvas.height > 0) {
+          screenWidth = inlineCanvas.width
+          screenHeight = inlineCanvas.height
+        }
+      }
+    }
+
+    if (screenWidth > 0 && screenHeight > 0) {
+      cellWidth = screenWidth / term.cols
+      cellHeight = screenHeight / term.rows
     }
   }
 
   if (cellWidth > 0 && cellHeight > 0) {
-    let paddingLeft = 0
-    let paddingRight = 0
-    let paddingTop = 0
-    let paddingBottom = 0
-    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-      const style = window.getComputedStyle(container)
-      paddingLeft = parseFloat(style.getPropertyValue('padding-left')) || 0
-      paddingRight = parseFloat(style.getPropertyValue('padding-right')) || 0
-      paddingTop = parseFloat(style.getPropertyValue('padding-top')) || 0
-      paddingBottom = parseFloat(style.getPropertyValue('padding-bottom')) || 0
-    }
-
-    const scrollbarWidth = isMobile ? 0 : 4
-    const availableWidth = Math.max(0, rawWidth - paddingLeft - paddingRight - scrollbarWidth)
-    const availableHeight = Math.max(0, rawHeight - paddingTop - paddingBottom)
     const cols = Math.max(2, Math.floor(availableWidth / cellWidth))
     const rows = Math.max(1, Math.floor(availableHeight / cellHeight))
     return { cols, rows }
   }
 
-  return fallbackPropose()
+  const fallback = fallbackPropose()
+  if (!fallback) return undefined
+
+  const charCellWidth = measureCharElementCellWidth(rootEl)
+  if (charCellWidth > 0) {
+    return {
+      cols: Math.max(2, Math.floor(availableWidth / charCellWidth)),
+      rows: fallback.rows,
+    }
+  }
+
+  const viewportEl =
+    typeof rootEl.querySelector === 'function'
+      ? (rootEl.querySelector('.xterm-viewport') as HTMLElement | null)
+      : null
+  if (viewportEl && viewportEl.offsetWidth > 0 && fallback.cols > 2) {
+    const scrollAreaEl =
+      typeof viewportEl.querySelector === 'function'
+        ? (viewportEl.querySelector('.xterm-scroll-area') as HTMLElement | null)
+        : null
+    const measuredGap =
+      scrollAreaEl && scrollAreaEl.offsetWidth > 0
+        ? viewportEl.offsetWidth - scrollAreaEl.offsetWidth
+        : 0
+    // Mirrors xterm.js Viewport scrollbar fallback (`offsetWidth - scrollArea.offsetWidth || 15`).
+    const xtermScrollbarWidth = measuredGap > 0 ? measuredGap : 15
+    const fallbackAvailableWidth = availableWidthNoScrollbar - xtermScrollbarWidth
+    if (xtermScrollbarWidth > scrollbarWidth && fallbackAvailableWidth > 0) {
+      const estimatedCellWidth = fallbackAvailableWidth / fallback.cols
+      return {
+        cols: Math.max(fallback.cols, Math.floor(availableWidth / estimatedCellWidth)),
+        rows: fallback.rows,
+      }
+    }
+  }
+
+  return fallback
 }
 
 // ---------------------------------------------------------------------------
@@ -754,6 +850,7 @@ export class XtermManager {
     const wasActive = this.active
     this.active = nextActive
     if (!nextActive) {
+      if (!wasActive) return
       this.cancelPendingFit()
       this.clearWebglRestoreTimer()
       this.scheduleDelayedWebglRelease()
@@ -761,8 +858,14 @@ export class XtermManager {
     }
     this.clearWebglReleaseTimer()
     this.tryAttachWebgl()
-    if (!wasActive && !this.fitFrozen) {
-      this.scheduleFitOnNextFrame(false)
+    if (!wasActive) {
+      if (!this.lastScrolledUp) {
+        this.scrollToBottom()
+      }
+      this.refreshCanvas()
+      if (!this.fitFrozen) {
+        this.scheduleFitOnNextFrame(false)
+      }
     }
   }
 
