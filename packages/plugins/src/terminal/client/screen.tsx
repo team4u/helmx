@@ -89,6 +89,7 @@ import {
   type TerminalViewportUiState,
 } from './TerminalViewport.tsx'
 import { TerminalOverviewStage } from './TerminalOverviewStage.tsx'
+import { TerminalTitlePopover } from './TerminalTitlePopover.tsx'
 import { CreateTerminalDrawer, PresetManagerDrawer } from './TerminalDrawers.tsx'
 import {
   DesktopShortcutPopover,
@@ -347,6 +348,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedNodeFilter, setSelectedNodeFilter] = useState('all')
   const [sidebarPopoverOpen, setSidebarPopoverOpen] = useState(false)
+  const [titlePopoverOpen, setTitlePopoverOpen] = useState(false)
   const [createDrawerNodeId, setCreateDrawerNodeId] = useState<string | undefined>(undefined)
   const [createDrawerOpen, setCreateDrawerOpen] = useState(false)
   const [presetsDrawerOpen, setPresetsDrawerOpen] = useState(false)
@@ -460,12 +462,31 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     [setRecentOpenedAt],
   )
 
+  const activeTerminalId = activeTerminal?.id
+
+  // Reset title detail popover when switching terminals or entering Overview.
+  useEffect(() => {
+    setTitlePopoverOpen(false)
+  }, [activeTerminalId])
+
   // Track recent activation timestamp whenever an active terminal opens or switches.
   useEffect(() => {
-    const activeId = activeTerminal?.id
-    if (!activeId) return
-    touchRecentTerminal(activeId)
-  }, [activeTerminal?.id, touchRecentTerminal])
+    if (!activeTerminalId) return
+    touchRecentTerminal(activeTerminalId)
+  }, [activeTerminalId, touchRecentTerminal])
+
+  const mergeRuntimeDetails = useCallback((res: unknown): void => {
+    const details = parseTerminalListRuntimeDetails(res)
+    if (details.length === 0) return
+    setRuntimeById((prev) => {
+      const next = new Map(prev)
+      for (const detail of details) {
+        const existing = next.get(detail.id)
+        next.set(detail.id, existing ? { ...existing, ...detail } : detail)
+      }
+      return next
+    })
+  }, [])
 
   // Hydrate rich runtime fields (`lastActivityAt`, `foregroundCommand`, `paneTitle`, `agentSignal`,
   // `exitCode`, `errorMessage`, `nodeOnline`) via `list` whenever Overview mounts or discrete docs change.
@@ -476,16 +497,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       .callAction('list', {})
       .then((res) => {
         if (cancelled) return
-        const details = parseTerminalListRuntimeDetails(res)
-        if (details.length === 0) return
-        setRuntimeById((prev) => {
-          const next = new Map(prev)
-          for (const detail of details) {
-            const existing = next.get(detail.id)
-            next.set(detail.id, existing ? { ...existing, ...detail } : detail)
-          }
-          return next
-        })
+        mergeRuntimeDetails(res)
       })
       .catch(() => {
         // Keep rendering calm overview from sessions + summary docs on transient errors.
@@ -493,7 +505,26 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     return () => {
       cancelled = true
     }
-  }, [isOverviewMode, rawSessions, rawSummary, ctx])
+  }, [isOverviewMode, rawSessions, rawSummary, ctx, mergeRuntimeDetails])
+
+  // Hydrate fresh runtime details (`cols`, `rows`, `foregroundCommand`, `paneTitle`,
+  // `lastActivityAt`, `attachedClients`) whenever the topbar title detail popover opens.
+  useEffect(() => {
+    if (!titlePopoverOpen || activeTerminalId === undefined) return
+    let cancelled = false
+    void ctx
+      .callAction('list', {})
+      .then((res) => {
+        if (cancelled) return
+        mergeRuntimeDetails(res)
+      })
+      .catch(() => {
+        // Keep displaying existing session/runtime metadata on transient list errors.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [titlePopoverOpen, activeTerminalId, ctx, mergeRuntimeDetails])
 
   const distinctNodeCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -779,12 +810,24 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       </ScreenToolbar>
     ) : undefined
 
+  const titlePopoverNode =
+    activeTerminal !== undefined ? (
+      <TerminalTitlePopover
+        terminal={activeTerminal}
+        presets={presets}
+        nodeNames={nodeNames}
+      />
+    ) : undefined
+
   return (
     <Screen
       layout={isOverviewMode ? 'contained' : 'full-bleed'}
       toolbar={overviewToolbar}
       className="term-screen"
       title={activeTerminal ? activeTerminal.title : t(TERMINAL_COPY.screenTitle)}
+      titlePopover={titlePopoverNode}
+      titlePopoverOpen={activeTerminal !== undefined ? titlePopoverOpen : undefined}
+      onTitlePopoverOpenChange={activeTerminal !== undefined ? setTitlePopoverOpen : undefined}
       sidebar={sidebarElement}
       sidebarTitle={t(TERMINAL_COPY.screenTitle)}
       tabTitle={isMultiDocTerminalTab ? activeTerminal?.title ?? paramId : undefined}

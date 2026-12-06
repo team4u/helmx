@@ -407,6 +407,95 @@ describe("screen-host-shell", () => {
     }
   })
 
+  test('ScreenHost 顶栏 titlePopover 替换静态标题、点击展开浮层并在清空后恢复静态标题', { timeout: 60_000 }, async () => {
+    let togglePopover: ((enabled: boolean) => void) | undefined
+    seedPluginClientModule(
+      'ext-title-pop',
+      'index.tsx',
+      {
+        TitlePopoverDemo: () => {
+          const [enabled, setEnabled] = React.useState(true)
+          togglePopover = setEnabled
+          return (
+            <Screen
+              title="详情演示视图"
+              titlePopover={
+                enabled ? (
+                  <>
+                    <div className="pane-title-popover-heading">详情演示视图</div>
+                    <div className="kv-grid pane-title-popover-meta">
+                      <span className="kv-key">ID</span>
+                      <span className="kv-val mono">demo-42</span>
+                    </div>
+                  </>
+                ) : undefined
+              }
+            >
+              <div data-testid="title-pop-body">正文</div>
+            </Screen>
+          )
+        },
+      },
+      'title-pop-hash-1',
+    )
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/plugins/ext-title-pop/client.mjs')) {
+        return new Response('', { status: 200, headers: { 'x-helmx-client-hash': 'title-pop-hash-1' } })
+      }
+      return new Response('{}', { status: 200 })
+    }) as typeof fetch
+
+    const store = makeTestStore({
+      primaryTarget: { kind: 'screen', pluginId: 'ext-title-pop', screenId: 'demo' },
+      uiContributions: [
+        {
+          pluginId: 'ext-title-pop',
+          surface: 'screen',
+          spec: { id: 'demo', label: '详情演示视图', client: { module: 'index.tsx', export: 'TitlePopoverDemo' } },
+        },
+      ],
+    })
+
+    mount(
+      <HostStoreProviders value={store}>
+        <ScreenHost pluginId="ext-title-pop" screenId="demo" />
+      </HostStoreProviders>,
+    )
+    await flushMacrotask(0)
+
+    const titleGroup = host?.querySelector<HTMLElement>('.pane-topbar .pane-title-group')
+    assert.ok(titleGroup !== null && titleGroup !== undefined, '应存在 .pane-topbar .pane-title-group')
+    assert.ok(titleGroup.querySelector('span.pane-title') === null, '启用 titlePopover 时应隐藏静态 span.pane-title')
+    const triggerBtn = titleGroup.querySelector<HTMLButtonElement>(
+      'button.pane-title.pane-title-btn[data-testid="screen-title-popover-trigger"]',
+    )
+    assert.ok(triggerBtn !== null, '应在 .pane-title-group 内渲染可点击的 .pane-title-btn')
+    assert.equal(triggerBtn.textContent, '详情演示视图')
+    assert.ok(document.body.querySelector('.pane-title-popover') === null, '初始状态浮层关闭')
+
+    await act(async () => {
+      triggerBtn.click()
+    })
+    await flushMacrotask(0)
+
+    const popover = document.body.querySelector<HTMLElement>('.pane-title-popover')
+    assert.ok(popover !== null, '点击 .pane-title-btn 后应打开 .pane-title-popover')
+    assert.equal(popover.querySelector('.pane-title-popover-heading')?.textContent, '详情演示视图')
+    assert.ok((popover.textContent ?? '').includes('demo-42'), '浮层内应渲染详情元数据')
+
+    assert.ok(togglePopover !== undefined)
+    await act(async () => {
+      togglePopover?.(false)
+    })
+    await flushMacrotask(0)
+
+    assert.ok(titleGroup.querySelector('.pane-title-btn') === null, 'titlePopover 置为 undefined 后应移除可点击标题按钮')
+    const restoredStatic = titleGroup.querySelector<HTMLElement>('span.pane-title')
+    assert.ok(restoredStatic !== null, 'titlePopover 置为 undefined 后应恢复静态 span.pane-title')
+    assert.equal(restoredStatic.textContent, '详情演示视图')
+    assert.ok(document.body.querySelector('.pane-title-popover') === null, '移除 titlePopover 后浮层应同步消失')
+  })
+
   test('CommandPaletteModal 单键快捷键徽章、聚焦分屏上下文与空查询排序', { timeout: 60_000 }, async () => {
     const dispatched: Array<CustomEvent> = []
     const onShortcut = (ev: Event) => {

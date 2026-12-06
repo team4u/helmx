@@ -22,6 +22,8 @@ import type { StatusLightTone } from './primitives/status-light-model.js'
 import { uiCopy } from './ui-copy.js'
 import { EmptyState } from './primitives/EmptyState.js'
 import { LoadingState } from './primitives/LoadingState.js'
+import { Popover, PopoverContent, PopoverTrigger } from './primitives/Popover.js'
+import { useIsomorphicLayoutEffect } from './use-isomorphic-layout-effect.js'
 import { useUiScopeId } from './ui-scope-context.js'
 import { usePersistedState } from './ui-state-context.js'
 import type { UiStateTier } from './ui-state-model.js'
@@ -73,6 +75,10 @@ export interface ScreenFrameProps {
   icon?: string | ReactNode
   /** Topbar title text (`.pane-title`). */
   title?: ReactNode
+  /** Optional custom title node/slot rendered inside `.pane-title-group` (e.g. clickable title popover trigger or host portal slot). */
+  titleSlot?: ReactNode
+  /** Hide the default static `.pane-title` span (e.g. when `titleSlot` renders the active title trigger). */
+  titleHidden?: boolean
   /** Topbar subtitle text (`.screen-subtitle`), beside the title. */
   subtitle?: ReactNode
   /** Content inside `.pane-actions`, before `topbarEnd` (e.g. a host actions slot). */
@@ -112,6 +118,8 @@ export function ScreenFrame(props: ScreenFrameProps): ReactNode {
     dataView,
     icon,
     title,
+    titleSlot,
+    titleHidden,
     subtitle,
     actions,
     topbarEnd,
@@ -142,7 +150,8 @@ export function ScreenFrame(props: ScreenFrameProps): ReactNode {
         <div className="pane-topbar">
           <div className="pane-title-group">
             {hasRenderable(icon) && renderTopbarIcon(icon)}
-            {hasTitle && <span className="pane-title">{title}</span>}
+            {!titleHidden && hasTitle && <span className="pane-title">{title}</span>}
+            {titleSlot}
             {hasSubtitle && <span className="screen-subtitle">{subtitle}</span>}
           </div>
           {(hasActions || hasTopbarEnd || hasTopbarTrailing) && (
@@ -197,6 +206,15 @@ export interface ScreenProps {
   header?: ReactNode
   /** Main title text; rendered in `.pane-topbar .pane-title` in `topbar={true}` mode. */
   title?: ReactNode
+  /**
+   * Optional detail popover content opened by clicking the topbar/header title.
+   * Replaces the static title text with a clickable `.pane-title-btn` trigger.
+   */
+  titlePopover?: ReactNode
+  /** Controlled open state for `titlePopover`. */
+  titlePopoverOpen?: boolean
+  /** Callback invoked when `titlePopover` opens or closes. */
+  onTitlePopoverOpenChange?: (open: boolean) => void
   /** Subtitle text (inline header, or beside the title in `topbar={true}` mode). */
   subtitle?: ReactNode
   /**
@@ -262,6 +280,50 @@ export interface ScreenProps {
   children?: ReactNode
 }
 
+interface ScreenTitlePopoverTriggerProps {
+  label: ReactNode
+  content: ReactNode
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+}
+
+function ScreenTitlePopoverTrigger({
+  label,
+  content,
+  open,
+  onOpenChange,
+}: ScreenTitlePopoverTriggerProps): ReactNode {
+  const tooltip = typeof label === 'string' && label.trim() !== '' ? label : undefined
+  return (
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="pane-title pane-title-btn"
+          title={tooltip}
+          data-testid="screen-title-popover-trigger"
+        >
+          {label}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        sideOffset={6}
+        portalled
+        className="pane-title-popover"
+        onCloseAutoFocus={(event) => {
+          const active = document.activeElement
+          if (active !== null && active !== document.body && active !== document.documentElement) {
+            event.preventDefault()
+          }
+        }}
+      >
+        {content}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 /**
  * Full-screen page shell: unified vertical rhythm, layout width, topbar, sticky
  * hairline toolbar, and scroll stage shared by core centers and plugin screens.
@@ -283,6 +345,9 @@ export function Screen(props: ScreenProps): ReactNode {
     icon,
     header,
     title,
+    titlePopover,
+    titlePopoverOpen,
+    onTitlePopoverOpenChange,
     subtitle,
     actions,
     topbarEnd,
@@ -307,6 +372,9 @@ export function Screen(props: ScreenProps): ReactNode {
   const {
     hosted,
     active,
+    headerTitleSlot,
+    headerTitle,
+    onHeaderTitleClaimChange,
     headerActionsSlot,
     toolbarSlot,
     sidebarSlot,
@@ -319,11 +387,22 @@ export function Screen(props: ScreenProps): ReactNode {
   const hasBanner = hasRenderable(banner)
   const hasSidebar = hasRenderable(sidebar)
   const hasOverlays = hasRenderable(overlays)
+  const hasTitlePopover = hasRenderable(titlePopover)
   const topbarMode = topbar !== undefined && topbar !== false
   const isHostActive = active !== false
+  const titlePopoverInHostSlot =
+    !topbarMode && hosted && isHostActive && headerTitleSlot != null && hasTitlePopover
   const sidebarInHostSlot = !topbarMode && hosted && isHostActive && sidebarSlot != null && hasSidebar
   const resolvedSidebarLabel =
     sidebarTitle ?? (typeof title === 'string' ? title : undefined)
+
+  useIsomorphicLayoutEffect(() => {
+    if (topbarMode || !hosted || onHeaderTitleClaimChange === undefined) return
+    onHeaderTitleClaimChange(titlePopoverInHostSlot)
+    return () => {
+      onHeaderTitleClaimChange(false)
+    }
+  }, [topbarMode, hosted, onHeaderTitleClaimChange, titlePopoverInHostSlot])
 
   useEffect(() => {
     if (topbarMode || !hosted || onSidebarClaimChange === undefined) return
@@ -464,6 +543,7 @@ export function Screen(props: ScreenProps): ReactNode {
   ) : null
 
   if (topbarMode) {
+    const useTopbarTitlePopover = topbar === true && hasTitlePopover && hasRenderable(title)
     return (
       <ScreenFrame
         className={className}
@@ -471,6 +551,17 @@ export function Screen(props: ScreenProps): ReactNode {
         topbar={topbar !== true ? topbar : undefined}
         icon={icon}
         title={title}
+        titleHidden={useTopbarTitlePopover}
+        titleSlot={
+          useTopbarTitlePopover ? (
+            <ScreenTitlePopoverTrigger
+              label={title}
+              content={titlePopover}
+              open={titlePopoverOpen}
+              onOpenChange={onTitlePopoverOpenChange}
+            />
+          ) : undefined
+        }
         subtitle={subtitle}
         actions={actions}
         topbarEnd={topbarEnd}
@@ -507,6 +598,9 @@ export function Screen(props: ScreenProps): ReactNode {
     </div>
   ) : null
 
+  const hostedTitleLabel =
+    headerTitle ?? (typeof tabTitle === 'string' && tabTitle.trim() !== '' ? tabTitle : title)
+
   return (
     <div
       className={joinClass('screen-container', className)}
@@ -520,12 +614,33 @@ export function Screen(props: ScreenProps): ReactNode {
         ) : (
           <div className="screen-header">
             <div className="screen-heading">
-              {showTitle && <div className="screen-title">{title}</div>}
+              {showTitle &&
+                (hasTitlePopover ? (
+                  <ScreenTitlePopoverTrigger
+                    label={title}
+                    content={titlePopover}
+                    open={titlePopoverOpen}
+                    onOpenChange={onTitlePopoverOpenChange}
+                  />
+                ) : (
+                  <div className="screen-title">{title}</div>
+                ))}
               {showSubtitle && <span className="screen-subtitle">{subtitle}</span>}
             </div>
             {!actionsInHostTopbar && actionsCluster}
           </div>
         ))}
+      {titlePopoverInHostSlot && headerTitleSlot
+        ? createPortal(
+            <ScreenTitlePopoverTrigger
+              label={hostedTitleLabel}
+              content={titlePopover}
+              open={titlePopoverOpen}
+              onOpenChange={onTitlePopoverOpenChange}
+            />,
+            headerTitleSlot,
+          )
+        : null}
       {actionsInHostTopbar && headerActionsSlot ? createPortal(actionsCluster, headerActionsSlot) : null}
       {toolbarInHostSlot && toolbarSlot ? createPortal(toolbarBar, toolbarSlot) : toolbarBar}
       {sidebarInHostSlot && sidebarSlot

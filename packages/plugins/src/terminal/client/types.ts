@@ -1159,6 +1159,79 @@ export function formatAttachedClientsCount(count: number, locale: HelmxLocale): 
   return safeCount === 1 ? '1 client' : `${safeCount} clients`
 }
 
+/** Full timestamp `YYYY-MM-DD HH:mm:ss` for terminal detail popover; invalid or non-positive returns `''`. */
+export function formatTerminalFullTimestamp(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return ''
+  const d = new Date(ms)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
+export interface TerminalPopoverStatusDetail {
+  text: string
+  isWarn: boolean
+}
+
+/**
+ * Formats the primary status text and warning highlight for the topbar title detail popover.
+ * Applies `isWarn: true` strictly for `needs_attention`, `error`, and `offline`.
+ */
+export function resolveTerminalPopoverStatus(
+  item: TerminalStatusInput,
+  locale: HelmxLocale,
+): TerminalPopoverStatusDetail {
+  const tr = (text: LocalizedText): string => resolveLocalizedText(text, locale)
+  const summary = item.agentSignal.summary?.trim() ?? ''
+  const summarySuffix = summary !== '' ? ` · ${summary}` : ''
+
+  if (item.processState === 'offline') {
+    return {
+      text: tr({ en: 'Node offline', 'zh-CN': '节点离线' }),
+      isWarn: true,
+    }
+  }
+  if (item.processState === 'error') {
+    const base = processStateLabel('error', locale)
+    const err = item.error?.trim() ?? ''
+    return {
+      text: err !== '' ? `${base}: ${err}` : base,
+      isWarn: true,
+    }
+  }
+  if (item.processState === 'starting') {
+    return {
+      text: processStateLabel('starting', locale),
+      isWarn: false,
+    }
+  }
+  if (item.processState === 'exited') {
+    const base = processStateLabel('exited', locale)
+    const exitSuffix =
+      item.exitCode !== undefined && item.exitCode !== null ? ` (exit ${item.exitCode})` : ''
+    return {
+      text: `${base}${exitSuffix}${summarySuffix}`,
+      isWarn: false,
+    }
+  }
+  if (item.agentSignal.kind === 'needs_attention') {
+    return {
+      text: `${tr({ en: 'Needs Attention', 'zh-CN': '待确认' })}${summarySuffix}`,
+      isWarn: true,
+    }
+  }
+  if (item.agentSignal.kind === 'working') {
+    return {
+      text: `${tr({ en: 'Working', 'zh-CN': '工作中' })}${summarySuffix}`,
+      isWarn: false,
+    }
+  }
+  return {
+    text: `${processStateLabel('running', locale)}${summarySuffix}`,
+    isWarn: false,
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Bilingual copy (ZERO Emoji)
 // ---------------------------------------------------------------------------
@@ -1381,6 +1454,22 @@ export const TERMINAL_COPY = {
   resetFilters: { en: 'Reset Filters', 'zh-CN': '重置筛选' },
   portForwardShort: { en: 'Port Forward', 'zh-CN': '端口映射' },
   dismissLinkPrompt: { en: 'Dismiss link prompt', 'zh-CN': '关闭链接提示' },
+  // Topbar title detail popover
+  metaStatus: { en: 'Status', 'zh-CN': '状态' },
+  metaTerminalId: { en: 'Terminal ID', 'zh-CN': '终端 ID' },
+  metaNode: { en: 'Node', 'zh-CN': '节点' },
+  metaCwd: { en: 'Working dir', 'zh-CN': '工作目录' },
+  metaCwdNotSet: { en: 'Not set', 'zh-CN': '未设置' },
+  metaPreset: { en: 'Preset', 'zh-CN': '预设' },
+  metaModel: { en: 'Model', 'zh-CN': '模型' },
+  metaForeground: { en: 'Foreground', 'zh-CN': '前台进程' },
+  metaPaneTitle: { en: 'Pane title', 'zh-CN': '窗格标题' },
+  metaSize: { en: 'Size', 'zh-CN': '尺寸' },
+  metaTmuxSession: { en: 'tmux session', 'zh-CN': 'tmux 会话' },
+  metaClients: { en: 'Clients', 'zh-CN': '连接数' },
+  metaConversation: { en: 'Conversation', 'zh-CN': '关联会话' },
+  metaCreatedAt: { en: 'Created', 'zh-CN': '创建时间' },
+  metaLastActivity: { en: 'Last activity', 'zh-CN': '最近活动' },
 } as const satisfies Record<string, LocalizedText>
 
 export function processStateLabel(state: TerminalProcessState, locale: HelmxLocale): string {
