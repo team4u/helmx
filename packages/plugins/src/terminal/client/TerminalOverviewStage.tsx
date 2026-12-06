@@ -179,17 +179,12 @@ export function TerminalOverviewStage({
                   title={item.title}
                   badges={
                     status.tone !== null ? (
-                      <>
-                        <StatusLight
-                          size="sm"
-                          tone={status.tone}
-                          label={status.badgeLabel ?? status.tooltip}
-                          title={status.tooltip}
-                        />
-                        {status.badgeLabel !== undefined && status.badgeTone !== undefined ? (
-                          <Badge tone={status.badgeTone}>{status.badgeLabel}</Badge>
-                        ) : null}
-                      </>
+                      <StatusLight
+                        size="sm"
+                        tone={status.tone}
+                        label={status.badgeLabel ?? status.tooltip}
+                        title={status.tooltip}
+                      />
                     ) : undefined
                   }
                   actions={

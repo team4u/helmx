@@ -14,7 +14,6 @@ import './terminal.css'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
-  Badge,
   Button,
   ConfirmDialog,
   EmptyState,
@@ -236,12 +235,6 @@ function TerminalSidebar({
                     {groupItems.map((item) => {
                       const isActive = item.id === activeId
                       const status = resolveTerminalStatusPresentation(item, locale)
-                      const showTrailingBadge =
-                        status.badgeLabel !== undefined &&
-                        status.badgeTone !== undefined &&
-                        (item.agentSignal.kind === 'needs_attention' ||
-                          item.processState === 'error' ||
-                          item.processState === 'offline')
                       return (
                         <div
                           key={item.id}
@@ -273,9 +266,6 @@ function TerminalSidebar({
                           </button>
 
                           <div className="term-sidebar-row-trailing">
-                            {showTrailingBadge ? (
-                              <Badge tone={status.badgeTone}>{status.badgeLabel}</Badge>
-                            ) : null}
                             <div className="term-sidebar-row-actions">
                               <IconButton
                                 variant="ghost"
