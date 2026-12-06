@@ -36,6 +36,13 @@ import {
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import {
+  createWorkspaceFileCache,
+  posixBasename,
+  rankWorkspaceFiles,
+  scanWorkspaceFiles,
+  workspaceFileIcon,
+} from './mentions/workspace-files.js'
+import {
   compactOneLine,
   descendingSuggestScore,
   normalizeSearchLimit,
@@ -59,19 +66,35 @@ import {
   COMPLETE_TERMINALS_OUTPUT_SCHEMA,
   CREATE_INPUT_SCHEMA,
   CREATE_OUTPUT_SCHEMA,
+  DEFAULT_MOBILE_TOOLBAR_IDS,
   DEFAULT_READ_LINES,
+  DEFAULT_TERMINAL_KEYBINDINGS,
+  DEFAULT_TERMINAL_PREFERENCES_DOC,
   DEFAULT_WAIT_TIMEOUT_MS,
   LIST_INPUT_SCHEMA,
   LIST_OUTPUT_SCHEMA,
+  LIST_WORKSPACE_FILES_INPUT_SCHEMA,
+  LIST_WORKSPACE_FILES_OUTPUT_SCHEMA,
+  MAX_KEYBINDINGS,
+  MAX_KEYBINDING_STEPS,
+  MAX_MOBILE_TOOLBAR_IDS,
   MAX_PRESETS,
   MAX_READ_LINES,
   MAX_SEND_TEXT_BYTES,
+  MAX_STEP_DELAY_MS,
+  MAX_STEP_TEXT_LENGTH,
   MAX_TERMINALS,
   MAX_WAIT_TIMEOUT_MS,
+  MODEL_ID_PATTERN,
+  PREFERENCES_GET_INPUT_SCHEMA,
+  PREFERENCES_OUTPUT_SCHEMA,
+  PREFERENCES_SAVE_INPUT_SCHEMA,
   PRESETS_LIST_INPUT_SCHEMA,
   PRESETS_LIST_OUTPUT_SCHEMA,
   PRESET_DELETE_INPUT_SCHEMA,
   PRESET_DELETE_OUTPUT_SCHEMA,
+  PRESET_MODELS_INPUT_SCHEMA,
+  PRESET_MODELS_OUTPUT_SCHEMA,
   PRESET_SAVE_INPUT_SCHEMA,
   PRESET_SAVE_OUTPUT_SCHEMA,
   PROBE_NODE_INPUT_SCHEMA,
@@ -89,6 +112,7 @@ import {
   TERMINAL_IDENTITY_DOC,
   TERMINAL_PANEL_ID,
   TERMINAL_PLUGIN_ID,
+  TERMINAL_PREFERENCES_DOC,
   TERMINAL_PRESETS_DOC,
   TERMINAL_SCREEN_ID,
   TERMINAL_SESSIONS_DOC,
@@ -108,7 +132,14 @@ import {
   type TerminalDesiredState,
   type TerminalDetailedRuntime,
   type TerminalIdentityDoc,
+  type TerminalKeybinding,
+  type TerminalKeybindingStep,
+  type TerminalKeybindingStepKind,
+  type TerminalPreferencesDoc,
   type TerminalPreset,
+  type TerminalPresetModelItem,
+  type TerminalPresetModelOption,
+  type TerminalPresetModelsResult,
   type TerminalPresetsDoc,
   type TerminalProbeNodeResult,
   type TerminalProbePresetAvailability,
@@ -125,23 +156,38 @@ import {
   type TerminalWaitResult,
   type TerminalWaitStatus,
   type TerminalWaitTarget,
+  type TerminalWorkspaceFileItem,
 } from './terminal/contracts.js'
-import type { PresetSaveInput, TerminalScopeGuardContext } from './terminal/presets.js'
+import type {
+  PresetSaveInput,
+  TerminalPreferencesSaveInput,
+  TerminalScopeGuardContext,
+} from './terminal/presets.js'
 
 export {
   ALLOWED_NAMED_KEYS,
+  DEFAULT_MOBILE_TOOLBAR_IDS,
   DEFAULT_READ_LINES,
+  DEFAULT_TERMINAL_KEYBINDINGS,
+  DEFAULT_TERMINAL_PREFERENCES_DOC,
   DEFAULT_WAIT_TIMEOUT_MS,
+  MAX_KEYBINDINGS,
+  MAX_KEYBINDING_STEPS,
+  MAX_MOBILE_TOOLBAR_IDS,
   MAX_PRESETS,
   MAX_READ_LINES,
   MAX_SEND_TEXT_BYTES,
+  MAX_STEP_DELAY_MS,
+  MAX_STEP_TEXT_LENGTH,
   MAX_TERMINALS,
   MAX_WAIT_TIMEOUT_MS,
+  MODEL_ID_PATTERN,
   RESERVED_ENV_KEYS,
   TERMINAL_CHANNEL_ID,
   TERMINAL_IDENTITY_DOC,
   TERMINAL_PANEL_ID,
   TERMINAL_PLUGIN_ID,
+  TERMINAL_PREFERENCES_DOC,
   TERMINAL_PRESETS_DOC,
   TERMINAL_SCREEN_ID,
   TERMINAL_SESSIONS_DOC,
@@ -159,7 +205,14 @@ export {
   type TerminalDesiredState,
   type TerminalDetailedRuntime,
   type TerminalIdentityDoc,
+  type TerminalKeybinding,
+  type TerminalKeybindingStep,
+  type TerminalKeybindingStepKind,
+  type TerminalPreferencesDoc,
   type TerminalPreset,
+  type TerminalPresetModelItem,
+  type TerminalPresetModelOption,
+  type TerminalPresetModelsResult,
   type TerminalPresetsDoc,
   type TerminalProbeNodeResult,
   type TerminalProbePresetAvailability,
@@ -176,6 +229,7 @@ export {
   type TerminalWaitResult,
   type TerminalWaitStatus,
   type TerminalWaitTarget,
+  type TerminalWorkspaceFileItem,
 }
 
 const TERMINAL_XTERM_NPM_SPECS = [
@@ -427,6 +481,16 @@ function createHostTerminalPipeProvider(ctx: HelmxPluginContext): TerminalPipePr
     getNodeInfo,
     openPipeProcess: (nodeId, input) => ctx.host.openPipeProcess(nodeId, input),
     exec,
+    execEnv: (req, opts) =>
+      ctx.host.execEnv(
+        {
+          command: req.command,
+          ...(req.nodeId !== undefined ? { nodeId: req.nodeId } : {}),
+          ...(req.cwd !== undefined ? { cwd: req.cwd } : {}),
+          ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+        },
+        opts,
+      ),
     canonicalizePath,
   }
 }
@@ -487,7 +551,13 @@ export function createTerminalPlugin(): PluginDefinition {
         },
         { public: true, durable: false },
       )
+      const preferencesDoc = ctx.doc<TerminalPreferencesDoc>(
+        TERMINAL_PREFERENCES_DOC,
+        DEFAULT_TERMINAL_PREFERENCES_DOC,
+        { public: true, durable: true },
+      )
 
+      const workspaceFileCache = createWorkspaceFileCache()
       const provider = createHostTerminalPipeProvider(ctx)
       const manager = new TerminalManager({
         provider,
@@ -495,6 +565,7 @@ export function createTerminalPlugin(): PluginDefinition {
         sessionsDoc,
         presetsDoc,
         summaryDoc,
+        preferencesDoc,
       })
 
       const resolveScopeGuard = async (
@@ -579,6 +650,7 @@ export function createTerminalPlugin(): PluginDefinition {
             await manager.onNodeChanged(nodeId, online).catch(() => undefined)
           })
           manager.trackUnsubscribe(unsubNode)
+          manager.trackUnsubscribe(() => workspaceFileCache.clear())
           await ctx.host.skills.ensureSkill(readTerminalSkillAsset())
         },
         async reconcile() {
@@ -914,6 +986,130 @@ export function createTerminalPlugin(): PluginDefinition {
               },
             })),
           }
+        },
+      })
+
+      // 14. preset_models
+      ctx.action<
+        { presetId: string; nodeId?: string; refresh?: boolean },
+        TerminalPresetModelsResult
+      >({
+        id: 'preset_models',
+        description: 'List static and live-probed CLI model options for a terminal preset',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: true,
+        inputSchema: PRESET_MODELS_INPUT_SCHEMA,
+        outputSchema: PRESET_MODELS_OUTPUT_SCHEMA,
+        cli: {
+          command: ['terminal', 'preset-models'],
+          description: 'List static and live-probed CLI models available for a terminal preset',
+        },
+        async handler(input, context) {
+          const scope = await resolveScopeGuard(context)
+          return manager.presetModels(input, scope)
+        },
+      })
+
+      // 15. list_workspace_files
+      ctx.action<
+        { id: string; query?: string; limit?: number },
+        { items: TerminalWorkspaceFileItem[] }
+      >({
+        id: 'list_workspace_files',
+        description: 'List workspace files in a terminal working directory for SendBox @ autocomplete',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: true,
+        inputSchema: LIST_WORKSPACE_FILES_INPUT_SCHEMA,
+        outputSchema: LIST_WORKSPACE_FILES_OUTPUT_SCHEMA,
+        cli: {
+          command: ['terminal', 'workspace-files'],
+          description: 'List workspace files in a persistent terminal working directory',
+        },
+        async handler(input, context) {
+          const scope = await resolveScopeGuard(context)
+          const session = manager.getOpenSession(input.id, scope)
+          const nodeInfo = provider.getNodeInfo(session.nodeId)
+          if (
+            !nodeInfo?.online ||
+            (session.nodeId !== 'local' && !ctx.host.nodeIpc.isOnline(session.nodeId))
+          ) {
+            throw new HelmxError(
+              'node_offline',
+              `Compute node '${session.nodeId}' is offline; cannot list workspace files`,
+              409,
+              { nodeId: session.nodeId, id: session.id },
+            )
+          }
+
+          const rawLimit = input.limit ?? 20
+          const limit = Math.max(1, Math.min(50, Math.floor(Number.isFinite(rawLimit) ? rawLimit : 20)))
+
+          let files = workspaceFileCache.get(session.nodeId, session.cwd)
+          if (files === undefined) {
+            files = await scanWorkspaceFiles(
+              (nodeId, rootPath, opts, sig) => ctx.host.scanNodeTree(nodeId, rootPath, opts, sig),
+              session.nodeId,
+              session.cwd,
+              {
+                ...(context.signal !== undefined ? { signal: context.signal } : {}),
+                ...(typeof ctx.host.redact === 'function'
+                  ? { redact: (text: string) => ctx.host.redact(text) }
+                  : {}),
+              },
+            )
+            workspaceFileCache.set(session.nodeId, session.cwd, files)
+          }
+
+          const ranked = rankWorkspaceFiles(files, input.query ?? '', limit)
+          return {
+            items: ranked.map((relPath) => {
+              const slashIdx = relPath.lastIndexOf('/')
+              return {
+                path: relPath,
+                name: posixBasename(relPath),
+                dir: slashIdx >= 0 ? relPath.slice(0, slashIdx) : '',
+                icon: workspaceFileIcon(relPath),
+              }
+            }),
+          }
+        },
+      })
+
+      // 16. preferences_get
+      ctx.action<Record<string, never>, TerminalPreferencesDoc>({
+        id: 'preferences_get',
+        description: 'Get server-synced terminal keybindings and mobile toolbar preferences',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: true,
+        inputSchema: PREFERENCES_GET_INPUT_SCHEMA,
+        outputSchema: PREFERENCES_OUTPUT_SCHEMA,
+        cli: {
+          command: ['terminal', 'preferences'],
+          description: 'Get server-synced terminal keybindings and mobile toolbar preferences',
+        },
+        handler() {
+          return manager.preferencesGet()
+        },
+      })
+
+      // 17. preferences_save
+      ctx.action<TerminalPreferencesSaveInput, TerminalPreferencesDoc>({
+        id: 'preferences_save',
+        description: 'Save server-synced terminal keybindings and mobile toolbar preferences',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: false,
+        inputSchema: PREFERENCES_SAVE_INPUT_SCHEMA,
+        outputSchema: PREFERENCES_OUTPUT_SCHEMA,
+        cli: {
+          command: ['terminal', 'preferences-save'],
+          description: 'Save server-synced terminal keybindings and mobile toolbar preferences',
+        },
+        handler(input) {
+          return manager.preferencesSave(input)
         },
       })
 

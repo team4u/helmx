@@ -12,8 +12,11 @@ import { HelmxError } from '@helmx/protocol'
 import {
   TerminalActor,
   TerminalManager,
+  mergePresetModelItems,
+  parseAgyModelsOutput,
   type TerminalChannelClient,
   type TerminalDocStore,
+  type TerminalEnvExecResult,
   type TerminalExecResult,
   type TerminalNodeDescriptor,
   type TerminalPipeHandle,
@@ -28,18 +31,34 @@ import {
   COMPLETE_TERMINALS_OUTPUT_SCHEMA,
   CREATE_INPUT_SCHEMA,
   CREATE_OUTPUT_SCHEMA,
+  DEFAULT_MOBILE_TOOLBAR_IDS,
+  DEFAULT_TERMINAL_KEYBINDINGS,
+  DEFAULT_TERMINAL_PREFERENCES_DOC,
   DEFAULT_WAIT_TIMEOUT_MS,
   LIST_INPUT_SCHEMA,
   LIST_OUTPUT_SCHEMA,
+  LIST_WORKSPACE_FILES_INPUT_SCHEMA,
+  LIST_WORKSPACE_FILES_OUTPUT_SCHEMA,
+  MAX_KEYBINDINGS,
+  MAX_KEYBINDING_STEPS,
+  MAX_MOBILE_TOOLBAR_IDS,
   MAX_PRESETS,
   MAX_READ_LINES,
   MAX_SEND_TEXT_BYTES,
+  MAX_STEP_DELAY_MS,
+  MAX_STEP_TEXT_LENGTH,
   MAX_TERMINALS,
   MAX_WAIT_TIMEOUT_MS,
+  MODEL_ID_PATTERN,
+  PREFERENCES_GET_INPUT_SCHEMA,
+  PREFERENCES_OUTPUT_SCHEMA,
+  PREFERENCES_SAVE_INPUT_SCHEMA,
   PRESETS_LIST_INPUT_SCHEMA,
   PRESETS_LIST_OUTPUT_SCHEMA,
   PRESET_DELETE_INPUT_SCHEMA,
   PRESET_DELETE_OUTPUT_SCHEMA,
+  PRESET_MODELS_INPUT_SCHEMA,
+  PRESET_MODELS_OUTPUT_SCHEMA,
   PRESET_SAVE_INPUT_SCHEMA,
   PRESET_SAVE_OUTPUT_SCHEMA,
   PROBE_NODE_INPUT_SCHEMA,
@@ -57,6 +76,7 @@ import {
   TERMINAL_IDENTITY_DOC,
   TERMINAL_PANEL_ID,
   TERMINAL_PLUGIN_ID,
+  TERMINAL_PREFERENCES_DOC,
   TERMINAL_PRESETS_DOC,
   TERMINAL_SCREEN_ID,
   TERMINAL_SESSIONS_DOC,
@@ -66,6 +86,7 @@ import {
   isAllowedNamedKey,
   type NodeTmuxCapabilities,
   type TerminalIdentityDoc,
+  type TerminalPreferencesDoc,
   type TerminalPresetsDoc,
   type TerminalServerControlMessage,
   type TerminalSession,
@@ -78,16 +99,22 @@ import {
   assertTerminalAccessAllowedByScope,
   deletePresetFromDoc,
   filterTerminalsByScope,
+  injectModelFlagArgs,
   mergePresets,
   savePresetInDoc,
   validateCommandAndArgs,
   validateEnvMap,
+  validateTerminalModel,
 } from '../src/terminal/presets.js'
 import { TerminalRingBuffer, stripAnsiAndControl } from '../src/terminal/ring-buffer.js'
 import {
   OscBellParser,
   TerminalStateMachine,
   areTerminalSummariesEqual,
+  classifyAgentScreen,
+  detectAgentKindFromCommand,
+  detectAgentKindFromProcessArgs,
+  isInteractiveShellCommand,
   matchBlockedTailHeuristic,
   parseHookStatePayload,
   projectTerminalSummary,
@@ -374,6 +401,7 @@ describe('builtin:terminal contracts & schemas', () => {
     assert.equal(TERMINAL_SESSIONS_DOC, 'sessions')
     assert.equal(TERMINAL_PRESETS_DOC, 'presets')
     assert.equal(TERMINAL_SUMMARY_DOC, 'summary')
+    assert.equal(TERMINAL_PREFERENCES_DOC, 'preferences')
 
     assert.equal(MAX_TERMINALS, 100)
     assert.equal(MAX_PRESETS, 50)
@@ -381,6 +409,20 @@ describe('builtin:terminal contracts & schemas', () => {
     assert.equal(MAX_READ_LINES, 500)
     assert.equal(DEFAULT_WAIT_TIMEOUT_MS, 60_000)
     assert.equal(MAX_WAIT_TIMEOUT_MS, 300_000)
+    assert.equal(MAX_KEYBINDINGS, 64)
+    assert.equal(MAX_KEYBINDING_STEPS, 32)
+    assert.equal(MAX_MOBILE_TOOLBAR_IDS, 32)
+    assert.equal(MAX_STEP_DELAY_MS, 5_000)
+    assert.equal(MAX_STEP_TEXT_LENGTH, 512)
+    assert.equal(DEFAULT_TERMINAL_KEYBINDINGS.length, 6)
+    assert.deepEqual(
+      DEFAULT_TERMINAL_KEYBINDINGS.map((k) => k.id),
+      ['kb-shift-tab', 'kb-yes-enter', 'kb-down-enter', 'kb-esc', 'kb-compact', 'kb-enter'],
+    )
+    assert.equal(DEFAULT_MOBILE_TOOLBAR_IDS.length, 11)
+    assert.equal(DEFAULT_TERMINAL_PREFERENCES_DOC.keybindings.length, 6)
+    assert.equal(MODEL_ID_PATTERN.test('gemini-4-neon-high'), true)
+    assert.equal(MODEL_ID_PATTERN.test('bad;rm -rf /'), false)
 
     // Strict named-key allowlist
     for (const allowed of ['Enter', 'Escape', 'Tab', 'BTab', 'BSpace', 'Up', 'Down', 'Left', 'Right', 'Home', 'End', 'PageUp', 'PageDown', 'C-a', 'C-c', 'C-z', 'M-a', 'M-z', 'F1', 'F12']) {
@@ -391,7 +433,7 @@ describe('builtin:terminal contracts & schemas', () => {
     }
     assert.equal(ALLOWED_NAMED_KEYS.size, 13 + 26 + 26 + 12)
 
-    // All 13 action schemas must contain plain English descriptions (zero CJK characters).
+    // All 17 action schemas must contain plain English descriptions (zero CJK characters).
     const allSchemas = [
       LIST_INPUT_SCHEMA, LIST_OUTPUT_SCHEMA,
       PROBE_NODE_INPUT_SCHEMA, PROBE_NODE_OUTPUT_SCHEMA,
@@ -406,6 +448,9 @@ describe('builtin:terminal contracts & schemas', () => {
       PRESET_SAVE_INPUT_SCHEMA, PRESET_SAVE_OUTPUT_SCHEMA,
       PRESET_DELETE_INPUT_SCHEMA, PRESET_DELETE_OUTPUT_SCHEMA,
       COMPLETE_TERMINALS_INPUT_SCHEMA, COMPLETE_TERMINALS_OUTPUT_SCHEMA,
+      PRESET_MODELS_INPUT_SCHEMA, PRESET_MODELS_OUTPUT_SCHEMA,
+      LIST_WORKSPACE_FILES_INPUT_SCHEMA, LIST_WORKSPACE_FILES_OUTPUT_SCHEMA,
+      PREFERENCES_GET_INPUT_SCHEMA, PREFERENCES_SAVE_INPUT_SCHEMA, PREFERENCES_OUTPUT_SCHEMA,
     ]
     const cjkRegex = /[\u4e00-\u9fff]/
     for (const schema of allSchemas) {
@@ -767,7 +812,7 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     assert.deepEqual(parser.feed('plain alert\x07'), [{ protocol: 'bel' }])
   })
 
-  it('enforces orthogonal focus (clears unreadAttention ONLY, never mutates needs_attention), 400ms debounce, and 3s silence heuristic', TEST_TIMEOUT, () => {
+  it('never flips to working on arbitrary %output bytes, enforces orthogonal focus, PendingIdle 1.2s confirmation, and send startup grace', TEST_TIMEOUT, () => {
     let nowMs = 10_000
     const scheduled = new Map<number, { fn: () => void; at: number }>()
     let nextTimerId = 1
@@ -786,9 +831,12 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
 
     const ring = new TerminalRingBuffer()
     const sm = new TerminalStateMachine({
+      presetId: 'agy',
+      presetCommand: 'agy',
       statusStrategy: 'agent-heuristic',
-      debounceMs: 400,
-      silenceMs: 3_000,
+      debounceMs: 200,
+      pendingIdleMs: 1_200,
+      sendGraceMs: 1_500,
       timers: {
         now: () => nowMs,
         setTimer: (fn, ms) => {
@@ -804,55 +852,84 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     })
 
     sm.setProcessState('running')
-    const out1 = utf8Encoder.encode('Building project...\nDo you want to proceed? [y/N]\n')
-    ring.append(out1)
-    sm.onOutputBytes(out1)
 
-    // Within 400ms debounce: still unknown until 400ms elapses.
-    advanceBy(200)
-    assert.equal(sm.snapshot.agentSignal.kind, 'unknown')
+    // Arbitrary %output bytes (welcome banner, typing echo, cursor blinks) MUST NEVER flip to working!
+    const banner = utf8Encoder.encode('Antigravity CLI 1.5.25\n> Accept-edits mode: file edits auto-approved\n')
+    ring.append(banner)
+    sm.onOutputBytes(banner)
+    advanceBy(2_000)
+    assert.notEqual(sm.snapshot.agentSignal.kind, 'working')
+
+    // Idle screen capture classifies newly launched agy as idle_hint (NOT working, NOT needs_attention).
+    sm.onScreenCapture([
+      'Antigravity CLI 1.5.25',
+      '> Accept-edits mode: file edits auto-approved (shift+tab to cycle)',
+      '? for shortcuts   accept-edits · Gemini 4 Neon · high',
+    ])
+    advanceBy(250)
+    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
+    assert.equal(sm.snapshot.unreadAttention, false)
+
+    // Send with Enter arms 1.5s startup grace so wait() won't resolve on stale idle_hint.
+    sm.onUserInput({ submitted: true })
+    assert.equal(sm.isInSendGrace(), true)
+    advanceBy(500)
+    assert.equal(sm.isInSendGrace(), true)
+
+    // Real working evidence (Braille spinner + ...ing) commits working and clears send grace early.
+    sm.onScreenCapture(['⠋ Thinking through changes...', 'esc to interrupt'])
     advanceBy(250)
     assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    assert.equal(sm.isInSendGrace(), false)
 
-    // After 3s of silence + 400ms transition debounce -> detects blocked prompt in bottom 8 lines.
-    advanceBy(3_000)
-    advanceBy(400)
-    assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention')
-    assert.equal(sm.snapshot.agentSignal.source, 'output_heuristic')
-    assert.equal(sm.snapshot.agentSignal.confidence, 'medium')
+    // PendingIdle ~1.2s confirmation prevents flicker between tool calls:
+    sm.onScreenCapture(['> Ready for next prompt'])
+    advanceBy(600)
+    assert.equal(sm.snapshot.agentSignal.kind, 'working', 'must remain working during 1.2s PendingIdle')
+    // New tool spinner at 600ms cancels PendingIdle with zero flicker!
+    sm.onScreenCapture(['⠙ Running tests...'])
+    advanceBy(800)
+    assert.equal(sm.snapshot.agentSignal.kind, 'working', 'intervening working evidence cancels PendingIdle')
+
+    // Now continuous non-working evidence for >= 1.2s commits idle_hint and sets unreadAttention when unfocused!
+    sm.onScreenCapture(['> Done', '? for shortcuts'])
+    advanceBy(1_000)
+    // Calling flushPendingTransition() must NOT bypass 1.2s PendingIdle confirmation!
+    sm.flushPendingTransition()
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    advanceBy(250)
+    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
     assert.equal(sm.snapshot.unreadAttention, true)
 
-    // CRITICAL INVARIANT: focusing clears unreadAttention ONLY — NEVER mutates agentSignal.kind!
+    // Permission prompt sets needs_attention; focusing clears ONLY unreadAttention!
+    sm.setFocusedClients(0)
+    sm.onScreenCapture([
+      'Requesting permission for: bash(rm -rf dist)',
+      'Do you want to proceed?',
+      'Tab amend · Edit command',
+    ])
+    advanceBy(250)
+    assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention')
+    assert.equal(sm.snapshot.agentSignal.source, 'output_heuristic')
+    assert.equal(sm.snapshot.unreadAttention, true)
+
     sm.setFocusedClients(1)
     assert.equal(sm.snapshot.unreadAttention, false)
     assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention')
 
-    // User input clears needs_attention -> working.
-    sm.onUserInput()
-    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    // User input clears needs_attention.
+    sm.onUserInput({ submitted: true })
+    assert.notEqual(sm.snapshot.agentSignal.kind, 'needs_attention')
 
-    // Plain silence (no blocked prompt in bottom 8 lines) -> idle_hint (low), never claims completed.
-    ring.clear()
-    ring.append('Finished step 1\nWaiting quietly...\n')
-    const out2 = utf8Encoder.encode('Finished step 1\n')
-    sm.onOutputBytes(out2)
-    sm.setFocusedClients(0)
-    advanceBy(400)
-    assert.equal(sm.snapshot.agentSignal.kind, 'working')
-    advanceBy(3_000)
-    advanceBy(400)
-    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
-    assert.equal(sm.snapshot.agentSignal.confidence, 'low')
-    assert.equal(sm.snapshot.unreadAttention, true)
-
-    // Hook signal (`high` confidence) takes precedence and is not downgraded by silence.
+    // Hook signal (`high` confidence) takes precedence over screen captures.
     sm.onTmuxMetadata({ hookStateRaw: 'needs_attention:Approve deploy?' })
-    advanceBy(400)
+    advanceBy(250)
     assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention')
     assert.equal(sm.snapshot.agentSignal.source, 'hook')
     assert.equal(sm.snapshot.agentSignal.confidence, 'high')
     assert.equal(sm.snapshot.agentSignal.summary, 'Approve deploy?')
-    advanceBy(5_000)
+    sm.onScreenCapture(['> Idle prompt'])
+    advanceBy(2_000)
     assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention')
 
     // Bottom-8-lines boundary check: prompt buried 10 lines up must NOT trigger blocked heuristic.
@@ -860,6 +937,143 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     assert.equal(matchBlockedTailHeuristic(buried), undefined)
 
     sm.dispose()
+  })
+
+  it('distinguishes interactive shells (idle_hint), non-shell processes (unknown), runtime-wrapped CLIs, and agent-specific rules', TEST_TIMEOUT, () => {
+    // Interactive shell recognition (ignoring leading `-` and path prefixes)
+    for (const sh of ['sh', '-zsh', '/bin/bash', 'fish', 'nu', 'nushell', 'pwsh', 'elvish']) {
+      assert.equal(isInteractiveShellCommand(sh), true, `expected ${sh} to be interactive shell`)
+    }
+    for (const proc of ['vim', 'htop', 'pnpm', 'node', 'sleep', 'ssh', 'agy', 'claude']) {
+      assert.equal(isInteractiveShellCommand(proc), false, `expected ${proc} NOT to be interactive shell`)
+    }
+
+    assert.equal(detectAgentKindFromCommand('agy'), 'agy')
+    assert.equal(detectAgentKindFromCommand('/usr/local/bin/antigravity-cli'), 'agy')
+    assert.equal(detectAgentKindFromCommand('claude-code'), 'claude')
+    assert.equal(detectAgentKindFromCommand('codex'), 'codex')
+    assert.equal(detectAgentKindFromCommand('vim'), null)
+
+    // Runtime-wrapped CLI detection from `ps -o args= --ppid <pid>`
+    assert.equal(
+      detectAgentKindFromProcessArgs('node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js --resume'),
+      'claude',
+    )
+    assert.equal(
+      detectAgentKindFromProcessArgs('bun /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js'),
+      'codex',
+    )
+    assert.equal(detectAgentKindFromProcessArgs('node /workspace/my-app/server.js'), null)
+
+    // Shell mode transitions: zsh (idle_hint, no unread) -> vim (unknown) -> zsh (idle_hint + unreadAttention)
+    const sm = new TerminalStateMachine({
+      presetId: 'shell',
+      debounceMs: 0,
+      pendingIdleMs: 0,
+      getTailLines: () => [],
+    })
+    sm.setProcessState('running')
+    sm.onTmuxMetadata({ foregroundCommand: '-zsh', paneDead: false })
+    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
+    assert.equal(sm.snapshot.agentSignal.source, 'tmux_meta')
+    assert.equal(sm.snapshot.unreadAttention, false)
+
+    sm.onTmuxMetadata({ foregroundCommand: 'vim', paneDead: false })
+    assert.equal(sm.snapshot.agentSignal.kind, 'unknown')
+    assert.equal(sm.snapshot.agentSignal.source, 'tmux_meta')
+    assert.equal(sm.snapshot.agentSignal.summary, 'vim')
+
+    sm.onTmuxMetadata({ foregroundCommand: 'zsh', paneDead: false })
+    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
+    assert.equal(sm.snapshot.unreadAttention, true)
+    sm.dispose()
+
+    // Agent-specific screen & OSC paneTitle classification
+    assert.equal(
+      classifyAgentScreen('agy', {
+        screenLines: ['Antigravity CLI', '> Accept-edits mode: file edits auto-approved', '? for shortcuts'],
+      }).kind,
+      'idle_hint',
+    )
+    assert.equal(
+      classifyAgentScreen('agy', {
+        screenLines: ['⠋ Analyzing repository...'],
+      }).kind,
+      'working',
+    )
+    assert.equal(
+      classifyAgentScreen('agy', {
+        screenLines: ['status · 2 tasks running'],
+      }).kind,
+      'working',
+    )
+    assert.equal(
+      classifyAgentScreen('agy', {
+        screenLines: ['Requesting permission for: shell', 'Tab amend · Edit command'],
+      }).kind,
+      'needs_attention',
+    )
+
+    assert.equal(
+      classifyAgentScreen('claude', {
+        screenLines: ['❯ '],
+        paneTitle: '⠋ Editing actor.ts',
+      }).kind,
+      'working',
+    )
+    assert.equal(
+      classifyAgentScreen('claude', {
+        screenLines: ['* Waiting for 2 background agents to finish'],
+      }).kind,
+      'working',
+    )
+    assert.equal(
+      classifyAgentScreen('claude', {
+        screenLines: ['Enter to confirm · Esc to cancel'],
+      }).kind,
+      'needs_attention',
+    )
+    assert.equal(
+      classifyAgentScreen('claude', {
+        screenLines: ['❯ '],
+        paneTitle: '✳ Claude Code',
+      }).kind,
+      'idle_hint',
+    )
+
+    assert.equal(
+      classifyAgentScreen('codex', {
+        screenLines: ['› '],
+        paneTitle: 'Action Required: Approve command',
+      }).kind,
+      'needs_attention',
+    )
+    assert.equal(
+      classifyAgentScreen('codex', {
+        screenLines: ['Allow command? rm -rf build', 'Press Enter to confirm or Esc to cancel'],
+      }).kind,
+      'needs_attention',
+    )
+    assert.equal(
+      classifyAgentScreen('codex', {
+        screenLines: ['• Working (4s · esc to interrupt)'],
+      }).kind,
+      'working',
+    )
+    assert.equal(
+      classifyAgentScreen('codex', {
+        screenLines: ['› '],
+        paneTitle: '⠹ Working',
+      }).kind,
+      'working',
+    )
+    assert.equal(
+      classifyAgentScreen('codex', {
+        screenLines: ['› '],
+        paneTitle: 'Codex',
+      }).kind,
+      'idle_hint',
+    )
   })
 
   it('projects lightweight summary doc with ONLY 3 badge scalars + 5 discrete fields per terminal (zero ms timestamps)', TEST_TIMEOUT, () => {
@@ -1627,6 +1841,403 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
 
     await manager.stop()
   })
+
+  it('supports CLI model selection (flag injection, dedup, restart preservation, shell 400 rejection) and cached agy models probing', TEST_TIMEOUT, async () => {
+    // Pure parser & merge helpers
+    const parsedAgy = parseAgyModelsOutput(
+      [
+        'Fetching available models...',
+        '\r⠋ Fetching available models...\rgemini-4-neon-high\tGemini 4 Neon (High)',
+        'gemini-4-carbon-high\tGemini 4 Carbon (High)',
+        'gemini-4-neon-high\tDuplicate Should Be Skipped',
+        'bad id with spaces\tShould Skip',
+      ].join('\n'),
+    )
+    assert.deepEqual(parsedAgy, [
+      { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+      { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
+    ])
+
+    const mergedModels = mergePresetModelItems(parsedAgy, [
+      { id: 'gemini-4-neon-high', label: 'Static Duplicate' },
+      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+    ])
+    assert.deepEqual(mergedModels, [
+      { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', source: 'cli' },
+      { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', source: 'cli' },
+      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', source: 'static' },
+    ])
+
+    assert.equal(validateTerminalModel('gemini-4-neon-high'), 'gemini-4-neon-high')
+    assert.throws(
+      () => validateTerminalModel('bad;rm -rf /'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    assert.deepEqual(
+      injectModelFlagArgs(['--model', 'old-model', '--verbose', '--model=other'], '--model', 'new-model'),
+      ['--verbose', '--model', 'new-model'],
+    )
+
+    let nowMs = 1_000_000
+    let execEnvCalls = 0
+    let releaseProbe: (() => void) | undefined
+    let probeMode: 'ok' | 'timeout' | 'missing' = 'ok'
+    let nodeOnline = true
+    const spawnedArgs: string[][] = []
+    const respawnedArgs: string[][] = []
+    let pipeCmdSeq = 1
+
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: (id) =>
+        id === 'local' ? { id: 'local', online: nodeOnline, platform: 'linux' } : undefined,
+      async openPipeProcess() {
+        return new FakePipeHandle((cmdLine, pipe) => {
+          const n = pipeCmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t120\t32\t0\t\tagy\tagy\t\t12345\n%end 1700000000 ${n} 1\n`,
+            )
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+      },
+      async exec(_nodeId, command, args) {
+        if (command === '/bin/sh') {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\nCAP_SUBSCRIPTION=0\nCAP_PAUSE_AFTER=0\nCAP_SEND_KEYS_HEX=1\nBIN:agy=1\n',
+          }
+        }
+        if (command === 'tmux' && args.includes('new-session')) {
+          spawnedArgs.push([...args])
+          return { exitCode: 0, stderr: '', stdout: '%0\n' }
+        }
+        if (command === 'tmux' && args.includes('respawn-pane')) {
+          respawnedArgs.push([...args])
+          return { exitCode: 0, stderr: '', stdout: '' }
+        }
+        return { exitCode: 0, stderr: '', stdout: '' }
+      },
+      async execEnv(req): Promise<TerminalEnvExecResult> {
+        execEnvCalls += 1
+        assert.deepEqual(req.command, ['agy', 'models'])
+        if (releaseProbe !== undefined) {
+          const gate = new Promise<void>((r) => {
+            const prev = releaseProbe
+            releaseProbe = () => {
+              prev?.()
+              r()
+            }
+          })
+          await gate
+        }
+        if (probeMode === 'timeout') {
+          return { ok: false, exitCode: null, output: '', timedOut: true }
+        }
+        if (probeMode === 'missing') {
+          return { ok: false, exitCode: 127, output: 'agy: command not found', timedOut: false }
+        }
+        return {
+          ok: true,
+          exitCode: 0,
+          timedOut: false,
+          output: 'Fetching available models...\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\ngemini-4-neon-high\tGemini 4 Neon (High)\n',
+        }
+      },
+    }
+
+    const manager = new TerminalManager({
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: 'aabbccddeeff', createdAt: 1 }),
+      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+      timers: { now: () => nowMs },
+    })
+    await manager.start()
+
+    // 1. shell preset -> supported: false
+    const shellModels = await manager.presetModels({ presetId: 'shell' })
+    assert.equal(shellModels.supported, false)
+    assert.deepEqual(shellModels.items, [])
+    assert.equal(execEnvCalls, 0)
+
+    // 2. claude preset -> static curated models only (no CLI probe!)
+    const claudeModels = await manager.presetModels({ presetId: 'claude' })
+    assert.equal(claudeModels.supported, true)
+    assert.equal(claudeModels.modelFlag, '--model')
+    assert.equal(claudeModels.probed, false)
+    assert.ok(claudeModels.items.length > 0 && claudeModels.items.every((m) => m.source === 'static'))
+    assert.equal(execEnvCalls, 0)
+
+    // 3. agy preset -> concurrent probe deduplication + 5m TTL cache + refresh bypass
+    releaseProbe = () => undefined
+    const p1 = manager.presetModels({ presetId: 'agy', nodeId: 'local' })
+    const p2 = manager.presetModels({ presetId: 'agy', nodeId: 'local' })
+    await waitForCondition(() => execEnvCalls === 1)
+    const release = releaseProbe
+    releaseProbe = undefined
+    release()
+    const [m1, m2] = await Promise.all([p1, p2])
+    assert.equal(execEnvCalls, 1, 'concurrent probes on same node must deduplicate')
+    assert.equal(m1.probed, true)
+    assert.equal(m2.probed, true)
+    assert.equal(m1.items[0]?.id, 'gemini-4-neon-xhigh')
+    assert.equal(m1.items[0]?.source, 'cli')
+    assert.ok(m1.items.some((m) => m.source === 'static'))
+
+    // Cache hit within 5m
+    nowMs += 60_000
+    const mCached = await manager.presetModels({ presetId: 'agy', nodeId: 'local' })
+    assert.equal(mCached.probed, true)
+    assert.equal(execEnvCalls, 1)
+
+    // Explicit refresh bypasses cache
+    const mRefreshed = await manager.presetModels({ presetId: 'agy', nodeId: 'local', refresh: true })
+    assert.equal(mRefreshed.probed, true)
+    assert.equal(execEnvCalls, 2)
+
+    // Timeout & missing binary honestly fall back to static items with probeReason
+    probeMode = 'timeout'
+    const mTimeout = await manager.presetModels({ presetId: 'agy', nodeId: 'local', refresh: true })
+    assert.equal(mTimeout.probed, false)
+    assert.equal(mTimeout.probeReason, 'timeout')
+    assert.ok(mTimeout.items.length > 0 && mTimeout.items.every((m) => m.source === 'static'))
+
+    probeMode = 'missing'
+    const mMissing = await manager.presetModels({ presetId: 'agy', nodeId: 'local', refresh: true })
+    assert.equal(mMissing.probed, false)
+    assert.equal(mMissing.probeReason, 'command_not_found')
+
+    // Offline node honestly returns static items with node_offline
+    nodeOnline = false
+    const mOffline = await manager.presetModels({ presetId: 'agy', nodeId: 'local', refresh: true })
+    assert.equal(mOffline.probed, false)
+    assert.equal(mOffline.probeReason, 'node_offline')
+    nodeOnline = true
+    probeMode = 'ok'
+
+    // 4. create with model on `shell` -> 400 validation_error (never silently dropped!)
+    await assert.rejects(
+      manager.create({ nodeId: 'local', cwd: '/work', presetId: 'shell', model: 'gemini-4-neon-high' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+
+    // 5. create with model on `agy` -> injects --model, deduplicates old --model, persists & survives restart!
+    const created = await manager.create({
+      nodeId: 'local',
+      cwd: '/work',
+      presetId: 'agy',
+      args: ['--model', 'old-model', '--mode', 'plan'],
+      model: 'gemini-4-carbon-high',
+    })
+    assert.equal(created.item.model, 'gemini-4-carbon-high')
+    assert.deepEqual(created.item.args, ['--mode', 'plan', '--model', 'gemini-4-carbon-high'])
+    const spawnSep = spawnedArgs[0]!.indexOf('--')
+    assert.deepEqual(spawnedArgs[0]!.slice(spawnSep), [
+      '--',
+      'agy',
+      '--mode',
+      'plan',
+      '--model',
+      'gemini-4-carbon-high',
+    ])
+
+    const restarted = await manager.restart({ id: created.item.id })
+    assert.equal(restarted.item.model, 'gemini-4-carbon-high')
+    const respawnSep = respawnedArgs[0]!.indexOf('--')
+    assert.deepEqual(respawnedArgs[0]!.slice(respawnSep), [
+      '--',
+      'agy',
+      '--mode',
+      'plan',
+      '--model',
+      'gemini-4-carbon-high',
+    ])
+
+    await manager.stop()
+  })
+
+  it('persists server-synced preferences and enforces all keybinding & mobile toolbar validation bounds', TEST_TIMEOUT, async () => {
+    const preferencesDoc = createMemoryDoc<TerminalPreferencesDoc>(DEFAULT_TERMINAL_PREFERENCES_DOC)
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        throw new Error('unused')
+      },
+      async exec() {
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    }
+    const manager = new TerminalManager({
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
+      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+      preferencesDoc,
+    })
+    await manager.start()
+
+    const initial = manager.preferencesGet()
+    assert.equal(initial.keybindings.length, 6)
+    assert.equal(initial.mobileToolbarIds.length, 11)
+
+    // Partial save updates only mobileToolbarIds while preserving keybindings
+    const updatedToolbar = await manager.preferencesSave({
+      mobileToolbarIds: ['esc', 'kb:kb-shift-tab', 'enter'],
+    })
+    assert.deepEqual(updatedToolbar.mobileToolbarIds, ['esc', 'kb:kb-shift-tab', 'enter'])
+    assert.equal(updatedToolbar.keybindings.length, 6)
+    assert.ok(updatedToolbar.updatedAt > 0)
+    assert.ok(preferencesDoc.flushCount >= 1)
+
+    // Rejects disallowed named key, delay > 5000ms, text > 512 chars, > 64 keybindings, > 32 toolbar IDs
+    await assert.rejects(
+      manager.preferencesSave({
+        keybindings: [
+          { id: 'bad-key', label: 'Bad', steps: [{ kind: 'key', value: 'Enter; kill-server' }] },
+        ],
+      }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    await assert.rejects(
+      manager.preferencesSave({
+        keybindings: [
+          { id: 'bad-delay', label: 'Bad', steps: [{ kind: 'delay', value: '', delayMs: MAX_STEP_DELAY_MS + 1 }] },
+        ],
+      }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    await assert.rejects(
+      manager.preferencesSave({
+        keybindings: [
+          { id: 'bad-text', label: 'Bad', steps: [{ kind: 'text', value: 'a'.repeat(MAX_STEP_TEXT_LENGTH + 1) }] },
+        ],
+      }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    await assert.rejects(
+      manager.preferencesSave({
+        keybindings: Array.from({ length: MAX_KEYBINDINGS + 1 }, (_, i) => ({
+          id: `kb-${i}`,
+          label: `KB ${i}`,
+          steps: [{ kind: 'key' as const, value: 'Enter' }],
+        })),
+      }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    await assert.rejects(
+      manager.preferencesSave({
+        mobileToolbarIds: Array.from({ length: MAX_MOBILE_TOOLBAR_IDS + 1 }, (_, i) => `item-${i}`),
+      }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+
+    await manager.stop()
+  })
+
+  it('holds wait(idle_hint) during post-send startup grace and detects runtime-wrapped claude via ps', TEST_TIMEOUT, async () => {
+    let fgCmd = 'zsh'
+    let screenLine = '$ '
+    let pipeCmdSeq = 1
+
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        return new FakePipeHandle((cmdLine, pipe) => {
+          const n = pipeCmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t120\t32\t0\t\t${fgCmd}\ttitle\t\t4242\n%end 1700000000 ${n} 1\n`,
+            )
+          } else if (cmdLine.startsWith('capture-pane')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n${screenLine}\n%end 1700000000 ${n} 1\n`,
+            )
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+      },
+      async exec(_nodeId, command, args) {
+        if (command === '/bin/sh') {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\nCAP_SUBSCRIPTION=0\nCAP_PAUSE_AFTER=0\nCAP_SEND_KEYS_HEX=1\n',
+          }
+        }
+        if (command === 'ps' && args.includes('4242')) {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: 'node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js\n',
+          }
+        }
+        if (command === 'tmux' && args.includes('new-session')) {
+          return { exitCode: 0, stderr: '', stdout: '%0\n' }
+        }
+        return { exitCode: 0, stderr: '', stdout: '' }
+      },
+    }
+
+    const manager = new TerminalManager({
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
+      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+      debounceMs: 10,
+      pendingIdleMs: 50,
+      sendGraceMs: 400,
+    })
+    await manager.start()
+
+    const created = await manager.create({ nodeId: 'local', cwd: '/work', presetId: 'shell' })
+    const termId = created.item.id
+    assert.equal(created.item.agentSignal.kind, 'idle_hint')
+
+    // Send with Enter -> wait({ targets: ['idle_hint'] }) must wait at least through startup grace (400ms)
+    // when no foreground change occurs, rather than resolving instantly on stale pre-send idle_hint!
+    const t0 = Date.now()
+    await manager.send({ id: termId, text: 'true', enter: true })
+    const waited = await manager.wait({ id: termId, targets: ['idle_hint'], timeoutMs: 5_000 })
+    assert.equal(waited.status, 'matched')
+    assert.equal(waited.matchedTarget, 'idle_hint')
+    assert.ok(Date.now() - t0 >= 300, 'send startup grace must prevent immediate resolution on stale idle_hint')
+
+    // Launch Node-wrapped `claude` inside `shell` preset: ps detects `claude` and screen classifies working!
+    fgCmd = 'node'
+    screenLine = '⏸ Thinking... esc to interrupt'
+    const waitStart = manager.wait({ id: termId, targets: ['needs_attention'], timeoutMs: 3_000 })
+    await waitForCondition(() => manager.list().items[0]?.agentSignal.kind === 'working')
+
+    // Transition screen to Claude permission prompt -> wakes wait(needs_attention)
+    screenLine = 'Enter to confirm · Esc to cancel'
+    const blockedRes = await waitStart
+    assert.equal(blockedRes.status, 'matched')
+    assert.equal(blockedRes.matchedTarget, 'needs_attention')
+
+    await manager.stop()
+  })
 })
 
 // ===========================================================================
@@ -1904,5 +2515,87 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     await managerAReboot.stop()
     await managerB.close({ id: createdB.item.id })
     await managerB.stop()
+  })
+
+  it('classifies real newly launched idle agy inside isolated tmux as idle_hint (NOT working) and waits accurately across shell foreground commands', TEST_TIMEOUT, async (t) => {
+    const hasAgy = spawnSync('sh', ['-c', 'command -v agy'], { encoding: 'utf8' }).status === 0
+    if (!hasAgy) return
+
+    const owner = `testagy${randomBytes(4).toString('hex')}`
+    t.after(
+      async () => {
+        killTestTmuxServer(owner)
+      },
+      { timeout: 60_000 },
+    )
+
+    const nodeState = { online: true, platform: process.platform }
+    const provider = createLocalPosixProvider(nodeState)
+    const manager = new TerminalManager({
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: owner, createdAt: Date.now() }),
+      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+      debounceMs: 50,
+    })
+    await manager.start()
+
+    // 1. Launch real `agy` in the trusted repo directory (read-only: zero prompts sent) and verify
+    //    it renders its banner and settles cleanly as `idle_hint` (NEVER falsely `working`)!
+    const agyCreated = await manager.create({
+      nodeId: 'local',
+      cwd: '/root/code/helm',
+      presetId: 'agy',
+      title: 'Real Agy Idle Check',
+    })
+    const agyId = agyCreated.item.id
+
+    await waitForCondition(async () => {
+      const read = await manager.read({ id: agyId, lines: 40 })
+      return read.content.includes('Antigravity CLI') || read.content.includes('shortcuts')
+    }, 10_000, 100)
+
+    // Allow throttled screen inspect + settle timer to complete.
+    await waitForCondition(
+      () => manager.list().items.find((i) => i.id === agyId)?.agentSignal.kind === 'idle_hint',
+      5_000,
+      100,
+    )
+    const agyItem = manager.list().items.find((i) => i.id === agyId)!
+    assert.equal(agyItem.processState, 'running')
+    assert.equal(agyItem.agentSignal.kind, 'idle_hint')
+    assert.notEqual(agyItem.agentSignal.kind, 'working')
+
+    // 2. Shell mode: `send("sleep 0.5", { enter: true })` blocks in `unknown` and resolves on `idle_hint` once `sleep` exits!
+    const shCreated = await manager.create({
+      nodeId: 'local',
+      cwd: process.cwd(),
+      presetId: 'shell',
+      command: '/bin/sh',
+      title: 'Shell Foreground Wait Check',
+    })
+    const shId = shCreated.item.id
+    await waitForCondition(
+      () => manager.list().items.find((i) => i.id === shId)?.agentSignal.kind === 'idle_hint',
+      5_000,
+      50,
+    )
+
+    const startedAt = Date.now()
+    await manager.send({ id: shId, text: 'sleep 0.5', enter: true })
+    const shWait = await manager.wait({ id: shId, targets: ['idle_hint'], timeoutMs: 10_000 })
+    assert.equal(shWait.status, 'matched')
+    assert.equal(shWait.matchedTarget, 'idle_hint')
+    assert.ok(Date.now() - startedAt >= 400, 'wait(idle_hint) must block while foreground sleep is running')
+
+    await manager.close({ id: agyId })
+    await manager.close({ id: shId })
+    await manager.stop()
   })
 })

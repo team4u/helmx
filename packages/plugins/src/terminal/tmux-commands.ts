@@ -461,7 +461,7 @@ export function buildControlCapturePaneCommand(
 }
 
 export const HYDRATION_QUERY_FORMAT =
-  '#{pane_id}\t#{alternate_on}\t#{cursor_x}\t#{cursor_y}\t#{cursor_flag}\t#{pane_width}\t#{pane_height}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_current_command}\t#{pane_title}\t#{@helmx_state}'
+  '#{pane_id}\t#{alternate_on}\t#{cursor_x}\t#{cursor_y}\t#{cursor_flag}\t#{pane_width}\t#{pane_height}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_current_command}\t#{pane_title}\t#{@helmx_state}\t#{pane_pid}'
 
 export function buildControlHydrationQueryCommand(paneTarget: string): string {
   const target = assertValidPaneTarget(paneTarget)
@@ -481,6 +481,7 @@ export interface PaneHydrationMetadata {
   foregroundCommand: string
   paneTitle: string
   hookStateRaw: string
+  panePid?: number
 }
 
 export function parseHydrationQueryOutput(line: string): PaneHydrationMetadata | undefined {
@@ -492,6 +493,19 @@ export function parseHydrationQueryOutput(line: string): PaneHydrationMetadata |
   const rows = Number(parts[6])
   const cursorX = Number(parts[2])
   const cursorY = Number(parts[3])
+
+  let hookStateRaw: string
+  let panePid: number | undefined
+  if (parts.length >= 13 && /^\d+$/.test((parts[parts.length - 1] ?? '').trim())) {
+    const parsedPid = Number(parts[parts.length - 1]!.trim())
+    if (Number.isSafeInteger(parsedPid) && parsedPid > 0) {
+      panePid = parsedPid
+    }
+    hookStateRaw = parts.slice(11, -1).join('\t')
+  } else {
+    hookStateRaw = parts.slice(11).join('\t')
+  }
+
   return {
     paneId: parts[0] ?? '',
     alternateOn: parts[1] === '1',
@@ -504,7 +518,8 @@ export function parseHydrationQueryOutput(line: string): PaneHydrationMetadata |
     exitCode: exitParsed !== null && Number.isFinite(exitParsed) ? exitParsed : null,
     foregroundCommand: parts[9] ?? '',
     paneTitle: parts[10] ?? '',
-    hookStateRaw: parts.slice(11).join('\t'),
+    hookStateRaw,
+    ...(panePid !== undefined ? { panePid } : {}),
   }
 }
 

@@ -14,7 +14,7 @@
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import WebSocket from 'ws'
@@ -27,13 +27,17 @@ import {
 } from '@helmx/protocol'
 import {
   TERMINAL_PLUGIN_ID,
+  TERMINAL_PREFERENCES_DOC,
   TERMINAL_SUMMARY_DOC,
   type TerminalCompletionItem,
+  type TerminalPreferencesDoc,
+  type TerminalPresetModelsResult,
   type TerminalProbeNodeResult,
   type TerminalReadResult,
   type TerminalSummaryDoc,
   type TerminalViewItem,
   type TerminalWaitResult,
+  type TerminalWorkspaceFileItem,
 } from '@helmx/plugins/terminal'
 import { createNodeDaemon, type NodeDaemon } from '@helmx/node'
 import {
@@ -214,7 +218,11 @@ test(
     await Promise.all([
       mkdir(hubDir, { recursive: true }),
       mkdir(nodeDir, { recursive: true }),
-      mkdir(workDir, { recursive: true }),
+      mkdir(join(workDir, 'src'), { recursive: true }),
+    ])
+    await Promise.all([
+      writeFile(join(workDir, 'README.md'), '# Terminal E2E\n'),
+      writeFile(join(workDir, 'src', 'actor.ts'), 'export const ok = true\n'),
     ])
 
     let hubEnv: HubHttpTestEnv | undefined
@@ -287,7 +295,74 @@ test(
       assert.equal(agyWait.status, 'matched')
       assert.equal(agyWait.matchedTarget, 'exited')
       await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'close', { id: agyTerm.item.id })
+
+      // Live `agy models` probe via `preset_models` action (cached on repeat call)
+      const agyModels = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preset_models', {
+        presetId: 'agy',
+        nodeId: 'local',
+      })) as TerminalPresetModelsResult
+      assert.equal(agyModels.presetId, 'agy')
+      assert.equal(agyModels.supported, true)
+      assert.equal(agyModels.modelFlag, '--model')
+      assert.ok(agyModels.items.length > 0)
+      if (agyModels.probed) {
+        assert.ok(agyModels.items.some((m) => m.source === 'cli'))
+      }
     }
+
+    // `preset_models` on shell -> unsupported; on claude -> static options without probe
+    const shellModels = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preset_models', {
+      presetId: 'shell',
+    })) as TerminalPresetModelsResult
+    assert.equal(shellModels.supported, false)
+    assert.deepEqual(shellModels.items, [])
+
+    const claudeModels = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preset_models', {
+      presetId: 'claude',
+    })) as TerminalPresetModelsResult
+    assert.equal(claudeModels.supported, true)
+    assert.equal(claudeModels.probed, false)
+    assert.ok(claudeModels.items.length > 0 && claudeModels.items.every((m) => m.source === 'static'))
+
+    // Passing `model` on `shell` preset must reject with 400 validation_error (never silently drop)
+    await assert.rejects(
+      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'create', {
+        nodeId: 'local',
+        cwd: workDir,
+        presetId: 'shell',
+        model: 'gemini-4-neon-high',
+      }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+
+    // Server-synced preferences doc + `preferences_get` / `preferences_save` actions
+    const prefsInitial = (await kernel.plugins.invokeAction(
+      TERMINAL_PLUGIN_ID,
+      'preferences_get',
+      {},
+    )) as TerminalPreferencesDoc
+    assert.equal(prefsInitial.keybindings.length, 6)
+    assert.equal(prefsInitial.mobileToolbarIds.length, 11)
+
+    const prefsSaved = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preferences_save', {
+      mobileToolbarIds: ['esc', 'kb:kb-shift-tab', 'enter'],
+    })) as TerminalPreferencesDoc
+    assert.deepEqual(prefsSaved.mobileToolbarIds, ['esc', 'kb:kb-shift-tab', 'enter'])
+    const prefsDocPublic = kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_PREFERENCES_DOC)
+    assert.deepEqual((prefsDocPublic.value as TerminalPreferencesDoc).mobileToolbarIds, [
+      'esc',
+      'kb:kb-shift-tab',
+      'enter',
+    ])
+
+    await assert.rejects(
+      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preferences_save', {
+        keybindings: [
+          { id: 'bad', label: 'Bad', steps: [{ kind: 'key', value: 'InvalidKey' }] },
+        ],
+      }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
 
     // -----------------------------------------------------------------------
     // 2. Connect a real remote `@helmx/node` daemon over `/ws/node` + `/ws/node-pipe`
@@ -511,6 +586,26 @@ test(
     assert.equal(completed.items[0]!.reference.provider, TERMINAL_PLUGIN_ID)
     assert.equal(completed.items[0]!.reference.id, termRemote.id)
 
+    // SendBox `@` workspace files action (`list_workspace_files`)
+    const wsFiles = (await kernel.plugins.invokeAction(
+      TERMINAL_PLUGIN_ID,
+      'list_workspace_files',
+      { id: termLocal.id, query: 'actor', limit: 10 },
+    )) as { items: TerminalWorkspaceFileItem[] }
+    assert.equal(wsFiles.items.length, 1)
+    assert.deepEqual(wsFiles.items[0], {
+      path: 'src/actor.ts',
+      name: 'actor.ts',
+      dir: 'src',
+      icon: 'file-code',
+    })
+    await assert.rejects(
+      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list_workspace_files', {
+        id: 'term_missing',
+      }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+    )
+
     const resolvers = kernel.plugins.consumeCapability<PluginContextResolver>(
       HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
     )
@@ -632,6 +727,14 @@ test(
     assert.equal(closeLocal.closed, true)
     assert.equal(closeLocal.tombstoned, false)
     assert.equal(tmuxSocketExists(termLocal.ownerId, termLocal.tmuxSessionName), false)
+
+    // Offline node -> `list_workspace_files` rejects honestly with 409 node_offline
+    await assert.rejects(
+      hubEnv2.kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list_workspace_files', {
+        id: termRemote.id,
+      }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
+    )
 
     // Close remote terminal while node is offline -> written as closing tombstone.
     const closeRemoteOffline = (await hubEnv2.kernel.plugins.invokeAction(
