@@ -23,28 +23,40 @@ export interface ConversationWindowEntry {
 }
 
 /** Default keep-alive capacity for the primary conversation window pool. */
-export const DEFAULT_CONVERSATION_WINDOW_LIMIT = 10
+export const DEFAULT_CONVERSATION_WINDOW_LIMIT = 16
 
 /**
  * Insert or refresh the active window and evict least-recently-used overflow. The active
- * window is never evicted; render order stays insertion-stable so React never reorders DOM
- * nodes of surviving windows. Returns a new list (call sites run this only on activation).
+ * window is never evicted; when `busyIds` is provided, idle windows are evicted before busy
+ * (`working`/`blocked`/pending-ask) windows while keeping the pool strictly capped at `limit`.
+ * Render order stays insertion-stable so React never reorders DOM nodes of surviving windows.
+ * Returns a new list (call sites run this only on activation).
  */
 export function touchConversationWindows(
   windows: ReadonlyArray<ConversationWindowEntry>,
   activeConversationId: number,
   limit: number,
+  busyIds?: ReadonlySet<number>,
 ): Array<ConversationWindowEntry> {
   const now = (windows.length > 0 ? Math.max(...windows.map((w) => w.lastUsedAt)) : 0) + 1
   const next = windows.some((w) => w.conversationId === activeConversationId)
     ? windows.map((w) => (w.conversationId === activeConversationId ? { ...w, lastUsedAt: now } : w))
     : [...windows, { conversationId: activeConversationId, lastUsedAt: now }]
   while (next.length > limit) {
-    let victimIndex = -1
+    let idleVictimIndex = -1
+    let busyVictimIndex = -1
     for (let i = 0; i < next.length; i++) {
-      if (next[i]!.conversationId === activeConversationId) continue
-      if (victimIndex === -1 || next[i]!.lastUsedAt < next[victimIndex]!.lastUsedAt) victimIndex = i
+      const candidate = next[i]!
+      if (candidate.conversationId === activeConversationId) continue
+      if (busyIds?.has(candidate.conversationId)) {
+        if (busyVictimIndex === -1 || candidate.lastUsedAt < next[busyVictimIndex]!.lastUsedAt) {
+          busyVictimIndex = i
+        }
+      } else if (idleVictimIndex === -1 || candidate.lastUsedAt < next[idleVictimIndex]!.lastUsedAt) {
+        idleVictimIndex = i
+      }
     }
+    const victimIndex = idleVictimIndex !== -1 ? idleVictimIndex : busyVictimIndex
     if (victimIndex === -1) break // Only active windows left: overflow stays mounted.
     next.splice(victimIndex, 1)
   }

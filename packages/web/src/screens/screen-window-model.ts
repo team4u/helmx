@@ -1,10 +1,13 @@
 /**
  * Primary-stage screen window keep-alive model (pure module, zero React/DOM, Fast Refresh safe):
  *
- * - Keeps a bounded LRU pool (`DEFAULT_SCREEN_WINDOW_LIMIT = 8`) of mounted primary screen
+ * - Keeps a bounded LRU pool (`DEFAULT_SCREEN_WINDOW_LIMIT = 16`) of mounted primary screen
  *   windows keyed by canonical `tabKey` (`screen:<pluginId>/<screenId>` or
  *   `screen:<pluginId>/<screenId>?k1=v1&...` for `workspaceTabs` screens).
- * - Never evicts the currently active window or any window whose workspace tab has `dirty === true`.
+ * - Hard-protects the currently active window and any window whose workspace tab has `dirty === true`.
+ * - Two-tier LRU eviction: prefers evicting idle clean windows first, falling back to oldest
+ *   busy (`working`/`blocked`) clean windows only when all remaining evictable windows are busy,
+ *   so pool memory stays strictly capped at `limit`.
  * - Prunes entries immediately when their workspace tab closes, their plugin screen disappears,
  *   or on logout.
  */
@@ -24,18 +27,21 @@ export interface ScreenWindowEntry {
 }
 
 /** Default keep-alive capacity for the primary screen window pool. */
-export const DEFAULT_SCREEN_WINDOW_LIMIT = 8
+export const DEFAULT_SCREEN_WINDOW_LIMIT = 16
 
 /**
  * Insert or refresh the active screen window entry and evict least-recently-used clean overflow.
- * Never evicts `active.tabKey` or any key present in `dirtyKeys`. Render order stays
- * insertion-stable so React never reorders surviving `<Activity>` DOM subtrees.
+ * Never evicts `active.tabKey` or any key present in `dirtyKeys`. When `busyKeys` is provided,
+ * idle clean windows are evicted before busy (`working`/`blocked`) windows while still enforcing
+ * the hard `limit` ceiling. Render order stays insertion-stable so React never reorders surviving
+ * `<Activity>` DOM subtrees.
  */
 export function touchScreenWindows(
   windows: ReadonlyArray<ScreenWindowEntry>,
   active: { tabKey: string; target: ScreenResolvedTarget },
   limit: number,
   dirtyKeys?: ReadonlySet<string>,
+  busyKeys?: ReadonlySet<string>,
 ): ReadonlyArray<ScreenWindowEntry> {
   const maxLastUsed = windows.length > 0 ? Math.max(...windows.map((w) => w.lastUsedAt)) : 0
   const existing = windows.find((w) => w.tabKey === active.tabKey)
@@ -74,15 +80,21 @@ export function touchScreenWindows(
         ]
 
   while (next.length > limit) {
-    let victimIndex = -1
+    let idleVictimIndex = -1
+    let busyVictimIndex = -1
     for (let i = 0; i < next.length; i++) {
       const candidate = next[i]!
       if (candidate.tabKey === active.tabKey) continue
       if (dirtyKeys?.has(candidate.tabKey)) continue
-      if (victimIndex === -1 || candidate.lastUsedAt < next[victimIndex]!.lastUsedAt) {
-        victimIndex = i
+      if (busyKeys?.has(candidate.tabKey)) {
+        if (busyVictimIndex === -1 || candidate.lastUsedAt < next[busyVictimIndex]!.lastUsedAt) {
+          busyVictimIndex = i
+        }
+      } else if (idleVictimIndex === -1 || candidate.lastUsedAt < next[idleVictimIndex]!.lastUsedAt) {
+        idleVictimIndex = i
       }
     }
+    const victimIndex = idleVictimIndex !== -1 ? idleVictimIndex : busyVictimIndex
     if (victimIndex === -1) break // Only active and dirty windows remain: preserve them all.
     next.splice(victimIndex, 1)
   }

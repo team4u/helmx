@@ -14,6 +14,7 @@ import { ensureHappyDom, flushMacrotask } from './helpers/dom-harness.js'
 import { makeTestStore } from './helpers/store.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import {
+  DEFAULT_SCREEN_WINDOW_LIMIT,
   pruneScreenWindows,
   touchScreenWindows,
   type ScreenWindowEntry,
@@ -150,7 +151,8 @@ describe('screen-window-keepalive', () => {
     resetPluginClientCache()
   }, { timeout: 60_000 })
 
-  test('pure screen-window-model: LRU eviction preserves active and dirty windows, pruneScreenWindows drops closed & removed screens', { timeout: 60_000 }, () => {
+  test('pure screen-window-model: default limit is 16, two-tier LRU preserves active/dirty and prefers evicting idle over busy while strictly enforcing limit, and pruneScreenWindows drops closed & removed screens', { timeout: 60_000 }, () => {
+    assert.equal(DEFAULT_SCREEN_WINDOW_LIMIT, 16)
     let windows: ReadonlyArray<ScreenWindowEntry> = []
     const dirty = new Set<string>(['screen:ext:notes/library?path=a.md'])
 
@@ -177,6 +179,38 @@ describe('screen-window-keepalive', () => {
       windows.map((w) => w.tabKey),
       ['screen:ext:notes/library?path=a.md', 'screen:ext:notes/library?path=c.md'],
       'dirty a.md must survive LRU eviction over clean b.md',
+    )
+
+    // Two-tier LRU: evicts newer idle window before older busy (working/blocked) window,
+    // and falls back to oldest busy window when all evictable entries are busy (strict ceiling).
+    const makeTerm = (id: string) => ({
+      tabKey: `screen:builtin:terminal/workspace?id=${id}`,
+      target: {
+        kind: 'screen' as const,
+        pluginId: 'builtin:terminal',
+        screenId: 'workspace',
+        params: { id },
+      },
+    })
+    let termWindows: ReadonlyArray<ScreenWindowEntry> = []
+    const busy = new Set<string>([makeTerm('t1').tabKey])
+    termWindows = touchScreenWindows(termWindows, makeTerm('t1'), 2, undefined, busy)
+    termWindows = touchScreenWindows(termWindows, makeTerm('t2'), 2, undefined, busy)
+    termWindows = touchScreenWindows(termWindows, makeTerm('t3'), 2, undefined, busy)
+    assert.deepEqual(
+      termWindows.map((w) => w.tabKey),
+      [makeTerm('t1').tabKey, makeTerm('t3').tabKey],
+      'idle t2 must be evicted before older busy t1',
+    )
+
+    // When all non-active windows are busy, pool still stays strictly capped at limit=2
+    const allBusy = new Set<string>([makeTerm('t1').tabKey, makeTerm('t3').tabKey])
+    termWindows = touchScreenWindows(termWindows, makeTerm('t4'), 2, undefined, allBusy)
+    assert.equal(termWindows.length, 2)
+    assert.deepEqual(
+      termWindows.map((w) => w.tabKey),
+      [makeTerm('t3').tabKey, makeTerm('t4').tabKey],
+      'oldest busy t1 must be evicted once no idle candidate remains',
     )
 
     // Prune when a.md closes from workspaceTabs
