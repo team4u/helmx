@@ -31,6 +31,8 @@ import { groupUiContributions } from '../src/lib/types.js'
 import type { ArtifactMetadata } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { CommandPopover } from '../src/conversation/CommandPopover.js'
+import { CompletionPopover } from '../src/conversation/CompletionPopover.js'
+import type { CompletionSourceSnapshot } from '../src/conversation/use-composer-completion.js'
 import {
   appendComposerText,
   findVisibleComposerEditor,
@@ -1021,5 +1023,146 @@ test('P3-2：CommandPopover 在 anchorRef.current 为空时不渲染内容且不
       root.unmount()
     })
     host.remove()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Shared @helmx/ui popover primitives (PopoverHeader / PopoverItem / LoadingState / EmptyState)
+// ---------------------------------------------------------------------------
+
+test('CommandPopover / CompletionPopover render through the shared PopoverHeader + PopoverItem primitives and keep keyboard pick, Esc close and state feedback', { timeout: 60_000 }, async () => {
+  const anchor = document.createElement('div')
+  document.body.appendChild(anchor)
+  const anchorRef = { current: anchor }
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const picked: string[] = []
+  const completed: string[] = []
+  let closed = 0
+  const press = async (key: string): Promise<void> => {
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    })
+  }
+  const snapshotOf = (patch: Partial<CompletionSourceSnapshot>): CompletionSourceSnapshot => ({
+    hasSources: true,
+    sourceCount: 1,
+    items: [{ key: 'p1:alpha', item: { id: 'alpha', label: '@alpha', insertText: '@alpha ', hint: 'memory' } }],
+    // `groups: undefined` exercises the flat `items` path; `[]` would mean "no groups".
+    groups: undefined,
+    total: 1,
+    truncated: false,
+    loading: false,
+    errors: [],
+    ...patch,
+  })
+  const renderCompletion = async (snapshot: CompletionSourceSnapshot): Promise<void> => {
+    await act(async () => {
+      root.render(
+        React.createElement(
+          HostStoreProviders,
+          { value: makeTestStore({ locale: 'en' }) },
+          React.createElement(CompletionPopover, {
+            open: true,
+            trigger: '@',
+            snapshot,
+            onPick: (item) => completed.push(item.item.insertText),
+            onClose: () => {
+              closed += 1
+            },
+            anchorRef,
+          }),
+        ),
+      )
+    })
+  }
+
+  try {
+    // 1. Slash popover: header = PopoverHeader (trailing Kbd hint), rows = PopoverItem <button class="popover-item">.
+    await act(async () => {
+      root.render(
+        React.createElement(
+          HostStoreProviders,
+          { value: makeTestStore({ locale: 'en' }) },
+          React.createElement(CommandPopover, {
+            query: '',
+            slashItems: [
+              { id: '/alpha', label: '/alpha', hint: 'Run alpha', badge: 'plugin', apply: '/alpha' },
+              { id: '/beta', label: '/beta', apply: '/beta' },
+            ],
+            onPick: (apply) => picked.push(apply),
+            onClose: () => {
+              closed += 1
+            },
+            anchorRef,
+          }),
+        ),
+      )
+    })
+    const slashLayer = document.body.querySelector<HTMLElement>('.helmx-popover-content.composer-popover')
+    assert.ok(slashLayer !== null, 'renders on the shared popover surface')
+    const slashHeader = slashLayer.firstElementChild as HTMLElement | null
+    assert.ok(slashHeader?.classList.contains('popover-header') === true, 'header is the shared PopoverHeader')
+    assert.ok(slashHeader.querySelector('.popover-header-trailing .helmx-kbd') !== null, 'PopoverHeader trailing slot keeps the Kbd hint')
+    assert.equal(slashHeader.querySelector('.popover-header-trailing')?.textContent, enT('composer.kbd.navConfirmClose'))
+    const slashOptions = [...slashLayer.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    assert.equal(slashOptions.length, 2)
+    assert.ok(slashOptions.every((el) => el.tagName === 'BUTTON' && el.classList.contains('popover-item')), 'rows are PopoverItem buttons')
+    assert.equal(slashOptions[0]!.dataset.active, 'true', 'PopoverItem marks the highlighted row via popover-item-active / data-active')
+    assert.ok(slashOptions[0]!.classList.contains('popover-item-active'))
+    assert.ok(slashOptions[0]!.querySelector('.popover-item-leading .popover-item-badge') !== null, 'business badge slot survives inside PopoverItem')
+    assert.equal(slashOptions[0]!.querySelector('.popover-item-meta')?.textContent, 'Run alpha', 'business hint slot survives inside PopoverItem')
+    assert.ok(slashLayer.querySelector('button.popover-item > button') === null, 'no nested interactive elements')
+    await press('ArrowDown')
+    assert.equal(slashOptions[1]!.dataset.active, 'true', 'ArrowDown moves the highlight')
+    assert.equal(slashOptions[0]!.dataset.active, undefined)
+    await press('Enter')
+    assert.deepEqual(picked, ['/beta'], 'Enter picks the highlighted PopoverItem')
+    await press('Escape')
+    assert.equal(closed, 1, 'Esc closes the slash popover')
+    await act(async () => {
+      root.render(React.createElement('div'))
+    })
+
+    // 2. Completion popover: same public structure, ArrowDown + Enter picks the candidate.
+    await renderCompletion(snapshotOf({}))
+    const atLayer = document.body.querySelector<HTMLElement>('.helmx-popover-content.composer-completion-popover')
+    assert.ok(atLayer !== null)
+    const atHeader = atLayer.firstElementChild as HTMLElement | null
+    assert.ok(atHeader?.classList.contains('popover-header') === true, 'completion header is the shared PopoverHeader')
+    assert.equal(atHeader.querySelector('.popover-header-trailing .helmx-kbd')?.textContent, enT('composer.kbd.navConfirmClose'))
+    const atOptions = [...atLayer.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    assert.equal(atOptions.length, 1)
+    assert.ok(atOptions[0]!.classList.contains('popover-item'))
+    assert.equal(atOptions[0]!.dataset.active, 'true')
+    // The business icon class stays on the HelmxIcon <svg> itself (unchanged from the pre-primitive markup).
+    assert.ok(atOptions[0]!.querySelector('svg.popover-item-icon') !== null, 'leading icon slot')
+    assert.equal(atOptions[0]!.querySelector('.popover-item-meta')?.textContent, 'memory')
+    await press('Enter')
+    assert.deepEqual(completed, ['@alpha '])
+
+    // 3. Loading / empty / error feedback: shared LoadingState + EmptyState (role=status) + explicit alert.
+    await renderCompletion(snapshotOf({ loading: true, items: [], groups: [], total: 0 }))
+    const loadingEl = document.body.querySelector<HTMLElement>('.composer-completion-popover .loading-state[role="status"]')
+    assert.ok(loadingEl !== null, 'loading uses the shared LoadingState primitive')
+    assert.match(loadingEl.textContent ?? '', /Querying candidates/)
+    await renderCompletion(snapshotOf({ items: [], groups: [], total: 0 }))
+    const emptyRow = document.body.querySelector<HTMLElement>('.composer-completion-popover [role="status"]')
+    assert.ok(emptyRow !== null, 'empty state keeps role=status')
+    assert.ok(emptyRow.querySelector('.empty-state .empty-state-title') !== null, 'empty uses the shared EmptyState primitive')
+    assert.match(emptyRow.textContent ?? '', /No matching candidates/)
+    await renderCompletion(snapshotOf({ items: [], groups: [], total: 0, errors: [{ source: 'p1', message: 'boom' }] }))
+    const errorEl = document.body.querySelector<HTMLElement>('.composer-completion-popover [role="alert"].composer-completion-error')
+    assert.ok(errorEl !== null, 'per-source errors stay an explicit alert')
+    assert.match(errorEl.textContent ?? '', /boom/)
+    await press('Escape')
+    assert.equal(closed, 2, 'Esc closes the completion popover')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    host.remove()
+    anchor.remove()
   }
 })

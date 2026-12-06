@@ -8,11 +8,13 @@
  *   are consumed inside the popover while textarea keeps focus (IME composing
  *   never submits by accident);
  * - distinguishable states: loading (skeleton row) / empty / per-source
- *   errors; truncation states the candidate cap explicitly.
+ *   errors; truncation states the candidate cap explicitly;
+ * - header and candidate rows are the shared `@helmx/ui` `PopoverHeader` / `PopoverItem`
+ *   primitives (business classes `.composer-completion-*`, `.popover-item-*` stay local).
  * Component files export only components and TS types (Fast Refresh rule).
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { HelmxIcon, Kbd } from '@helmx/ui'
+import { EmptyState, HelmxIcon, Kbd, LoadingState, PopoverHeader, PopoverItem } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
 import type { CompletionGroup, MergedCompletionItem } from './composer-completion-model.js'
@@ -148,10 +150,9 @@ export function CompletionPopover({ open, trigger, snapshot, onPick, onClose, an
       ariaLabel={t('composer.completion.candidatesAria', { title: triggerTitle })}
       onClose={onClose}
     >
-      <div className="popover-header">
+      <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>}>
         {triggerTitle}
-        <Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>
-      </div>
+      </PopoverHeader>
       <div
         ref={listRef}
         role="listbox"
@@ -173,12 +174,11 @@ export function CompletionPopover({ open, trigger, snapshot, onPick, onClose, an
               {group.items.map((entry) => {
                 const index = flatCursor++
                 return (
-                  <button
+                  <PopoverItem
                     key={entry.key}
-                    type="button"
                     role="option"
                     aria-selected={index === activeIndex}
-                    className={`popover-item${index === activeIndex ? ' popover-item-active' : ''}`}
+                    active={index === activeIndex}
                     onMouseEnter={() => setActiveIndex(index)}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => onPick(entry)}
@@ -194,7 +194,7 @@ export function CompletionPopover({ open, trigger, snapshot, onPick, onClose, an
                     {entry.item.hint !== undefined ? (
                       <span className="popover-item-meta">{entry.item.hint}</span>
                     ) : null}
-                  </button>
+                  </PopoverItem>
                 )
               })}
             </div>
@@ -202,7 +202,7 @@ export function CompletionPopover({ open, trigger, snapshot, onPick, onClose, an
         })()}
         {visible.length === 0 ? (
           snapshot.loading ? (
-            <div className="popover-item composer-completion-state" role="status">{t('composer.completion.querying')}</div>
+            <LoadingState className="composer-completion-state" label={t('composer.completion.querying')} />
           ) : snapshot.errors.length > 0 ? (
             <div className="popover-item composer-completion-state composer-completion-error" role="alert">
               {snapshot.errors.map((err) => (
@@ -215,7 +215,9 @@ export function CompletionPopover({ open, trigger, snapshot, onPick, onClose, an
               ))}
             </div>
           ) : (
-            <div className="popover-item composer-completion-state">{t('composer.completion.noMatches')}</div>
+            <div className="composer-completion-state" role="status">
+              <EmptyState compact title={t('composer.completion.noMatches')} />
+            </div>
           )
         ) : null}
       </div>
