@@ -1,24 +1,27 @@
 /**
- * Precision 7x2 Mobile Terminal Keybar, Composer-grade `SendBox` host, and built-in
- * `MobileVirtualKeyboard` coordinator (`MobileControls`):
+ * `tern`-style `flex-wrap` Mobile Terminal Keybar, Composer-grade `SendBox` host,
+ * `MobileShortcutDeck`, and built-in `MobileVirtualKeyboard` coordinator (`MobileControls`):
  * - Desktop (`> 860px` & fine pointer) hides automatically unless explicitly opted-in via
  *   `visibility="show"` from the `...` menu; mobile (`<= 860px` or coarse pointer) shows by default;
- * - Precision 7-column x 2-row equal-width CSS Grid (`data-expanded="true"` default, persisted via
- *   `usePersistedState('mobile-toolbar-expanded', true, { tier: 'local' })`) with compact right-edge
- *   collapse/expand toggle (collapsed -> single-row horizontal scroll strip);
- * - Row 1: `Esc` | `Tab` | `S-Tab` | `Ctrl` (single-tap `once`, double-tap <= 350ms `locked`) |
- *   `^C` | `y+↵` (`y` + 40ms + `\r`) | `[Keyboard]` (`icon="keyboard"`);
- * - Row 2: `←` | `↓` | `↑` | `→` (350ms/75ms press-hold repeat) | `↵` | `[SendBox]` | `[Select]`;
- * - Strict 3-level mutual exclusion (`'none' | 'sendbox' | 'virtual-keyboard'`) with hard
- *   `.xterm-helper-textarea` lock via `syncXtermTextareaMobileLock` whenever SendBox or virtual
- *   keyboard is open;
- * - Generous bottom safe-area breathing room for iOS Home Indicator / Android gesture bar.
+ * - Flow keycap container (`flex-wrap; max-height: 112px; overflow-y: auto` when expanded; single
+ *   horizontal scroll row when collapsed, persisted via `usePersistedState('mobile-toolbar-expanded')`)
+ *   + pinned right-side vertical column `[Collapse Chevron]` + `[Settings Gear]`;
+ * - Full 3-modifier (`Ctrl` / `Alt` / `Shift`) 3-state machine (`off` -> `once` -> double-tap <= 350ms
+ *   `locked` with crisp bottom lock bar), applied to toolbar keys, `SendBox` `beforeinput` passthrough,
+ *   and `MobileVirtualKeyboard`;
+ * - Dynamic rendering of built-in special toolbar items (`ctrl`, `alt`, `shift`, `sendbox`,
+ *   `keyboard`, `shortcuts`, `select`), repeatable terminal keys (arrows/backspace, 350ms/75ms repeat),
+ *   and user-configured shortcut IDs (`kb:<id>`) from server-synced `preferences`;
+ * - Strict 4-panel mutual exclusion (`'none' | 'sendbox' | 'virtual-keyboard' | 'shortcuts'`) with
+ *   hard `.xterm-helper-textarea` lock via `syncXtermTextareaMobileLock` whenever `sendbox`,
+ *   `virtual-keyboard`, or `shortcuts` is open so tapping the terminal NEVER pops the OS keyboard.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './terminal-input.css'
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent,
@@ -26,48 +29,51 @@ import {
   type ReactNode,
   type TouchEvent,
 } from 'react'
-import { HelmxIcon, usePersistedState } from '@helmx/ui'
-import { usePluginTranslator } from '@helmx/plugin-client'
+import { Button, EmptyState, HelmxIcon, IconButton, Kbd, usePersistedState, type HelmxIconName } from '@helmx/ui'
+import { usePluginDoc, usePluginTranslator } from '@helmx/plugin-client'
 import {
   TERMINAL_COPY,
   parsePersistedBoolean,
   type KeybarVisibilityOverride,
 } from './types.ts'
 import {
-  CTRL_DOUBLE_TAP_MS,
-  DEFAULT_SENDBOX_SUBMIT_DELAY_MS,
+  INITIAL_MOBILE_MODIFIERS,
+  MODIFIER_DOUBLE_TAP_MS,
+  SHORTCUT_ICON_OPTIONS,
   TERMINAL_INPUT_COPY,
+  TERMINAL_PREFERENCES_DOC,
+  advanceMobileModifierMode,
+  applyMobileModifiersToInput,
+  consumeOneShotModifiers,
+  createKeybindingRunner,
+  formatKeybindingStepsSummary,
+  hasActiveMobileModifier,
   parseMobileBottomPanel,
+  parsePreferencesDoc,
+  resolveMobileToolbarItem,
   syncXtermTextareaMobileLock,
   type CtrlModifierMode,
+  type KeybindingRunner,
   type MobileBottomPanel,
+  type MobileModifierMode,
+  type MobileModifierName,
+  type MobileModifierState,
+  type ResolvedMobileToolbarItem,
+  type TerminalKeybinding,
+  type TerminalPreferencesDoc,
   type XtermSendBoxTarget,
 } from './keybindings.ts'
 import { MobileVirtualKeyboard } from './MobileVirtualKeyboard.tsx'
 import { SendBox } from './SendBox.tsx'
 
-export interface MobileControlsProps {
+export interface MobileShortcutDeckProps {
+  keybindings: readonly TerminalKeybinding[]
+  runningId: string | null
   disabled?: boolean
-  /** Responsive visibility override (`auto` hides on fine-pointer desktop, `show` forces visible, `hide` hides). */
-  visibility?: KeybarVisibilityOverride
-  onSendSequence: (sequence: string) => void
-  onOpenSelectMode?: () => void
-  /** Optional externally synced 3-state Ctrl mode (`off` | `once` | `locked`). */
-  ctrlMode?: CtrlModifierMode
-  onCtrlModeChange?: (next: CtrlModifierMode) => void
-  /** Active terminal ID for SendBox `@` workspace file completion. */
-  terminalId?: string
-  /** Accessor to the live xterm instance for mobile textarea hard-lock & bracketed paste detection. */
-  getXterm?: () => XtermSendBoxTarget | null
-  /** Notifies viewport when the virtual keyboard bottom panel opens/closes (drives fit freeze & stage lock). */
-  onPanelOpenChange?: (locked: boolean) => void
-  /** Notifies viewport of active mobile bottom panel transitions (`none` | `sendbox` | `virtual-keyboard`). */
-  onActivePanelChange?: (panel: MobileBottomPanel) => void
+  onRunKeybinding: (binding: TerminalKeybinding) => void
+  onOpenManage?: () => void
+  onClose: () => void
 }
-
-const REPEAT_DELAY_MS = 350
-const REPEAT_INTERVAL_MS = 75
-const REPEAT_CANCEL_PX = 12
 
 function preventFocusEvent(
   e: PointerEvent<HTMLElement> | MouseEvent<HTMLElement> | TouchEvent<HTMLElement>,
@@ -76,6 +82,150 @@ function preventFocusEvent(
   e.preventDefault()
 }
 
+function resolveDeckIcon(icon: string | undefined): HelmxIconName {
+  if (icon && (SHORTCUT_ICON_OPTIONS as readonly string[]).includes(icon)) {
+    return icon as HelmxIconName
+  }
+  return 'zap'
+}
+
+/**
+ * Non-modal 2-column compact shortcut macro deck docked below the mobile keybar.
+ * Tapping a shortcut dispatches its sequence immediately while keeping the deck open.
+ */
+export function MobileShortcutDeck({
+  keybindings,
+  runningId,
+  disabled = false,
+  onRunKeybinding,
+  onOpenManage,
+  onClose,
+}: MobileShortcutDeckProps): ReactNode {
+  const t = usePluginTranslator()
+
+  return (
+    <div
+      className="term-shortcut-deck"
+      role="region"
+      aria-label={t(TERMINAL_INPUT_COPY.shortcutDeckTitle)}
+      data-testid="terminal-mobile-shortcut-deck"
+      onMouseDown={preventFocusEvent}
+    >
+      <div className="term-shortcut-deck-header">
+        <div className="term-shortcut-deck-title">
+          <HelmxIcon name="zap" size={14} />
+          <span>{t(TERMINAL_INPUT_COPY.shortcutDeckTitle)}</span>
+          <span className="mono term-shortcut-deck-count">({keybindings.length})</span>
+        </div>
+        <div className="term-shortcut-deck-actions">
+          {onOpenManage ? (
+            <Button
+              variant="secondary"
+              size="xs"
+              icon="settings"
+              data-testid="terminal-shortcut-deck-manage"
+              onPointerDown={preventFocusEvent}
+              onMouseDown={preventFocusEvent}
+              onClick={onOpenManage}
+            >
+              {t(TERMINAL_INPUT_COPY.shortcutDeckManage)}
+            </Button>
+          ) : null}
+          <IconButton
+            variant="ghost"
+            size="xs"
+            icon="chevron-down"
+            label={t(TERMINAL_INPUT_COPY.shortcutDeckClose)}
+            data-testid="terminal-shortcut-deck-close"
+            onPointerDown={preventFocusEvent}
+            onMouseDown={preventFocusEvent}
+            onClick={onClose}
+          />
+        </div>
+      </div>
+
+      <div className="term-shortcut-deck-body">
+        {keybindings.length === 0 ? (
+          <EmptyState
+            compact
+            icon="zap"
+            title={t(TERMINAL_INPUT_COPY.shortcutDeckEmpty)}
+            action={
+              onOpenManage ? (
+                <Button variant="secondary" size="xs" onClick={onOpenManage}>
+                  {t(TERMINAL_INPUT_COPY.shortcutDeckManage)}
+                </Button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <div className="term-shortcut-deck-grid" data-testid="terminal-shortcut-deck-grid">
+            {keybindings.map((kb) => {
+              const isRunning = runningId === kb.id
+              const summary = formatKeybindingStepsSummary(kb.steps)
+              return (
+                <button
+                  key={kb.id}
+                  type="button"
+                  disabled={disabled}
+                  className={`term-shortcut-deck-item${isRunning ? ' term-shortcut-deck-item--running' : ''}`}
+                  data-testid={`terminal-shortcut-deck-item-${kb.id}`}
+                  onPointerDown={preventFocusEvent}
+                  onMouseDown={preventFocusEvent}
+                  onTouchStart={preventFocusEvent}
+                  onClick={() => onRunKeybinding(kb)}
+                >
+                  <span className="term-shortcut-deck-item-main">
+                    <HelmxIcon
+                      name={isRunning ? 'loader' : resolveDeckIcon(kb.icon)}
+                      size={13}
+                      className={isRunning ? 'term-shortcut-running-spin' : undefined}
+                    />
+                    <span className="term-shortcut-deck-item-label">{kb.label}</span>
+                  </span>
+                  {summary !== '' ? <Kbd size="sm">{summary}</Kbd> : null}
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export interface MobileControlsProps {
+  disabled?: boolean
+  /** Responsive visibility override (`auto` hides on fine-pointer desktop, `show` forces visible, `hide` hides). */
+  visibility?: KeybarVisibilityOverride
+  onSendSequence: (sequence: string) => void
+  onOpenSelectMode?: () => void
+  /** Optional externally synced 3-state Ctrl mode (backwards-compatible with `TerminalViewport.tsx`). */
+  ctrlMode?: CtrlModifierMode
+  onCtrlModeChange?: (next: CtrlModifierMode) => void
+  /** Optional externally synced full 3-modifier state (`ctrl`/`alt`/`shift`). */
+  modifiers?: MobileModifierState
+  onModifiersChange?: (next: MobileModifierState) => void
+  /** Active terminal ID for SendBox `@` workspace file completion. */
+  terminalId?: string
+  /** Accessor to the live xterm instance for mobile textarea hard-lock & bracketed paste detection. */
+  getXterm?: () => XtermSendBoxTarget | null
+  /** Notifies viewport when a bottom deck (`virtual-keyboard` or `shortcuts`) opens/closes. */
+  onPanelOpenChange?: (locked: boolean) => void
+  /** Notifies viewport of active mobile bottom panel transitions (`none` | `sendbox` | `virtual-keyboard` | `shortcuts`). */
+  onActivePanelChange?: (panel: MobileBottomPanel) => void
+  /** Optional server-synced preferences override (defaults to `usePluginDoc('preferences')`). */
+  preferences?: TerminalPreferencesDoc
+  /** Opens `MobileToolbarManagerDrawer` when tapping the pinned right-side Settings Gear button. */
+  onOpenToolbarManager?: () => void
+  /** Opens `KeybindingManagerDrawer` when tapping Manage inside `MobileShortcutDeck`. */
+  onOpenKeybindingManager?: () => void
+}
+
+const REPEAT_DELAY_MS = 350
+const REPEAT_INTERVAL_MS = 75
+const REPEAT_CANCEL_PX = 12
+
 export function MobileControls({
   disabled = false,
   visibility = 'auto',
@@ -83,14 +233,24 @@ export function MobileControls({
   onOpenSelectMode,
   ctrlMode: ctrlModeProp,
   onCtrlModeChange,
+  modifiers: modifiersProp,
+  onModifiersChange,
   terminalId,
   getXterm,
   onPanelOpenChange,
   onActivePanelChange,
+  preferences: preferencesProp,
+  onOpenToolbarManager,
+  onOpenKeybindingManager,
 }: MobileControlsProps): ReactNode {
   const t = usePluginTranslator()
+  const rawPrefs = usePluginDoc(TERMINAL_PREFERENCES_DOC)
+  const prefs = useMemo(
+    () => preferencesProp ?? parsePreferencesDoc(rawPrefs),
+    [preferencesProp, rawPrefs],
+  )
 
-  // Strictly device-local per-tab bottom panel state (`none` | `sendbox` | `virtual-keyboard`).
+  // Strictly device-local per-tab bottom panel state (`none` | `sendbox` | `virtual-keyboard` | `shortcuts`).
   const [activePanel, setActivePanel] = usePersistedState<MobileBottomPanel>(
     'mobile-bottom-panel',
     'none',
@@ -100,7 +260,7 @@ export function MobileControls({
     },
   )
 
-  // Expanded 7x2 grid by default; user can collapse to a compact 1-row horizontal strip.
+  // Expanded flex-wrap multi-row flow rail by default; collapsible to a 1-row horizontal strip.
   const [toolbarExpanded, setToolbarExpanded] = usePersistedState<boolean>(
     'mobile-toolbar-expanded',
     true,
@@ -110,15 +270,53 @@ export function MobileControls({
     },
   )
 
-  const [internalCtrlMode, setInternalCtrlMode] = useState<CtrlModifierMode>('off')
-  const ctrlMode = ctrlModeProp ?? internalCtrlMode
-  const setCtrlMode = useCallback(
-    (next: CtrlModifierMode): void => {
-      if (onCtrlModeChange) onCtrlModeChange(next)
-      else setInternalCtrlMode(next)
+  const [internalModifiers, setInternalModifiers] =
+    useState<MobileModifierState>(INITIAL_MOBILE_MODIFIERS)
+  const [runningShortcutId, setRunningShortcutId] = useState<string | null>(null)
+
+  const effectiveModifiers: MobileModifierState = useMemo(() => {
+    if (modifiersProp !== undefined) return modifiersProp
+    if (ctrlModeProp !== undefined) {
+      return {
+        ctrl: ctrlModeProp,
+        alt: internalModifiers.alt,
+        shift: internalModifiers.shift,
+      }
+    }
+    return internalModifiers
+  }, [modifiersProp, ctrlModeProp, internalModifiers])
+
+  const effectiveModifiersRef = useRef<MobileModifierState>(effectiveModifiers)
+  effectiveModifiersRef.current = effectiveModifiers
+
+  const updateModifiers = useCallback(
+    (next: MobileModifierState): void => {
+      const prev = effectiveModifiersRef.current
+      effectiveModifiersRef.current = next
+      if (modifiersProp === undefined) {
+        setInternalModifiers(next)
+      }
+      onModifiersChange?.(next)
+      if (next.ctrl !== prev.ctrl) {
+        onCtrlModeChange?.(next.ctrl)
+      }
     },
-    [onCtrlModeChange],
+    [modifiersProp, onModifiersChange, onCtrlModeChange],
   )
+
+  const consumeOnceModifiers = useCallback((): void => {
+    const current = effectiveModifiersRef.current
+    const next = consumeOneShotModifiers(current)
+    if (next !== current) {
+      updateModifiers(next)
+    }
+  }, [updateModifiers])
+
+  const clearAllModifiers = useCallback((): void => {
+    if (hasActiveMobileModifier(effectiveModifiersRef.current)) {
+      updateModifiers(INITIAL_MOBILE_MODIFIERS)
+    }
+  }, [updateModifiers])
 
   const sendSequenceRef = useRef(onSendSequence)
   sendSequenceRef.current = onSendSequence
@@ -129,28 +327,41 @@ export function MobileControls({
   const onActivePanelChangeRef = useRef(onActivePanelChange)
   onActivePanelChangeRef.current = onActivePanelChange
   const wasXtermLockedRef = useRef(false)
-  const wasVkOpenRef = useRef(false)
-  const lastCtrlTapAtRef = useRef(0)
-  const yesEnterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const wasBottomDeckOpenRef = useRef(false)
+  const lastModTapAtRef = useRef<Record<MobileModifierName, number>>({
+    ctrl: 0,
+    alt: 0,
+    shift: 0,
+  })
 
-  const clearYesEnterTimer = useCallback((): void => {
-    if (yesEnterTimerRef.current !== null) {
-      clearTimeout(yesEnterTimerRef.current)
-      yesEnterTimerRef.current = null
+  // Abortable multi-step shortcut runner (40ms implicit delay).
+  const runnerRef = useRef<KeybindingRunner | null>(null)
+  if (runnerRef.current === null) {
+    runnerRef.current = createKeybindingRunner((seq) => sendSequenceRef.current(seq), {
+      onStateChange: (active) => setRunningShortcutId(active),
+    })
+  }
+
+  useEffect(() => {
+    const runner = runnerRef.current
+    return () => {
+      runner?.cancel()
     }
   }, [])
 
-  useEffect(() => clearYesEnterTimer, [clearYesEnterTimer])
   useEffect(() => {
-    if (disabled) clearYesEnterTimer()
-  }, [disabled, clearYesEnterTimer])
+    if (disabled) runnerRef.current?.cancel()
+  }, [disabled])
 
   const effectivePanel: MobileBottomPanel = visibility === 'hide' ? 'none' : activePanel
-  // Hard-lock `.xterm-helper-textarea` whenever built-in virtual keyboard OR mobile SendBox is open
-  // so tapping the terminal canvas NEVER wakes the OS native keyboard.
+  // CRITICAL MUTUAL EXCLUSION: Hard-lock `.xterm-helper-textarea` whenever virtual-keyboard,
+  // sendbox, OR shortcuts deck is open so tapping the terminal canvas NEVER wakes the OS keyboard.
   const shouldLockXterm =
-    effectivePanel === 'virtual-keyboard' || effectivePanel === 'sendbox'
-  const isVirtualKeyboardOpen = effectivePanel === 'virtual-keyboard'
+    effectivePanel === 'virtual-keyboard' ||
+    effectivePanel === 'sendbox' ||
+    effectivePanel === 'shortcuts'
+  const isBottomDeckOpen =
+    effectivePanel === 'virtual-keyboard' || effectivePanel === 'shortcuts'
 
   useEffect(() => {
     const term = getXtermRef.current?.() ?? null
@@ -159,11 +370,11 @@ export function MobileControls({
   }, [shouldLockXterm])
 
   useEffect(() => {
-    if (isVirtualKeyboardOpen !== wasVkOpenRef.current) {
-      wasVkOpenRef.current = isVirtualKeyboardOpen
-      onPanelOpenChangeRef.current?.(isVirtualKeyboardOpen)
+    if (isBottomDeckOpen !== wasBottomDeckOpenRef.current) {
+      wasBottomDeckOpenRef.current = isBottomDeckOpen
+      onPanelOpenChangeRef.current?.(isBottomDeckOpen)
     }
-  }, [isVirtualKeyboardOpen])
+  }, [isBottomDeckOpen])
 
   useEffect(() => {
     onActivePanelChangeRef.current?.(effectivePanel)
@@ -177,14 +388,14 @@ export function MobileControls({
         const term = getXtermRef.current?.() ?? null
         syncXtermTextareaMobileLock(term, false)
       }
-      if (wasVkOpenRef.current) {
-        wasVkOpenRef.current = false
+      if (wasBottomDeckOpenRef.current) {
+        wasBottomDeckOpenRef.current = false
         onPanelOpenChangeRef.current?.(false)
       }
     }
   }, [])
 
-  // Press-hold auto-repeat for arrow keys (350ms delay, 75ms interval, >12px slide cancel).
+  // Press-hold auto-repeat for repeatable keys (arrows + backspace: 350ms delay, 75ms interval, >12px cancel).
   const repeatDelayRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const repeatIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const repeatStartRef = useRef<{ pointerId: number; x: number; y: number } | null>(null)
@@ -207,7 +418,26 @@ export function MobileControls({
     if (disabled) stopRepeat()
   }, [disabled, stopRepeat])
 
-  const startArrowRepeat = (e: PointerEvent<HTMLButtonElement>, sequence: string): void => {
+  const sendModifiableSequence = useCallback(
+    (rawSequence: string, direct = false): void => {
+      if (disabled || rawSequence === '') return
+      if (direct) {
+        sendSequenceRef.current(rawSequence)
+        return
+      }
+      const mods = effectiveModifiersRef.current
+      if (!hasActiveMobileModifier(mods)) {
+        sendSequenceRef.current(rawSequence)
+        return
+      }
+      const encoded = applyMobileModifiersToInput(rawSequence, mods)
+      consumeOnceModifiers()
+      sendSequenceRef.current(encoded)
+    },
+    [disabled, consumeOnceModifiers],
+  )
+
+  const startKeyRepeat = (e: PointerEvent<HTMLButtonElement>, sequence: string): void => {
     e.preventDefault()
     if (disabled) return
     stopRepeat()
@@ -217,14 +447,14 @@ export function MobileControls({
       repeatDelayRef.current = null
       if (!repeatStartRef.current) return
       didRepeatRef.current = true
-      sendSequenceRef.current(sequence)
+      sendModifiableSequence(sequence, false)
       repeatIntervalRef.current = setInterval(() => {
-        sendSequenceRef.current(sequence)
+        sendModifiableSequence(sequence, false)
       }, REPEAT_INTERVAL_MS)
     }, REPEAT_DELAY_MS)
   }
 
-  const handleArrowPointerMove = (e: PointerEvent<HTMLButtonElement>): void => {
+  const handleRepeatPointerMove = (e: PointerEvent<HTMLButtonElement>): void => {
     const start = repeatStartRef.current
     if (!start || start.pointerId !== e.pointerId) return
     if (
@@ -235,43 +465,54 @@ export function MobileControls({
     }
   }
 
-  const triggerArrowClick = (sequence: string): void => {
+  const triggerRepeatableClick = (sequence: string): void => {
     if (disabled) return
     if (didRepeatRef.current) {
       didRepeatRef.current = false
       return
     }
-    onSendSequence(sequence)
+    sendModifiableSequence(sequence, false)
   }
 
-  const handleCtrlClick = (): void => {
+  const handleModifierTap = (mod: MobileModifierName): void => {
     if (disabled) return
     const now = Date.now()
-    const elapsed = now - lastCtrlTapAtRef.current
-    lastCtrlTapAtRef.current = now
-
-    if (ctrlMode === 'off') {
-      setCtrlMode('once')
-    } else if (ctrlMode === 'once') {
-      setCtrlMode(elapsed <= CTRL_DOUBLE_TAP_MS ? 'locked' : 'off')
-    } else {
-      setCtrlMode('off')
-    }
+    const prev = effectiveModifiersRef.current[mod]
+    const isDoubleTap = prev === 'once' && now - lastModTapAtRef.current[mod] <= MODIFIER_DOUBLE_TAP_MS
+    const nextMode = advanceMobileModifierMode(prev, isDoubleTap)
+    lastModTapAtRef.current[mod] = nextMode === 'once' ? now : 0
+    updateModifiers({
+      ...effectiveModifiersRef.current,
+      [mod]: nextMode,
+    })
   }
 
-  const handleYesEnterClick = (): void => {
-    if (disabled) return
-    clearYesEnterTimer()
-    onSendSequence('y')
-    yesEnterTimerRef.current = setTimeout(() => {
-      yesEnterTimerRef.current = null
-      sendSequenceRef.current('\r')
-    }, DEFAULT_SENDBOX_SUBMIT_DELAY_MS)
-  }
+  const handleRunKeybinding = useCallback(
+    (binding: TerminalKeybinding): void => {
+      if (disabled) return
+      const runner = runnerRef.current
+      if (!runner) return
+      if (runner.activeId() === binding.id) {
+        runner.cancel()
+        return
+      }
+      void runner.run(binding)
+    },
+    [disabled],
+  )
 
   const togglePanel = (target: Exclude<MobileBottomPanel, 'none'>): void => {
     setActivePanel((prev) => (prev === target ? 'none' : target))
   }
+
+  const resolvedToolbarItems = useMemo<ResolvedMobileToolbarItem[]>(() => {
+    const out: ResolvedMobileToolbarItem[] = []
+    for (const id of prefs.mobileToolbarIds) {
+      const resolved = resolveMobileToolbarItem(id, prefs.keybindings)
+      if (resolved) out.push(resolved)
+    }
+    return out
+  }, [prefs.mobileToolbarIds, prefs.keybindings])
 
   if (visibility === 'hide') {
     return null
@@ -279,10 +520,23 @@ export function MobileControls({
 
   const vkOpen = activePanel === 'virtual-keyboard'
   const sendBoxOpen = activePanel === 'sendbox'
+  const shortcutsOpen = activePanel === 'shortcuts'
+  const hasDeckOpen = vkOpen || shortcutsOpen
+
+  const getModifierAriaLabel = (label: string, mode: MobileModifierMode): string => {
+    if (mode === 'locked') {
+      if (label === 'Ctrl') return t(TERMINAL_INPUT_COPY.ctrlLocked)
+      return `${label} ${t(TERMINAL_INPUT_COPY.modifierLockedSuffix)}`
+    }
+    if (mode === 'once') {
+      return `${label} ${t(TERMINAL_INPUT_COPY.modifierOnceSuffix)}`
+    }
+    return label
+  }
 
   return (
     <div
-      className={`term-mobile-controls term-mobile-controls--${visibility}${vkOpen ? ' term-mobile-controls--vk-open' : ''}`}
+      className={`term-mobile-controls term-mobile-controls--${visibility}${hasDeckOpen ? ' term-mobile-controls--vk-open' : ''}`}
       data-testid="terminal-mobile-controls"
       data-visibility={visibility}
       data-active-panel={activePanel}
@@ -295,257 +549,289 @@ export function MobileControls({
           disabled={disabled}
           getXterm={getXterm}
           onSendSequence={onSendSequence}
+          activeModifiers={effectiveModifiers}
+          onModifierIntercept={onSendSequence}
+          onConsumeOnceModifiers={consumeOnceModifiers}
+          onClearModifiers={clearAllModifiers}
           onClose={() => setActivePanel('none')}
           autoFocus
         />
       ) : null}
 
       <div
-        className="term-mobile-keybar"
+        className={`term-mobile-keybar${toolbarExpanded ? ' term-mobile-keybar--expanded' : ' term-mobile-keybar--collapsed'}`}
         role="toolbar"
         tabIndex={-1}
         aria-label={t(TERMINAL_INPUT_COPY.keybarLabel)}
         onMouseDown={preventFocusEvent}
       >
         <div
-          className={`term-mobile-keybar-keys ${toolbarExpanded ? 'term-mobile-keybar-keys--grid' : 'term-mobile-keybar-keys--scroll'}`}
+          className={`term-mobile-keybar-keys ${toolbarExpanded ? 'term-mobile-keybar-keys--wrap' : 'term-mobile-keybar-keys--scroll'}`}
           data-testid="terminal-mobile-keybar-keys"
         >
-          {/* Row 1 (7 aligned cells): Esc | Tab | S-Tab | Ctrl | ^C | y+↵ | [Keyboard] */}
-          <button
-            type="button"
-            disabled={disabled}
-            className="term-keycap"
-            onPointerDown={preventFocusEvent}
-            onMouseDown={preventFocusEvent}
-            onTouchStart={preventFocusEvent}
-            onClick={() => {
-              if (!disabled) onSendSequence('\x1b')
-            }}
-          >
-            Esc
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            className="term-keycap"
-            onPointerDown={preventFocusEvent}
-            onMouseDown={preventFocusEvent}
-            onTouchStart={preventFocusEvent}
-            onClick={() => {
-              if (!disabled) onSendSequence('\t')
-            }}
-          >
-            Tab
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            className="term-keycap"
-            onPointerDown={preventFocusEvent}
-            onMouseDown={preventFocusEvent}
-            onTouchStart={preventFocusEvent}
-            onClick={() => {
-              if (!disabled) onSendSequence('\x1b[Z')
-            }}
-          >
-            S-Tab
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            aria-pressed={ctrlMode !== 'off'}
-            aria-label={ctrlMode === 'locked' ? t(TERMINAL_INPUT_COPY.ctrlLocked) : 'Ctrl'}
-            data-ctrl-mode={ctrlMode}
-            data-testid="terminal-keybar-ctrl"
-            className={`term-keycap${ctrlMode === 'once' ? ' term-keycap--active' : ctrlMode === 'locked' ? ' term-keycap--locked' : ''}`}
-            onPointerDown={preventFocusEvent}
-            onMouseDown={preventFocusEvent}
-            onTouchStart={preventFocusEvent}
-            onClick={handleCtrlClick}
-          >
-            <span>Ctrl</span>
-            {ctrlMode === 'locked' ? <span className="term-keycap-lock-bar" aria-hidden="true" /> : null}
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            aria-label="Ctrl+C"
-            className="term-keycap term-keycap--danger"
-            onPointerDown={preventFocusEvent}
-            onMouseDown={preventFocusEvent}
-            onTouchStart={preventFocusEvent}
-            onClick={() => {
-              if (!disabled) {
-                clearYesEnterTimer()
-                onSendSequence('\x03')
+          {resolvedToolbarItems.map((item) => {
+            // 1. Special tool buttons (`sendbox` / `keyboard` / `shortcuts` / `select`)
+            if (item.specialAction) {
+              if (item.specialAction === 'sendbox') {
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`term-keycap term-keycap--icon${sendBoxOpen ? ' term-keycap--active' : ''}`}
+                    aria-pressed={sendBoxOpen}
+                    aria-label={t(TERMINAL_INPUT_COPY.toggleSendBox)}
+                    data-testid="terminal-keybar-sendbox-toggle"
+                    onPointerDown={preventFocusEvent}
+                    onMouseDown={preventFocusEvent}
+                    onTouchStart={preventFocusEvent}
+                    onClick={() => togglePanel('sendbox')}
+                  >
+                    <HelmxIcon name="message-square" size={14} />
+                  </button>
+                )
               }
-            }}
-          >
-            ^C
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            className="term-keycap"
-            data-testid="terminal-keybar-yes-enter"
-            onPointerDown={preventFocusEvent}
-            onMouseDown={preventFocusEvent}
-            onTouchStart={preventFocusEvent}
-            onClick={handleYesEnterClick}
-          >
-            y+↵
-          </button>
-          <button
-            type="button"
-            className={`term-keycap term-keycap--icon${vkOpen ? ' term-keycap--active' : ''}`}
-            aria-pressed={vkOpen}
-            aria-label={t(TERMINAL_COPY.virtualKeyboard)}
-            data-testid="terminal-keybar-vk-toggle"
-            onPointerDown={preventFocusEvent}
-            onMouseDown={preventFocusEvent}
-            onTouchStart={preventFocusEvent}
-            onClick={() => togglePanel('virtual-keyboard')}
-          >
-            <HelmxIcon name="keyboard" size={15} />
-          </button>
+              if (item.specialAction === 'keyboard') {
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`term-keycap term-keycap--icon${vkOpen ? ' term-keycap--active' : ''}`}
+                    aria-pressed={vkOpen}
+                    aria-label={t(TERMINAL_COPY.virtualKeyboard)}
+                    data-testid="terminal-keybar-vk-toggle"
+                    onPointerDown={preventFocusEvent}
+                    onMouseDown={preventFocusEvent}
+                    onTouchStart={preventFocusEvent}
+                    onClick={() => togglePanel('virtual-keyboard')}
+                  >
+                    <HelmxIcon name="keyboard" size={15} />
+                  </button>
+                )
+              }
+              if (item.specialAction === 'shortcuts') {
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`term-keycap term-keycap--icon${shortcutsOpen ? ' term-keycap--active' : ''}`}
+                    aria-pressed={shortcutsOpen}
+                    aria-label={t(TERMINAL_INPUT_COPY.toggleShortcutDeck)}
+                    data-testid="terminal-keybar-shortcuts-toggle"
+                    onPointerDown={preventFocusEvent}
+                    onMouseDown={preventFocusEvent}
+                    onTouchStart={preventFocusEvent}
+                    onClick={() => togglePanel('shortcuts')}
+                  >
+                    <HelmxIcon name="zap" size={14} />
+                  </button>
+                )
+              }
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="term-keycap term-keycap--icon"
+                  disabled={!onOpenSelectMode}
+                  aria-label={t(TERMINAL_COPY.selectText)}
+                  data-testid="terminal-keybar-select-btn"
+                  onPointerDown={preventFocusEvent}
+                  onMouseDown={preventFocusEvent}
+                  onTouchStart={preventFocusEvent}
+                  onClick={() => onOpenSelectMode?.()}
+                >
+                  <HelmxIcon name="copy" size={14} />
+                </button>
+              )
+            }
 
-          {/* Row 2 (7 aligned cells): ← | ↓ | ↑ | → | ↵ | [SendBox] | [Select] */}
-          <button
-            type="button"
-            disabled={disabled}
-            aria-label="Left"
-            className="term-keycap"
-            onPointerDown={(e) => startArrowRepeat(e, '\x1b[D')}
-            onPointerMove={handleArrowPointerMove}
-            onPointerUp={stopRepeat}
-            onPointerCancel={stopRepeat}
-            onPointerLeave={stopRepeat}
-            onMouseDown={preventFocusEvent}
-            onTouchStart={preventFocusEvent}
-            onClick={() => triggerArrowClick('\x1b[D')}
-          >
-            ←
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            aria-label="Down"
-            className="term-keycap"
-            onPointerDown={(e) => startArrowRepeat(e, '\x1b[B')}
-            onPointerMove={handleArrowPointerMove}
-            onPointerUp={stopRepeat}
-            onPointerCancel={stopRepeat}
-            onPointerLeave={stopRepeat}
-            onMouseDown={preventFocusEvent}
-            onTouchStart={preventFocusEvent}
-            onClick={() => triggerArrowClick('\x1b[B')}
-          >
-            ↓
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            aria-label="Up"
-            className="term-keycap"
-            onPointerDown={(e) => startArrowRepeat(e, '\x1b[A')}
-            onPointerMove={handleArrowPointerMove}
-            onPointerUp={stopRepeat}
-            onPointerCancel={stopRepeat}
-            onPointerLeave={stopRepeat}
-            onMouseDown={preventFocusEvent}
-            onTouchStart={preventFocusEvent}
-            onClick={() => triggerArrowClick('\x1b[A')}
-          >
-            ↑
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            aria-label="Right"
-            className="term-keycap"
-            onPointerDown={(e) => startArrowRepeat(e, '\x1b[C')}
-            onPointerMove={handleArrowPointerMove}
-            onPointerUp={stopRepeat}
-            onPointerCancel={stopRepeat}
-            onPointerLeave={stopRepeat}
-            onMouseDown={preventFocusEvent}
-            onTouchStart={preventFocusEvent}
-            onClick={() => triggerArrowClick('\x1b[C')}
-          >
-            →
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            aria-label={t(TERMINAL_INPUT_COPY.vkEnter)}
-            className="term-keycap"
-            onPointerDown={preventFocusEvent}
-            onMouseDown={preventFocusEvent}
-            onTouchStart={preventFocusEvent}
-            onClick={() => {
-              if (!disabled) onSendSequence('\r')
-            }}
-          >
-            ↵
-          </button>
-          <button
-            type="button"
-            className={`term-keycap term-keycap--icon${sendBoxOpen ? ' term-keycap--active' : ''}`}
-            aria-pressed={sendBoxOpen}
-            aria-label={t(TERMINAL_INPUT_COPY.toggleSendBox)}
-            data-testid="terminal-keybar-sendbox-toggle"
-            onPointerDown={preventFocusEvent}
-            onMouseDown={preventFocusEvent}
-            onTouchStart={preventFocusEvent}
-            onClick={() => togglePanel('sendbox')}
-          >
-            <HelmxIcon name="message-square" size={14} />
-          </button>
-          <button
-            type="button"
-            className="term-keycap term-keycap--icon"
-            disabled={!onOpenSelectMode}
-            aria-label={t(TERMINAL_COPY.selectText)}
-            data-testid="terminal-keybar-select-btn"
-            onPointerDown={preventFocusEvent}
-            onMouseDown={preventFocusEvent}
-            onTouchStart={preventFocusEvent}
-            onClick={() => onOpenSelectMode?.()}
-          >
-            <HelmxIcon name="copy" size={14} />
-          </button>
+            // 2. 3-state modifier keys (`ctrl`, `alt`, `shift`)
+            if (item.modifier) {
+              const mod = item.modifier
+              const modMode = effectiveModifiers[mod]
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={disabled}
+                  aria-pressed={modMode !== 'off'}
+                  aria-label={getModifierAriaLabel(item.label, modMode)}
+                  data-modifier-mode={modMode}
+                  {...(mod === 'ctrl' ? { 'data-ctrl-mode': modMode } : {})}
+                  data-testid={`terminal-keybar-${mod}`}
+                  className={`term-keycap${modMode === 'once' ? ' term-keycap--active' : modMode === 'locked' ? ' term-keycap--locked' : ''}`}
+                  onPointerDown={preventFocusEvent}
+                  onMouseDown={preventFocusEvent}
+                  onTouchStart={preventFocusEvent}
+                  onClick={() => handleModifierTap(mod)}
+                >
+                  <span>{item.label}</span>
+                  {modMode === 'locked' ? (
+                    <span className="term-keycap-lock-bar" aria-hidden="true" />
+                  ) : null}
+                </button>
+              )
+            }
+
+            // 3. User-configured shortcut macro (`kb:<id>`)
+            if (item.kind === 'keybinding' && item.keybinding) {
+              const kb = item.keybinding
+              const isRunning = runningShortcutId === kb.id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={disabled}
+                  className={`term-keycap term-keycap--macro${isRunning ? ' term-keycap--active' : ''}`}
+                  data-testid={`terminal-keybar-kb-${kb.id}`}
+                  onPointerDown={preventFocusEvent}
+                  onMouseDown={preventFocusEvent}
+                  onTouchStart={preventFocusEvent}
+                  onClick={() => handleRunKeybinding(kb)}
+                >
+                  <span>{item.label}</span>
+                </button>
+              )
+            }
+
+            // 4. Repeatable built-in terminal keys (arrows & backspace)
+            const seq = item.sequence ?? ''
+            if (item.repeatable) {
+              const ariaLabel =
+                item.id === 'arrow-left'
+                  ? 'Left'
+                  : item.id === 'arrow-down'
+                    ? 'Down'
+                    : item.id === 'arrow-up'
+                      ? 'Up'
+                      : item.id === 'arrow-right'
+                        ? 'Right'
+                        : t(TERMINAL_INPUT_COPY.vkBackspace)
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={disabled}
+                  aria-label={ariaLabel}
+                  className="term-keycap"
+                  onPointerDown={(e) => startKeyRepeat(e, seq)}
+                  onPointerMove={handleRepeatPointerMove}
+                  onPointerUp={stopRepeat}
+                  onPointerCancel={stopRepeat}
+                  onPointerLeave={stopRepeat}
+                  onMouseDown={preventFocusEvent}
+                  onTouchStart={preventFocusEvent}
+                  onClick={() => triggerRepeatableClick(seq)}
+                >
+                  {item.label}
+                </button>
+              )
+            }
+
+            // 5. Standard built-in terminal keys (`Esc`, `Tab`, `^C`, `↵`, symbols, etc.)
+            const ariaLabel =
+              item.id === 'ctrl-c'
+                ? 'Ctrl+C'
+                : item.id === 'enter'
+                  ? t(TERMINAL_INPUT_COPY.vkEnter)
+                  : undefined
+            return (
+              <button
+                key={item.id}
+                type="button"
+                disabled={disabled}
+                aria-label={ariaLabel}
+                className={`term-keycap${item.danger ? ' term-keycap--danger' : ''}`}
+                onPointerDown={preventFocusEvent}
+                onMouseDown={preventFocusEvent}
+                onTouchStart={preventFocusEvent}
+                onClick={() => {
+                  if (disabled) return
+                  if (item.id === 'ctrl-c') {
+                    runnerRef.current?.cancel()
+                  }
+                  sendModifiableSequence(seq, Boolean(item.direct))
+                }}
+              >
+                {item.label}
+              </button>
+            )
+          })}
         </div>
 
-        <button
-          type="button"
-          className="term-mobile-keybar-toggle"
-          aria-expanded={toolbarExpanded}
-          aria-label={
-            toolbarExpanded
-              ? t(TERMINAL_INPUT_COPY.keybarCollapse)
-              : t(TERMINAL_INPUT_COPY.keybarExpand)
-          }
-          data-testid="terminal-keybar-collapse-toggle"
-          onPointerDown={preventFocusEvent}
-          onMouseDown={preventFocusEvent}
-          onTouchStart={preventFocusEvent}
-          onClick={() => setToolbarExpanded((prev) => !prev)}
+        {/* Pinned right-side column: [Collapse Chevron] + [Settings Gear] */}
+        <div
+          className={`term-mobile-keybar-aside${toolbarExpanded ? ' term-mobile-keybar-aside--col' : ' term-mobile-keybar-aside--row'}`}
         >
-          <HelmxIcon name={toolbarExpanded ? 'chevron-down' : 'chevron-up'} size={14} />
-        </button>
+          <button
+            type="button"
+            className="term-mobile-keybar-toggle"
+            aria-expanded={toolbarExpanded}
+            aria-label={
+              toolbarExpanded
+                ? t(TERMINAL_INPUT_COPY.keybarCollapse)
+                : t(TERMINAL_INPUT_COPY.keybarExpand)
+            }
+            data-testid="terminal-keybar-collapse-toggle"
+            onPointerDown={preventFocusEvent}
+            onMouseDown={preventFocusEvent}
+            onTouchStart={preventFocusEvent}
+            onClick={() => setToolbarExpanded((prev) => !prev)}
+          >
+            <HelmxIcon name={toolbarExpanded ? 'chevron-down' : 'chevron-up'} size={14} />
+          </button>
+
+          <button
+            type="button"
+            className="term-mobile-keybar-toggle"
+            disabled={!onOpenToolbarManager}
+            aria-label={t(TERMINAL_INPUT_COPY.manageToolbar)}
+            title={t(TERMINAL_INPUT_COPY.manageToolbar)}
+            data-testid="terminal-keybar-settings-btn"
+            onPointerDown={preventFocusEvent}
+            onMouseDown={preventFocusEvent}
+            onTouchStart={preventFocusEvent}
+            onClick={() => onOpenToolbarManager?.()}
+          >
+            <HelmxIcon name="settings" size={14} />
+          </button>
+        </div>
       </div>
 
       {vkOpen ? (
         <MobileVirtualKeyboard
           disabled={disabled}
-          ctrlActive={ctrlMode !== 'off'}
-          onInput={onSendSequence}
-          onBackspace={() => onSendSequence('\x7f')}
-          onEnter={() => onSendSequence('\r')}
-          onConsumeCtrl={() => {
-            if (ctrlMode === 'once') setCtrlMode('off')
+          ctrlActive={effectiveModifiers.ctrl !== 'off'}
+          onInput={(seq) => {
+            const mods = effectiveModifiersRef.current
+            // `MobileVirtualKeyboard` already applies `ctrl` when `ctrlActive` is true;
+            // layer toolbar `alt`/`shift` cleanly without double-applying `ctrl`.
+            const extraMods: MobileModifierState = {
+              ctrl: 'off',
+              alt: mods.alt,
+              shift: mods.shift,
+            }
+            const finalSeq = hasActiveMobileModifier(extraMods)
+              ? applyMobileModifiersToInput(seq, extraMods)
+              : seq
+            if (mods.alt === 'once' || mods.shift === 'once') {
+              consumeOnceModifiers()
+            }
+            onSendSequence(finalSeq)
           }}
+          onBackspace={() => sendModifiableSequence('\x7f', false)}
+          onEnter={() => sendModifiableSequence('\r', false)}
+          onConsumeCtrl={consumeOnceModifiers}
+          onClose={() => setActivePanel('none')}
+        />
+      ) : null}
+
+      {shortcutsOpen ? (
+        <MobileShortcutDeck
+          keybindings={prefs.keybindings}
+          runningId={runningShortcutId}
+          disabled={disabled}
+          onRunKeybinding={handleRunKeybinding}
+          onOpenManage={onOpenKeybindingManager}
           onClose={() => setActivePanel('none')}
         />
       ) : null}

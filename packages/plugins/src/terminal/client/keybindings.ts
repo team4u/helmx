@@ -1,16 +1,125 @@
 /**
- * SendBox bracketed-paste sanitizer & dispatcher, xterm mobile textarea hard-lock,
- * `@` workspace file mention helpers, and bilingual UI copy for `builtin:terminal`.
+ * Multi-step macro keybinding engine, full 3-modifier (`Ctrl`/`Alt`/`Shift`) state
+ * machine & VT/ANSI encoder, chord recorder, bracketed-paste sanitizer, SendBox
+ * dispatcher, xterm mobile textarea hard-lock, `@` mention parser, and bilingual UI
+ * copy for `builtin:terminal`.
  *
  * Pure TypeScript module (zero React components; Fast Refresh safe).
  */
-import type { LocalizedText } from '@helmx/ui'
+import type { HelmxIconName, LocalizedText } from '@helmx/ui'
+import { decodeKeySequenceInput } from './mobile-helpers.ts'
 
+// ---------------------------------------------------------------------------
+// Constants & Allowed Named Keys (mirrors backend `contracts.ts`)
+// ---------------------------------------------------------------------------
+
+export const TERMINAL_PREFERENCES_DOC = 'preferences' as const
+
+export const DEFAULT_SHORTCUT_STEP_DELAY_MS = 40
+export const DEFAULT_KEYBINDING_STEP_DELAY_MS = DEFAULT_SHORTCUT_STEP_DELAY_MS
 export const DEFAULT_SENDBOX_SUBMIT_DELAY_MS = 40
-export const CTRL_DOUBLE_TAP_MS = 350
+export const MODIFIER_DOUBLE_TAP_MS = 350
+export const CTRL_DOUBLE_TAP_MS = MODIFIER_DOUBLE_TAP_MS
+export const MAX_KEYBINDING_STEPS = 32
+export const MIN_DELAY_MS = 10
+export const MAX_DELAY_MS = 5000
 
-export type MobileBottomPanel = 'none' | 'sendbox' | 'virtual-keyboard'
-export type CtrlModifierMode = 'off' | 'once' | 'locked'
+export const SHORTCUT_ICON_OPTIONS: readonly HelmxIconName[] = [
+  'zap',
+  'terminal',
+  'check',
+  'play',
+  'sparkles',
+  'shield',
+  'arrow-down',
+  'corner-down-right',
+  'key',
+  'code',
+]
+
+function buildAllowedNamedKeys(): ReadonlySet<string> {
+  const keys = new Set<string>([
+    'Enter',
+    'Escape',
+    'Tab',
+    'BTab',
+    'BSpace',
+    'Up',
+    'Down',
+    'Left',
+    'Right',
+    'Home',
+    'End',
+    'PageUp',
+    'PageDown',
+  ])
+  for (let code = 97; code <= 122; code += 1) {
+    const ch = String.fromCharCode(code)
+    keys.add(`C-${ch}`)
+    keys.add(`M-${ch}`)
+  }
+  for (let n = 1; n <= 12; n += 1) {
+    keys.add(`F${n}`)
+  }
+  return keys
+}
+
+export const ALLOWED_NAMED_KEYS: ReadonlySet<string> = buildAllowedNamedKeys()
+
+export function isAllowedNamedKey(key: string): boolean {
+  return ALLOWED_NAMED_KEYS.has(key)
+}
+
+// ---------------------------------------------------------------------------
+// Shared Preferences & Shortcut Contracts
+// ---------------------------------------------------------------------------
+
+export type TerminalKeybindingStepKind = 'key' | 'text' | 'delay' | 'raw'
+
+export interface TerminalKeybindingStep {
+  kind: TerminalKeybindingStepKind
+  value: string
+  delayMs?: number
+}
+
+export type TerminalShortcutStep = TerminalKeybindingStep
+
+export interface TerminalKeybinding {
+  id: string
+  label: string
+  icon?: string
+  steps: TerminalKeybindingStep[]
+  showInDesktop?: boolean
+  builtin?: boolean
+}
+
+export type TerminalShortcutItem = TerminalKeybinding
+
+export interface TerminalPreferencesDoc {
+  keybindings: TerminalKeybinding[]
+  mobileToolbarIds: string[]
+  updatedAt: number
+}
+
+export type TerminalPreferences = TerminalPreferencesDoc
+
+export type MobileBottomPanel = 'none' | 'sendbox' | 'virtual-keyboard' | 'shortcuts'
+
+export type MobileModifierName = 'ctrl' | 'alt' | 'shift'
+export type MobileModifierMode = 'off' | 'once' | 'locked'
+export type CtrlModifierMode = MobileModifierMode
+
+export interface MobileModifierState {
+  ctrl: MobileModifierMode
+  alt: MobileModifierMode
+  shift: MobileModifierMode
+}
+
+export const INITIAL_MOBILE_MODIFIERS: MobileModifierState = {
+  ctrl: 'off',
+  alt: 'off',
+  shift: 'off',
+}
 
 export interface WorkspaceFileItem {
   path: string
@@ -31,15 +140,554 @@ export interface XtermSendBoxTarget extends XtermMobileLockTarget {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 3-Modifier State Machine (`Ctrl` + `Alt` + `Shift`) & VT/ANSI Encoder
+// ---------------------------------------------------------------------------
+
+const CSI_LETTER_SEQUENCE_PATTERN = /^\x1b\[([ABCDHF])$/
+const SS3_FUNCTION_SEQUENCE_PATTERN = /^\x1bO([PQRS])$/
+const TILDE_SEQUENCE_PATTERN = /^\x1b\[(\d+)~$/
+
+/**
+ * Advances a single modifier's 3-state machine:
+ * - `off` -> `once`
+ * - `once` -> `locked` (if double-tap within `350ms`) or `off`
+ * - `locked` -> `off`
+ */
+export function advanceMobileModifierMode(
+  current: MobileModifierMode,
+  isDoubleTap: boolean,
+): MobileModifierMode {
+  if (current === 'off') return 'once'
+  if (current === 'once') return isDoubleTap ? 'locked' : 'off'
+  return 'off'
+}
+
+export function hasActiveMobileModifier(modifiers: MobileModifierState): boolean {
+  return modifiers.ctrl !== 'off' || modifiers.alt !== 'off' || modifiers.shift !== 'off'
+}
+
+export function hasLockedMobileModifier(modifiers: MobileModifierState): boolean {
+  return modifiers.ctrl === 'locked' || modifiers.alt === 'locked' || modifiers.shift === 'locked'
+}
+
+/**
+ * Clears one-shot (`once`) modifiers while preserving `locked` and `off` states.
+ * Returns the original object reference when nothing changes.
+ */
+export function consumeOneShotModifiers(modifiers: MobileModifierState): MobileModifierState {
+  if (modifiers.ctrl !== 'once' && modifiers.alt !== 'once' && modifiers.shift !== 'once') {
+    return modifiers
+  }
+  return {
+    ctrl: modifiers.ctrl === 'once' ? 'off' : modifiers.ctrl,
+    alt: modifiers.alt === 'once' ? 'off' : modifiers.alt,
+    shift: modifiers.shift === 'once' ? 'off' : modifiers.shift,
+  }
+}
+
+export function formatActiveModifiersLabel(modifiers: MobileModifierState): string {
+  const parts: string[] = []
+  if (modifiers.ctrl !== 'off') parts.push('CTRL')
+  if (modifiers.alt !== 'off') parts.push('ALT')
+  if (modifiers.shift !== 'off') parts.push('SHIFT')
+  return parts.join('+')
+}
+
+function computeModifierParam(ctrl: boolean, alt: boolean, shift: boolean): number {
+  let mod = 1
+  if (shift) mod += 1
+  if (alt) mod += 2
+  if (ctrl) mod += 4
+  return mod
+}
+
+/**
+ * Applies active mobile modifiers (`ctrl` / `alt` / `shift`) to a raw key or escape
+ * sequence using standard xterm / VT / CSI-u encoding.
+ */
+export function applyMobileModifiersToInput(
+  raw: string,
+  modifiers: MobileModifierState,
+): string {
+  if (raw === '' || !hasActiveMobileModifier(modifiers)) {
+    return raw
+  }
+
+  const ctrl = modifiers.ctrl !== 'off'
+  const alt = modifiers.alt !== 'off'
+  const shift = modifiers.shift !== 'off'
+  const mod = computeModifierParam(ctrl, alt, shift)
+
+  if (raw === '\t') {
+    if (ctrl) return `\x1b[9;${mod}u`
+    if (shift) return alt ? '\x1b\x1b[Z' : '\x1b[Z'
+    if (alt) return '\x1b\t'
+    return '\t'
+  }
+
+  if (raw === '\x1b') {
+    return mod > 1 ? `\x1b[27;${mod}u` : '\x1b'
+  }
+
+  if (raw === '\r' || raw === '\n') {
+    if (shift || (ctrl && alt)) return `\x1b[13;${mod}u`
+    if (ctrl) return '\n'
+    if (alt) return '\x1b\r'
+    return '\r'
+  }
+
+  if (raw === '\x7f' || raw === '\x08') {
+    if (shift || (ctrl && alt)) return `\x1b[127;${mod}u`
+    if (alt) return '\x1b\x7f'
+    if (ctrl) return '\x08'
+    return '\x7f'
+  }
+
+  if (raw === ' ') {
+    if (shift) return `\x1b[32;${mod}u`
+    const ch = ctrl ? '\x00' : ' '
+    return alt ? `\x1b${ch}` : ch
+  }
+
+  if (raw === '\x1b[3~') {
+    if (alt && !ctrl && !shift) return '\x1b\x1b[3~'
+    return mod > 1 ? `\x1b[3;${mod}~` : '\x1b[3~'
+  }
+
+  const csiLetterMatch = raw.match(CSI_LETTER_SEQUENCE_PATTERN)
+  if (csiLetterMatch) {
+    return mod > 1 ? `\x1b[1;${mod}${csiLetterMatch[1]!}` : raw
+  }
+
+  const ss3Match = raw.match(SS3_FUNCTION_SEQUENCE_PATTERN)
+  if (ss3Match) {
+    return mod > 1 ? `\x1b[1;${mod}${ss3Match[1]!}` : raw
+  }
+
+  const tildeMatch = raw.match(TILDE_SEQUENCE_PATTERN)
+  if (tildeMatch) {
+    return mod > 1 ? `\x1b[${tildeMatch[1]!};${mod}~` : raw
+  }
+
+  if (raw.length === 1) {
+    if (ctrl) {
+      if (shift) {
+        const lowerCode = raw.toLowerCase().charCodeAt(0)
+        if (lowerCode >= 33 && lowerCode <= 126) {
+          return `\x1b[${lowerCode};${mod}u`
+        }
+        return alt ? `\x1b${raw}` : raw
+      }
+
+      const upperCode = raw.toUpperCase().charCodeAt(0)
+      if (upperCode >= 64 && upperCode <= 95) {
+        const c0 = String.fromCharCode(upperCode - 64)
+        return alt ? `\x1b${c0}` : c0
+      }
+
+      const code = raw.charCodeAt(0)
+      if (code >= 33 && code <= 126) {
+        return `\x1b[${code};${mod}u`
+      }
+      return alt ? `\x1b${raw}` : raw
+    }
+
+    const ch = shift ? raw.toUpperCase() : raw
+    return alt ? `\x1b${ch}` : ch
+  }
+
+  return alt ? `\x1b${raw}` : raw
+}
+
+/**
+ * Extracts a single-key diff between previous and next SendBox draft strings
+ * as a fallback when mobile soft keyboards bypass `keydown` / `beforeinput`.
+ */
+export function extractSendBoxModifiedInput(prevText: string, nextText: string): string | null {
+  if (nextText === prevText) return null
+
+  if (nextText.length === prevText.length + 1) {
+    let prefix = 0
+    while (prefix < prevText.length && prevText[prefix] === nextText[prefix]) {
+      prefix += 1
+    }
+    if (prevText.slice(prefix) !== nextText.slice(prefix + 1)) {
+      return null
+    }
+    const inserted = nextText[prefix]!
+    return inserted === '\n' ? '\r' : inserted
+  }
+
+  if (nextText.length === prevText.length - 1) {
+    let prefix = 0
+    while (prefix < nextText.length && prevText[prefix] === nextText[prefix]) {
+      prefix += 1
+    }
+    if (prevText.slice(prefix + 1) !== nextText.slice(prefix)) {
+      return null
+    }
+    return '\x7f'
+  }
+
+  return null
+}
+
+// ---------------------------------------------------------------------------
+// Built-in Agent Macros & Mobile Toolbar Catalog
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_AGENT_KEYBINDINGS: readonly TerminalKeybinding[] = [
+  {
+    id: 'kb-shift-tab',
+    label: 'Shift+Tab',
+    icon: 'zap',
+    steps: [{ kind: 'key', value: 'BTab' }],
+    showInDesktop: true,
+    builtin: true,
+  },
+  {
+    id: 'kb-yes-enter',
+    label: 'y+↵',
+    icon: 'check',
+    steps: [
+      { kind: 'text', value: 'y' },
+      { kind: 'delay', value: '40', delayMs: 40 },
+      { kind: 'key', value: 'Enter' },
+    ],
+    showInDesktop: true,
+    builtin: true,
+  },
+  {
+    id: 'kb-down-enter',
+    label: '↓+↵',
+    icon: 'arrow-down',
+    steps: [
+      { kind: 'key', value: 'Down' },
+      { kind: 'delay', value: '40', delayMs: 40 },
+      { kind: 'key', value: 'Enter' },
+    ],
+    showInDesktop: true,
+    builtin: true,
+  },
+  {
+    id: 'kb-esc',
+    label: 'Esc',
+    icon: 'shield',
+    steps: [{ kind: 'key', value: 'Escape' }],
+    showInDesktop: true,
+    builtin: true,
+  },
+  {
+    id: 'kb-compact',
+    label: '/compact',
+    icon: 'sparkles',
+    steps: [
+      { kind: 'text', value: '/compact' },
+      { kind: 'delay', value: '40', delayMs: 40 },
+      { kind: 'key', value: 'Enter' },
+    ],
+    showInDesktop: true,
+    builtin: true,
+  },
+  {
+    id: 'kb-enter',
+    label: 'Enter',
+    icon: 'corner-down-right',
+    steps: [{ kind: 'key', value: 'Enter' }],
+    showInDesktop: false,
+    builtin: true,
+  },
+]
+
+export const DEFAULT_SHORTCUTS: readonly TerminalShortcutItem[] = DEFAULT_AGENT_KEYBINDINGS
+
+export type BuiltinMobileToolbarSpecialAction = 'sendbox' | 'keyboard' | 'shortcuts' | 'select'
+
+export interface BuiltinMobileToolbarItem {
+  id: string
+  label: string
+  sequence: string
+  category: 'tool' | 'modifier' | 'key'
+  modifier?: MobileModifierName
+  specialAction?: BuiltinMobileToolbarSpecialAction
+  direct?: boolean
+  repeatable?: boolean
+  danger?: boolean
+  icon?: HelmxIconName
+}
+
+export const BUILTIN_MOBILE_TOOLBAR_ITEMS: readonly BuiltinMobileToolbarItem[] = [
+  // Special tools
+  {
+    id: 'sendbox',
+    label: 'Quick Input',
+    sequence: '',
+    category: 'tool',
+    specialAction: 'sendbox',
+    icon: 'message-square',
+  },
+  {
+    id: 'keyboard',
+    label: 'Keyboard',
+    sequence: '',
+    category: 'tool',
+    specialAction: 'keyboard',
+    icon: 'keyboard',
+  },
+  {
+    id: 'shortcuts',
+    label: 'Shortcuts',
+    sequence: '',
+    category: 'tool',
+    specialAction: 'shortcuts',
+    icon: 'zap',
+  },
+  {
+    id: 'select',
+    label: 'Select',
+    sequence: '',
+    category: 'tool',
+    specialAction: 'select',
+    icon: 'copy',
+  },
+
+  // 3-state modifiers
+  { id: 'ctrl', label: 'Ctrl', sequence: '', category: 'modifier', modifier: 'ctrl' },
+  { id: 'alt', label: 'Alt', sequence: '', category: 'modifier', modifier: 'alt' },
+  { id: 'shift', label: 'Shift', sequence: '', category: 'modifier', modifier: 'shift' },
+
+  // Core terminal keys
+  { id: 'esc', label: 'Esc', sequence: '\x1b', category: 'key' },
+  { id: 'tab', label: 'Tab', sequence: '\t', category: 'key' },
+  { id: 'shift-tab', label: 'S-Tab', sequence: '\x1b[Z', category: 'key', direct: true },
+  { id: 'ctrl-c', label: '^C', sequence: '\x03', category: 'key', direct: true, danger: true },
+  { id: 'ctrl-d', label: '^D', sequence: '\x04', category: 'key', direct: true },
+  { id: 'ctrl-l', label: '^L', sequence: '\x0c', category: 'key', direct: true },
+  { id: 'arrow-left', label: '←', sequence: '\x1b[D', category: 'key', repeatable: true },
+  { id: 'arrow-down', label: '↓', sequence: '\x1b[B', category: 'key', repeatable: true },
+  { id: 'arrow-up', label: '↑', sequence: '\x1b[A', category: 'key', repeatable: true },
+  { id: 'arrow-right', label: '→', sequence: '\x1b[C', category: 'key', repeatable: true },
+  { id: 'enter', label: '↵', sequence: '\r', category: 'key' },
+  { id: 'backspace', label: 'BS', sequence: '\x7f', category: 'key', repeatable: true },
+  { id: 'space', label: 'Spc', sequence: ' ', category: 'key' },
+  { id: 'slash', label: '/', sequence: '/', category: 'key' },
+  { id: 'pipe', label: '|', sequence: '|', category: 'key' },
+  { id: 'tilde', label: '~', sequence: '~', category: 'key' },
+  { id: 'minus', label: '-', sequence: '-', category: 'key' },
+]
+
+export const DEFAULT_MOBILE_TOOLBAR_IDS: readonly string[] = [
+  'esc',
+  'tab',
+  'ctrl',
+  'alt',
+  'shift',
+  'ctrl-c',
+  'kb:kb-shift-tab',
+  'kb:kb-yes-enter',
+  'arrow-left',
+  'arrow-down',
+  'arrow-up',
+  'arrow-right',
+  'enter',
+  'sendbox',
+  'keyboard',
+  'shortcuts',
+  'select',
+]
+
+export interface ResolvedMobileToolbarItem {
+  id: string
+  kind: 'builtin' | 'keybinding'
+  label: string
+  sequence?: string
+  modifier?: MobileModifierName
+  specialAction?: BuiltinMobileToolbarSpecialAction
+  icon?: HelmxIconName
+  direct?: boolean
+  repeatable?: boolean
+  danger?: boolean
+  keybinding?: TerminalKeybinding
+}
+
+const BUILTIN_TOOLBAR_BY_ID = new Map<string, BuiltinMobileToolbarItem>(
+  BUILTIN_MOBILE_TOOLBAR_ITEMS.map((item) => [item.id, item]),
+)
+
+const TOOLBAR_ID_ALIASES: Readonly<Record<string, string>> = {
+  up: 'arrow-up',
+  down: 'arrow-down',
+  left: 'arrow-left',
+  right: 'arrow-right',
+  'virtual-keyboard': 'keyboard',
+  keybindings: 'shortcuts',
+}
+
+export function resolveMobileToolbarItem(
+  id: string,
+  keybindings: readonly TerminalKeybinding[],
+): ResolvedMobileToolbarItem | null {
+  if (id.startsWith('kb:')) {
+    const kbId = id.slice(3)
+    const kb = keybindings.find((entry) => entry.id === kbId)
+    if (!kb) return null
+    return {
+      id,
+      kind: 'keybinding',
+      label: kb.label,
+      ...(kb.icon ? { icon: kb.icon as HelmxIconName } : {}),
+      keybinding: kb,
+    }
+  }
+  const stripped = id.startsWith('builtin:') ? id.slice('builtin:'.length) : id
+  const normalizedId = TOOLBAR_ID_ALIASES[stripped] ?? stripped
+  const builtin = BUILTIN_TOOLBAR_BY_ID.get(normalizedId)
+  if (!builtin) return null
+  return {
+    id: builtin.id,
+    kind: 'builtin',
+    label: builtin.label,
+    sequence: builtin.sequence,
+    ...(builtin.modifier !== undefined ? { modifier: builtin.modifier } : {}),
+    ...(builtin.specialAction !== undefined ? { specialAction: builtin.specialAction } : {}),
+    ...(builtin.icon !== undefined ? { icon: builtin.icon } : {}),
+    ...(builtin.direct === true ? { direct: true } : {}),
+    ...(builtin.repeatable === true ? { repeatable: true } : {}),
+    ...(builtin.danger === true ? { danger: true } : {}),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Defensive Preferences & Persisted State Parsers
+// ---------------------------------------------------------------------------
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+export function clampDelayMs(raw: unknown): number {
+  const num = typeof raw === 'number' ? raw : Number(raw)
+  if (!Number.isFinite(num)) return 100
+  return Math.max(MIN_DELAY_MS, Math.min(MAX_DELAY_MS, Math.round(num)))
+}
+
+export function getStepDelayMs(step: TerminalKeybindingStep): number {
+  if (step.delayMs !== undefined && Number.isFinite(step.delayMs)) {
+    return clampDelayMs(step.delayMs)
+  }
+  return clampDelayMs(step.value)
+}
+
+function parseKeybindingStep(raw: unknown): TerminalKeybindingStep | null {
+  if (!isRecord(raw)) return null
+  const kind = raw['kind']
+  if (kind !== 'key' && kind !== 'text' && kind !== 'delay' && kind !== 'raw') {
+    return null
+  }
+  const rawValue = typeof raw['value'] === 'string' ? raw['value'] : ''
+  if (kind === 'delay') {
+    const ms = clampDelayMs(raw['delayMs'] !== undefined ? raw['delayMs'] : rawValue)
+    return { kind: 'delay', value: String(ms), delayMs: ms }
+  }
+  if (kind === 'key') {
+    const trimmed = rawValue.trim()
+    if (!isAllowedNamedKey(trimmed)) return null
+    return { kind: 'key', value: trimmed }
+  }
+  if (rawValue === '') return null
+  return { kind, value: rawValue.slice(0, 512) }
+}
+
+function cloneDefaultKeybindings(): TerminalKeybinding[] {
+  return DEFAULT_AGENT_KEYBINDINGS.map((kb) => ({
+    ...kb,
+    steps: kb.steps.map((s) => ({ ...s })),
+  }))
+}
+
+export function parsePreferencesDoc(raw: unknown): TerminalPreferencesDoc {
+  if (!isRecord(raw)) {
+    return {
+      keybindings: cloneDefaultKeybindings(),
+      mobileToolbarIds: [...DEFAULT_MOBILE_TOOLBAR_IDS],
+      updatedAt: 0,
+    }
+  }
+
+  let keybindings: TerminalKeybinding[]
+  if (Array.isArray(raw['keybindings'])) {
+    const parsed: TerminalKeybinding[] = []
+    const seenIds = new Set<string>()
+    for (const item of raw['keybindings']) {
+      if (!isRecord(item)) continue
+      const id = typeof item['id'] === 'string' ? item['id'].trim() : ''
+      const label = typeof item['label'] === 'string' ? item['label'].trim() : ''
+      if (id === '' || label === '' || seenIds.has(id)) continue
+      if (!Array.isArray(item['steps'])) continue
+      const steps: TerminalKeybindingStep[] = []
+      for (const s of item['steps']) {
+        if (steps.length >= MAX_KEYBINDING_STEPS) break
+        const parsedStep = parseKeybindingStep(s)
+        if (parsedStep) steps.push(parsedStep)
+      }
+      if (steps.length === 0) continue
+      const icon =
+        typeof item['icon'] === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(item['icon'].trim())
+          ? item['icon'].trim()
+          : undefined
+      seenIds.add(id)
+      parsed.push({
+        id,
+        label: label.slice(0, 48),
+        ...(icon !== undefined ? { icon } : {}),
+        steps,
+        showInDesktop: item['showInDesktop'] !== false,
+        ...(item['builtin'] === true ? { builtin: true } : {}),
+      })
+    }
+    keybindings = parsed
+  } else {
+    keybindings = cloneDefaultKeybindings()
+  }
+
+  let mobileToolbarIds: string[]
+  if (Array.isArray(raw['mobileToolbarIds'])) {
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const entry of raw['mobileToolbarIds']) {
+      if (typeof entry !== 'string') continue
+      const trimmed = entry.trim()
+      if (trimmed === '' || seen.has(trimmed)) continue
+      seen.add(trimmed)
+      out.push(trimmed)
+    }
+    mobileToolbarIds = out
+  } else {
+    mobileToolbarIds = [...DEFAULT_MOBILE_TOOLBAR_IDS]
+  }
+
+  const updatedAt =
+    typeof raw['updatedAt'] === 'number' && Number.isFinite(raw['updatedAt'])
+      ? raw['updatedAt']
+      : 0
+
+  return {
+    keybindings,
+    mobileToolbarIds,
+    updatedAt,
+  }
+}
+
 export function parseMobileBottomPanel(raw: unknown): MobileBottomPanel | undefined {
-  if (raw === 'none' || raw === 'sendbox' || raw === 'virtual-keyboard') {
+  if (raw === 'none' || raw === 'sendbox' || raw === 'virtual-keyboard' || raw === 'shortcuts') {
     return raw
   }
   return undefined
+}
+
+export function parseDesktopShortcutPinned(raw: unknown): boolean | undefined {
+  return typeof raw === 'boolean' ? raw : undefined
 }
 
 export function parseWorkspaceFileList(raw: unknown): WorkspaceFileItem[] {
@@ -64,15 +712,409 @@ export function parseWorkspaceFileList(raw: unknown): WorkspaceFileItem[] {
 }
 
 // ---------------------------------------------------------------------------
-// Bracketed Paste Sanitizer & SendBox Dispatcher
+// Named Key -> ANSI Escape Sequence Encoder & Chord Recorder
 // ---------------------------------------------------------------------------
 
-function sleepMs(ms: number): Promise<void> {
-  if (ms <= 0) return Promise.resolve()
+const NAMED_KEY_ANSI_MAP: Readonly<Record<string, string>> = {
+  Enter: '\r',
+  Escape: '\x1b',
+  Tab: '\t',
+  BTab: '\x1b[Z',
+  BSpace: '\x7f',
+  Up: '\x1b[A',
+  Down: '\x1b[B',
+  Right: '\x1b[C',
+  Left: '\x1b[D',
+  Home: '\x1b[H',
+  End: '\x1b[F',
+  PageUp: '\x1b[5~',
+  PageDown: '\x1b[6~',
+  F1: '\x1bOP',
+  F2: '\x1bOQ',
+  F3: '\x1bOR',
+  F4: '\x1bOS',
+  F5: '\x1b[15~',
+  F6: '\x1b[17~',
+  F7: '\x1b[18~',
+  F8: '\x1b[19~',
+  F9: '\x1b[20~',
+  F10: '\x1b[21~',
+  F11: '\x1b[23~',
+  F12: '\x1b[24~',
+}
+
+/**
+ * Encodes a validated `ALLOWED_NAMED_KEYS` token to its ANSI/VT100 byte sequence.
+ * Returns `null` for unrecognized key names.
+ */
+export function encodeNamedKeyToAnsi(key: string): string | null {
+  if (!isAllowedNamedKey(key)) return null
+  if (Object.hasOwn(NAMED_KEY_ANSI_MAP, key)) {
+    return NAMED_KEY_ANSI_MAP[key]!
+  }
+  if (key.startsWith('C-') && key.length === 3) {
+    const code = key.charCodeAt(2)
+    if (code >= 97 && code <= 122) {
+      return String.fromCharCode(code - 96)
+    }
+  }
+  if (key.startsWith('M-') && key.length === 3) {
+    const ch = key.charAt(2)
+    if (ch >= 'a' && ch <= 'z') {
+      return `\x1b${ch}`
+    }
+  }
+  return null
+}
+
+/** Encodes a single macro step to the wire sequence sent to the terminal. */
+export function encodeKeybindingStep(step: TerminalKeybindingStep): string {
+  switch (step.kind) {
+    case 'key':
+      return encodeNamedKeyToAnsi(step.value) ?? ''
+    case 'text':
+      return step.value
+    case 'raw':
+      return decodeKeySequenceInput(step.value)
+    case 'delay':
+      return ''
+  }
+}
+
+export interface ChordKeyboardEventLike {
+  key: string
+  code?: string
+  ctrlKey?: boolean
+  altKey?: boolean
+  shiftKey?: boolean
+  metaKey?: boolean
+  isComposing?: boolean
+  keyCode?: number
+}
+
+const IGNORED_MODIFIER_KEYS = new Set([
+  'Control',
+  'Shift',
+  'Alt',
+  'Meta',
+  'CapsLock',
+  'NumLock',
+  'ScrollLock',
+  'Dead',
+  'Process',
+  'Unidentified',
+  'OS',
+  'AltGraph',
+  'Fn',
+  'FnLock',
+])
+
+const BROWSER_SPECIAL_KEY_MAP: Readonly<Record<string, string>> = {
+  Enter: 'Enter',
+  Escape: 'Escape',
+  Esc: 'Escape',
+  Tab: 'Tab',
+  Backspace: 'BSpace',
+  ArrowUp: 'Up',
+  ArrowDown: 'Down',
+  ArrowLeft: 'Left',
+  ArrowRight: 'Right',
+  Home: 'Home',
+  End: 'End',
+  PageUp: 'PageUp',
+  PageDown: 'PageDown',
+  F1: 'F1',
+  F2: 'F2',
+  F3: 'F3',
+  F4: 'F4',
+  F5: 'F5',
+  F6: 'F6',
+  F7: 'F7',
+  F8: 'F8',
+  F9: 'F9',
+  F10: 'F10',
+  F11: 'F11',
+  F12: 'F12',
+}
+
+function extractLetterFromEvent(event: ChordKeyboardEventLike): string | null {
+  if (event.key.length === 1 && /^[a-zA-Z]$/.test(event.key)) {
+    return event.key.toLowerCase()
+  }
+  if (event.code && /^Key[A-Z]$/.test(event.code)) {
+    return event.code.slice(3).toLowerCase()
+  }
+  return null
+}
+
+/**
+ * Converts a browser `KeyboardEvent` into a normalized `TerminalKeybindingStep`
+ * for the interactive chord recorder. Returns `null` for pure modifiers or IME composition.
+ */
+export function keyboardEventToKeyStep(event: ChordKeyboardEventLike): TerminalKeybindingStep | null {
+  if (event.isComposing || event.keyCode === 229) return null
+  if (IGNORED_MODIFIER_KEYS.has(event.key)) return null
+
+  const ctrl = Boolean(event.ctrlKey)
+  const alt = Boolean(event.altKey)
+  const shift = Boolean(event.shiftKey)
+
+  if (event.key === 'Tab' && shift && !ctrl && !alt) {
+    return { kind: 'key', value: 'BTab' }
+  }
+
+  if (ctrl && !alt) {
+    const letter = extractLetterFromEvent(event)
+    if (letter) {
+      return { kind: 'key', value: `C-${letter}` }
+    }
+  }
+
+  if (alt && !ctrl) {
+    const letter = extractLetterFromEvent(event)
+    if (letter) {
+      return { kind: 'key', value: `M-${letter}` }
+    }
+  }
+
+  const mappedSpecial = BROWSER_SPECIAL_KEY_MAP[event.key]
+  if (mappedSpecial && isAllowedNamedKey(mappedSpecial)) {
+    return { kind: 'key', value: mappedSpecial }
+  }
+
+  if (!ctrl && !alt && !event.metaKey && event.key.length === 1) {
+    return { kind: 'text', value: event.key }
+  }
+
+  return null
+}
+
+// ---------------------------------------------------------------------------
+// Step Formatting Helpers
+// ---------------------------------------------------------------------------
+
+const NAMED_KEY_DISPLAY: Readonly<Record<string, string>> = {
+  Enter: '↵',
+  Escape: 'Esc',
+  Tab: 'Tab',
+  BTab: 'Shift+Tab',
+  BSpace: 'BS',
+  Up: '↑',
+  Down: '↓',
+  Left: '←',
+  Right: '→',
+  Home: 'Home',
+  End: 'End',
+  PageUp: 'PgUp',
+  PageDown: 'PgDn',
+}
+
+export function formatKeybindingStep(step: TerminalKeybindingStep): string {
+  if (step.kind === 'delay') {
+    return `${getStepDelayMs(step)}ms`
+  }
+  if (step.kind === 'raw') {
+    return `raw:${step.value.slice(0, 16)}`
+  }
+  if (step.kind === 'text') {
+    return step.value.length > 20 ? `${step.value.slice(0, 19)}...` : step.value
+  }
+  if (Object.hasOwn(NAMED_KEY_DISPLAY, step.value)) {
+    return NAMED_KEY_DISPLAY[step.value]!
+  }
+  if (step.value.startsWith('C-') && step.value.length === 3) {
+    return `Ctrl+${step.value.charAt(2).toUpperCase()}`
+  }
+  if (step.value.startsWith('M-') && step.value.length === 3) {
+    return `Alt+${step.value.charAt(2).toUpperCase()}`
+  }
+  return step.value
+}
+
+export function formatKeybindingStepsSummary(steps: readonly TerminalKeybindingStep[]): string {
+  if (steps.length === 0) return ''
+  return steps.map((step) => formatKeybindingStep(step)).join(' ')
+}
+
+export function formatShortcutSteps(steps: readonly TerminalShortcutStep[]): string {
+  return formatKeybindingStepsSummary(steps)
+}
+
+// ---------------------------------------------------------------------------
+// Abortable Multi-Step Macro Runner (`40ms` default step delay)
+// ---------------------------------------------------------------------------
+
+export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted || ms <= 0) {
+    return Promise.resolve()
+  }
   return new Promise<void>((resolve) => {
-    setTimeout(resolve, ms)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
+
+export interface KeybindingRunnerOptions {
+  defaultStepDelayMs?: number
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  onStateChange?: (activeBindingId: string | null) => void
+}
+
+export interface KeybindingRunner {
+  run: (
+    bindingOrSteps: TerminalKeybinding | readonly TerminalKeybindingStep[],
+    runOptions?: { signal?: AbortSignal },
+  ) => Promise<boolean>
+  cancel: () => void
+  isRunning: () => boolean
+  activeId: () => string | null
+}
+
+/**
+ * Creates an abortable sequential macro executor (`40ms` implicit step delay).
+ * - Single non-delay steps dispatch synchronously with zero timer overhead.
+ * - Multi-step macros run `key` / `text` / `delay` / `raw` steps sequentially and
+ *   abort cleanly on `cancel()`, `Ctrl+C`, unmount, or external `AbortSignal`.
+ */
+export function createKeybindingRunner(
+  sendSequence: (sequence: string) => void,
+  options: KeybindingRunnerOptions = {},
+): KeybindingRunner {
+  const defaultStepDelayMs = options.defaultStepDelayMs ?? DEFAULT_SHORTCUT_STEP_DELAY_MS
+  const sleep = options.sleep ?? abortableSleep
+
+  let activeController: AbortController | null = null
+  let activeBindingId: string | null = null
+
+  const clearActive = (controller: AbortController | null): void => {
+    if (controller === null || activeController === controller) {
+      activeController = null
+      activeBindingId = null
+      options.onStateChange?.(null)
+    }
+  }
+
+  const cancel = (): void => {
+    if (activeController !== null) {
+      const prev = activeController
+      activeController = null
+      activeBindingId = null
+      prev.abort()
+      options.onStateChange?.(null)
+    }
+  }
+
+  const run: KeybindingRunner['run'] = async (bindingOrSteps, runOptions) => {
+    const isBinding = !Array.isArray(bindingOrSteps)
+    const steps = isBinding
+      ? (bindingOrSteps as TerminalKeybinding).steps
+      : (bindingOrSteps as readonly TerminalKeybindingStep[])
+    const id = isBinding ? (bindingOrSteps as TerminalKeybinding).id : 'anonymous'
+
+    if (steps.length === 0) return false
+    if (runOptions?.signal?.aborted) return false
+
+    cancel()
+
+    if (steps.length === 1 && steps[0]!.kind !== 'delay') {
+      const payload = encodeKeybindingStep(steps[0]!)
+      if (payload === '') return false
+      sendSequence(payload)
+      return true
+    }
+
+    const controller = new AbortController()
+    activeController = controller
+    activeBindingId = id
+    options.onStateChange?.(id)
+
+    const externalSignal = runOptions?.signal
+    const onExternalAbort = (): void => {
+      controller.abort()
+    }
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        clearActive(controller)
+        return false
+      }
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+    }
+
+    let sentAny = false
+    let needsImplicitDelay = false
+
+    try {
+      for (const step of steps) {
+        if (controller.signal.aborted) return false
+
+        if (step.kind === 'delay') {
+          needsImplicitDelay = false
+          await sleep(getStepDelayMs(step), controller.signal)
+          if (controller.signal.aborted) return false
+          continue
+        }
+
+        const payload = encodeKeybindingStep(step)
+        if (payload === '') continue
+
+        if (needsImplicitDelay && defaultStepDelayMs > 0) {
+          await sleep(defaultStepDelayMs, controller.signal)
+          if (controller.signal.aborted) return false
+        }
+
+        sendSequence(payload)
+        sentAny = true
+        needsImplicitDelay = true
+      }
+
+      return sentAny && !controller.signal.aborted
+    } finally {
+      externalSignal?.removeEventListener('abort', onExternalAbort)
+      clearActive(controller)
+    }
+  }
+
+  return {
+    run,
+    cancel,
+    isRunning: () => activeController !== null,
+    activeId: () => activeBindingId,
+  }
+}
+
+export interface RunTerminalShortcutOptions {
+  signal?: AbortSignal
+  stepDelayMs?: number
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+}
+
+/**
+ * Convenience one-shot abortable sequence runner with `40ms` default step delay.
+ */
+export function runTerminalShortcut(
+  shortcutOrSteps: TerminalShortcutItem | readonly TerminalShortcutStep[],
+  sendSequence: (sequence: string) => void,
+  options: RunTerminalShortcutOptions = {},
+): Promise<boolean> {
+  const runner = createKeybindingRunner(sendSequence, {
+    defaultStepDelayMs: options.stepDelayMs ?? DEFAULT_SHORTCUT_STEP_DELAY_MS,
+    ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
+  })
+  return runner.run(shortcutOrSteps, {
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Bracketed Paste Sanitizer & SendBox Dispatcher
+// ---------------------------------------------------------------------------
 
 /**
  * Strips ESC (`\x1b`), 8-bit CSI (`\x9b`), DEL (`\x7f`), and all C0 control bytes
@@ -119,7 +1161,7 @@ export async function dispatchSendBoxText(
     sendSequence,
     delayMs = DEFAULT_SENDBOX_SUBMIT_DELAY_MS,
     confirmMultiLine = false,
-    sleep = sleepMs,
+    sleep = (ms: number) => abortableSleep(ms),
   } = options
 
   const sanitized = sanitizeBracketedPasteText(text)
@@ -156,8 +1198,8 @@ export async function dispatchSendBoxText(
 
 /**
  * Hard-locks or unlocks xterm.js's hidden `.xterm-helper-textarea` so mobile OS native
- * keyboards NEVER pop up while the built-in virtual keyboard, mobile SendBox, text-selection
- * overlay, or inactive viewport state is active.
+ * keyboards NEVER pop up while the built-in virtual keyboard, mobile SendBox, shortcut deck,
+ * text-selection overlay, or inactive viewport state is active.
  */
 export function syncXtermTextareaMobileLock(
   term: XtermMobileLockTarget | null | undefined,
@@ -229,6 +1271,68 @@ export function applyAtMentionSelection(
 }
 
 // ---------------------------------------------------------------------------
+// Quick Macro Templates (for KeybindingManagerDrawer)
+// ---------------------------------------------------------------------------
+
+export interface KeybindingQuickTemplate {
+  id: string
+  label: string
+  icon: HelmxIconName
+  steps: readonly TerminalKeybindingStep[]
+}
+
+export const KEYBINDING_QUICK_TEMPLATES: readonly KeybindingQuickTemplate[] = [
+  {
+    id: 'tpl-shift-tab',
+    label: 'Shift+Tab',
+    icon: 'zap',
+    steps: [{ kind: 'key', value: 'BTab' }],
+  },
+  {
+    id: 'tpl-yes-enter',
+    label: 'y+↵',
+    icon: 'check',
+    steps: [
+      { kind: 'text', value: 'y' },
+      { kind: 'delay', value: '40', delayMs: 40 },
+      { kind: 'key', value: 'Enter' },
+    ],
+  },
+  {
+    id: 'tpl-ctrl-c',
+    label: 'Ctrl+C',
+    icon: 'shield',
+    steps: [{ kind: 'key', value: 'C-c' }],
+  },
+  {
+    id: 'tpl-esc',
+    label: 'Esc',
+    icon: 'shield',
+    steps: [{ kind: 'key', value: 'Escape' }],
+  },
+  {
+    id: 'tpl-compact',
+    label: '/compact',
+    icon: 'sparkles',
+    steps: [
+      { kind: 'text', value: '/compact' },
+      { kind: 'delay', value: '40', delayMs: 40 },
+      { kind: 'key', value: 'Enter' },
+    ],
+  },
+  {
+    id: 'tpl-down-enter',
+    label: '↓+↵',
+    icon: 'arrow-down',
+    steps: [
+      { kind: 'key', value: 'Down' },
+      { kind: 'delay', value: '40', delayMs: 40 },
+      { kind: 'key', value: 'Enter' },
+    ],
+  },
+]
+
+// ---------------------------------------------------------------------------
 // Bilingual UI Copy (ZERO Emoji)
 // ---------------------------------------------------------------------------
 
@@ -257,6 +1361,12 @@ export const TERMINAL_INPUT_COPY = {
     'zh-CN': '当前终端未启用括号粘贴模式，多行文本可能立即逐行执行。',
   },
   sendBoxSendAnyway: { en: 'Send anyway', 'zh-CN': '仍然发送' },
+  sendBoxModifierDirect: { en: 'Direct to terminal:', 'zh-CN': '直发终端：' },
+  sendBoxModifierOnceHint: {
+    en: '(next key sends directly, draft preserved)',
+    'zh-CN': '（按任意键直发，保留草稿）',
+  },
+  sendBoxModifierLockedHint: { en: '(locked)', 'zh-CN': '（已锁定）' },
   mentionsHeader: { en: 'Workspace Files', 'zh-CN': '工作区文件' },
   mentionsLoading: { en: 'Searching files...', 'zh-CN': '正在搜索文件...' },
   mentionsEmpty: { en: 'No matching files', 'zh-CN': '无匹配文件' },
@@ -265,12 +1375,27 @@ export const TERMINAL_INPUT_COPY = {
     'zh-CN': '无法获取工作区文件列表（节点可能离线）',
   },
 
-  // MobileControls
+  // MobileControls & Shortcut Deck
   toggleSendBox: { en: 'Quick Input', 'zh-CN': '快捷输入' },
+  toggleShortcutDeck: { en: 'Shortcuts', 'zh-CN': '快捷宏面板' },
   keybarLabel: { en: 'Terminal Quick Keys', 'zh-CN': '终端快捷按键栏' },
-  keybarExpand: { en: 'Expand keybar', 'zh-CN': '展开两行按键栏' },
-  keybarCollapse: { en: 'Collapse keybar', 'zh-CN': '折叠为单行按键栏' },
+  keybarExpand: { en: 'Expand keybar', 'zh-CN': '展开多行按键栏' },
+  keybarCollapse: { en: 'Collapse keybar', 'zh-CN': '收起为单行按键栏' },
   ctrlLocked: { en: 'Ctrl locked', 'zh-CN': 'Ctrl 已锁定' },
+  modifierOnceSuffix: { en: 'one-shot (double-tap to lock)', 'zh-CN': '单次生效（双击锁定）' },
+  modifierLockedSuffix: { en: 'locked (tap to unlock)', 'zh-CN': '已锁定（单击解锁）' },
+  shortcutDeckTitle: { en: 'Shortcuts', 'zh-CN': '快捷宏' },
+  shortcutDeckEmpty: {
+    en: 'No shortcuts configured yet.',
+    'zh-CN': '暂无快捷宏配置。',
+  },
+  shortcutDeckNoMatch: {
+    en: 'No matching shortcuts.',
+    'zh-CN': '无匹配的快捷键。',
+  },
+  shortcutDeckManage: { en: 'Manage Shortcuts', 'zh-CN': '管理快捷键' },
+  shortcutDeckClose: { en: 'Close shortcuts', 'zh-CN': '收起快捷宏' },
+  manageToolbar: { en: 'Customize Toolbar', 'zh-CN': '管理工具栏' },
 
   // Virtual Keyboard
   vkLabel: { en: 'Virtual Keyboard', 'zh-CN': '虚拟键盘' },
@@ -280,5 +1405,76 @@ export const TERMINAL_INPUT_COPY = {
   vkSpace: { en: 'Space', 'zh-CN': '空格' },
   vkClose: { en: 'Hide virtual keyboard', 'zh-CN': '收起虚拟键盘' },
 
+  // Desktop Shortcut Popover
+  desktopShortcuts: { en: 'Shortcuts', 'zh-CN': '快捷键' },
+  searchShortcutsPlaceholder: { en: 'Filter shortcuts...', 'zh-CN': '搜索快捷键...' },
+  pinPanel: { en: 'Pin panel', 'zh-CN': '固定面板' },
+  unpinPanel: { en: 'Unpin panel', 'zh-CN': '取消固定' },
+  runningMacro: { en: 'Running (click to stop)', 'zh-CN': '执行中（点击中止）' },
+  closePanel: { en: 'Close', 'zh-CN': '关闭' },
+
+  // KeybindingManagerDrawer
+  kbManagerTitle: { en: 'Shortcut Macros', 'zh-CN': '快捷宏管理' },
+  kbNewTitle: { en: 'New Shortcut Macro', 'zh-CN': '新建快捷宏' },
+  kbEditTitle: { en: 'Edit Shortcut Macro', 'zh-CN': '编辑快捷宏' },
+  kbNewButton: { en: 'New Macro', 'zh-CN': '新建宏' },
+  kbResetDefaults: { en: 'Reset Defaults', 'zh-CN': '恢复默认' },
+  kbLabelField: { en: 'Label', 'zh-CN': '显示名称' },
+  kbLabelPlaceholder: { en: 'e.g. Shift+Tab or /compact', 'zh-CN': '例如 Shift+Tab 或 /compact' },
+  kbIconField: { en: 'Icon', 'zh-CN': '图标' },
+  kbShowInDesktop: { en: 'Show in desktop popover', 'zh-CN': '在桌面端快捷浮层中显示' },
+  kbQuickTemplates: { en: 'Quick Templates', 'zh-CN': '快捷模板' },
+  kbStepsTitle: { en: 'Action Sequence', 'zh-CN': '动作序列' },
+  kbStepsEmpty: {
+    en: 'Add steps via chord recorder or key picker below.',
+    'zh-CN': '点击下方录制按键或虚拟键区添加步骤。',
+  },
+  kbClearSteps: { en: 'Clear', 'zh-CN': '清空' },
+  kbRecordStart: { en: 'Record Key Chord', 'zh-CN': '录制组合键' },
+  kbRecordListening: { en: 'Press any key combination...', 'zh-CN': '请按下任意按键组合...' },
+  kbTabNav: { en: 'Nav & Control', 'zh-CN': '常用与导航' },
+  kbTabFn: { en: 'F1-F12', 'zh-CN': 'F1-F12' },
+  kbTabMod: { en: 'Ctrl / Alt', 'zh-CN': 'Ctrl / Alt' },
+  kbTabAdvanced: { en: 'Text / Delay / Raw', 'zh-CN': '文本 / 停顿 / 原始' },
+  kbTextInput: { en: 'Text payload', 'zh-CN': '发送文本' },
+  kbTextPlaceholder: { en: 'e.g. /compact', 'zh-CN': '例如 /compact' },
+  kbAddText: { en: 'Add Text', 'zh-CN': '添加文本' },
+  kbAddTextEnter: { en: 'Add Text + ↵', 'zh-CN': '文本 + 回车' },
+  kbDelayLabel: { en: 'Pause (ms)', 'zh-CN': '停顿延时 (ms)' },
+  kbAddDelay: { en: 'Add Delay', 'zh-CN': '添加停顿' },
+  kbRawLabel: { en: 'Raw escape sequence', 'zh-CN': '原始转义序列' },
+  kbRawPlaceholder: { en: 'e.g. \\e[Z or \\x03', 'zh-CN': '例如 \\e[Z 或 \\x03' },
+  kbAddRaw: { en: 'Add Raw', 'zh-CN': '添加原始序列' },
+  kbMoveUp: { en: 'Move up', 'zh-CN': '上移' },
+  kbMoveDown: { en: 'Move down', 'zh-CN': '下移' },
+  kbMoveLeft: { en: 'Move earlier', 'zh-CN': '前移' },
+  kbMoveRight: { en: 'Move later', 'zh-CN': '后移' },
+  kbEdit: { en: 'Edit', 'zh-CN': '编辑' },
+  kbDelete: { en: 'Delete', 'zh-CN': '删除' },
+  kbDeleteConfirmTitle: { en: 'Delete shortcut macro?', 'zh-CN': '删除快捷宏？' },
+  kbDeleteConfirmDesc: {
+    en: 'This permanently removes the macro from your synced terminal preferences.',
+    'zh-CN': '此操作将从同步配置中永久删除该快捷宏。',
+  },
+  kbBackToList: { en: 'Back', 'zh-CN': '返回列表' },
+
+  // MobileToolbarManagerDrawer
+  toolbarManagerTitle: { en: 'Mobile Toolbar', 'zh-CN': '移动端工具栏管理' },
+  toolbarActiveSection: { en: 'Active Toolbar Keys', 'zh-CN': '当前工具栏按键' },
+  toolbarActiveHint: {
+    en: 'Drag or use arrows to reorder keys.',
+    'zh-CN': '支持拖动或点击箭头调整排序。',
+  },
+  toolbarActiveEmpty: {
+    en: 'Toolbar is empty. Add keys from the library below.',
+    'zh-CN': '当前工具栏为空，请从下方添加按键。',
+  },
+  toolbarLibrarySection: { en: 'Available Keys & Macros', 'zh-CN': '可选按键与快捷宏' },
+  toolbarToolModGroup: { en: 'Tools & Modifiers', 'zh-CN': '工具与修饰键' },
+  toolbarBuiltinGroup: { en: 'Terminal Keys', 'zh-CN': '终端按键' },
+  toolbarMacroGroup: { en: 'Shortcut Macros', 'zh-CN': '自定义快捷宏' },
+  toolbarAdd: { en: 'Add', 'zh-CN': '添加' },
+  toolbarRemove: { en: 'Remove', 'zh-CN': '移除' },
+  save: { en: 'Save', 'zh-CN': '保存' },
   cancel: { en: 'Cancel', 'zh-CN': '取消' },
 } as const satisfies Record<string, LocalizedText>

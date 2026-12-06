@@ -32,6 +32,9 @@ import {
   CREATE_INPUT_SCHEMA,
   CREATE_OUTPUT_SCHEMA,
   DEFAULT_BRACKETED_ENTER_DELAY_MS,
+  DEFAULT_MOBILE_TOOLBAR_IDS,
+  DEFAULT_TERMINAL_KEYBINDINGS,
+  DEFAULT_TERMINAL_PREFERENCES_DOC,
   DEFAULT_TMUX_HISTORY_LIMIT,
   DEFAULT_WAIT_TIMEOUT_MS,
   LIST_INPUT_SCHEMA,
@@ -39,6 +42,9 @@ import {
   LIST_WORKSPACE_FILES_INPUT_SCHEMA,
   LIST_WORKSPACE_FILES_OUTPUT_SCHEMA,
   MAX_ENTER_DELAY_MS,
+  MAX_KEYBINDINGS,
+  MAX_KEYBINDING_STEPS,
+  MAX_MOBILE_TOOLBAR_IDS,
   MAX_PRESETS,
   MAX_READ_CONTEXT_LINES,
   MAX_READ_GREP_LENGTH,
@@ -49,11 +55,15 @@ import {
   MAX_SEND_STEP_TEXT_BYTES,
   MAX_SEND_TEXT_BYTES,
   MAX_STEP_DELAY_MS,
+  MAX_STEP_TEXT_LENGTH,
   MAX_TERMINALS,
   MAX_WAIT_MATCHED_LINE_LENGTH,
   MAX_WAIT_MATCH_TEXT_LENGTH,
   MAX_WAIT_TIMEOUT_MS,
   MODEL_ID_PATTERN,
+  PREFERENCES_GET_INPUT_SCHEMA,
+  PREFERENCES_OUTPUT_SCHEMA,
+  PREFERENCES_SAVE_INPUT_SCHEMA,
   PRESETS_LIST_INPUT_SCHEMA,
   PRESETS_LIST_OUTPUT_SCHEMA,
   PRESET_DELETE_INPUT_SCHEMA,
@@ -77,6 +87,7 @@ import {
   TERMINAL_IDENTITY_DOC,
   TERMINAL_PANEL_ID,
   TERMINAL_PLUGIN_ID,
+  TERMINAL_PREFERENCES_DOC,
   TERMINAL_PRESETS_DOC,
   TERMINAL_SCREEN_ID,
   TERMINAL_SESSIONS_DOC,
@@ -94,10 +105,14 @@ import {
 } from '../src/terminal/contracts.js'
 import {
   BUILTIN_TERMINAL_PRESETS,
+  applyPreferencesSave,
   assertCreateAllowedByScope,
   assertTerminalAccessAllowedByScope,
   deletePresetFromDoc,
   filterTerminalsByScope,
+  normalizePreferencesDoc,
+  validateKeybindingsList,
+  validateMobileToolbarIds,
   injectModelFlagArgs,
   mergePresets,
   savePresetInDoc,
@@ -394,7 +409,7 @@ function killTestTmuxServer(ownerId: string): void {
 // ===========================================================================
 
 describe('builtin:terminal contracts & schemas', () => {
-  it('exposes spec constants, allowlists, and plain-English JSON Schemas for all 13 actions', TEST_TIMEOUT, () => {
+  it('exposes spec constants, allowlists, and plain-English JSON Schemas for all 17 actions', TEST_TIMEOUT, () => {
     assert.equal(TERMINAL_PLUGIN_ID, 'builtin:terminal')
     assert.equal(TERMINAL_SCREEN_ID, 'workspace')
     assert.equal(TERMINAL_PANEL_ID, 'terminal')
@@ -403,6 +418,7 @@ describe('builtin:terminal contracts & schemas', () => {
     assert.equal(TERMINAL_SESSIONS_DOC, 'sessions')
     assert.equal(TERMINAL_PRESETS_DOC, 'presets')
     assert.equal(TERMINAL_SUMMARY_DOC, 'summary')
+    assert.equal(TERMINAL_PREFERENCES_DOC, 'preferences')
 
     assert.equal(MAX_TERMINALS, 100)
     assert.equal(MAX_PRESETS, 50)
@@ -421,7 +437,24 @@ describe('builtin:terminal contracts & schemas', () => {
     assert.equal(MAX_WAIT_TIMEOUT_MS, 300_000)
     assert.equal(MAX_WAIT_MATCH_TEXT_LENGTH, 256)
     assert.equal(MAX_WAIT_MATCHED_LINE_LENGTH, 240)
+    assert.equal(MAX_KEYBINDINGS, 64)
+    assert.equal(MAX_KEYBINDING_STEPS, 32)
+    assert.equal(MAX_MOBILE_TOOLBAR_IDS, 32)
     assert.equal(MAX_STEP_DELAY_MS, 5_000)
+    assert.equal(MAX_STEP_TEXT_LENGTH, 512)
+    assert.equal(DEFAULT_TERMINAL_KEYBINDINGS.length, 6)
+    assert.deepEqual(
+      DEFAULT_TERMINAL_KEYBINDINGS.map((k) => k.id),
+      ['kb-shift-tab', 'kb-yes-enter', 'kb-down-enter', 'kb-esc', 'kb-compact', 'kb-enter'],
+    )
+    assert.ok(DEFAULT_MOBILE_TOOLBAR_IDS.includes('ctrl'))
+    assert.ok(DEFAULT_MOBILE_TOOLBAR_IDS.includes('alt'))
+    assert.ok(DEFAULT_MOBILE_TOOLBAR_IDS.includes('shift'))
+    assert.ok(DEFAULT_MOBILE_TOOLBAR_IDS.includes('sendbox'))
+    assert.ok(DEFAULT_MOBILE_TOOLBAR_IDS.includes('keyboard'))
+    assert.ok(DEFAULT_MOBILE_TOOLBAR_IDS.includes('shortcuts'))
+    assert.ok(DEFAULT_MOBILE_TOOLBAR_IDS.includes('select'))
+    assert.equal(DEFAULT_TERMINAL_PREFERENCES_DOC.keybindings.length, 6)
     assert.equal(MODEL_ID_PATTERN.test('gemini-4-neon-high'), true)
     assert.equal(MODEL_ID_PATTERN.test('bad;rm -rf /'), false)
 
@@ -434,7 +467,7 @@ describe('builtin:terminal contracts & schemas', () => {
     }
     assert.equal(ALLOWED_NAMED_KEYS.size, 13 + 26 + 26 + 12)
 
-    // All 15 action schemas must contain plain English descriptions (zero CJK characters).
+    // All 17 action schemas must contain plain English descriptions (zero CJK characters).
     const allSchemas = [
       LIST_INPUT_SCHEMA, LIST_OUTPUT_SCHEMA,
       PROBE_NODE_INPUT_SCHEMA, PROBE_NODE_OUTPUT_SCHEMA,
@@ -451,6 +484,7 @@ describe('builtin:terminal contracts & schemas', () => {
       COMPLETE_TERMINALS_INPUT_SCHEMA, COMPLETE_TERMINALS_OUTPUT_SCHEMA,
       PRESET_MODELS_INPUT_SCHEMA, PRESET_MODELS_OUTPUT_SCHEMA,
       LIST_WORKSPACE_FILES_INPUT_SCHEMA, LIST_WORKSPACE_FILES_OUTPUT_SCHEMA,
+      PREFERENCES_GET_INPUT_SCHEMA, PREFERENCES_SAVE_INPUT_SCHEMA, PREFERENCES_OUTPUT_SCHEMA,
     ]
     const cjkRegex = /[\u4e00-\u9fff]/
     for (const schema of allSchemas) {
@@ -1343,6 +1377,85 @@ describe('builtin:terminal presets, security validation & restrictToCwd', () => 
     assert.deepEqual(
       filterTerminalsByScope(scope, [insideTerm, outsideTerm, otherNodeTerm]).map((t) => t.id),
       ['t-in'],
+    )
+  })
+
+  it('validates and persists server-synced shortcut & mobile toolbar preferences with bounded counts and clean errors', TEST_TIMEOUT, () => {
+    const defaults = normalizePreferencesDoc(undefined)
+    assert.equal(defaults.keybindings.length, 6)
+    assert.ok(defaults.mobileToolbarIds.includes('ctrl'))
+    assert.ok(defaults.mobileToolbarIds.includes('alt'))
+    assert.ok(defaults.mobileToolbarIds.includes('shift'))
+    assert.equal(defaults.updatedAt, 0)
+
+    const saved = applyPreferencesSave(
+      defaults,
+      {
+        keybindings: [
+          {
+            id: 'kb-git-status',
+            label: 'Git Status',
+            icon: 'terminal',
+            steps: [
+              { kind: 'text', value: 'git status' },
+              { kind: 'delay', value: '', delayMs: 40 },
+              { kind: 'key', value: 'Enter' },
+            ],
+            showInDesktop: true,
+          },
+        ],
+        mobileToolbarIds: ['esc', 'ctrl', 'alt', 'shift', 'kb:kb-git-status', 'esc'],
+      },
+      1_700_000_000_000,
+    )
+    assert.equal(saved.keybindings.length, 1)
+    assert.equal(saved.keybindings[0]?.icon, 'terminal')
+    assert.deepEqual(saved.mobileToolbarIds, ['esc', 'ctrl', 'alt', 'shift', 'kb:kb-git-status'])
+    assert.equal(saved.updatedAt, 1_700_000_000_000)
+
+    // Rejects invalid keybinding ids, duplicate ids, non-allowlisted keys, bad icons, NUL bytes, and count overflow
+    assert.throws(
+      () =>
+        validateKeybindingsList([
+          { id: 'bad id!', label: 'Oops', steps: [{ kind: 'key', value: 'Enter' }] },
+        ]),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    assert.throws(
+      () =>
+        validateKeybindingsList([
+          { id: 'dup', label: 'A', steps: [{ kind: 'key', value: 'Enter' }] },
+          { id: 'dup', label: 'B', steps: [{ kind: 'key', value: 'Tab' }] },
+        ]),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    assert.throws(
+      () =>
+        validateKeybindingsList([
+          { id: 'bad-key', label: 'Bad', steps: [{ kind: 'key', value: 'NotAllowedKey' }] },
+        ]),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    assert.throws(
+      () =>
+        validateKeybindingsList([
+          { id: 'bad-icon', label: 'Bad Icon', icon: '🚀', steps: [{ kind: 'key', value: 'Enter' }] },
+        ]),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    assert.throws(
+      () =>
+        validateKeybindingsList([
+          { id: 'bad-nul', label: 'NUL', steps: [{ kind: 'text', value: 'hi\0there' }] },
+        ]),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    assert.throws(
+      () =>
+        validateMobileToolbarIds(
+          Array.from({ length: MAX_MOBILE_TOOLBAR_IDS + 1 }, (_, i) => `item-${i}`),
+        ),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
     )
   })
 })
