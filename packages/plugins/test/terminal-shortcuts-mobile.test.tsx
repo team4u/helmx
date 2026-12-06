@@ -1368,13 +1368,13 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       await act(async () => {
         await new Promise((r) => setTimeout(r, 30))
       })
-      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-mentions"]') !== null)
+      assert.ok(document.body.querySelector('[data-testid="terminal-sendbox-mentions"]') !== null)
 
       // Escape first closes mentions popover WITHOUT closing SendBox
       await act(async () => {
         textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       })
-      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-mentions"]') === null)
+      assert.ok(document.body.querySelector('[data-testid="terminal-sendbox-mentions"]') === null)
       assert.equal(closeCount, 0)
 
       // Type "inspect @act" -> triggers filtered workspace file lookup
@@ -1388,7 +1388,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       const fileCalls = harness.actionCalls.filter((c) => c.actionId === 'list_workspace_files')
       assert.ok(fileCalls.some((c) => (c.input as { query?: string }).query === 'act'))
 
-      const popup = mounted.container.querySelector('[data-testid="terminal-sendbox-mentions"]')
+      const popup = document.body.querySelector('[data-testid="terminal-sendbox-mentions"]')
       assert.ok(popup !== null)
       const option = popup.querySelector('button[role="option"]') as HTMLButtonElement | null
       assert.ok(option !== null)
@@ -1398,7 +1398,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         option.click()
       })
       assert.equal(textarea.value, 'inspect @packages/plugins/src/terminal/actor.ts ')
-      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-mentions"]') === null)
+      assert.ok(document.body.querySelector('[data-testid="terminal-sendbox-mentions"]') === null)
 
       // Primary split-send button dispatches text + 40ms + \r (`enter: true`)
       assert.equal(sendBtn.disabled, false)
