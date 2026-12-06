@@ -5,7 +5,10 @@
  *    while hiding "Edit and resend"; clicking "Edit and resend" calls `onRequestEdit(editTarget)` cleanly;
  * 3. `AssistantTurn` "Regenerate response" still calls `conversationsApi.submitInput` with `replaceFromEntryId`;
  * 4. Errors from `conversationsApi.continue` surface via error notice (`store.pushNotice`);
- * 5. `buildTimelineItems` hides un-executed `toolCall` blocks on `stopReason: 'error' | 'aborted' | 'deferred'`,
+ * 5. TurnErrorNotice "Ignore" calls `conversationsApi.patch(convId, { clearError: true, expectedStateSeq })` with the
+ *    stateChangeSeq the user saw, shows pending/disabled while in flight, and surfaces a stale-watermark rejection
+ *    (`409 state_seq_conflict`) via the generic error notice;
+ * 6. `buildTimelineItems` hides un-executed `toolCall` blocks on `stopReason: 'error' | 'aborted' | 'deferred'`,
  *    keeps trailing partial text/thinking before retry, prunes superseded failed-attempt segments & tentative
  *    model locks once a subsequent attempt or `working: true` starts, and handles consecutive failures.
  */
@@ -25,7 +28,7 @@ Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const { createRoot } = await import('react-dom/client')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
-const { conversationsApi } = await import('../src/lib/api.js')
+const { conversationsApi, ApiClientError } = await import('../src/lib/api.js')
 const { buildTimelineItems } = await import('../src/conversation/timeline-model.js')
 
 const e = React.createElement
@@ -265,6 +268,101 @@ test('TurnErrorNotice clicks call conversationsApi.continue without rewind; edit
     host.remove()
     conversationsApi.continue = origContinue
     conversationsApi.submitInput = origSubmitInput
+  }
+})
+
+test('TurnErrorNotice "Ignore" patches { clearError: true } with the seen stateChangeSeq, shows pending while in flight, and surfaces rejections via error notice', { timeout: 60_000 }, async () => {
+  const origPatch = conversationsApi.patch
+  const patchCalls: Array<{ id: number; body: unknown }> = []
+  let releasePatch: (() => void) | undefined
+  conversationsApi.patch = (async (id: number, body: unknown) => {
+    patchCalls.push({ id, body })
+    await new Promise<void>((resolve) => {
+      releasePatch = resolve
+    })
+    return makeConv({ status: 'idle' })
+  }) as typeof conversationsApi.patch
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  try {
+    const errorConv = makeConv({ status: 'error', lastError: 'model_error: subagent timeout', stateChangeSeq: 7 })
+    const entries: ConversationEntry[] = [
+      { id: '10', kind: 'helmx.input', data: { text: 'Investigate bug', origin: 'human' } },
+    ]
+    const store = makeTestStore({
+      conversations: [errorConv],
+      conversationDetails: { 1: { ...errorConv, entries } },
+      locale: 'en',
+    })
+
+    await act(async () => {
+      root.render(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(ConversationTimeline, {
+            conversation: errorConv,
+            detailEntries: entries,
+            onRequestEdit: () => {},
+          }),
+        ),
+      )
+    })
+
+    const callout = host.querySelector('.callout.callout-error') as HTMLElement | null
+    assert.ok(callout !== null, 'failure notice keeps the .callout.callout-error hook')
+    assert.equal(callout.querySelectorAll('button.btn-primary').length, 0, 'failure notice must not use primary buttons')
+    const ignoreBtn = [...callout.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Ignore')
+    assert.ok(ignoreBtn !== undefined, 'Ignore button should render')
+    assert.equal(
+      ignoreBtn.title,
+      'Clear the error status, sidebar status light and reminders for this conversation; the next failure shows up again',
+    )
+
+    await act(async () => {
+      ignoreBtn.click()
+      await flushMicrotasks()
+    })
+    // The request carries the watermark of the state the user saw, so the server can reject a late click.
+    assert.deepEqual(patchCalls, [{ id: 1, body: { clearError: true, expectedStateSeq: 7 } }])
+    // In flight: Ignore is pending/disabled and its sibling actions are disabled as well.
+    assert.equal(ignoreBtn.disabled, true)
+    assert.equal(ignoreBtn.getAttribute('aria-busy'), 'true')
+    const retryBtn = callout.querySelector<HTMLButtonElement>('button[aria-label="Continue retrying from the current progress"]')
+    assert.ok(retryBtn !== null)
+    assert.equal(retryBtn.disabled, true, 'Retry must be disabled while Ignore is in flight')
+    await act(async () => {
+      releasePatch!()
+      await flushMicrotasks()
+    })
+    assert.equal(ignoreBtn.disabled, false, 'Ignore re-enables once the patch settles')
+
+    // A stale watermark (a newer failure bumped stateChangeSeq) is rejected by the server; the rejection
+    // surfaces through the generic error notice and is never swallowed or special-cased.
+    conversationsApi.patch = (async () => {
+      throw new ApiClientError(
+        'state_seq_conflict',
+        'conversation 1 authoritative watermark 8 does not match expected 7',
+        409,
+      )
+    }) as typeof conversationsApi.patch
+    await act(async () => {
+      ignoreBtn.click()
+      await flushMicrotasks()
+    })
+    assert.equal(patchCalls.length, 1, 'the rejected attempt must not be recorded as a successful call')
+    assert.equal(store.getNotices().length, 1)
+    assert.equal(store.getNotices()[0]!.level, 'error')
+    assert.equal(store.getNotices()[0]!.title, 'Failed to dismiss the error')
+    assert.ok(store.getNotices()[0]!.body?.includes('does not match expected 7'))
+    assert.equal(ignoreBtn.disabled, false, 'Ignore re-enables after the rejection')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    conversationsApi.patch = origPatch
   }
 })
 

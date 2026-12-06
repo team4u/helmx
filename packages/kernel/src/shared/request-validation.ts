@@ -220,6 +220,7 @@ export function parseConversationPatchWithGuard(body: Record<string, unknown>): 
   if (parsed.thinkingLevel !== undefined) patch.thinkingLevel = parsed.thinkingLevel
   if (parsed.unread !== undefined) patch.unread = parsed.unread
   if (parsed.pinned !== undefined) patch.pinned = parsed.pinned
+  if (parsed.clearError !== undefined) patch.clearError = parsed.clearError
   if (Object.keys(patch).length === 0) {
     throw new ValidationError('PATCH body must contain at least one updatable field')
   }

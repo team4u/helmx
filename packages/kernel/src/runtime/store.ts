@@ -15,7 +15,6 @@ import { AskRepo, type AskRow } from './store/ask-repo.js'
 import { ArtifactRepo, type ArtifactRow } from './store/artifact-repo.js'
 import {
   ConversationRepo,
-  convStatusOf,
   summaryOf,
   type ConvMeta,
   type ConversationSummaryInput,
@@ -28,7 +27,7 @@ import { SeqRepo } from './store/seq-repo.js'
 import { TombstoneRepo } from './store/tombstone-repo.js'
 import { SqliteMirrorQueue } from './store/write-queue.js'
 
-export { convStatusOf, summaryOf, type ConvMeta, type ConversationSummaryInput }
+export { summaryOf, type ConvMeta, type ConversationSummaryInput }
 
 interface HelmxStoreOptions {
   /** Instance-level persistence failure callback (e.g., `KernelRuntime` fatal storage closure hook); falls back to diagnostic channel. */

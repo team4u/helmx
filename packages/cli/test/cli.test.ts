@@ -255,6 +255,14 @@ test('conversations create/send/abort/update/delete paths, bodies, and --current
   const patchHit = hub.recorded.hits.find((h) => h.method === 'PATCH')!
   assert.deepEqual(patchHit.body, { pinned: true, unread: false })
 
+  // --clear-error acknowledges the latest turn failure (PATCH { clearError: true }); =false restores reporting
+  const acknowledged = await runCliCaptured(['conversations', 'update', '7', '--clear-error', '--json'], env)
+  assert.equal(acknowledged.code, 0, acknowledged.err)
+  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { clearError: true })
+  const unacknowledged = await runCliCaptured(['conversations', 'update', '7', '--clear-error=false', '--json'], env)
+  assert.equal(unacknowledged.code, 0, unacknowledged.err)
+  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { clearError: false })
+
   // --tags on conversations update supports comma-separated, JSON array, and empty-array clearing
   const tagged = await runCliCaptured(['conversations', 'update', '7', '--tags', 'archived, review', '--json'], env)
   assert.equal(tagged.code, 0, tagged.err)

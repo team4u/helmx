@@ -88,6 +88,7 @@ const ConversationPatchSchema = Type.Object(
     thinkingLevel: Type.Optional(ThinkingLevelSchema),
     unread: Type.Optional(Type.Boolean()),
     pinned: Type.Optional(Type.Boolean()),
+    clearError: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 )

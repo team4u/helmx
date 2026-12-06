@@ -87,7 +87,7 @@
 | `helmx conversations entry [id] <entryId>` | `--current`。按条目 ID 读取单条完整未截断记录 |
 | `helmx conversations file [id] <path>` | `--current`、`--output <path>`。读取会话绑定工作区文件（二进制文件未带 `--output` 会拒绝输出提示传 `--output`） |
 | `helmx conversations create` | `--title <t>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--model <provider/model>`、`--tags <csv\|json>`、`--parent-conversation-id <id>` |
-| `helmx conversations update [id]` | `--current`、`--title <t>`、`--model <m>`、`--thinking <level\|''>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--tags <csv\|json>`、`--pinned[=bool]`、`--unread[=bool]`（至少需提供一项更新字段） |
+| `helmx conversations update [id]` | `--current`、`--title <t>`、`--model <m>`、`--thinking <level\|''>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--tags <csv\|json>`、`--pinned[=bool]`、`--unread[=bool]`、`--clear-error[=bool]`（至少需提供一项更新字段；`--clear-error` 确认已知晓该会话最近一次回合失败，侧栏状态灯与待关注摘要不再报错，下次失败重新出现，`=false` 恢复报错） |
 | `helmx conversations runtime-model [id]` | `--current`、`--model <provider/model\|tier/<id>>`、`--thinking <level\|''>`、`--reset-on-run-end`、`--clear`（与 `--model`/`--thinking`/`--reset-on-run-end` 互斥）。设置或清除会话临时运行态模型覆写，不改写持久化覆写也不推进 `stateChangeSeq`（存在挂起审批时报 `409 ask_pending`） |
 | `helmx conversations delete [id...]` | `--current`（支持批量删除并级联清理衍生子会话；受 plugin 托管会话被保护，受管进程内自删由 CLI `self_delete_forbidden` 与服务端 `409 self_mutation_forbidden` 双重拦截） |
 | `helmx conversations reset [id]` | `--current`、`--handoff <text>`（保留可选交接文本开启全新上下文；受管进程内对自身调用报 `409 self_mutation_forbidden`） |

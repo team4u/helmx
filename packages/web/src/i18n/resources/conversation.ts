@@ -104,7 +104,6 @@ export const conversationMessages = {
 
   // --- Turn failure ------------------------------------------------------------
   'conv.turnFailed.label': { en: 'This turn failed', 'zh-CN': '本回合失败' },
-  'conv.turnFailed.prefix': { en: 'This turn failed: ', 'zh-CN': '本回合失败：' },
   'conv.turnFailed.fallback': {
     en: 'The model or service request failed; no reply was produced.',
     'zh-CN': '模型或服务请求未成功，未产生回答。',
@@ -113,6 +112,12 @@ export const conversationMessages = {
   'conv.turnFailed.retryNow': { en: 'Retry', 'zh-CN': '立即重试' },
   'conv.turnFailed.retryTitle': { en: 'Continue retrying from the current progress', 'zh-CN': '基于当前进度继续重试' },
   'conv.turnFailed.retryFailedTitle': { en: 'Retry failed', 'zh-CN': '重试失败' },
+  'conv.turnFailed.ignore': { en: 'Ignore', 'zh-CN': '忽略' },
+  'conv.turnFailed.ignoreTitle': {
+    en: 'Clear the error status, sidebar status light and reminders for this conversation; the next failure shows up again',
+    'zh-CN': '清除该会话的报错状态、侧栏状态灯与待关注提醒；下次失败会重新出现',
+  },
+  'conv.turnFailed.ignoreFailedTitle': { en: 'Failed to dismiss the error', 'zh-CN': '忽略报错未成功' },
 
   // --- Timeline leading states -------------------------------------------------
   'conv.timeline.loadingHistory': { en: 'Loading history…', 'zh-CN': '正在加载历史…' },

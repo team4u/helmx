@@ -2,11 +2,11 @@
  * Timeline small-card row primitive shared by the host Web timeline and plugin
  * `toolView` / `timelineRenderer` cards.
  *
- * Four-zone layout language — Leading / Content / Result / Actions — is owned by
+ * Four-zone single-line layout language — Leading / Content / Result / Actions — is owned by
  * this component and its CSS; slots only supply semantic content and can never
- * decide outer geometry. Narrow containers switch to a two-line layout where only
- * the summary yields space: the title (tool name), elapsed time and status badges
- * always stay complete.
+ * decide outer geometry. The row stays on a single line across desktop and narrow
+ * containers: title, status and elapsed time stay complete while summary yields with
+ * an ellipsis (secondary metadata hides in <= 450px containers to preserve one line).
  */
 import { useId, type ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
@@ -27,16 +27,16 @@ export interface TimelineRowNavigation {
 }
 
 export interface TimelineRowProps {
-  /** Primary identifier (tool / card name). Never truncated: wraps instead of clipping. */
+  /** Primary identifier (tool / card name). Single-line and non-shrinking. */
   title: string
   icon?: string
   spinning?: boolean
   error?: boolean
-  /** One-line detail (command, path, digest). The only zone allowed to yield space with an ellipsis. */
+  /** One-line detail (command, path, digest). The ellipsis zone that yields space on the same line. */
   summary?: string
   /** Result badges next to the title (outcome, kind, counts). */
   badges?: ReactNode
-  /** Secondary metadata beside the title (IDs, profiles). May move to the result line or hide in narrow panes. */
+  /** Secondary metadata beside the title (IDs, profiles). Hidden in <= 450px panes to keep a single line. */
   secondary?: ReactNode
   /** Result line: status lights and progress badges. Always complete. */
   status?: ReactNode

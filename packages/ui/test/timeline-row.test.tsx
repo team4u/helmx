@@ -3,9 +3,10 @@
  * `timelineRenderer` cards all compose it):
  * - Four-zone DOM order: leading → content (title / badges / secondary / summary)
  *   → result (status / trailing) → actions, shared by every row shape;
- * - Title, secondary, trailing and status never shrink / clip / hide; only the summary may
- *   shrink with an ellipsis (narrow container flattens content so secondary and summary each
- *   take their own line);
+ * - Single-line Quiet Surface geometry across desktop and narrow containers:
+ *   body carries `--timeline-row-gap` so leading icon and title never touch, icon stays
+ *   muted (red on error), title / status / trailing stay complete, summary ellipsizes on
+ *   the same line, and narrow panes hide secondary metadata rather than stacking two lines;
  * - Four action shapes: display-only, disclosure-only, navigation-only, disclosure +
  *   navigation (sibling buttons, never nested);
  * - Actions container owns one size / focus language for every control inside,
@@ -329,7 +330,7 @@ function mountRowWithStyles(): { host: HTMLElement; style: HTMLStyleElement } {
   return { host, style }
 }
 
-test('TimelineRow CSS: title and elapsed are non-shrinking, summary is the only ellipsis zone (desktop single line)', { timeout: 60_000 }, async () => {
+test('TimelineRow CSS: single-line layout with leading-to-title gap, muted icon, non-shrinking title/elapsed and ellipsis summary', { timeout: 60_000 }, async () => {
   const { host, style } = mountRowWithStyles()
   const root = createRoot(host)
   try {
@@ -337,6 +338,8 @@ test('TimelineRow CSS: title and elapsed are non-shrinking, summary is the only 
       root.render(
         e(TimelineRow, {
           title: 'bash',
+          icon: 'loader',
+          spinning: true,
           summary: 'cd /root/code/helm && rg -n "timeline-row" packages/web/src',
           trailing: '1.5s',
           status: e(Badge, { tone: 'ok' }, 'ok'),
@@ -344,15 +347,24 @@ test('TimelineRow CSS: title and elapsed are non-shrinking, summary is the only 
         }),
       )
     })
+    const body = host.querySelector<HTMLElement>('.helmx-timeline-row-body')!
+    const icon = host.querySelector<HTMLElement>('.helmx-timeline-row-icon')!
     const title = host.querySelector<HTMLElement>('.helmx-timeline-row-title')!
     const summary = host.querySelector<HTMLElement>('.helmx-timeline-row-summary')!
     const trailing = host.querySelector<HTMLElement>('.helmx-timeline-row-trailing')!
     const status = host.querySelector<HTMLElement>('.helmx-timeline-row-status')!
+    const bodyBlock = cssBlocks(rowCss()).find((b) => b.selector === '.helmx-timeline-row-body')!
+    assert.equal(bodyBlock.decls['gap'], 'var(--timeline-row-gap)', 'body separates leading icon, content and result with row gap')
+    assert.equal(bodyBlock.decls['flex-wrap'], 'nowrap', 'body stays single-line (no wrapping)')
+    const iconBlock = cssBlocks(rowCss()).find((b) => b.selector === '.helmx-timeline-row-icon')!
+    assert.equal(iconBlock.decls['color'], 'var(--fg-muted)', 'leading icon stays softly muted by default')
+    assert.ok(Number(iconBlock.decls['opacity']) < 1, 'leading icon uses soft muted opacity')
+    assert.equal(getComputedStyle(body).flexWrap, 'nowrap', 'computed body never wraps to two lines')
+    assert.equal(getComputedStyle(icon).opacity, '0.65', 'computed icon opacity is soft muted')
     const titleStyle = getComputedStyle(title)
     assert.equal(titleStyle.flexShrink, '0', 'title never shrinks')
     assert.notEqual(titleStyle.textOverflow, 'ellipsis', 'title never uses ellipsis')
-    assert.notEqual(titleStyle.whiteSpace, 'nowrap', 'title may wrap instead of clipping')
-    assert.notEqual(titleStyle.overflow, 'hidden', 'title is not clipped')
+    assert.equal(titleStyle.whiteSpace, 'nowrap', 'title stays on a single line')
     assert.equal(getComputedStyle(trailing).whiteSpace, 'nowrap', 'elapsed stays on one line')
     assert.equal(getComputedStyle(summary).flexShrink, '1', 'summary yields space')
     assert.equal(getComputedStyle(summary).textOverflow, 'ellipsis', 'summary is the ellipsis zone')
@@ -360,11 +372,12 @@ test('TimelineRow CSS: title and elapsed are non-shrinking, summary is the only 
     assert.ok(['', 'none'].includes(getComputedStyle(trailing).maxWidth), 'elapsed is not capped')
     assert.equal(getComputedStyle(status).flexShrink, '0', 'status never shrinks')
     assert.ok(['', 'none'].includes(getComputedStyle(status).maxWidth), 'status is not capped')
-    assert.equal(getComputedStyle(host.querySelector('.helmx-timeline-row-content')!).display, 'flex', 'desktop keeps a content box')
+    assert.equal(getComputedStyle(host.querySelector('.helmx-timeline-row-content')!).display, 'flex', 'desktop keeps a single-line content box')
+    assert.equal(getComputedStyle(host.querySelector('.helmx-timeline-row-content')!).flexWrap, 'nowrap', 'content stays on one line')
     assert.doesNotMatch(rowCss(), /\.helmx-timeline-row-trailing\s*\{[^}]*display:\s*none/, 'no rule may hide the elapsed time')
     assert.doesNotMatch(rowCss(), /\.helmx-timeline-row-status\s*\{[^}]*max-inline-size/, 'no rule may cap the status badges')
 
-    // Container boundary is owned by the component wrapper, so the row switches on its own width
+    // Container boundary is owned by the component wrapper, so the row responds to its own width
     // (Portal drawers, plugin rows, nested step groups) without a host `container-type` ancestor.
     const wrapper = host.querySelector<HTMLElement>('.helmx-timeline-row-container')!
     assert.ok(wrapper !== null && wrapper.contains(host.querySelector('.helmx-timeline-row')!), 'component emits the container wrapper around the row')
@@ -372,34 +385,9 @@ test('TimelineRow CSS: title and elapsed are non-shrinking, summary is the only 
     assert.equal(getComputedStyle(wrapper).width, '100%', 'wrapper fills its parent so the query width equals the available width')
     assert.notEqual(getComputedStyle(host.querySelector('.helmx-timeline-row')!).containerType, 'inline-size', 'the row itself is not its own container (a container is never its own descendant)')
 
-    // Secondary metadata is complete (flex: none, no overflow, no cap) and the summary is the only ellipsis node.
-    const secondaryBlock = cssBlocks(rowCss()).find((b) => b.selector === '.helmx-timeline-row-secondary')
-    assert.ok(secondaryBlock !== undefined, 'secondary rule exists')
-    assert.ok(secondaryBlock.decls['flex'] === 'none', 'secondary never shrinks')
-    assert.ok(secondaryBlock.decls['overflow'] === undefined && secondaryBlock.decls['text-overflow'] === undefined, 'secondary never clips or truncates')
-    assert.ok(secondaryBlock.decls['max-width'] === undefined, 'secondary is never capped by max-width')
-    // max-inline-size: 100% only bounds the zone to its container so content wraps inside it instead
-    // of overflowing; long tokens break anywhere and stay complete.
-    assert.ok(secondaryBlock.decls['max-inline-size'] === '100%', 'secondary is bounded to its container width (wraps, never overflows)')
-    assert.ok(secondaryBlock.decls['white-space'] === 'normal' && secondaryBlock.decls['overflow-wrap'] === 'anywhere', 'over-long IDs / branches wrap anywhere instead of being cut')
-    // No ancestor of secondary / title / result clips: the summary's own ellipsis is the only clipping point.
-    for (const sel of ['.helmx-timeline-row-body', '.helmx-timeline-row-content']) {
-      const block = cssBlocks(rowCss()).find((b) => b.selector === sel)
-      assert.ok(block !== undefined && block.decls['overflow'] === undefined, `${sel} must not clip its children`)
-    }
     const summaryBlock = cssBlocks(rowCss()).find((b) => b.selector === '.helmx-timeline-row-summary')!
     assert.ok(summaryBlock.decls['overflow'] === 'hidden' && summaryBlock.decls['text-overflow'] === 'ellipsis', 'summary owns the only overflow clip + ellipsis')
     assert.deepEqual(ellipsisOwners(rowCss()), ['.helmx-timeline-row-summary'], 'exactly one selector owns text-overflow: ellipsis — the summary')
-
-    // Status badges render complete: the global .badge max-width / inner-span ellipsis is lifted inside the row.
-    const badge = status.querySelector<HTMLElement>('.badge')!
-    assert.ok(badge !== null)
-    // The generic .badge max-width: 100% is kept (it bounds the badge to its zone so a long token wraps
-    // inside it) — never a smaller cap; the badge grows in height instead of clipping.
-    assert.ok(getComputedStyle(badge).maxWidth === '100%', 'badge is bounded to its zone (not a smaller cap)')
-    assert.equal(getComputedStyle(badge).height, 'auto', 'badge grows with wrapped content instead of a fixed height')
-    assert.equal(getComputedStyle(badge).overflow, 'visible', 'badge does not clip its content inside the row')
-    assert.equal(getComputedStyle(badge.querySelector('span')!).textOverflow, 'clip', 'badge label span is not ellipsized inside the row')
   } finally {
     await act(async () => {
       root.unmount()
@@ -519,7 +507,7 @@ test('TimelineRow CSS: an empty slot leaves no phantom action wrapper, gap or ma
   }
 })
 
-test('TimelineRow CSS: badges in the result / secondary zones are complete inside the row (global .badge ellipsis lifted)', { timeout: 60_000 }, async () => {
+test('TimelineRow CSS: row badges stay compact 18px single-line and stylesheet uses only helmx-* classes', { timeout: 60_000 }, async () => {
   const { host, style } = mountRowWithStyles()
   const root = createRoot(host)
   try {
@@ -528,27 +516,20 @@ test('TimelineRow CSS: badges in the result / secondary zones are complete insid
         e(TimelineRow, {
           title: 'Subagent',
           summary: 'prompt',
-          status: e(Badge, { tone: 'ok' }, 'completed-with-a-long-label'),
-          secondary: e('span', { className: 'badge', title: 'branch' }, 'helmx/spawn-very-long-branch-name'),
+          status: e(Badge, { tone: 'ok' }, 'ok'),
+          secondary: e('span', { className: 'badge', title: 'branch' }, 'feat/oauth-flow'),
           trailing: '1.5s',
           disclosure: { open: false, label: 'Expand', onToggle: () => {} },
         }),
       )
     })
     const statusBadge = host.querySelector<HTMLElement>('.helmx-timeline-row-status .badge')!
-    const statusLabel = statusBadge.querySelector<HTMLElement>('span')!
-    assert.equal(getComputedStyle(statusBadge).overflow, 'visible', 'status badge does not clip')
-    assert.ok(getComputedStyle(statusBadge).maxWidth === '100%', 'status badge is bounded to its zone (not a smaller cap)')
-    assert.equal(getComputedStyle(statusLabel).textOverflow, 'clip', 'status badge label never ellipsizes (global .badge > span rule lifted)')
-    assert.equal(getComputedStyle(statusLabel).overflow, 'visible', 'status badge label is fully visible')
-    const secondaryBadge = host.querySelector<HTMLElement>('.helmx-timeline-row-secondary .badge')!
-    assert.ok(getComputedStyle(secondaryBadge).maxWidth === '100%', 'secondary badge is bounded to its zone (not a smaller cap)')
-    const secondary = host.querySelector<HTMLElement>('.helmx-timeline-row-secondary')!
-    assert.ok(['', 'visible'].includes(getComputedStyle(secondary).overflow), 'secondary zone does not clip (complete on desktop)')
+    assert.equal(getComputedStyle(statusBadge).height, '18px', 'row badges stay compact 18px on one line')
+    assert.equal(getComputedStyle(statusBadge).flexShrink, '0', 'row badges never shrink')
     // Public row CSS never names plugin-private classes (ui must not depend on plugins): every
     // class selector in the shared stylesheet is a helmx-* design-system class.
     const classSelectors = [...rowCss().replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/\.([a-zA-Z_][\w-]*)/g)].map((m) => m[1]!)
-    const foreign = classSelectors.filter((c) => !c.startsWith('helmx-') && !['badge', 'btn', 'btn-label', 'wf-wt-badge', 'wf-wt-branch'].includes(c))
+    const foreign = classSelectors.filter((c) => !c.startsWith('helmx-') && !['badge', 'btn', 'btn-label'].includes(c))
     assert.deepEqual(foreign, [], 'only helmx-* classes (plus the shared .badge/.btn contracts) appear in the row stylesheet')
     assert.equal(classSelectors.includes('wf-wt-badge') || classSelectors.includes('wf-wt-branch'), false, 'no workflow-private .wf-* selectors in the shared row stylesheet')
   } finally {
@@ -560,83 +541,19 @@ test('TimelineRow CSS: badges in the result / secondary zones are complete insid
   }
 })
 
-test('TimelineRow DOM: an over-long secondary ID / branch stays complete — wraps anywhere, never clipped by an ancestor', { timeout: 60_000 }, async () => {
-  const { host, style } = mountRowWithStyles()
-  const root = createRoot(host)
-  const longId = 'helmx/spawn-' + 'x'.repeat(140)
-  try {
-    await act(async () => {
-      root.render(
-        e(TimelineRow, {
-          title: 'subagent',
-          summary: 'prompt',
-          secondary: e(React.Fragment, null, e('span', { className: 'tabular-nums' }, '#42'), e('span', { className: 'badge' }, e('span', null, longId))),
-          trailing: '1.5s',
-          disclosure: { open: false, label: 'Expand', onToggle: () => {} },
-        }),
-      )
-    })
-    const secondary = host.querySelector<HTMLElement>('.helmx-timeline-row-secondary')!
-    const badge = secondary.querySelector<HTMLElement>('.badge')!
-    const badgeLabel = secondary.querySelector<HTMLElement>('.badge > span')!
-    // DOM carries the complete text; nothing is shortened by the component.
-    assert.ok(secondary.textContent?.includes('#42') === true && badgeLabel.textContent === longId, 'complete secondary text is in the DOM')
-    // The badge is bounded to its zone (never a smaller cap) and its label may break anywhere, so the
-    // global `.badge { white-space: nowrap }` cannot force the badge past the row.
-    assert.equal(getComputedStyle(badge).maxWidth, '100%', 'badge is bounded to its zone')
-    assert.equal(getComputedStyle(badge).height, 'auto', 'badge grows with wrapped content')
-    assert.equal(getComputedStyle(badge).whiteSpace, 'normal', 'badge allows wrapping inside the row')
-    assert.equal(getComputedStyle(badgeLabel).whiteSpace, 'normal', 'badge label allows wrapping')
-    assert.equal(getComputedStyle(badgeLabel).overflowWrap, 'anywhere', 'badge label breaks over-long tokens anywhere')
-    assert.ok(['0', '0px'].includes(getComputedStyle(badgeLabel).minWidth), 'badge label may shrink so wrapping kicks in')
-    // Style contract: the token may break anywhere, and no ancestor clips it.
-    const cs = getComputedStyle
-    assert.equal(cs(secondary).whiteSpace, 'normal', 'secondary allows wrapping')
-    assert.equal(cs(secondary).overflowWrap, 'anywhere', 'over-long tokens break anywhere')
-    assert.ok(['', 'visible'].includes(cs(secondary).overflow), 'secondary does not clip')
-    assert.ok(['', 'visible'].includes(cs(badgeLabel).overflow) && cs(badgeLabel).textOverflow === 'clip', 'badge label span stays complete inside the row')
-    assert.ok(['', 'visible'].includes(cs(host.querySelector('.helmx-timeline-row-content')!).overflow), 'content does not clip secondary')
-    assert.ok(['', 'visible'].includes(cs(host.querySelector('.helmx-timeline-row-body')!).overflow), 'body does not clip secondary')
-    // Narrow pane: secondary keeps its own complete line (never display:none); badges may wrap.
-    const narrow = /@container \(max-width: 450px\) \{([\s\S]*?)\n\}\n\n\/\* Touch/.exec(rowCss())![1]!.replace(/\/\*[\s\S]*?\*\//g, '')
-    assert.match(narrow, /\.helmx-timeline-row-secondary \{\s*order: 2;\s*flex: 1 0 100%;\s*max-inline-size: 100%;\s*\}/, 'narrow pane stacks secondary on its own line')
-    assert.match(cssBlocks(rowCss()).find((b) => b.selector === '.helmx-timeline-row-secondary')!.decls['flex-wrap'] ?? '', /wrap/, 'secondary wraps its badges (desktop rule, inherited by narrow panes)')
-    assert.doesNotMatch(narrow, /display:\s*none/, 'narrow pane never hides secondary')
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    host.remove()
-    style.remove()
-  }
-})
-
-/*
- * happy-dom does not evaluate `@container` queries, so the stacked narrow-pane layout is
- * asserted as a stylesheet contract here; the real geometry (320px / iPhone 14) is verified in
- * a browser. The contract: content flattens; secondary takes its own complete line, the summary
- * the next one and stays the only ellipsis zone; title / result / actions keep their order and
- * elapsed / status are never hidden. No timeline content is ever `display: none`.
- */
-test('TimelineRow CSS: narrow container contract stacks secondary and summary as complete lines, never hides content', { timeout: 60_000 }, () => {
+test('TimelineRow CSS: narrow container stays single-line, hides secondary, preserves elapsed/status and hover/touch contracts', { timeout: 60_000 }, () => {
   const css = rowCss()
   const narrowRaw = /@container \(max-width: 450px\) \{([\s\S]*?)\n\}\n\n\/\* Touch/.exec(css)?.[1]
   assert.ok(narrowRaw !== undefined, 'narrow-pane container query block exists')
   const narrow = narrowRaw!.replace(/\/\*[\s\S]*?\*\//g, '')
-  assert.match(narrow, /\.helmx-timeline-row-body \{ flex-wrap: wrap;/, 'body wraps onto stacked lines')
-  assert.match(narrow, /\.helmx-timeline-row-content \{ display: contents; \}/, 'content flattens so secondary / summary can leave the first line')
-  assert.match(narrow, /\.helmx-timeline-row-secondary \{\s*order: 2;\s*flex: 1 0 100%;\s*max-inline-size: 100%;\s*\}/, 'secondary takes its own complete line (badge wrapping is owned by the desktop rule)')
-  assert.match(narrow, /\.helmx-timeline-row-summary \{\s*order: 3;\s*flex: 1 0 100%;/, 'summary takes the next line and remains the ellipsis zone')
-  assert.match(narrow, /\.helmx-timeline-row-result \{ order: 1; margin-inline-start: auto; \}/, 'result stays on the first line, right-aligned before actions')
-  // Nothing in the narrow pane may hide or truncate timeline content.
-  assert.doesNotMatch(narrow, /display:\s*none/, 'narrow pane never hides timeline content')
-  assert.doesNotMatch(narrow, /text-overflow:\s*ellipsis(?!\s*;?\s*\})[\s\S]*?secondary/, 'secondary is not truncated in narrow panes')
+  assert.doesNotMatch(narrow, /flex-wrap:\s*wrap/, 'narrow pane stays single-line (no two-line stacking)')
+  assert.doesNotMatch(narrow, /display:\s*contents/, 'narrow pane keeps content container intact')
+  assert.doesNotMatch(narrow, /flex:\s*1 0 100%/, 'narrow pane never forces summary onto a second line')
+  assert.match(narrow, /\.helmx-timeline-row-secondary \{\s*display: none;\s*\}/, 'narrow pane hides secondary metadata to keep title + summary + elapsed on one line')
+  assert.doesNotMatch(narrow, /\.helmx-timeline-row-trailing/, 'narrow pane never hides elapsed time')
+  assert.doesNotMatch(narrow, /\.helmx-timeline-row-status/, 'narrow pane never hides status')
   assert.deepEqual(ellipsisOwners(css), ['.helmx-timeline-row-summary'], 'exactly one selector owns text-overflow: ellipsis — the summary')
-  // The only `display: none` in the stylesheet is the empty-action collapse (no content inside).
-  const displayNoneOwners = cssBlocks(css).filter((b) => b.decls['display'] === 'none').map((b) => b.selector)
-  assert.deepEqual(displayNoneOwners, [
-    ".helmx-timeline-row-actions:not(:has(button, a, [role='button'])),\n.helmx-timeline-row-action:not(:has(button, a, [role='button']))",
-  ], 'display:none is only allowed for empty action wrappers (no content)')
+  assert.match(css, /\.helmx-timeline-row\[data-error\] \.helmx-timeline-row-icon \{ color: var\(--err\); opacity: 1; \}/, 'error icon restores full-opacity err color')
   // Hover affordances live inside @media (hover: hover) (hygiene) and restore the row hover highlight
   // plus the chevron / external-link opacity lift.
   const hover = /@media \(hover: hover\) \{([\s\S]*?)\n\}/.exec(css)?.[1]

@@ -287,7 +287,8 @@ export const conversationsApi = {
   create(init?: ConversationInit): Promise<ConversationSummary> {
     return apiRequest<ConversationSummary>('POST', '/api/conversations', init ?? {})
   },
-  patch(id: number, patch: ConversationPatch): Promise<ConversationSummary> {
+  /** `expectedStateSeq` binds the write to the state the caller saw (server rejects a stale watermark with `409 state_seq_conflict`). */
+  patch(id: number, patch: ConversationPatch & { expectedStateSeq?: number }): Promise<ConversationSummary> {
     return apiRequest<ConversationSummary>('PATCH', `/api/conversations/${id}`, patch)
   },
   remove(id: number): Promise<{ ok: boolean }> {
