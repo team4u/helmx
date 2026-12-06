@@ -385,6 +385,21 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     // Preferences & pin parsers
     const defaults = parsePreferencesDoc(undefined)
     assert.equal(defaults.keybindings.length, DEFAULT_SHORTCUTS.length)
+    assert.deepEqual(DEFAULT_MOBILE_TOOLBAR_IDS, [
+      'keyboard',
+      'shortcuts',
+      'esc',
+      'ctrl-c',
+      'tab',
+      'ctrl',
+      'alt',
+      'shift',
+      'arrow-up',
+      'arrow-down',
+      'arrow-left',
+      'arrow-right',
+      'sendbox',
+    ])
     assert.deepEqual(defaults.mobileToolbarIds, [...DEFAULT_MOBILE_TOOLBAR_IDS])
     assert.equal(parseDesktopShortcutPinned(true), true)
     assert.equal(parseDesktopShortcutPinned('invalid'), undefined)
@@ -479,12 +494,25 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(root.getAttribute('data-expanded'), 'true')
       assert.equal(ta.readOnly, false)
 
-      // tern-style flex-wrap flow rail by default
+      // tern-style flex-wrap flow rail by default (exact 13-key tern order)
       const keysWrap = root.querySelector('[data-testid="terminal-mobile-keybar-keys"]')
       assert.ok(keysWrap !== null)
       assert.ok(keysWrap.classList.contains('term-mobile-keybar-keys--wrap'))
       const cells = [...keysWrap.querySelectorAll('button.term-keycap')]
       assert.equal(cells.length, DEFAULT_MOBILE_TOOLBAR_IDS.length)
+      assert.equal(cells[0]?.getAttribute('data-testid'), 'terminal-keybar-vk-toggle')
+      assert.equal(cells[1]?.getAttribute('data-testid'), 'terminal-keybar-shortcuts-toggle')
+      assert.equal(cells[2]?.textContent, 'Esc')
+      assert.equal(cells[3]?.textContent, '^C')
+      assert.equal(cells[4]?.textContent, 'Tab')
+      assert.equal(cells[5]?.getAttribute('data-testid'), 'terminal-keybar-ctrl')
+      assert.equal(cells[6]?.getAttribute('data-testid'), 'terminal-keybar-alt')
+      assert.equal(cells[7]?.getAttribute('data-testid'), 'terminal-keybar-shift')
+      assert.equal(cells[8]?.textContent, '↑')
+      assert.equal(cells[9]?.textContent, '↓')
+      assert.equal(cells[10]?.textContent, '←')
+      assert.equal(cells[11]?.textContent, '→')
+      assert.equal(cells[12]?.getAttribute('data-testid'), 'terminal-keybar-sendbox-toggle')
 
       // Pinned right-side [Collapse Chevron + Settings Gear]
       const collapseBtn = root.querySelector(
@@ -511,21 +539,6 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       })
       assert.equal(root.getAttribute('data-expanded'), 'true')
 
-      // User-configured macro button (`kb:kb-yes-enter`) runs 40ms sequence
-      const yesEnterBtn = root.querySelector(
-        '[data-testid="terminal-keybar-kb-kb-yes-enter"]',
-      ) as HTMLButtonElement | null
-      assert.ok(yesEnterBtn !== null)
-      await act(async () => {
-        yesEnterBtn.click()
-      })
-      assert.deepEqual(sent, ['y'])
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 60))
-      })
-      assert.deepEqual(sent, ['y', '\r'])
-      sent.length = 0
-
       // Alt + Shift 3-modifier interaction with toolbar keys
       const altBtn = root.querySelector(
         '[data-testid="terminal-keybar-alt"]',
@@ -549,16 +562,6 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.deepEqual(sent, ['\x1b[Z'])
       assert.equal(shiftBtn.getAttribute('data-modifier-mode'), 'off')
       sent.length = 0
-
-      // Select button invokes onOpenSelectMode
-      const selectBtn = root.querySelector(
-        '[data-testid="terminal-keybar-select-btn"]',
-      ) as HTMLButtonElement | null
-      assert.ok(selectBtn !== null)
-      await act(async () => {
-        selectBtn.click()
-      })
-      assert.equal(selectOpened, 1)
 
       // 1. Open Virtual Keyboard -> hard locks textarea
       const vkToggle = root.querySelector(
@@ -701,6 +704,53 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     } finally {
       await mounted.unmount()
       ta.remove()
+    }
+
+    // 7. User-configured toolbar items (`kb:kb-yes-enter` macro + `select`) via explicit preferences override
+    const customMounted = await mountInHost(
+      React.createElement(MobileControls, {
+        terminalId: 'term-1',
+        onSendSequence: (s) => sent.push(s),
+        onOpenSelectMode: () => {
+          selectOpened += 1
+        },
+        preferences: {
+          ...parsePreferencesDoc(undefined),
+          mobileToolbarIds: ['kb:kb-yes-enter', 'select'],
+        },
+      }),
+      harness,
+    )
+    try {
+      const customRoot = customMounted.container.querySelector(
+        '[data-testid="terminal-mobile-controls"]',
+      )
+      assert.ok(customRoot !== null)
+
+      const yesEnterBtn = customRoot.querySelector(
+        '[data-testid="terminal-keybar-kb-kb-yes-enter"]',
+      ) as HTMLButtonElement | null
+      assert.ok(yesEnterBtn !== null)
+      await act(async () => {
+        yesEnterBtn.click()
+      })
+      assert.deepEqual(sent, ['y'])
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 60))
+      })
+      assert.deepEqual(sent, ['y', '\r'])
+      sent.length = 0
+
+      const selectBtn = customRoot.querySelector(
+        '[data-testid="terminal-keybar-select-btn"]',
+      ) as HTMLButtonElement | null
+      assert.ok(selectBtn !== null)
+      await act(async () => {
+        selectBtn.click()
+      })
+      assert.equal(selectOpened, 1)
+    } finally {
+      await customMounted.unmount()
     }
   })
 

@@ -447,13 +447,21 @@ describe('builtin:terminal contracts & schemas', () => {
       DEFAULT_TERMINAL_KEYBINDINGS.map((k) => k.id),
       ['kb-shift-tab', 'kb-yes-enter', 'kb-down-enter', 'kb-esc', 'kb-compact', 'kb-enter'],
     )
-    assert.ok(DEFAULT_MOBILE_TOOLBAR_IDS.includes('ctrl'))
-    assert.ok(DEFAULT_MOBILE_TOOLBAR_IDS.includes('alt'))
-    assert.ok(DEFAULT_MOBILE_TOOLBAR_IDS.includes('shift'))
-    assert.ok(DEFAULT_MOBILE_TOOLBAR_IDS.includes('sendbox'))
-    assert.ok(DEFAULT_MOBILE_TOOLBAR_IDS.includes('keyboard'))
-    assert.ok(DEFAULT_MOBILE_TOOLBAR_IDS.includes('shortcuts'))
-    assert.ok(DEFAULT_MOBILE_TOOLBAR_IDS.includes('select'))
+    assert.deepEqual(DEFAULT_MOBILE_TOOLBAR_IDS, [
+      'keyboard',
+      'shortcuts',
+      'esc',
+      'ctrl-c',
+      'tab',
+      'ctrl',
+      'alt',
+      'shift',
+      'arrow-up',
+      'arrow-down',
+      'arrow-left',
+      'arrow-right',
+      'sendbox',
+    ])
     assert.equal(DEFAULT_TERMINAL_PREFERENCES_DOC.keybindings.length, 6)
     assert.equal(MODEL_ID_PATTERN.test('gemini-4-neon-high'), true)
     assert.equal(MODEL_ID_PATTERN.test('bad;rm -rf /'), false)
@@ -1383,9 +1391,7 @@ describe('builtin:terminal presets, security validation & restrictToCwd', () => 
   it('validates and persists server-synced shortcut & mobile toolbar preferences with bounded counts and clean errors', TEST_TIMEOUT, () => {
     const defaults = normalizePreferencesDoc(undefined)
     assert.equal(defaults.keybindings.length, 6)
-    assert.ok(defaults.mobileToolbarIds.includes('ctrl'))
-    assert.ok(defaults.mobileToolbarIds.includes('alt'))
-    assert.ok(defaults.mobileToolbarIds.includes('shift'))
+    assert.deepEqual(defaults.mobileToolbarIds, [...DEFAULT_MOBILE_TOOLBAR_IDS])
     assert.equal(defaults.updatedAt, 0)
 
     const saved = applyPreferencesSave(

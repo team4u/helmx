@@ -477,25 +477,21 @@ export const BUILTIN_MOBILE_TOOLBAR_ITEMS: readonly BuiltinMobileToolbarItem[] =
   { id: 'minus', label: '-', sequence: '-', category: 'key' },
 ]
 
-export const DEFAULT_MOBILE_TOOLBAR_IDS: readonly string[] = [
+export const DEFAULT_MOBILE_TOOLBAR_IDS: readonly string[] = Object.freeze([
+  'keyboard',
+  'shortcuts',
   'esc',
+  'ctrl-c',
   'tab',
   'ctrl',
   'alt',
   'shift',
-  'ctrl-c',
-  'kb:kb-shift-tab',
-  'kb:kb-yes-enter',
-  'arrow-left',
-  'arrow-down',
   'arrow-up',
+  'arrow-down',
+  'arrow-left',
   'arrow-right',
-  'enter',
   'sendbox',
-  'keyboard',
-  'shortcuts',
-  'select',
-]
+])
 
 export interface ResolvedMobileToolbarItem {
   id: string

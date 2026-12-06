@@ -57,7 +57,7 @@ helmx terminal workspace-files --id <termId> --query actor --limit 15 --json
 
 # 查看或更新服务端同步的快捷宏与移动端工具栏偏好
 helmx terminal preferences --json
-helmx terminal preferences-save --mobile-toolbar-ids '["esc","tab","ctrl","alt","shift","ctrl-c","enter","sendbox","keyboard","shortcuts"]'
+helmx terminal preferences-save --mobile-toolbar-ids '["keyboard","shortcuts","esc","ctrl-c","tab","ctrl","alt","shift","arrow-up","arrow-down","arrow-left","arrow-right","sendbox"]'
 
 # 关闭终端并销毁隔离 tmux 会话（节点离线则写入 closing 墓碑待重连补杀）
 helmx terminal close --id <termId>
