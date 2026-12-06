@@ -17,7 +17,8 @@ import { Children, Fragment, isValidElement, useEffect, useId, useRef, useState,
 import { createPortal } from 'react-dom'
 import { useUiTranslator } from './ui-locale-context.js'
 import { HelmxIcon, type HelmxIconName } from './icons.js'
-import { useScreenHost, useScreenTopbarTrailing, type ScreenBeforeTabCloseHandler } from './screen-host.js'
+import { useScreenHost, useScreenTopbarTrailing, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate } from './screen-host.js'
+import type { StatusLightTone } from './primitives/status-light-model.js'
 import { uiCopy } from './ui-copy.js'
 import { EmptyState } from './primitives/EmptyState.js'
 import { LoadingState } from './primitives/LoadingState.js'
@@ -30,6 +31,17 @@ import { hasRenderable } from './has-renderable.js'
 
 function parseBooleanState(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined
+}
+
+function isSameScreenTabMeta(a: ScreenTabMetaUpdate, b: ScreenTabMetaUpdate): boolean {
+  return (
+    a.title === b.title &&
+    a.icon === b.icon &&
+    a.tooltip === b.tooltip &&
+    a.dirty === b.dirty &&
+    a.statusTone === b.statusTone &&
+    a.statusLabel === b.statusLabel
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -228,6 +240,10 @@ export interface ScreenProps {
   tabTooltip?: string
   /** Dirty indicator reported to the enclosing host workspace tab (hosted mode). */
   tabDirty?: boolean
+  /** Live status light tone reported to the enclosing host workspace tab (`null` clears a previous tone). */
+  tabStatusTone?: StatusLightTone | null
+  /** Optional localized hover tooltip for the enclosing host workspace tab status light. */
+  tabStatusLabel?: string
   /**
    * Optional async close guard registered on the enclosing host workspace tab.
    * Return `false` (or a Promise resolving to `false`) to veto closing the tab (e.g. while
@@ -278,6 +294,8 @@ export function Screen(props: ScreenProps): ReactNode {
     tabIcon,
     tabTooltip,
     tabDirty,
+    tabStatusTone,
+    tabStatusLabel,
     onBeforeTabClose,
     overlays,
     dataView,
@@ -320,25 +338,96 @@ export function Screen(props: ScreenProps): ReactNode {
   }, [topbarMode, hosted, isHostActive, onSidebarClaimChange, hasSidebar, resolvedSidebarLabel])
 
   const hasPushedTabMetaRef = useRef(false)
+  const lastPushedTabMetaRef = useRef<ScreenTabMetaUpdate | null>(null)
+  const lastPushedTabMetaSinkRef = useRef<((meta: ScreenTabMetaUpdate) => void) | undefined>(undefined)
+  const onTabMetaChangeRef = useRef(onTabMetaChange)
+  onTabMetaChangeRef.current = onTabMetaChange
+  const pendingHiddenTabMetaRef = useRef<ScreenTabMetaUpdate | null>(null)
+  const hiddenTabMetaFlushScheduledRef = useRef(false)
+
+  const hasAnyTabMeta =
+    tabTitle !== undefined ||
+    tabIcon !== undefined ||
+    tabTooltip !== undefined ||
+    tabDirty !== undefined ||
+    tabStatusTone !== undefined ||
+    tabStatusLabel !== undefined
+  const nextTabMeta: ScreenTabMetaUpdate = {
+    title: tabTitle,
+    icon: tabIcon,
+    tooltip: tabTooltip,
+    dirty: tabDirty,
+    ...(tabStatusTone !== undefined ? { statusTone: tabStatusTone } : {}),
+    ...(tabStatusLabel !== undefined ? { statusLabel: tabStatusLabel } : {}),
+  }
+
+  // While hidden inside React 19 `<Activity mode="hidden">`, `useEffect` does not run
+  // even when offscreen re-renders occur (e.g. a background terminal transitioning
+  // working -> done -> idle). Coalesce genuine metadata diffs into a post-render microtask
+  // so the host tab strip reflects background status changes immediately without triggering
+  // cross-component setState during render.
+  if (
+    !topbarMode &&
+    hosted &&
+    !isHostActive &&
+    onTabMetaChange !== undefined &&
+    typeof document !== 'undefined' &&
+    typeof queueMicrotask === 'function' &&
+    (hasAnyTabMeta || hasPushedTabMetaRef.current) &&
+    (lastPushedTabMetaRef.current === null || !isSameScreenTabMeta(lastPushedTabMetaRef.current, nextTabMeta))
+  ) {
+    pendingHiddenTabMetaRef.current = nextTabMeta
+    if (!hiddenTabMetaFlushScheduledRef.current) {
+      hiddenTabMetaFlushScheduledRef.current = true
+      queueMicrotask(() => {
+        hiddenTabMetaFlushScheduledRef.current = false
+        const pending = pendingHiddenTabMetaRef.current
+        pendingHiddenTabMetaRef.current = null
+        const sink = onTabMetaChangeRef.current
+        if (pending === null || sink === undefined) return
+        if (
+          lastPushedTabMetaRef.current !== null &&
+          isSameScreenTabMeta(lastPushedTabMetaRef.current, pending)
+        ) {
+          return
+        }
+        hasPushedTabMetaRef.current = true
+        lastPushedTabMetaRef.current = pending
+        lastPushedTabMetaSinkRef.current = sink
+        sink(pending)
+      })
+    }
+  }
+
   useEffect(() => {
     if (topbarMode || !hosted || onTabMetaChange === undefined) return
-    const hasAnyMeta =
-      tabTitle !== undefined ||
-      tabIcon !== undefined ||
-      tabTooltip !== undefined ||
-      tabDirty !== undefined
-    if (!hasAnyMeta && !hasPushedTabMetaRef.current) return
+    pendingHiddenTabMetaRef.current = null
+    if (!hasAnyTabMeta && !hasPushedTabMetaRef.current) return
+    if (
+      lastPushedTabMetaRef.current !== null &&
+      lastPushedTabMetaSinkRef.current === onTabMetaChange &&
+      isSameScreenTabMeta(lastPushedTabMetaRef.current, nextTabMeta)
+    ) {
+      return
+    }
     hasPushedTabMetaRef.current = true
-    onTabMetaChange({
-      title: tabTitle,
-      icon: tabIcon,
-      tooltip: tabTooltip,
-      dirty: tabDirty,
-    })
+    lastPushedTabMetaRef.current = nextTabMeta
+    lastPushedTabMetaSinkRef.current = onTabMetaChange
+    onTabMetaChange(nextTabMeta)
     // CRITICAL: Do NOT clear tab metadata in cleanup — React `<Activity mode="hidden">`
     // runs effect cleanups while the kept-alive tab is still open and potentially dirty.
     // The host ScreenWindowFrame (outside `<Activity>`) clears metadata on real unmount.
-  }, [topbarMode, hosted, onTabMetaChange, tabTitle, tabIcon, tabTooltip, tabDirty])
+  }, [
+    topbarMode,
+    hosted,
+    onTabMetaChange,
+    tabTitle,
+    tabIcon,
+    tabTooltip,
+    tabDirty,
+    tabStatusTone,
+    tabStatusLabel,
+  ])
 
   const beforeTabCloseRef = useRef<ScreenBeforeTabCloseHandler | undefined>(onBeforeTabClose)
   beforeTabCloseRef.current = onBeforeTabClose

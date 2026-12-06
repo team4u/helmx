@@ -421,6 +421,7 @@ function RightStageAuxiliaryFrameHost({
   isActive,
   primaryConversationId,
   onResetInvalidTab,
+  onScreenTabMetaChange,
   renderTargetPane,
 }: {
   frameKey: string
@@ -428,16 +429,21 @@ function RightStageAuxiliaryFrameHost({
   isActive: boolean
   primaryConversationId: number | undefined
   onResetInvalidTab: (tab: string) => void
+  onScreenTabMetaChange: (frameKey: string, meta: ScreenTabMetaUpdate | null) => void
   renderTargetPane: (
     target: Exclude<ResolvedTarget, { kind: 'conversation' }>,
     options?: RightStageTargetRenderOptions,
   ) => ReactNode
 }): ReactNode {
-  // Lives outside `<Activity>` so tab dirty state survives `<Activity mode="hidden">`
-  // effect cleanups and clears only on real frame unmount.
+  // Lives outside `<Activity>` so tab dirty state and dynamic screen metadata (title, icon,
+  // tooltip, status light) survive `<Activity mode="hidden">` effect cleanups and clear only
+  // on real frame unmount.
   const dirtyRef = useRef(false)
+  const tabMetaRef = useRef<ScreenTabMetaUpdate | null>(null)
+  const frameMountedRef = useRef(true)
   const handleDirtyChange = useCallback(
     (dirty: boolean) => {
+      if (!frameMountedRef.current) return
       dirtyRef.current = dirty
       setRightStageTabDirty(frameKey, dirty)
     },
@@ -445,18 +451,25 @@ function RightStageAuxiliaryFrameHost({
   )
   const handleTabMetaChange = useCallback(
     (meta: ScreenTabMetaUpdate) => {
+      if (!frameMountedRef.current) return
       const dirty = meta.dirty === true
       dirtyRef.current = dirty
+      tabMetaRef.current = meta
       setRightStageTabDirty(frameKey, dirty)
+      onScreenTabMetaChange(frameKey, meta)
     },
-    [frameKey],
+    [frameKey, onScreenTabMetaChange],
   )
   useEffect(() => {
+    frameMountedRef.current = true
     if (dirtyRef.current) setRightStageTabDirty(frameKey, true)
+    if (tabMetaRef.current !== null) onScreenTabMetaChange(frameKey, tabMetaRef.current)
     return () => {
+      frameMountedRef.current = false
       clearRightStageTabDirty(frameKey)
+      onScreenTabMetaChange(frameKey, null)
     }
-  }, [frameKey])
+  }, [frameKey, onScreenTabMetaChange])
 
   return (
     <Activity mode={isActive ? 'visible' : 'hidden'}>
@@ -577,6 +590,38 @@ export function RightStageShell({
     () => EMPTY_RIGHT_STAGE_DIRTY_KEYS,
   )
   const dirtyTabKeySet = useMemo(() => new Set(rightDirtyKeys), [rightDirtyKeys])
+  const [screenDynamicMetaByKey, setScreenDynamicMetaByKey] = useState<
+    ReadonlyMap<string, ScreenTabMetaUpdate>
+  >(() => new Map())
+
+  const handleScreenTabMetaChange = useCallback(
+    (frameKey: string, meta: ScreenTabMetaUpdate | null) => {
+      setScreenDynamicMetaByKey((prev) => {
+        const existing = prev.get(frameKey)
+        if (meta === null) {
+          if (existing === undefined) return prev
+          const next = new Map(prev)
+          next.delete(frameKey)
+          return next
+        }
+        if (
+          existing !== undefined &&
+          existing.title === meta.title &&
+          existing.icon === meta.icon &&
+          existing.tooltip === meta.tooltip &&
+          existing.dirty === meta.dirty &&
+          existing.statusTone === meta.statusTone &&
+          existing.statusLabel === meta.statusLabel
+        ) {
+          return prev
+        }
+        const next = new Map(prev)
+        next.set(frameKey, meta)
+        return next
+      })
+    },
+    [],
+  )
 
   const tabItems = useMemo(
     () =>
@@ -588,11 +633,12 @@ export function RightStageShell({
         primaryConversationId: activeConversationId,
         artifactNames,
         dirtyTabKeys: dirtyTabKeySet,
+        dynamicMetaByKey: screenDynamicMetaByKey,
         groupedUi,
         locale,
         t,
       }),
-    [rightStage, conversations, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, artifactNames, dirtyTabKeySet, groupedUi, locale, t],
+    [rightStage, conversations, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, artifactNames, dirtyTabKeySet, screenDynamicMetaByKey, groupedUi, locale, t],
   )
 
   const keptAliveKeys = useMemo(() => computeRightStageKeptAliveKeys(rightStage), [rightStage])
@@ -643,6 +689,7 @@ export function RightStageShell({
             isActive={isActive}
             primaryConversationId={activeConversationId}
             onResetInvalidTab={setWorkbenchTab}
+            onScreenTabMetaChange={handleScreenTabMetaChange}
             renderTargetPane={renderTargetPane}
           />
         )

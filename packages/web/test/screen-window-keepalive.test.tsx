@@ -26,9 +26,11 @@ ensureHappyDom()
 const {
   Screen,
   ScreenTopbarTrailingContext,
+  TooltipProvider,
   useScreenSidebarHosted,
   useScreenTabHost,
 } = await import('@helmx/ui')
+import type { StatusLightTone } from '@helmx/ui'
 const { useScreenParams } = await import('@helmx/plugin-client')
 const { createRoot } = await import('react-dom/client')
 const { resetPluginClientCache, seedPluginClientModule } = await import('../src/lib/plugin-client.js')
@@ -36,6 +38,7 @@ const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { mountSharedPluginNamespaces } = await import('./helpers/builtin-clients.js')
 const { ScreenSidebarSlotProvider } = await import('../src/shell/ScreenSidebarSlotProvider.js')
 const { Sidebar } = await import('../src/shell/Sidebar.js')
+const { WorkspaceTabBar } = await import('../src/shell/WorkspaceTabBar.js')
 const { ScreenWindowStage } = await import('../src/screens/ScreenWindowStage.js')
 const { ScreenHost } = await import('../src/screens/ScreenHost.js')
 const { useLocationTargets } = await import('../src/lib/store-context.js')
@@ -565,6 +568,154 @@ describe('screen-window-keepalive', () => {
     assert.ok(
       host!.querySelector('.fake-mobile-tab-btn') === null,
       'split ScreenHost passes topbarTrailing={null} and never inherits mobile [N] button',
+    )
+  })
+
+  test('tabStatusTone & tabStatusLabel wire into WorkspaceTabBar, survive & update while hidden in <Activity mode="hidden">, and clear via null', { timeout: 60_000 }, async () => {
+    const statusSetters = new Map<
+      string,
+      (next: { tone: StatusLightTone | null; label?: string }) => void
+    >()
+
+    seedPluginClientModule(
+      'ext:notes',
+      'index.tsx',
+      {
+        NotesScreen: () => {
+          const scope = useScreenParams()
+          const path = scope?.params.path ?? ''
+          const [status, setStatus] = useState<{ tone: StatusLightTone | null; label?: string }>(
+            () => (path === 'a.md' ? { tone: 'working', label: '工作中' } : { tone: null }),
+          )
+          statusSetters.set(path, setStatus)
+
+          return (
+            <Screen
+              title={path || 'All'}
+              tabTitle={`Session ${path}`}
+              tabStatusTone={status.tone}
+              tabStatusLabel={status.label}
+            >
+              <div data-session-path={path}>{status.tone ?? 'idle'}</div>
+            </Screen>
+          )
+        },
+      },
+      'notes-status-tone-hash-1',
+    )
+    globalThis.fetch = makeClientFetch({ 'ext:notes': 'notes-status-tone-hash-1' })
+
+    const store = makeTestStore({
+      localePreference: 'zh-CN',
+      plugins: [{ id: 'ext:notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never],
+      primaryTarget: {
+        kind: 'screen',
+        pluginId: 'ext:notes',
+        screenId: 'library',
+        params: { vault: 'default', path: 'a.md' },
+      },
+      uiContributions: MULTI_DOC_NOTES_UI,
+    })
+    activeStore = store
+
+    function TabBarAndStageHarness(): React.JSX.Element {
+      const { primaryTarget } = useLocationTargets()
+      return (
+        <TooltipProvider>
+          <ScreenSidebarSlotProvider>
+            <div className="helmx-shell">
+              <main className="helmx-main-stage">
+                <WorkspaceTabBar />
+                <div className="helmx-primary-pane">
+                  <ScreenWindowStage
+                    activeScreenTarget={primaryTarget.kind === 'screen' ? primaryTarget : null}
+                  />
+                </div>
+              </main>
+            </div>
+          </ScreenSidebarSlotProvider>
+        </TooltipProvider>
+      )
+    }
+
+    mount(
+      <HostStoreProviders value={store}>
+        <TabBarAndStageHarness />
+      </HostStoreProviders>,
+    )
+    await settle()
+
+    const keyA = 'screen:ext:notes/library?path=a.md&vault=default'
+    const keyB = 'screen:ext:notes/library?path=b.md&vault=default'
+
+    const tabItemA = () =>
+      host!.querySelector<HTMLElement>(`.helmx-tab-strip-item[data-tab-key="${keyA}"]`)
+    const tabItemB = () =>
+      host!.querySelector<HTMLElement>(`.helmx-tab-strip-item[data-tab-key="${keyB}"]`)
+
+    // 1. Visible Tab A reports working status light aligned with Conversation tabs
+    assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === keyA)?.statusTone, 'working')
+    assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === keyA)?.statusLabel, '工作中')
+    const dotA1 = tabItemA()?.querySelector('.helmx-tab-strip-status') ?? null
+    assert.ok(dotA1 !== null, 'Tab A renders a StatusLight dot when statusTone=working')
+    assert.equal(dotA1.getAttribute('data-tone'), 'working')
+    assert.ok(dotA1.querySelector('.status-dot-working') !== null)
+    assert.equal(dotA1.getAttribute('title'), '工作中')
+
+    // 2. Open Tab B (idle -> null): Tab B has ZERO status dot; hidden Tab A preserves working dot!
+    await act(async () => {
+      store.actions.openTarget(
+        {
+          kind: 'screen',
+          pluginId: 'ext:notes',
+          screenId: 'library',
+          params: { vault: 'default', path: 'b.md' },
+        },
+        { tabMode: 'pinned' },
+      )
+    })
+    await settle()
+
+    assert.equal(
+      host!.querySelector<HTMLElement>(`.screen-window-frame[data-screen-tab-key="${keyA}"]`)?.getAttribute('data-screen-frame-visible'),
+      'false',
+      'Tab A is now hidden in <Activity mode="hidden">',
+    )
+    assert.ok(
+      tabItemB()?.querySelector('.helmx-tab-strip-status') === null,
+      'idle Tab B (tabStatusTone=null) renders ZERO status dot',
+    )
+    assert.ok(
+      tabItemA()?.querySelector('.helmx-tab-strip-status[data-tone="working"]') !== null,
+      'hidden Tab A preserves its working status light',
+    )
+
+    // 3. While Tab A is hidden in <Activity mode="hidden">, background completion updates it to done!
+    await act(async () => {
+      statusSetters.get('a.md')?.({ tone: 'done', label: '已完成' })
+    })
+    await settle()
+
+    const tabAStateDone = store.getWorkspaceTabs().strip.tabs.find((t) => t.key === keyA)
+    assert.equal(tabAStateDone?.statusTone, 'done')
+    assert.equal(tabAStateDone?.statusLabel, '已完成')
+    const dotA2 = tabItemA()?.querySelector('.helmx-tab-strip-status') ?? null
+    assert.ok(dotA2 !== null && dotA2.getAttribute('data-tone') === 'done', 'hidden Tab A updates to done dot')
+    assert.ok(dotA2.querySelector('.status-dot-done') !== null)
+    assert.equal(dotA2.getAttribute('title'), '已完成')
+
+    // 4. Transitioning Tab A from done -> null (idle) clears statusTone & removes the status dot completely!
+    await act(async () => {
+      statusSetters.get('a.md')?.({ tone: null, label: undefined })
+    })
+    await settle()
+
+    const tabAStateIdle = store.getWorkspaceTabs().strip.tabs.find((t) => t.key === keyA)
+    assert.equal(tabAStateIdle?.statusTone, undefined)
+    assert.equal(tabAStateIdle?.statusLabel, undefined)
+    assert.ok(
+      tabItemA()?.querySelector('.helmx-tab-strip-status') === null,
+      'clearing tabStatusTone via null removes the StatusLight dot so idle tabs render ZERO dot',
     )
   })
 })

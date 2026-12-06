@@ -211,12 +211,14 @@ function ScreenWindowFrame({ entry, visible }: ScreenWindowFrameProps): ReactNod
   }, [visible])
 
   // Metadata and async close-guard bridge lives OUTSIDE <Activity>, so hiding the frame
-  // preserves dirty state, title, icon, and close guards; only real unmount cleans them up.
+  // preserves dirty state, title, icon, status light, and close guards; only real unmount cleans them up.
   const tabMetaRef = useRef<ScreenTabMetaUpdate | null>(null)
   const beforeCloseRef = useRef<ScreenBeforeTabCloseHandler | null>(null)
+  const frameMountedRef = useRef(true)
 
   const handleTabMetaChange = useCallback(
     (meta: ScreenTabMetaUpdate) => {
+      if (!frameMountedRef.current) return
       tabMetaRef.current = meta
       externalStore?.setWorkspaceTabDynamicMeta(entry.tabKey, meta)
     },
@@ -225,6 +227,7 @@ function ScreenWindowFrame({ entry, visible }: ScreenWindowFrameProps): ReactNod
 
   const handleSetBeforeTabClose = useCallback(
     (handler: ScreenBeforeTabCloseHandler | null) => {
+      if (!frameMountedRef.current) return
       beforeCloseRef.current = handler
       externalStore?.registerWorkspaceTabCloseGuard(entry.tabKey, handler)
     },
@@ -243,6 +246,7 @@ function ScreenWindowFrame({ entry, visible }: ScreenWindowFrameProps): ReactNod
   )
 
   useEffect(() => {
+    frameMountedRef.current = true
     if (tabMetaRef.current !== null) {
       externalStore?.setWorkspaceTabDynamicMeta(entry.tabKey, tabMetaRef.current)
     }
@@ -250,6 +254,7 @@ function ScreenWindowFrame({ entry, visible }: ScreenWindowFrameProps): ReactNod
       externalStore?.registerWorkspaceTabCloseGuard(entry.tabKey, beforeCloseRef.current)
     }
     return () => {
+      frameMountedRef.current = false
       externalStore?.setWorkspaceTabDynamicMeta(entry.tabKey, null)
       externalStore?.registerWorkspaceTabCloseGuard(entry.tabKey, null)
     }

@@ -12,6 +12,7 @@
  */
 import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import type { HelmxIconName } from './icons.js'
+import type { StatusLightTone } from './primitives/status-light-model.js'
 
 /** Dynamic metadata pushed by a hosted `<Screen>` up to its enclosing workspace tab & topbar. */
 export interface ScreenTabMetaUpdate {
@@ -19,6 +20,10 @@ export interface ScreenTabMetaUpdate {
   readonly icon?: HelmxIconName
   readonly tooltip?: string
   readonly dirty?: boolean
+  /** Live status light tone (`null` explicitly clears any previously reported tone). */
+  readonly statusTone?: StatusLightTone | null
+  /** Optional localized hover tooltip for the live status light. */
+  readonly statusLabel?: string
 }
 
 /** Async-capable close guard registered by a hosted `<Screen>` (`false` vetoes closing the tab). */

@@ -545,12 +545,21 @@ export function buildWorkspaceTabItem(
       (matched?.spec.icon?.trim() || 'layout-grid')
     ) as HelmxIconName
     const tooltip = dynamicMeta?.tooltip?.trim() || label
+    const statusTone =
+      dynamicMeta?.statusTone !== undefined && dynamicMeta.statusTone !== null
+        ? dynamicMeta.statusTone
+        : undefined
+    const trimmedStatusLabel = dynamicMeta?.statusLabel?.trim() || ''
+    const statusLabel =
+      statusTone !== undefined && trimmedStatusLabel !== '' ? trimmedStatusLabel : undefined
     return {
       key,
       label,
       icon,
       title: tooltip,
       ...(dynamicMeta?.dirty === true ? { dirty: true } : {}),
+      ...(statusTone !== undefined ? { statusTone } : {}),
+      ...(statusLabel !== undefined ? { statusLabel } : {}),
     }
   }
 
@@ -1401,6 +1410,8 @@ export function applyWorkspaceTabDynamicMeta(
     icon: fresh.icon,
     title: fresh.title,
     dirty: meta?.dirty === true ? true : undefined,
+    statusTone: fresh.statusTone,
+    statusLabel: fresh.statusLabel,
   })
   const nextSuppressed =
     meta?.dirty === true

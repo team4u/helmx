@@ -30,6 +30,7 @@ import { resolveOmniboxSurfaceContext } from '../src/omnibox/surface-protocol.js
 import {
   MAX_RECENTLY_CLOSED_WORKSPACE_TABS,
   activateWorkspaceTab,
+  applyWorkspaceTabDynamicMeta,
   buildWorkspaceTabItem,
   closeWorkspaceTabSet,
   commitWorkspaceStandbyTab,
@@ -61,7 +62,7 @@ import {
   saveWorkspaceScene,
   serializeWorkspaceSceneSnapshot,
 } from '../src/lib/workspace-scene-model.js'
-import { UiStateStore } from '@helmx/ui'
+import { UiStateStore, type ScreenTabMetaUpdate, type StatusLightTone } from '@helmx/ui'
 import { flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
 import {
   clearWindowUiStateStorage,
@@ -2541,6 +2542,202 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         'after closing all conversation tabs, clicking conversations rail opens clean standby default',
       )
     } finally {
+      store.dispose()
+    }
+  })
+
+  test('screen dynamic statusTone/statusLabel maps cleanly onto WorkspaceTabs and RightStageShell tabs (including null clear & hidden Activity updates)', { timeout: 60_000 }, async () => {
+    const multiDocUi = [
+      {
+        pluginId: 'ext:term',
+        surface: 'screen' as const,
+        spec: {
+          id: 'workspace',
+          label: { en: 'Terminal', 'zh-CN': '终端' },
+          icon: 'terminal',
+          workspaceTabs: {
+            keyParams: ['session'],
+            requiredKeyParams: ['session'],
+            itemIcon: 'terminal',
+            titleParam: 'session',
+          },
+          client: { module: 'client.tsx', export: 'TerminalScreen' },
+        },
+      },
+    ]
+    const groupedUi = groupUiContributions(multiDocUi)
+    const catalog: WorkspaceTabsCatalog = {
+      conversations: [],
+      conversationsLoaded: true,
+      plugins: [makePlugin('ext:term')],
+      pluginsLoaded: true,
+      groupedUi,
+      profiles: DEFAULT_PROFILES,
+      locale: 'zh-CN',
+      t: createWebTranslator('zh-CN'),
+    }
+
+    const tabKey = 'screen:ext:term/workspace?session=s1'
+
+    // 1. Pure buildWorkspaceTabItem & applyWorkspaceTabDynamicMeta
+    const workingItem = buildWorkspaceTabItem(tabKey, catalog, false, undefined, {
+      title: 'bash',
+      statusTone: 'working',
+      statusLabel: '工作中',
+    })
+    assert.equal(workingItem.statusTone, 'working')
+    assert.equal(workingItem.statusLabel, '工作中')
+
+    const clearedItem = buildWorkspaceTabItem(tabKey, catalog, false, undefined, {
+      title: 'bash',
+      statusTone: null,
+      statusLabel: '工作中',
+    })
+    assert.equal(clearedItem.statusTone, undefined)
+    assert.equal(clearedItem.statusLabel, undefined)
+
+    let state = syncWorkspacePrimaryTarget(
+      createEmptyWorkspaceTabsState(),
+      { kind: 'screen', pluginId: 'ext:term', screenId: 'workspace', params: { session: 's1' } },
+      catalog,
+      { mode: 'pinned' },
+    )
+    state = applyWorkspaceTabDynamicMeta(
+      state,
+      tabKey,
+      { title: 'bash', statusTone: 'working', statusLabel: '工作中' },
+      catalog,
+    )
+    assert.equal(state.strip.tabs[0]?.statusTone, 'working')
+    assert.equal(state.strip.tabs[0]?.statusLabel, '工作中')
+
+    state = applyWorkspaceTabDynamicMeta(
+      state,
+      tabKey,
+      { title: 'bash', statusTone: null },
+      catalog,
+    )
+    assert.equal(state.strip.tabs[0]?.statusTone, undefined, 'null statusTone clears existing TabStripItem.statusTone')
+    assert.equal(state.strip.tabs[0]?.statusLabel, undefined)
+
+    // 2. Pure buildRightStageTabStripItems for screen frames
+    const rightScreenFrame = {
+      kind: 'screen' as const,
+      pluginId: 'ext:term',
+      screenId: 'workspace',
+      params: { session: 's1' },
+    }
+    const rightScreenKey = 'views:ext:term/workspace'
+    const rightMetaMap = new Map<string, ScreenTabMetaUpdate>([
+      [rightScreenKey, { title: 'zsh', statusTone: 'blocked', statusLabel: '等待输入' }],
+    ])
+    const rightItems = buildRightStageTabStripItems({
+      rightStage: { tabs: [rightScreenFrame], activeKey: rightScreenKey, mru: [rightScreenKey] },
+      conversations: [],
+      dynamicMetaByKey: rightMetaMap,
+      groupedUi,
+      locale: 'zh-CN',
+      t: createWebTranslator('zh-CN'),
+    })
+    assert.equal(rightItems[0]?.label, 'zsh')
+    assert.equal(rightItems[0]?.statusTone, 'blocked')
+    assert.equal(rightItems[0]?.statusLabel, '等待输入')
+
+    rightMetaMap.set(rightScreenKey, { title: 'zsh', statusTone: null })
+    const clearedRightItems = buildRightStageTabStripItems({
+      rightStage: { tabs: [rightScreenFrame], activeKey: rightScreenKey, mru: [rightScreenKey] },
+      conversations: [],
+      dynamicMetaByKey: rightMetaMap,
+      groupedUi,
+      locale: 'zh-CN',
+      t: createWebTranslator('zh-CN'),
+    })
+    assert.equal(clearedRightItems[0]?.statusTone, undefined)
+    assert.equal(clearedRightItems[0]?.statusLabel, undefined)
+
+    // 3. RightStageShell DOM integration: preserves & updates screen tab statusTone across <Activity mode="hidden">
+    let pushRightMeta: ((meta: ScreenTabMetaUpdate) => void) | null = null
+    const store = makeTestStore({
+      localePreference: 'zh-CN',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConv(1)],
+      profiles: DEFAULT_PROFILES,
+      plugins: [makePlugin('ext:term')],
+      uiContributions: multiDocUi,
+      rightStage: {
+        tabs: [
+          rightScreenFrame,
+          { kind: 'overview' },
+        ],
+        activeKey: rightScreenKey,
+        mru: [rightScreenKey, 'overview'],
+      },
+      rightCollapsed: false,
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(
+          e(
+            HostStoreProviders,
+            { value: store },
+            e(
+              TooltipProvider,
+              null,
+              e(RightStageShell, {
+                inline: true,
+                activeConversationId: 1,
+                renderTargetPane: (target, options) => {
+                  if (target.kind === 'screen') {
+                    pushRightMeta = options?.onTabMetaChange ?? null
+                  }
+                  return e('div', { 'data-right-pane': target.kind }, target.kind)
+                },
+              }),
+            ),
+          ),
+        )
+      })
+      await flushMicrotasks()
+
+      const rightTab = () =>
+        host.querySelector<HTMLElement>(`.right-stage-tab-bar .helmx-tab-strip-item[data-tab-key="${rightScreenKey}"]`)
+
+      await act(async () => {
+        pushRightMeta?.({ title: 'zsh', statusTone: 'working' as StatusLightTone, statusLabel: '工作中' })
+      })
+      assert.ok(rightTab()?.querySelector('.helmx-tab-strip-status[data-tone="working"]') !== null)
+      assert.equal(rightTab()?.querySelector('.helmx-tab-strip-status')?.getAttribute('title'), '工作中')
+
+      // Switch right-stage active tab to overview (screen enters <Activity mode="hidden">)
+      await act(async () => {
+        store.actions.activateRightTab('overview')
+      })
+      assert.ok(
+        rightTab()?.querySelector('.helmx-tab-strip-status[data-tone="working"]') !== null,
+        'right-stage screen statusTone survives <Activity mode="hidden">',
+      )
+
+      // Update while hidden -> done, then null -> cleared
+      await act(async () => {
+        pushRightMeta?.({ title: 'zsh', statusTone: 'done', statusLabel: '已完成' })
+      })
+      assert.ok(rightTab()?.querySelector('.helmx-tab-strip-status[data-tone="done"]') !== null)
+
+      await act(async () => {
+        pushRightMeta?.({ title: 'zsh', statusTone: null })
+      })
+      assert.ok(
+        rightTab()?.querySelector('.helmx-tab-strip-status') === null,
+        'null statusTone clears right-stage tab StatusLight dot',
+      )
+    } finally {
+      act(() => root.unmount())
+      host.remove()
       store.dispose()
     }
   })

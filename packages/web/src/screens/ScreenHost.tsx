@@ -126,7 +126,9 @@ export function ScreenHost({
           prev.meta.title === meta.title &&
           prev.meta.icon === meta.icon &&
           prev.meta.tooltip === meta.tooltip &&
-          prev.meta.dirty === meta.dirty
+          prev.meta.dirty === meta.dirty &&
+          prev.meta.statusTone === meta.statusTone &&
+          prev.meta.statusLabel === meta.statusLabel
         ) {
           return prev
         }

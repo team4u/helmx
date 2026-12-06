@@ -13,7 +13,7 @@ import {
   type WorkbenchPanelSpec,
   type WorkbenchPanelWidth,
 } from '@helmx/protocol/browser'
-import type { HelmxIconName, TabStripItem } from '@helmx/ui'
+import type { HelmxIconName, ScreenTabMetaUpdate, TabStripItem } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import {
   activeRightStageFrame,
@@ -258,6 +258,7 @@ export function buildRightStageTabStripItems(input: {
   primaryConversationId?: number
   artifactNames?: ReadonlyMap<string, string>
   dirtyTabKeys?: ReadonlySet<string>
+  dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>
   groupedUi: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'>
   locale: HelmxLocale
   t: WebMessageTranslator
@@ -270,6 +271,7 @@ export function buildRightStageTabStripItems(input: {
     primaryConversationId,
     artifactNames,
     dirtyTabKeys,
+    dynamicMetaByKey,
     groupedUi,
     locale,
     t,
@@ -277,7 +279,8 @@ export function buildRightStageTabStripItems(input: {
   return rightStage.tabs.map((frame) => {
     const key = rightStageFrameKey(frame)
     const isActive = key === rightStage.activeKey
-    const label = resolveRightFrameLabel({
+    const dynamicMeta = frame.kind === 'screen' ? dynamicMetaByKey?.get(key) : undefined
+    const baseLabel = resolveRightFrameLabel({
       frame,
       conversations,
       activeConversationDetailTitle: isActive ? activeConversationDetailTitle : undefined,
@@ -287,6 +290,7 @@ export function buildRightStageTabStripItems(input: {
       locale,
       t,
     })
+    const label = dynamicMeta?.title?.trim() || baseLabel
     const status =
       frame.kind === 'conversation'
         ? resolveConversationTabStatus(
@@ -297,15 +301,28 @@ export function buildRightStageTabStripItems(input: {
             t,
           )
         : undefined
+    const dynamicStatusTone =
+      dynamicMeta?.statusTone !== undefined && dynamicMeta.statusTone !== null
+        ? dynamicMeta.statusTone
+        : undefined
+    const trimmedDynamicStatusLabel = dynamicMeta?.statusLabel?.trim() || ''
+    const statusTone = status?.statusTone ?? dynamicStatusTone
+    const statusLabel =
+      status?.statusTone !== undefined
+        ? status.statusLabel
+        : dynamicStatusTone !== undefined && trimmedDynamicStatusLabel !== ''
+          ? trimmedDynamicStatusLabel
+          : undefined
+    const isDirty = dirtyTabKeys?.has(key) === true || dynamicMeta?.dirty === true
     return {
       key,
       label,
-      icon: resolveRightFrameIcon(frame, groupedUi),
+      icon: dynamicMeta?.icon ?? resolveRightFrameIcon(frame, groupedUi),
       preview: rightStage.previewKey === key,
-      title: resolveRightFrameTitle({ frame, label }),
-      ...(dirtyTabKeys?.has(key) === true ? { dirty: true } : {}),
-      ...(status?.statusTone !== undefined ? { statusTone: status.statusTone } : {}),
-      ...(status?.statusLabel !== undefined ? { statusLabel: status.statusLabel } : {}),
+      title: dynamicMeta?.tooltip?.trim() || resolveRightFrameTitle({ frame, label }),
+      ...(isDirty ? { dirty: true } : {}),
+      ...(statusTone !== undefined ? { statusTone } : {}),
+      ...(statusLabel !== undefined ? { statusLabel } : {}),
     }
   })
 }

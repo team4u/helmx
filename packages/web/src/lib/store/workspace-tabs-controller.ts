@@ -199,7 +199,9 @@ export class StoreWorkspaceTabsController {
         prev.title === meta.title &&
         prev.icon === meta.icon &&
         prev.tooltip === meta.tooltip &&
-        prev.dirty === meta.dirty
+        prev.dirty === meta.dirty &&
+        prev.statusTone === meta.statusTone &&
+        prev.statusLabel === meta.statusLabel
       ) {
         return
       }

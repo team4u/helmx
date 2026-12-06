@@ -35,6 +35,7 @@ import type {
   TabStripItem,
   ScreenTabMetaUpdate,
   ScreenBeforeTabCloseHandler,
+  StatusLightTone,
 } from '../src/index.js'
 
 const e = React.createElement
@@ -639,5 +640,93 @@ test('Screen tab bridge: useScreenTabHost, dynamic tab meta & beforeClose surviv
     act(() => root.unmount())
     host.remove()
     sidebarSlot.remove()
+  }
+})
+
+test('<Screen> forwards tabStatusTone/tabStatusLabel, clears via null, and pushes background updates while hidden in <Activity mode="hidden">', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  const metaUpdates: ScreenTabMetaUpdate[] = []
+  let setBackgroundStatus: ((next: { tone: StatusLightTone | null; label?: string }) => void) | null = null
+
+  function LiveStatusScreen({
+    initialTone,
+    initialLabel,
+  }: {
+    initialTone: StatusLightTone | null
+    initialLabel?: string
+  }) {
+    const [status, setStatus] = React.useState<{ tone: StatusLightTone | null; label?: string }>({
+      tone: initialTone,
+      label: initialLabel,
+    })
+    setBackgroundStatus = setStatus
+    return e(
+      Screen,
+      {
+        title: 'Terminal',
+        tabTitle: 'bash',
+        tabStatusTone: status.tone,
+        tabStatusLabel: status.label,
+      },
+      e('div', null, status.tone ?? 'idle'),
+    )
+  }
+
+  function renderHost(mode: 'visible' | 'hidden', active: boolean) {
+    return (
+      <ScreenHostContext.Provider
+        value={{
+          hosted: true,
+          multiDocHosted: true,
+          active,
+          onTabMetaChange: (meta) => metaUpdates.push(meta),
+        }}
+      >
+        <Activity mode={mode}>
+          <LiveStatusScreen initialTone="working" initialLabel="工作中" />
+        </Activity>
+      </ScreenHostContext.Provider>
+    )
+  }
+
+  try {
+    await act(async () => {
+      root.render(renderHost('visible', true))
+    })
+    assert.equal(metaUpdates.length, 1)
+    assert.equal(metaUpdates[0]?.statusTone, 'working')
+    assert.equal(metaUpdates[0]?.statusLabel, '工作中')
+
+    // Hide inside <Activity mode="hidden"> without changing props: no duplicate/clearing push
+    await act(async () => {
+      root.render(renderHost('hidden', false))
+    })
+    assert.equal(metaUpdates.length, 1, 'hiding Activity must preserve statusTone without re-pushing')
+
+    // Background update while hidden: working -> done lights up the tab immediately
+    await act(async () => {
+      setBackgroundStatus?.({ tone: 'done', label: '已完成' })
+    })
+    assert.equal(metaUpdates.at(-1)?.statusTone, 'done')
+    assert.equal(metaUpdates.at(-1)?.statusLabel, '已完成')
+
+    // Transitioning back to idle via null explicitly clears statusTone even while hidden
+    await act(async () => {
+      setBackgroundStatus?.({ tone: null, label: undefined })
+    })
+    assert.equal(metaUpdates.at(-1)?.statusTone, null)
+    assert.equal(metaUpdates.at(-1)?.statusLabel, undefined)
+
+    // Returning visible does not clear or regress the cleared null status
+    await act(async () => {
+      root.render(renderHost('visible', true))
+    })
+    assert.equal(metaUpdates.at(-1)?.statusTone, null)
+  } finally {
+    act(() => root.unmount())
+    host.remove()
   }
 })
