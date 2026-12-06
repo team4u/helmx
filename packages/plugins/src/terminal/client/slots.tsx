@@ -203,11 +203,6 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
                   }
                   title={item.title}
                   meta={<span className="mono">{item.cwd}</span>}
-                  trailing={
-                    status.badgeLabel !== undefined && status.badgeTone !== undefined ? (
-                      <Badge tone={status.badgeTone}>{status.badgeLabel}</Badge>
-                    ) : undefined
-                  }
                   onSelect={() =>
                     ctx.openScreen(buildTerminalScreenTarget({ id: item.id }))
                   }
