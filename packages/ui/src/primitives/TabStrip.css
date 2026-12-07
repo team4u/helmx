@@ -126,13 +126,6 @@
   background: var(--bg-active);
 }
 
-.helmx-tab-strip-compact-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .helmx-tab-strip-compact-label.is-preview {
   font-style: italic;
 }
@@ -319,8 +312,12 @@
   color: var(--fg-secondary);
 }
 
-.helmx-tab-strip-label {
+/* 省略号依赖 overflow: hidden，行盒必须覆盖字体自然高度（ ascent + descent > 1em），
+   否则继承 trigger 的 line-height: 1 会裁掉 q/y 下伸部与括号底部 */
+.helmx-tab-strip-label,
+.helmx-tab-strip-compact-label {
   min-width: 0;
+  line-height: normal;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
