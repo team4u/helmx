@@ -35,11 +35,15 @@ import type { ConversationBackgroundIndex } from '../src/shell/conversation-stat
 import {
   aggregateAttentionTrees,
   buildAttentionModel,
+  buildMobileNavAttention,
+  collectMobileNavAttentionDocs,
   collectViewedConversationIds,
   composeAttentionSummary,
   composeHonestTreeSummary,
   type GlobalAttentionIndicator,
+  type MobileNavAttentionIndicator,
 } from '../src/shell/attention-model.js'
+import { useMobileNavAttention } from '../src/shell/use-attention-indicator.js'
 import { buildOverviewCards, overviewBucketCounts } from '../src/overview/overview-model.js'
 import { selectRecentConversationsForPalette } from '../src/shell/shortcuts-model.js'
 import { makeTestStore, HelmxExternalStoreContext, type TestStoreOverrides } from './helpers/store.js'
@@ -1162,4 +1166,257 @@ test('unified priority: STATUS_LIGHT_PRIORITY drives both background tab lights 
     buildIndicator([conv({ id: 1, status: 'working' }), conv({ id: 2, status: 'blocked' }), conv({ id: 3, status: 'error' })]).tone,
     'failed',
   )
+})
+
+test('buildMobileNavAttention: merges conversations + itemStatus (member-level out-of-view exclusion) + single-page badge without polluting conversation space', { timeout: 60_000 }, () => {
+  const calmConv: GlobalAttentionIndicator = {
+    needsAttentionCount: 0,
+    runningCount: 0,
+    unreadDoneCount: 0,
+    totalCount: 0,
+    tone: null,
+  }
+  const workingConv: GlobalAttentionIndicator = {
+    needsAttentionCount: 0,
+    runningCount: 1,
+    unreadDoneCount: 0,
+    totalCount: 1,
+    tone: 'working',
+  }
+  const runnerScreen = {
+    pluginId: 'ext:runner',
+    spec: {
+      id: 'workspace',
+      label: { en: 'Terminals', 'zh-CN': '终端' },
+      workspaceTabs: {
+        keyParams: ['id'],
+        requiredKeyParams: ['id'],
+        itemStatus: { doc: 'summary', itemsField: 'terminals', keyParam: 'id' },
+      },
+    } satisfies ScreenSpec,
+  }
+  const monitorScreen = {
+    pluginId: 'ext:monitor',
+    spec: {
+      id: 'dashboard',
+      label: { en: 'Monitor', 'zh-CN': '监控' },
+    } satisfies ScreenSpec,
+  }
+  const entries = [
+    {
+      pluginId: 'ext:runner',
+      label: 'Terminals',
+      target: { kind: 'screen' as const, pluginId: 'ext:runner', screenId: 'workspace' },
+      badge: { doc: 'summary', countField: 'attentionCount', toneField: 'attentionTone', dotField: 'hasWorking' },
+    },
+    {
+      pluginId: 'ext:monitor',
+      label: 'Monitor',
+      target: { kind: 'screen' as const, pluginId: 'ext:monitor', screenId: 'dashboard' },
+      badge: { doc: 'alerts', countField: 'count', toneField: 'tone', dotField: 'active', summaryField: 'summary' },
+    },
+  ]
+
+  // Doc collector picks itemStatus.doc and single-page badge.doc with deduplication
+  assert.deepEqual(
+    collectMobileNavAttentionDocs(entries, [runnerScreen, monitorScreen]).map((r) => `${r.pluginId}/${r.doc}`),
+    ['ext:runner/summary', 'ext:monitor/alerts'],
+  )
+
+  // 1. Background terminal working while viewing a conversation -> lights working without needing conversation totalCount > 0
+  const bgWorking = buildMobileNavAttention({
+    conversationIndicator: calmConv,
+    entries,
+    screens: [runnerScreen, monitorScreen],
+    pluginDocs: {
+      'ext:runner/summary': {
+        terminals: [
+          { id: 't1', statusTone: 'working', statusLabel: { en: 'Working', 'zh-CN': '工作中' } },
+          { id: 't2', statusTone: 'idle', statusLabel: { en: 'Offline', 'zh-CN': '离线' } },
+        ],
+      },
+    },
+    viewedScreenTargets: [],
+    locale: 'en',
+    t: enT,
+  })
+  assert.equal(bgWorking.tone, 'working')
+  assert.equal(bgWorking.summary, 'Terminals · Working')
+
+  // 2. Member-level out-of-view exclusion: viewing the ONLY working terminal t1 -> calm (zero false alarm!)
+  const selfViewed = buildMobileNavAttention({
+    conversationIndicator: calmConv,
+    entries,
+    screens: [runnerScreen, monitorScreen],
+    pluginDocs: {
+      'ext:runner/summary': {
+        terminals: [{ id: 't1', statusTone: 'working', statusLabel: { en: 'Working', 'zh-CN': '工作中' } }],
+      },
+    },
+    viewedScreenTargets: [{ kind: 'screen', pluginId: 'ext:runner', screenId: 'workspace', params: { id: 't1' } }],
+    locale: 'en',
+    t: enT,
+  })
+  assert.deepEqual(selfViewed, { tone: null, summary: '' })
+
+  // 3. Viewing t1 while unviewed t2 is blocked -> hamburger STILL surfaces t2's blocked light!
+  const siblingBlocked = buildMobileNavAttention({
+    conversationIndicator: calmConv,
+    entries,
+    screens: [runnerScreen, monitorScreen],
+    pluginDocs: {
+      'ext:runner/summary': {
+        terminals: [
+          { id: 't1', statusTone: 'working', statusLabel: { en: 'Working', 'zh-CN': '工作中' } },
+          { id: 't2', statusTone: 'blocked', statusLabel: { en: 'Needs Attention', 'zh-CN': '待确认' } },
+        ],
+      },
+    },
+    viewedScreenTargets: [{ kind: 'screen', pluginId: 'ext:runner', screenId: 'workspace', params: { id: 't1' } }],
+    locale: 'en',
+    t: enT,
+  })
+  assert.equal(siblingBlocked.tone, 'blocked')
+  assert.equal(siblingBlocked.summary, 'Terminals · Needs Attention')
+
+  // 4. Viewing the directory overview (no id param) -> all items of that screen are in view, while background conversation still shows
+  const overviewViewed = buildMobileNavAttention({
+    conversationIndicator: workingConv,
+    entries,
+    screens: [runnerScreen, monitorScreen],
+    pluginDocs: {
+      'ext:runner/summary': {
+        terminals: [{ id: 't2', statusTone: 'failed', statusLabel: { en: 'Error', 'zh-CN': '错误' } }],
+      },
+    },
+    viewedScreenTargets: [{ kind: 'screen', pluginId: 'ext:runner', screenId: 'workspace' }],
+    locale: 'en',
+    t: enT,
+  })
+  assert.equal(overviewViewed.tone, 'working')
+  assert.ok(!overviewViewed.summary.includes('Terminals'))
+
+  // 5. Priority merge across conversation + itemStatus + single-page badge: failed > blocked > done > working
+  const mergedPriority = buildMobileNavAttention({
+    conversationIndicator: workingConv,
+    entries,
+    screens: [runnerScreen, monitorScreen],
+    pluginDocs: {
+      'ext:runner/summary': {
+        terminals: [{ id: 't1', statusTone: 'done', statusLabel: { en: 'Done', 'zh-CN': '已完成' } }],
+      },
+      'ext:monitor/alerts': { count: 1, tone: 'error', summary: '1 alert' },
+    },
+    viewedScreenTargets: [],
+    locale: 'en',
+    t: enT,
+  })
+  assert.equal(mergedPriority.tone, 'failed')
+  assert.ok(mergedPriority.summary.includes('Terminals · Done'))
+  assert.ok(mergedPriority.summary.includes('Monitor · 1 alert'))
+
+  // 6. Single-page screen viewed -> excluded; resting neutral tone -> ignored
+  const singlePageViewed = buildMobileNavAttention({
+    conversationIndicator: calmConv,
+    entries,
+    screens: [runnerScreen, monitorScreen],
+    pluginDocs: {
+      'ext:monitor/alerts': { count: 2, tone: 'error', summary: '2 alerts' },
+    },
+    viewedScreenTargets: [{ kind: 'screen', pluginId: 'ext:monitor', screenId: 'dashboard' }],
+    locale: 'en',
+    t: enT,
+  })
+  assert.deepEqual(singlePageViewed, { tone: null, summary: '' })
+})
+
+test('useMobileNavAttention loads itemStatus doc on demand without Sidebar mounted and keeps Activity Rail conversations icon unpolluted', { timeout: 60_000 }, async () => {
+  const docUrls: string[] = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    docUrls.push(String(input))
+    return new Response(
+      JSON.stringify({
+        key: 'ext:runner/summary',
+        value: {
+          attentionCount: 1,
+          attentionTone: 'warn',
+          hasWorking: false,
+          terminals: [{ id: 't1', statusTone: 'blocked', statusLabel: { en: 'Needs Attention', 'zh-CN': '待确认' } }],
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  }) as typeof fetch
+
+  const store = sidebarStore({
+    plugins: [{ id: 'ext:runner', name: 'Runner', version: '0.0.0', enabled: true, hooks: [], actions: [], tools: [] }],
+    conversations: [conv({ id: 1, title: 'Calm Chat', status: 'idle' })],
+    primaryTarget: { kind: 'conversation', conversationId: 1 },
+    uiContributions: [
+      {
+        pluginId: 'ext:runner',
+        surface: 'sidebar.item',
+        spec: {
+          id: 'runner',
+          label: { en: 'Terminals', 'zh-CN': '终端' },
+          icon: 'terminal',
+          target: 'screen:ext:runner/workspace',
+          quickEntry: true,
+          badge: { doc: 'summary', countField: 'attentionCount', toneField: 'attentionTone', dotField: 'hasWorking' },
+        },
+      },
+      {
+        pluginId: 'ext:runner',
+        surface: 'screen',
+        spec: {
+          id: 'workspace',
+          label: { en: 'Terminals', 'zh-CN': '终端' },
+          icon: 'terminal',
+          workspaceTabs: {
+            keyParams: ['id'],
+            requiredKeyParams: ['id'],
+            itemStatus: { doc: 'summary', itemsField: 'terminals', keyParam: 'id' },
+          },
+        },
+      },
+    ],
+    pluginDocs: {},
+  })
+
+  let latest: MobileNavAttentionIndicator = { tone: null, summary: '' }
+  function Probe() {
+    latest = useMobileNavAttention()
+    return e('div', { 'data-tone': latest.tone ?? '' }, latest.summary)
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  let root: Root | undefined
+  try {
+    await act(async () => {
+      root = createRoot(container)
+      root.render(e(HelmxExternalStoreContext.Provider, { value: store }, e(Probe)))
+    })
+    assert.deepEqual(docUrls, ['/api/plugins/ext%3Arunner/docs/summary'])
+    assert.equal(latest.tone, 'blocked')
+    assert.equal(latest.summary, 'Terminals · Needs Attention')
+
+    // Activity Rail Conversations space icon remains calm (zero cross-space pollution)
+    const sidebarHtml = renderSidebar(store)
+    assert.ok(!sidebarHtml.includes('rail-space-dot'), 'conversation space icon stays calm when only a plugin screen has attention')
+
+    // Disabling plugin zeroes mobile nav indicator immediately
+    await act(async () => {
+      store.updateLive((s) => ({ ...s, uiContributions: [], pluginDocs: {} }))
+    })
+    assert.deepEqual(latest, { tone: null, summary: '' })
+  } finally {
+    globalThis.fetch = originalFetch
+    await act(async () => {
+      root?.unmount()
+    })
+    container.remove()
+    store.dispose()
+  }
 })

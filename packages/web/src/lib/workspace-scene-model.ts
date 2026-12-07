@@ -587,7 +587,14 @@ export function hydrateWorkspaceTabsFromScene(
     const item: TabStripItem =
       catalog !== undefined
         ? {
-            ...buildWorkspaceTabItem(entry.key, catalog, entry.key === snapshot.activeKey, entry.label),
+            ...buildWorkspaceTabItem(
+              entry.key,
+              catalog,
+              entry.key === snapshot.activeKey,
+              entry.label,
+              undefined,
+              snapshot.activeKey,
+            ),
             fixed: false,
             preview: isPreview,
           }

@@ -432,7 +432,7 @@ export interface TerminalSummaryEntry extends WorkspaceTabStatusItem {
   statusLabel?: LocalizedText
 }
 
-export type TerminalAttentionTone = 'warn' | 'ok' | 'accent' | 'neutral'
+export type TerminalAttentionTone = 'error' | 'warn' | 'ok' | 'accent' | 'neutral'
 
 /**
  * Low-frequency global public doc driving Activity Rail badge, workspace tab

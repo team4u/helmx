@@ -65,8 +65,7 @@ import {
   type VersionBannerBus,
 } from './shell/version-banner-bus.js'
 import { versionDeferHint } from './shell/version-watch-model.js'
-import { useGlobalAttention } from './shell/use-attention-indicator.js'
-import { composeAttentionSummary } from './shell/attention-model.js'
+import { useMobileNavAttention } from './shell/use-attention-indicator.js'
 import { HubUpdateCard } from './shell/HubUpdateCard.js'
 import { HubUpgradedNotice } from './shell/HubUpgradedNotice.js'
 import { useMobileDrawerSwipe } from './shell/use-mobile-drawer-swipe.js'
@@ -357,9 +356,8 @@ function MobileNavToggleButton({
   onToggle: () => void
 }) {
   const { t } = useWebLocale()
-  const attention = useGlobalAttention()
-  const attentionSummary = composeAttentionSummary(attention.indicator, t)
-  const label = attentionSummary !== '' ? `${t('shell.nav.toggleNav')} · ${attentionSummary}` : t('shell.nav.toggleNav')
+  const navAttention = useMobileNavAttention()
+  const label = navAttention.summary !== '' ? `${t('shell.nav.toggleNav')} · ${navAttention.summary}` : t('shell.nav.toggleNav')
   return (
     <Button
       ref={toggleRef}
@@ -372,8 +370,8 @@ function MobileNavToggleButton({
       aria-controls={isDrawerViewport ? mobileSidebarId : undefined}
       onClick={onToggle}
     >
-      {attention.indicator.totalCount > 0 && attention.indicator.tone !== null ? (
-        <StatusLight tone={attention.indicator.tone} size="sm" decorative className="mobile-nav-dot" />
+      {navAttention.tone !== null ? (
+        <StatusLight tone={navAttention.tone} size="sm" decorative className="mobile-nav-dot" />
       ) : null}
     </Button>
   )

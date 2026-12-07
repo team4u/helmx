@@ -1644,20 +1644,23 @@ export function projectTerminalSummary(
   items: ReadonlyArray<TerminalSummarySourceItem>,
 ): TerminalSummaryDoc {
   let attentionCount = 0
+  let hasError = false
   let hasNeedsAttention = false
   let hasWorking = false
 
   const terminals: TerminalSummaryEntry[] = items.map((item) => {
-    if (item.signalKind === 'needs_attention') {
+    const statusLight = resolveSummaryStatusLight(item)
+    if (statusLight.statusTone === 'failed') {
+      hasError = true
+      attentionCount += 1
+    } else if (statusLight.statusTone === 'blocked') {
       hasNeedsAttention = true
       attentionCount += 1
-    } else if (item.unreadAttention) {
+    } else if (statusLight.statusTone === 'done') {
       attentionCount += 1
-    }
-    if (item.processState === 'running' && item.signalKind === 'working') {
+    } else if (statusLight.statusTone === 'working') {
       hasWorking = true
     }
-    const statusLight = resolveSummaryStatusLight(item)
     return {
       id: item.id,
       processState: item.processState,
@@ -1670,7 +1673,9 @@ export function projectTerminalSummary(
   })
 
   let attentionTone: TerminalAttentionTone = 'neutral'
-  if (hasNeedsAttention) {
+  if (hasError) {
+    attentionTone = 'error'
+  } else if (hasNeedsAttention) {
     attentionTone = 'warn'
   } else if (attentionCount > 0) {
     attentionTone = 'ok'

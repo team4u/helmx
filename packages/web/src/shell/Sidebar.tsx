@@ -16,7 +16,6 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import type { SidebarBadgeTone } from '@helmx/protocol/browser'
 import {
   Badge,
   Dialog,
@@ -30,7 +29,6 @@ import {
   Tooltip,
   useArrowItemNavigation,
   useIsomorphicLayoutEffect,
-  type StatusLightTone,
 } from '@helmx/ui'
 import {
   useAuthConnection,
@@ -63,6 +61,7 @@ import {
 import { readBrowserNotificationPermission } from '../lib/browser-notification.js'
 import { formatModShortcut } from './shortcuts-model.js'
 import {
+  SIDEBAR_BADGE_STATUS_TONE,
   composeSidebarBadgeLabel,
   extractRailQuickEntries,
   extractSidebarViews,
@@ -152,15 +151,6 @@ function SidebarPluginSlotMount({
   }, [effectiveClose])
 
   return <div ref={localRef} className="sidebar-plugin-slot" hidden={hidden} />
-}
-
-/** 将 sidebar.item 徽标语义 tone 映射为共享 StatusLightTone（零手写圆点样式）。 */
-const SIDEBAR_BADGE_STATUS_TONE: Record<SidebarBadgeTone, StatusLightTone> = {
-  error: 'failed',
-  warn: 'blocked',
-  accent: 'working',
-  ok: 'done',
-  neutral: 'idle',
 }
 
 /** 独立「视图」分组：screen: 导航项 + 无导航 target 的自定义客户端侧栏组件。 */

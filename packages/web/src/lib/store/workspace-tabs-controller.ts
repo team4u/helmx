@@ -31,6 +31,7 @@ import {
   subscribeStandbyDrafts,
 } from '../../conversation/standby-model.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
+import { collectViewedScreenTargets } from '../../shell/screen-status-model.js'
 import {
   activateWorkspaceTab,
   applyWorkspaceTabDynamicMeta,
@@ -429,6 +430,12 @@ export class StoreWorkspaceTabsController {
       this.pluginsLoaded = true
     }
     const locale = this.deps.getLocale()
+    const nav = this.deps.getNavSlice()
+    const viewedScreenTargets = collectViewedScreenTargets({
+      primaryTarget: nav.primaryTarget,
+      rightTarget: nav.rightOpen ? nav.rightTarget : null,
+      rightStage: nav.rightStage,
+    })
     return {
       conversations,
       conversationsLoaded: this.conversationsLoaded,
@@ -437,6 +444,7 @@ export class StoreWorkspaceTabsController {
       pluginsLoaded: this.pluginsLoaded,
       groupedUi: this.deps.getGroupedUi(),
       ...(this.deps.getPluginDocsMap !== undefined ? { pluginDocs: this.deps.getPluginDocsMap() } : {}),
+      ...(viewedScreenTargets.length > 0 ? { viewedScreenTargets } : {}),
       profiles,
       locale,
       t: createWebTranslator(locale),
@@ -636,7 +644,8 @@ export class StoreWorkspaceTabsController {
     const hasRelevantPluginDocChange =
       plan.pluginDocKeys.size > 0 &&
       (() => {
-        const watchedKeys = collectScreenItemStatusDocKeys(this.deps.getGroupedUi().screens)
+        const groupedUi = this.deps.getGroupedUi()
+        const watchedKeys = collectScreenItemStatusDocKeys(groupedUi.screens, groupedUi.sidebarItems)
         for (const docKey of plan.pluginDocKeys) {
           if (watchedKeys.has(docKey)) return true
         }
@@ -855,6 +864,7 @@ export class StoreWorkspaceTabsController {
           next.strip.tabs,
           catalog.groupedUi.screens,
           catalog.pluginDocs,
+          catalog.groupedUi.sidebarItems,
         )
       }
 

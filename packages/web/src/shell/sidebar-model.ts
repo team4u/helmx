@@ -11,11 +11,15 @@ import type {
   LocalizedText,
   Profile,
   ScreenSpec,
-  SidebarBadgeTone,
   SidebarItemBadgeSpec,
   SidebarItemSpec,
 } from '@helmx/protocol/browser'
-import { parseLocalizedText, resolveLocalizedText } from '@helmx/protocol/browser'
+import { resolveLocalizedText } from '@helmx/protocol/browser'
+import {
+  SIDEBAR_BADGE_STATUS_TONE,
+  resolveSidebarItemBadge,
+  type ResolvedSidebarBadge,
+} from './screen-status-model.js'
 import type { PluginActivityLike } from '../lib/live-state.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
 import { collectQuickEntryScreenKeys, isQuickEntryScreenTarget, matchesScreenEntryTarget } from '../lib/space-navigation.js'
@@ -392,61 +396,12 @@ export function extractSidebarViews(
 // 侧栏视图徽标（sidebar.item badge 声明）：纯解析函数，零 React 依赖
 // ---------------------------------------------------------------------------
 
-/** 徽标解析结果：count > 0 为计数徽标；dot 为静默灯点（无计数）；两者皆无即 null（零视觉噪音）。 */
-export interface ResolvedSidebarBadge {
-  count: number
-  tone: SidebarBadgeTone
-  dot: boolean
-  summary: string
-}
+export { SIDEBAR_BADGE_STATUS_TONE, resolveSidebarItemBadge, type ResolvedSidebarBadge }
 
 /** 徽标订阅的插件 doc 引用（去重后由宿主 Hook 经 ensurePluginDoc 按需加载）。 */
 export interface SidebarBadgeDocRef {
   pluginId: string
   doc: string
-}
-
-const SIDEBAR_BADGE_TONES: ReadonlySet<string> = new Set(['error', 'warn', 'accent', 'ok', 'neutral'])
-
-/** 安全读取 doc 顶层字段（非普通对象一律视为缺省，绝不解析数组/标量）。 */
-function readBadgeDocField(docValue: unknown, field: string): unknown {
-  if (docValue === null || typeof docValue !== 'object' || Array.isArray(docValue)) return undefined
-  return (docValue as Record<string, unknown>)[field]
-}
-
-/**
- * 解析单个 sidebar.item 徽标（声明 + 该插件 doc 当前值 -> 渲染事实）：
- * - count > 0：`{ count, tone: 有效 tone ?? 'warn', dot: false, summary }`；
- * - count 为 0/缺省且 dotField 声明且 doc[dotField] === true：静默灯点
- *   `{ count: 0, tone: 有效 tone ?? 'accent', dot: true, summary }`；
- * - 其余一律 null——无信号即无视觉残留（含 doc 未加载/插件停用后贡献消失）。
- * - summary：doc[summaryField] 为 LocalizedText 或非空字符串时按 locale 解析。
- */
-export function resolveSidebarItemBadge(
-  badge: SidebarItemBadgeSpec,
-  docValue: unknown,
-  locale: HelmxLocale,
-): ResolvedSidebarBadge | null {
-  const rawCount = readBadgeDocField(docValue, badge.countField)
-  const count = typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0
-  const rawTone = badge.toneField !== undefined ? readBadgeDocField(docValue, badge.toneField) : undefined
-  const tone = typeof rawTone === 'string' && SIDEBAR_BADGE_TONES.has(rawTone) ? (rawTone as SidebarBadgeTone) : undefined
-  let summary = ''
-  if (badge.summaryField !== undefined) {
-    const rawSummary = readBadgeDocField(docValue, badge.summaryField)
-    if (typeof rawSummary === 'string' && rawSummary.trim() !== '') {
-      summary = rawSummary.trim()
-    } else if (parseLocalizedText(rawSummary) !== undefined) {
-      summary = resolveLocalizedText(rawSummary as LocalizedText, locale).trim()
-    }
-  }
-  if (count > 0) {
-    return { count, tone: tone ?? 'warn', dot: false, summary }
-  }
-  if (badge.dotField !== undefined && readBadgeDocField(docValue, badge.dotField) === true) {
-    return { count: 0, tone: tone ?? 'accent', dot: true, summary }
-  }
-  return null
 }
 
 /**

@@ -8,12 +8,15 @@
  * Activity Rail 对话空间圆点、移动端汉堡按钮圆点、侧栏工作集与会话总览页共用本 Hook 的同源输出。
  */
 import { useEffect, useMemo } from 'react'
+import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   useActiveModal,
   useAuthConnection,
   useConversationBackgroundSlice,
   useConversations,
+  useGroupedUi,
   useLocationTargets,
+  usePluginDocsSubset,
   usePlugins,
   useProfilesSlice,
   useRightStage,
@@ -22,9 +25,15 @@ import {
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 import {
   buildAttentionModel,
+  buildMobileNavAttention,
+  collectMobileNavAttentionDocs,
   collectViewedConversationIds,
   type GlobalAttentionIndicator,
+  type MobileNavAttentionIndicator,
+  type MobileNavScreenEntry,
 } from './attention-model.js'
+import { collectViewedScreenTargets } from './screen-status-model.js'
+import { extractRailQuickEntries, extractSidebarViews } from './sidebar-model.js'
 
 export interface GlobalAttentionValue {
   /** 入口视野外态势指示（按成员级排除正在查看的会话；灯色按 `STATUS_LIGHT_PRIORITY`：需处理 failed > blocked > 有新结果 done > 运行中 working > background）。 */
@@ -65,4 +74,85 @@ export function useGlobalAttention(): GlobalAttentionValue {
     [conversations, background, profiles, plugins, viewedConversationIds],
   )
   return { indicator, background, viewedConversationIds }
+}
+
+/**
+ * 移动端折叠汉堡按钮全态势 Hook：
+ * 在 `useGlobalAttention()`（会话视野外态势）之上，叠加所有声明了 `workspaceTabs.itemStatus`
+ * 或 `sidebar.item` `badge` 的插件侧栏入口视野外状态，并自洽按需加载对应 public doc
+ * （不依赖移动端侧栏抽屉展开；Activity Rail 对话空间按钮仍继续消费纯粹的 `useGlobalAttention()`）。
+ */
+export function useMobileNavAttention(): MobileNavAttentionIndicator {
+  const { authenticated } = useAuthConnection()
+  const { primaryTarget, rightTarget } = useLocationTargets()
+  const rightStage = useRightStage()
+  const groupedUi = useGroupedUi()
+  const conversations = useConversations()
+  const { ensurePluginDoc } = useStoreActions()
+  const { locale, t } = useWebLocale()
+  const { indicator: conversationIndicator } = useGlobalAttention()
+
+  const entries = useMemo<MobileNavScreenEntry[]>(() => {
+    const quickEntries = extractRailQuickEntries(
+      groupedUi.sidebarItems,
+      groupedUi.screens,
+      conversations,
+      locale,
+    )
+    const viewEntries = extractSidebarViews(
+      groupedUi.sidebarItems,
+      conversations,
+      locale,
+      groupedUi.screens,
+    )
+    const result: MobileNavScreenEntry[] = []
+    for (const item of [...quickEntries, ...viewEntries]) {
+      if (item.target.kind !== 'screen') continue
+      result.push({
+        pluginId: item.pluginId,
+        label: item.label,
+        target: item.target,
+        ...(item.badge !== undefined ? { badge: item.badge } : {}),
+      })
+    }
+    return result
+  }, [groupedUi.sidebarItems, groupedUi.screens, conversations, locale])
+
+  const docRefs = useMemo(
+    () => collectMobileNavAttentionDocs(entries, groupedUi.screens),
+    [entries, groupedUi.screens],
+  )
+  const docKeys = useMemo(
+    () => docRefs.map((ref) => `${ref.pluginId}/${ref.doc}`),
+    [docRefs],
+  )
+  const pluginDocs = usePluginDocsSubset(docKeys)
+
+  useEffect(() => {
+    if (!authenticated) return
+    for (const ref of docRefs) {
+      if (!Object.hasOwn(pluginDocs, `${ref.pluginId}/${ref.doc}`)) {
+        void ensurePluginDoc(ref.pluginId, ref.doc)
+      }
+    }
+  }, [docRefs, pluginDocs, authenticated, ensurePluginDoc])
+
+  const viewedScreenTargets = useMemo(
+    () => collectViewedScreenTargets({ primaryTarget, rightTarget, rightStage }),
+    [primaryTarget, rightTarget, rightStage],
+  )
+
+  return useMemo(
+    () =>
+      buildMobileNavAttention({
+        conversationIndicator,
+        entries,
+        screens: groupedUi.screens,
+        pluginDocs,
+        viewedScreenTargets,
+        locale,
+        t,
+      }),
+    [conversationIndicator, entries, groupedUi.screens, pluginDocs, viewedScreenTargets, locale, t],
+  )
 }

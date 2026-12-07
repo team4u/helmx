@@ -1271,8 +1271,9 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
       { id: 't4', processState: 'offline', signalKind: 'unknown', unreadAttention: false, attachedClients: 0 },
       { id: 't5', processState: 'error', signalKind: 'unknown', unreadAttention: false, attachedClients: 0 },
     ])
-    assert.equal(s1.attentionCount, 1)
-    assert.equal(s1.attentionTone, 'warn')
+    // t1 (blocked) + t5 (failed) both count toward attention; failed outranks blocked -> 'error'
+    assert.equal(s1.attentionCount, 2)
+    assert.equal(s1.attentionTone, 'error')
     assert.equal(s1.hasWorking, true)
     assert.deepEqual(Object.keys(s1).sort(), ['attentionCount', 'attentionTone', 'hasWorking', 'terminals'])
     assert.deepEqual(Object.keys(s1.terminals[0]!).sort(), [
@@ -1291,20 +1292,38 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     assert.equal(s1.terminals[3]!.statusTone, 'idle')
     assert.equal(s1.terminals[4]!.statusTone, 'failed')
 
-    // Unread exit / idle without needs_attention -> ok tone + done/failed statusTone
+    // Needs attention without any failed terminal -> 'warn'
+    const s1Warn = projectTerminalSummary([
+      { id: 't1', processState: 'running', signalKind: 'needs_attention', unreadAttention: false, attachedClients: 1 },
+      { id: 't2', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 },
+    ])
+    assert.equal(s1Warn.attentionCount, 1)
+    assert.equal(s1Warn.attentionTone, 'warn')
+    assert.equal(s1Warn.hasWorking, true)
+
+    // Unread non-zero exit -> 'error' tone (single source of truth with failed statusTone)
     const s2 = projectTerminalSummary([
       { id: 't1', processState: 'exited', signalKind: 'unknown', unreadAttention: true, attachedClients: 0, exitCode: 0 },
       { id: 't2', processState: 'exited', signalKind: 'unknown', unreadAttention: false, attachedClients: 0, exitCode: 0 },
       { id: 't3', processState: 'exited', signalKind: 'unknown', unreadAttention: true, attachedClients: 0, exitCode: 1 },
     ])
     assert.equal(s2.attentionCount, 2)
-    assert.equal(s2.attentionTone, 'ok')
+    assert.equal(s2.attentionTone, 'error')
     assert.equal(s2.hasWorking, false)
     assert.equal(s2.terminals[0]!.statusTone, 'done')
     assert.equal(s2.terminals[1]!.statusTone, null)
     assert.equal(s2.terminals[2]!.statusTone, 'failed')
 
-    // Only working -> attentionCount 0, hasWorking true
+    // Unread zero exit / idle without failed or blocked -> 'ok' tone
+    const s2Ok = projectTerminalSummary([
+      { id: 't1', processState: 'exited', signalKind: 'unknown', unreadAttention: true, attachedClients: 0, exitCode: 0 },
+      { id: 't2', processState: 'exited', signalKind: 'unknown', unreadAttention: false, attachedClients: 0, exitCode: 1 },
+    ])
+    assert.equal(s2Ok.attentionCount, 1)
+    assert.equal(s2Ok.attentionTone, 'ok')
+    assert.equal(s2Ok.hasWorking, false)
+
+    // Only working or starting -> attentionCount 0, hasWorking true, 'accent' tone
     const s3 = projectTerminalSummary([
       { id: 't1', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 },
     ])
@@ -1312,6 +1331,22 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     assert.equal(s3.attentionTone, 'accent')
     assert.equal(s3.hasWorking, true)
     assert.equal(s3.terminals[0]!.statusTone, 'working')
+
+    const s3Starting = projectTerminalSummary([
+      { id: 't1', processState: 'starting', signalKind: 'unknown', unreadAttention: false, attachedClients: 0 },
+    ])
+    assert.equal(s3Starting.attentionCount, 0)
+    assert.equal(s3Starting.attentionTone, 'accent')
+    assert.equal(s3Starting.hasWorking, true)
+    assert.equal(s3Starting.terminals[0]!.statusTone, 'working')
+
+    // Only offline / idle -> calm neutral
+    const s4Offline = projectTerminalSummary([
+      { id: 't1', processState: 'offline', signalKind: 'unknown', unreadAttention: false, attachedClients: 0 },
+    ])
+    assert.equal(s4Offline.attentionCount, 0)
+    assert.equal(s4Offline.attentionTone, 'neutral')
+    assert.equal(s4Offline.hasWorking, false)
 
     assert.equal(areTerminalSummariesEqual(s1, structuredClone(s1)), true)
     assert.equal(areTerminalSummariesEqual(s1, s2), false)
