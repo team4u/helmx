@@ -363,7 +363,7 @@ async function canonicalizeLocalPath(targetPath: string): Promise<string> {
   }
 }
 
-function createHostTerminalPipeProvider(ctx: HelmxPluginContext): TerminalPipeProvider {
+export function createHostTerminalPipeProvider(ctx: HelmxPluginContext): TerminalPipeProvider {
   const getNodeInfo = (nodeId: string): TerminalNodeDescriptor | undefined => {
     const listed = ctx.host.nodeIpc.listNodes?.()
     if (listed !== undefined) {
@@ -420,14 +420,19 @@ function createHostTerminalPipeProvider(ctx: HelmxPluginContext): TerminalPipePr
       })
     } catch (err) {
       if (err instanceof HelmxError) {
-        // Propagate node connectivity, draining, capability, and validation errors honestly.
+        // Propagate node connectivity, draining, capability, validation, and pipe transport errors honestly.
         if (
           err.code === 'node_offline' ||
           err.code === 'node_draining' ||
           err.code === 'node_capability_unsupported' ||
           err.code === 'not_found' ||
           err.code === 'validation_error' ||
-          err.code === 'not_supported'
+          err.code === 'not_supported' ||
+          err.code === 'node_pipe_timeout' ||
+          err.code === 'node_pipe_open_failed' ||
+          err.code === 'node_pipe_closed' ||
+          err.code === 'node_pipe_protocol_error' ||
+          err.code === 'aborted'
         ) {
           throw err
         }
@@ -459,6 +464,32 @@ function createHostTerminalPipeProvider(ctx: HelmxPluginContext): TerminalPipePr
       }
     })
 
+    const waitForStreamEnd = (
+      stream: NodeJS.ReadableStream & { readableEnded?: boolean; destroyed?: boolean },
+    ): Promise<void> => {
+      if (stream.readableEnded || stream.destroyed) return Promise.resolve()
+      return new Promise<void>((resolve) => {
+        let settled = false
+        const done = (): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(drainTimer)
+          stream.removeListener('end', done)
+          stream.removeListener('close', done)
+          stream.removeListener('error', done)
+          resolve()
+        }
+        const drainTimer = setTimeout(done, 1_000)
+        drainTimer.unref?.()
+        stream.once('end', done)
+        stream.once('close', done)
+        stream.once('error', done)
+      })
+    }
+
+    const stdoutDone = waitForStreamEnd(pipe.stdout)
+    const stderrDone = waitForStreamEnd(pipe.stderr)
+
     // Close stdin immediately for one-shot commands so processes waiting on EOF complete promptly.
     try {
       pipe.stdin.end()
@@ -481,6 +512,9 @@ function createHostTerminalPipeProvider(ctx: HelmxPluginContext): TerminalPipePr
     try {
       const exit = await pipe.exited
       clearTimeout(timer)
+      if (!timedOut) {
+        await Promise.all([stdoutDone, stderrDone])
+      }
       const stdout = Buffer.concat(stdoutChunks).toString('utf8')
       const stderr = Buffer.concat(stderrChunks).toString('utf8')
       return {

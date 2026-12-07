@@ -7,7 +7,7 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './terminal.css'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { NodeDetailSlotProps } from '@helmx/protocol/browser'
 import {
   Badge,
@@ -80,29 +80,45 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
   const [probing, setProbing] = useState(false)
   const [probe, setProbe] = useState<TerminalProbeNodeResult | null>(null)
   const [probeError, setProbeError] = useState<string | null>(null)
+  const probeReqSeqRef = useRef(0)
 
-  const runProbe = useCallback(async (): Promise<void> => {
-    if (!props.isOnline) {
-      setProbe(null)
+  const runProbe = useCallback(
+    async (refresh = false): Promise<void> => {
+      const seq = ++probeReqSeqRef.current
+      if (!props.isOnline) {
+        setProbe(null)
+        setProbeError(null)
+        setProbing(false)
+        return
+      }
+      setProbing(true)
       setProbeError(null)
-      return
-    }
-    setProbing(true)
-    setProbeError(null)
-    try {
-      const raw = await ctx.callAction('probe_node', { nodeId: props.nodeId })
-      setProbe(parseProbeNodeResult(props.nodeId, raw))
-    } catch (err) {
-      setProbe(null)
-      setProbeError(formatErrorMessage(err))
-    } finally {
-      setProbing(false)
-    }
-  }, [ctx, props.nodeId, props.isOnline])
+      try {
+        const raw = await ctx.callAction('probe_node', {
+          nodeId: props.nodeId,
+          ...(refresh ? { refresh: true } : {}),
+        })
+        if (seq !== probeReqSeqRef.current) return
+        setProbe(parseProbeNodeResult(props.nodeId, raw))
+      } catch (err) {
+        if (seq !== probeReqSeqRef.current) return
+        setProbe(null)
+        setProbeError(formatErrorMessage(err))
+      } finally {
+        if (seq === probeReqSeqRef.current) {
+          setProbing(false)
+        }
+      }
+    },
+    [ctx, props.nodeId, props.isOnline],
+  )
 
   useEffect(() => {
-    if (props.isNew) return
-    void runProbe()
+    if (props.isNew) {
+      probeReqSeqRef.current += 1
+      return
+    }
+    void runProbe(false)
   }, [props.isNew, runProbe])
 
   const nodeTerminals = useMemo(() => {
@@ -137,7 +153,7 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
             icon="refresh-cw"
             label={t(TERMINAL_COPY.reprobe)}
             disabled={!props.isOnline || probing}
-            onClick={() => void runProbe()}
+            onClick={() => void runProbe(true)}
           />
           <Button
             variant="secondary"

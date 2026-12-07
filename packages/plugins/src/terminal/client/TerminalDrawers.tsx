@@ -130,6 +130,8 @@ export function CreateTerminalDrawer({
   )
 
   const prevOpenRef = useRef(false)
+  const openingTargetNodeRef = useRef<string | null>(null)
+  const probeReqSeqRef = useRef(0)
   const modelsReqSeqRef = useRef(0)
   const userTouchedModelRef = useRef(false)
 
@@ -148,6 +150,7 @@ export function CreateTerminalDrawer({
     prevOpenRef.current = open
     if (!justOpened) return
     const firstPreset = presets[0]
+    openingTargetNodeRef.current = defaultNodeId
     setNodeId(defaultNodeId)
     setCwd(initialCwd ?? '')
     setTitle('')
@@ -158,6 +161,8 @@ export function CreateTerminalDrawer({
     setCustomModel('')
     setModelFilter('')
     setModelsResult(null)
+    setProbeResult(null)
+    setProbeError(null)
     userTouchedModelRef.current = false
   }, [open, defaultNodeId, initialCwd, presets])
 
@@ -217,6 +222,7 @@ export function CreateTerminalDrawer({
   const runProbe = useCallback(
     async (targetNodeId: string, force = false): Promise<void> => {
       if (!targetNodeId) return
+      const seq = ++probeReqSeqRef.current
       if (!force) {
         const cached = nodeProbeCache.get(targetNodeId)
         if (cached && cached.expiresAt > Date.now()) {
@@ -227,27 +233,50 @@ export function CreateTerminalDrawer({
         }
       }
       setProbing(true)
+      setProbeResult(null)
       setProbeError(null)
       try {
-        const raw = await ctx.callAction('probe_node', { nodeId: targetNodeId })
-        const parsed = parseProbeNodeResult(targetNodeId, raw)
-        nodeProbeCache.set(targetNodeId, {
-          result: parsed,
-          expiresAt: Date.now() + PROBE_CACHE_TTL_MS,
+        const raw = await ctx.callAction('probe_node', {
+          nodeId: targetNodeId,
+          ...(force ? { refresh: true } : {}),
         })
+        if (seq !== probeReqSeqRef.current) return
+        const parsed = parseProbeNodeResult(targetNodeId, raw)
+        // Only cache positive tmux probes so transient failures or freshly installed tmux
+        // never stay pinned behind the 30s client cache.
+        if (parsed.supported && parsed.tmuxAvailable) {
+          nodeProbeCache.set(targetNodeId, {
+            result: parsed,
+            expiresAt: Date.now() + PROBE_CACHE_TTL_MS,
+          })
+        } else {
+          nodeProbeCache.delete(targetNodeId)
+        }
         setProbeResult(parsed)
       } catch (err) {
+        if (seq !== probeReqSeqRef.current) return
         setProbeResult(null)
         setProbeError(formatErrorMessage(err))
       } finally {
-        setProbing(false)
+        if (seq === probeReqSeqRef.current) {
+          setProbing(false)
+        }
       }
     },
     [ctx],
   )
 
   useEffect(() => {
-    if (!open || !nodeId) return
+    if (!open || !nodeId) {
+      openingTargetNodeRef.current = null
+      probeReqSeqRef.current += 1
+      setProbing(false)
+      return
+    }
+    if (openingTargetNodeRef.current !== null) {
+      if (nodeId !== openingTargetNodeRef.current) return
+      openingTargetNodeRef.current = null
+    }
     void runProbe(nodeId)
   }, [open, nodeId, runProbe])
 
@@ -436,7 +465,19 @@ export function CreateTerminalDrawer({
             <LoadingState label={t(TERMINAL_COPY.probingNode)} />
           ) : probeError !== null ? (
             <Callout tone="warn">
-              <span>{probeError}</span>
+              <Stack gap="xs">
+                <span>{probeError}</span>
+                <div>
+                  <Button
+                    variant="inline"
+                    size="xs"
+                    icon="refresh-cw"
+                    onClick={() => void runProbe(nodeId, true)}
+                  >
+                    {t(TERMINAL_COPY.reprobe)}
+                  </Button>
+                </div>
+              </Stack>
             </Callout>
           ) : nodeBlocked ? (
             <Callout tone="err" title={t(TERMINAL_COPY.tmuxUnavailable)}>
@@ -445,6 +486,16 @@ export function CreateTerminalDrawer({
                 {probeResult?.installHint ? (
                   <span className="mono">{probeResult.installHint}</span>
                 ) : null}
+                <div>
+                  <Button
+                    variant="inline"
+                    size="xs"
+                    icon="refresh-cw"
+                    onClick={() => void runProbe(nodeId, true)}
+                  >
+                    {t(TERMINAL_COPY.reprobe)}
+                  </Button>
+                </div>
               </Stack>
             </Callout>
           ) : probeResult !== null ? (

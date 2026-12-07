@@ -690,6 +690,15 @@ export function createUnsupportedWin32Capabilities(probedAt = Date.now()): NodeT
   }
 }
 
+export function hasProbeOutputMarker(stdout: string): boolean {
+  for (const line of stdout.split(/\r?\n/)) {
+    if (line === 'TMUX_FOUND=1' || line === 'TMUX_FOUND=0') {
+      return true
+    }
+  }
+  return false
+}
+
 export function parseProbeOutput(
   stdout: string,
   platform: string,
