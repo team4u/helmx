@@ -79,7 +79,8 @@ test('SearchBox SSR: toolbar variant renders search-box-toolbar and standard sea
       clearButtonClassName: 'btn btn-ghost btn-icon-xs sidebar-search-clear',
     }),
   )
-  assert.ok(custom.includes('class="sidebar-search"'))
+  // Default variant keeps its `.search-box` container; className is appended (never replaces it).
+  assert.ok(custom.includes('class="search-box sidebar-search"'))
   assert.ok(custom.includes('sidebar-search-input'))
   assert.ok(custom.includes('sidebar-search-clear'))
 

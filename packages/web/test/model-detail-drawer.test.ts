@@ -166,6 +166,10 @@ test('ModelDetailDrawer: bulk toggles narrow to matches under a filter term and 
   // Type the filter term gpt: buttons switch to match semantics with a count
   const filterInput = container.querySelector('input[aria-label="Filter models"]') as HTMLInputElement
   assert.ok(filterInput)
+  assert.ok(
+    filterInput.closest('.model-chips-toolbar > .search-box') !== null,
+    'the models filter input must live inside the unified SearchBox container within the chips toolbar',
+  )
   await act(async () => {
     typeIntoInput(filterInput, 'gpt')
   })

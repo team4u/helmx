@@ -390,6 +390,15 @@ test('SearchBox SSR: surface="default|subtle|frameless" maps cleanly and compose
     e(SearchBox, { value: '', onChange: () => {}, surface: 'frameless', className: 'palette-search-box' }),
   )
   assert.ok(framelessHtml.includes('class="search-box search-box-frameless palette-search-box"'))
+
+  // Default variant (no surface): className composes on top of the container class.
+  const layoutHtml = renderToString(
+    e(SearchBox, { value: '', onChange: () => {}, size: 'sm', className: 'flex-1' }),
+  )
+  assert.ok(
+    layoutHtml.includes('class="search-box flex-1 search-box-sm"'),
+    'default variant must append className after the container class, never replace it',
+  )
 })
 
 test('MultiSelect DOM: internal search uses SearchBox(size="sm", surface="subtle") and filters + clears options', { timeout: 60_000 }, async () => {

@@ -63,7 +63,10 @@ export interface SearchBoxProps {
   ariaLabel?: string
   /** title + aria-label of the single clear button (defaults to the shared UI locale). */
   clearLabel?: string
-  /** Container class: extends `variant="toolbar"`, or overrides the default `.search-box` container. */
+  /**
+   * Container class: always appended after the variant container class (`.search-box` /
+   * `.search-box-toolbar`); use it for layout tokens such as `flex-1`.
+   */
   className?: string
   /** Extra classes for the inner input (e.g. sidebar-search-input). */
   inputClassName?: string
@@ -133,13 +136,12 @@ export function SearchBox(props: SearchBoxProps): ReactNode {
 
   const resolvedSurface: SearchBoxSurface = surface ?? 'default'
   const surfaceClass = SURFACE_CLASS[resolvedSurface]
-  const baseContainerClass =
-    variant === 'toolbar' || surface !== undefined
-      ? mergeClassTokens(
-          mergeClassTokens(VARIANT_CONTAINER_CLASS[variant], surfaceClass),
-          className,
-        )
-      : (className ?? VARIANT_CONTAINER_CLASS[variant])
+  // `className` is always merged, never substituted: a layout-only token such as
+  // `flex-1` must not drop the container class and degrade the box to a bare <input>.
+  const baseContainerClass = mergeClassTokens(
+    mergeClassTokens(VARIANT_CONTAINER_CLASS[variant], surfaceClass),
+    className,
+  )
   const containerClass =
     size === 'sm' ? mergeClassTokens(baseContainerClass, 'search-box-sm') : baseContainerClass
   const clearClass = clearButtonClassName ?? DEFAULT_CLEAR_BUTTON_CLASS
