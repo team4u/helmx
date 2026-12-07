@@ -17,6 +17,7 @@ import {
   PopoverHeader,
   PopoverTrigger,
   StatusLight,
+  ToggleChip,
 } from '@helmx/ui'
 import {
   usePluginContext,
@@ -597,15 +598,16 @@ function receiptsRow(
           ? ` · ${t(OUTCOME_COPY[item.outcome])}${driftMarker}`
           : driftMarker
     return (
-      <Button
+      <ToggleChip
         key={item.seq}
-        variant={isSelected ? 'secondary' : 'ghost'}
         size="xs"
-        aria-pressed={isSelected}
+        mono
+        selected={isSelected}
+        className="tabular-nums"
         onClick={() => onSelect(item.seq)}
       >
-        <span className="mono tabular-nums">#{item.seq}{itemSuffix}</span>
-      </Button>
+        {`#${item.seq}${itemSuffix}`}
+      </ToggleChip>
     )
   })
 }

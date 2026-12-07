@@ -104,12 +104,6 @@
   white-space: nowrap;
 }
 
-.tiers-starter-chips-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px;
-}
-
 .tiers-desc-field .helmx-field-label {
   flex: 1;
 }

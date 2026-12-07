@@ -8,11 +8,12 @@ import {
   DetailDrawer,
   EmptyState,
   Field,
-  HelmxIcon,
   Input,
   KvGrid,
   MonoId,
   Stack,
+  ToggleChip,
+  ToggleChipGroup,
 } from '@helmx/ui'
 import { PluginSlot } from '@helmx/plugin-client'
 import { nodesApi } from '../lib/api.js'
@@ -725,15 +726,14 @@ export function NodeDetailDrawer({
                         </span>
                       )}
                     </div>
-                    <div className="node-endpoint-chips" role="group" aria-label={t('nodes.drawer.hubUrlLabel')}>
+                    <ToggleChipGroup label={t('nodes.drawer.hubUrlLabel')}>
                       {(showMoreEndpoints ? resolvedEndpoints.all : resolvedEndpoints.primary).map((opt) => {
                         const selected = !customMode && activeEndpointUrl === opt.url
                         return (
-                          <button
+                          <ToggleChip
                             key={opt.url}
-                            type="button"
-                            className={`node-endpoint-chip${selected ? ' is-active' : ''}`}
-                            aria-pressed={selected}
+                            size="sm"
+                            selected={selected}
                             onClick={() => {
                               setCustomMode(false)
                               setSelectedEndpointUrl(opt.url)
@@ -743,28 +743,26 @@ export function NodeDetailDrawer({
                             <span className="node-endpoint-chip-tag">
                               {formatHubEndpointTag(opt, t)}
                             </span>
-                          </button>
+                          </ToggleChip>
                         )
                       })}
                       {resolvedEndpoints.more.length > 0 && (
-                        <button
-                          type="button"
-                          className="node-endpoint-chip"
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          icon={showMoreEndpoints ? 'chevron-up' : 'chevron-down'}
                           aria-expanded={showMoreEndpoints}
                           onClick={() => setShowMoreEndpoints((v) => !v)}
                         >
-                          <HelmxIcon name={showMoreEndpoints ? 'chevron-up' : 'chevron-down'} size={12} />
-                          <span>
-                            {showMoreEndpoints
-                              ? t('nodes.drawer.lessEndpoints')
-                              : t('nodes.drawer.moreEndpoints', { count: resolvedEndpoints.more.length })}
-                          </span>
-                        </button>
+                          {showMoreEndpoints
+                            ? t('nodes.drawer.lessEndpoints')
+                            : t('nodes.drawer.moreEndpoints', { count: resolvedEndpoints.more.length })}
+                        </Button>
                       )}
-                      <button
-                        type="button"
-                        className={`node-endpoint-chip${customMode ? ' is-active' : ''}`}
-                        aria-pressed={customMode}
+                      <ToggleChip
+                        size="sm"
+                        icon="edit"
+                        selected={customMode}
                         onClick={() => {
                           if (!customMode) {
                             setCustomHubUrl((prev) => prev || activeEndpointUrl)
@@ -774,10 +772,9 @@ export function NodeDetailDrawer({
                           }
                         }}
                       >
-                        <HelmxIcon name="edit" size={12} />
-                        <span>{t('nodes.drawer.customEndpoint')}</span>
-                      </button>
-                    </div>
+                        {t('nodes.drawer.customEndpoint')}
+                      </ToggleChip>
+                    </ToggleChipGroup>
                     {customMode && (
                       <Input
                         mono

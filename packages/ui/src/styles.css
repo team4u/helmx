@@ -5,6 +5,7 @@
 
 @import './primitives/Button.css' layer(ui-primitives);
 @import './primitives/Badge.css' layer(ui-primitives);
+@import './primitives/ToggleChip.css' layer(ui-primitives);
 @import './primitives/Kbd.css' layer(ui-primitives);
 @import './primitives/StatusLight.css' layer(ui-primitives);
 @import './primitives/TimelineRow.css' layer(ui-primitives);

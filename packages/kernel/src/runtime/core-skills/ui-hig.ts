@@ -34,9 +34,9 @@ All interactive controls share three locked height tiers defined in \`tokens.css
 
 | Tier | Height Token | Radius Token | Font / Icon | Primary Placement | Exact Height-Parity Controls |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **\`md\`** | \`--control-h-md: 32px\` | \`--control-radius-md\` (\`--radius-sm\`, 7px) | \`--control-font-md: 13px\` / 14px | Drawer and modal form fields, standalone input rows, dialog footers | \`Button\`, \`IconButton\`, \`Input\`, \`Select\`, \`MultiSelect\`, \`SearchBox\`, \`SegmentedControl\`, \`ModelPickerControl(variant="field")\`, \`DirectoryInput\` |
+| **\`md\`** | \`--control-h-md: 32px\` | \`--control-radius-md\` (\`--radius-sm\`, 7px) | \`--control-font-md: 13px\` / 14px | Drawer and modal form fields, standalone input rows, dialog footers | \`Button\`, \`IconButton\`, \`Input\`, \`Select\`, \`MultiSelect\`, \`SearchBox\`, \`SegmentedControl\`, \`ToggleChip\`, \`ModelPickerControl(variant="field")\`, \`DirectoryInput\` |
 | **\`sm\`** | \`--control-h-sm: 28px\` | \`--control-radius-sm\` (\`--radius-xs\`, 5px) | \`--control-font-sm: 12px\` / 13px | **Topbar actions, \`ScreenToolbar\`, narrow panels, list/card inline controls** | All controls above + \`Tabs(variant="pills")\` (radius \`999px\`) |
-| **\`xs\`** | \`--control-h-xs: 22px\` | \`--control-radius-xs\` (\`--radius-xs\`, 5px) | \`--control-font-xs: 11px\` / 12px | List/table trailing micro-buttons, \`SelectCard\` single-line footer actions, composer toolbar pills, tool trace actions | \`Button\`, \`IconButton\`, \`.helmx-toolbar-pill\` (\`Badge\` is a fixed \`20px\` sharp \`5px\` tag; \`Kbd\` is \`20px\` \`md\` / \`18px\` \`sm\`) |
+| **\`xs\`** | \`--control-h-xs: 22px\` | \`--control-radius-xs\` (\`--radius-xs\`, 5px) | \`--control-font-xs: 11px\` / 12px | List/table trailing micro-buttons, \`SelectCard\` single-line footer actions, composer toolbar pills, tool trace actions | \`Button\`, \`IconButton\`, \`ToggleChip\`, \`.helmx-toolbar-pill\` (\`Badge\` is a fixed \`20px\` sharp \`5px\` tag; \`Kbd\` is \`20px\` \`md\` / \`18px\` \`sm\`) |
 
 ## 3. Base Controls Contract
 
@@ -80,6 +80,7 @@ Choose the selector strictly by physical placement and cardinality. \`TabsVarian
 | **Multi-filter status/category bars with live counts** | \`Tabs(variant="pills", size="sm")\` + \`<TabCount>\` (or \`Tabs.Count\`) | Uses borderless soft \`--bg-muted\` active fill + inline \`tabular-nums\` count; never nest bordered \`<Badge>\` inside triggers. |
 | **5+ options or dynamic resources (nodes, profiles, scopes)** | Radix \`Select\` / \`MultiSelect\` (\`searchable\` for long lists) | **Native \`<select>\` is strictly forbidden repo-wide.** |
 | **Boolean state** | \`Switch\` (immediate effect) or \`Checkbox\` (deferred submit / batch selection) | Pair with \`<Field htmlFor={false}>\` when rendering a self-labeled control or multi-control group. |
+| **Inline multi-select / single-select tag chips** (model routing catalogs, endpoint/preset/keybar pools, recent dirs) | \`ToggleChip\` + \`ToggleChipGroup\` (\`size="sm\\|xs\\|md"\`, \`mono\`, optional semantic \`icon\`) | Selection is expressed purely via accent highlight (\`--accent\` border/text + \`--accent-bg\` fill, \`font-weight: 500\`) — **never render redundant checkmarks or \`+\` icons**, and keep semantic leading icons unchanged when selected. Auto-binds \`aria-checked\` when \`role="checkbox\\|radio\\|switch"\`, otherwise \`aria-pressed\`. |
 
 ### Overlays, Modals, Shortcuts, Composer Pills, and Empty / Loading States
 

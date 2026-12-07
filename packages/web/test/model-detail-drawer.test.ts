@@ -343,8 +343,9 @@ test('ModelDetailDrawer SSR: thinking and context-window tags render adjacently 
   // thinking first, window after
   assert.match(
     html,
-    />Thinking models<\/span><\/span><span class="badge badge-neutral mi-effort mchip-tag mtell"><span>200k context<\/span><\/span>/,
+    />Thinking models<\/span><\/span><span class="badge badge-neutral"><span>200k context<\/span><\/span>/,
   )
+  assert.doesNotMatch(html, /mchip-check/, 'model toggle chips must never render checkmark boxes')
   assert.ok(html.indexOf('Thinking models') < html.indexOf('200k context'), 'the thinking tag must precede the window tag')
 
   // A model with an unknown window renders no context badge and no empty tag container
@@ -368,6 +369,10 @@ test('ModelDetailDrawer DOM: chip badges mount in tags order; untagged models re
 
   const chips = Array.from(container.querySelectorAll<HTMLButtonElement>('button[role="checkbox"]'))
   assert.equal(chips.length, 2)
+  for (const chip of chips) {
+    assert.ok(chip.classList.contains('helmx-toggle-chip--selected'))
+    assert.ok(chip.querySelector('svg') === null, 'selected model ToggleChip must not render any checkmark icon')
+  }
 
   const badgesOf = (chip: HTMLButtonElement) =>
     Array.from(chip.querySelectorAll('span.badge')).map((span) => span.textContent ?? '')

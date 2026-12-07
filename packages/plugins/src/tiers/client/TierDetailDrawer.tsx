@@ -10,6 +10,8 @@ import {
   Input,
   Stack,
   Textarea,
+  ToggleChip,
+  ToggleChipGroup,
   type BadgeTone,
   type LocalizedText,
 } from '@helmx/ui'
@@ -176,19 +178,20 @@ export function TierDetailDrawer({
             {availablePresets.length > 0 && (
               <div className="tiers-starter-chips">
                 <span className="tiers-starter-chips-label">{t(C.starterPresetsLabel)}</span>
-                <div className="tiers-starter-chips-list">
+                <ToggleChipGroup label={t(C.starterPresetsLabel)}>
                   {availablePresets.map((preset) => (
-                    <Button
+                    <ToggleChip
                       key={preset.id}
                       size="xs"
-                      variant={draft.id.trim() === preset.id ? 'secondary' : 'ghost'}
+                      mono
+                      selected={draft.id.trim() === preset.id}
                       disabled={busy}
                       onClick={() => onApplyPreset(preset)}
                     >
                       {preset.id}
-                    </Button>
+                    </ToggleChip>
                   ))}
-                </div>
+                </ToggleChipGroup>
               </div>
             )}
 

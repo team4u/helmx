@@ -1,0 +1,138 @@
+/* ==========================================================================
+ * ToggleChip & ToggleChipGroup 原语（md 32px / sm 28px / xs 22px）
+ * Quiet Surface 极简开关/选择标签：仅以高亮态表达选中，绝不渲染勾选框或 + 图标。
+ * ========================================================================== */
+
+.helmx-toggle-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.helmx-toggle-chip-group--gap-xs {
+  gap: var(--space-1);
+}
+
+.helmx-toggle-chip-group--gap-sm {
+  gap: var(--space-2);
+}
+
+.helmx-toggle-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  height: var(--control-h-sm);
+  padding: 0 9px;
+  border-radius: var(--control-radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--fg-secondary);
+  font-family: inherit;
+  font-size: var(--control-font-sm);
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  box-sizing: border-box;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    color var(--dur-fast) ease;
+}
+
+.helmx-toggle-chip--xs {
+  height: var(--control-h-xs);
+  padding: 0 8px;
+  gap: 4px;
+  border-radius: var(--control-radius-xs);
+  font-size: var(--control-font-xs);
+}
+
+.helmx-toggle-chip--sm {
+  height: var(--control-h-sm);
+  padding: 0 9px;
+  gap: 5px;
+  border-radius: var(--control-radius-sm);
+  font-size: var(--control-font-sm);
+}
+
+.helmx-toggle-chip--md {
+  height: var(--control-h-md);
+  padding: 0 11px;
+  gap: 6px;
+  border-radius: var(--control-radius-md);
+  font-size: var(--control-font-md);
+}
+
+.helmx-toggle-chip--mono {
+  font-family: var(--font-mono);
+}
+
+.helmx-toggle-chip > svg {
+  flex-shrink: 0;
+}
+
+.helmx-toggle-chip-label,
+.helmx-toggle-chip > span:not(.badge) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.helmx-toggle-chip > .badge {
+  height: 16px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.helmx-toggle-chip--selected {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.helmx-toggle-chip:focus-visible:not(:disabled) {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.helmx-toggle-chip--selected:focus-visible:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.helmx-toggle-chip:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.helmx-toggle-chip:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) {
+  .helmx-toggle-chip:not(.helmx-toggle-chip--selected):hover:not(:disabled) {
+    background: var(--bg-subtle);
+    border-color: var(--border-strong);
+    color: var(--fg);
+  }
+
+  .helmx-toggle-chip--selected:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--accent-bg);
+    color: var(--accent);
+  }
+}
