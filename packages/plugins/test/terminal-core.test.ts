@@ -161,6 +161,7 @@ import {
   projectTerminalSummary,
   sanitizeSignalSummary,
 } from '../src/terminal/state-machine.js'
+import { createHostTerminalPipeProvider } from '../src/terminal.js'
 import {
   buildControlCapturePaneCommand,
   buildControlSendLiteralCommands,
@@ -168,6 +169,7 @@ import {
   buildHookStateSetArgs,
   buildNewSessionArgs,
   buildProbeCommandArgs,
+  hasProbeOutputMarker,
   parseProbeOutput,
   parseTmuxVersion,
   sanitizeBracketedPasteText,
@@ -1647,6 +1649,148 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     assert.equal(linuxProbe.presets.find((p) => p.id === 'agy')?.available, false)
 
     await manager.stop()
+  })
+
+  it('probeNode rejects incomplete/non-zero probe output without poisoning cache and does not pin tmux-unavailable results', TEST_TIMEOUT, async () => {
+    assert.equal(hasProbeOutputMarker('TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\n'), true)
+    assert.equal(hasProbeOutputMarker('TMUX_FOUND=0\nBIN:agy=1\n'), true)
+    assert.equal(hasProbeOutputMarker(''), false)
+    assert.equal(hasProbeOutputMarker('partial noise without marker\n'), false)
+
+    const scriptedResults: TerminalExecResult[] = [
+      // 1. Timed out / disconnected exec -> exitCode null, empty stdout
+      { stdout: '', stderr: 'command timed out after 10000ms', exitCode: null },
+      // 2. Exit 0 but truncated stdout missing TMUX_FOUND marker
+      { stdout: '', stderr: '', exitCode: 0 },
+      // 3. Genuine missing tmux (TMUX_FOUND=0) -> returned honestly, NOT cached
+      { stdout: 'TMUX_FOUND=0\nBIN:agy=1\n', stderr: '', exitCode: 0 },
+      // 4. Subsequent probe after tmux is installed -> succeeds and IS cached
+      {
+        stdout: 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\nCAP_SUBSCRIPTION=1\nCAP_PAUSE_AFTER=1\nCAP_SEND_KEYS_HEX=1\nBIN:agy=1\n',
+        stderr: '',
+        exitCode: 0,
+      },
+      // 5. Explicit refresh=true bypasses healthy cache
+      {
+        stdout: 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\nCAP_SUBSCRIPTION=1\nCAP_PAUSE_AFTER=1\nCAP_SEND_KEYS_HEX=1\nBIN:agy=1\nBIN:codex=1\n',
+        stderr: '',
+        exitCode: 0,
+      },
+    ]
+    let execCount = 0
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: (nodeId) => (nodeId === 'code2' ? { id: 'code2', online: true, platform: 'linux' } : undefined),
+      async openPipeProcess() {
+        throw new Error('not used')
+      },
+      async exec() {
+        const next = scriptedResults[execCount]
+        execCount += 1
+        assert.ok(next !== undefined, `unexpected extra exec call #${execCount}`)
+        return next
+      },
+    }
+
+    const manager = new TerminalManager({
+      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '', createdAt: 0 }),
+      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+    })
+    await manager.start()
+
+    try {
+      await assert.rejects(
+        manager.probeNode({ nodeId: 'code2' }),
+        (err: unknown) =>
+          err instanceof HelmxError &&
+          err.code === 'terminal_probe_failed' &&
+          err.status === 502 &&
+          err.message.includes('timed out'),
+      )
+
+      await assert.rejects(
+        manager.probeNode({ nodeId: 'code2' }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'terminal_probe_failed' && err.status === 502,
+      )
+
+      const missing = await manager.probeNode({ nodeId: 'code2' })
+      assert.equal(missing.capabilities.tmuxAvailable, false)
+      assert.equal(missing.capabilities.errorCode, 'terminal_tmux_unavailable')
+
+      // Must re-probe rather than returning a pinned negative cache entry.
+      const ready = await manager.probeNode({ nodeId: 'code2' })
+      assert.equal(ready.capabilities.tmuxAvailable, true)
+      assert.equal(ready.capabilities.tmuxVersion, 'tmux 3.5a')
+      assert.equal(ready.presets.find((p) => p.id === 'agy')?.available, true)
+      assert.equal(ready.presets.find((p) => p.id === 'codex')?.available, false)
+      assert.equal(execCount, 4)
+
+      // Healthy result IS cached until refresh=true.
+      const cached = await manager.probeNode({ nodeId: 'code2' })
+      assert.equal(cached.capabilities.tmuxAvailable, true)
+      assert.equal(execCount, 4)
+
+      const refreshed = await manager.probeNode({ nodeId: 'code2', refresh: true })
+      assert.equal(refreshed.presets.find((p) => p.id === 'codex')?.available, true)
+      assert.equal(execCount, 5)
+    } finally {
+      await manager.stop()
+    }
+  })
+
+  it('createHostTerminalPipeProvider.exec drains pre-buffered stdout before returning and propagates pipe transport errors', TEST_TIMEOUT, async () => {
+    let mode: 'fast-buffered' | 'timeout-error' = 'fast-buffered'
+    const fakeCtx = {
+      host: {
+        nodeIpc: {
+          listNodes: () => [{ id: 'code2', online: true, platform: 'linux' }],
+          isOnline: () => true,
+        },
+        async openPipeProcess() {
+          if (mode === 'timeout-error') {
+            throw new HelmxError('node_pipe_timeout', 'node code2 pipe timed out', 504, { nodeId: 'code2' })
+          }
+          // Simulate remote-pipe receiving STDOUT + EXIT before exec attaches stdout listeners.
+          const stdin = new PassThrough()
+          const stdout = new PassThrough()
+          const stderr = new PassThrough()
+          stdout.write(Buffer.from('TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\n'))
+          stdout.end()
+          stderr.end()
+          return {
+            pipeId: 'pipe-fast-1',
+            stdin,
+            stdout,
+            stderr,
+            exited: Promise.resolve({ exitCode: 0, signal: null }),
+            kill: () => {},
+            close: () => {},
+          }
+        },
+        async execEnv() {
+          throw new Error('not used')
+        },
+      },
+    }
+
+    const provider = createHostTerminalPipeProvider(fakeCtx as never)
+    const fastRes = await provider.exec('code2', '/bin/sh', ['-c', 'echo ok'], { timeoutMs: 5_000 })
+    assert.equal(fastRes.exitCode, 0)
+    assert.equal(fastRes.stdout, 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\n')
+
+    mode = 'timeout-error'
+    await assert.rejects(
+      provider.exec('code2', '/bin/sh', ['-c', 'echo ok'], { timeoutMs: 5_000 }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'node_pipe_timeout' && err.status === 504,
+    )
   })
 
   it('isolates slow client 512 KiB backpressure, handles hydration queue overflow, and debounces 80ms resize', TEST_TIMEOUT, async () => {

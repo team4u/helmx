@@ -8226,4 +8226,256 @@ describe('builtin:terminal client frontend', () => {
       container.remove()
     }
   })
+
+  test('CreateTerminalDrawer skips stale-node probe on open, discards late stale probe responses on node switch, and sends refresh:true on reprobe', TIMEOUT, async () => {
+    const presets = parsePresetsDoc({ items: [] })
+    let resolveSlowLocalProbe!: (value: unknown) => void
+    const probeCalls: Array<{ nodeId?: string; refresh?: boolean }> = []
+
+    const harness = createHarness({
+      locale: 'zh-CN',
+      onAction: async (actionId, input) => {
+        if (actionId === 'probe_node') {
+          const payload = (input ?? {}) as { nodeId?: string; refresh?: boolean }
+          probeCalls.push(payload)
+          if (payload.nodeId === 'probe-slow-local') {
+            return await new Promise((resolve) => {
+              resolveSlowLocalProbe = resolve
+            })
+          }
+          if (payload.nodeId === 'probe-code2') {
+            return {
+              nodeId: 'probe-code2',
+              supported: true,
+              tmuxAvailable: true,
+              tmuxVersion: 'tmux 3.5a',
+              platform: 'linux',
+              presets: [
+                { id: 'shell', available: true },
+                { id: 'agy', available: true, probeBinary: 'agy' },
+                { id: 'claude', available: false, probeBinary: 'claude' },
+                { id: 'codex', available: true, probeBinary: 'codex' },
+              ],
+            }
+          }
+        }
+        return { ok: true }
+      },
+    })
+
+    const nodes = [
+      { id: 'probe-slow-local', kind: 'local' as const, online: true, hostname: 'hub-local' },
+      { id: 'probe-code2', kind: 'byom' as const, online: true, hostname: 'code2' },
+    ]
+
+    // 1. Mount closed (nodeId initialized to first online node `probe-slow-local`), then open with `initialNodeId='probe-code2'`.
+    //    Must NOT fire a spurious probe for `probe-slow-local`.
+    const mounted = await mountInHost(
+      React.createElement(CreateTerminalDrawer, {
+        open: false,
+        inline: true,
+        nodes,
+        presets,
+        onClose: () => {},
+        onCreated: () => {},
+      }),
+      harness,
+    )
+
+    try {
+      await mounted.rerender(
+        React.createElement(CreateTerminalDrawer, {
+          open: true,
+          inline: true,
+          nodes,
+          presets,
+          initialNodeId: 'probe-code2',
+          onClose: () => {},
+          onCreated: () => {},
+        }),
+      )
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+      assert.deepEqual(
+        probeCalls.map((c) => c.nodeId),
+        ['probe-code2'],
+        'opening directly onto probe-code2 must not probe the previous default node first',
+      )
+      assert.ok((mounted.container.textContent ?? '').includes('tmux 3.5a'))
+
+      // 2. Re-open on `probe-slow-local` (in-flight slow probe), switch to `probe-code2` (resolves immediately from cache/fast),
+      //    then resolve the late `probe-slow-local` response with tmuxAvailable=false -> MUST NOT overwrite `probe-code2`.
+      await mounted.rerender(
+        React.createElement(CreateTerminalDrawer, {
+          open: false,
+          inline: true,
+          nodes,
+          presets,
+          onClose: () => {},
+          onCreated: () => {},
+        }),
+      )
+      await mounted.rerender(
+        React.createElement(CreateTerminalDrawer, {
+          open: true,
+          inline: true,
+          nodes,
+          presets,
+          initialNodeId: 'probe-slow-local',
+          onClose: () => {},
+          onCreated: () => {},
+        }),
+      )
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+      assert.ok(probeCalls.some((c) => c.nodeId === 'probe-slow-local'))
+
+      // Switch node dropdown from `probe-slow-local` to `probe-code2` while `probe-slow-local` is still pending
+      const selectTrigger = mounted.container.querySelector('[role="combobox"]') as HTMLButtonElement | null
+      assert.ok(selectTrigger !== null)
+      await act(async () => {
+        selectTrigger.click()
+      })
+      const code2Option = [...document.querySelectorAll('[role="option"]')].find((el) =>
+        (el.textContent ?? '').includes('code2'),
+      ) as HTMLElement | undefined
+      assert.ok(code2Option !== undefined)
+      await act(async () => {
+        code2Option.click()
+      })
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+      assert.ok((mounted.container.textContent ?? '').includes('tmux 3.5a'))
+
+      // Now let the late slow `probe-slow-local` resolve with tmuxAvailable=false
+      await act(async () => {
+        resolveSlowLocalProbe({
+          nodeId: 'probe-slow-local',
+          supported: true,
+          tmuxAvailable: false,
+          platform: 'linux',
+          reason: 'tmux (>= 3.0) was not found on PATH.',
+          presets: [
+            { id: 'shell', available: false },
+            { id: 'agy', available: false, probeBinary: 'agy' },
+          ],
+        })
+        await new Promise((r) => setTimeout(r, 10))
+      })
+      assert.ok(
+        (mounted.container.textContent ?? '').includes('tmux 3.5a'),
+        'late probe response from previous node must not overwrite active node probe',
+      )
+      assert.equal(
+        (mounted.container.textContent ?? '').includes('tmux 不可用'),
+        false,
+        'late tmux-unavailable response must be discarded',
+      )
+
+      // 3. Transient probe error renders retry button that sends `refresh: true`
+      const freshNodeId = 'probe-retry-node'
+      const retryCalls: Array<{ nodeId?: string; refresh?: boolean }> = []
+      const retryHarness = createHarness({
+        locale: 'zh-CN',
+        onAction: async (actionId, input) => {
+          if (actionId === 'probe_node') {
+            const payload = (input ?? {}) as { nodeId?: string; refresh?: boolean }
+            retryCalls.push(payload)
+            if (retryCalls.length === 1) {
+              throw new Error('Failed to probe node probe-retry-node (exitCode=null): timed out')
+            }
+            return {
+              nodeId: freshNodeId,
+              supported: true,
+              tmuxAvailable: true,
+              tmuxVersion: 'tmux 3.5a',
+              platform: 'linux',
+              presets: [{ id: 'shell', available: true }],
+            }
+          }
+          return { ok: true }
+        },
+      })
+      const mountedRetry = await mountInHost(
+        React.createElement(CreateTerminalDrawer, {
+          open: true,
+          inline: true,
+          nodes: [{ id: freshNodeId, kind: 'byom' as const, online: true, hostname: 'retry-box' }],
+          presets,
+          initialNodeId: freshNodeId,
+          onClose: () => {},
+          onCreated: () => {},
+        }),
+        retryHarness,
+      )
+      try {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 10))
+        })
+        assert.ok((mountedRetry.container.textContent ?? '').includes('timed out'))
+        assert.equal((mountedRetry.container.textContent ?? '').includes('tmux 不可用'), false)
+        const reprobeBtn = [...mountedRetry.container.querySelectorAll('button')].find((b) =>
+          (b.textContent ?? '').includes('重新探测'),
+        )
+        assert.ok(reprobeBtn !== undefined, 'probe error callout must expose a reprobe button')
+        await act(async () => {
+          reprobeBtn.click()
+          await new Promise((r) => setTimeout(r, 10))
+        })
+        assert.deepEqual(retryCalls[1], { nodeId: freshNodeId, refresh: true })
+        assert.ok((mountedRetry.container.textContent ?? '').includes('tmux 3.5a'))
+      } finally {
+        await mountedRetry.unmount()
+      }
+
+      // 4. NodeTerminalsSection reprobe button passes `refresh: true`
+      const slotProbeCalls: Array<{ nodeId?: string; refresh?: boolean }> = []
+      const slotHarness = createHarness({
+        locale: 'zh-CN',
+        onAction: async (actionId, input) => {
+          if (actionId === 'probe_node') {
+            slotProbeCalls.push((input ?? {}) as { nodeId?: string; refresh?: boolean })
+            return {
+              nodeId: 'gpu-reprobe',
+              supported: true,
+              tmuxAvailable: true,
+              tmuxVersion: 'tmux 3.5a',
+              platform: 'linux',
+              presets: [{ id: 'shell', available: true }],
+            }
+          }
+          return { ok: true }
+        },
+      })
+      const mountedSlot = await mountInHost(
+        React.createElement(NodeTerminalsSection, {
+          nodeId: 'gpu-reprobe',
+          isLocal: false,
+          isOnline: true,
+          isNew: false,
+        }),
+        slotHarness,
+      )
+      try {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 10))
+        })
+        assert.deepEqual(slotProbeCalls, [{ nodeId: 'gpu-reprobe' }])
+        const refreshBtn = mountedSlot.container.querySelector('button[aria-label="重新探测"]') as HTMLButtonElement | null
+        assert.ok(refreshBtn !== null)
+        await act(async () => {
+          refreshBtn.click()
+          await new Promise((r) => setTimeout(r, 10))
+        })
+        assert.deepEqual(slotProbeCalls[1], { nodeId: 'gpu-reprobe', refresh: true })
+      } finally {
+        await mountedSlot.unmount()
+      }
+    } finally {
+      await mounted.unmount()
+    }
+  })
 })

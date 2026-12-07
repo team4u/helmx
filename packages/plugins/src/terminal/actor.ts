@@ -141,6 +141,7 @@ import {
   clampCols,
   clampRows,
   createUnsupportedWin32Capabilities,
+  hasProbeOutputMarker,
   parseHydrationQueryOutput,
   parseListSessionsOutput,
   parseProbeOutput,
@@ -2761,8 +2762,24 @@ export class TerminalManager {
         .filter((b): b is string => typeof b === 'string' && b.length > 0)
       const { command, args } = buildProbeCommandArgs(probeBinaries)
       const res = await this.#provider.exec(nodeId, command, args, { timeoutMs: 10_000 })
+      if (res.exitCode !== 0 || !hasProbeOutputMarker(res.stdout)) {
+        const detail = res.stderr.trim()
+        const suffix = detail.length > 0 ? `: ${detail}` : ''
+        throw new HelmxError(
+          'terminal_probe_failed',
+          `Failed to probe node '${nodeId}' (exitCode=${res.exitCode ?? 'null'})${suffix}`,
+          502,
+          { nodeId, exitCode: res.exitCode },
+        )
+      }
       caps = parseProbeOutput(res.stdout, node.platform ?? 'linux', this.#now())
-      this.#probeCache.set(nodeId, caps)
+      // Only cache healthy tmux capabilities; never pin unavailable results so installing
+      // or upgrading tmux takes effect on the next probe without waiting for reconnect.
+      if (caps.tmuxAvailable) {
+        this.#probeCache.set(nodeId, caps)
+      } else {
+        this.#probeCache.delete(nodeId)
+      }
     }
 
     return {
