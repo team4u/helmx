@@ -1180,6 +1180,7 @@ export const UI_SHARED_EXPORTS = [
   'openTab',
   'pinTab',
   'activateTab',
+  'reorderTab',
   'closeTab',
   'closeOtherTabs',
   'closeTabsToRight',

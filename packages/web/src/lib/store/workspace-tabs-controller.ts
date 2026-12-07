@@ -48,6 +48,7 @@ import {
   reconcileWorkspaceTabsCatalog,
   rekeyPreCatalogScreenTabs,
   reopenClosedWorkspaceTab,
+  reorderWorkspaceTab,
   resolvePrimaryNewTopicProfileId,
   resolveWorkspaceTabGroup,
   resolveWorkspaceTabTarget,
@@ -1074,6 +1075,11 @@ export class StoreWorkspaceTabsController {
   pinTab = (key: string): void => {
     this.preCatalogUnpinnedScreenKeys.delete(key)
     const next = pinWorkspaceTab(this.state, key)
+    this.emitWorkspaceTabsState(next)
+  }
+
+  reorderTab = (fromKey: string, toIndex: number): void => {
+    const next = reorderWorkspaceTab(this.state, fromKey, toIndex)
     this.emitWorkspaceTabsState(next)
   }
 

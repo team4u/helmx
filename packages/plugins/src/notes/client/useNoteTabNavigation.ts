@@ -7,7 +7,7 @@
  */
 import { useCallback, type MouseEvent, type RefObject } from 'react'
 import type { PluginClientContext } from '@helmx/protocol/browser'
-import { activateTab, openTab, pinTab, type TabStripState } from '@helmx/ui'
+import { activateTab, openTab, pinTab, reorderTab, type TabStripState } from '@helmx/ui'
 import {
   NOTES_DEFAULT_VAULT_ID,
   buildClientNoteDeepLinkTarget,
@@ -53,6 +53,7 @@ export interface NoteTabNavigationApi {
   openNotePinned: (notePath: string) => void
   activateTabByKey: (key: string) => void
   pinTabByKey: (key: string) => void
+  reorderTabByKey: (fromKey: string, toIndex: number) => void
   openNoteTarget: (vaultId: string, relPath: string) => void
   handleMarkdownLinkClick: (
     tabKey: string,
@@ -166,6 +167,13 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
   const pinTabByKey = useCallback(
     (key: string): void => {
       updateTabState((prev) => pinTab(prev, key))
+    },
+    [updateTabState],
+  )
+
+  const reorderTabByKey = useCallback(
+    (fromKey: string, toIndex: number): void => {
+      updateTabState((prev) => reorderTab(prev, fromKey, toIndex))
     },
     [updateTabState],
   )
@@ -289,6 +297,7 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
     openNotePinned,
     activateTabByKey,
     pinTabByKey,
+    reorderTabByKey,
     openNoteTarget,
     handleMarkdownLinkClick,
   }

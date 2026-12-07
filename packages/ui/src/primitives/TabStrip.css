@@ -236,8 +236,34 @@
 .helmx-tab-strip-workspace .helmx-tab-strip-item:not(.is-active):first-child::before,
 .helmx-tab-strip-workspace .helmx-tab-strip-item.is-active + .helmx-tab-strip-item:not(.is-active)::before,
 .helmx-tab-strip-workspace .helmx-tab-strip-item:not(.is-active):focus-within::before,
-.helmx-tab-strip-workspace .helmx-tab-strip-item:focus-within + .helmx-tab-strip-item:not(.is-active)::before {
+.helmx-tab-strip-workspace .helmx-tab-strip-item:focus-within + .helmx-tab-strip-item:not(.is-active)::before,
+.helmx-tab-strip-workspace[data-reordering='true'] .helmx-tab-strip-item:not(.is-active)::before {
   opacity: 0;
+}
+
+/* Pointer drag reorder states (horizontal rail lock, sibling slide, dragged elevation) */
+.helmx-tab-strip[data-reordering='true'],
+.helmx-tab-strip[data-reordering='true'] .helmx-tab-strip-trigger {
+  cursor: grabbing;
+}
+
+.helmx-tab-strip[data-reordering='true'] .helmx-tab-strip-item:not([data-dragging='true']) {
+  transition: transform 150ms var(--ease-out);
+}
+
+.helmx-tab-strip[data-reordering='true'] .helmx-tab-strip-item[data-dragging='true'] {
+  z-index: 3;
+  transition: none;
+}
+
+.helmx-tab-strip-workspace[data-reordering='true'] .helmx-tab-strip-item[data-dragging='true']:not(.is-active) {
+  background: var(--tab-hover-bg);
+  color: var(--fg);
+}
+
+.helmx-tab-strip-panel[data-reordering='true'] .helmx-tab-strip-item[data-dragging='true'] {
+  background: var(--bg-subtle);
+  border-radius: var(--radius-xs) var(--radius-xs) 0 0;
 }
 
 .helmx-tab-strip-panel .helmx-tab-strip-item {
@@ -566,11 +592,11 @@
 
 /* Desktop hover interactions (strictly gated inside @media (hover: hover)) */
 @media (hover: hover) {
-  .helmx-tab-strip-item:hover:not(.is-active) {
+  .helmx-tab-strip:not([data-reordering='true']) .helmx-tab-strip-item:hover:not(.is-active) {
     color: var(--fg);
   }
 
-  .helmx-tab-strip-workspace .helmx-tab-strip-item:hover:not(.is-active) {
+  .helmx-tab-strip-workspace:not([data-reordering='true']) .helmx-tab-strip-item:hover:not(.is-active) {
     background: var(--tab-hover-bg);
   }
 

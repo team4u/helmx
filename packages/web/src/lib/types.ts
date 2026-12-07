@@ -525,6 +525,7 @@ export interface HelmxStoreValue {
   closeTarget(target: string | ResolvedTarget, opts?: { force?: boolean }): void
   activateWorkspaceTab(key: string): void
   pinWorkspaceTab(key: string): void
+  reorderWorkspaceTab(fromKey: string, toIndex: number): void
   closeWorkspaceTab(key: string, opts?: { force?: boolean }): void
   closeOtherWorkspaceTabs(keepKey: string, opts?: { force?: boolean }): void
   closeWorkspaceTabsToRight(pivotKey: string, opts?: { force?: boolean }): void
@@ -556,6 +557,8 @@ export interface HelmxStoreValue {
   activateRightTab(key: string): void
   /** Pin a preview tab in the right stage (removing its preview status). */
   pinRightTab(key: string): void
+  /** Reorder a tab in the right stage to `toIndex`. */
+  reorderRightTab(fromKey: string, toIndex: number): void
   /** Close a specific tab in the right stage by key. */
   closeRightTab(key: string): void
   /** Close all other tabs in the right stage except `keepKey`. */

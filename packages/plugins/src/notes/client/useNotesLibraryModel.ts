@@ -204,6 +204,7 @@ export interface NotesLibraryModel {
   openNotePinned: (notePath: string) => void
   activateTabByKey: (key: string) => void
   pinTabByKey: (key: string) => void
+  reorderTabByKey: (fromKey: string, toIndex: number) => void
   requestCloseTab: (key: string) => void
   requestCloseOtherTabs: (keepKey: string) => void
   requestCloseTabsToRight: (pivotKey: string) => void
@@ -805,6 +806,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     openNotePinned,
     activateTabByKey,
     pinTabByKey,
+    reorderTabByKey,
     openNoteTarget,
     handleMarkdownLinkClick,
   } = useNoteTabNavigation({
@@ -1531,6 +1533,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     openNotePinned,
     activateTabByKey,
     pinTabByKey,
+    reorderTabByKey,
     requestCloseTab,
     requestCloseOtherTabs,
     requestCloseTabsToRight,

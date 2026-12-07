@@ -26,6 +26,7 @@ const {
   openTab,
   pinTab,
   activateTab,
+  reorderTab,
   closeTab,
   closeOtherTabs,
   closeTabsToRight,
@@ -35,6 +36,12 @@ const {
   computeKeptAliveKeys,
 } = await import('../src/index.js')
 import type { TabStripItem, TabStripState, TabSwitcherSection } from '../src/index.js'
+import {
+  computeAutoScrollStep,
+  computeTabReorderGeometry,
+  computeTabReorderOffsetX,
+  type TabReorderSnapshotItem,
+} from '../src/primitives/use-tab-strip-reorder.js'
 
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
@@ -59,6 +66,7 @@ test('TabStrip and tab-strip-model helpers are registered in UI_SHARED_EXPORTS',
     'openTab',
     'pinTab',
     'activateTab',
+    'reorderTab',
     'closeTab',
     'closeOtherTabs',
     'closeTabsToRight',
@@ -1546,6 +1554,311 @@ test('TabStrip closeShortcut: active tab close tooltip & menu Close show shortcu
     const closeMenuItem = menuItems.find((el) => (el.textContent ?? '').includes('Close') && !(el.textContent ?? '').includes('All'))
     assert.ok(closeMenuItem !== undefined, 'Close menu item renders')
     assert.equal(closeMenuItem.querySelector('.helmx-kbd')?.textContent, 'Alt+W')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+  }
+})
+
+test('tab-strip-model: reorderTab moves non-fixed tabs, guards fixed boundary, and preserves activeKey/mru/preview', { timeout: 60_000 }, () => {
+  const initial: TabStripState = {
+    tabs: [
+      { key: 'fixed-1', label: 'Fixed 1', fixed: true },
+      { key: 'a', label: 'A', preview: false },
+      { key: 'b', label: 'B', preview: true },
+      { key: 'c', label: 'C', preview: false },
+    ],
+    activeKey: 'a',
+    mru: ['a', 'c', 'b'],
+  }
+
+  // Move preview tab 'b' to the end without auto-pinning or altering activeKey/mru.
+  const s1 = reorderTab(initial, 'b', 3)
+  assert.deepEqual(s1.tabs.map((t) => t.key), ['fixed-1', 'a', 'c', 'b'])
+  assert.equal(s1.tabs[3]?.preview, true, 'reorderTab must not auto-pin preview tabs')
+  assert.equal(s1.activeKey, 'a')
+  assert.deepEqual(s1.mru, ['a', 'c', 'b'])
+
+  // Moving before fixed tabs clamps to firstNonFixedIndex (1).
+  const s2 = reorderTab(s1, 'b', 0)
+  assert.deepEqual(s2.tabs.map((t) => t.key), ['fixed-1', 'b', 'a', 'c'])
+  assert.equal(s2.tabs[1]?.preview, true)
+
+  // Clamping above upper bound lands at last index.
+  const s3 = reorderTab(s2, 'b', 99)
+  assert.deepEqual(s3.tabs.map((t) => t.key), ['fixed-1', 'a', 'c', 'b'])
+
+  // Fixed tabs cannot be moved, and no-op / unknown / non-finite moves return the exact same state ref.
+  assert.equal(reorderTab(s3, 'fixed-1', 2), s3)
+  assert.equal(reorderTab(s3, 'missing', 2), s3)
+  assert.equal(reorderTab(s3, 'a', 1), s3)
+  assert.equal(reorderTab(s3, 'a', Number.NaN), s3)
+  assert.equal(reorderTab(s3, 'a', Number.POSITIVE_INFINITY), s3)
+})
+
+test('tab-strip-reorder geometry: unequal widths cross cleanly without oscillation and conserve pixel space', { timeout: 60_000 }, () => {
+  // Variable-width panel tabs: A(0..80), B(82..282), C(284..364), gap = 2
+  const movable: TabReorderSnapshotItem[] = [
+    { key: 'a', index: 0, left: 0, width: 80 },
+    { key: 'b', index: 1, left: 82, width: 200 },
+    { key: 'c', index: 2, left: 284, width: 80 },
+  ]
+
+  // Drag wide B (w=200) left over narrow A (w=80, midpoint=40): B.left crosses 40 at dx = -43 (within minDx = -82)
+  const bStay = computeTabReorderGeometry(movable, 1, -40)
+  assert.equal(bStay.targetIndex, 1)
+  const bCross = computeTabReorderGeometry(movable, 1, -43)
+  assert.equal(bCross.targetIndex, 0)
+  assert.equal(bCross.shift, 202)
+  assert.equal(
+    computeTabReorderOffsetX({ fromKey: 'b', fromIndex: 1, targetIndex: 0, dx: bCross.dx, shift: bCross.shift }, 0),
+    202,
+    'narrow A shifts right by B.width + gap = 202px so [0..200] opens exactly for B',
+  )
+
+  // Drag narrow A (w=80) right over wide B (midpoint=182) and C (midpoint=324):
+  // A.right starts at 80 -> crosses B.midpoint at dx > 102, crosses C.midpoint at dx > 244, clamped at maxDx = 284
+  assert.equal(computeTabReorderGeometry(movable, 0, 100).targetIndex, 0)
+  assert.equal(computeTabReorderGeometry(movable, 0, 103).targetIndex, 1)
+  const aToEnd = computeTabReorderGeometry(movable, 0, 400)
+  assert.equal(aToEnd.dx, 284, 'clamps dragged tab within movable right boundary')
+  assert.equal(aToEnd.targetIndex, 2)
+  assert.equal(aToEnd.shift, 82)
+  assert.equal(
+    computeTabReorderOffsetX({ fromKey: 'a', fromIndex: 0, targetIndex: 2, dx: aToEnd.dx, shift: aToEnd.shift }, 1),
+    -82,
+  )
+  assert.equal(
+    computeTabReorderOffsetX({ fromKey: 'a', fromIndex: 0, targetIndex: 2, dx: aToEnd.dx, shift: aToEnd.shift }, 2),
+    -82,
+  )
+
+  // Edge auto-scroll steps: left edge negative, right edge positive, zero when outside or at bounds
+  assert.ok(computeAutoScrollStep(10, 0, 300, 50, 200) < 0)
+  assert.equal(computeAutoScrollStep(10, 0, 300, 0, 200), 0)
+  assert.ok(computeAutoScrollStep(290, 0, 300, 50, 200) > 0)
+  assert.equal(computeAutoScrollStep(290, 0, 300, 200, 200), 0)
+  assert.equal(computeAutoScrollStep(150, 0, 300, 50, 200), 0)
+})
+
+test('TabStrip pointer reorder: mouse drag commits once with scrollLeft compensation, suppresses trailing click, ignores touch/fixed/close, and survives live metadata updates', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  const activated: string[] = []
+  const reordered: Array<[string, number]> = []
+  const closed: string[] = []
+
+  const baseItems: TabStripItem[] = [
+    { key: 'fixed', label: 'Fixed', fixed: true },
+    { key: 't1', label: 'Tab 1' },
+    { key: 't2', label: 'Tab 2' },
+    { key: 't3', label: 'Tab 3' },
+  ]
+
+  const stubGeometry = (): HTMLDivElement => {
+    const listEl = host.querySelector<HTMLDivElement>('.helmx-tab-strip-list')!
+    listEl.getBoundingClientRect = () =>
+      ({ left: 0, right: 400, top: 0, bottom: 40, width: 400, height: 40, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    const widths: Record<string, [number, number]> = {
+      fixed: [0, 80],
+      t1: [82, 100],
+      t2: [184, 100],
+      t3: [286, 100],
+    }
+    for (const [key, [left, width]] of Object.entries(widths)) {
+      const el = host.querySelector<HTMLDivElement>(`.helmx-tab-strip-item[data-tab-key="${key}"]`)!
+      el.getBoundingClientRect = () =>
+        ({
+          left: left - listEl.scrollLeft,
+          right: left + width - listEl.scrollLeft,
+          top: 0,
+          bottom: 40,
+          width,
+          height: 40,
+          x: left - listEl.scrollLeft,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect
+    }
+    return listEl
+  }
+
+  const renderStrip = async (items: TabStripItem[], activeKey = 't1'): Promise<void> => {
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey,
+          variant: 'workspace',
+          ariaLabel: 'Reorderable tabs',
+          onActivate: (key: string) => activated.push(key),
+          onReorder: (fromKey: string, toIndex: number) => reordered.push([fromKey, toIndex]),
+          onClose: (key: string) => closed.push(key),
+        }),
+      )
+    })
+  }
+
+  try {
+    await renderStrip(baseItems, 't1')
+    const listEl = stubGeometry()
+    const stripEl = host.querySelector<HTMLDivElement>('.helmx-tab-strip')!
+    const t2Item = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="t2"]')!
+    const t2Btn = t2Item.querySelector<HTMLButtonElement>('[role="tab"]')!
+
+    // 1. Touch pointer is ignored (preserves native horizontal scrolling on touch screens).
+    await act(async () => {
+      t2Item.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, pointerType: 'touch', clientX: 200, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, pointerType: 'touch', clientX: 350, clientY: 20, bubbles: true }))
+    })
+    assert.equal(stripEl.getAttribute('data-reordering'), null)
+    await act(async () => {
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, pointerType: 'touch', clientX: 350, clientY: 20, bubbles: true }))
+    })
+    assert.deepEqual(reordered, [])
+
+    // 2. Fixed tab and close button pointerdown are ignored.
+    const fixedItem = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="fixed"]')!
+    const t2Close = t2Item.querySelector<HTMLButtonElement>('.helmx-tab-strip-close')!
+    await act(async () => {
+      fixedItem.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 2, pointerType: 'mouse', clientX: 40, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 2, pointerType: 'mouse', clientX: 250, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, pointerType: 'mouse', clientX: 250, clientY: 20, bubbles: true }))
+      t2Close.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 3, pointerType: 'mouse', clientX: 275, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 3, pointerType: 'mouse', clientX: 360, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 3, pointerType: 'mouse', clientX: 360, clientY: 20, bubbles: true }))
+    })
+    assert.deepEqual(reordered, [])
+
+    // 3. Mouse drag on background tab t2 -> right over t3 (including scrollLeft compensation)
+    //    AND live statusTone/label refresh mid-drag does NOT cancel the drag!
+    await act(async () => {
+      t2Item.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 4, pointerType: 'mouse', clientX: 220, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 4, pointerType: 'mouse', clientX: 260, clientY: 20, bubbles: true }))
+    })
+    assert.equal(stripEl.getAttribute('data-reordering'), 'true')
+    assert.equal(t2Item.getAttribute('data-dragging'), 'true')
+
+    // Live metadata update mid-drag (same keys, different statusTone/label) must preserve drag state.
+    await renderStrip(
+      baseItems.map((item) => (item.key === 't1' ? { ...item, label: 'Tab 1 (working)', statusTone: 'working' } : item)),
+      't1',
+    )
+    assert.equal(stripEl.getAttribute('data-reordering'), 'true', 'live metadata refresh must not abort drag')
+
+    // Simulate list scrollLeft +40px while dragging right -> dx = (270 - 220) + 40 = +90 -> t2 right edge (284+90=374) > t3 midpoint (336) -> targetIndex = 3
+    listEl.scrollLeft = 40
+    await act(async () => {
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 4, pointerType: 'mouse', clientX: 270, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 4, pointerType: 'mouse', clientX: 270, clientY: 20, bubbles: true }))
+      // Browser synthetic trailing click right after pointerup must be suppressed (background drag does not activate t2).
+      t2Btn.click()
+    })
+    assert.deepEqual(reordered, [['t2', 3]])
+    assert.deepEqual(activated, [], 'dragging a background tab must not trigger onActivate')
+    assert.equal(stripEl.getAttribute('data-reordering'), null)
+
+    // Subsequent normal click after macrotask tick still activates normally (click suppression never leaks).
+    await settleContextMenuClose()
+    await act(async () => {
+      t2Btn.click()
+    })
+    assert.deepEqual(activated, ['t2'])
+
+    // 4. Escape cancels active drag without invoking onReorder.
+    listEl.scrollLeft = 0
+    await act(async () => {
+      t2Item.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 5, pointerType: 'mouse', clientX: 220, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 5, pointerType: 'mouse', clientX: 310, clientY: 20, bubbles: true }))
+    })
+    assert.equal(stripEl.getAttribute('data-reordering'), 'true')
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 5, pointerType: 'mouse', clientX: 310, clientY: 20, bubbles: true }))
+    })
+    assert.equal(stripEl.getAttribute('data-reordering'), null)
+    assert.equal(reordered.length, 1, 'Escape must cancel reorder')
+
+    // 5. Structural removal of a tab mid-drag aborts cleanly.
+    await act(async () => {
+      t2Item.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 6, pointerType: 'mouse', clientX: 220, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 6, pointerType: 'mouse', clientX: 310, clientY: 20, bubbles: true }))
+    })
+    assert.equal(stripEl.getAttribute('data-reordering'), 'true')
+    await renderStrip(baseItems.filter((item) => item.key !== 't3'), 't1')
+    assert.equal(stripEl.getAttribute('data-reordering'), null, 'structural key removal must abort drag')
+    assert.equal(closed.length, 0)
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+  }
+})
+
+test('TabStrip keyboard reorder: Alt+Shift+ArrowLeft/Right reorders non-fixed tabs, guards fixed boundary, and keeps focus on moved tab', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  let state: TabStripState = {
+    tabs: [
+      { key: 'fixed', label: 'Fixed', fixed: true },
+      { key: 'a', label: 'A' },
+      { key: 'b', label: 'B' },
+      { key: 'c', label: 'C' },
+    ],
+    activeKey: 'a',
+    mru: ['a', 'b', 'c'],
+  }
+
+  const renderStateful = async (): Promise<void> => {
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items: state.tabs,
+          activeKey: state.activeKey,
+          variant: 'workspace',
+          ariaLabel: 'Keyboard reorder tabs',
+          onActivate: () => {},
+          onReorder: (fromKey: string, toIndex: number) => {
+            state = reorderTab(state, fromKey, toIndex)
+            root.render(
+              e(TabStrip, {
+                items: state.tabs,
+                activeKey: state.activeKey,
+                variant: 'workspace',
+                ariaLabel: 'Keyboard reorder tabs',
+                onActivate: () => {},
+                onReorder: (k: string, idx: number) => {
+                  state = reorderTab(state, k, idx)
+                },
+              }),
+            )
+          },
+        }),
+      )
+    })
+  }
+
+  try {
+    await renderStateful()
+    const bBtn = host.querySelector<HTMLButtonElement>('[role="tab"][data-tab-key="b"]')!
+    await act(async () => {
+      bBtn.focus()
+      bBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, shiftKey: true, bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(state.tabs.map((t) => t.key), ['fixed', 'a', 'c', 'b'])
+    const movedB = host.querySelector<HTMLButtonElement>('[role="tab"][data-tab-key="b"]')!
+    assert.ok(document.activeElement === movedB, 'focus stays on moved tab after keyboard reorder')
+
+    // Attempting to move 'a' left past fixed boundary does nothing.
+    const aBtn = host.querySelector<HTMLButtonElement>('[role="tab"][data-tab-key="a"]')!
+    await act(async () => {
+      aBtn.focus()
+      aBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, shiftKey: true, bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(state.tabs.map((t) => t.key), ['fixed', 'a', 'c', 'b'])
   } finally {
     act(() => root.unmount())
     host.remove()

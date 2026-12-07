@@ -32,6 +32,7 @@ import {
   normalizeWorkbenchTab,
   openRightStageTab,
   pinRightStageTab,
+  reorderRightStageTab,
   removeConversationFromRightStage,
   replaceActiveRightWorkbenchTab,
   replaceRightFrameParams,
@@ -111,6 +112,7 @@ export interface StoreNavActions {
   expandRightStage: () => void
   activateRightTab: (key: string) => void
   pinRightTab: (key: string) => void
+  reorderRightTab: (fromKey: string, toIndex: number) => void
   closeRightTab: (key: string) => void
   closeOtherRightTabs: (keepKey: string) => void
   closeRightTabsToRight: (pivotKey: string) => void
@@ -375,6 +377,14 @@ export function createStoreNavActions(
   const pinRightTab = (key: string): void => {
     const nav = host.getNavSlice()
     const nextStage = pinRightStageTab(nav.rightStage, key)
+    if (nextStage === nav.rightStage) return
+    syncCurrentTabRightStage(nav, nextStage, nav.rightCollapsed, nav.rightMaximized)
+    host.patchNav({ rightStage: nextStage })
+  }
+
+  const reorderRightTab = (fromKey: string, toIndex: number): void => {
+    const nav = host.getNavSlice()
+    const nextStage = reorderRightStageTab(nav.rightStage, fromKey, toIndex)
     if (nextStage === nav.rightStage) return
     syncCurrentTabRightStage(nav, nextStage, nav.rightCollapsed, nav.rightMaximized)
     host.patchNav({ rightStage: nextStage })
@@ -1166,6 +1176,7 @@ export function createStoreNavActions(
     expandRightStage,
     activateRightTab,
     pinRightTab,
+    reorderRightTab,
     closeRightTab,
     closeOtherRightTabs,
     closeRightTabsToRight,

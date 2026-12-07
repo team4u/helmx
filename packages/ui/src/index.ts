@@ -144,6 +144,7 @@ export {
   openTab,
   pinTab,
   activateTab,
+  reorderTab,
   closeTab,
   closeOtherTabs,
   closeTabsToRight,

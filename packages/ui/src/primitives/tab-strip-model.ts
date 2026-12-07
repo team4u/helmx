@@ -306,6 +306,35 @@ export function activateTab(state: TabStripState, key: string): TabStripState {
   }
 }
 
+/**
+ * Move a non-fixed tab to `toIndex` without changing `activeKey`, `mru`, or `preview`:
+ * - `fixed: true` tabs cannot be moved, and non-fixed tabs cannot be placed before `fixed` tabs;
+ * - non-finite indices or no-op moves return the original `state` reference.
+ */
+export function reorderTab(
+  state: TabStripState,
+  fromKey: string,
+  toIndex: number,
+): TabStripState {
+  if (!Number.isFinite(toIndex)) return state
+  const fromIdx = state.tabs.findIndex((t) => t.key === fromKey)
+  if (fromIdx === -1) return state
+  if (state.tabs[fromIdx]!.fixed === true) return state
+  const minIdx = firstNonFixedIndex(state.tabs)
+  const maxIdx = state.tabs.length - 1
+  if (minIdx >= maxIdx) return state
+  const clampedTo = Math.max(minIdx, Math.min(maxIdx, Math.trunc(toIndex)))
+  if (clampedTo === fromIdx) return state
+  const nextTabs = state.tabs.slice()
+  const [moved] = nextTabs.splice(fromIdx, 1)
+  nextTabs.splice(clampedTo, 0, moved!)
+  return {
+    tabs: nextTabs,
+    activeKey: state.activeKey,
+    mru: state.mru,
+  }
+}
+
 /** Close a single non-fixed tab and reconcile `activeKey` (right neighbor -> left neighbor -> first remaining). */
 export function closeTab(state: TabStripState, key: string): TabStripState {
   const idx = state.tabs.findIndex((t) => t.key === key)
