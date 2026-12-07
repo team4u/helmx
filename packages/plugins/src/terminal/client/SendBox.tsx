@@ -196,6 +196,7 @@ export function SendBox({
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const skipAddMenuCloseFocusRef = useRef(false)
   const cardRef = useRef<HTMLDivElement | null>(null)
   const textRef = useRef<string>(text)
   textRef.current = text
@@ -896,7 +897,11 @@ export function SendBox({
             ) : null}
 
             {onUploadImages && terminalId ? (
-              <DropdownMenu>
+              <DropdownMenu
+                onOpenChange={(open) => {
+                  if (open) skipAddMenuCloseFocusRef.current = false
+                }}
+              >
                 <DropdownMenuTrigger asChild>
                   <IconButton
                     variant="ghost"
@@ -906,7 +911,6 @@ export function SendBox({
                     disabled={disabled || uploadingImages}
                     className="term-sendbox-attach-btn"
                     data-testid="terminal-sendbox-add-menu"
-                    onPointerDown={(e) => e.preventDefault()}
                     onMouseDown={(e) => e.preventDefault()}
                   />
                 </DropdownMenuTrigger>
@@ -917,6 +921,11 @@ export function SendBox({
                   sideOffset={6}
                   className="term-sendbox-add-popover"
                   onCloseAutoFocus={(e) => {
+                    if (skipAddMenuCloseFocusRef.current) {
+                      skipAddMenuCloseFocusRef.current = false
+                      e.preventDefault()
+                      return
+                    }
                     if (!textareaRef.current || disabled) return
                     e.preventDefault()
                     textareaRef.current.focus()
@@ -932,7 +941,10 @@ export function SendBox({
                   <DropdownMenuItem
                     icon="paperclip"
                     data-testid="terminal-sendbox-attach-image"
-                    onSelect={() => fileInputRef.current?.click()}
+                    onSelect={() => {
+                      skipAddMenuCloseFocusRef.current = true
+                      fileInputRef.current?.click()
+                    }}
                   >
                     {t(TERMINAL_INPUT_COPY.sendBoxAttachImage)}
                   </DropdownMenuItem>
