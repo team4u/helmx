@@ -784,7 +784,10 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
       false,
       'plugin contributing COMPOSER_MENU_SLOT must be deduped from menuCommands without hardcoding pluginId',
     )
-    assert.ok(itemsText.some((t) => t.includes('Refresh Summary') && t.includes('Ctrl+.')), 'non-slot plugin command displays physical shortcut')
+    assert.ok(
+      itemsText.some((t) => t.includes('Refresh Summary') && t.includes('/summary') && t.includes('Ctrl+.')),
+      'command with slash + shortcut shows the slash alias and the physical shortcut',
+    )
 
     // Execute non-slot plugin command -> invokes action AND preserves draft text including @helper
     const refreshItem = [...document.querySelectorAll<HTMLElement>('.composer-plus-menu [role="menuitem"]')].find((el) =>

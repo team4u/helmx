@@ -953,6 +953,13 @@ button.attachment-chip:disabled {
   flex-shrink: 0;
 }
 
+/* 既有斜杠别名又有键盘快捷键的命令：右侧并列「/别名 + 键帽」，手机隐藏键帽后只剩别名 */
+.composer-plus-menu-command-hints {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .composer-plus-menu-slash-trigger {
   appearance: none;
   border: none;

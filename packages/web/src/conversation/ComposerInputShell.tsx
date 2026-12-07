@@ -677,18 +677,23 @@ export function ComposerInputShell({
                           typeof cmd.spec.shortcut === 'string' ? cmd.spec.shortcut.trim() : ''
                         const formattedShortcut =
                           rawShortcut !== '' ? formatShortcutDisplay(rawShortcut) : undefined
+                        const slashHint = cmd.spec.slash !== undefined ? `/${cmd.spec.slash}` : undefined
                         return (
                           <DropdownMenuItem
                             key={`cmd:${cmd.pluginId}/${cmd.spec.id}`}
                             icon={cmd.spec.icon ?? 'terminal'}
+                            // 斜杠别名常显（手机没有键盘快捷键时仍能看到 /xxx），键盘快捷键键帽仅桌面显示。
                             shortcut={
                               formattedShortcut !== undefined ? (
-                                <Kbd size="sm" desktopOnly>
-                                  {formattedShortcut}
-                                </Kbd>
-                              ) : cmd.spec.slash !== undefined ? (
-                                `/${cmd.spec.slash}`
-                              ) : undefined
+                                <span className="composer-plus-menu-command-hints">
+                                  {slashHint !== undefined && <span>{slashHint}</span>}
+                                  <Kbd size="sm" desktopOnly>
+                                    {formattedShortcut}
+                                  </Kbd>
+                                </span>
+                              ) : (
+                                slashHint
+                              )
                             }
                             disabled={menuCommandsDisabled}
                             onSelect={() => {

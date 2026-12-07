@@ -170,8 +170,8 @@ export const BTW_PLUGIN_DESCRIPTION: LocalizedText = {
 }
 
 export const BTW_COMMAND_TITLE: LocalizedText = {
-  en: 'Quick side question (/btw)',
-  'zh-CN': '旁路快问 (/btw)',
+  en: 'Quick side question',
+  'zh-CN': '旁路快问',
 }
 
 export const BTW_COMMAND_DESCRIPTION: LocalizedText = {
