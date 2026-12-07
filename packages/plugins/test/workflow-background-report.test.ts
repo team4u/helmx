@@ -352,6 +352,7 @@ test('card: execution.conversationId 才给子会话入口（不触发折叠）�
   try {
     assert.equal(namedUi.container.querySelector('.helmx-timeline-row-title')?.textContent, 'Subagent Report · 修复登录超时')
     assert.equal(namedUi.container.querySelector('.helmx-timeline-row-secondary')?.textContent, '#7')
+    assert.equal(namedUi.container.querySelector('.helmx-timeline-row-secondary .wf-trace-id')?.textContent, '#7', '会话号被 .wf-trace-id 包裹（窄屏堆叠卡据此不为它单独占行）')
     assert.equal(namedUi.container.querySelector('.helmx-timeline-row-title')?.textContent, 'Subagent Report · 修复登录超时')
     clickToggle(namedUi.container)
     const expanded = namedUi.container.querySelector('.wf-report-expanded')!
@@ -486,6 +487,7 @@ test('SubagentSteerCard: 解析与渲染父会话插话纠偏（默认收起、�
     assert.ok(steerNav !== null && steerNav.getAttribute('aria-expanded') === null, '导航按钮不声明折叠语义')
     assert.equal(toggle.contains(steerNav) || steerNav.contains(toggle), false, '禁止嵌套按钮')
     assert.ok(ui.container.querySelector('.helmx-timeline-row-actions .helmx-timeline-row-action button'), '复制动作落在公共 TimelineRowAction 容器内')
+    assert.equal(ui.container.querySelector('.helmx-timeline-row-secondary .wf-trace-id')?.textContent, '#12', '父会话号被 .wf-trace-id 包裹（窄屏堆叠卡据此不为它单独占行）')
     assert.match(ui.container.textContent ?? '', /父会话插话引导/)
     assert.match(ui.container.textContent ?? '', /#12/)
     assert.match(ui.container.textContent ?? '', /先跑 pnpm test:unit 验证/)

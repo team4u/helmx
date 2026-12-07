@@ -10,7 +10,9 @@
  * - Narrow containers (`<= 420px`) keep the title uncramped by flowing `idTag` and `timing` into
  *   the Meta row; touch pointers (`pointer: coarse`) enlarge buttons to 32px real hit targets;
  * - Header right rhythm (`ExecutionCard.css`): status light → `navigation` ↗ → `actions` icons are
- *   spaced edge-to-edge (`--exec-card-trailing-gap`), so `actions` must stay icon-only 12px buttons.
+ *   spaced edge-to-edge (`--exec-card-trailing-gap`), so `actions` must stay icon-only 12px buttons;
+ * - Meta / live text lines start at the title's left edge (indented past the chevron when the card
+ *   has one), so a card never shows two left edges; the model badge in Meta is plain metadata text.
  */
 import { useId, type ReactNode } from 'react'
 import { hasRenderable } from '../has-renderable.js'

@@ -250,6 +250,22 @@ button.helmx-exec-card-main:focus-visible {
   color: var(--fg-muted);
 }
 
+/* 文字行从标题的左边起排：有 chevron 时（split 的独立折叠钮，或 main 内的 chevron）元信息 / 实时行与标题同一条左边；展开详情与嵌套子卡不受影响 */
+.helmx-exec-card-header:has(.helmx-exec-card-chevron) + .helmx-exec-card-body > :is(.helmx-exec-card-meta, .helmx-exec-card-live) {
+  padding-inline-start: calc(12px + var(--exec-card-gap));
+}
+.helmx-exec-card-header:has(> .helmx-exec-card-disclosure) + .helmx-exec-card-body > :is(.helmx-exec-card-meta, .helmx-exec-card-live) {
+  padding-inline-start: calc(var(--exec-card-action-target) + var(--exec-card-gap));
+}
+/* 模型是元数据不是按钮：卡内元信息行的模型徽章去掉胶囊 */
+.helmx-exec-card-meta .helmx-model-badge {
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-muted);
+}
+
 .helmx-exec-card-id-mobile,
 .helmx-exec-card-timing-mobile {
   display: none;
@@ -316,6 +332,11 @@ button.helmx-exec-card-main:focus-visible {
     display: inline-flex;
     align-items: center;
   }
+  /* 元信息恒为一行：分支名让位省略，耗时永不掉行；项间距拉开成组 */
+  .helmx-exec-card-meta { flex-wrap: nowrap; gap: 4px 8px; }
+  /* 实时行与时间线摘要同为 12px 内容行 */
+  .helmx-exec-card-live { font-size: 12px; }
+  .helmx-exec-card-body { gap: 6px; }
 }
 
 /* Touch devices: real 32px hit targets, wider edge-to-edge rhythm, sibling action boxes touch (0 gap). */
@@ -329,4 +350,6 @@ button.helmx-exec-card-main:focus-visible {
     width: var(--control-h-md);
     height: var(--control-h-md);
   }
+  /* 触屏没有 hover 提亮：折叠箭头默认全不透明。 */
+  .helmx-exec-card-chevron { opacity: 1; }
 }

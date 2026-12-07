@@ -49,8 +49,19 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 13px;
+  /* 分组头是标签不是卡片标题：比 13px/600 的卡片标题轻一级。 */
+  font-size: 12px;
   font-weight: 600;
+  color: var(--fg-secondary);
+}
+
+/* 计数是数字不是按钮：去边框、软底 */
+.wf-workbench-title > .badge {
+  height: 18px;
+  padding-inline: 6px;
+  border-color: transparent;
+  background: var(--bg-muted);
+  color: var(--fg-muted);
 }
 
 .wf-workbench-list {
@@ -161,6 +172,10 @@
     text-overflow: clip;
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+  /* 窄屏不为一个会话号单独占一行（汇报 / 纠偏卡的 secondary 只有它；桌面仍随标题行内显示） */
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-secondary:has(> .wf-trace-id) {
+    display: none;
   }
 }
 

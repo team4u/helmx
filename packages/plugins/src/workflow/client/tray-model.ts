@@ -39,6 +39,8 @@ export interface ActiveTraySummary {
   earliestPendingAskSince?: number
 }
 
+const MANAGED_SPAWN_BRANCH_PREFIX = 'helmx/spawn-'
+
 function isActiveNode(node: ExecutionNode): boolean {
   return (
     node.status === 'working' ||
@@ -82,7 +84,12 @@ function deepestActiveConvId(node: ExecutionNode): number | undefined {
 
 /** Whether a branch string matches auto-generated managed spawn naming when metadata is absent. */
 export function isManagedSpawnBranch(branch: string): boolean {
-  return branch.startsWith('helmx/spawn-')
+  return branch.startsWith(MANAGED_SPAWN_BRANCH_PREFIX)
+}
+
+/** `helmx/spawn-<shortId>` → `<shortId>`；非托管命名返回 undefined（调用方据此显示短号，全名留在悬停提示与详情里）。 */
+export function managedSpawnBranchShortId(branch: string): string | undefined {
+  return branch.startsWith(MANAGED_SPAWN_BRANCH_PREFIX) ? branch.slice(MANAGED_SPAWN_BRANCH_PREFIX.length) || undefined : undefined
 }
 
 /** Prefer managed descriptor metadata (`id` / `baseCommit`) before falling back to generated branch names. */

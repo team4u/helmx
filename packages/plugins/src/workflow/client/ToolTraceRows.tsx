@@ -512,7 +512,7 @@ export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
         stacked
         error={isFailure || view.invalid}
         summary={preview}
-        secondary={reportName && convId !== undefined ? `#${convId}` : undefined}
+        secondary={reportName && convId !== undefined ? <span className="wf-trace-id">#{convId}</span> : undefined}
         disclosure={{ open, controls: bodyId, label: reportToggleLabel(rowTitle, open, locale), onToggle: () => setOpen((value) => !value) }}
         navigation={convId !== undefined ? {
           label: `${rowTitle} — ${traceOpenChildLabel(convId, locale)}`,
@@ -594,7 +594,7 @@ export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
         stacked
         error={view.invalid}
         summary={preview}
-        secondary={parentConvId !== undefined ? `#${parentConvId}` : undefined}
+        secondary={parentConvId !== undefined ? <span className="wf-trace-id">#{parentConvId}</span> : undefined}
         disclosure={{ open, controls: bodyId, label: reportToggleLabel(rowTitle, open, locale), onToggle: () => setOpen((value) => !value) }}
         navigation={parentConvId !== undefined ? {
           label: `${rowTitle} — ${traceOpenParentLabel(parentConvId, locale)}`,

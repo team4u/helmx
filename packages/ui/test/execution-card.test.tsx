@@ -4,7 +4,8 @@
  * - ExecutionCard: 4 interaction shapes (display-only, disclosure-only, navigation-only, split disclosure + navigation),
  *   strict sibling-button a11y (zero nested buttons), containerHeader / nested / tone attributes, Meta / Live / Children slots;
  * - ExecutionCard CSS: header right rhythm (light → ↗ → action icons edge-to-edge), ↗ shares the ghost
- *   action icon color, expanded chevron stays gray, real 22px / 32px hit areas never overlap.
+ *   action icon color, expanded chevron stays gray, real 22px / 32px hit areas never overlap, meta /
+ *   live text lines start at the title's left edge and the meta model badge is plain metadata text.
  */
 import './helpers/register-happy-dom.js'
 import { resetHappyDom } from './helpers/dom-harness.js'
@@ -208,4 +209,27 @@ test('ExecutionCard CSS: header right rhythm — light → ↗ → action icons 
   // Hit areas never overlap: no negative inline margins and no pseudo-element hit areas.
   assert.doesNotMatch(css, /margin-inline(?:-start|-end)?:\s*-\d/, 'no negative inline margins between hit areas')
   assert.doesNotMatch(css, /::(?:before|after)/, 'no pseudo-element hit areas in the card stylesheet')
+  // One left edge: meta / live text lines indent to where the title starts (past a 12px chevron in
+  // main, or past the split disclosure target); both selectors share specificity, so the split rule
+  // must come later to win. Expanded details and nested cards (not meta / live) stay untouched.
+  const chevronIndent = '.helmx-exec-card-header:has(.helmx-exec-card-chevron) + .helmx-exec-card-body > :is(.helmx-exec-card-meta, .helmx-exec-card-live)'
+  const splitIndent = '.helmx-exec-card-header:has(> .helmx-exec-card-disclosure) + .helmx-exec-card-body > :is(.helmx-exec-card-meta, .helmx-exec-card-live)'
+  assert.equal(ruleDecls(css, chevronIndent)['padding-inline-start'], 'calc(12px + var(--exec-card-gap))', 'meta / live start at the title left edge when main carries a chevron')
+  assert.equal(ruleDecls(css, splitIndent)['padding-inline-start'], 'calc(var(--exec-card-action-target) + var(--exec-card-gap))', 'meta / live start at the title left edge behind the split disclosure target')
+  assert.ok(css.indexOf(chevronIndent) < css.indexOf(splitIndent), 'split indent rule follows the chevron rule (same specificity: the later one wins)')
+  // The model badge in the meta row is metadata text, not a button: the pill geometry is removed.
+  const metaModelBadge = ruleDecls(css, '.helmx-exec-card-meta .helmx-model-badge')
+  assert.ok(
+    metaModelBadge['height'] === 'auto' && metaModelBadge['padding'] === '0' && metaModelBadge['border'] === '0' && metaModelBadge['background'] === 'none',
+    'meta model badge loses the pill (no fixed height, padding, border or background)',
+  )
+  assert.equal(metaModelBadge['color'], 'var(--fg-muted)', 'meta model badge reads as muted metadata text')
+  // Narrow pane: the meta row stays one line (branch yields with an ellipsis, timing never drops),
+  // live becomes a 12px content line and the body items group a little tighter.
+  const narrow = /@container \(max-width: 420px\) \{([\s\S]*?)\n\}/.exec(css)?.[1]
+  assert.ok(narrow !== undefined, 'narrow-pane container block exists')
+  assert.match(narrow, /\.helmx-exec-card-meta \{ flex-wrap: nowrap; gap: 4px 8px; \}/, 'narrow meta row never wraps')
+  assert.match(narrow, /\.helmx-exec-card-live \{ font-size: 12px; \}/, 'narrow live line matches the timeline summary size')
+  assert.match(narrow, /\.helmx-exec-card-body \{ gap: 6px; \}/, 'narrow body items are grouped at 6px')
+  assert.match(css, /@media \(pointer: coarse\) \{[\s\S]*?\.helmx-exec-card-chevron \{ opacity: 1; \}/, 'touch keeps the chevron fully opaque (no hover lift on touch screens)')
 })

@@ -8,8 +8,9 @@
  * containers: title, status and elapsed time stay complete while summary yields with
  * an ellipsis (secondary metadata hides in <= 450px containers to preserve one line).
  * Info-dense cards opt in with `stacked` (`data-stacked`): in `<= 450px` containers they keep
- * `secondary` and stack title line → `secondary` line → summary line instead; desktop stays
- * single-line either way.
+ * `secondary` and stack title line → `secondary` line → summary line instead (title, `secondary`
+ * and summary share one left edge; the status light and the open ↗ stay pinned to the first line);
+ * desktop stays single-line either way.
  *
  * Right rhythm (CSS): status light → `navigation` ↗ → `actions` icons are spaced edge-to-edge
  * (`--timeline-row-trailing-gap`, 8px desktop / 10px touch), so `actions` must stay icon-only

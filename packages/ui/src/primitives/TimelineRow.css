@@ -9,9 +9,11 @@
  *
  * Info-dense rows opt in with `stacked` (`data-stacked`): in those same narrow panes they keep
  * `secondary` and stack instead — title + badges + result on the first line, then `secondary`
- * and the summary each on their own full-width line. Every first-line element (chevron, icon,
- * title, status light, action icons) shares one axis at `--timeline-row-height / 2`, level with
- * the text of neighbouring single-line rows. Desktop stays single-line either way.
+ * and the summary each on their own full-width line. Title, `secondary` and summary share one
+ * left edge (the content zone wraps on its own), while the status light and the open ↗ stay
+ * pinned to the first line. Every first-line element (chevron, icon, title, status light, action
+ * icons) shares one axis at `--timeline-row-height / 2`, level with the text of neighbouring
+ * single-line rows. Desktop stays single-line either way.
  *
  * Container boundary: `.helmx-timeline-row-container` is emitted by the component so
  * every entry point (host timeline, plugin rows, Portal drawers, nested step groups)
@@ -263,20 +265,39 @@
 /* Narrow pane, info-dense rows (`stacked`): metadata is the point of these cards, so instead of
    hiding it the row stacks — [Leading][Title + Badges] … [Result][link] on the first line, then
    `secondary` (complete, wraps anywhere) and the summary each take their own full-width line. The
-   title may wrap (never clipped); the summary stays the only ellipsis zone. First-line elements
-   share one axis at `--timeline-row-height / 2` (body top padding + actions top margin below). */
+   title may wrap (never clipped); the summary stays the only ellipsis zone. Title, `secondary` and
+   summary share one left edge: the content zone is the only wrapping flex container, while the
+   body itself stays on one line so the status light and ↗ never drop to a lonely line. First-line
+   elements share one axis at `--timeline-row-height / 2` (body top padding + actions top margin
+   below). */
 @container (max-width: 450px) {
   .helmx-timeline-row[data-stacked] {
     align-items: flex-start;
   }
   .helmx-timeline-row[data-stacked] .helmx-timeline-row-body {
-    flex-wrap: wrap;
-    row-gap: 2px;
+    flex-wrap: nowrap;
+    /* 原 row-gap: 2px 移到 content：body 不换行，状态灯 / ↗ 永远留在首行。 */
+    align-items: flex-start;
     /* 顶部内边距把首行文字（一行 1.4em）的中心推到行高一半，使标题/状态灯/chevron 与相邻单行卡片同轴。 */
     padding-block: calc((var(--timeline-row-height) - 1.4em) / 2) 4px;
   }
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-leading,
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-result {
+    /* 一行文字的高度：leading / result 在首行内居中。 */
+    height: 1.4em;
+    align-items: center;
+  }
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-link {
+    order: 1;
+    margin-inline-start: var(--timeline-row-trailing-gap);
+    /* svg 不能设高度，用上边距落到首行中轴。 */
+    margin-block-start: calc((1.4em - 11px) / 2);
+  }
   .helmx-timeline-row[data-stacked] .helmx-timeline-row-content {
-    display: contents;
+    /* 取代 display: contents：content 自己换行，leading 之后的标题 / 元信息 / 摘要共用一条左边。 */
+    display: flex;
+    flex-wrap: wrap;
+    row-gap: 2px;
   }
   .helmx-timeline-row[data-stacked] :is(.helmx-timeline-row-title, .helmx-timeline-row-badges) {
     order: 0;
@@ -285,14 +306,12 @@
     max-width: 100%;
     white-space: normal;
     overflow-wrap: anywhere;
+    /* 标题需要换行时两行均衡。 */
+    text-wrap: balance;
   }
   .helmx-timeline-row[data-stacked] .helmx-timeline-row-result {
     order: 1;
     margin-inline-start: auto;
-  }
-  .helmx-timeline-row[data-stacked] .helmx-timeline-row-link {
-    order: 1;
-    margin-inline-start: var(--timeline-row-trailing-gap);
   }
   .helmx-timeline-row[data-stacked] .helmx-timeline-row-secondary {
     display: flex;
@@ -300,13 +319,26 @@
     flex: 1 0 100%;
     max-inline-size: 100%;
     flex-wrap: wrap;
+    gap: 7px;
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+  /* 身份 / 模型 / 分支是元数据文本，不是按钮。 */
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-secondary .badge {
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--fg-muted);
+    font-size: 11px;
   }
   .helmx-timeline-row[data-stacked] .helmx-timeline-row-summary {
     order: 3;
     flex: 1 0 100%;
     max-inline-size: 100%;
+    /* 摘要是「内容行」：与执行卡实时行同为 12px，比元信息更接近正文色。 */
+    font-size: 12px;
+    color: var(--fg-secondary);
   }
   .helmx-timeline-row[data-stacked] .helmx-timeline-row-disclosure,
   .helmx-timeline-row[data-stacked] .helmx-timeline-row-actions {
@@ -326,4 +358,7 @@
     --timeline-row-action-radius: var(--control-radius-md);
     --timeline-row-trailing-gap: 10px;
   }
+  /* 触屏没有 hover 提亮，也没有相邻单行卡片做对照：小图标默认提实；错误态保持全不透明红。 */
+  .helmx-timeline-row .helmx-timeline-row-chevron { opacity: 0.9; }
+  .helmx-timeline-row:not([data-error]) .helmx-timeline-row-icon { opacity: 0.9; }
 }

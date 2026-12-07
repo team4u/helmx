@@ -48,6 +48,7 @@ import {
   canResumeSubagentRun,
   executionLightStatus,
   formatNodeStats,
+  managedSpawnBranchShortId,
   resolveLiveSnippet,
   resolveNodeElapsedMs,
   resolveNodeModelSpec,
@@ -311,6 +312,9 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
 
   const worktreeTooltip =
     node.worktree !== undefined ? worktreeBadgeTitle(node.worktree.branch, node.worktree.path, locale) : undefined
+  // 托管 spawn 分支在 meta 行只显示短号（全名留在 title 悬停提示与展开详情的「分支 @ 路径」里）；手工分支保持全名。
+  const worktreeBranch = node.worktree?.branch
+  const managedShortBranch = worktreeBranch !== undefined ? managedSpawnBranchShortId(worktreeBranch) : undefined
 
   const hasMetaRow =
     modelSpec !== undefined ||
@@ -544,7 +548,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
             {node.worktree !== undefined ? (
               <span className="wf-node-worktree" title={worktreeTooltip}>
                 <HelmxIcon name="git-branch" size={11} />
-                <span className="mono">{node.worktree.branch}</span>
+                <span className="mono">{managedShortBranch ?? worktreeBranch}</span>
               </span>
             ) : null}
             {node.cached ? <Badge tone="warn">{t(COPY.runCachedBadge)}</Badge> : null}

@@ -4,6 +4,8 @@
  *   折叠入口由宿主行首 chevron 提供；
  * - WorkflowWorkbenchPanel 顶栏状态（loading / error / empty）与「恢复失败 (N)」批量续跑（防连点 + skipped + 非法返回报错）；
  * - ExecutionNodeRow 主体 button 打开抽屉、同级动作区 Abort / Resume / View changes 无嵌套交互不冒泡；
+ *   节点 meta 行的托管 spawn 分支只显示短号（悬停提示 / 展开详情保留全名），手工分支保持全名；
+ *   窄屏堆叠卡的会话号（.wf-trace-id）不单独占行；
  * - 单卡 Resume 防连点、传 { resumeFromRunId, conversationId } 且 resumedByRunId 接管后隐藏。
  */
 import assert from 'node:assert/strict'
@@ -531,6 +533,63 @@ test('时间线与工作台防撑爆契约：helmx/spawn-* 收为紧凑图标徽
   } finally {
     wbUi.unmount()
   }
+})
+
+test('窄屏元信息契约：工作台节点 meta 的托管 spawn 分支只显示短号、手工分支保持全名；汇报 / 纠偏卡的会话号（.wf-trace-id）在窄屏不单独占行', { timeout: 60_000 }, () => {
+  const parent = makeConvSummary(1)
+  const childManaged = makeConvSummary(801, { parentConversationId: 1, parentToolCallId: 'call-short', profileId: 'code2', status: 'working', title: '托管短号' })
+  const childCustom = makeConvSummary(802, { parentConversationId: 1, parentToolCallId: 'call-full', profileId: 'reviewer', status: 'idle', title: '手工分支' })
+  const managedRun: WorkflowRunSummary = {
+    id: 'wf_short',
+    name: '托管短号',
+    conversationId: 1,
+    kind: 'subagent',
+    status: 'running',
+    createdAt: 1,
+    updatedAt: 2,
+    parentToolCallId: 'call-short',
+    nodes: [{ id: 'n1', kind: 'agent', status: 'running', conversationId: 801, worktree: { path: '/repo/.helmx-worktrees/8e1cf6de', branch: 'helmx/spawn-8e1cf6de' } }],
+  }
+  const customRun: WorkflowRunSummary = {
+    id: 'wf_full',
+    name: '手工分支',
+    conversationId: 1,
+    kind: 'subagent',
+    status: 'completed',
+    createdAt: 3,
+    updatedAt: 4,
+    parentToolCallId: 'call-full',
+    nodes: [{ id: 'n2', kind: 'agent', status: 'done', conversationId: 802, worktree: { path: '/repo/.helmx-worktrees/oauth', branch: 'feat/oauth-flow' } }],
+  }
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [parent, childManaged, childCustom],
+    runsByConversation: { 1: [managedRun, customRun] },
+    worktreeSlots,
+    locale: 'en',
+  })
+
+  // 1. ExecutionNodeRow meta：托管 spawn 分支只显示短号，全名留在 title 悬停提示；手工分支（feat/*）保持全名
+  const wbUi = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: parent }))
+  try {
+    const managedWt = wbUi.container.querySelector('[data-run-id="wf_short"] .helmx-exec-card-meta .wf-node-worktree')
+    assert.ok(managedWt !== null, '托管 worktree 在 meta 行渲染 .wf-node-worktree')
+    assert.equal(managedWt.querySelector('.mono')?.textContent, '8e1cf6de', '托管 spawn 分支只显示短号')
+    assert.match(managedWt.getAttribute('title') ?? '', /helmx\/spawn-8e1cf6de/, '悬停提示保留完整分支名')
+    assert.match(managedWt.getAttribute('title') ?? '', /\/repo\/\.helmx-worktrees\/8e1cf6de/, '悬停提示保留路径')
+    const customWt = wbUi.container.querySelector('[data-run-id="wf_full"] .helmx-exec-card-meta .wf-node-worktree')
+    assert.ok(customWt !== null, '手工 worktree 在 meta 行渲染 .wf-node-worktree')
+    assert.equal(customWt.querySelector('.mono')?.textContent, 'feat/oauth-flow', '手工分支保持全名')
+    assert.match(customWt.getAttribute('title') ?? '', /feat\/oauth-flow/, '手工分支悬停提示照常')
+  } finally {
+    wbUi.unmount()
+  }
+
+  // 2. 窄屏堆叠卡：汇报 / 纠偏卡的 secondary 只有会话号，不为它单独占一行（桌面仍随标题行内显示）
+  const workflowCss = readFileSync(new URL('../src/workflow/client/styles.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  const narrow = /@container \(max-width: 450px\) \{([\s\S]*?)\n\}/.exec(workflowCss)?.[1]
+  assert.ok(narrow !== undefined, '存在 450px 容器查询堆叠块')
+  assert.match(narrow, /\.helmx-timeline-row\[data-stacked\] \.helmx-timeline-row-secondary:has\(> \.wf-trace-id\) \{\s*display: none;\s*\}/, '窄屏堆叠卡隐藏只含会话号的 secondary')
 })
 
 test('已结束的同步 isolation:worktree subagent 行在时间线直接挂载只读分屏检视按钮且点击不打开抽屉', { timeout: 60_000 }, async () => {

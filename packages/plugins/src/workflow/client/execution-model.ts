@@ -73,6 +73,7 @@ export {
   buildActiveTraySummary,
   isManagedSpawnBranch,
   isManagedWorktree,
+  managedSpawnBranchShortId,
   type ActiveTrayItem,
   type ActiveTraySummary,
 } from './tray-model.js'

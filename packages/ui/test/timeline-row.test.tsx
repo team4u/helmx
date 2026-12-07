@@ -9,7 +9,10 @@
  *   the same line, and narrow panes hide secondary metadata rather than stacking two lines;
  *   info-dense rows opt in with `stacked` and stack title → `secondary` → summary lines in
  *   narrow panes, with every first-line element (title / status light / action icons) sharing the
- *   row's mid-height axis; the `status` zone spaces several items (badge + light) with the row gap;
+ *   row's mid-height axis; title / secondary / summary share one left edge (the content zone is the
+ *   only wrapping container, the body keeps the status light / ↗ on the first line) and secondary
+ *   badges are plain metadata text; the `status` zone spaces several items (badge + light) with the
+ *   row gap; touch pointers firm up the chevron / icon opacity without overriding the error state;
  * - Four action shapes: display-only, disclosure-only, navigation-only, disclosure +
  *   navigation (sibling buttons, never nested);
  * - Right rhythm: light → ↗ → action icons spaced edge-to-edge (`--timeline-row-trailing-gap`),
@@ -578,6 +581,12 @@ test('TimelineRow CSS: narrow container stays single-line for default rows, hide
   assert.match(hover, /\.helmx-timeline-row button:hover \.helmx-timeline-row-chevron \{ opacity: 1; \}/, 'chevron hover opacity restored')
   assert.match(hover, /\.helmx-timeline-row button:hover \.helmx-timeline-row-link \{ color: var\(--fg\); \}/, 'link hover lifts the color, not the opacity')
   assert.match(css, /@media \(pointer: coarse\) \{[\s\S]*?--timeline-row-height: var\(--control-h-md\);[\s\S]*?--timeline-row-action-target: var\(--control-h-md\);/, 'touch uses 32px rows and 32px real action targets')
+  // Touch has no hover lift: the chevron and the muted business icon firm up by default, while the
+  // error icon keeps its full-opacity err color (the icon rule excludes [data-error]).
+  const touch = /@media \(pointer: coarse\) \{([\s\S]*?)\n\}/.exec(css)?.[1]
+  assert.ok(touch !== undefined, 'touch media block exists')
+  assert.match(touch, /\.helmx-timeline-row \.helmx-timeline-row-chevron \{ opacity: 0\.9; \}/, 'touch lifts the chevron opacity (no hover on touch screens)')
+  assert.match(touch, /\.helmx-timeline-row:not\(\[data-error\]\) \.helmx-timeline-row-icon \{ opacity: 0\.9; \}/, 'touch lifts the muted business icon but never overrides the error state')
 })
 
 test('TimelineRow CSS: right rhythm — light → ↗ → action icons edge-to-edge, ↗ shares the ghost icon color, expanded chevron stays gray', { timeout: 60_000 }, () => {
@@ -633,13 +642,31 @@ test('TimelineRow CSS: narrow container stacks only opt-in `stacked` rows — ti
     assert.ok(found !== undefined, `stacked rule for ${suffix} exists`)
     return found!.decls
   }
-  assert.equal(rule('.helmx-timeline-row-body')['flex-wrap'], 'wrap', 'stacked body wraps onto several lines')
-  assert.equal(rule('.helmx-timeline-row-content')['display'], 'contents', 'stacked content flattens so title / badges / secondary / summary become body flex items')
+  assert.equal(rule('.helmx-timeline-row-body')['flex-wrap'], 'nowrap', 'stacked body never wraps itself: the status light and ↗ stay on the first line')
+  assert.equal(rule('.helmx-timeline-row-body')['align-items'], 'flex-start', 'stacked body pins its zones to the top so the wrapped content owns the extra lines')
+  const content = rule('.helmx-timeline-row-content')
+  assert.ok(content['display'] === 'flex' && content['flex-wrap'] === 'wrap', 'stacked content is a real wrapping flex container: title / secondary / summary share one left edge')
+  assert.equal(content['row-gap'], '2px', 'stacked line spacing lives in the content zone (moved off the body)')
+  const firstLine = blocks.find((b) => b.selector.split(',').map((s) => s.trim()).join(', ') === `${STACKED_ROOT} .helmx-timeline-row-leading, ${STACKED_ROOT} .helmx-timeline-row-result`)
+  assert.ok(firstLine?.decls['height'] === '1.4em' && firstLine.decls['align-items'] === 'center', 'stacked leading / result are one text line tall and centre their light on that line')
+  const link = rule('.helmx-timeline-row-link')
+  assert.ok(link['order'] === '1' && link['margin-inline-start'] === 'var(--timeline-row-trailing-gap)', 'stacked ↗ keeps the right rhythm and stays on the first line')
+  assert.equal(link['margin-block-start'], 'calc((1.4em - 11px) / 2)', 'stacked ↗ drops by half of (one text line − 11px icon) onto the first-line axis')
   const secondary = rule('.helmx-timeline-row-secondary')
   assert.ok(secondary['display'] === 'flex' && secondary['flex'] === '1 0 100%', 'stacked secondary stays visible and takes a full-width line')
+  assert.equal(secondary['gap'], '7px', 'stacked secondary spaces its metadata items a little wider than the row gap')
+  // Identity / model / branch are metadata text, not buttons: the stacked secondary badge drops the pill.
+  const secondaryBadge = rule('.helmx-timeline-row-secondary .badge')
+  assert.ok(
+    secondaryBadge['height'] === 'auto' && secondaryBadge['padding'] === '0' && secondaryBadge['border'] === '0' && secondaryBadge['background'] === 'none',
+    'stacked secondary badges lose the pill geometry (no fixed height, padding, border or background)',
+  )
+  assert.ok(secondaryBadge['color'] === 'var(--fg-muted)' && secondaryBadge['font-size'] === '11px', 'stacked secondary badges read as 11px muted metadata text')
   const summary = rule('.helmx-timeline-row-summary')
   assert.ok(summary['order'] === '3' && summary['flex'] === '1 0 100%', 'stacked summary follows secondary on its own full-width line')
+  assert.ok(summary['font-size'] === '12px' && summary['color'] === 'var(--fg-secondary)', 'stacked summary is a content line: 12px and closer to body text than metadata')
   assert.equal(rule('.helmx-timeline-row-title')['white-space'], 'normal', 'stacked title may wrap instead of clipping')
+  assert.equal(rule('.helmx-timeline-row-title')['text-wrap'], 'balance', 'a wrapping stacked title balances its two lines')
   // First-line axis: the stacked body lifts its first text line (one 1.4em line) to the row's
   // mid-height, the single-line disclosure / actions zones stay top-pinned, and the action box
   // (shorter than the row on desktop, equal on touch) drops by half the height difference so its
