@@ -1572,6 +1572,8 @@ export const TERMINAL_INPUT_COPY = {
     'zh-CN': '无匹配的快捷键。',
   },
   shortcutDeckManage: { en: 'Manage Shortcuts', 'zh-CN': '管理快捷键' },
+  shortcutDeckPin: { en: 'Keep open after tap', 'zh-CN': '点击后保持展开' },
+  shortcutDeckUnpin: { en: 'Auto-close after tap', 'zh-CN': '点击后自动收起' },
   shortcutDeckClose: { en: 'Close shortcuts', 'zh-CN': '收起快捷宏' },
   manageToolbar: { en: 'Customize Toolbar', 'zh-CN': '管理工具栏' },
   customizeMobileToolbar: { en: 'Customize Mobile Toolbar', 'zh-CN': '自定义移动工具栏' },

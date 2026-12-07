@@ -74,6 +74,9 @@ export interface MobileShortcutDeckProps {
   keybindings: readonly TerminalKeybinding[]
   runningId: string | null
   disabled?: boolean
+  /** When true, tapping a shortcut keeps the deck open for repeated taps instead of auto-closing. */
+  pinned?: boolean
+  onPinnedChange?: (next: boolean) => void
   onRunKeybinding: (binding: TerminalKeybinding) => void
   onOpenManage?: () => void
   onClose: () => void
@@ -95,12 +98,15 @@ function resolveDeckIcon(icon: string | undefined): HelmxIconName {
 
 /**
  * Non-modal 2-column compact shortcut macro deck docked below the mobile keybar.
- * Tapping a shortcut dispatches its sequence immediately while keeping the deck open.
+ * Tapping a shortcut dispatches its sequence immediately and auto-closes the deck by default
+ * (mirrors desktop popover); toggling the header Pin button keeps it open for repeated taps.
  */
 export function MobileShortcutDeck({
   keybindings,
   runningId,
   disabled = false,
+  pinned = false,
+  onPinnedChange,
   onRunKeybinding,
   onOpenManage,
   onClose,
@@ -122,6 +128,25 @@ export function MobileShortcutDeck({
           <span className="mono term-shortcut-deck-count">({keybindings.length})</span>
         </div>
         <div className="term-shortcut-deck-actions">
+          {onPinnedChange ? (
+            <IconButton
+              variant={pinned ? 'secondary' : 'ghost'}
+              size="xs"
+              icon="pin"
+              active={pinned}
+              aria-pressed={pinned}
+              label={
+                pinned
+                  ? t(TERMINAL_INPUT_COPY.shortcutDeckUnpin)
+                  : t(TERMINAL_INPUT_COPY.shortcutDeckPin)
+              }
+              data-testid="terminal-shortcut-deck-pin"
+              onPointerDown={preventFocusEvent}
+              onMouseDown={preventFocusEvent}
+              onTouchStart={preventFocusEvent}
+              onClick={() => onPinnedChange(!pinned)}
+            />
+          ) : null}
           {onOpenManage ? (
             <Button
               variant="secondary"
@@ -284,6 +309,16 @@ export function MobileControls({
   const [toolbarExpanded, setToolbarExpanded] = usePersistedState<boolean>(
     'mobile-toolbar-expanded',
     true,
+    {
+      tier: 'local',
+      parse: parsePersistedBoolean,
+    },
+  )
+
+  // Auto-close MobileShortcutDeck after tapping a macro by default; Pin keeps it open for rapid taps.
+  const [shortcutDeckPinned, setShortcutDeckPinned] = usePersistedState<boolean>(
+    'mobile-shortcut-deck-pinned',
+    false,
     {
       tier: 'local',
       parse: parsePersistedBoolean,
@@ -516,7 +551,7 @@ export function MobileControls({
   }
 
   const handleRunKeybinding = useCallback(
-    (binding: TerminalKeybinding): void => {
+    (binding: TerminalKeybinding, options?: { fromDeck?: boolean }): void => {
       if (disabled) return
       if (binding.target === 'sendbox') {
         const text = extractKeybindingSendBoxText(binding)
@@ -533,8 +568,18 @@ export function MobileControls({
         return
       }
       void runner.run(binding)
+      if (options?.fromDeck && !shortcutDeckPinned) {
+        setActivePanel('none')
+      }
     },
-    [disabled, setActivePanel],
+    [disabled, setActivePanel, shortcutDeckPinned],
+  )
+
+  const handleRunDeckKeybinding = useCallback(
+    (binding: TerminalKeybinding): void => {
+      handleRunKeybinding(binding, { fromDeck: true })
+    },
+    [handleRunKeybinding],
   )
 
   const orderedDeckKeybindings = useMemo(() => {
@@ -661,20 +706,28 @@ export function MobileControls({
                 )
               }
               if (item.specialAction === 'shortcuts') {
+                const shortcutRunning = runningShortcutId !== null
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    className={`term-keycap term-keycap--icon${shortcutsOpen ? ' term-keycap--active' : ''}`}
+                    className={`term-keycap term-keycap--icon${shortcutsOpen || shortcutRunning ? ' term-keycap--active' : ''}`}
                     aria-pressed={shortcutsOpen}
                     aria-label={t(TERMINAL_INPUT_COPY.toggleShortcutDeck)}
+                    data-running={shortcutRunning ? 'true' : undefined}
                     data-testid="terminal-keybar-shortcuts-toggle"
                     onPointerDown={preventFocusEvent}
                     onMouseDown={preventFocusEvent}
                     onTouchStart={preventFocusEvent}
                     onClick={() => togglePanel('shortcuts')}
                   >
-                    <HelmxIcon name="zap" size={14} />
+                    <HelmxIcon
+                      name={shortcutRunning && !shortcutsOpen ? 'loader' : 'zap'}
+                      size={14}
+                      className={
+                        shortcutRunning && !shortcutsOpen ? 'term-shortcut-running-spin' : undefined
+                      }
+                    />
                   </button>
                 )
               }
@@ -888,7 +941,9 @@ export function MobileControls({
           keybindings={orderedDeckKeybindings}
           runningId={runningShortcutId}
           disabled={disabled}
-          onRunKeybinding={handleRunKeybinding}
+          pinned={shortcutDeckPinned}
+          onPinnedChange={setShortcutDeckPinned}
+          onRunKeybinding={handleRunDeckKeybinding}
           onOpenManage={onOpenKeybindingManager}
           onClose={() => setActivePanel('none')}
         />

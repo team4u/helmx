@@ -661,18 +661,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(ta.inputMode, 'none')
       assert.equal(panelTransitions.at(-1), 'shortcuts')
 
-      // Clicking a shortcut inside MobileShortcutDeck dispatches & keeps deck open; Manage opens KeybindingManagerDrawer
-      const deckShiftTab = deck.querySelector(
-        '[data-testid="terminal-shortcut-deck-item-kb-shift-tab"]',
-      ) as HTMLButtonElement | null
-      assert.ok(deckShiftTab !== null)
-      await act(async () => {
-        deckShiftTab.click()
-      })
-      assert.deepEqual(sent, ['\x1b[Z'])
-      assert.equal(root.getAttribute('data-active-panel'), 'shortcuts')
-      sent.length = 0
-
+      // Manage opens KeybindingManagerDrawer; clicking a shortcut inside MobileShortcutDeck dispatches & auto-closes by default
       const manageBtn = deck.querySelector(
         '[data-testid="terminal-shortcut-deck-manage"]',
       ) as HTMLButtonElement | null
@@ -681,6 +670,28 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         manageBtn.click()
       })
       assert.equal(kbMgrOpened, 1)
+
+      const deckShiftTab = deck.querySelector(
+        '[data-testid="terminal-shortcut-deck-item-kb-shift-tab"]',
+      ) as HTMLButtonElement | null
+      assert.ok(deckShiftTab !== null)
+      await act(async () => {
+        deckShiftTab.click()
+      })
+      assert.deepEqual(sent, ['\x1b[Z'])
+      assert.equal(root.getAttribute('data-active-panel'), 'none')
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-mobile-shortcut-deck"]') === null)
+      assert.equal(ta.readOnly, false)
+      assert.equal(ta.inputMode, 'text')
+      sent.length = 0
+
+      // Re-open `shortcuts` and switch directly to `sendbox` -> closes deck, keeps xterm hard-locked, notifies onPanelOpenChange(false)
+      await act(async () => {
+        shortcutsToggle.click()
+      })
+      assert.equal(root.getAttribute('data-active-panel'), 'shortcuts')
+      assert.equal(ta.readOnly, true)
+      assert.equal(ta.inputMode, 'none')
 
       // 3. Switch directly from `shortcuts` to `sendbox` -> closes deck, keeps xterm hard-locked, notifies onPanelOpenChange(false)
       const sendBoxToggle = root.querySelector(
@@ -696,7 +707,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(ta.readOnly, true)
       assert.equal(ta.getAttribute('inputmode'), 'none')
       assert.equal(ta.inputMode, 'none')
-      assert.deepEqual(lockTransitions, [true, false])
+      assert.deepEqual(lockTransitions, [true, false, true, false])
       assert.equal(panelTransitions.at(-1), 'sendbox')
 
       // 4. Close SendBox -> activePanel returns to 'none' and unlocks xterm textarea
@@ -2346,6 +2357,149 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.ok(macroChip !== undefined)
     } finally {
       await tbMgrMounted.unmount()
+    }
+  })
+
+  test('MobileShortcutDeck auto-closes by default, keeps multi-step macros running, and respects persisted Pin toggle', TIMEOUT, async () => {
+    const harness = createHarness({ locale: 'zh-CN' })
+    const sent: string[] = []
+    const prefs = {
+      ...parsePreferencesDoc(undefined),
+      mobileToolbarIds: ['shortcuts', 'kb:kb-shift-tab', 'ctrl-c'],
+    }
+
+    const waitForCondition = async (predicate: () => boolean, timeoutMs = 3_000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs
+      while (!predicate()) {
+        if (Date.now() > deadline) {
+          throw new Error('Timed out waiting for condition')
+        }
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 15))
+        })
+      }
+    }
+
+    const mounted = await mountInHost(
+      React.createElement(MobileControls, {
+        terminalId: 'term-pin-test',
+        onSendSequence: (seq) => sent.push(seq),
+        preferences: prefs,
+      }),
+      harness,
+    )
+
+    try {
+      const root = mounted.container.querySelector('[data-testid="terminal-mobile-controls"]')!
+      const shortcutsToggle = root.querySelector(
+        '[data-testid="terminal-keybar-shortcuts-toggle"]',
+      ) as HTMLButtonElement
+
+      // 1. Open deck (default unpinned) -> clicking multi-step macro (`kb-yes-enter`) auto-closes immediately
+      // while the runner finishes all steps in the background and marks the keybar toggle as running.
+      await act(async () => {
+        shortcutsToggle.click()
+      })
+      assert.equal(root.getAttribute('data-active-panel'), 'shortcuts')
+      const pinBtn = root.querySelector(
+        '[data-testid="terminal-shortcut-deck-pin"]',
+      ) as HTMLButtonElement | null
+      assert.ok(pinBtn !== null)
+      assert.equal(pinBtn.getAttribute('aria-pressed'), 'false')
+      assert.equal(EMOJI_RE.test(pinBtn.getAttribute('aria-label') ?? ''), false)
+
+      const yesEnterBtn = root.querySelector(
+        '[data-testid="terminal-shortcut-deck-item-kb-yes-enter"]',
+      ) as HTMLButtonElement | null
+      assert.ok(yesEnterBtn !== null)
+      await act(async () => {
+        yesEnterBtn.click()
+      })
+      assert.equal(root.getAttribute('data-active-panel'), 'none')
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-mobile-shortcut-deck"]') === null)
+      assert.equal(shortcutsToggle.getAttribute('data-running'), 'true')
+
+      await waitForCondition(() => sent.length >= 2 && shortcutsToggle.getAttribute('data-running') === null)
+      assert.deepEqual(sent, ['y', '\r'])
+      sent.length = 0
+
+      // 2. Re-open deck and toggle Pin on -> subsequent clicks keep deck open for repeated taps
+      await act(async () => {
+        shortcutsToggle.click()
+      })
+      const pinBtn2 = root.querySelector(
+        '[data-testid="terminal-shortcut-deck-pin"]',
+      ) as HTMLButtonElement
+      await act(async () => {
+        pinBtn2.click()
+      })
+      assert.equal(pinBtn2.getAttribute('aria-pressed'), 'true')
+
+      const shiftTabDeckBtn = root.querySelector(
+        '[data-testid="terminal-shortcut-deck-item-kb-shift-tab"]',
+      ) as HTMLButtonElement
+      const escDeckBtn = root.querySelector(
+        '[data-testid="terminal-shortcut-deck-item-kb-esc"]',
+      ) as HTMLButtonElement
+      await act(async () => {
+        shiftTabDeckBtn.click()
+        escDeckBtn.click()
+      })
+      assert.deepEqual(sent, ['\x1b[Z', '\x1b'])
+      assert.equal(root.getAttribute('data-active-panel'), 'shortcuts')
+      sent.length = 0
+
+      // 3. Tapping a macro button pinned directly on the keybar does not close the deck even when unpinned
+      await act(async () => {
+        pinBtn2.click()
+      })
+      assert.equal(pinBtn2.getAttribute('aria-pressed'), 'false')
+      const keybarMacroBtn = root.querySelector(
+        '[data-testid="terminal-keybar-kb-kb-shift-tab"]',
+      ) as HTMLButtonElement
+      await act(async () => {
+        keybarMacroBtn.click()
+      })
+      assert.deepEqual(sent, ['\x1b[Z'])
+      assert.equal(root.getAttribute('data-active-panel'), 'shortcuts')
+      sent.length = 0
+
+      // Re-enable pin to verify persistence across remount
+      await act(async () => {
+        pinBtn2.click()
+      })
+      assert.equal(pinBtn2.getAttribute('aria-pressed'), 'true')
+    } finally {
+      await mounted.unmount()
+    }
+
+    // 4. Remount with the same UiStateStore -> Pin preference stays persisted as true
+    const remounted = await mountInHost(
+      React.createElement(MobileControls, {
+        terminalId: 'term-pin-test',
+        onSendSequence: (seq) => sent.push(seq),
+        preferences: prefs,
+      }),
+      harness,
+    )
+    try {
+      const root = remounted.container.querySelector('[data-testid="terminal-mobile-controls"]')!
+      const pinBtn = root.querySelector(
+        '[data-testid="terminal-shortcut-deck-pin"]',
+      ) as HTMLButtonElement | null
+      assert.ok(pinBtn !== null)
+      assert.equal(pinBtn.getAttribute('aria-pressed'), 'true')
+
+      const shiftTabDeckBtn = root.querySelector(
+        '[data-testid="terminal-shortcut-deck-item-kb-shift-tab"]',
+      ) as HTMLButtonElement
+      await act(async () => {
+        shiftTabDeckBtn.click()
+      })
+      assert.deepEqual(sent, ['\x1b[Z'])
+      assert.equal(root.getAttribute('data-active-panel'), 'shortcuts')
+    } finally {
+      await remounted.unmount()
     }
   })
 })
