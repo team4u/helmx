@@ -8,7 +8,8 @@
  *   muted (red on error), title / status / trailing stay complete, summary ellipsizes on
  *   the same line, and narrow panes hide secondary metadata rather than stacking two lines;
  *   info-dense rows opt in with `stacked` and stack title → `secondary` → summary lines in
- *   narrow panes; the `status` zone spaces several items (badge + light) with the row gap;
+ *   narrow panes, with every first-line element (title / status light / action icons) sharing the
+ *   row's mid-height axis; the `status` zone spaces several items (badge + light) with the row gap;
  * - Four action shapes: display-only, disclosure-only, navigation-only, disclosure +
  *   navigation (sibling buttons, never nested);
  * - Right rhythm: light → ↗ → action icons spaced edge-to-edge (`--timeline-row-trailing-gap`),
@@ -639,6 +640,22 @@ test('TimelineRow CSS: narrow container stacks only opt-in `stacked` rows — ti
   const summary = rule('.helmx-timeline-row-summary')
   assert.ok(summary['order'] === '3' && summary['flex'] === '1 0 100%', 'stacked summary follows secondary on its own full-width line')
   assert.equal(rule('.helmx-timeline-row-title')['white-space'], 'normal', 'stacked title may wrap instead of clipping')
+  // First-line axis: the stacked body lifts its first text line (one 1.4em line) to the row's
+  // mid-height, the single-line disclosure / actions zones stay top-pinned, and the action box
+  // (shorter than the row on desktop, equal on touch) drops by half the height difference so its
+  // icon sits on that same axis without shrinking or overlapping hit areas.
+  assert.equal(
+    rule('.helmx-timeline-row-body')['padding-block'],
+    'calc((var(--timeline-row-height) - 1.4em) / 2) 4px',
+    'stacked body top padding centres the first text line on --timeline-row-height / 2 (bottom padding stays 4px)',
+  )
+  const topPinned = blocks.find((b) => b.selector.split(',').map((s) => s.trim()).join(', ') === `${STACKED_ROOT} .helmx-timeline-row-disclosure, ${STACKED_ROOT} .helmx-timeline-row-actions`)
+  assert.equal(topPinned?.decls['align-self'], 'flex-start', 'stacked disclosure and actions stay top-pinned so the wrapped body owns the row height')
+  assert.equal(
+    rule('.helmx-timeline-row-actions')['margin-block-start'],
+    'calc((var(--timeline-row-height) - var(--timeline-row-action-target)) / 2)',
+    'stacked actions drop by half of (row height − action target): icon centre lands on the first-line axis (2px desktop / 0 touch)',
+  )
   assert.equal(blocks.filter((b) => b.decls['text-overflow'] === 'ellipsis').length, 0, 'the stacked block adds no second ellipsis zone')
   assert.deepEqual(ellipsisOwners(css), ['.helmx-timeline-row-summary'], 'exactly one selector owns text-overflow: ellipsis — the summary')
 })

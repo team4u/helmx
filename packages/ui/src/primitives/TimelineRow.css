@@ -9,7 +9,9 @@
  *
  * Info-dense rows opt in with `stacked` (`data-stacked`): in those same narrow panes they keep
  * `secondary` and stack instead — title + badges + result on the first line, then `secondary`
- * and the summary each on their own full-width line. Desktop stays single-line either way.
+ * and the summary each on their own full-width line. Every first-line element (chevron, icon,
+ * title, status light, action icons) shares one axis at `--timeline-row-height / 2`, level with
+ * the text of neighbouring single-line rows. Desktop stays single-line either way.
  *
  * Container boundary: `.helmx-timeline-row-container` is emitted by the component so
  * every entry point (host timeline, plugin rows, Portal drawers, nested step groups)
@@ -261,7 +263,8 @@
 /* Narrow pane, info-dense rows (`stacked`): metadata is the point of these cards, so instead of
    hiding it the row stacks — [Leading][Title + Badges] … [Result][link] on the first line, then
    `secondary` (complete, wraps anywhere) and the summary each take their own full-width line. The
-   title may wrap (never clipped); the summary stays the only ellipsis zone. */
+   title may wrap (never clipped); the summary stays the only ellipsis zone. First-line elements
+   share one axis at `--timeline-row-height / 2` (body top padding + actions top margin below). */
 @container (max-width: 450px) {
   .helmx-timeline-row[data-stacked] {
     align-items: flex-start;
@@ -269,7 +272,8 @@
   .helmx-timeline-row[data-stacked] .helmx-timeline-row-body {
     flex-wrap: wrap;
     row-gap: 2px;
-    padding-block: 4px;
+    /* 顶部内边距把首行文字（一行 1.4em）的中心推到行高一半，使标题/状态灯/chevron 与相邻单行卡片同轴。 */
+    padding-block: calc((var(--timeline-row-height) - 1.4em) / 2) 4px;
   }
   .helmx-timeline-row[data-stacked] .helmx-timeline-row-content {
     display: contents;
@@ -304,8 +308,13 @@
     flex: 1 0 100%;
     max-inline-size: 100%;
   }
-  .helmx-timeline-row[data-stacked] :is(.helmx-timeline-row-disclosure, .helmx-timeline-row-actions) {
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-disclosure,
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-actions {
     align-self: flex-start;
+  }
+  /* 按钮盒比行高矮（桌面 22px vs 26px）：下移差值的一半，让动作图标落在首行中轴上（触屏差值为 0）。 */
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-actions {
+    margin-block-start: calc((var(--timeline-row-height) - var(--timeline-row-action-target)) / 2);
   }
 }
 
