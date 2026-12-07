@@ -77,7 +77,7 @@
 
 ### 节点与 CLI
 
-- **新增内置插件 `builtin:terminal`**：左侧「终端」入口在本机或远端 Linux / macOS / WSL2 节点上开持久化 Web 终端（`tmux -C` 承载，节点需 `tmux >= 3.0`），内置 `shell` / `agy` / `claude` / `codex` 预设并可自定义；关浏览器、Hub 重启、节点升级期间进程照常运行，回来时画面原样恢复。左侧角标区分「等待人工确认」与「未读」，`Mod+K` 可搜到待确认终端；可在对话右侧工作台就地拉起并把终端输出作为 `@` 上下文引用。移动端带快捷键条与选区「问 Helmx」。CLI：`helmx terminal probe|create|list|send|wait|read|clear|prune-exited|close`；Web 预设编辑器支持 `KEY=VALUE` 环境变量与静态模型列表。
+- **新增内置插件 `builtin:terminal`**：左侧「终端」入口在本机或远端 Linux / macOS / WSL2 节点上开持久化 Web 终端（`tmux -C` 承载，节点需 `tmux >= 3.0`），内置 `shell` / `agy` / `claude` / `codex` 预设并可自定义；关浏览器、Hub 重启、节点升级期间进程照常运行，回来时画面原样恢复。左侧角标区分「等待人工确认」与「未读」，`Mod+K` 可搜到待确认终端；可在对话右侧工作台就地拉起并把终端输出作为 `@` 上下文引用。移动端带快捷键条与选区「问 Helmx」，顶栏的「新建终端」收进 `...` 菜单第一项。CLI：`helmx terminal probe|create|list|send|wait|read|clear|prune-exited|close`；Web 预设编辑器支持 `KEY=VALUE` 环境变量与静态模型列表。
 - 控制 socket 迁入数据目录并精确清理过期端点；Docker Compose 恢复宿主机目录挂载；`helmx nodes env exec` 对 `--` 边界强校验，布尔参数帮助展示修正。
 - **会话动作补齐到 CLI 与 Agent**：`helmx conversations runtime-model [id]` 设置或清除会话的临时模型 / 思考等级覆写，与 Web 模型选择器同源；`conversations.bulk_delete` 批量删除会话（1..1000，逐条校验自删保护）；笔记、技能等动作在 HTTP / CLI / 工具 / 工作流 / Web 五端可达。
 
