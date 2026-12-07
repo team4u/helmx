@@ -5568,7 +5568,12 @@ describe('builtin:terminal review regression hardening', () => {
       const store = new TerminalPasteImageStore({
         localDataDir: dataDir,
         getNodeInfo: (nodeId) => {
-          if (nodeId === 'local') return { id: 'local', online: true, platform: 'linux' }
+          // Why: the fake local `scopedFs` passes the host root through `canonicalRoot()` and writes with
+          // the host `path.join()`, so the `local` node must report the host's own platform. Declared
+          // `linux`, the store POSIX-joins `path` on a Windows host and no `path.join()` expectation matches.
+          if (nodeId === 'local') {
+            return { id: 'local', online: true, platform: process.platform === 'win32' ? 'win32' : 'linux' }
+          }
           if (nodeId === 'remote-1') return { id: 'remote-1', online: remoteOnline, platform: 'linux' }
           return undefined
         },
