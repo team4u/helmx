@@ -847,8 +847,12 @@ describe('notes-client-vault-attachments', () => {
       assert.ok((stageHost.textContent ?? '').includes('Work body.'))
 
       // Ask AI from external vault via unified TabStrip `...` menu passes canonical `work:README.md` reference + deep link
-      await openDropdownMenu(stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement)
+      const tabMenuBtn = stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement
+      await openDropdownMenu(tabMenuBtn)
       await clickMenuItemByText(document.body, 'Ask AI')
+      // A closing Radix menu hands focus back to its trigger once its teardown lands; opening another
+      // overlay before that lets the focus return dismiss it (focus-outside), so wait for the handoff.
+      await waitForCondition(() => document.activeElement === tabMenuBtn)
       assert.deepEqual(harness.logs.standbyCalls[0], {
         profileId: 'notes',
         options: {
