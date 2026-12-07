@@ -3,10 +3,10 @@
  * - Module-scoped single-lease WebGL manager (pure preemption + dispose release):
  *   switching to a non-terminal view (conversation/notes) keeps the single WebGL context warm
  *   with zero rebuild flicker; another terminal acquiring the lease preempts it immediately;
- * - Dual curated terminal themes (`TERMINAL_LIGHT_THEME` GitHub/One Light hybrid on `#fafafa` with
- *   `minimumContrastRatio: 4.5`, and `TERMINAL_DARK_THEME` Dracula-family on `#1e1e1e` with `1`) with
- *   deterministic ±1..±3 RGB channel micro-offset and public `term.clearTextureAtlas()` on theme switch
- *   & WebGL context restore (100% public xterm.js APIs, ZERO private `_core` access);
+ * - Dual curated terminal themes (`TERMINAL_LIGHT_THEME` Helmx Quiet Paper on `#f4f4f6` aligned with
+ *   Markdown/code OKHSL desaturated inks and gentle `minimumContrastRatio: 2.5`, and `TERMINAL_DARK_THEME`
+ *   Dracula-family on `#1e1e1e` with `1`) with deterministic ANSI micro-offsets and public
+ *   `term.clearTextureAtlas()` on theme switch & WebGL context restore (100% public xterm.js APIs, ZERO `_core`);
  * - Pixel-idempotent `lastContainerSize` cache, rAF-coalesced local `fit()`, decoupled 150ms remote resize
  *   trailing debounce, `document.fonts.ready` calibration, and 180ms mobile same-width height-settle guard
  *   so `<Activity mode="hidden">` and open mobile keyboards/panels NEVER shrink remote `tmux` rows;
@@ -120,44 +120,46 @@ export function resetWebglLeaseRegistryForTest(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Curated Light (GitHub Light / One Light) & Dark (Dracula-family) xterm themes
-// with deterministic ±1..±3 RGB atlas micro-offset
+// Curated Light (Helmx Quiet Paper) & Dark (Dracula-family) xterm themes
+// with deterministic ANSI blue-channel atlas isolation
 // ---------------------------------------------------------------------------
 
 /**
- * WCAG AA minimum contrast ratio applied in Light Mode (matching VS Code's
- * `terminal.integrated.minimumContrastRatio: 4.5`) so dark-assuming CLI tools
- * emitting pale 256-color or 24-bit RGB output stay legible on `#fafafa`.
+ * Gentle minimum contrast floor applied in Light Mode: preserves soft borders,
+ * dim hints, muted `brightBlack`, and all 16 Quiet Paper ANSI inks untouched
+ * while rescuing invisible white/pale-yellow truecolor text emitted by
+ * dark-assuming CLI tools inside `tmux`.
  */
-export const LIGHT_MODE_MINIMUM_CONTRAST_RATIO = 4.5
+export const LIGHT_MODE_MINIMUM_CONTRAST_RATIO = 2.5
 
 /**
- * Curated Light terminal color theme (GitHub Light / One Light hybrid on `#fafafa`,
- * every ANSI 16 color calibrated >= 4.5:1 WCAG AA contrast against `#fafafa`).
+ * Curated Light terminal color theme (Helmx Quiet Paper on `#f4f4f6`, matching
+ * Markdown `--bg` / Soft Ink `--prose-fg` and OKHSL desaturated `S×0.85` code
+ * syntax hues so prolonged terminal sessions feel as calm as Markdown reading).
  */
 export const TERMINAL_LIGHT_THEME = {
-  background: '#fafafa',
-  foreground: '#1f2328',
-  cursor: '#4f46e5',
-  cursorAccent: '#fafafa',
-  selectionBackground: 'rgba(79, 70, 229, 0.22)',
-  selectionInactiveBackground: 'rgba(31, 35, 40, 0.10)',
-  black: '#24292f',
-  red: '#cf222e',
-  green: '#116329',
-  yellow: '#9a6700',
-  blue: '#0969da',
-  magenta: '#8250df',
-  cyan: '#0e7490',
-  white: '#57606a',
-  brightBlack: '#656d76',
-  brightRed: '#a40e26',
-  brightGreen: '#1a7f37',
-  brightYellow: '#7d4e00',
-  brightBlue: '#216ce7',
-  brightMagenta: '#7c3aed',
-  brightCyan: '#157a8a',
-  brightWhite: '#424a53',
+  background: '#f4f4f6',
+  foreground: '#2e313d',
+  cursor: '#5258cc',
+  cursorAccent: '#f4f4f6',
+  selectionBackground: 'rgba(82, 88, 204, 0.16)',
+  selectionInactiveBackground: 'rgba(46, 49, 61, 0.09)',
+  black: '#1f2128',
+  red: '#b83b44',
+  green: '#2f7653',
+  yellow: '#8a6617',
+  blue: '#316c8a',
+  magenta: '#6e59a5',
+  cyan: '#2c7278',
+  white: '#6e717e',
+  brightBlack: '#787b87',
+  brightRed: '#c94a53',
+  brightGreen: '#38855f',
+  brightYellow: '#9e5829',
+  brightBlue: '#3b7ca0',
+  brightMagenta: '#7e68b8',
+  brightCyan: '#35838a',
+  brightWhite: '#3a3d4a',
 } as const
 
 /**

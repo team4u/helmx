@@ -8,8 +8,8 @@
  *   and zero-reflow floating desktop Composer-grade `SendBox`);
  * - Mounts xterm.js INSIDE the plugin root (zero `document.body` offscreen DOM);
  * - Enforces `active && !fitFrozen && width > 0 && height > 0` ResizeObserver guard via `XtermManager`;
- * - Syncs curated Light (`#fafafa` GitHub/One Light hybrid) & Dark (`#1e1e1e` Dracula-family) xterm themes
- *   following host Light/Dark mode by default (or user Light/Dark override) with ±1..±3 WebGL atlas
+ * - Syncs curated Light (`#f4f4f6` Helmx Quiet Paper) & Dark (`#1e1e1e` Dracula-family) xterm themes
+ *   following host Light/Dark mode by default (or user Light/Dark override) with WebGL atlas
  *   isolation and public `clearTextureAtlas()`;
  * - Complete clipboard suite, URL Extractor `<DetailDrawer>`, opt-in Desktop Notifications,
  *   touch inertia scrolling, 320ms long-press selection trigger, 2-finger pinch zoom, and

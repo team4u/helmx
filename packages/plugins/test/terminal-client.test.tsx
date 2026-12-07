@@ -1082,7 +1082,7 @@ describe('builtin:terminal client frontend', () => {
     assert.equal(tracker.fits, fitsBeforeHidden)
     assert.equal(resizeEventsA.length, 1)
 
-    // Curated Light (`#fafafa`) & Dark (`#1e1e1e`) themes keep exact background/foreground and
+    // Curated Light (`#f4f4f6` Quiet Paper) & Dark (`#1e1e1e`) themes keep exact background/foreground and
     // isolate WebGL texture atlases across buckets via ANSI blue-channel micro-offsets.
     const defaultDarkTheme = buildXtermTheme('dark')
     const bucketDarkThemeA = buildXtermTheme('dark', 'bucket-a')
@@ -1093,10 +1093,10 @@ describe('builtin:terminal client frontend', () => {
     assert.equal(defaultDarkTheme.foreground, '#f8f8f2')
     assert.equal(bucketDarkThemeA.background, '#1e1e1e')
     assert.equal(bucketDarkThemeA.foreground, '#f8f8f2')
-    assert.equal(defaultLightTheme.background, '#fafafa')
-    assert.equal(defaultLightTheme.foreground, '#1f2328')
-    assert.equal(bucketLightTheme.background, '#fafafa')
-    assert.equal(bucketLightTheme.foreground, '#1f2328')
+    assert.equal(defaultLightTheme.background, '#f4f4f6')
+    assert.equal(defaultLightTheme.foreground, '#2e313d')
+    assert.equal(bucketLightTheme.background, '#f4f4f6')
+    assert.equal(bucketLightTheme.foreground, '#2e313d')
     assert.notEqual(bucketDarkThemeA.blue, defaultDarkTheme.blue)
     assert.notEqual(bucketDarkThemeA.black, defaultDarkTheme.black)
     assert.notEqual(bucketDarkThemeA.brightBlack, defaultDarkTheme.brightBlack)
@@ -1107,7 +1107,7 @@ describe('builtin:terminal client frontend', () => {
     assert.equal(tracker.terminals[0]!.options['fontWeight'], '400')
     assert.equal(tracker.terminals[0]!.options['fontWeightBold'], '600')
     mgrA.setTheme('light', 'bucket-a')
-    assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, '#fafafa')
+    assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, '#f4f4f6')
     assert.equal((tracker.terminals[0]!.options['theme'] as { blue?: string }).blue, bucketLightTheme.blue)
     assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], LIGHT_MODE_MINIMUM_CONTRAST_RATIO)
     mgrA.setTheme('dark', 'bucket-a')
@@ -2853,7 +2853,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('buildXtermTheme supports WCAG-AA calibrated Light Mode (#fafafa) and Dracula Dark Mode (#1e1e1e), follows host theme by default, and allows Light/Dark override via ... menu & settings', TIMEOUT, async () => {
+  test('buildXtermTheme supports Quiet Paper Light Mode (#f4f4f6) and Dracula Dark Mode (#1e1e1e), follows host theme by default, and allows Light/Dark override via ... menu & settings', TIMEOUT, async () => {
     const parseHexRgb = (hex: string | undefined): [number, number, number] => {
       assert.ok(typeof hex === 'string' && /^#[0-9a-f]{6}$/i.test(hex), `expected 6-digit hex, got ${String(hex)}`)
       return [
@@ -2875,16 +2875,17 @@ describe('builtin:terminal client frontend', () => {
       return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
     }
 
-    // 1. Canonical Dark & Light palette invariants + WCAG AA >= 4.5:1 on every Light ANSI 16 color
+    // 1. Canonical Dark & Quiet Paper Light palette invariants (low-glare Soft Ink + gentle 2.5 contrast floor)
+    assert.equal(LIGHT_MODE_MINIMUM_CONTRAST_RATIO, 2.5)
     assert.equal(TERMINAL_DARK_THEME.background, '#1e1e1e')
     assert.equal(TERMINAL_DARK_THEME.foreground, '#f8f8f2')
     assert.equal(TERMINAL_DARK_THEME.cursor, '#a78bfa')
     assert.equal(TERMINAL_DARK_THEME.green, '#50fa7b')
 
-    assert.equal(TERMINAL_LIGHT_THEME.background, '#fafafa')
-    assert.equal(TERMINAL_LIGHT_THEME.foreground, '#1f2328')
-    assert.equal(TERMINAL_LIGHT_THEME.cursor, '#4f46e5')
-    const lightInkKeys = [
+    assert.equal(TERMINAL_LIGHT_THEME.background, '#f4f4f6')
+    assert.equal(TERMINAL_LIGHT_THEME.foreground, '#2e313d')
+    assert.equal(TERMINAL_LIGHT_THEME.cursor, '#5258cc')
+    const primaryLightInkKeys = [
       'foreground',
       'cursor',
       'black',
@@ -2894,30 +2895,47 @@ describe('builtin:terminal client frontend', () => {
       'blue',
       'magenta',
       'cyan',
-      'white',
-      'brightBlack',
-      'brightRed',
-      'brightGreen',
       'brightYellow',
-      'brightBlue',
-      'brightMagenta',
-      'brightCyan',
       'brightWhite',
     ] as const
-    for (const key of lightInkKeys) {
+    for (const key of primaryLightInkKeys) {
       const ratio = contrastRatio(TERMINAL_LIGHT_THEME[key], TERMINAL_LIGHT_THEME.background)
       assert.ok(
         ratio >= 4.5,
         `TERMINAL_LIGHT_THEME.${key} (${TERMINAL_LIGHT_THEME[key]}) contrast ${ratio.toFixed(2)} must be >= 4.5 on ${TERMINAL_LIGHT_THEME.background}`,
       )
     }
+    const softSecondaryLightInkKeys = [
+      'white',
+      'brightBlack',
+      'brightRed',
+      'brightGreen',
+      'brightBlue',
+      'brightMagenta',
+      'brightCyan',
+    ] as const
+    for (const key of softSecondaryLightInkKeys) {
+      const ratio = contrastRatio(TERMINAL_LIGHT_THEME[key], TERMINAL_LIGHT_THEME.background)
+      assert.ok(
+        ratio >= 3.8,
+        `TERMINAL_LIGHT_THEME.${key} (${TERMINAL_LIGHT_THEME[key]}) contrast ${ratio.toFixed(2)} must be >= 3.8 on ${TERMINAL_LIGHT_THEME.background}`,
+      )
+    }
+    // ANSI white luminance must exceed colored backgrounds so inverted status pills lift light rather than darken.
+    const whiteLum = relativeLuminance(TERMINAL_LIGHT_THEME.white)
+    for (const bgKey of ['red', 'green', 'blue', 'magenta', 'cyan'] as const) {
+      assert.ok(
+        whiteLum > relativeLuminance(TERMINAL_LIGHT_THEME[bgKey]),
+        `TERMINAL_LIGHT_THEME.white luminance must exceed ${bgKey}`,
+      )
+    }
 
     // 2. buildXtermTheme keeps exact canonical background/foreground/cursorAccent and isolates buckets on ANSI channels
     const lightBuilt = buildXtermTheme('light')
-    assert.equal(lightBuilt.background, '#fafafa')
-    assert.equal(lightBuilt.foreground, '#1f2328')
-    assert.equal(lightBuilt.cursorAccent, '#fafafa')
-    assert.equal(lightBuilt.cursor, '#4f46e5')
+    assert.equal(lightBuilt.background, '#f4f4f6')
+    assert.equal(lightBuilt.foreground, '#2e313d')
+    assert.equal(lightBuilt.cursorAccent, '#f4f4f6')
+    assert.equal(lightBuilt.cursor, '#5258cc')
     assert.ok(relativeLuminance(lightBuilt.background) > 0.85)
     assert.ok(relativeLuminance(lightBuilt.foreground) < 0.05)
 
@@ -2935,7 +2953,7 @@ describe('builtin:terminal client frontend', () => {
     assert.equal(darkIsolated.cursorAccent, '#1e1e1e')
     assert.notEqual(darkIsolated.blue, TERMINAL_DARK_THEME.blue)
 
-    // 3. XtermManager applies minimumContrastRatio 4.5 in Light Mode, 1 in Dark Mode, and tern-aligned 400/600 font weights
+    // 3. XtermManager applies minimumContrastRatio 2.5 in Light Mode, 1 in Dark Mode, and tern-aligned 400/600 font weights
     ensureHappyDom({ react: React })
     const { ctors, tracker } = createFakeXtermCtors()
     const mgr = new XtermManager({
@@ -2948,8 +2966,8 @@ describe('builtin:terminal client frontend', () => {
     assert.equal(tracker.terminals[0]!.options['fontWeight'], '400')
     assert.equal(tracker.terminals[0]!.options['fontWeightBold'], '600')
     assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], LIGHT_MODE_MINIMUM_CONTRAST_RATIO)
-    assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, '#fafafa')
-    assert.equal((tracker.terminals[0]!.options['theme'] as { foreground?: string }).foreground, '#1f2328')
+    assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, '#f4f4f6')
+    assert.equal((tracker.terminals[0]!.options['theme'] as { foreground?: string }).foreground, '#2e313d')
     mgr.setTheme('dark')
     assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], 1)
     assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, '#1e1e1e')
@@ -2957,7 +2975,7 @@ describe('builtin:terminal client frontend', () => {
     assert.equal((tracker.terminals[0]!.options['theme'] as { blue?: string }).blue, darkIsolated.blue)
     mgr.setTheme('light')
     assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], LIGHT_MODE_MINIMUM_CONTRAST_RATIO)
-    assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, '#fafafa')
+    assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, '#f4f4f6')
     mgr.dispose()
 
     // 4. TerminalWorkspaceScreen in Light Mode defaults to Light canvas ('follow') and lets user cycle follow -> light -> dark -> follow in ... menu
