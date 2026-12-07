@@ -1599,6 +1599,143 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
   })
 
+  test('SendBox unified [+] add menu opens on real pointerdown+click, triggers hidden image input without stealing focus, restores focus on dismiss, and inserts @ mention', TIMEOUT, async () => {
+    const sent: string[] = []
+    const harness = createHarness({
+      locale: 'zh-CN',
+      onAction: async (actionId, input) => {
+        if (actionId === 'list_workspace_files') {
+          const q = (input as { query?: string }).query ?? ''
+          return {
+            items: [
+              {
+                path: 'packages/plugins/src/terminal/client/SendBox.tsx',
+                name: 'SendBox.tsx',
+                dir: 'packages/plugins/src/terminal/client',
+                icon: 'file-code',
+              },
+            ].filter((item) => item.path.includes(q)),
+          }
+        }
+        return { ok: true }
+      },
+    })
+
+    const mounted = await mountInHost(
+      React.createElement(SendBox, {
+        terminalId: 'term-add-menu',
+        mode: 'mobile',
+        mentionDebounceMs: 10,
+        onSendSequence: (seq) => sent.push(seq),
+        onUploadImages: async () => ['/workspace/uploads/img.png'],
+      }),
+      harness,
+    )
+
+    try {
+      const textarea = mounted.container.querySelector(
+        '[data-testid="terminal-sendbox-input"]',
+      ) as HTMLTextAreaElement | null
+      const addMenuBtn = mounted.container.querySelector(
+        '[data-testid="terminal-sendbox-add-menu"]',
+      ) as HTMLButtonElement | null
+      const fileInput = mounted.container.querySelector(
+        '[data-testid="terminal-sendbox-image-input"]',
+      ) as HTMLInputElement | null
+      assert.ok(textarea !== null)
+      assert.ok(addMenuBtn !== null)
+      assert.ok(fileInput !== null)
+
+      let textareaFocusCalls = 0
+      const origTextareaFocus = textarea.focus.bind(textarea)
+      textarea.focus = () => {
+        textareaFocusCalls += 1
+        origTextareaFocus()
+      }
+
+      let fileInputClickCalls = 0
+      const origFileInputClick = fileInput.click.bind(fileInput)
+      fileInput.click = () => {
+        fileInputClickCalls += 1
+        origFileInputClick()
+      }
+
+      const openAddMenu = async (): Promise<void> => {
+        await act(async () => {
+          addMenuBtn.dispatchEvent(
+            new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }),
+          )
+          addMenuBtn.click()
+        })
+      }
+
+      // 1. Real pointerdown + click opens the [+] menu with both items
+      await openAddMenu()
+      const attachImageItem = document.body.querySelector(
+        '[data-testid="terminal-sendbox-attach-image"]',
+      ) as HTMLElement | null
+      const mentionTriggerItem = document.body.querySelector(
+        '[data-testid="terminal-sendbox-mention-trigger"]',
+      ) as HTMLElement | null
+      assert.ok(attachImageItem !== null, 'attach image item should render when [+] menu opens')
+      assert.ok(mentionTriggerItem !== null, '@ mention item should render when [+] menu opens')
+
+      // 2. Clicking "上传图片" triggers hidden <input type="file">.click() and skips close auto-focus on textarea
+      textareaFocusCalls = 0
+      await act(async () => {
+        attachImageItem.click()
+      })
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+      assert.equal(fileInputClickCalls, 1)
+      assert.equal(textareaFocusCalls, 0)
+      assert.ok(document.activeElement !== textarea)
+      assert.ok(document.activeElement !== addMenuBtn)
+      assert.ok(document.body.querySelector('[data-testid="terminal-sendbox-attach-image"]') === null)
+
+      // 3. Re-opening and dismissing with Escape restores focus to textarea
+      await openAddMenu()
+      const reopenedAttach = document.body.querySelector(
+        '[data-testid="terminal-sendbox-attach-image"]',
+      ) as HTMLElement | null
+      assert.ok(reopenedAttach !== null)
+      textareaFocusCalls = 0
+      await act(async () => {
+        reopenedAttach.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+        )
+      })
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+      assert.ok(document.body.querySelector('[data-testid="terminal-sendbox-attach-image"]') === null)
+      assert.ok(textareaFocusCalls >= 1, 'dismissing [+] menu should return focus to textarea')
+
+      // 4. Re-opening and clicking "@ 文件" inserts '@' and opens workspace file autocomplete
+      await openAddMenu()
+      const reopenedMention = document.body.querySelector(
+        '[data-testid="terminal-sendbox-mention-trigger"]',
+      ) as HTMLElement | null
+      assert.ok(reopenedMention !== null)
+      textareaFocusCalls = 0
+      await act(async () => {
+        reopenedMention.click()
+      })
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 35))
+      })
+      assert.equal(textarea.value, '@')
+      assert.ok(textareaFocusCalls >= 1, 'selecting @ mention should focus textarea')
+      const mentionsPopup = document.body.querySelector('[data-testid="terminal-sendbox-mentions"]')
+      assert.ok(mentionsPopup !== null, 'selecting @ mention should open file autocomplete popover')
+      assert.ok((mentionsPopup.textContent ?? '').includes('packages/plugins/src/terminal/client/SendBox.tsx'))
+      assert.equal(sent.length, 0)
+    } finally {
+      await mounted.unmount()
+    }
+  })
+
   test('clampSendBoxHeight and SendBox textarea auto-grow smoothly from 30px to 120px and snap back on send', TIMEOUT, async () => {
     assert.equal(MIN_SENDBOX_HEIGHT, 30)
     assert.equal(MAX_SENDBOX_HEIGHT, 120)
