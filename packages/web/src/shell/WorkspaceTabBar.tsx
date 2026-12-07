@@ -70,6 +70,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     openTarget,
     activateWorkspaceTab,
     pinWorkspaceTab,
+    reorderWorkspaceTab,
     closeWorkspaceTab,
     closeOtherWorkspaceTabs,
     closeWorkspaceTabsToRight,
@@ -208,6 +209,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       mruKeys={workspaceTabs.strip.mru}
       overflowGroups={overflowGroups}
       onActivate={activateWorkspaceTab}
+      onReorder={reorderWorkspaceTab}
       onPin={pinWorkspaceTab}
       onClose={closeWorkspaceTab}
       onCloseOthers={closeOtherWorkspaceTabs}

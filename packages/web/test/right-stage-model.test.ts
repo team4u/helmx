@@ -26,6 +26,7 @@ import {
   openRightStageTab,
   parsePluginWorkbenchTab,
   pinRightStageTab,
+  reorderRightStageTab,
   pruneConversationFromRightStageMemory,
   pruneDisabledPluginFromRightStage,
   removeConversationFromRightStage,
@@ -483,4 +484,27 @@ test('replaceRightStageTab 就地替换标签、按 mode 迁移或清理 preview
   )
   assert.deepEqual(fallback.tabs.map(rightStageFrameKey), ['c:42'])
   assert.equal(fallback.activeKey, 'c:42')
+})
+
+test('reorderRightStageTab 重排标签顺序并保留 activeKey/mru/previewKey，触发伴随记忆变更检测', TIMEOUT, () => {
+  let stage = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', tab: 'artifacts' })
+  stage = openRightStageTab(stage, { kind: 'conversation', conversationId: 2 })
+  stage = openRightStageTab(stage, { kind: 'file', conversationId: 1, path: 'README.md' }, { mode: 'preview' })
+  // tabs: [wb:primary:artifacts, c:2, file:1:README.md], activeKey: file:1:README.md, previewKey: file:1:README.md
+  const moved = reorderRightStageTab(stage, 'file:1:README.md', 0)
+  assert.deepEqual(moved.tabs.map(rightStageFrameKey), ['file:1:README.md', 'wb:primary:artifacts', 'c:2'])
+  assert.equal(moved.activeKey, 'file:1:README.md')
+  assert.equal(moved.previewKey, 'file:1:README.md', 'reordering preserves previewKey')
+  assert.deepEqual(moved.mru, stage.mru)
+
+  // Clamps out-of-range indices and returns original ref on no-op / NaN / missing key.
+  const clamped = reorderRightStageTab(moved, 'file:1:README.md', 99)
+  assert.deepEqual(clamped.tabs.map(rightStageFrameKey), ['wb:primary:artifacts', 'c:2', 'file:1:README.md'])
+  assert.equal(reorderRightStageTab(clamped, 'c:2', 1), clamped)
+  assert.equal(reorderRightStageTab(clamped, 'missing', 0), clamped)
+  assert.equal(reorderRightStageTab(clamped, 'c:2', Number.NaN), clamped)
+
+  // closeRightStageTabsToRight respects the reordered visual sequence.
+  const closedRight = closeRightStageTabsToRight(moved, 'wb:primary:artifacts')
+  assert.deepEqual(closedRight.tabs.map(rightStageFrameKey), ['file:1:README.md', 'wb:primary:artifacts'])
 })

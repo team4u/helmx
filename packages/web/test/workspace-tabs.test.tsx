@@ -22,7 +22,7 @@ import { buildRightStageTabStripItems, resolveRightFrameIcon } from '../src/conv
 import { clearComposerDirty, setComposerDirty } from '../src/conversation/composer-dirty.js'
 import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/standby-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import type { RememberedTabRightStage } from '../src/lib/right-stage-model.js'
+import { rightStageFrameKey, type RememberedTabRightStage } from '../src/lib/right-stage-model.js'
 import { groupUiContributions, type HelmxStoreValue, type ResolvedTarget } from '../src/lib/types.js'
 import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
 import type { OmniboxDomainBuildContext } from '../src/omnibox/domain-module.js'
@@ -44,6 +44,7 @@ import {
   rekeyPreCatalogScreenTabs,
   reopenClosedWorkspaceTab,
   reopenLastClosedWorkspaceTab,
+  reorderWorkspaceTab,
   replaceWorkspaceTab,
   resolveConversationTabStatus,
   resolvePrimaryNewTopicProfileId,
@@ -3340,6 +3341,74 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       mobileStore.dispose()
     } finally {
       window.matchMedia = origMatchMedia
+    }
+  })
+
+  test('reorderWorkspaceTab & store.actions.reorderWorkspaceTab persist new order, preserve preview/activeKey, and align closeWorkspaceTabsToRight', { timeout: 60_000 }, () => {
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [
+        makeConv(1, { title: 'Conv 1' }),
+        makeConv(2, { title: 'Conv 2' }),
+        makeConv(3, { title: 'Conv 3' }),
+      ],
+      profiles: DEFAULT_PROFILES,
+    })
+    try {
+      store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
+      store.actions.openTarget({ kind: 'conversation', conversationId: 3 })
+      store.actions.openTarget({ kind: 'profiles' }) // preview nav shell
+      assert.deepEqual(
+        store.getWorkspaceTabs().strip.tabs.map((t) => [t.key, Boolean(t.preview)]),
+        [
+          ['c/1', false],
+          ['c/2', false],
+          ['c/3', false],
+          ['settings:profiles', true],
+        ],
+      )
+
+      // Pure model reorder preserves preview & activeKey
+      const pureMoved = reorderWorkspaceTab(store.getWorkspaceTabs(), 'settings:profiles', 1)
+      assert.deepEqual(pureMoved.strip.tabs.map((t) => t.key), ['c/1', 'settings:profiles', 'c/2', 'c/3'])
+      assert.equal(pureMoved.strip.tabs[1]?.preview, true)
+      assert.equal(pureMoved.strip.activeKey, 'settings:profiles')
+
+      // Store action reorders, persists to WorkspaceScene, and updates closeTabsToRight semantics
+      store.actions.reorderWorkspaceTab('c/3', 0)
+      assert.deepEqual(
+        store.getWorkspaceTabs().strip.tabs.map((t) => t.key),
+        ['c/3', 'c/1', 'c/2', 'settings:profiles'],
+      )
+      assert.equal(store.getWorkspaceTabs().strip.activeKey, 'settings:profiles')
+      assert.equal(store.getWorkspaceTabs().strip.tabs[3]?.preview, true)
+
+      store.uiState.flushAll()
+      const persisted = loadWorkspaceScene(store.uiState)
+      assert.deepEqual(
+        persisted?.tabs.map((entry) => entry.key),
+        ['c/3', 'c/1', 'c/2', 'settings:profiles'],
+        'reordered workspace tab sequence persists to WorkspaceScene',
+      )
+
+      // Closing tabs to the right of c/1 now closes c/2 & settings:profiles while keeping c/3 & c/1
+      store.actions.closeWorkspaceTabsToRight('c/1')
+      assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map((t) => t.key), ['c/3', 'c/1'])
+
+      // Right-stage reorder action updates order, preserves active/preview, and syncs per-tab memory
+      store.actions.activateWorkspaceTab('c/1')
+      store.actions.openRightWorkbench({ tab: 'artifacts', conversationId: 1 })
+      store.actions.openRightConversation(2)
+      store.actions.openFilePreview({ conversationId: 1, path: 'README.md', mode: 'preview' })
+      store.actions.reorderRightTab('file:1:README.md', 0)
+      assert.deepEqual(
+        store.getNavSlice().rightStage.tabs.map(rightStageFrameKey),
+        ['file:1:README.md', 'wb:primary:artifacts', 'c:2'],
+      )
+      assert.equal(store.getNavSlice().rightStage.previewKey, 'file:1:README.md')
+    } finally {
+      store.dispose()
     }
   })
 })

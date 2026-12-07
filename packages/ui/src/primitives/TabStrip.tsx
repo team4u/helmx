@@ -50,6 +50,7 @@ import { StatusLight } from './StatusLight.js'
 import { TabSwitcherDialog, type TabSwitcherSection } from './TabSwitcherDialog.js'
 import { Tooltip } from './Tooltip.js'
 import { useHorizontalOverflow } from './use-horizontal-overflow.js'
+import { useTabStripReorder } from './use-tab-strip-reorder.js'
 
 export type { TabStripItem }
 
@@ -80,6 +81,8 @@ export interface TabStripProps {
   variant?: TabStripVariant
   ariaLabel: string
   onActivate: (key: string) => void
+  /** Optional drag-and-drop & keyboard (`Alt+Shift+ArrowLeft/Right`) tab reorder handler. */
+  onReorder?: (fromKey: string, toIndex: number) => void
   /** Double-click on a preview tab or Pin action in the tab menu. */
   onPin?: (key: string) => void
   /** Close button, middle-click (`button === 1`), or Close menu action on non-fixed tabs. */
@@ -289,6 +292,7 @@ export function TabStrip({
   variant = 'panel',
   ariaLabel,
   onActivate,
+  onReorder,
   onPin,
   onClose,
   onCloseOthers,
@@ -324,11 +328,27 @@ export function TabStrip({
   const listRef = useRef<HTMLDivElement | null>(null)
   const itemRefs = useRef(new Map<string, HTMLDivElement>())
   const tabButtonRefs = useRef(new Map<string, HTMLButtonElement>())
+  const pendingKeyboardFocusKeyRef = useRef<string | null>(null)
 
   const [rovingKey, setRovingKey] = useState<string | null>(null)
   const [overflowOpen, setOverflowOpen] = useState(false)
   const [stripMenuOpen, setStripMenuOpen] = useState(false)
   const [compactSwitcherOpen, setCompactSwitcherOpen] = useState(false)
+
+  const {
+    isReordering,
+    draggingKey,
+    getItemOffsetX,
+    handleItemPointerDown,
+    handleItemLostPointerCapture,
+    handleListClickCapture,
+  } = useTabStripReorder({
+    items,
+    visible,
+    onReorder,
+    listRef,
+    itemRefs,
+  })
 
   // Dismiss portalled overlays when the host container hides while staying mounted.
   useEffect(() => {
@@ -398,21 +418,23 @@ export function TabStrip({
     }
   }, [])
 
+  // Restore keyboard focus to the moved tab after `Alt+Shift+ArrowLeft/Right` reorders DOM nodes.
+  const itemsOrderKey = useMemo(() => items.map((item) => item.key).join('\u001e'), [items])
+  useEffect(() => {
+    const pendingKey = pendingKeyboardFocusKeyRef.current
+    if (pendingKey === null) return
+    pendingKeyboardFocusKeyRef.current = null
+    if (!items.some((item) => item.key === pendingKey)) return
+    setRovingKey(pendingKey)
+    focusTabButton(pendingKey)
+  }, [itemsOrderKey, items, focusTabButton])
+
   const handleTabListKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (
-        event.defaultPrevented ||
-        event.nativeEvent.isComposing ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey
-      ) {
+      if (event.defaultPrevented || event.nativeEvent.isComposing || event.ctrlKey || event.metaKey) {
         return
       }
       const key = event.key
-      if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') {
-        return
-      }
       if (items.length === 0) return
 
       const targetEl = event.target instanceof Element ? event.target.closest('[role="tab"]') : null
@@ -421,6 +443,34 @@ export function TabStrip({
       const currentKey = targetEl.getAttribute('data-tab-key')
       const currentIdx = items.findIndex((item) => item.key === currentKey)
       if (currentIdx === -1) return
+
+      if (
+        onReorder !== undefined &&
+        event.altKey &&
+        event.shiftKey &&
+        (key === 'ArrowLeft' || key === 'ArrowRight')
+      ) {
+        const currentItem = items[currentIdx]!
+        if (currentItem.fixed === true) return
+        let minIdx = 0
+        for (let i = 0; i < items.length; i += 1) {
+          if (items[i]!.fixed === true) minIdx = i + 1
+        }
+        const nextIdx = key === 'ArrowLeft' ? currentIdx - 1 : currentIdx + 1
+        if (nextIdx < minIdx || nextIdx >= items.length) return
+        event.preventDefault()
+        pendingKeyboardFocusKeyRef.current = currentItem.key
+        setRovingKey(currentItem.key)
+        onReorder(currentItem.key, nextIdx)
+        return
+      }
+
+      if (event.altKey || event.shiftKey) {
+        return
+      }
+      if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') {
+        return
+      }
 
       let nextIdx = currentIdx
       if (key === 'ArrowRight') {
@@ -438,7 +488,7 @@ export function TabStrip({
       setRovingKey(nextKey)
       focusTabButton(nextKey)
     },
-    [items, focusTabButton],
+    [items, focusTabButton, onReorder],
   )
 
   const handleTabListFocusCapture = useCallback((event: ReactFocusEvent<HTMLDivElement>) => {
@@ -691,6 +741,7 @@ export function TabStrip({
       data-variant={variant}
       data-overflowing={isOverflowing ? 'true' : undefined}
       data-multi-tabs={hasMultipleTabs ? 'true' : undefined}
+      data-reordering={isReordering ? 'true' : undefined}
     >
       {hasLeading && <div className="helmx-tab-strip-leading">{leading}</div>}
       <div
@@ -705,8 +756,9 @@ export function TabStrip({
         onKeyDown={handleTabListKeyDown}
         onFocusCapture={handleTabListFocusCapture}
         onBlur={handleTabListBlur}
+        onClickCapture={handleListClickCapture}
       >
-        {items.map((item) => {
+        {items.map((item, itemIndex) => {
           const isActive = item.key === activeKey
           const isTabStop = item.key === tabStopKey
           const isFixed = item.fixed === true
@@ -714,6 +766,8 @@ export function TabStrip({
           const isDirty = item.dirty === true
           const hasIndicator = item.statusTone !== undefined || isDirty
           const closable = !isFixed && onClose !== undefined
+          const isDragging = draggingKey === item.key
+          const offsetX = getItemOffsetX(itemIndex)
 
           return (
             <div
@@ -734,11 +788,15 @@ export function TabStrip({
                 hasIndicator ? 'has-indicator' : undefined,
                 closable ? 'is-closable' : undefined,
               )}
+              style={offsetX !== 0 ? { transform: `translateX(${offsetX}px)` } : undefined}
               data-tab-key={item.key}
               data-active={isActive ? 'true' : undefined}
               data-fixed={isFixed ? 'true' : undefined}
               data-preview={isPreview ? 'true' : undefined}
               data-dirty={isDirty ? 'true' : undefined}
+              data-dragging={isDragging ? 'true' : undefined}
+              onPointerDown={(event) => handleItemPointerDown(item, event)}
+              onLostPointerCapture={handleItemLostPointerCapture}
               onMouseDown={(event) => {
                 if (event.button === 1 && closable) {
                   event.preventDefault()

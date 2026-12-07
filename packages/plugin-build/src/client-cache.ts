@@ -34,9 +34,10 @@ import { isInside, realpathOrNull, safeFileName, sha256 } from './client-paths.j
  * v16: add `UiStateScope` and `usePersistedState` to `UI_SHARED_EXPORTS`;
  * v17: add `STATUS_LIGHT_PRIORITY` to `UI_SHARED_EXPORTS`;
  * v18: add `KeepAliveBoundary`, `useKeepAliveBoundary`, `useKeepAliveCleanup` to `UI_SHARED_EXPORTS`;
- * v19: add `formatShortcutDisplay` to `UI_SHARED_EXPORTS`.
+ * v19: add `formatShortcutDisplay` to `UI_SHARED_EXPORTS`;
+ * v20: add `reorderTab` to `UI_SHARED_EXPORTS`.
  */
-export const DEPS_LIST_VERSION = 19;
+export const DEPS_LIST_VERSION = 20;
 const MAX_MEMORY_COMPILED_CACHE = 128;
 const CONTENT_HASH_PATTERN = /^[a-f0-9]{16,64}$/i;
 

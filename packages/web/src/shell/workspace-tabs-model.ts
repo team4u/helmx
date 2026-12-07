@@ -24,6 +24,7 @@ import {
   openTab,
   pinTab,
   pruneTabs,
+  reorderTab,
   STATUS_LIGHT_PRIORITY,
   updateTabMeta,
   type HelmxIconName,
@@ -1914,6 +1915,20 @@ export function pinWorkspaceTab(
     state.recentlyClosed,
     !preserveSoleFixed,
   )
+}
+
+/** Reorder a non-fixed workspace tab to `toIndex` without changing `activeKey`, `mru`, or `preview`. */
+export function reorderWorkspaceTab(
+  state: WorkspaceTabsControllerState,
+  fromKey: string,
+  toIndex: number,
+): WorkspaceTabsControllerState {
+  const nextStrip = reorderTab(state.strip, fromKey, toIndex)
+  if (nextStrip === state.strip) return state
+  return {
+    ...state,
+    strip: nextStrip,
+  }
 }
 
 /** Activate an existing tab and refresh active/unread status dots. */

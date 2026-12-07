@@ -768,6 +768,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
             items={model.tabItems}
             activeKey={model.activeTabKey}
             onActivate={model.activateTabByKey}
+            onReorder={model.reorderTabByKey}
             onPin={model.pinTabByKey}
             onClose={model.requestCloseTab}
             onCloseOthers={model.requestCloseOtherTabs}

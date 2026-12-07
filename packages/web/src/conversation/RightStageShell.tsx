@@ -107,6 +107,7 @@ function RightStageTabBar({
   activeConversationId,
   workbenchScopeConvId,
   onActivate,
+  onReorder,
   onPin,
   onClose,
   onCloseOthers,
@@ -126,6 +127,7 @@ function RightStageTabBar({
   activeConversationId: number | undefined
   workbenchScopeConvId: number | undefined
   onActivate: (key: string) => void
+  onReorder: (fromKey: string, toIndex: number) => void
   onPin: (key: string) => void
   onClose: (key: string) => void
   onCloseOthers: (keepKey: string) => void
@@ -329,6 +331,7 @@ function RightStageTabBar({
       compactSections={compactSections}
       ariaLabel={t('conv.rightStage.tabStripAria')}
       onActivate={onActivate}
+      onReorder={onReorder}
       onPin={onPin}
       onClose={onClose}
       onCloseOthers={onCloseOthers}
@@ -555,6 +558,7 @@ export function RightStageShell({
   const {
     activateRightTab,
     pinRightTab,
+    reorderRightTab,
     closeRightTab,
     closeOtherRightTabs,
     closeRightTabsToRight,
@@ -719,6 +723,7 @@ export function RightStageShell({
         activeConversationId={activeConversationId}
         workbenchScopeConvId={workbenchScopeConvId}
         onActivate={activateRightTab}
+        onReorder={reorderRightTab}
         onPin={pinRightTab}
         onClose={closeRightTab}
         onCloseOthers={closeOtherRightTabs}

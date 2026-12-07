@@ -391,6 +391,31 @@ export function pinRightStageTab(stage: RightStageState, key: string): RightStag
   }
 }
 
+/**
+ * Reorder a right-stage tab to `toIndex` without changing `activeKey`, `mru`, or `previewKey`.
+ * Non-finite indices or no-op moves return the original `stage` reference.
+ */
+export function reorderRightStageTab(
+  stage: RightStageState,
+  fromKey: string,
+  toIndex: number,
+): RightStageState {
+  if (!Number.isFinite(toIndex) || stage.tabs.length < 2) return stage
+  const fromIdx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === fromKey)
+  if (fromIdx === -1) return stage
+  const clampedTo = Math.max(0, Math.min(stage.tabs.length - 1, Math.trunc(toIndex)))
+  if (clampedTo === fromIdx) return stage
+  const nextTabs = stage.tabs.slice()
+  const [moved] = nextTabs.splice(fromIdx, 1)
+  nextTabs.splice(clampedTo, 0, moved!)
+  return {
+    tabs: nextTabs,
+    activeKey: stage.activeKey,
+    mru: stage.mru,
+    ...(stage.previewKey !== undefined ? { previewKey: stage.previewKey } : {}),
+  }
+}
+
 export function closeRightStageTab(stage: RightStageState, key: string): RightStageState {
   const idx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === key)
   if (idx === -1) return stage
