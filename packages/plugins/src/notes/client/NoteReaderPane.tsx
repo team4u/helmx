@@ -1,6 +1,6 @@
 /**
  * Unified Note Reader & Editor pane (`NoteReaderPane`):
- * - Paper-neutral centered reading/writing surface (`max-width: 740px`) with ZERO
+ * - Paper-neutral centered reading/writing surface (aligned with `--conversation-max-width`) with ZERO
  *   separate sticky header bar (Outline / Edit / Done controls and unified `...`
  *   note actions live in the enclosing `<TabStrip>`);
  * - In reading mode (`!editing`), renders a clean full-width two-line document header

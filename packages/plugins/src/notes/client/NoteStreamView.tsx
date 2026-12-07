@@ -1,6 +1,6 @@
 /**
  * Unified Note Card Stream (`NoteStreamView`):
- * - Hairline Quiet Surface paper canvas (`max-width: 760px`) with crisp `1px`
+ * - Hairline Quiet Surface paper canvas (aligned with `--conversation-max-width`) with crisp `1px`
  *   bottom dividers instead of heavy grey full-border card boxes;
  * - Single-row `28px` stream header merging optional split-pane Folders trigger,
  *   folder-scope breadcrumb + count on the left, and active `#tag` chip + compact
