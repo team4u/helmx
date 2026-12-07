@@ -182,3 +182,108 @@ export function matchesPluginCommandShortcut(
   const keyLower = (event.key ?? '').toLowerCase()
   return keyLower === parsed.keyLower || event.code === parsed.code
 }
+
+/**
+ * Returns true on Apple platforms (macOS / iPadOS / iOS) where `Mod` maps to `⌘`
+ * and `Alt` maps to `⌥`. Safe under SSR / Node (returns `false` when `navigator`
+ * is absent).
+ */
+export function isApplePlatform(): boolean {
+  const nav = (globalThis as { navigator?: { platform?: string; userAgent?: string; userAgentData?: { platform?: string } } }).navigator
+  if (nav === undefined) return false
+  const platform = nav.userAgentData?.platform ?? nav.platform ?? nav.userAgent ?? ''
+  return /mac|iphone|ipad|ipod/i.test(platform)
+}
+
+export interface FormatShortcutDisplayOptions {
+  /** Override platform detection (primarily for tests); defaults to `isApplePlatform()`. */
+  apple?: boolean
+}
+
+function splitShortcutChordTokens(chord: string): string[] {
+  const parts: string[] = []
+  let start = 0
+  for (let i = 0; i < chord.length; i += 1) {
+    if (chord[i] === '+') {
+      // Preserve a literal '+' key token at the end (e.g. "Mod++" or "Ctrl+Shift++").
+      if (i === chord.length - 1 && parts.length > 0 && start === i) {
+        parts.push('+')
+        return parts
+      }
+      if (i > start) {
+        parts.push(chord.slice(start, i))
+      }
+      start = i + 1
+    }
+  }
+  if (start < chord.length) {
+    parts.push(chord.slice(start))
+  }
+  return parts
+}
+
+/**
+ * Format a canonical shortcut chord (e.g. `Mod+K`, `Mod+Shift+O`, `Mod+Alt+T`,
+ * `Alt+W`, `Ctrl+.`, `Ctrl+Shift+/`) into the platform-appropriate display label.
+ *
+ * Rules:
+ * - On Apple platforms: `Mod` -> `⌘`, `Alt` -> `⌥`, `Shift` -> `⇧` in compact
+ *   symbol form (`⌘K`, `⌘⇧O`, `⌘⌥T`, `⌥W`, `⌥↑`); explicit `Ctrl` stays
+ *   `Ctrl+` with `+` separators (`Ctrl+L`, `Ctrl+.`, `Ctrl+Shift+/`) so physical
+ *   Control shortcuts never collide visually with Command (`⌘`).
+ * - On non-Apple platforms (and SSR): `Mod` -> `Ctrl`, joined with `+`
+ *   (`Ctrl+K`, `Ctrl+Shift+O`, `Ctrl+Alt+T`, `Alt+W`, `Ctrl+.`).
+ * - Strings without recognized modifiers (e.g. `Enter`, `Esc`, `Esc × 2`) are
+ *   returned trimmed verbatim.
+ */
+export function formatShortcutDisplay(
+  chord: string,
+  options?: FormatShortcutDisplayOptions,
+): string {
+  const trimmed = chord.trim()
+  if (trimmed === '') return ''
+  const parts = splitShortcutChordTokens(trimmed)
+  if (parts.length < 2) return trimmed
+
+  const keyRaw = parts[parts.length - 1] ?? ''
+  const key = keyRaw.length === 1 ? keyRaw.toUpperCase() : keyRaw
+  let hasMod = false
+  let hasCtrl = false
+  let hasAlt = false
+  let hasShift = false
+
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const token = parts[i]?.toLowerCase()
+    if (token === 'mod') {
+      hasMod = true
+    } else if (token === 'ctrl') {
+      hasCtrl = true
+    } else if (token === 'alt' || token === 'opt' || token === 'option') {
+      hasAlt = true
+    } else if (token === 'shift') {
+      hasShift = true
+    } else {
+      return trimmed
+    }
+  }
+
+  if (!hasMod && !hasCtrl && !hasAlt && !hasShift) {
+    return trimmed
+  }
+
+  const apple = options?.apple ?? isApplePlatform()
+  if (apple && !hasCtrl) {
+    let prefix = ''
+    if (hasMod) prefix += '⌘'
+    if (hasAlt) prefix += '⌥'
+    if (hasShift) prefix += '⇧'
+    return `${prefix}${key}`
+  }
+
+  const out: string[] = []
+  if (hasCtrl || hasMod) out.push('Ctrl')
+  if (hasAlt) out.push('Alt')
+  if (hasShift) out.push('Shift')
+  out.push(key)
+  return out.join('+')
+}

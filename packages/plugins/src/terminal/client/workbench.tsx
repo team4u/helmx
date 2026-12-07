@@ -26,6 +26,7 @@ import {
   Input,
   ModalDialog,
   Select,
+  formatShortcutDisplay,
   usePersistedState,
   type SelectOption,
 } from '@helmx/ui'
@@ -391,6 +392,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
                 active={viewportState.desktopSendBoxOpen}
                 aria-pressed={viewportState.desktopSendBoxOpen}
                 label={t(TERMINAL_INPUT_COPY.toggleSendBox)}
+                title={`${t(TERMINAL_INPUT_COPY.toggleSendBox)} (${formatShortcutDisplay('Mod+Shift+E')})`}
                 data-testid="terminal-desktop-sendbox-toggle"
                 onClick={() => viewportControllerRef.current?.toggleSendBox()}
               />

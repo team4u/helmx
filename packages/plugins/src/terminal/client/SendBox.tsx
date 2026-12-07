@@ -916,7 +916,7 @@ export function SendBox({
                   className="term-sendbox-split-main"
                   disabled={dispatchDisabled}
                   aria-label={t(TERMINAL_INPUT_COPY.sendBoxSend)}
-                  title={t(TERMINAL_INPUT_COPY.sendBoxSend)}
+                  title={`${t(TERMINAL_INPUT_COPY.sendBoxSend)} (Enter)`}
                   data-testid="terminal-sendbox-send"
                   onPointerDown={(e) => e.preventDefault()}
                   onMouseDown={(e) => e.preventDefault()}

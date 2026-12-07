@@ -1,5 +1,5 @@
 import React from 'react'
-import { Button, Kbd } from '@helmx/ui'
+import { Button, Kbd, formatShortcutDisplay } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 
@@ -14,6 +14,7 @@ export function OmniboxFooter({
 }: OmniboxFooterProps): React.JSX.Element {
   const { t } = useWebLocale()
   const modEnterHint = formatModShortcut('Enter')
+  const altEnterHint = formatShortcutDisplay('Alt+Enter')
   const shortcutsHint = formatModShortcut('/')
   return (
     <div className="palette-footer">
@@ -32,7 +33,7 @@ export function OmniboxFooter({
         </span>
         {secondaryActionLabel !== undefined && (
           <span className="palette-footer-hint">
-            <Kbd size="sm">Alt+Enter</Kbd>
+            <Kbd size="sm">{altEnterHint}</Kbd>
             <span>{secondaryActionLabel}</span>
           </span>
         )}

@@ -156,7 +156,7 @@ function PlanActiveTrayInner({ conversationId }: { conversationId: number }): Re
       className="dock-tray-workbench plan-tray-exit-btn"
       pending={exitAction.pending}
       disabled={exitAction.pending}
-      title={t(PLAN_COPY.trayExitPlanning)}
+      title={t(PLAN_COPY.trayExitPlanningTitle)}
       aria-label={t(PLAN_COPY.trayExitPlanning)}
       onClick={handleExit}
     >
@@ -209,7 +209,7 @@ function PlanActiveTrayInner({ conversationId }: { conversationId: number }): Re
             icon="x"
             pending={exitAction.pending}
             disabled={exitAction.pending}
-            title={t(PLAN_COPY.trayExitPlanning)}
+            title={t(PLAN_COPY.trayExitPlanningTitle)}
             aria-label={t(PLAN_COPY.trayExitPlanning)}
             onClick={handleExit}
           >

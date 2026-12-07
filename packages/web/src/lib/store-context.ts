@@ -33,6 +33,7 @@ import type {
 import type { SessionDocKey } from './session-docs.js'
 import type {
   ActiveModal,
+  FocusedPanel,
   GroupedUiSpecs,
   HelmxStoreValue,
   ResolvedTarget,
@@ -358,6 +359,10 @@ export function useLoadErrorsSubset(errorKeys: ReadonlyArray<string>): Readonly<
 
 export function useLocationTargets(): LocationTargetsSlice {
   return useDomainSlice('locationTargets', (s) => s.getLocationTargetsSlice())
+}
+
+export function useFocusedPanel(): FocusedPanel {
+  return useDomainSlice('focusedPanel', (s) => s.getFocusedPanel())
 }
 
 export function usePrimaryTarget(): ResolvedTarget {

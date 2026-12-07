@@ -201,11 +201,13 @@ export const StepGroup = memo(function StepGroup({
   active,
   conversationId,
   shortcutToggle,
+  showShortcutHint = false,
 }: {
   steps: FoldableStep[]
   active: boolean
   conversationId: number
   shortcutToggle?: ProcessShortcutCommand
+  showShortcutHint?: boolean
 }) {
   const firstStep = steps[0]
   if (
@@ -221,6 +223,7 @@ export const StepGroup = memo(function StepGroup({
         conversationId={conversationId}
         shortcutToggle={shortcutToggle}
         isRootProcessToggle
+        showShortcutHint={showShortcutHint}
       />
     )
   }
@@ -231,6 +234,7 @@ export const StepGroup = memo(function StepGroup({
       active={active}
       conversationId={conversationId}
       shortcutToggle={shortcutToggle}
+      showShortcutHint={showShortcutHint}
     />
   )
 })
@@ -240,11 +244,13 @@ function MultiStepGroup({
   active,
   conversationId,
   shortcutToggle,
+  showShortcutHint = false,
 }: {
   steps: FoldableStep[]
   active: boolean
   conversationId: number
   shortcutToggle?: ProcessShortcutCommand
+  showShortcutHint?: boolean
 }) {
   const [userOverride, setUserOverride] = useState<boolean | null>(null)
   const [prevActive, setPrevActive] = useState(active)
@@ -303,6 +309,14 @@ function MultiStepGroup({
       : undefined,
   ].filter(Boolean).join('\n')
 
+  const shortcutHint = showShortcutHint ? t('conv.thinking.toggleShortcutHint') : undefined
+  const rowTooltip =
+    timeDetails !== ''
+      ? shortcutHint !== undefined
+        ? `${timeDetails}\n${shortcutHint}`
+        : timeDetails
+      : shortcutHint
+
   return (
     <div className="trace-group">
       <TimelineRow
@@ -320,7 +334,7 @@ function MultiStepGroup({
           },
         }}
         data-process-toggle="root"
-        tooltip={timeDetails}
+        tooltip={rowTooltip}
         status={showErrorBadge ? <Badge tone="err">{t('conv.thinking.errorCount', { count: summary.errorCount })}</Badge> : undefined}
         trailing={showTime ? formatDurationMs(durationMs) : undefined}
       />
@@ -358,6 +372,7 @@ export function ThinkingRow({
   defaultOpen = false,
   shortcutToggle,
   isRootProcessToggle = false,
+  showShortcutHint = false,
 }: {
   text: string
   conversationId?: number
@@ -365,6 +380,7 @@ export function ThinkingRow({
   defaultOpen?: boolean
   shortcutToggle?: ProcessShortcutCommand
   isRootProcessToggle?: boolean
+  showShortcutHint?: boolean
 }) {
   const [userOverride, setUserOverride] = useState<boolean | null>(null)
   const [prevActive, setPrevActive] = useState(active)
@@ -399,6 +415,8 @@ export function ThinkingRow({
     }
   }, [text, open, active])
 
+  const toggleLabel = open ? t('conv.thinking.collapseThinking') : t('conv.thinking.expandThinking')
+
   return (
     <div className="trace-group">
       <TimelineRow
@@ -408,9 +426,10 @@ export function ThinkingRow({
         disclosure={{
           open,
           controls: bodyId,
-          label: open ? t('conv.thinking.collapseThinking') : t('conv.thinking.expandThinking'),
+          label: toggleLabel,
           onToggle: () => setUserOverride(!open),
         }}
+        tooltip={isRootProcessToggle && showShortcutHint ? `${toggleLabel} (Ctrl+O)` : undefined}
         data-process-toggle={isRootProcessToggle ? 'root' : undefined}
       />
       <div id={bodyId} hidden={!open}>

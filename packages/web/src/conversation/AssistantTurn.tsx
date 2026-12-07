@@ -50,6 +50,8 @@ export interface AssistantTurnViewProps {
   isTrailingTurn?: boolean
   /** 回合锚点对应的真实持久化 pi.assistant 条目（见 resolveAssistantAnchorEntry）。 */
   anchorEntry?: ConversationEntry
+  /** 是否为最新含过程步骤回合（用于标注 Ctrl+O 折叠快捷键提示）。 */
+  isLatestProcessTurn?: boolean
   /** Ctrl+O 过程步骤折叠指令（仅最新含过程步骤回合传入）。 */
   processShortcut?: ProcessShortcutCommand
   /** 从回合末条目分叉新会话（ConversationTimeline 统一实例化的动作服务）。 */
@@ -67,6 +69,7 @@ function AssistantTurnContent({
   conversation,
   isLatestTurn = false,
   isTrailingTurn,
+  isLatestProcessTurn = false,
   processShortcut,
   onForkFromHere,
   onRegenerate,
@@ -308,6 +311,7 @@ function AssistantTurnContent({
               active={seg.active === true}
               conversationId={conversation.id}
               shortcutToggle={processShortcut}
+              showShortcutHint={isLatestProcessTurn}
             />
           )
         }

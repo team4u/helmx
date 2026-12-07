@@ -12,7 +12,7 @@
  * - Plugin `ctx.ui.command` contributions respecting `surfaces`, `screenIds`, and `pluginId`
  * - Generic active-surface spec for BOTH `plugins` center AND ANY plugin `screen` target
  */
-import { resolveLocalizedText, type OmniboxSurfaceContext } from '@helmx/protocol/browser'
+import { formatShortcutDisplay, resolveLocalizedText, type OmniboxSurfaceContext } from '@helmx/protocol/browser'
 import { commandHint, type QualifiedCommand } from '../lib/commands-model.js'
 import { resolveTargetString } from '../lib/types.js'
 import type { OmniboxActiveSurfaceSpec, OmniboxDomainBuildContext, OmniboxDomainModule } from '../omnibox/domain-module.js'
@@ -83,7 +83,8 @@ function buildPluginCommandItem(
 ): OmniboxItem {
   const { conversations, locale, onInvokePluginCommand, openTargetRaw } = ctx
   const { spec } = cmd
-  const shortcut = typeof spec.shortcut === 'string' ? spec.shortcut.trim() : ''
+  const rawShortcut = typeof spec.shortcut === 'string' ? spec.shortcut.trim() : ''
+  const shortcut = rawShortcut !== '' ? formatShortcutDisplay(rawShortcut) : ''
   const title = resolveLocalizedText(spec.title, locale) || spec.id
   const hint = commandHint(spec, cmd.pluginId, locale)
 

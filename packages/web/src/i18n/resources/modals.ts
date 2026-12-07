@@ -160,8 +160,8 @@ export const modalsMessages = {
   },
   'modals.omnibox.footerSwitchScope': { en: 'switch scope', 'zh-CN': '切换分类' },
   'modals.omnibox.navRowTitleWithSecondary': {
-    en: 'Enter to open · {modEnter} split · Alt+Enter {secondary}',
-    'zh-CN': 'Enter 打开 · {modEnter} 分屏 · Alt+Enter {secondary}',
+    en: 'Enter to open · {modEnter} split · {altEnter} {secondary}',
+    'zh-CN': 'Enter 打开 · {modEnter} 分屏 · {altEnter} {secondary}',
   },
   'modals.omnibox.page.overviewArchived': { en: 'Archived conversations', 'zh-CN': '已归档会话' },
   'modals.omnibox.page.overviewAttention': { en: 'Conversations needing attention', 'zh-CN': '需处理的会话' },
@@ -240,6 +240,14 @@ export const modalsMessages = {
   'modals.shortcuts.item.closeTabDesc': {
     en: 'Close the focused main or right-split tab without closing the browser tab',
     'zh-CN': '关闭当前聚焦的主标签或右侧分屏标签，不与浏览器关窗快捷键冲突',
+  },
+  'modals.shortcuts.item.exitRightPanel': {
+    en: 'Exit right full width / close right preview',
+    'zh-CN': '退出右侧放大 / 关闭右侧预览页',
+  },
+  'modals.shortcuts.item.exitRightPanelDesc': {
+    en: 'Restore maximized right split view or dismiss the focused workbench/preview tab',
+    'zh-CN': '在右侧分屏放大时还原分栏宽度，或关闭当前聚焦的右侧工作台/预览标签',
   },
   'modals.shortcuts.item.toggleSidebar': { en: 'Toggle sidebar', 'zh-CN': '展开 / 收起侧栏' },
   'modals.shortcuts.item.openShortcuts': { en: 'Keyboard shortcuts', 'zh-CN': '快捷键总览' },

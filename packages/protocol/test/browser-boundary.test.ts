@@ -8,6 +8,8 @@ import * as rootExports from '../src/index.js'
 import type { CoreOperationSpec } from '../src/index.js'
 import {
   KNOWN_PLUGIN_UI_SURFACES,
+  formatShortcutDisplay,
+  isApplePlatform,
   isReservedPluginCommandShortcut,
   matchesPluginCommandShortcut,
   parsePluginCommandShortcut,
@@ -52,6 +54,8 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'isReservedPluginCommandShortcut',
     'pluginShortcutConflictKey',
     'matchesPluginCommandShortcut',
+    'isApplePlatform',
+    'formatShortcutDisplay',
     'PLUGIN_CLIENT_CSS_EXPORT',
     'PROFILE_DETAIL_SECTION_SLOT',
     'MODEL_PROVIDER_DETAIL_SECTION_SLOT',
@@ -608,4 +612,25 @@ test('parsePluginCommandShortcut & matchesPluginCommandShortcut: enforces single
   assert.equal(matchesPluginCommandShortcut({ key: '.', ctrlKey: true, metaKey: true }, 'Ctrl+.'), false)
   assert.equal(matchesPluginCommandShortcut({ key: 'p', metaKey: true, shiftKey: true }, 'Mod+Shift+P'), true)
   assert.equal(matchesPluginCommandShortcut({ key: 'p', ctrlKey: true, shiftKey: true }, 'Mod+Shift+P'), true)
+
+  // Platform shortcut display formatting
+  assert.equal(formatShortcutDisplay('Mod+K', { apple: true }), '⌘K')
+  assert.equal(formatShortcutDisplay('Mod+K', { apple: false }), 'Ctrl+K')
+  assert.equal(formatShortcutDisplay('Mod+Shift+O', { apple: true }), '⌘⇧O')
+  assert.equal(formatShortcutDisplay('Mod+Shift+O', { apple: false }), 'Ctrl+Shift+O')
+  assert.equal(formatShortcutDisplay('Mod+Alt+T', { apple: true }), '⌘⌥T')
+  assert.equal(formatShortcutDisplay('Mod+Alt+T', { apple: false }), 'Ctrl+Alt+T')
+  assert.equal(formatShortcutDisplay('Alt+W', { apple: true }), '⌥W')
+  assert.equal(formatShortcutDisplay('Alt+W', { apple: false }), 'Alt+W')
+  assert.equal(formatShortcutDisplay('Alt+↑', { apple: true }), '⌥↑')
+  assert.equal(formatShortcutDisplay('Alt+↑', { apple: false }), 'Alt+↑')
+  assert.equal(formatShortcutDisplay('Mod+Enter', { apple: true }), '⌘Enter')
+  assert.equal(formatShortcutDisplay('Mod+Enter', { apple: false }), 'Ctrl+Enter')
+  assert.equal(formatShortcutDisplay('Mod+=', { apple: true }), '⌘=')
+  assert.equal(formatShortcutDisplay('Ctrl+Shift+=', { apple: false }), 'Ctrl+Shift+=')
+  assert.equal(formatShortcutDisplay('Ctrl+.', { apple: true }), 'Ctrl+.')
+  assert.equal(formatShortcutDisplay('Ctrl+Shift+/', { apple: true }), 'Ctrl+Shift+/')
+  assert.equal(formatShortcutDisplay('Ctrl+Shift+/', { apple: false }), 'Ctrl+Shift+/')
+  assert.equal(formatShortcutDisplay('Esc × 2', { apple: true }), 'Esc × 2')
+  assert.equal(typeof isApplePlatform(), 'boolean')
 })

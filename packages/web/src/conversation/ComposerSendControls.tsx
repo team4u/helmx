@@ -10,6 +10,7 @@ import {
   Tooltip,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { formatModShortcut } from '../shell/shortcuts-model.js'
 import type { SessionEnvBlocker } from './composer-model.js'
 
 // ---------------------------------------------------------------------------
@@ -52,6 +53,7 @@ export function ComposerSendControls({
   const inFlight = sending || uploading > 0 || commandRunning
   const busyDisabled = inFlight || envBlocker.blocked
   const hasContent = text.trim() !== '' || hasAttachments || hasReferences
+  const modEnterShortcut = formatModShortcut('Enter')
 
   return (
     <span className="composer-toolbar-right">
@@ -83,7 +85,7 @@ export function ComposerSendControls({
           }
         />
       ) : !hasContent ? (
-        <Tooltip content={t('composer.sendControls.stopExecution')} side="top">
+        <Tooltip content={t('composer.sendControls.stopExecutionTitle')} side="top">
           <IconButton
             variant="danger"
             size="md"
@@ -96,7 +98,7 @@ export function ComposerSendControls({
         </Tooltip>
       ) : (
         <div className="composer-busy-actions">
-          <Tooltip content={t('composer.sendControls.stopExecution')} side="top">
+          <Tooltip content={t('composer.sendControls.stopExecutionTitle')} side="top">
             <IconButton
               variant="danger"
               size="md"
@@ -154,9 +156,9 @@ export function ComposerSendControls({
                 className="composer-queue-button"
                 icon="clock"
                 description={t('composer.sendControls.queueHint')}
-                shortcut={<Kbd size="sm" desktopOnly>⌘/Ctrl+Enter</Kbd>}
+                shortcut={<Kbd size="sm" desktopOnly>{modEnterShortcut}</Kbd>}
                 onClick={() => void send('followUp')}
-                title={t('composer.sendControls.queueHintKbd')}
+                title={t('composer.sendControls.queueHintKbd', { modEnter: modEnterShortcut })}
                 aria-label={t('composer.sendControls.queueSend')}
               >
                 {t('composer.sendControls.queueSend')}

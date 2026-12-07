@@ -340,6 +340,14 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
           title: 'No Shortcut Command',
         },
       },
+      {
+        pluginId: 'ext:gamma',
+        spec: {
+          id: 'new-terminal',
+          title: { en: 'New Terminal', 'zh-CN': '新建终端' },
+          shortcut: 'Mod+Alt+T',
+        },
+      },
     ],
     locale: 'en',
   })
@@ -347,15 +355,16 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
   const navItemsEn = catalogWithPlugin.find((s) => s.key === 'navigation')?.items ?? []
   assert.deepEqual(
     navItemsEn.map((item) => item.id),
-    ['nav:command-palette', 'nav:adjacent-conversation', 'nav:new-topic', 'nav:close-tab', 'nav:toggle-sidebar', 'nav:open-shortcuts'],
+    ['nav:command-palette', 'nav:adjacent-conversation', 'nav:new-topic', 'nav:close-tab', 'nav:exit-right-panel', 'nav:toggle-sidebar', 'nav:open-shortcuts'],
   )
   assert.equal(navItemsEn[1]?.keys, 'Alt+↑ / Alt+↓')
   assert.equal(navItemsEn[3]?.keys, 'Alt+W')
+  assert.equal(navItemsEn[4]?.keys, 'Esc')
   const catalogZh = buildShortcutCatalog({ pluginCommands: [], locale: 'zh-CN' })
   const navItemsZh = catalogZh.find((s) => s.key === 'navigation')?.items ?? []
   assert.deepEqual(
     navItemsZh.map((item) => item.id),
-    ['nav:command-palette', 'nav:adjacent-conversation', 'nav:new-topic', 'nav:close-tab', 'nav:toggle-sidebar', 'nav:open-shortcuts'],
+    ['nav:command-palette', 'nav:adjacent-conversation', 'nav:new-topic', 'nav:close-tab', 'nav:exit-right-panel', 'nav:toggle-sidebar', 'nav:open-shortcuts'],
   )
   assert.equal(navItemsZh[1]?.label, '下一条 / 上一条会话')
   assert.equal(navItemsZh[3]?.label, '关闭当前标签页')
@@ -396,6 +405,7 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
   assert.equal(convItems[togglePlusIdx]?.keys, 'Ctrl+;')
   assert.equal(convItems[togglePlusIdx]?.label, 'Toggle attachments & actions menu')
   assert.equal(convItems.some((item) => item.keys === 'Ctrl+.' && item.label === 'Toggle Alpha mode'), true)
+  assert.equal(convItems.some((item) => item.keys === 'Ctrl+Alt+T' && item.label === 'New Terminal'), true)
   assert.equal(convItems.some((item) => item.label === 'No Shortcut Command'), false)
 
   const convItemsZh = catalogZh.find((s) => s.key === 'conversation')?.items ?? []

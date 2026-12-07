@@ -25,6 +25,7 @@ import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { findComposerShortcutCommand, type QualifiedCommand } from '../../lib/commands-model.js'
 import { useGroupedUi, useHelmxExternalStore, useStoreActions, useTemplates } from '../../lib/store-context.js'
 import { useIsMobileViewport } from '../../lib/use-media-query.js'
+import { formatModShortcut } from '../../shell/shortcuts-model.js'
 import { shouldOpenCenterInRightSplit } from '../../lib/types.js'
 import { isImeComposing } from '../../lib/ime.js'
 import { ComposerCommandBanner } from '../ComposerCommandBanner.js'
@@ -347,7 +348,9 @@ export function StandbyComposer({
         ariaLabel: t('composer.standby.firstMessageAria', { name: profile.name || profile.id }),
         value: draft.text,
         readOnly: busy,
-        placeholder: isMobile ? t('composer.standby.placeholderMobile') : t('composer.standby.placeholder'),
+        placeholder: isMobile
+          ? t('composer.standby.placeholderMobile')
+          : t('composer.standby.placeholder', { modV: formatModShortcut('V') }),
         onDraftTextChange: setDraftState,
         onKeyDown,
         completions,

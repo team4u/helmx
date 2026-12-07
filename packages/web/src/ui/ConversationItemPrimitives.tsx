@@ -7,9 +7,10 @@
  */
 import type { ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { Checkbox } from '@helmx/ui'
+import { Checkbox, Kbd } from '@helmx/ui'
 import type { ConversationStatusIndication } from '../overview/conversation-item-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { ConversationStatusLight } from './ConversationStatusLight.js'
 import { ConversationRowActionsMenu, type RowMenuPrependItem } from './ConversationRowActionsMenu.js'
 
@@ -35,6 +36,7 @@ export function ConversationViewActionsMenu({
       key: 'open-split',
       icon: 'panel-right',
       label: t('shell.sidebar.openInRightSplit'),
+      shortcut: <Kbd size="sm" desktopOnly>{formatModShortcut('Enter')}</Kbd>,
       onSelect: () => onOpenSplit(targetConversationId),
     },
   ]

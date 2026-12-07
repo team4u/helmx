@@ -19,6 +19,7 @@ import {
   IconButton,
   TabStrip,
   Tooltip,
+  formatShortcutDisplay,
   type TabStripItem,
   type TabStripLabels,
   type TabStripOverflowGroup,
@@ -27,6 +28,7 @@ import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   useConversations,
+  useFocusedPanel,
   useGroupedUi,
   useHomeLandingPending,
   useLocationTargets,
@@ -40,6 +42,7 @@ import {
   SPLIT_NARROW_MAX_WIDTH,
 } from '../lib/types.js'
 import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from '../lib/use-media-query.js'
+import { formatModShiftShortcut } from './shortcuts-model.js'
 import {
   buildMobileTabSwitcherMruKeys,
   buildWorkspaceTabGroups,
@@ -54,6 +57,7 @@ export interface WorkspaceTabBarProps {
 
 export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode {
   const { primaryTarget, rightOpen, rightMaximized } = useLocationTargets()
+  const focusedPanel = useFocusedPanel()
   const homeLandingPending = useHomeLandingPending()
   const isMobileViewport = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const isInlineRightStage = useMinWidthMediaQuery(RIGHT_STAGE_INLINE_MIN_WIDTH)
@@ -92,10 +96,13 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     })
   }, [newTopicProfileId, openTarget])
 
+  const newTopicTooltip = t('conv.pane.newTopicWithShortcut', { shortcut: formatModShiftShortcut('O') })
+  const closeShortcut = !rightOpen || focusedPanel === 'primary' ? formatShortcutDisplay('Alt+W') : undefined
+
   const afterList = useMemo(
     () =>
       newTopicProfileId !== null ? (
-        <Tooltip content={t('shell.tabs.newTopic')} side="bottom">
+        <Tooltip content={newTopicTooltip} side="bottom">
           <IconButton
             variant="ghost"
             size="sm"
@@ -106,7 +113,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
           />
         </Tooltip>
       ) : undefined,
-    [handleNewTopic, newTopicProfileId, t],
+    [handleNewTopic, newTopicProfileId, newTopicTooltip, t],
   )
 
   const canReopenClosed = useMemo(() => {
@@ -209,6 +216,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       renderMenuItems={renderMenuItems}
       afterList={afterList}
       labels={labels}
+      closeShortcut={closeShortcut}
     />
   )
 }

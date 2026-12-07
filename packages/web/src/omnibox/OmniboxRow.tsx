@@ -1,5 +1,5 @@
 import { Fragment, type MouseEvent } from 'react'
-import { Badge, Button, HelmxIcon, Kbd } from '@helmx/ui'
+import { Badge, Button, HelmxIcon, Kbd, formatShortcutDisplay } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { hasConversationStatusLight } from '../shell/background-activity-model.js'
@@ -63,6 +63,7 @@ export function OmniboxRow({
     isNavigable && item.secondaryAction !== undefined
       ? t('modals.omnibox.navRowTitleWithSecondary', {
           modEnter: formatModShortcut('Enter'),
+          altEnter: formatShortcutDisplay('Alt+Enter'),
           secondary: item.secondaryAction.label,
         })
       : isNavigable
