@@ -109,7 +109,7 @@ flowchart LR
 
 1. **顶层工作区标签栏与齐平顶栏**：
    - 桌面端（`> 860px`）顶部 `<WorkspaceTabBar />` 横跨整个 `.helmx-main-stage` 顶部（移动端 `<= 860px` 与内联右舞台放大态自动隐藏）；下方 `.helmx-panes` 左右双栏（主舞台 `.pane-topbar` 与右侧舞台 `.right-stage-tab-bar`）均以 `46px` 单层顶栏齐平对齐；
-   - 工作区标签与各标签场景统一由 `HelmxExternalStore` 单源持有，支持未发送草稿或 `dirty` 文档自动防顶替固定（不与保活池耦合）、侧栏显式固定打开（双击 / `Mod+Click` / 中键 / 行尾菜单）以及最近关闭标签页恢复（标签动作菜单 `···` 与 Omnibox）；
+   - 工作区标签与各标签场景统一由 `HelmxExternalStore` 单源持有，全视口统一采用对象分级打开策略：工作对象（会话、多文档子页、总览与单页插件视图）默认直接以 `pinned` 打开，可替换导航壳（空白待命页、5 个设置中心与多文档应用母页）默认以同族作用域 `preview` 打开（设置中心切栏目、待命页换助手同族原地替换，多文档母页钻入同应用子文档原地接替且不跨插件互顶，未发草稿或 `dirty` 文档自动防顶替固定；冷启动目录到达前打开的多文档母页在目录就绪后自动补齐可替换状态）；调用方显式传入 `tabMode: 'preview'`（如 `Alt+↑` / `Alt+↓` 键盘扫读会话）时仅复用单一工作对象预览槽而不干扰导航壳；支持 `Alt+W` 关闭当前聚焦主标签或右侧分屏标签、侧栏设置项显式固定打开（双击 / `Mod+Click` / 中键）以及最近关闭标签页恢复（标签动作菜单 `···` 与 Omnibox）；
    - Activity Rail 全部一级入口（对话 / 视图 / 设置与插件 `quickEntry`）及侧栏视图/设置项统一只认当前打开的 `WorkspaceTabs` MRU：有匹配的已打开标签时直接按 MRU 激活恢复其完整 `target`（含 `sp.*` 参数与设置子页签）；无匹配打开标签（含显式关闭全部标签或未固定预览标签被顶替后）时落回该入口的干净默认页，不再维护独立旁路记忆。
 2. **声明式多文档平级工作区标签（`ScreenSpec.workspaceTabs`）**：
    - 任意插件 Screen 可在 `ScreenSpec` 上声明 `workspaceTabs: { keyParams, requiredKeyParams?, itemIcon?, titleParam? }`（零插件 ID 硬编码，由内核 `validateScreenSpec` 强校验），将其文档子路由直接扁平化为宿主顶层平级工作区标签，URL Hash 保持 `#/views/<pluginId>/<screenId>?sp.<k>=<v>` 不变；
@@ -120,7 +120,7 @@ flowchart LR
    - **元数据与关闭守卫隔离在 `<Activity>` 外层**：每个帧的 `onTabMetaChange` 与异步 `setBeforeTabClose` 登记在 `<ScreenWindowFrame>` 外层，跨 `<Activity mode="hidden">` 副作用回收保持有效（仅真卸载时清理）；关闭脏标签触发 `beforeClose` 否决时自动激活该后台标签以无遮挡展示确认对话框；
    - **滚动位置保真与侧栏声明原子交接**：通过捕获阶段被动 `scroll` 监听记录各滚动容器 `scrollTop`/`scrollLeft`，在 `hidden -> visible` 切回时经布局副作用与 rAF 同步恢复；`<ScreenHost>` 在 `useIsomorphicLayoutEffect` 内按 `visible` 原子切换宿主侧栏 slot 声明，防止隐藏标签抢占侧栏或误触发快捷键。
 4. **移动端 `[N]` `<TabCountButton>`、槽位去重与自适应轻分组 `<TabSwitcherDialog>`**：
-   - 移动端（`<= 860px`，`isNarrowViewportForSplit()`）对工作对象（会话、多文档子页、总览与单页插件视图）默认以 `pinned` 打开避免静默顶替，对自动可替换导航页（空白待命页、5 个设置中心与多文档应用母页）保持同族作用域 `preview`（设置中心切栏目、待命页换助手同族原地替换，待命页存在未发草稿或显式固定时自动受保护；未固定多文档母页钻入同应用子文档、唯一或未固定空白待命页切入新目标时双端均原地接替槽位，零残留空壳）；同时已处多文档子页且桌面侧栏展开时，再次点击 Activity Rail 对应入口或使用标签菜单 / 分组头 `目录` 可直达目录母页；
+   - 移动端（`<= 860px`）复用同一套对象分级打开策略（工作对象默认 `pinned`、自动可替换导航壳保持同族作用域 `preview`）；同时已处多文档子页且桌面侧栏展开时，再次点击 Activity Rail 对应入口或使用标签菜单 / 分组头 `目录` 可直达目录母页；
    - 隐藏桌面顶层 `<WorkspaceTabBar />`，由 [MobileWorkspaceTabControls.tsx](../../packages/web/src/shell/MobileWorkspaceTabControls.tsx) 经 `ScreenTopbarTrailingContext` 向全部主舞台顶栏（`ScreenFrame`、`ConversationPaneActions`、`AgentStandbyPane`，分屏传 `null` 屏蔽）尾部注入统一的 `28px` `[N]` `<TabCountButton>`（自动聚合后台标签最高优先级状态灯）；
    - 点击 `[N]` 弹出共享 `<TabSwitcherDialog>`（`<= 680px` 底部抽屉、`> 680px` 居中弹层）：总标签 `<= 3` 或全属单组时保持纯平铺 MRU 列表；当总标签 `>= 4` 且跨 `>= 2` 个声明式分组（对话 / 各 `workspaceTabs` 多文档应用 / 视图 / 设置，零插件 ID 硬编码）时，按组内最高 MRU 活跃度自动分段并去重子路径副标题，多文档组头提供 `目录` 直达入口、非搜索态且可关闭标签 `>= 2` 时提供 `×` 组关闭（经异步脏态守卫）；PC 顶部 `<WorkspaceTabBar />` 横条保持纯粹单行不变，仅右上角 `[▾ N]` 溢出 Popover 同步只读分组小标题；标签数 `>= 6` 时显示无边框 `<SearchBox surface="frameless">`（移动端不自动聚焦以免弹出软键盘），提供 `+ 新话题`、恢复最近关闭、关闭其他与关闭全部动作。
 5. **全部 5 类主标签独立记忆伴随右侧舞台（`RememberedTabRightStage`）**：
@@ -170,7 +170,7 @@ flowchart LR
 
 - 在输入框组合输入法（IME `isComposing`）阶段自动抑制快捷键触发；
 - 系统保留按键由内核在插件注册阶段提前拒绝冲突，确保跨浏览器与跨插件场景下全局导航和弦的响应永远确定可靠；
-- `Alt+↑` / `Alt+↓` 按侧栏工作集显示顺序切换上一条 / 下一条会话（`SidebarConversationList` 经 `store.setSidebarWorkingSet` 发布可见根会话顺序，`resolveAdjacentConversationId` 纯函数解析，不回绕），导航后把焦点交回目标会话输入框。
+- `Alt+↑` / `Alt+↓` 按侧栏工作集显示顺序切换上一条 / 下一条会话（`SidebarConversationList` 经 `store.setSidebarWorkingSet` 发布可见根会话顺序，`resolveAdjacentConversationId` 纯函数解析，不回绕；未打开的目标会话以单槽 `preview` 打开避免扫读爆标签），导航后把焦点交回目标会话输入框；`Alt+W` 关闭当前聚焦的主工作区标签或右侧分屏标签（不与浏览器 `Mod+W` 关窗快捷键冲突，兼顾 macOS `Option+W` 物理键码 `KeyW`）。
 
 ### 6.1 全键盘操作契约
 

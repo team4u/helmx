@@ -449,14 +449,14 @@ describe('notes-client-multidoc', () => {
       ) as HTMLButtonElement | undefined
       assert.ok(overviewFileBtn !== undefined)
 
-      // Desktop single-click opens preview peer workspace tab via ctx.openScreen
+      // Desktop single-click opens pinned peer workspace tab via ctx.openScreen
       await act(async () => {
         overviewFileBtn.click()
       })
       assert.equal(listHarness.logs.openScreens.length, 1)
       assert.deepEqual(listHarness.logs.openScreens[0], {
         target: 'screen:builtin:notes/library?path=topics%2Foverview.md',
-        options: { tabMode: 'preview', history: 'push' },
+        options: { tabMode: 'pinned', history: 'push' },
       })
       assert.equal(mountedList.getParams()['path'], undefined, 'list tab URL path must stay empty')
       assert.ok(stageHost.querySelector('.notes-tabstrip') === null, 'still zero inner TabStrip')

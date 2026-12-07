@@ -38,8 +38,8 @@ import {
   collectMissingWorkspaceTabStatusDocs,
   collectScreenItemStatusDocKeys,
   createEmptyWorkspaceTabsState,
+  demotePreCatalogMultiDocBaseTabs,
   hasPersistedWorkspaceTabsChanged,
-  isAutoReplaceableNavTarget,
   isPluginRightStageFramePruned,
   isRightStageFramePruned,
   isWorkspaceTabKeyPruned,
@@ -73,7 +73,6 @@ import {
   type SpaceTargetInput,
 } from '../space-navigation.js'
 import {
-  isNarrowViewportForSplit,
   isSameResolvedTarget,
   resolveTargetString,
   type GroupedUiSpecs,
@@ -156,6 +155,7 @@ export class StoreWorkspaceTabsController {
   private readonly dynamicMetaByKey = new Map<string, ScreenTabMetaUpdate>()
   private readonly closeGuardsByKey = new Map<string, ScreenBeforeTabCloseHandler>()
   private readonly inFlightCloseGuardKeys = new Set<string>()
+  private readonly preCatalogUnpinnedScreenKeys = new Set<string>()
   private disposed = false
   private hydratedFromStorage = false
   private hydratedConversationsReconciled = false
@@ -200,6 +200,7 @@ export class StoreWorkspaceTabsController {
     this.dynamicMetaByKey.clear()
     this.closeGuardsByKey.clear()
     this.inFlightCloseGuardKeys.clear()
+    this.preCatalogUnpinnedScreenKeys.clear()
   }
 
   private tabKeyOf(target: ResolvedTarget): string {
@@ -697,6 +698,19 @@ export class StoreWorkspaceTabsController {
         sceneChanged = true
       }
 
+      if (catalog.groupedUi.screens.length > 0 && this.preCatalogUnpinnedScreenKeys.size > 0) {
+        const demoted = demotePreCatalogMultiDocBaseTabs(
+          next,
+          this.preCatalogUnpinnedScreenKeys,
+          catalog.groupedUi.screens,
+        )
+        this.preCatalogUnpinnedScreenKeys.clear()
+        if (demoted !== next) {
+          next = demoted
+          sceneChanged = true
+        }
+      }
+
       if (this.deps.getHomeLandingPending()) {
         this.lastSyncedPrimary = null
         this.pendingPrimaryOpen = null
@@ -756,22 +770,6 @@ export class StoreWorkspaceTabsController {
 
       const primaryPruned = isWorkspaceTargetPruned(primaryTarget, catalog)
       const dirtyStandbyTabKeys = this.collectDirtyStandbyTabKeys(next, primaryTarget)
-      // Mobile preview protection (<= 860px, where the horizontal tab bar is hidden):
-      // working tabs (conversations, multi-doc documents, overview, single-page views) open as
-      // 'pinned' so they accumulate cleanly in [N], while auto-replaceable navigation targets
-      // (clean agent standby, settings centers & multi-doc base directory pages) stay in scoped
-      // preview so switching settings, switching standby assistants, or drilling from a directory
-      // into a document does not leave orphan tabs behind.
-      const narrowMobile = isNarrowViewportForSplit()
-      const autoReplaceable = isAutoReplaceableNavTarget(primaryTarget, catalog.groupedUi.screens)
-      const effectiveMode: 'preview' | 'pinned' | undefined = narrowMobile
-        ? pendingMode === 'pinned'
-          ? 'pinned'
-          : autoReplaceable && !dirtyStandbyTabKeys.has(primaryKey)
-            ? 'preview'
-            : 'pinned'
-        : pendingMode
-      const scopedPreview = narrowMobile && effectiveMode === 'preview'
 
       if (primaryPruned) {
         if (primaryChanged && (replaceTabKey !== undefined || pendingMode !== undefined)) {
@@ -791,10 +789,18 @@ export class StoreWorkspaceTabsController {
           next.strip.activeKey !== primaryKey ||
           pendingMode === 'pinned'
         ) {
+          if (pendingMode === 'pinned') {
+            this.preCatalogUnpinnedScreenKeys.delete(primaryKey)
+          } else if (
+            catalog.groupedUi.screens.length === 0 &&
+            primaryTarget.kind === 'screen' &&
+            !prevHadPrimaryTab
+          ) {
+            this.preCatalogUnpinnedScreenKeys.add(primaryKey)
+          }
           next = syncWorkspacePrimaryTarget(next, primaryTarget, catalog, {
             ...(replaceTabKey !== undefined ? { replaceTabKey } : {}),
-            ...(effectiveMode !== undefined ? { mode: effectiveMode } : {}),
-            ...(scopedPreview ? { scopedPreview: true } : {}),
+            ...(pendingMode !== undefined ? { mode: pendingMode } : {}),
             dynamicMetaByKey: this.dynamicMetaByKey,
             dirtyStandbyTabKeys,
           })
@@ -1066,6 +1072,7 @@ export class StoreWorkspaceTabsController {
   }
 
   pinTab = (key: string): void => {
+    this.preCatalogUnpinnedScreenKeys.delete(key)
     const next = pinWorkspaceTab(this.state, key)
     this.emitWorkspaceTabsState(next)
   }
@@ -1161,6 +1168,7 @@ export class StoreWorkspaceTabsController {
     this.dynamicMetaByKey.clear()
     this.closeGuardsByKey.clear()
     this.inFlightCloseGuardKeys.clear()
+    this.preCatalogUnpinnedScreenKeys.clear()
     this.sceneDirty = false
   }
 
@@ -1176,6 +1184,7 @@ export class StoreWorkspaceTabsController {
     this.dynamicMetaByKey.clear()
     this.closeGuardsByKey.clear()
     this.inFlightCloseGuardKeys.clear()
+    this.preCatalogUnpinnedScreenKeys.clear()
     this.sceneDirty = false
     if (hadState) {
       plan.domains.add('workspaceTabs')

@@ -16,7 +16,6 @@ import {
   parseNoteTabKey,
   parseNotesDeepLinkHref,
   resolveRelativeNotePath,
-  shouldUseSidebarPreviewTab,
 } from './models.ts'
 import { resolveRelativeAssetPath } from './asset-cache.ts'
 import type { NoteTabSession } from './note-session.ts'
@@ -135,7 +134,7 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
 
   const selectNote = useCallback(
     (notePath: string): void => {
-      openNoteInternal(notePath, shouldUseSidebarPreviewTab() ? 'preview' : 'pinned')
+      openNoteInternal(notePath, 'pinned')
     },
     [openNoteInternal],
   )

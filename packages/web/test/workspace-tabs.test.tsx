@@ -231,7 +231,7 @@ describe('workspace-tabs-model (pure controller)', () => {
     })
   })
 
-  test('preview vs pinned anti-tab-explosion: single preview slot replacement and automatic promotions', { timeout: 60_000 }, () => {
+  test('preview vs pinned object-aware defaults, family-scoped preview replacement, and automatic promotions', { timeout: 60_000 }, () => {
     const catalog = makeCatalog({
       conversations: [
         makeConv(1, { status: 'idle', completionSeq: 2, updatedAt: 100 }),
@@ -241,18 +241,35 @@ describe('workspace-tabs-model (pure controller)', () => {
       ],
     })
 
-    // 1. Clicking through idle targets reuses the single italic preview slot.
+    // 1. Default opening of working targets opens as pinned directly, while settings centers stay in family-scoped preview.
     let state = createEmptyWorkspaceTabsState()
     state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 1 }, catalog)
-    assert.deepEqual(state.strip.tabs.map((t) => [t.key, t.preview]), [['c/1', true]])
+    assert.deepEqual(state.strip.tabs.map((t) => [t.key, t.preview]), [['c/1', false]])
 
-    state = syncWorkspacePrimaryTarget(state, { kind: 'overview' }, catalog)
-    assert.deepEqual(state.strip.tabs.map((t) => [t.key, t.preview]), [['overview', true]])
+    state = syncWorkspacePrimaryTarget(state, { kind: 'profiles' }, catalog)
+    state = syncWorkspacePrimaryTarget(state, { kind: 'models' }, catalog)
+    assert.deepEqual(
+      state.strip.tabs.map((t) => [t.key, t.preview]),
+      [
+        ['c/1', false],
+        ['settings:models', true],
+      ],
+      'settings centers replace in-place within the settings family without disturbing working tabs',
+    )
 
-    state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 2 }, catalog)
-    assert.deepEqual(state.strip.tabs.map((t) => [t.key, t.preview]), [['c/2', true]])
+    // 2. Explicit preview mode (e.g. Alt+Up/Down keyboard browsing) reuses a single working preview slot without disturbing settings preview.
+    state = syncWorkspacePrimaryTarget(state, { kind: 'overview' }, catalog, { mode: 'preview' })
+    state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 2 }, catalog, { mode: 'preview' })
+    assert.deepEqual(
+      state.strip.tabs.map((t) => [t.key, t.preview]),
+      [
+        ['c/1', false],
+        ['settings:models', true],
+        ['c/2', true],
+      ],
+    )
 
-    // 2. Metadata-only update (e.g. unread cleared, updatedAt unchanged) keeps preview: true.
+    // 3. Metadata-only update (e.g. unread cleared, updatedAt unchanged) keeps explicit preview: true.
     const unreadClearedCatalog = makeCatalog({
       conversations: [
         makeConv(1, { status: 'idle', completionSeq: 2, updatedAt: 100 }),
@@ -262,9 +279,9 @@ describe('workspace-tabs-model (pure controller)', () => {
       ],
     })
     state = reconcileWorkspaceTabsCatalog(state, unreadClearedCatalog)
-    assert.equal(state.strip.tabs[0]?.preview, true, 'non-turn metadata sync must not auto-pin preview tab')
+    assert.equal(state.strip.tabs.find((t) => t.key === 'c/2')?.preview, true, 'non-turn metadata sync must not auto-pin preview tab')
 
-    // 3. Advancing updatedAt / completionSeq while open (user sent a message) promotes c/2 to pinned!
+    // 4. Advancing updatedAt / completionSeq while open (user sent a message) promotes preview c/2 -> pinned!
     const sentCatalog = makeCatalog({
       conversations: [
         makeConv(1, { status: 'idle', completionSeq: 2, updatedAt: 100 }),
@@ -276,23 +293,27 @@ describe('workspace-tabs-model (pure controller)', () => {
     state = reconcileWorkspaceTabsCatalog(state, sentCatalog)
     assert.equal(state.strip.tabs.find((t) => t.key === 'c/2')?.preview, false, 'turn progress promotes preview -> pinned')
 
-    // 4. Opening working (c/3) or blocked/pendingAsk (c/4) conversations opens directly as pinned.
-    state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 3 }, sentCatalog)
-    state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 4 }, sentCatalog)
+    // 5. Even with explicit mode: 'preview', working (c/3) or blocked/pendingAsk (c/4) conversations auto-pin.
+    state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 3 }, sentCatalog, { mode: 'preview' })
+    state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 4 }, sentCatalog, { mode: 'preview' })
     assert.deepEqual(
       state.strip.tabs.map((t) => [t.key, t.preview]),
       [
+        ['c/1', false],
+        ['settings:models', true],
         ['c/2', false],
         ['c/3', false],
         ['c/4', false],
       ],
     )
 
-    // 5. Standby commit atomically replaces agent:<profileId> in-place with c/<id> and pins it.
+    // 6. Standby commit atomically replaces agent:<profileId> in-place with c/<id> and pins it.
     state = syncWorkspacePrimaryTarget(state, { kind: 'agent', profileId: 'assistant' }, sentCatalog)
     assert.deepEqual(
       state.strip.tabs.map((t) => [t.key, t.preview]),
       [
+        ['c/1', false],
+        ['settings:models', true],
         ['c/2', false],
         ['c/3', false],
         ['c/4', false],
@@ -311,6 +332,8 @@ describe('workspace-tabs-model (pure controller)', () => {
     assert.deepEqual(
       state.strip.tabs.map((t) => [t.key, t.preview, t.label]),
       [
+        ['c/1', false, 'Topic 1'],
+        ['settings:models', true, 'Models & credentials'],
         ['c/2', false, 'Topic 2'],
         ['c/3', false, 'Topic 3'],
         ['c/4', false, 'Topic 4'],
@@ -484,7 +507,7 @@ describe('workspace-tabs-model (pure controller)', () => {
     // Add an explicitly pinned standby tab and an unpinned preview overview tab -> NEITHER persists to durable local baseline!
     state = syncWorkspacePrimaryTarget(state, { kind: 'agent', profileId: 'assistant' }, catalog)
     state = pinWorkspaceTab(state, 'agent:assistant')
-    state = syncWorkspacePrimaryTarget(state, { kind: 'overview' }, catalog)
+    state = syncWorkspacePrimaryTarget(state, { kind: 'overview' }, catalog, { mode: 'preview' })
 
     const localSerialized = serializeWorkspaceSceneSnapshot(
       {
@@ -1040,13 +1063,24 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       const firstTabItem = host.querySelector<HTMLElement>('[data-tab-key="c/1"]')
       assert.ok(firstTabItem !== null)
-      assert.equal(firstTabItem.getAttribute('data-preview'), 'true')
+      assert.equal(firstTabItem.getAttribute('data-preview'), null, 'working conversation opens pinned by default')
 
-      const firstTrigger = firstTabItem.querySelector<HTMLButtonElement>('[role="tab"]')!
+      // Settings center opens as family-scoped preview; double-click pins it!
       await act(async () => {
-        firstTrigger.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+        store.actions.openTarget({ kind: 'profiles' })
       })
-      assert.equal(firstTabItem.getAttribute('data-preview'), null, 'double-click pins preview tab')
+      const settingsTabItem = host.querySelector<HTMLElement>('[data-tab-key="settings:profiles"]')
+      assert.ok(settingsTabItem !== null)
+      assert.equal(settingsTabItem.getAttribute('data-preview'), 'true')
+
+      const settingsTrigger = settingsTabItem.querySelector<HTMLButtonElement>('[role="tab"]')!
+      await act(async () => {
+        settingsTrigger.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+      assert.equal(settingsTabItem.getAttribute('data-preview'), null, 'double-click pins preview tab')
+      await act(async () => {
+        store.actions.closeWorkspaceTab('settings:profiles')
+      })
       assert.ok(host.querySelector('.workspace-tab-bar') !== null)
 
       // 3. Navigate to Notes Library with sp.note=one.md, pin it, update to sp.note=two.md -> stays 1 tab!
@@ -1138,7 +1172,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
 
       await act(async () => {
-        c2Item.querySelector<HTMLButtonElement>('[role="tab"]')!.click()
+        store.actions.openTarget({ kind: 'profiles' })
       })
       const zhMenuBtn = host.querySelector<HTMLButtonElement>('.workspace-tab-bar .helmx-tab-strip-menu-btn')!
       assert.ok(zhMenuBtn !== null)
@@ -1159,6 +1193,11 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      await act(async () => {
+        store.actions.closeWorkspaceTab('settings:profiles')
+        store.actions.closeWorkspaceTab('c/2')
+        store.actions.activateWorkspaceTab('screen:builtin:notes/library')
       })
 
       await act(async () => {
@@ -1248,9 +1287,9 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         )
       })
 
-      // 1. Sole preview conversation tab exposes active-tab menu with Pin tab (never offers self-duplicating "Open in right panel"); clicking close lands on active profile standby #/a/coder with fixed: true (no close button).
+      // 1. Sole conversation tab opens pinned by default (omits redundant Pin tab & self-duplicating Open in right panel); clicking close lands on active profile standby #/a/coder with fixed: true (no close button).
       const convMenuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')
-      assert.ok(convMenuBtn !== null, 'sole preview conversation tab exposes tab menu button')
+      assert.ok(convMenuBtn !== null, 'sole conversation tab exposes tab menu button')
       await act(async () => {
         convMenuBtn!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
       })
@@ -1262,7 +1301,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         false,
         'active primary tab menu omits self-duplicating Open in right panel',
       )
-      assert.ok(convMenuLabels.includes('Pin tab'), 'preview tab menu offers Pin tab')
+      assert.equal(convMenuLabels.includes('Pin tab'), false, 'already-pinned conversation tab omits Pin tab')
       await act(async () => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       })
@@ -1317,12 +1356,15 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
 
       // 3. Open Notes Library with sp.* params alongside c/1 -> active-tab `...` menu never offers self-duplicating "Open in right panel", while keeping standard batch/pin actions
       await act(async () => {
-        store.actions.openTarget({
-          kind: 'screen',
-          pluginId: 'builtin:notes',
-          screenId: 'library',
-          params: { note: 'roadmap.md' },
-        })
+        store.actions.openTarget(
+          {
+            kind: 'screen',
+            pluginId: 'builtin:notes',
+            screenId: 'library',
+            params: { note: 'roadmap.md' },
+          },
+          { tabMode: 'preview' },
+        )
       })
       const notesTab = host.querySelector<HTMLElement>('[data-tab-key="screen:builtin:notes/library"]')!
       assert.ok(notesTab !== null)
@@ -1624,29 +1666,37 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       uiState,
     })
 
+    // Boot c/1 is pinned; open c/2 via explicit preview (e.g. Alt+Down) to verify composer-dirty auto-pin
     assert.deepEqual(
       store.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
-      [['c/1', true]],
+      [['c/1', false]],
+    )
+    store.actions.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'preview' })
+    assert.deepEqual(
+      store.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
+      [
+        ['c/1', false],
+        ['c/2', true],
+      ],
     )
 
     try {
-      setComposerDirty('composer-1', { hasDraftText: true, editingEntry: false, hasAttachments: false, busy: false }, 1)
-      const tabAfterDirty = store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/1')
+      setComposerDirty('composer-2', { hasDraftText: true, editingEntry: false, hasAttachments: false, busy: false }, 2)
+      const tabAfterDirty = store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/2')
       assert.equal(tabAfterDirty?.preview, false, 'composer dirty auto-pins active preview conversation')
       assert.notEqual(tabAfterDirty?.dirty, true, 'composer dirty must NOT light TabStripItem.dirty dot')
       const persisted = loadWorkspaceScene(
         new UiStateStore({ sessionStorage: createMemoryUiStateStorage(), localStorage: localMem, autoBindUnload: false }),
       )
-      assert.ok(persisted !== undefined && persisted.tabs.some((t) => t.key === 'c/1'), 'pinned c/1 persisted to localStorage via UiStateStore')
+      assert.ok(persisted !== undefined && persisted.tabs.some((t) => t.key === 'c/2'), 'pinned c/2 persisted to localStorage via UiStateStore')
 
-      clearComposerDirty('composer-1')
+      clearComposerDirty('composer-2')
       assert.equal(
-        store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/1')?.preview,
+        store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/2')?.preview,
         false,
         'tab stays pinned after composer clears draft',
       )
 
-      store.actions.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' })
       store.actions.closeWorkspaceTab('c/2')
       assert.deepEqual(
         store.getWorkspaceTabs().recentlyClosed.map((entry) => entry.key),
@@ -1857,7 +1907,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('sidebar explicit pinned open: click stays preview while double-click, Mod+Click, middle-click, and row menu pin conversations, views, quick entries, and settings', { timeout: 60_000 }, async () => {
+  test('sidebar default pinned working items & explicit pinned settings: conversations/views open pinned, row menu omits redundant Pin, and Ctrl+Click/middle-click pin settings centers', { timeout: 60_000 }, async () => {
     const sidebarUi: HelmxStoreValue['uiContributions'] = [
       ...NOTES_UI,
       {
@@ -1922,13 +1972,13 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         )
       })
 
-      // 1. Plain single-click on Conv Two opens as preview; double-click on Conv Three opens as pinned
+      // 1. Plain single-click on Conv Two opens as pinned directly; double-click on Conv Three also opens pinned
       const convTwoBtn = host.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="Conv Two"]')!
       assert.ok(convTwoBtn !== null)
       await act(async () => {
         convTwoBtn.click()
       })
-      assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/2')?.preview, true)
+      assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/2')?.preview, false)
 
       const convThreeBtn = host.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="Conv Three"]')!
       assert.ok(convThreeBtn !== null)
@@ -1937,13 +1987,13 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/3')?.preview, false)
 
-      // 2. Mod+Click (metaKey / ctrlKey) on Conv Two pins it
+      // 2. Mod+Click (metaKey / ctrlKey) on Conv Two remains idempotently pinned
       await act(async () => {
         convTwoBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))
       })
       assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/2')?.preview, false)
 
-      // 3. Row menu "Open in pinned tab" pins Conv One
+      // 3. Conversation row menu omits redundant "Open in pinned tab" now that clicks open pinned by default
       const convOneItem = host.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="Conv One"]')!.closest('.sidebar-overview-head')!
       const menuBtn = convOneItem.querySelector<HTMLButtonElement>('.nav-item-row-actions button')!
       assert.ok(menuBtn !== null)
@@ -1951,15 +2001,15 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         menuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
       })
       await flushMicrotasks()
-      const openPinnedMenuItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
-        (el) => el.textContent?.trim() === 'Open in pinned tab',
+      const menuLabels = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).map((el) =>
+        el.textContent?.trim(),
       )
-      assert.ok(openPinnedMenuItem !== undefined, 'row menu includes Open in pinned tab')
+      assert.equal(menuLabels.includes('Open in pinned tab'), false, 'row menu omits redundant Open in pinned tab')
+      assert.ok(menuLabels.includes('Open in right panel'), 'row menu retains Open in right panel')
       await act(async () => {
-        openPinnedMenuItem!.click()
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
-      assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/1')?.preview, false)
 
       // 4. ActivityRail quick entry middle-click (auxclick button 1) pins Notes screen
       const quickBtn = host.querySelector<HTMLButtonElement>('button.rail-quick-btn')!
@@ -1972,7 +2022,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         false,
       )
 
-      // 5. Switch to Views space -> opens regular view as preview; double-click ViewNavGroup item to pin (quickEntry Notes excluded); switch to Settings space -> Ctrl+Click & middle-click pin settings centers
+      // 5. Switch to Views space -> opens single-page view pinned by default (quickEntry Notes excluded); switch to Settings space -> default click opens preview while Ctrl+Click & middle-click pin settings centers
       await act(async () => {
         store.actions.closeWorkspaceTab('screen:builtin:notes/library')
       })
@@ -1983,7 +2033,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       assert.equal(
         store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'screen:builtin:triggers/overview')?.preview,
-        true,
+        false,
       )
       assert.equal(
         Array.from(host.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-open')).some((btn) =>
@@ -2530,14 +2580,14 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         'clicking sidebar Notes entry after closing all tabs opens clean All Notes list instead of last closed note',
       )
 
-      // 3. Unpinned preview Note C replaced by navigating to c/1 -> clicking Notes rail opens clean All Notes base view
-      store.actions.openTarget(noteCTarget)
+      // 3. Explicit preview Note C replaced by explicit preview c/1 -> clicking Notes rail opens clean All Notes base view
+      store.actions.openTarget(noteCTarget, { tabMode: 'preview' })
       assert.deepEqual(resolveNotesEntry(), noteCTarget)
-      store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+      store.actions.openTarget({ kind: 'conversation', conversationId: 1 }, { tabMode: 'preview' })
       assert.deepEqual(
         resolveNotesEntry(),
         baseEntry,
-        'once preview Note C is replaced, clicking Notes rail opens clean base view',
+        'once explicit preview Note C is replaced, clicking Notes rail opens clean base view',
       )
 
       // 4. Pinned Note C closed in background while viewing pinned c/1 -> clicking Notes rail opens clean base view
@@ -3145,10 +3195,85 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       dirtySoleStore.actions.openTarget({ kind: 'conversation', conversationId: 1 })
       assert.deepEqual(
         dirtySoleStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.fixed, t.preview]),
-        [['agent:assistant', false, false], ['c/1', false, true]],
+        [['agent:assistant', false, false], ['c/1', false, false]],
         'dirty sole standby tab is protected and relaxes to pinned when opening c/1',
       )
       dirtySoleStore.dispose()
+
+      // 2b. Desktop multi-doc base directories do not overwrite other plugins' base directories, and
+      //     pre-catalog cold boot demotes base directory once screens arrive so child drill-down replaces it cleanly.
+      const multiDocTwoPluginsUi: HelmxStoreValue['uiContributions'] = [
+        {
+          pluginId: 'builtin:notes',
+          surface: 'screen',
+          spec: {
+            id: 'library',
+            label: 'Notes',
+            icon: 'book-open',
+            workspaceTabs: { keyParams: ['path'], requiredKeyParams: ['path'], titleParam: 'path' },
+            client: { module: 'client.tsx', export: 'NotesScreen' },
+          },
+        },
+        {
+          pluginId: 'builtin:terminal',
+          surface: 'screen',
+          spec: {
+            id: 'main',
+            label: 'Terminal',
+            icon: 'terminal',
+            workspaceTabs: { keyParams: ['id'], requiredKeyParams: ['id'], titleParam: 'id' },
+            client: { module: 'client.tsx', export: 'TerminalScreen' },
+          },
+        },
+      ]
+      const multiDocStore = makeTestStore({
+        locale: 'en',
+        primaryTarget: { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' },
+        conversations: [makeConv(1)],
+        profiles: DEFAULT_PROFILES,
+        plugins: [makePlugin('builtin:notes'), makePlugin('builtin:terminal')],
+        uiContributions: [],
+      })
+      // Cold boot before screens catalog arrives -> temporarily pinned until catalog arrives
+      assert.deepEqual(
+        multiDocStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
+        [['screen:builtin:notes/library', false]],
+      )
+      // Once screens catalog loads, unpinned pre-catalog multi-doc base directory demotes to preview
+      multiDocStore.updateLive((s) => ({
+        ...s,
+        uiContributions: multiDocTwoPluginsUi,
+      }))
+      assert.deepEqual(
+        multiDocStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
+        [['screen:builtin:notes/library', true]],
+        'pre-catalog multi-doc base directory demotes to preview once screens catalog arrives',
+      )
+      // Opening another multi-doc plugin base directory does NOT overwrite Notes base directory
+      multiDocStore.actions.openTarget({ kind: 'screen', pluginId: 'builtin:terminal', screenId: 'main' })
+      assert.deepEqual(
+        multiDocStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
+        [
+          ['screen:builtin:notes/library', true],
+          ['screen:builtin:terminal/main', true],
+        ],
+        'multi-doc base directories never overwrite another plugin base directory',
+      )
+      // Drilling from Terminal base into a terminal child doc replaces Terminal base in-place
+      multiDocStore.actions.openTarget({
+        kind: 'screen',
+        pluginId: 'builtin:terminal',
+        screenId: 'main',
+        params: { id: 'term-1' },
+      })
+      assert.deepEqual(
+        multiDocStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
+        [
+          ['screen:builtin:notes/library', true],
+          ['screen:builtin:terminal/main?id=term-1', false],
+        ],
+      )
+      multiDocStore.dispose()
 
       // 3. Narrow mobile (<= 860px): agent:* is auto-replaceable; clean standby replaces in-place without accumulating,
       //    while dirty standby stays pinned in [N]

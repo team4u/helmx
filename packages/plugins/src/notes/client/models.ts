@@ -483,18 +483,6 @@ export function getNoteBasenameTitle(notePath: string): string {
   return base.replace(/\.md$/i, '') || notePath
 }
 
-/**
- * Desktop persistent sidebar tree supports single-click preview + double-click pin.
- * Mobile off-canvas drawers (`<= 860px`) close on first tap and coarse touch devices
- * lack double-click ergonomics, so tapping a sidebar file opens a pinned tab directly.
- */
-export function shouldUseSidebarPreviewTab(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true
-  if (window.matchMedia('(max-width: 860px)').matches) return false
-  if (window.matchMedia('(hover: none) and (pointer: coarse)').matches) return false
-  return true
-}
-
 export function sanitizeExpandedNoteDirs(dirs: readonly string[]): string[] {
   const out: string[] = []
   const seen = new Set<string>()

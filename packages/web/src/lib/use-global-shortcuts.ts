@@ -16,6 +16,7 @@ import {
   hasNonProfilePickerDialogOpen,
   hasNonWorkbenchDialogOpen,
   isAltArrowConversationKey,
+  isAltCloseTabKey,
   isConversationAbortable,
   isEditableShortcutTarget,
   isInlineInputEscapeTarget,
@@ -310,9 +311,26 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         return
       }
 
+      if (isAltCloseTabKey(event)) {
+        if (panel === 'split' && rightOpen && rightStage.activeKey !== '') {
+          event.preventDefault()
+          store.navActions.clearEscAbortPrompt()
+          store.actions.closeRightTab(rightStage.activeKey)
+          return
+        }
+        const activeTabKey = store.getWorkspaceTabs().strip.activeKey
+        if (activeTabKey !== '') {
+          event.preventDefault()
+          store.navActions.clearEscAbortPrompt()
+          store.actions.closeWorkspaceTab(activeTabKey)
+          return
+        }
+      }
+
       // Alt+ArrowDown / Alt+ArrowUp: next / previous conversation in the sidebar working-set
       // display order (grouping and filter aware). Works from the composer so switching
-      // topics never needs the mouse; opens in the focused panel (split included).
+      // topics never needs the mouse; opens in the focused panel (split included) as a
+      // single preview slot so keyboard browsing never spams permanent tabs.
       const altArrow = isAltArrowConversationKey(event)
       if (altArrow !== null) {
         const nextConversationId = resolveAdjacentConversationId(
@@ -325,7 +343,10 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         store.navActions.clearEscAbortPrompt()
         const split = panel === 'split'
         flushSync(() => {
-          store.actions.openTarget({ kind: 'conversation', conversationId: nextConversationId }, split ? { split: true } : undefined)
+          store.actions.openTarget(
+            { kind: 'conversation', conversationId: nextConversationId },
+            split ? { split: true, tabMode: 'preview' } : { tabMode: 'preview' },
+          )
         })
         cancelPendingFocusRetry?.()
         cancelPendingFocusRetry = focusComposerAfterNavigation(panel)

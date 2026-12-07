@@ -18,6 +18,7 @@ import {
   hasAnyOpenOverlay,
   hasMultipleNewTopicProfiles,
   isAltArrowConversationKey,
+  isAltCloseTabKey,
   isApplePlatform,
   isConversationAbortable,
   isEditableShortcutTarget,
@@ -346,16 +347,18 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
   const navItemsEn = catalogWithPlugin.find((s) => s.key === 'navigation')?.items ?? []
   assert.deepEqual(
     navItemsEn.map((item) => item.id),
-    ['nav:command-palette', 'nav:adjacent-conversation', 'nav:new-topic', 'nav:toggle-sidebar', 'nav:open-shortcuts'],
+    ['nav:command-palette', 'nav:adjacent-conversation', 'nav:new-topic', 'nav:close-tab', 'nav:toggle-sidebar', 'nav:open-shortcuts'],
   )
   assert.equal(navItemsEn[1]?.keys, 'Alt+↑ / Alt+↓')
+  assert.equal(navItemsEn[3]?.keys, 'Alt+W')
   const catalogZh = buildShortcutCatalog({ pluginCommands: [], locale: 'zh-CN' })
   const navItemsZh = catalogZh.find((s) => s.key === 'navigation')?.items ?? []
   assert.deepEqual(
     navItemsZh.map((item) => item.id),
-    ['nav:command-palette', 'nav:adjacent-conversation', 'nav:new-topic', 'nav:toggle-sidebar', 'nav:open-shortcuts'],
+    ['nav:command-palette', 'nav:adjacent-conversation', 'nav:new-topic', 'nav:close-tab', 'nav:toggle-sidebar', 'nav:open-shortcuts'],
   )
   assert.equal(navItemsZh[1]?.label, '下一条 / 上一条会话')
+  assert.equal(navItemsZh[3]?.label, '关闭当前标签页')
   const listItemsZh = catalogZh.find((s) => s.key === 'lists')?.items ?? []
   assert.deepEqual(
     listItemsZh.map((item) => item.id),
@@ -373,6 +376,13 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
   assert.equal(resolveAdjacentConversationId([49, 43, 37], undefined, 1), 49)
   assert.equal(resolveAdjacentConversationId([49, 43, 37], 999, -1), 37)
   assert.equal(isAltArrowConversationKey({ key: 'ArrowDown', altKey: true }), 'ArrowDown')
+  assert.equal(isAltCloseTabKey({ key: 'w', altKey: true }), true)
+  assert.equal(isAltCloseTabKey({ key: 'W', altKey: true }), true)
+  assert.equal(isAltCloseTabKey({ key: '∑', code: 'KeyW', altKey: true }), true)
+  assert.equal(isAltCloseTabKey({ key: 'w', ctrlKey: true }), false)
+  assert.equal(isAltCloseTabKey({ key: 'w', metaKey: true }), false)
+  assert.equal(isAltCloseTabKey({ key: 'w', altKey: true, shiftKey: true }), false)
+  assert.equal(isAltCloseTabKey({ key: 'w', altKey: true, isComposing: true }), false)
   assert.equal(isAltArrowConversationKey({ key: 'ArrowUp', altKey: true, shiftKey: false }), 'ArrowUp')
   assert.equal(isAltArrowConversationKey({ key: 'ArrowUp', altKey: true, ctrlKey: true }), null, 'other modifiers disqualify the chord')
   assert.equal(isAltArrowConversationKey({ key: 'ArrowUp', altKey: true, isComposing: true }), null, 'IME composition never switches conversations')

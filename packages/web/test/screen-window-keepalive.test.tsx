@@ -465,12 +465,7 @@ describe('screen-window-keepalive', () => {
       localePreference: 'en',
       profiles: [{ id: 'assistant', name: 'Personal Assistant', description: '', systemPrompt: '', allowedTools: [] } as never],
       plugins: [{ id: 'ext:notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never],
-      primaryTarget: {
-        kind: 'screen',
-        pluginId: 'ext:notes',
-        screenId: 'library',
-        params: { vault: 'default', path: 'a.md' },
-      },
+      primaryTarget: { kind: 'agent', profileId: 'assistant' },
       uiContributions: MULTI_DOC_NOTES_UI,
     })
     activeStore = store
@@ -485,7 +480,20 @@ describe('screen-window-keepalive', () => {
     const keyA = 'screen:ext:notes/library?path=a.md&vault=default'
     const keyB = 'screen:ext:notes/library?path=b.md&vault=default'
 
-    // Initially preview: true; marking dirty promotes to pinned + dirty: true + caches persisted label
+    await act(async () => {
+      store.actions.openTarget(
+        {
+          kind: 'screen',
+          pluginId: 'ext:notes',
+          screenId: 'library',
+          params: { vault: 'default', path: 'a.md' },
+        },
+        { tabMode: 'preview' },
+      )
+    })
+    await settle()
+
+    // Explicit preview: true; marking dirty promotes to pinned + dirty: true + caches persisted label
     assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === keyA)?.preview, true)
     const frameA = host!.querySelector<HTMLElement>(`.screen-window-frame[data-screen-tab-key="${keyA}"]`)!
     await act(async () => {

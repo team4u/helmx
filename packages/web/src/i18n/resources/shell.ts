@@ -429,7 +429,6 @@ export const shellMessages = {
   'shell.sidebar.itemLabel': { en: 'Sidebar item {id}', 'zh-CN': '侧栏项 {id}' },
   'shell.sidebar.viewsHeader': { en: 'Views', 'zh-CN': '视图' },
   'shell.sidebar.allViews': { en: 'All views', 'zh-CN': '返回视图列表' },
-  'shell.sidebar.openInPinnedTab': { en: 'Open in pinned tab', 'zh-CN': '在固定标签页打开' },
   'shell.sidebar.openInRightSplit': { en: 'Open in right panel', 'zh-CN': '在右侧打开' },
   'shell.sidebar.mainNavigation': { en: 'Main navigation', 'zh-CN': '主导航' },
   'shell.sidebar.expandNav': { en: 'Expand navigation bar', 'zh-CN': '展开导航栏' },

@@ -329,6 +329,13 @@ export function isAltArrowConversationKey(event: ShortcutKeyEventShape): 'ArrowU
   return event.key === 'ArrowDown' || event.key === 'ArrowUp' ? event.key : null
 }
 
+/** Whether the event is the bare Alt+W close-active-tab chord (IME-safe, macOS Option+W `KeyW` safe). */
+export function isAltCloseTabKey(event: ShortcutKeyEventShape): boolean {
+  if (isImeComposing(event, false)) return false
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false
+  return event.code === 'KeyW' || event.key.toLowerCase() === 'w'
+}
+
 /**
  * Resolve the neighbour of `activeConversationId` inside the sidebar working-set
  * display order. When the active conversation is not part of the visible set
@@ -372,6 +379,12 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
       keys: formatModShiftShortcut('O'),
       label: t('modals.shortcuts.item.newTopic'),
       description: t('modals.shortcuts.item.newTopicDesc'),
+    },
+    {
+      id: 'nav:close-tab',
+      keys: 'Alt+W',
+      label: t('modals.shortcuts.item.closeTab'),
+      description: t('modals.shortcuts.item.closeTabDesc'),
     },
     {
       id: 'nav:toggle-sidebar',

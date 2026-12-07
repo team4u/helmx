@@ -6,10 +6,14 @@
  * - maps `ResolvedTarget` to canonical stable tab keys (`screen:<pluginId>/<screenId>`
  *   ignores `sp.*` query params so in-screen navigation stays inside one tab while
  *   remembering the latest `sp.*` params per tab in memory);
- * - enforces VS Code-style preview vs pinned rules (single italic preview slot by
- *   default; auto-pins on double-click/menu pin, active `working`/`blocked` status,
+ * - enforces unified object-aware preview vs pinned rules across all viewports (working
+ *   targets — conversations, multi-doc documents, overview, single-page views — open as
+ *   pinned by default; auto-replaceable navigation shells — clean standby pages, settings
+ *   centers, and multi-doc base directories — open in family-scoped preview; explicit
+ *   `mode: 'preview'` callers such as `Alt+↑/↓` reuse a single clean working preview slot
+ *   without disturbing navigation shells; active `working`/`blocked` status,
  *   `completionSeq`/`updatedAt` advancement while open, or standby-to-conversation
- *   first-message commit);
+ *   first-message commit auto-pin);
  * - delegates dual-tier persistence (`sessionStorage` + `localStorage`) to
  *   `workspace-scene-model.ts` over `@helmx/ui`'s `UiStateStore`;
  * - prunes deleted conversations (after catalog load) and disabled plugin screens/panels.
@@ -321,9 +325,9 @@ export function isChildDocOfBaseTabKey(
 
 /**
  * Whether `target` is an auto-replaceable navigation target (agent standby pages,
- * settings centers, and multi-doc screen base directory pages) that stays in scoped
- * preview on mobile instead of accumulating pinned tabs, while conversations,
- * multi-doc documents, overview, and single-page views remain protected.
+ * settings centers, and multi-doc screen base directory pages) that opens in
+ * family-scoped preview by default instead of accumulating pinned tabs, while
+ * conversations, multi-doc documents, overview, and single-page views open pinned.
  */
 export function isAutoReplaceableNavTarget(
   target: ResolvedTarget,
@@ -1224,7 +1228,13 @@ function resolveTargetOpenMode(
   nextBaselines: Record<number, ConversationActivityBaseline>
   nextSuppressed: ReadonlyArray<string>
 } {
-  let mode: 'preview' | 'pinned' = options?.mode === 'pinned' ? 'pinned' : 'preview'
+  let mode: 'preview' | 'pinned' =
+    options?.mode !== undefined
+      ? options.mode
+      : isAutoReplaceableNavTarget(target, catalog.groupedUi.screens) &&
+          !(options?.dirtyStandbyTabKeys?.has(key) ?? false)
+        ? 'preview'
+        : 'pinned'
   const nextBaselines: Record<number, ConversationActivityBaseline> = {
     ...state.conversationBaselines,
   }
@@ -1518,15 +1528,64 @@ function insertTabAfterActiveWithoutReplacingPreview(
 }
 
 /**
+ * Demote clean unpinned pre-catalog multi-doc base directory tabs to `preview: true`
+ * once `groupedUi.screens` arrives, so cold-booting `#/views/<plugin>/<screen>` still
+ * lets drilling into a child document replace the directory tab in-place.
+ */
+export function demotePreCatalogMultiDocBaseTabs(
+  state: WorkspaceTabsControllerState,
+  candidateKeys: ReadonlySet<string>,
+  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+): WorkspaceTabsControllerState {
+  if (candidateKeys.size === 0 || screens.length === 0 || state.strip.tabs.length === 0) {
+    return state
+  }
+  let changed = false
+  const nextTabs = state.strip.tabs.map((tab) => {
+    if (
+      tab.fixed === true ||
+      tab.dirty === true ||
+      tab.preview === true ||
+      !candidateKeys.has(tab.key) ||
+      !isMultiDocBaseTabKey(tab.key, screens)
+    ) {
+      return tab
+    }
+    changed = true
+    return { ...tab, preview: true }
+  })
+  if (!changed) return state
+  return {
+    ...state,
+    strip: {
+      ...state.strip,
+      tabs: nextTabs,
+    },
+  }
+}
+
+function previewFamilyOfTabKey(
+  key: string,
+  screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+): string {
+  if (key.startsWith('agent:')) return 'agent'
+  if (isSettingsTabKey(key)) return 'settings'
+  if (isMultiDocBaseTabKey(key, screens)) return `base:${key}`
+  return 'work'
+}
+
+/**
  * Sync the URL-hash `primaryTarget` into the workspace tab strip:
- * - opens new targets in `'preview'` mode by default (reusing any clean italic preview slot);
+ * - opens working targets (conversations, multi-doc documents, overview, single-page views)
+ *   as `'pinned'` by default, and auto-replaceable navigation targets (clean standby pages,
+ *   settings centers, multi-doc base directories) as family-scoped `'preview'`;
+ * - respects explicit `options.mode` (`'preview'` or `'pinned'`), scoping `'preview'`
+ *   replacement to the same family (`agent`, `settings`, per-screen base directory, or
+ *   working target) so preview traversal never overwrites unrelated families or other plugins;
  * - replaces an unpinned multi-doc base directory tab (`screen:P/S`) in-place when navigating
  *   into a child document (`screen:P/S?...`) of the same screen, regardless of preview/pinned mode;
  * - replaces a clean sole or clean unpinned preview standby tab (`agent:*`) in-place when opening
  *   a new target, preventing orphan "New Topic" tabs while protecting standby tabs with unsent drafts;
- * - when `scopedPreview` is true (mobile auto-replaceable nav targets), replaces only clean
- *   unpinned tabs in the same replaceable family (`agent:*`, `settings:*`, multi-doc base)
- *   without disturbing working tabs;
  * - auto-pins conversations that are actively `working` or `blocked` (`pendingAskCount > 0`) and
  *   standby tabs carrying unsent drafts;
  * - atomically replaces `options.replaceTabKey` via `replaceWorkspaceTab` on explicit slot replacement;
@@ -1539,7 +1598,6 @@ export function syncWorkspacePrimaryTarget(
   options?: {
     replaceTabKey?: string
     mode?: 'preview' | 'pinned'
-    scopedPreview?: boolean
     dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>
     dirtyStandbyTabKeys?: ReadonlySet<string>
   },
@@ -1609,34 +1667,20 @@ export function syncWorkspacePrimaryTarget(
       const withoutPlaceholder = closeTab(state.strip, activeTab!.key)
       nextStrip = openTab(withoutPlaceholder, item, { mode })
     }
-  } else if (options?.scopedPreview === true && mode === 'preview') {
+  } else if (mode === 'preview') {
     if (existingTargetIdx !== -1) {
       nextStrip = openTab(state.strip, item, { mode: 'preview' })
     } else {
       const newPreviewItem: TabStripItem = { ...item, preview: item.dirty !== true }
-      let familyReplaceIdx = -1
-      if (key.startsWith('agent:')) {
-        familyReplaceIdx = state.strip.tabs.findIndex(
-          (t) =>
-            t.fixed !== true &&
-            t.preview === true &&
-            t.dirty !== true &&
-            !(options?.dirtyStandbyTabKeys?.has(t.key) ?? false) &&
-            t.key.startsWith('agent:'),
-        )
-      } else if (isSettingsTabKey(key)) {
-        familyReplaceIdx = state.strip.tabs.findIndex(
-          (t) => t.fixed !== true && t.preview === true && t.dirty !== true && isSettingsTabKey(t.key),
-        )
-      } else if (isMultiDocBaseTabKey(key, catalog.groupedUi.screens)) {
-        familyReplaceIdx = state.strip.tabs.findIndex(
-          (t) =>
-            t.fixed !== true &&
-            t.preview === true &&
-            t.dirty !== true &&
-            isMultiDocBaseTabKey(t.key, catalog.groupedUi.screens),
-        )
-      }
+      const targetFamily = previewFamilyOfTabKey(key, catalog.groupedUi.screens)
+      const familyReplaceIdx = state.strip.tabs.findIndex(
+        (t) =>
+          t.fixed !== true &&
+          t.preview === true &&
+          t.dirty !== true &&
+          !(targetFamily === 'agent' && (options?.dirtyStandbyTabKeys?.has(t.key) ?? false)) &&
+          previewFamilyOfTabKey(t.key, catalog.groupedUi.screens) === targetFamily,
+      )
       if (familyReplaceIdx !== -1) {
         replacedKey = state.strip.tabs[familyReplaceIdx]!.key
         nextStrip = replaceTabAtIndexInPlace(state.strip, familyReplaceIdx, newPreviewItem)

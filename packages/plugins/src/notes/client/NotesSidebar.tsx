@@ -8,7 +8,7 @@
  *   (independent 24x24px chevron expand/collapse button — NEVER marked with
  *   `data-sidebar-nav-close="true"` so mobile drawers stay open when expanding folders —
  *   plus directory label select+auto-expand button marked `data-sidebar-nav-close="true"`).
- * - File rows support single-click preview (`onSelectNote`) and double-click pin
+ * - File rows open pinned tabs on single click (`onSelectNote`) and double-click
  *   (`onOpenNotePinned`), marked `data-sidebar-nav-close="true"`, omitting file icons
  *   so note titles get full horizontal breathing room;
  * - Folders start collapsed by default (only active/selected ancestor chains expand);

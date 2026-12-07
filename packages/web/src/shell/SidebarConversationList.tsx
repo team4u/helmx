@@ -239,13 +239,6 @@ const SidebarWorkingSetTreeItem = memo(
       card.hasWaiting ? t('shell.overview.waitingForYou') : '',
     ].filter(Boolean)
 
-    const openRootConversationPinned = useCallback(
-      (id: number) => {
-        onOpenConversation(id, { pinned: true })
-      },
-      [onOpenConversation],
-    )
-
     return (
       <div className="sidebar-overview-tree">
         <div
@@ -343,7 +336,6 @@ const SidebarWorkingSetTreeItem = memo(
                   <ConversationViewActionsMenu
                     conversation={card.root}
                     targetConversationId={card.targetConversationId}
-                    onOpenPinned={openRootConversationPinned}
                     onOpenSplit={onOpenSplit}
                     triggerTabIndex={-1}
                   />

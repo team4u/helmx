@@ -381,18 +381,18 @@ test('工作区标签 MRU 空间切换：固定标签跨空间精准恢复、显
     await app.settle()
     assert.equal(snap().hash, '#/settings/profiles', '显式关闭模型中心后点设置 Rail 落回默认 profiles')
 
-    // 3) 未固定斜体预览被顶替后落回默认页：以 preview 打开 detail，再打开 settings/models 顶替预览槽
+    // 3) 显式未固定预览被同族工作预览顶替后落回默认页：以 preview 打开 detail，再以 preview 打开 overview 顶替工作预览槽
     await act(async () => {
       app.closeTab('views:unused') // no-op safety
-      app.openTarget({ kind: 'screen', pluginId: 'test:nav', screenId: 'detail' })
+      app.openTarget({ kind: 'screen', pluginId: 'test:nav', screenId: 'detail' }, { tabMode: 'preview' })
     })
     await app.settle()
     assert.equal(snap().hash, '#/views/test:nav/detail')
     await act(async () => {
-      app.openTarget({ kind: 'models' })
+      app.openTarget({ kind: 'overview' }, { tabMode: 'preview' })
     })
     await app.settle()
-    assert.equal(snap().hash, '#/settings/models')
+    assert.equal(snap().hash, '#/overview')
     await act(async () => {
       app.rail('views')
     })
@@ -400,7 +400,7 @@ test('工作区标签 MRU 空间切换：固定标签跨空间精准恢复、显
     assert.equal(
       snap().hash,
       '#/views/test:nav/overview',
-      '未固定的斜体预览 detail 被顶替后点视图 Rail 落回默认 overview',
+      '未固定的工作预览 detail 被同族预览顶替后点视图 Rail 落回默认 overview',
     )
   } finally {
     app.unmount()
@@ -592,7 +592,7 @@ test('quickEntry 独立入口与视图空间严格隔离：固定标签跨空间
     app.unmount()
   }
 
-  // 2) 冷启动深链直达未固定 quickEntry 预览后，点 views Rail 顶替预览槽 -> 再点 quickEntry 落回干净基页
+  // 2) 冷启动深链直达 quickEntry 默认直接固定，点 views 切出后再点 quickEntry 仍保留 sp.path；显式关闭后落回干净基页
   resetLocation('#/views/test:notes/library?sp.path=inbox%2Fa.md')
   const coldApp = mountApp()
   try {
@@ -610,8 +610,21 @@ test('quickEntry 独立入口与视图空间严格隔离：固定标签跨空间
     await coldApp.settle()
     assert.equal(
       coldApp.probe().hash,
+      '#/views/test:notes/library?sp.path=inbox%2Fa.md',
+      '工作对象默认固定，切出再回 quickEntry 仍保留原 sp.path 参数',
+    )
+    await act(async () => {
+      coldApp.closeTab('screen:test:notes/library')
+    })
+    await coldApp.settle()
+    await act(async () => {
+      coldApp.openSidebarEntry({ kind: 'screen', pluginId: 'test:notes', screenId: 'library' })
+    })
+    await coldApp.settle()
+    assert.equal(
+      coldApp.probe().hash,
       '#/views/test:notes/library',
-      '未固定 quickEntry 预览标签被顶替后，再点 quickEntry 落回干净基页',
+      '显式关闭后再点 quickEntry 落回干净基页',
     )
   } finally {
     coldApp.unmount()

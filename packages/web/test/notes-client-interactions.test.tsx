@@ -377,7 +377,7 @@ describe('notes-client-interactions', () => {
       assert.ok(sidebarSlot !== null)
       assert.ok(stageHost.querySelector('.notes-tabstrip') === null, 'TabStrip is hidden before any note opens')
 
-      // 1. Expand `topics` folder in desktop sidebar: single-click opens italic preview tab (no fixed list tab)
+      // 1. Expand `topics` folder in desktop sidebar: single-click opens pinned tab directly (no fixed list tab)
       const topicsToggleBtn = [...sidebarSlot.querySelectorAll('.notes-tree-chevron')].find((el) =>
         (el.getAttribute('aria-label') ?? '').includes('topics'),
       ) as HTMLButtonElement
@@ -397,10 +397,10 @@ describe('notes-client-interactions', () => {
       let tabItems = [...stageHost.querySelectorAll('.helmx-tab-strip-item')]
       assert.equal(tabItems.length, 1, 'TabStrip holds only open note tabs (no fixed list pseudo-tab)')
       assert.ok(stageHost.querySelector('.notes-list-tab-btn') !== null, 'leading 28px list toggle button renders')
-      assert.ok(tabItems[0]!.classList.contains('is-preview'), 'desktop sidebar single-click opens preview tab')
+      assert.equal(tabItems[0]!.classList.contains('is-preview'), false, 'desktop sidebar single-click opens pinned tab directly')
       assert.equal(mounted.getParams()['path'], 'topics/overview.md')
 
-      // Single-click Linked Guide from desktop sidebar replaces clean preview tab in-place
+      // Single-click Linked Guide from desktop sidebar opens a SECOND pinned tab without replacing Vault Overview
       const linkedSidebarBtn = [...sidebarSlot.querySelectorAll('.notes-tree-file')].find((el) =>
         (el.textContent ?? '').includes('Linked Guide'),
       ) as HTMLButtonElement
@@ -411,18 +411,11 @@ describe('notes-client-interactions', () => {
       await act(async () => {})
 
       tabItems = [...stageHost.querySelectorAll('.helmx-tab-strip-item')]
-      assert.equal(tabItems.length, 1, 'desktop sidebar single-click replaces existing clean preview slot')
-      assert.ok((tabItems[0]!.textContent ?? '').includes('Linked Guide'))
-      assert.ok(tabItems[0]!.classList.contains('is-preview'))
+      assert.equal(tabItems.length, 2, 'desktop sidebar single-click accumulates pinned note tabs without silently replacing')
+      assert.ok((tabItems[1]!.textContent ?? '').includes('Linked Guide'))
+      assert.equal(tabItems[1]!.classList.contains('is-preview'), false)
 
-      // Double-click on preview tab pins it (`is-preview` cleared)
-      const linkedTabTrigger = tabItems[0]!.querySelector('.helmx-tab-strip-trigger') as HTMLButtonElement
-      await act(async () => {
-        linkedTabTrigger.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
-      })
-      assert.equal(tabItems[0]!.classList.contains('is-preview'), false, 'double-click pins preview tab')
-
-      // 2. Single-click Vault Overview now opens a SECOND dynamic tab (preview); clicking Edit pins it
+      // 2. Switch back to Vault Overview via sidebar -> stays 2 tabs; clicking Edit mounts Milkdown once
       const overviewSidebarBtn = [...sidebarSlot.querySelectorAll('.notes-tree-file')].find((el) =>
         (el.textContent ?? '').includes('Vault Overview'),
       ) as HTMLButtonElement
@@ -1557,7 +1550,7 @@ describe('notes-client-interactions', () => {
       assert.ok(labels.some((t) => t.includes('Vault Overview')))
       assert.ok(labels.some((t) => t.includes('Quick Architecture Idea')))
 
-      // Also open a desktop sidebar preview tab on Linked Guide -> 3rd tab is italic preview in-memory
+      // Also open Linked Guide from desktop sidebar -> 3rd tab opens pinned directly
       const linkedSidebarBtn = [...m1.sidebarSlot!.querySelectorAll('.notes-tree-file')].find((el) =>
         (el.textContent ?? '').includes('Linked Guide'),
       ) as HTMLButtonElement
@@ -1568,7 +1561,7 @@ describe('notes-client-interactions', () => {
       await act(async () => {})
       const items = [...m1.stageHost.querySelectorAll('.helmx-tab-strip-item')]
       assert.equal(items.length, 3)
-      assert.ok(items[2]!.classList.contains('is-preview'))
+      assert.equal(items[2]!.classList.contains('is-preview'), false)
     } finally {
       m1.unmount()
     }

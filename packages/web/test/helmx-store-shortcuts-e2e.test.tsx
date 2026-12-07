@@ -446,6 +446,12 @@ describe('helmx-store-shortcuts-e2e', () => {
     const evTop = dispatchWindowKey({ key: 'ArrowUp', altKey: true }, activeComposer())
     assert.ok(evTop.defaultPrevented === false)
     assert.ok(hash() === '#/c/3', 'no wrap before the first conversation')
+    // Alt+Arrow browsing reuses a single preview slot: c/2 stays pinned and c/1 was replaced by preview c/3.
+    const browsedTabs = Array.from(host.querySelectorAll<HTMLElement>('.workspace-tab-bar .helmx-tab-strip-item[data-tab-key]')).map((el) => [
+      el.getAttribute('data-tab-key'),
+      el.getAttribute('data-preview') === 'true',
+    ])
+    assert.deepEqual(browsedTabs, [['c/2', false], ['c/3', true]])
 
     // Roving: the active row (#3, first in display order) is the single Tab stop of the working set.
     const [third, second, first] = rows() as [HTMLButtonElement, HTMLButtonElement, HTMLButtonElement]
@@ -499,5 +505,19 @@ describe('helmx-store-shortcuts-e2e', () => {
     })
     await waitForCondition(() => hash().startsWith('#/c/2?right=c%2F1'))
     assert.ok(hash().startsWith('#/c/2?right=c%2F1'), `Mod+Enter opens #1 in the right split (got ${hash()})`)
+
+    // Alt+W closes the focused right-split tab first, then closes the focused primary tab (including macOS Option+W KeyW).
+    const evCloseSplit = dispatchWindowKey({ key: 'w', code: 'KeyW', altKey: true }, document.body)
+    assert.ok(evCloseSplit.defaultPrevented === true)
+    await waitForCondition(() => hash() === '#/c/2')
+    assert.ok(hash() === '#/c/2', 'Alt+W closes active right-split tab when split panel is focused')
+
+    await act(async () => {
+      visibleComposer()?.focus()
+    })
+    const evClosePrimary = dispatchWindowKey({ key: '∑', code: 'KeyW', altKey: true }, activeComposer())
+    assert.ok(evClosePrimary.defaultPrevented === true)
+    await waitForCondition(() => hash() === '#/c/3')
+    assert.ok(hash() === '#/c/3', 'Alt+W / macOS Option+W closes active primary tab and falls back to neighbor')
   })
 })

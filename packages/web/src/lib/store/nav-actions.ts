@@ -719,7 +719,7 @@ export function createStoreNavActions(
           opts.tabMode !== undefined ? { mode: opts.tabMode } : undefined,
         )
       } else {
-        nextStage = openRightStageTab(nav.rightStage, frame, { mode: 'pinned' })
+        nextStage = openRightStageTab(nav.rightStage, frame, { mode: opts.tabMode ?? 'pinned' })
       }
       patch.rightStage = nextStage
       patch.rightCollapsed = false

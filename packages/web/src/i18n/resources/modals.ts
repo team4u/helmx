@@ -236,6 +236,11 @@ export const modalsMessages = {
     en: 'Start a new topic; press again on the new topic page to switch profile',
     'zh-CN': '新建话题；在待命页再按一次可切换角色',
   },
+  'modals.shortcuts.item.closeTab': { en: 'Close active tab', 'zh-CN': '关闭当前标签页' },
+  'modals.shortcuts.item.closeTabDesc': {
+    en: 'Close the focused main or right-split tab without closing the browser tab',
+    'zh-CN': '关闭当前聚焦的主标签或右侧分屏标签，不与浏览器关窗快捷键冲突',
+  },
   'modals.shortcuts.item.toggleSidebar': { en: 'Toggle sidebar', 'zh-CN': '展开 / 收起侧栏' },
   'modals.shortcuts.item.openShortcuts': { en: 'Keyboard shortcuts', 'zh-CN': '快捷键总览' },
   'modals.shortcuts.item.focusComposer': { en: 'Focus message input', 'zh-CN': '聚焦对话框' },

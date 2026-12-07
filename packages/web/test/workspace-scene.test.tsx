@@ -655,7 +655,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     storeA.navActions.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' })
     storeA.actions.closeWorkspaceTab('c/2')
     storeA.navActions.openTarget({ kind: 'agent', profileId: 'coder' }, { tabMode: 'pinned' })
-    storeA.navActions.openTarget({ kind: 'overview', params: { tab: 'all' } })
+    storeA.navActions.openTarget({ kind: 'overview', params: { tab: 'all' } }, { tabMode: 'preview' })
     storeA.actions.activateWorkspaceTab('c/1')
     storeA.dispose()
 
