@@ -22,6 +22,7 @@ import { finished } from 'node:stream/promises';
 import { inspect } from 'node:util';
 import { mock, run } from 'node:test';
 import { spec } from 'node:test/reporters';
+import { setTimeout as yieldTimersPhase } from 'node:timers/promises';
 
 const ROOT_SUMMARY_DIAGNOSTIC_RE = /^(tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\s/;
 /** Default silence window before the stall watchdog warns; manifest `stallWarnMs` overrides (0 disables). */
@@ -477,6 +478,14 @@ async function main() {
       // before the next sequential `run({ isolation: 'none' })` call starts.
       if (useIpcQueue || staticIdx < files.length) {
         await new Promise((resolve) => setImmediate(resolve));
+        // Then yield one timers phase through a Node-native timer (never the global `setTimeout`,
+        // which happy-dom owns in a dom-shared worker and which never fires once a window is closed).
+        // The dom-shared inter-file reset navigates the URL back to `/`, and happy-dom dispatches the
+        // resulting `hashchange` on a zero-delay timer (clamped to >= 1ms by Node): a check-phase yield
+        // alone can start the next file before it fires, so the stale event lands in that file's first
+        // macrotask and closes overlays that dismiss on navigation. The reset's timer is always created
+        // before (or with) this same-delay timer, so it is dispatched first within the timers phase.
+        await yieldTimersPhase(0);
       }
     }
   } finally {

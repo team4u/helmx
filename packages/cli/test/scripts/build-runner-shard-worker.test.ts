@@ -321,6 +321,64 @@ test('observes clean Notification descriptor, console, and DOM after prior file'
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('shard-worker: the inter-file URL reset of a dom-shared shard does not leak a hashchange into the next file', { timeout: 60_000 }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'helmx-shard-nav-leak-'))
+  try {
+    writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}')
+    const manifestPath = path.join(dir, 'manifest.json')
+    // File 1 leaves a non-empty hash so the inter-file reset has a fragment to clear (happy-dom
+    // then queues a `hashchange` on a zero-delay timer), and digests its own event first.
+    writeFileSync(
+      path.join(dir, 'dom-hash-leaver.test.ts'),
+      `import test from 'node:test'
+import assert from 'node:assert/strict'
+test('leaves a non-empty hash behind for the inter-file reset', { timeout: 60_000 }, async () => {
+  window.history.replaceState(null, '', '#/stale')
+  assert.equal(window.location.hash, '#/stale')
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+})
+`,
+    )
+    // File 2 records every navigation event: the reset's `hashchange` must have been dispatched
+    // before this file started, not inside its first macrotasks.
+    writeFileSync(
+      path.join(dir, 'dom-nav-verifier.test.ts'),
+      `import test from 'node:test'
+import assert from 'node:assert/strict'
+const navEvents: string[] = []
+window.addEventListener('hashchange', () => { navEvents.push('hashchange') })
+window.addEventListener('popstate', () => { navEvents.push('popstate') })
+test('sees the URL reset but no stale navigation event from the prior file', { timeout: 60_000 }, async () => {
+  assert.equal(window.location.hash, '')
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(navEvents, [], 'the inter-file URL reset must not leak a hashchange into the next file')
+})
+`,
+    )
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        pool: 'dom-shared',
+        repoRoot: dir,
+        files: ['dom-hash-leaver.test.ts', 'dom-nav-verifier.test.ts'],
+        testTimeoutMs: 20_000,
+      }),
+    )
+
+    const env = { ...process.env }
+    delete env.NODE_TEST_CONTEXT
+    const res = await runChildAsync(
+      process.execPath,
+      [path.join(repoRoot, 'scripts', 'run-tests.mjs'), '--skip-cache-hygiene', '--dom-preload', '--shard-worker', manifestPath],
+      { cwd: repoRoot, env },
+    )
+    assert.equal(res.status, 0, `dom-shared inter-file hashchange leak test failed:\n${res.stderr}\n${res.stdout}`)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 })
 
 test('shard-worker: ipcQueue mode pulls files dynamically over IPC and records per-file timings', { timeout: 60_000 }, async () => {
