@@ -7001,6 +7001,13 @@ describe('builtin:terminal client frontend', () => {
         })
         await flushFrame()
         assert.equal(term.options['fontSize'], 13)
+
+        // Leave the PC size persisted at 12px so the mobile default (13px) below is provably independent.
+        await act(async () => {
+          decBtn.click()
+        })
+        await flushFrame()
+        assert.equal(term.options['fontSize'], 12)
       } finally {
         await mountedPc.unmount()
       }
@@ -7084,7 +7091,7 @@ describe('builtin:terminal client frontend', () => {
         await mountedWb.unmount()
       }
 
-      // 5. Mobile viewport stays completely unfocused and defaults independently to 14px (unaffected by PC persisted 13px)
+      // 5. Mobile viewport stays completely unfocused and defaults independently to 13px (unaffected by PC persisted 12px)
       mobileViewport = true
       const mobXterm = createFakeXtermCtors()
       const mountedMob = await mountInHost(
@@ -7105,8 +7112,8 @@ describe('builtin:terminal client frontend', () => {
         )
         assert.equal(
           mobXterm.tracker.terminals[0]!.options['fontSize'],
-          14,
-          'mobile terminal must keep its independent 14px default even when PC persisted 13px',
+          13,
+          'mobile terminal must keep its independent 13px default even when PC persisted 12px',
         )
       } finally {
         await mountedMob.unmount()
