@@ -54,9 +54,12 @@ import {
 } from '@helmx/plugin-client'
 import {
   TERMINAL_COPY,
-  TERMINAL_DEFAULT_FONT_SIZE,
+  TERMINAL_DESKTOP_DEFAULT_FONT_SIZE,
+  TERMINAL_DESKTOP_FONT_SIZE_KEY,
   TERMINAL_MAX_FONT_SIZE,
   TERMINAL_MIN_FONT_SIZE,
+  TERMINAL_MOBILE_DEFAULT_FONT_SIZE,
+  TERMINAL_MOBILE_FONT_SIZE_KEY,
   TERMINAL_PLUGIN_ID,
   buildTerminalScreenTarget,
   formatErrorMessage,
@@ -67,6 +70,7 @@ import {
   parsePersistedFontSize,
   parsePersistedKeybarVisibility,
   parsePersistedTerminalThemeMode,
+  resolveDefaultTerminalFontSize,
   resolveEffectiveTerminalTheme,
   resolveTerminalStatusPresentation,
   type KeybarVisibilityOverride,
@@ -96,6 +100,7 @@ import {
   isNonKeyboardTerminalData,
   resolveNextLockedStageSize,
   resolvePanResetModeForInput,
+  shouldAutoFocusTerminalCanvas,
   type LockedStageSize,
   type MobileViewportPanController,
 } from './mobile-helpers.ts'
@@ -130,6 +135,7 @@ export interface TerminalViewportUiState {
   desktopSendBoxOpen: boolean
   searchOpen: boolean
   fontSize: number
+  defaultFontSize: number
   desktopNotifications: boolean
   keybarVisibility: KeybarVisibilityOverride
   keybarChecked: boolean
@@ -318,16 +324,59 @@ export function TerminalMoreMenu({
             >
               {t(TERMINAL_COPY.redraw)}
             </DropdownMenuItem>
-            {viewportState.fontSize !== TERMINAL_DEFAULT_FONT_SIZE ? (
-              <DropdownMenuItem
-                icon="rotate-ccw"
-                trailing={`${viewportState.fontSize}px → ${TERMINAL_DEFAULT_FONT_SIZE}px`}
-                data-testid="terminal-menu-reset-font"
-                onSelect={() => controllerRef.current?.resetFontSize()}
-              >
-                {t(TERMINAL_COPY.fontSizeReset)}
-              </DropdownMenuItem>
-            ) : null}
+            <div
+              className="term-more-menu-font-row"
+              data-testid="terminal-menu-font-size-row"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key !== 'Escape') e.stopPropagation()
+              }}
+            >
+              <span className="term-more-menu-font-label">
+                <HelmxIcon name="zoom-in" size={14} className="term-more-menu-font-icon" />
+                <span>{t(TERMINAL_COPY.fontSize)}</span>
+              </span>
+              <div className="term-more-menu-font-controls">
+                <IconButton
+                  variant="secondary"
+                  size="xs"
+                  icon="minus"
+                  label={t(TERMINAL_COPY.fontSizeDecrease)}
+                  data-testid="terminal-menu-font-decrease"
+                  disabled={viewportState.fontSize <= TERMINAL_MIN_FONT_SIZE}
+                  onClick={() => controllerRef.current?.adjustFontSize(-1)}
+                />
+                <button
+                  type="button"
+                  className={`term-more-menu-font-value mono tabular-nums${viewportState.fontSize !== viewportState.defaultFontSize ? ' term-more-menu-font-value--modified' : ''}`}
+                  data-testid="terminal-menu-reset-font"
+                  disabled={viewportState.fontSize === viewportState.defaultFontSize}
+                  title={
+                    viewportState.fontSize !== viewportState.defaultFontSize
+                      ? `${t(TERMINAL_COPY.fontSizeReset)} (${viewportState.defaultFontSize}px)`
+                      : `${viewportState.fontSize}px`
+                  }
+                  aria-label={
+                    viewportState.fontSize !== viewportState.defaultFontSize
+                      ? `${t(TERMINAL_COPY.fontSizeReset)} (${viewportState.fontSize}px → ${viewportState.defaultFontSize}px)`
+                      : `${t(TERMINAL_COPY.fontSize)} ${viewportState.fontSize}px`
+                  }
+                  onClick={() => controllerRef.current?.resetFontSize()}
+                >
+                  {viewportState.fontSize}px
+                </button>
+                <IconButton
+                  variant="secondary"
+                  size="xs"
+                  icon="plus"
+                  label={t(TERMINAL_COPY.fontSizeIncrease)}
+                  data-testid="terminal-menu-font-increase"
+                  disabled={viewportState.fontSize >= TERMINAL_MAX_FONT_SIZE}
+                  onClick={() => controllerRef.current?.adjustFontSize(1)}
+                />
+              </div>
+            </div>
             {globalManagementItems}
             {onOpenFullScreen ? (
               <DropdownMenuItem icon="external-link" onSelect={onOpenFullScreen}>
@@ -542,6 +591,10 @@ export interface TerminalViewportProps {
   terminal: TerminalListItem
   /** Whether this viewport is currently visible/active (gates WebGL lease & ResizeObserver). */
   active: boolean
+  /** Auto-focus xterm canvas on mount / activation on PC (never steals focus on mobile or from overlays/inputs). */
+  autoFocusOnActivate?: boolean
+  /** Suppresses PC auto-focus while a parent drawer, modal, or popover is open. */
+  autoFocusBlocked?: boolean
   /** Compact mode for right-stage WorkbenchPanel. */
   compact?: boolean
   /** Render drawers inline (SSR / Happy-DOM tests). */
@@ -572,6 +625,8 @@ export interface TerminalViewportProps {
 export function TerminalViewport({
   terminal,
   active,
+  autoFocusOnActivate = false,
+  autoFocusBlocked = false,
   compact = false,
   inlineDrawer,
   controllerRef,
@@ -602,14 +657,27 @@ export function TerminalViewport({
     [plugins],
   )
 
-  const [fontSize, setFontSize] = usePersistedState<number>(
-    'terminal-font-size',
-    TERMINAL_DEFAULT_FONT_SIZE,
+  const [isMobileLayout, setIsMobileLayout] = useState<boolean>(() => isMobileViewport())
+
+  const [desktopFontSize, setDesktopFontSize] = usePersistedState<number>(
+    TERMINAL_DESKTOP_FONT_SIZE_KEY,
+    TERMINAL_DESKTOP_DEFAULT_FONT_SIZE,
     {
       tier: 'local',
       parse: parsePersistedFontSize,
     },
   )
+  const [mobileFontSize, setMobileFontSize] = usePersistedState<number>(
+    TERMINAL_MOBILE_FONT_SIZE_KEY,
+    TERMINAL_MOBILE_DEFAULT_FONT_SIZE,
+    {
+      tier: 'local',
+      parse: parsePersistedFontSize,
+    },
+  )
+  const defaultFontSize = resolveDefaultTerminalFontSize(isMobileLayout)
+  const fontSize = isMobileLayout ? mobileFontSize : desktopFontSize
+  const setFontSize = isMobileLayout ? setMobileFontSize : setDesktopFontSize
   const [copyOnSelect] = usePersistedState<boolean>('copy-on-select', true, {
     tier: 'local',
     parse: parsePersistedBoolean,
@@ -674,7 +742,6 @@ export function TerminalViewport({
   const [mobileKeyboardOpen, setMobileKeyboardOpen] = useState(false)
   const [mobilePanelLocked, setMobilePanelLocked] = useState(false)
   const [mobileActivePanel, setMobileActivePanel] = useState<MobileBottomPanel>('none')
-  const [isMobileLayout, setIsMobileLayout] = useState<boolean>(() => isMobileViewport())
   const [lockedStageSize, setLockedStageSize] = useState<LockedStageSize | null>(null)
   const [pageVisible, setPageVisible] = useState<boolean>(() =>
     typeof document === 'undefined' ? true : document.visibilityState === 'visible',
@@ -748,6 +815,14 @@ export function TerminalViewport({
   const handleClearTerminalRef = useRef<() => Promise<void>>(async () => {})
   const activeRef = useRef(active)
   activeRef.current = active
+  const autoFocusBlockedRef = useRef(autoFocusBlocked)
+  autoFocusBlockedRef.current = autoFocusBlocked
+  const searchOpenRef = useRef(searchOpen)
+  searchOpenRef.current = searchOpen
+  const desktopSendBoxOpenRef = useRef(desktopSendBoxOpen)
+  desktopSendBoxOpenRef.current = desktopSendBoxOpen
+  const urlDrawerOpenRef = useRef(urlDrawerOpen)
+  urlDrawerOpenRef.current = urlDrawerOpen
   const terminalTitleRef = useRef(terminal.title)
   terminalTitleRef.current = terminal.title
   const fontSizeRef = useRef(fontSize)
@@ -862,8 +937,8 @@ export function TerminalViewport({
   )
 
   const handleResetFontSize = useCallback((): void => {
-    setFontSize(TERMINAL_DEFAULT_FONT_SIZE)
-  }, [setFontSize])
+    setFontSize(defaultFontSize)
+  }, [setFontSize, defaultFontSize])
 
   const handleOpenSelectMode = useCallback((): void => {
     const snapshot = managerRef.current?.extractBufferText(2000) ?? ''
@@ -873,6 +948,8 @@ export function TerminalViewport({
 
   const handleAdjustFontSizeRef = useRef(handleAdjustFontSize)
   handleAdjustFontSizeRef.current = handleAdjustFontSize
+  const handleResetFontSizeRef = useRef(handleResetFontSize)
+  handleResetFontSizeRef.current = handleResetFontSize
 
   // Dismiss mobile link confirmation pill on Escape or tapping outside the pill.
   useEffect(() => {
@@ -1089,7 +1166,7 @@ export function TerminalViewport({
       },
       onZoom: (dir) => {
         if (dir === 'reset') {
-          setFontSize(TERMINAL_DEFAULT_FONT_SIZE)
+          handleResetFontSizeRef.current()
         } else {
           handleAdjustFontSizeRef.current(dir === 'in' ? 1 : -1)
         }
@@ -1223,6 +1300,47 @@ export function TerminalViewport({
       managerRef.current?.setActive(false)
     }
   }, [active])
+
+  // Auto-focus xterm canvas on PC when the full-screen terminal activates or switches terminals.
+  // Mobile stays untouched (no OS keyboard pop), and open dialogs/drawers or external inputs are never stolen.
+  useEffect(() => {
+    if (!active || isMobileLayout || !autoFocusOnActivate) return
+    let cancelled = false
+    const tryFocus = (): void => {
+      if (cancelled) return
+      const blocked =
+        autoFocusBlockedRef.current ||
+        xtermNativeKeyboardDisabledRef.current ||
+        searchOpenRef.current ||
+        desktopSendBoxOpenRef.current ||
+        selectModeRef.current ||
+        urlDrawerOpenRef.current
+      if (
+        !shouldAutoFocusTerminalCanvas({
+          active: activeRef.current,
+          isMobile: isMobileLayoutRef.current,
+          autoFocusOnActivate,
+          blocked,
+          container: containerRef.current,
+        })
+      ) {
+        return
+      }
+      managerRef.current?.focus()
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      const rafId = requestAnimationFrame(tryFocus)
+      return () => {
+        cancelled = true
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+      }
+    }
+    const timer = setTimeout(tryFocus, 0)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [active, isMobileLayout, autoFocusOnActivate, terminal.id, compact])
 
   useEffect(() => {
     syncXtermTextareaMobileLock(
@@ -1767,6 +1885,7 @@ export function TerminalViewport({
       desktopSendBoxOpen,
       searchOpen,
       fontSize,
+      defaultFontSize,
       desktopNotifications,
       keybarVisibility,
       keybarChecked,
@@ -1777,6 +1896,7 @@ export function TerminalViewport({
     desktopSendBoxOpen,
     searchOpen,
     fontSize,
+    defaultFontSize,
     desktopNotifications,
     keybarVisibility,
     keybarChecked,

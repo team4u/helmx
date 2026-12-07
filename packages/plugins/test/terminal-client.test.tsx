@@ -1082,20 +1082,37 @@ describe('builtin:terminal client frontend', () => {
     assert.equal(tracker.fits, fitsBeforeHidden)
     assert.equal(resizeEventsA.length, 1)
 
-    // Curated Light (`#fafafa`) & Dark (`#1e1e1e`) themes with deterministic atlas micro-offset & setTheme()
+    // Curated Light (`#fafafa`) & Dark (`#1e1e1e`) themes keep exact background/foreground and
+    // isolate WebGL texture atlases across buckets via ANSI blue-channel micro-offsets.
     const defaultDarkTheme = buildXtermTheme('dark')
-    const bucketDarkTheme = buildXtermTheme('dark', 'bucket-a')
+    const bucketDarkThemeA = buildXtermTheme('dark', 'bucket-a')
+    const bucketDarkThemeB = buildXtermTheme('dark', 'bucket-b')
     const defaultLightTheme = buildXtermTheme('light')
     const bucketLightTheme = buildXtermTheme('light', 'bucket-a')
-    assert.equal(defaultDarkTheme.background, '#212121')
-    assert.equal(defaultLightTheme.background, '#f7f7f7')
-    assert.ok(typeof bucketDarkTheme.background === 'string' && /^#(1f1f1f|202020|212121)$/.test(bucketDarkTheme.background))
-    assert.ok(typeof bucketLightTheme.background === 'string' && /^#(f7f7f7|f8f8f8|f9f9f9)$/.test(bucketLightTheme.background))
+    assert.equal(defaultDarkTheme.background, '#1e1e1e')
+    assert.equal(defaultDarkTheme.foreground, '#f8f8f2')
+    assert.equal(bucketDarkThemeA.background, '#1e1e1e')
+    assert.equal(bucketDarkThemeA.foreground, '#f8f8f2')
+    assert.equal(defaultLightTheme.background, '#fafafa')
+    assert.equal(defaultLightTheme.foreground, '#1f2328')
+    assert.equal(bucketLightTheme.background, '#fafafa')
+    assert.equal(bucketLightTheme.foreground, '#1f2328')
+    assert.notEqual(bucketDarkThemeA.blue, defaultDarkTheme.blue)
+    assert.notEqual(bucketDarkThemeA.black, defaultDarkTheme.black)
+    assert.notEqual(bucketDarkThemeA.brightBlack, defaultDarkTheme.brightBlack)
+    assert.notEqual(
+      `${bucketDarkThemeA.black}:${bucketDarkThemeA.brightBlack}:${bucketDarkThemeA.blue}`,
+      `${bucketDarkThemeB.black}:${bucketDarkThemeB.brightBlack}:${bucketDarkThemeB.blue}`,
+    )
+    assert.equal(tracker.terminals[0]!.options['fontWeight'], '400')
+    assert.equal(tracker.terminals[0]!.options['fontWeightBold'], '600')
     mgrA.setTheme('light', 'bucket-a')
-    assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, bucketLightTheme.background)
+    assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, '#fafafa')
+    assert.equal((tracker.terminals[0]!.options['theme'] as { blue?: string }).blue, bucketLightTheme.blue)
     assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], LIGHT_MODE_MINIMUM_CONTRAST_RATIO)
     mgrA.setTheme('dark', 'bucket-a')
-    assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, bucketDarkTheme.background)
+    assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, '#1e1e1e')
+    assert.equal((tracker.terminals[0]!.options['theme'] as { blue?: string }).blue, bucketDarkThemeA.blue)
     assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], 1)
 
     // Extract buffer text & applyReset
@@ -1846,7 +1863,7 @@ describe('builtin:terminal client frontend', () => {
     )
     try {
       assert.ok((mountedSettings.container.textContent ?? '').includes('持久终端设置'))
-      assert.ok((mountedSettings.container.textContent ?? '').includes('13px'))
+      assert.ok((mountedSettings.container.textContent ?? '').includes('14px'))
       assert.ok((mountedSettings.container.textContent ?? '').includes('终端配色'))
       assert.ok((mountedSettings.container.textContent ?? '').includes('跟随界面'))
       assert.ok((mountedSettings.container.textContent ?? '').includes('浅色'))
@@ -2895,41 +2912,52 @@ describe('builtin:terminal client frontend', () => {
       )
     }
 
-    // 2. buildXtermTheme applies inward ±3 RGB atlas micro-offsets and stays deterministic across shell themes
+    // 2. buildXtermTheme keeps exact canonical background/foreground/cursorAccent and isolates buckets on ANSI channels
     const lightBuilt = buildXtermTheme('light')
-    assert.equal(lightBuilt.background, '#f7f7f7')
-    assert.equal(lightBuilt.foreground, '#22262b')
-    assert.equal(lightBuilt.cursorAccent, '#f7f7f7')
+    assert.equal(lightBuilt.background, '#fafafa')
+    assert.equal(lightBuilt.foreground, '#1f2328')
+    assert.equal(lightBuilt.cursorAccent, '#fafafa')
     assert.equal(lightBuilt.cursor, '#4f46e5')
     assert.ok(relativeLuminance(lightBuilt.background) > 0.85)
     assert.ok(relativeLuminance(lightBuilt.foreground) < 0.05)
 
     const darkBuilt = buildXtermTheme('dark')
-    assert.equal(darkBuilt.background, '#212121')
-    assert.equal(darkBuilt.foreground, '#f5f5ef')
-    assert.equal(darkBuilt.cursorAccent, '#212121')
+    assert.equal(darkBuilt.background, '#1e1e1e')
+    assert.equal(darkBuilt.foreground, '#f8f8f2')
+    assert.equal(darkBuilt.cursorAccent, '#1e1e1e')
     assert.equal(darkBuilt.cursor, '#a78bfa')
     assert.ok(relativeLuminance(darkBuilt.background) < 0.05)
     assert.ok(relativeLuminance(darkBuilt.foreground) > 0.7)
 
-    // 3. XtermManager applies minimumContrastRatio 4.5 in Light Mode and 1 in Dark Mode
+    const darkIsolated = buildXtermTheme('dark', 'term-theme-dual')
+    assert.equal(darkIsolated.background, '#1e1e1e')
+    assert.equal(darkIsolated.foreground, '#f8f8f2')
+    assert.equal(darkIsolated.cursorAccent, '#1e1e1e')
+    assert.notEqual(darkIsolated.blue, TERMINAL_DARK_THEME.blue)
+
+    // 3. XtermManager applies minimumContrastRatio 4.5 in Light Mode, 1 in Dark Mode, and tern-aligned 400/600 font weights
     ensureHappyDom({ react: React })
     const { ctors, tracker } = createFakeXtermCtors()
     const mgr = new XtermManager({
       leaseId: 'term-theme-dual',
       theme: 'light',
-      fontSize: 13,
+      fontSize: 14,
       active: false,
       ctors,
     })
+    assert.equal(tracker.terminals[0]!.options['fontWeight'], '400')
+    assert.equal(tracker.terminals[0]!.options['fontWeightBold'], '600')
     assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], LIGHT_MODE_MINIMUM_CONTRAST_RATIO)
-    assert.ok(relativeLuminance((tracker.terminals[0]!.options['theme'] as { background?: string }).background) > 0.85)
+    assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, '#fafafa')
+    assert.equal((tracker.terminals[0]!.options['theme'] as { foreground?: string }).foreground, '#1f2328')
     mgr.setTheme('dark')
     assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], 1)
-    assert.ok(relativeLuminance((tracker.terminals[0]!.options['theme'] as { background?: string }).background) < 0.05)
+    assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, '#1e1e1e')
+    assert.equal((tracker.terminals[0]!.options['theme'] as { foreground?: string }).foreground, '#f8f8f2')
+    assert.equal((tracker.terminals[0]!.options['theme'] as { blue?: string }).blue, darkIsolated.blue)
     mgr.setTheme('light')
     assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], LIGHT_MODE_MINIMUM_CONTRAST_RATIO)
-    assert.ok(relativeLuminance((tracker.terminals[0]!.options['theme'] as { background?: string }).background) > 0.85)
+    assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, '#fafafa')
     mgr.dispose()
 
     // 4. TerminalWorkspaceScreen in Light Mode defaults to Light canvas ('follow') and lets user cycle follow -> light -> dark -> follow in ... menu
@@ -6755,6 +6783,265 @@ describe('builtin:terminal client frontend', () => {
       manager.dispose()
       container.remove()
       ;(globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = origResizeObserver
+    }
+  })
+
+  test('PC terminal screen auto-focuses xterm on activate while mobile stays unfocused, workbench avoids passive focus theft, and ... menu stepper adjusts font size without closing', TIMEOUT, async () => {
+    ensureHappyDom({ react: React })
+    const origMatchMedia = window.matchMedia
+    let mobileViewport = false
+    window.matchMedia = ((query: string): MediaQueryList => {
+      const matches = mobileViewport && (query.includes('max-width: 860px') || query.includes('pointer: coarse'))
+      return {
+        matches,
+        media: query,
+        onchange: null,
+        addListener() {},
+        removeListener() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {
+          return false
+        },
+      } as unknown as MediaQueryList
+    }) as typeof window.matchMedia
+
+    const flushFrame = async (): Promise<void> => {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30))
+      })
+    }
+
+    const sessionA = {
+      id: 'term_focus_a',
+      nodeId: 'local',
+      cwd: '/repo/a',
+      title: 'Shell A',
+      presetId: 'shell',
+      generation: 1,
+      conversationId: 7,
+      createdAt: 1000,
+      desiredState: 'open' as const,
+    }
+    const sessionB = {
+      id: 'term_focus_b',
+      nodeId: 'local',
+      cwd: '/repo/a',
+      title: 'Shell B',
+      presetId: 'shell',
+      generation: 1,
+      conversationId: 7,
+      createdAt: 2000,
+      desiredState: 'open' as const,
+    }
+
+    const baseHarness = () =>
+      createHarness({
+        locale: 'zh-CN',
+        theme: 'dark',
+        docs: {
+          [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: { items: [sessionA, sessionB] },
+          [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: {
+            attentionCount: 0,
+            attentionTone: 'neutral',
+            hasWorking: false,
+            items: [
+              { id: 'term_focus_a', processState: 'running', signalKind: 'unknown', unreadAttention: false, attachedClients: 1 },
+              { id: 'term_focus_b', processState: 'running', signalKind: 'unknown', unreadAttention: false, attachedClients: 1 },
+            ],
+          },
+          [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: [] },
+        },
+      })
+
+    try {
+      // 1. PC TerminalWorkspaceScreen auto-focuses xterm on mount & inline ... menu font stepper keeps menu open
+      mobileViewport = false
+      const pcHarness = baseHarness()
+      const pcXterm = createFakeXtermCtors()
+      const mountedPc = await mountInHost(
+        React.createElement(TerminalWorkspaceScreen, {
+          inlineDrawer: true,
+          params: { id: 'term_focus_a' },
+          xtermCtors: pcXterm.ctors,
+          wsOptionsOverride: { WebSocketCtor: FakeWebSocket as unknown as typeof WebSocket },
+        }),
+        pcHarness,
+      )
+      try {
+        await flushFrame()
+        assert.ok(pcXterm.tracker.terminals.length >= 1)
+        const term = pcXterm.tracker.terminals[0]!
+        assert.ok(term.focusCount >= 1, 'PC full-screen terminal must auto-focus xterm on mount')
+        assert.equal(term.options['fontSize'], 14, 'PC terminal must default to 14px')
+
+        // Open ... menu -> inline font stepper should stay open across +/- clicks and reset back to 14px
+        const menuTrigger = mountedPc.container.querySelector(
+          '[data-testid="terminal-more-menu-trigger"]',
+        ) as HTMLButtonElement | null
+        assert.ok(menuTrigger !== null)
+        await act(async () => {
+          menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+          menuTrigger.click()
+        })
+        await flushFrame()
+
+        const incBtn = mountedPc.container.querySelector(
+          '[data-testid="terminal-menu-font-increase"]',
+        ) as HTMLButtonElement | null
+        const decBtn = mountedPc.container.querySelector(
+          '[data-testid="terminal-menu-font-decrease"]',
+        ) as HTMLButtonElement | null
+        const resetBtn = mountedPc.container.querySelector(
+          '[data-testid="terminal-menu-reset-font"]',
+        ) as HTMLButtonElement | null
+        assert.ok(incBtn !== null && decBtn !== null && resetBtn !== null)
+        assert.equal(resetBtn.textContent, '14px')
+        assert.equal(resetBtn.disabled, true)
+
+        await act(async () => {
+          incBtn.click()
+        })
+        await flushFrame()
+        // Menu stays mounted & live fontSize updates to 15px
+        assert.ok(
+          mountedPc.container.querySelector('[data-testid="terminal-menu-font-size-row"]') !== null,
+          'clicking + inside ... menu font stepper must not close the menu',
+        )
+        assert.equal(term.options['fontSize'], 15)
+        assert.equal(resetBtn.textContent, '15px')
+        assert.equal(resetBtn.disabled, false)
+
+        await act(async () => {
+          incBtn.click()
+        })
+        await flushFrame()
+        assert.equal(term.options['fontSize'], 16)
+
+        await act(async () => {
+          resetBtn.click()
+        })
+        await flushFrame()
+        assert.equal(term.options['fontSize'], 14)
+        assert.equal(resetBtn.disabled, true)
+
+        await act(async () => {
+          decBtn.click()
+        })
+        await flushFrame()
+        assert.equal(term.options['fontSize'], 13)
+      } finally {
+        await mountedPc.unmount()
+      }
+
+      // 2. PC TerminalWorkspaceScreen does NOT steal focus when an external editable input (e.g. Composer) holds focus
+      const externalComposer = document.createElement('textarea')
+      document.body.appendChild(externalComposer)
+      externalComposer.focus()
+      assert.ok(document.activeElement === externalComposer)
+      const guardedXterm = createFakeXtermCtors()
+      const mountedGuarded = await mountInHost(
+        React.createElement(TerminalWorkspaceScreen, {
+          inlineDrawer: true,
+          params: { id: 'term_focus_a' },
+          xtermCtors: guardedXterm.ctors,
+          wsOptionsOverride: { WebSocketCtor: FakeWebSocket as unknown as typeof WebSocket },
+        }),
+        baseHarness(),
+      )
+      try {
+        await flushFrame()
+        assert.equal(
+          guardedXterm.tracker.terminals[0]!.focusCount,
+          0,
+          'must not steal focus when another textarea already owns focus',
+        )
+      } finally {
+        await mountedGuarded.unmount()
+        externalComposer.remove()
+      }
+
+      // 3. PC TerminalWorkspaceScreen does NOT auto-focus while create drawer is open (?create=1)
+      const drawerXterm = createFakeXtermCtors()
+      const mountedWithDrawer = await mountInHost(
+        React.createElement(TerminalWorkspaceScreen, {
+          inlineDrawer: true,
+          params: { id: 'term_focus_a', create: '1' },
+          xtermCtors: drawerXterm.ctors,
+          wsOptionsOverride: { WebSocketCtor: FakeWebSocket as unknown as typeof WebSocket },
+        }),
+        baseHarness(),
+      )
+      try {
+        await flushFrame()
+        assert.equal(
+          drawerXterm.tracker.terminals[0]!.focusCount,
+          0,
+          'must not steal focus from open CreateTerminalDrawer',
+        )
+      } finally {
+        await mountedWithDrawer.unmount()
+      }
+
+      // 4. PC TerminalWorkbenchPanel does NOT steal focus on passive mount (preserves Conversation Composer focus)
+      const wbXterm = createFakeXtermCtors()
+      const mountedWb = await mountInHost(
+        React.createElement(TerminalWorkbenchPanel, {
+          inlineDrawer: true,
+          conversation: {
+            id: 7,
+            title: 'Conv 7',
+            profileId: 'assistant',
+            nodeId: 'local',
+            cwd: '/repo/a',
+            createdAt: 1000,
+            updatedAt: 1000,
+          } as never,
+          xtermCtors: wbXterm.ctors,
+          wsOptionsOverride: { WebSocketCtor: FakeWebSocket as unknown as typeof WebSocket },
+        }),
+        baseHarness(),
+      )
+      try {
+        await flushFrame()
+        assert.equal(
+          wbXterm.tracker.terminals[0]!.focusCount,
+          0,
+          'right-stage Workbench terminal must not steal focus on passive conversation mount',
+        )
+      } finally {
+        await mountedWb.unmount()
+      }
+
+      // 5. Mobile viewport stays completely unfocused and defaults independently to 13px
+      mobileViewport = true
+      const mobXterm = createFakeXtermCtors()
+      const mountedMob = await mountInHost(
+        React.createElement(TerminalWorkspaceScreen, {
+          inlineDrawer: true,
+          params: { id: 'term_focus_a' },
+          xtermCtors: mobXterm.ctors,
+          wsOptionsOverride: { WebSocketCtor: FakeWebSocket as unknown as typeof WebSocket },
+        }),
+        baseHarness(),
+      )
+      try {
+        await flushFrame()
+        assert.equal(
+          mobXterm.tracker.terminals[0]!.focusCount,
+          0,
+          'mobile terminal must never auto-focus xterm on mount',
+        )
+        assert.equal(
+          mobXterm.tracker.terminals[0]!.options['fontSize'],
+          13,
+          'mobile terminal must keep its independent 13px default',
+        )
+      } finally {
+        await mountedMob.unmount()
+      }
+    } finally {
+      window.matchMedia = origMatchMedia
     }
   })
 })

@@ -111,6 +111,7 @@ const DEFAULT_VIEWPORT_UI_STATE: TerminalViewportUiState = {
   desktopSendBoxOpen: false,
   searchOpen: false,
   fontSize: TERMINAL_DEFAULT_FONT_SIZE,
+  defaultFontSize: TERMINAL_DEFAULT_FONT_SIZE,
   desktopNotifications: false,
   keybarVisibility: 'auto',
   keybarChecked: false,
@@ -1026,6 +1027,18 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       />
     ) : undefined
 
+  const hasOverlayOpen =
+    createDrawerOpen ||
+    presetsDrawerOpen ||
+    keybindingDrawerOpen ||
+    toolbarDrawerOpen ||
+    renamingItem !== null ||
+    pendingCloseItem !== null ||
+    confirmPruneOpen ||
+    titlePopoverOpen ||
+    shortcutsPopoverOpen ||
+    sidebarPopoverOpen
+
   return (
     <Screen
       layout={isOverviewMode ? 'contained' : 'full-bleed'}
@@ -1073,6 +1086,8 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
               key={activeTerminal.id}
               terminal={activeTerminal}
               active={tabHost.active}
+              autoFocusOnActivate
+              autoFocusBlocked={hasOverlayOpen}
               inlineDrawer={props.inlineDrawer}
               controllerRef={viewportControllerRef}
               preferences={preferences}

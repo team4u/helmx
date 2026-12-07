@@ -25,9 +25,22 @@ export const TERMINAL_PRESETS_DOC = 'presets' as const
 export const TERMINAL_SUMMARY_DOC = 'summary' as const
 export const TERMINAL_CHANNEL_ID = 'attach' as const
 
-export const TERMINAL_DEFAULT_FONT_SIZE = 13
+export const TERMINAL_DESKTOP_DEFAULT_FONT_SIZE = 14
+export const TERMINAL_MOBILE_DEFAULT_FONT_SIZE = 13
+export const TERMINAL_DEFAULT_FONT_SIZE = TERMINAL_DESKTOP_DEFAULT_FONT_SIZE
 export const TERMINAL_MIN_FONT_SIZE = 10
 export const TERMINAL_MAX_FONT_SIZE = 24
+
+export const TERMINAL_DESKTOP_FONT_SIZE_KEY = 'terminal-font-size' as const
+export const TERMINAL_MOBILE_FONT_SIZE_KEY = 'terminal-font-size-mobile' as const
+
+export function resolveDefaultTerminalFontSize(isMobile: boolean): number {
+  return isMobile ? TERMINAL_MOBILE_DEFAULT_FONT_SIZE : TERMINAL_DESKTOP_DEFAULT_FONT_SIZE
+}
+
+export function resolveTerminalFontSizeStorageKey(isMobile: boolean): string {
+  return isMobile ? TERMINAL_MOBILE_FONT_SIZE_KEY : TERMINAL_DESKTOP_FONT_SIZE_KEY
+}
 
 // ---------------------------------------------------------------------------
 // Core domain DTOs (mirrors design spec §3.1, §4.1, §4.2, §5.1)

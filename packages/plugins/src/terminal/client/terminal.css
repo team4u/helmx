@@ -108,6 +108,65 @@
   white-space: nowrap;
 }
 
+.term-more-menu-font-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 28px;
+  padding: 2px 8px 2px 10px;
+  color: var(--fg);
+  font-size: var(--control-font-sm);
+  user-select: none;
+}
+
+.term-more-menu-font-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--fg);
+}
+
+.term-more-menu-font-icon {
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+
+.term-more-menu-font-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.term-more-menu-font-value {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  min-width: 38px;
+  height: var(--control-h-xs);
+  padding: 0 4px;
+  color: var(--fg-secondary);
+  font-size: 11.5px;
+  line-height: 1;
+  text-align: center;
+  cursor: default;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.term-more-menu-font-value--modified {
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.term-more-menu-font-value--modified:focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  background: var(--bg-hover);
+}
+
 /* --------------------------------------------------------------------------
  * Sidebar (grouped by node)
  * -------------------------------------------------------------------------- */
@@ -919,6 +978,11 @@
 
   .term-overview-card:hover .helmx-card-actions {
     opacity: 1;
+  }
+
+  .term-more-menu-font-value--modified:hover {
+    background: var(--bg-hover);
+    border-color: var(--border);
   }
 }
 

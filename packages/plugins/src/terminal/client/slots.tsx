@@ -36,11 +36,15 @@ import {
   usePluginTranslator,
 } from '@helmx/plugin-client'
 import { isDesktopNotificationSupported } from './clipboard-links.ts'
+import { isMobileViewport } from './mobile-helpers.ts'
 import {
   TERMINAL_COPY,
-  TERMINAL_DEFAULT_FONT_SIZE,
+  TERMINAL_DESKTOP_DEFAULT_FONT_SIZE,
+  TERMINAL_DESKTOP_FONT_SIZE_KEY,
   TERMINAL_MAX_FONT_SIZE,
   TERMINAL_MIN_FONT_SIZE,
+  TERMINAL_MOBILE_DEFAULT_FONT_SIZE,
+  TERMINAL_MOBILE_FONT_SIZE_KEY,
   TERMINAL_PRESETS_DOC,
   TERMINAL_SESSIONS_DOC,
   TERMINAL_SUMMARY_DOC,
@@ -55,6 +59,7 @@ import {
   parseProbeNodeResult,
   parseSessionsDoc,
   parseSummaryDoc,
+  resolveDefaultTerminalFontSize,
   resolvePresetIcon,
   resolveTerminalStatusPresentation,
   synthesizeTerminalList,
@@ -230,14 +235,53 @@ export function TerminalSettingsPanel(): ReactNode {
   const rawSummary = usePluginDoc(TERMINAL_SUMMARY_DOC)
   const rawPresets = usePluginDoc(TERMINAL_PRESETS_DOC)
 
-  const [fontSize, setFontSize] = usePersistedState<number>(
-    'terminal-font-size',
-    TERMINAL_DEFAULT_FONT_SIZE,
+  const [isMobileLayout, setIsMobileLayout] = useState<boolean>(() => isMobileViewport())
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const update = (): void => setIsMobileLayout(isMobileViewport())
+    update()
+    window.addEventListener('resize', update)
+    const mqs: MediaQueryList[] = []
+    if (typeof window.matchMedia === 'function') {
+      for (const query of ['(max-width: 860px)', '(pointer: coarse)']) {
+        try {
+          const mq = window.matchMedia(query)
+          if (typeof mq.addEventListener === 'function') {
+            mq.addEventListener('change', update)
+            mqs.push(mq)
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    return () => {
+      window.removeEventListener('resize', update)
+      for (const mq of mqs) {
+        mq.removeEventListener('change', update)
+      }
+    }
+  }, [])
+
+  const [desktopFontSize, setDesktopFontSize] = usePersistedState<number>(
+    TERMINAL_DESKTOP_FONT_SIZE_KEY,
+    TERMINAL_DESKTOP_DEFAULT_FONT_SIZE,
     {
       tier: 'local',
       parse: parsePersistedFontSize,
     },
   )
+  const [mobileFontSize, setMobileFontSize] = usePersistedState<number>(
+    TERMINAL_MOBILE_FONT_SIZE_KEY,
+    TERMINAL_MOBILE_DEFAULT_FONT_SIZE,
+    {
+      tier: 'local',
+      parse: parsePersistedFontSize,
+    },
+  )
+  const defaultFontSize = resolveDefaultTerminalFontSize(isMobileLayout)
+  const fontSize = isMobileLayout ? mobileFontSize : desktopFontSize
+  const setFontSize = isMobileLayout ? setMobileFontSize : setDesktopFontSize
   const [copyOnSelect, setCopyOnSelect] = usePersistedState<boolean>('copy-on-select', true, {
     tier: 'local',
     parse: parsePersistedBoolean,
@@ -346,7 +390,7 @@ export function TerminalSettingsPanel(): ReactNode {
               disabled={fontSize <= TERMINAL_MIN_FONT_SIZE}
               onClick={() => setFontSize(Math.max(TERMINAL_MIN_FONT_SIZE, fontSize - 1))}
             />
-            <span className="mono term-settings-font-val">{fontSize}px</span>
+            <span className="mono tabular-nums term-settings-font-val">{fontSize}px</span>
             <IconButton
               variant="secondary"
               size="sm"
@@ -355,6 +399,15 @@ export function TerminalSettingsPanel(): ReactNode {
               disabled={fontSize >= TERMINAL_MAX_FONT_SIZE}
               onClick={() => setFontSize(Math.min(TERMINAL_MAX_FONT_SIZE, fontSize + 1))}
             />
+            {fontSize !== defaultFontSize ? (
+              <IconButton
+                variant="ghost"
+                size="sm"
+                icon="rotate-ccw"
+                label={`${t(TERMINAL_COPY.fontSizeReset)} (${defaultFontSize}px)`}
+                onClick={() => setFontSize(defaultFontSize)}
+              />
+            ) : null}
           </div>
         </div>
 

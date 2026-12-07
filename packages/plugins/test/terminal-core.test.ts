@@ -5345,4 +5345,77 @@ describe('builtin:terminal review regression hardening', () => {
 
     actor.dispose()
   })
+
+  it('create and restart default COLORTERM=truecolor while letting explicit env.COLORTERM override it', TEST_TIMEOUT, async () => {
+    const recordedArgs: string[][] = []
+    let cmdSeq = 1
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'node-1', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        return new FakePipeHandle((cmdLine, pipe) => {
+          const n = cmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t80\t24\t0\t\tbash\ttitle\t\n%end 1700000000 ${n} 1\n`,
+            )
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+      },
+      async exec(_nodeId, command, args) {
+        if (command === '/bin/sh') {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\nCAP_SUBSCRIPTION=0\nCAP_PAUSE_AFTER=0\nCAP_SEND_KEYS_HEX=1\n',
+          }
+        }
+        if (command === 'tmux' && (args.includes('new-session') || args.includes('respawn-pane'))) {
+          recordedArgs.push([...args])
+          return { exitCode: 0, stderr: '', stdout: '%0\n' }
+        }
+        return { exitCode: 0, stderr: '', stdout: '' }
+      },
+    }
+
+    const manager = new TerminalManager({
+      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
+      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+      debounceMs: 10,
+      silenceMs: 60_000,
+    })
+    await manager.start()
+
+    try {
+      const def = await manager.create({ nodeId: 'node-1', cwd: '/work' })
+      assert.ok(recordedArgs[0]?.includes('COLORTERM=truecolor'), 'create must default COLORTERM=truecolor')
+
+      await manager.restart({ id: def.item.id, expectedGeneration: def.item.generation })
+      assert.ok(recordedArgs[1]?.includes('COLORTERM=truecolor'), 'restart must preserve default COLORTERM=truecolor')
+
+      const custom = await manager.create({
+        nodeId: 'node-1',
+        cwd: '/work',
+        env: { COLORTERM: '24bit' },
+      })
+      assert.ok(recordedArgs[2]?.includes('COLORTERM=24bit'), 'explicit env.COLORTERM must override default')
+      assert.equal(recordedArgs[2]?.includes('COLORTERM=truecolor'), false)
+
+      await manager.restart({ id: custom.item.id, expectedGeneration: custom.item.generation })
+      assert.ok(recordedArgs[3]?.includes('COLORTERM=24bit'), 'restart must honor persisted explicit env.COLORTERM')
+      assert.equal(recordedArgs[3]?.includes('COLORTERM=truecolor'), false)
+    } finally {
+      await manager.stop()
+    }
+  })
 })

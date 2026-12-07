@@ -11,7 +11,7 @@
  */
 import './xterm.css'
 import './terminal.css'
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
   Button,
@@ -59,6 +59,7 @@ import {
 } from './keybindings.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
+import { isMobileViewport } from './mobile-helpers.ts'
 import { DesktopShortcutPopover } from './ShortcutDrawers.tsx'
 import {
   TerminalMoreMenu,
@@ -77,6 +78,7 @@ const DEFAULT_VIEWPORT_UI_STATE: TerminalViewportUiState = {
   desktopSendBoxOpen: false,
   searchOpen: false,
   fontSize: TERMINAL_DEFAULT_FONT_SIZE,
+  defaultFontSize: TERMINAL_DEFAULT_FONT_SIZE,
   desktopNotifications: false,
   keybarVisibility: 'auto',
   keybarChecked: false,
@@ -135,6 +137,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   const [viewportState, setViewportState] = useState<TerminalViewportUiState>(
     DEFAULT_VIEWPORT_UI_STATE,
   )
+  const [explicitFocusSeq, setExplicitFocusSeq] = useState(0)
   const viewportControllerRef = useRef<TerminalViewportController | null>(null)
 
   const sessions = useMemo(() => parseSessionsDoc(rawSessions), [rawSessions])
@@ -184,6 +187,31 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
     return scopedTerminals[0]
   }, [explicitParamId, allTerminals, selectedId, selectableTerminals, scopedTerminals])
 
+  const activeTerminalId = activeTerminal?.id
+
+  // Focus xterm only after an explicit terminal switch or quick launch inside the workbench
+  // (never on passive conversation restore, so Conversation Composer keeps focus on PC).
+  useEffect(() => {
+    if (explicitFocusSeq === 0 || !activeTerminalId || isMobileViewport()) return
+    let cancelled = false
+    const run = (): void => {
+      if (cancelled || isMobileViewport()) return
+      viewportControllerRef.current?.focusTerminal()
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      const rafId = requestAnimationFrame(run)
+      return () => {
+        cancelled = true
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+      }
+    }
+    const timer = setTimeout(run, 0)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [explicitFocusSeq, activeTerminalId])
+
   const selectOptions = useMemo<SelectOption<string>[]>(() => {
     const opts: SelectOption<string>[] = scopedTerminals.map((item) => ({
       value: item.id,
@@ -221,6 +249,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
         const createdId = res?.item?.id ?? res?.terminal?.id ?? res?.id
         if (createdId) {
           setSelectedId(createdId)
+          setExplicitFocusSeq((n) => n + 1)
         }
       } catch (err) {
         ctx.notify(formatErrorMessage(err), 'error')
@@ -296,7 +325,10 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
               inline={props.inlineDrawer}
               value={activeTerminal?.id ?? ''}
               options={selectOptions}
-              onChange={(e) => setSelectedId(e.target.value)}
+              onChange={(e) => {
+                setSelectedId(e.target.value)
+                setExplicitFocusSeq((n) => n + 1)
+              }}
             />
           </div>
         ) : (

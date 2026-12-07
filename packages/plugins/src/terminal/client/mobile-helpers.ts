@@ -1470,3 +1470,55 @@ export function encodeKeySequenceForEdit(seq: string): string {
   }
   return out
 }
+
+export interface AutoFocusTerminalGuardInput {
+  active: boolean
+  isMobile: boolean
+  autoFocusOnActivate: boolean
+  blocked: boolean
+  container: HTMLElement | null
+}
+
+function isEditableOutsideContainer(activeEl: Element | null, container: HTMLElement): boolean {
+  if (!activeEl || container.contains(activeEl)) return false
+  const tag = activeEl.tagName.toUpperCase()
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+  if ((activeEl as HTMLElement).isContentEditable) return true
+  const role = activeEl.getAttribute('role')
+  if (role === 'textbox' || role === 'combobox' || role === 'searchbox') return true
+  if (typeof activeEl.closest === 'function') {
+    if (activeEl.closest('[role="menu"], [role="listbox"]')) return true
+  }
+  return false
+}
+
+/**
+ * Pure guard for PC default terminal auto-focus:
+ * - Never auto-focuses on mobile (`<= 860px` or coarse pointer) so the OS keyboard never pops up.
+ * - Never steals focus from open dialogs/drawers/popovers or editable inputs outside this terminal
+ *   (e.g. Conversation Composer in split screen, sidebar SearchBox, or SendBox).
+ */
+export function shouldAutoFocusTerminalCanvas(input: AutoFocusTerminalGuardInput): boolean {
+  if (!input.active || input.isMobile || !input.autoFocusOnActivate || input.blocked) {
+    return false
+  }
+  if (typeof document === 'undefined') return false
+  if (document.visibilityState === 'hidden') return false
+  const container = input.container
+  if (!container || !container.isConnected) return false
+
+  if (typeof document.querySelectorAll === 'function') {
+    const openDialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]')
+    for (const dialog of openDialogs) {
+      if (!dialog.contains(container)) {
+        return false
+      }
+    }
+  }
+
+  if (isEditableOutsideContainer(document.activeElement, container)) {
+    return false
+  }
+
+  return true
+}

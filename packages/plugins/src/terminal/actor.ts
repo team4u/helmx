@@ -2908,8 +2908,11 @@ export class TerminalManager {
         const cols = clampCols(input.cols)
         const rows = clampRows(input.rows)
 
-        // Inject ONLY HELMX_TERMINAL_ID and HELMX_TMUX_SOCKET (never user tokens).
+        // Default COLORTERM=truecolor so headless Hub/node daemons still expose 24-bit color
+        // to CLI/TUI apps (user/preset env takes precedence), and inject ONLY HELMX_TERMINAL_ID
+        // and HELMX_TMUX_SOCKET (never user tokens).
         const launchEnv: Record<string, string> = {
+          COLORTERM: 'truecolor',
           ...(mergedEnv ?? {}),
           HELMX_TERMINAL_ID: id,
           HELMX_TMUX_SOCKET: tmuxSocketName(ownerId),
@@ -3539,6 +3542,7 @@ export class TerminalManager {
       // program, arguments, and environment without them ever reaching a public doc.
       const launch = this.#getLaunch().sessions[session.id]
       const launchEnv: Record<string, string> = {
+        COLORTERM: 'truecolor',
         ...(launch?.env ?? {}),
         HELMX_TERMINAL_ID: session.id,
         HELMX_TMUX_SOCKET: tmuxSocketName(session.ownerId),

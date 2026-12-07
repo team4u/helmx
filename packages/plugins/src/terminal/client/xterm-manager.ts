@@ -225,40 +225,44 @@ function formatRgbHex(r: number, g: number, b: number): string {
 }
 
 /**
- * Applies a deterministic ±1..±3 RGB channel micro-offset so WebGL texture atlas
- * glyph keys stay strictly isolated across light/dark switches and buckets using
- * only xterm's public theme API (zero `_core` monkey-patching).
+ * Applies a deterministic ±1..±4 blue-channel micro-offset to an ANSI color so
+ * WebGL texture atlas glyph keys stay strictly isolated across terminal instances
+ * without ever altering `background`, `foreground`, or `cursorAccent` (zero `_core`
+ * monkey-patching; parity with `tern`'s `getIsolatedTerminalTheme`).
  */
 export function applyAtlasColorOffset(color: string, offset: number): string {
   if (offset === 0) return color
   const rgb = parseColorRgb(color)
   if (!rgb) return color
-  return formatRgbHex(rgb[0] + offset, rgb[1] + offset, rgb[2] + offset)
+  return formatRgbHex(rgb[0], rgb[1], rgb[2] + offset)
 }
 
-function computeAtlasOffset(atlasBucket?: string | number): number {
-  if (atlasBucket === undefined) return 3
+function computeAtlasChannelOffsets(atlasBucket?: string | number): readonly [number, number, number] {
+  if (atlasBucket === undefined) return [0, 0, 0]
   const str = String(atlasBucket)
   let hash = 0
   for (let i = 0; i < str.length; i += 1) {
-    hash = (hash * 31 + str.charCodeAt(i)) | 0
+    hash = (hash * 31 + str.charCodeAt(i)) >>> 0
   }
-  return (Math.abs(hash) % 3) + 1 // 1..3
+  const toDelta = (bits: number): number => {
+    const mag = (bits & 3) + 1 // 1..4
+    return (bits & 4) === 0 ? mag : -mag
+  }
+  return [
+    toDelta(hash & 7),
+    toDelta((hash >>> 3) & 7),
+    toDelta((hash >>> 6) & 7),
+  ]
 }
 
 export function buildXtermTheme(mode: 'light' | 'dark', atlasBucket?: string | number): ITheme {
   const base = mode === 'light' ? TERMINAL_LIGHT_THEME : TERMINAL_DARK_THEME
-  const offset = computeAtlasOffset(atlasBucket)
-  // Shift background inward (darker for light, lighter for dark) and foreground oppositely
-  // so RGB channels never clamp at 0/255 and WebGL atlas keys remain distinct across modes/buckets.
-  const bgDelta = mode === 'light' ? -offset : offset
-  const background = applyAtlasColorOffset(base.background, bgDelta)
-  const foreground = applyAtlasColorOffset(base.foreground, -bgDelta)
+  const [blackDelta, brightBlackDelta, blueDelta] = computeAtlasChannelOffsets(atlasBucket)
   return {
     ...base,
-    background,
-    foreground,
-    cursorAccent: background,
+    black: applyAtlasColorOffset(base.black, blackDelta),
+    brightBlack: applyAtlasColorOffset(base.brightBlack, brightBlackDelta),
+    blue: applyAtlasColorOffset(base.blue, blueDelta),
   }
 }
 
@@ -578,8 +582,10 @@ export class XtermManager {
     this.terminal = new TerminalCtor({
       fontSize: options.fontSize,
       fontFamily: resolveTerminalFontFamily(),
+      fontWeight: '400',
+      fontWeightBold: '600',
       lineHeight: 1.25,
-      theme: buildXtermTheme(initialTheme),
+      theme: buildXtermTheme(initialTheme, this.leaseId),
       minimumContrastRatio: initialTheme === 'light' ? LIGHT_MODE_MINIMUM_CONTRAST_RATIO : 1,
       cursorBlink: true,
       scrollback: 5000,
@@ -1022,7 +1028,7 @@ export class XtermManager {
     }
   }
 
-  setTheme(mode: 'light' | 'dark', atlasBucket?: string | number): void {
+  setTheme(mode: 'light' | 'dark', atlasBucket: string | number = this.leaseId): void {
     if (this.disposed) return
     this.terminal.options.theme = buildXtermTheme(mode, atlasBucket)
     this.terminal.options.minimumContrastRatio =
