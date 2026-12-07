@@ -34,7 +34,6 @@ import {
   type TabStripState,
 } from '@helmx/ui'
 import {
-  WORKSPACE_TAB_STATUS_TONES,
   resolveLocalizedText,
   type ConversationSummary,
   type HelmxLocale,
@@ -42,6 +41,8 @@ import {
   type Profile,
   type ScreenSpec,
   type ScreenWorkspaceTabsSpec,
+  type SidebarItemBadgeSpec,
+  type SidebarItemSpec,
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { isPluginSummaryActive, type PluginActivityLike } from '../lib/live-state.js'
@@ -71,6 +72,11 @@ import {
   isProfileVisible,
   type ConversationBackgroundIndex,
 } from './conversation-status-model.js'
+import {
+  resolveScreenAggregateDocStatus,
+  resolveScreenBadgeDocStatus,
+  resolveScreenItemDocStatus,
+} from './screen-status-model.js'
 
 export const MAX_PERSISTED_WORKSPACE_TABS = 64
 export const MAX_RECENTLY_CLOSED_WORKSPACE_TABS = 10
@@ -121,8 +127,10 @@ export interface WorkspaceTabsCatalog {
   pluginsLoaded: boolean
   groupedUi: Pick<GroupedUiSpecs, 'screens' | 'sidebarItems'> &
     Partial<Pick<GroupedUiSpecs, 'workbenchPanels'>>
-  /** Optional live plugin public docs map (`${pluginId}/${docName}` -> value) for declarative `workspaceTabs.itemStatus`. */
+  /** Optional live plugin public docs map (`${pluginId}/${docName}` -> value) for declarative `workspaceTabs.itemStatus` and `sidebarItem.badge`. */
   pluginDocs?: Readonly<Record<string, unknown>>
+  /** Optional currently visible screen targets (primary / open split / active right stage) for directory-tab exclusion. */
+  viewedScreenTargets?: ReadonlyArray<Extract<ResolvedTarget, { kind: 'screen' }>>
   profiles: ReadonlyArray<Profile>
   locale: HelmxLocale
   t: WebMessageTranslator
@@ -530,13 +538,34 @@ function resolveAgentProfileLabel(profileId: string, catalog: WorkspaceTabsCatal
   return profile?.name?.trim() || profileId
 }
 
-const VALID_WORKSPACE_TAB_STATUS_TONES: ReadonlySet<string> = new Set<string>(
-  WORKSPACE_TAB_STATUS_TONES,
-)
+function findSidebarBadgeForScreen(
+  pluginId: string,
+  screenId: string,
+  sidebarItems: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>,
+): { pluginId: string; badge: SidebarItemBadgeSpec } | undefined {
+  const baseCoord = screenBaseKey(pluginId, screenId)
+  for (const item of sidebarItems) {
+    if (item.spec.badge === undefined || item.spec.target === undefined) continue
+    if (item.spec.target === baseCoord) {
+      return { pluginId: item.pluginId, badge: item.spec.badge }
+    }
+    const parsed = parseScreenTabKey(item.spec.target)
+    if (
+      parsed !== null &&
+      parsed.pluginId === pluginId &&
+      parsed.screenId === screenId &&
+      (parsed.params === undefined || Object.keys(parsed.params).length === 0)
+    ) {
+      return { pluginId: item.pluginId, badge: item.spec.badge }
+    }
+  }
+  return undefined
+}
 
-/** Collect all `${pluginId}/${doc}` keys declared via `screen.workspaceTabs.itemStatus`. */
+/** Collect all `${pluginId}/${doc}` keys declared via `screen.workspaceTabs.itemStatus` or screen-targeting `sidebarItem.badge`. */
 export function collectScreenItemStatusDocKeys(
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+  sidebarItems: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>> = [],
 ): Set<string> {
   const keys = new Set<string>()
   for (const entry of screens) {
@@ -545,39 +574,61 @@ export function collectScreenItemStatusDocKeys(
       keys.add(`${entry.pluginId}/${doc}`)
     }
   }
+  for (const item of sidebarItems) {
+    if (item.spec.badge === undefined || item.spec.target === undefined) continue
+    if (!item.spec.target.startsWith('screen:')) continue
+    const doc = item.spec.badge.doc
+    if (doc !== '') {
+      keys.add(`${item.pluginId}/${doc}`)
+    }
+  }
   return keys
 }
 
-/** Collect unloaded `{ pluginId, doc }` pairs referenced by currently open document tabs with `workspaceTabs.itemStatus`. */
+/**
+ * Collect unloaded `{ pluginId, doc }` pairs referenced by currently open screen tabs
+ * (document tabs & directory base tabs with `workspaceTabs.itemStatus`, plus single-page
+ * plugin screen tabs backed by a matching `sidebarItem.badge`).
+ */
 export function collectMissingWorkspaceTabStatusDocs(
   tabs: ReadonlyArray<TabStripItem>,
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
   pluginDocs: Readonly<Record<string, unknown>> | undefined,
+  sidebarItems: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>> = [],
 ): Array<{ pluginId: string; doc: string }> {
-  if (tabs.length === 0 || screens.length === 0) return []
+  if (tabs.length === 0) return []
   const screenByCoord = new Map<string, QualifiedUiSpec<ScreenSpec>>()
   for (const entry of screens) {
     if (entry.spec.workspaceTabs?.itemStatus !== undefined) {
       screenByCoord.set(`${entry.pluginId}/${entry.spec.id}`, entry)
     }
   }
-  if (screenByCoord.size === 0) return []
   const seen = new Set<string>()
   const missing: Array<{ pluginId: string; doc: string }> = []
+  const considerDoc = (pluginId: string, doc: string): void => {
+    const docKey = `${pluginId}/${doc}`
+    if (seen.has(docKey)) return
+    seen.add(docKey)
+    if (pluginDocs === undefined || !Object.hasOwn(pluginDocs, docKey)) {
+      missing.push({ pluginId, doc })
+    }
+  }
   for (const tab of tabs) {
     if (!tab.key.startsWith('screen:')) continue
     const parsed = parseScreenTabKey(tab.key)
-    if (parsed === null || parsed.params === undefined || Object.keys(parsed.params).length === 0) {
+    if (parsed === null) continue
+    const isDocTab = parsed.params !== undefined && Object.keys(parsed.params).length > 0
+    const matched = screenByCoord.get(`${parsed.pluginId}/${parsed.screenId}`)
+    const itemStatusDoc = matched?.spec.workspaceTabs?.itemStatus?.doc
+    if (matched !== undefined && itemStatusDoc !== undefined) {
+      considerDoc(matched.pluginId, itemStatusDoc)
       continue
     }
-    const matched = screenByCoord.get(`${parsed.pluginId}/${parsed.screenId}`)
-    const doc = matched?.spec.workspaceTabs?.itemStatus?.doc
-    if (matched === undefined || doc === undefined) continue
-    const docKey = `${matched.pluginId}/${doc}`
-    if (seen.has(docKey)) continue
-    seen.add(docKey)
-    if (pluginDocs === undefined || !Object.hasOwn(pluginDocs, docKey)) {
-      missing.push({ pluginId: matched.pluginId, doc })
+    if (!isDocTab && sidebarItems.length > 0) {
+      const badgeRef = findSidebarBadgeForScreen(parsed.pluginId, parsed.screenId, sidebarItems)
+      if (badgeRef !== undefined) {
+        considerDoc(badgeRef.pluginId, badgeRef.badge.doc)
+      }
     }
   }
   return missing
@@ -620,66 +671,39 @@ export function hasPersistedWorkspaceTabsChanged(
   return false
 }
 
-function resolveScreenTabDocStatus(
+function collectDirectoryExcludedItemIds(
   pluginId: string,
-  wsSpec: ScreenWorkspaceTabsSpec | undefined,
-  params: Readonly<Record<string, string>> | undefined,
-  pluginDocs: Readonly<Record<string, unknown>> | undefined,
-  locale: HelmxLocale,
-  isActive: boolean,
-): { hasDoc: boolean; statusTone?: StatusLightTone; statusLabel?: string } {
-  if (wsSpec === undefined) return { hasDoc: false }
-  const itemStatus = wsSpec.itemStatus
-  if (itemStatus === undefined || params === undefined || pluginDocs === undefined) {
-    return { hasDoc: false }
-  }
-  const docKey = `${pluginId}/${itemStatus.doc}`
-  if (!Object.hasOwn(pluginDocs, docKey)) {
-    return { hasDoc: false }
-  }
-  const rawDoc = pluginDocs[docKey]
-  if (rawDoc === null || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) {
-    return { hasDoc: true }
-  }
-  const itemsField = itemStatus.itemsField ?? 'items'
-  const rawItems = (rawDoc as Record<string, unknown>)[itemsField]
-  if (!Array.isArray(rawItems)) {
-    return { hasDoc: true }
-  }
-  const matchKey = itemStatus.keyParam ?? wsSpec.keyParams[0]
-  const matchValue = matchKey !== undefined ? params[matchKey] : undefined
-  if (matchValue === undefined || matchValue === '') {
-    return { hasDoc: true }
-  }
-  for (const entry of rawItems) {
-    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
-    const record = entry as Record<string, unknown>
-    const rawId = record['id']
-    const idStr =
-      typeof rawId === 'string' ? rawId : typeof rawId === 'number' ? String(rawId) : ''
-    if (idStr !== matchValue) continue
-    const rawTone = record['statusTone']
-    if (typeof rawTone !== 'string' || !VALID_WORKSPACE_TAB_STATUS_TONES.has(rawTone)) {
-      return { hasDoc: true }
-    }
-    const tone = rawTone as StatusLightTone
-    // Align with Conversation tabs (`showDone: conv.unread && !isActive`):
-    // suppress the green `done` dot while the user is actively viewing this tab.
-    if (isActive && tone === 'done') {
-      return { hasDoc: true }
-    }
-    const rawLabel = record['statusLabel']
-    const resolvedLabel =
-      rawLabel !== undefined
-        ? resolveLocalizedText(rawLabel as LocalizedText, locale).trim()
-        : ''
-    return {
-      hasDoc: true,
-      statusTone: tone,
-      ...(resolvedLabel !== '' ? { statusLabel: resolvedLabel } : {}),
+  screenId: string,
+  wsSpec: ScreenWorkspaceTabsSpec,
+  activeKey: string | undefined,
+  viewedScreenTargets: ReadonlyArray<Extract<ResolvedTarget, { kind: 'screen' }>> | undefined,
+): Set<string> {
+  const matchKey = wsSpec.itemStatus?.keyParam ?? wsSpec.keyParams[0]
+  const excluded = new Set<string>()
+  if (matchKey === undefined) return excluded
+  if (activeKey !== undefined && activeKey.startsWith('screen:')) {
+    const parsedActive = parseScreenTabKey(activeKey)
+    if (
+      parsedActive !== null &&
+      parsedActive.pluginId === pluginId &&
+      parsedActive.screenId === screenId
+    ) {
+      const activeId = parsedActive.params?.[matchKey]
+      if (typeof activeId === 'string' && activeId !== '') {
+        excluded.add(activeId)
+      }
     }
   }
-  return { hasDoc: true }
+  if (viewedScreenTargets !== undefined) {
+    for (const target of viewedScreenTargets) {
+      if (target.pluginId !== pluginId || target.screenId !== screenId) continue
+      const viewedId = target.params?.[matchKey]
+      if (typeof viewedId === 'string' && viewedId !== '') {
+        excluded.add(viewedId)
+      }
+    }
+  }
+  return excluded
 }
 
 /** Build display metadata (`label`, `icon`, `statusTone`, `statusLabel`, `title`, `dirty`) for a canonical tab key. */
@@ -689,6 +713,7 @@ export function buildWorkspaceTabItem(
   isActive: boolean,
   persistedLabel?: string,
   dynamicMeta?: ScreenTabMetaUpdate,
+  activeKey?: string,
 ): TabStripItem {
   if (key.startsWith('c/')) {
     const id = parsePositiveConversationId(key.slice(2)) ?? 0
@@ -773,7 +798,7 @@ export function buildWorkspaceTabItem(
     ) as HelmxIconName
     const tooltip = dynamicMeta?.tooltip?.trim() || label
     const docStatus = isDocTab
-      ? resolveScreenTabDocStatus(
+      ? resolveScreenItemDocStatus(
           pluginId,
           wsSpec,
           parsed?.params,
@@ -781,7 +806,38 @@ export function buildWorkspaceTabItem(
           catalog.locale,
           isActive,
         )
-      : { hasDoc: false }
+      : wsSpec?.itemStatus !== undefined
+        ? resolveScreenAggregateDocStatus(
+            pluginId,
+            wsSpec,
+            catalog.pluginDocs,
+            catalog.locale,
+            {
+              excludedItemIds: collectDirectoryExcludedItemIds(
+                pluginId,
+                screenId,
+                wsSpec,
+                activeKey,
+                catalog.viewedScreenTargets,
+              ),
+              suppressDone: isActive,
+            },
+          )
+        : (() => {
+            const badgeRef = findSidebarBadgeForScreen(
+              pluginId,
+              screenId,
+              catalog.groupedUi.sidebarItems,
+            )
+            if (badgeRef === undefined) return { hasDoc: false }
+            return resolveScreenBadgeDocStatus(
+              badgeRef.pluginId,
+              badgeRef.badge,
+              catalog.pluginDocs,
+              catalog.locale,
+              { suppressDone: isActive },
+            )
+          })()
     const statusTone = docStatus.hasDoc
       ? docStatus.statusTone
       : dynamicMeta?.statusTone !== undefined && dynamicMeta.statusTone !== null
@@ -1384,6 +1440,7 @@ function refreshAllTabMetadata(
       tab.key === nextStrip.activeKey,
       persistedLabels[tab.key],
       dynamicMeta,
+      nextStrip.activeKey,
     )
     nextStrip = updateTabMeta(nextStrip, tab.key, {
       label: fresh.label,
@@ -1872,6 +1929,7 @@ export function applyWorkspaceTabDynamicMeta(
     key === state.strip.activeKey,
     nextPersistedLabels[key],
     meta ?? undefined,
+    state.strip.activeKey,
   )
   const nextStrip = updateTabMeta(state.strip, key, {
     label: fresh.label,

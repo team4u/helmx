@@ -22,11 +22,23 @@
  * 裁决：需处理（failed > blocked）> 有新结果（done）> 运行中（working > background）。
  */
 
-import type { ConversationSummary, Profile } from '@helmx/protocol/browser'
+import type {
+  ConversationSummary,
+  HelmxLocale,
+  Profile,
+  ScreenSpec,
+  SidebarItemBadgeSpec,
+} from '@helmx/protocol/browser'
 import { STATUS_LIGHT_PRIORITY, type StatusLightTone } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
-import { modalConversationId, type ActiveModal, type ResolvedTarget, type RightStageState } from '../lib/types.js'
+import {
+  modalConversationId,
+  type ActiveModal,
+  type QualifiedUiSpec,
+  type ResolvedTarget,
+  type RightStageState,
+} from '../lib/types.js'
 import { resolveStandingStatusIndicator } from './background-activity-model.js'
 import { resolveNotificationRootId } from './quiet-notify-model.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
@@ -35,6 +47,11 @@ import {
   isProfileVisible,
   type ConversationBackgroundIndex,
 } from './conversation-status-model.js'
+import {
+  collectExcludedScreenItemIds,
+  resolveScreenAggregateDocStatus,
+  resolveScreenBadgeDocStatus,
+} from './screen-status-model.js'
 import type { PluginActivityLike } from '../lib/live-state.js'
 
 /** 态势三桶：需处理 > 有新结果 > 运行中。 */
@@ -349,4 +366,172 @@ export function composeAttentionSummary(
     parts.push(t('shell.attention.runningCount', { count: indicator.runningCount }))
   }
   return parts.join(' · ')
+}
+
+/** 参与移动端折叠导航聚合的侧栏屏幕入口最小投影（与 SidebarViewItem 同构，避免循环依赖）。 */
+export interface MobileNavScreenEntry {
+  readonly pluginId: string
+  readonly label: string
+  readonly target: Extract<ResolvedTarget, { kind: 'screen' }>
+  readonly badge?: SidebarItemBadgeSpec
+}
+
+/** 移动端折叠导航（汉堡按钮）订阅的插件状态 doc 引用。 */
+export interface MobileNavAttentionDocRef {
+  readonly pluginId: string
+  readonly doc: string
+}
+
+/** 移动端折叠汉堡按钮全态势指示（会话空间 + 插件侧栏入口视野外聚合，不影响 Activity Rail 对话空间独立口径）。 */
+export interface MobileNavAttentionIndicator {
+  /** 跨会话与插件入口按 STATUS_LIGHT_PRIORITY 裁决出的最高优先级灯色（无信号为 null）。 */
+  readonly tone: StatusLightTone | null
+  /** 诚实可读的 aria-label / tooltip 附加摘要（无信号为空串）。 */
+  readonly summary: string
+}
+
+/**
+ * 收集移动端汉堡按钮需要订阅的插件状态 doc 引用（按 `${pluginId}/${doc}` 去重）：
+ * - 指向声明了 `workspaceTabs.itemStatus` 的 screen 时订阅 `itemStatus.doc`（支持成员级视野外排除）；
+ * - 否则若入口声明了 `sidebar.item` `badge`，订阅 `badge.doc`。
+ */
+export function collectMobileNavAttentionDocs(
+  entries: ReadonlyArray<MobileNavScreenEntry>,
+  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+): MobileNavAttentionDocRef[] {
+  const screenByCoord = new Map<string, QualifiedUiSpec<ScreenSpec>>()
+  for (const screen of screens) {
+    screenByCoord.set(`${screen.pluginId}/${screen.spec.id}`, screen)
+  }
+  const seen = new Set<string>()
+  const refs: MobileNavAttentionDocRef[] = []
+  const pushRef = (pluginId: string, doc: string): void => {
+    const key = `${pluginId}/${doc}`
+    if (seen.has(key)) return
+    seen.add(key)
+    refs.push({ pluginId, doc })
+  }
+  for (const entry of entries) {
+    const matchedScreen = screenByCoord.get(`${entry.target.pluginId}/${entry.target.screenId}`)
+    const itemStatusDoc = matchedScreen?.spec.workspaceTabs?.itemStatus?.doc
+    if (matchedScreen !== undefined && itemStatusDoc !== undefined && itemStatusDoc !== '') {
+      pushRef(matchedScreen.pluginId, itemStatusDoc)
+      continue
+    }
+    if (entry.badge !== undefined) {
+      pushRef(entry.pluginId, entry.badge.doc)
+    }
+  }
+  return refs
+}
+
+/**
+ * 构建移动端折叠汉堡按钮的全局视野外态势：
+ * - 复用会话空间的 `conversationIndicator`（已按成员级排除当前查看会话）；
+ * - 对每个插件侧栏屏幕入口（零插件 ID 特判）：
+ *   1. 优先通过 `ScreenSpec.workspaceTabs.itemStatus` 做成员级视野外排除（正在看的文档条目不反点亮
+ *      汉堡按钮，同屏未查看的后台条目照常上浮；停留在目录总览页时整屏视为视野内）；
+ *   2. 无 `itemStatus` 的单页插件屏回退用 screen 级在场排除 + `sidebar.item` `badge`；
+ * - 全部信号按共享 `STATUS_LIGHT_PRIORITY` 裁决最高灯色，并合成诚实摘要（不窜改会话树计数）。
+ */
+export function buildMobileNavAttention(input: {
+  conversationIndicator: GlobalAttentionIndicator
+  entries: ReadonlyArray<MobileNavScreenEntry>
+  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
+  pluginDocs: Readonly<Record<string, unknown>>
+  viewedScreenTargets: ReadonlyArray<Extract<ResolvedTarget, { kind: 'screen' }>>
+  locale: HelmxLocale
+  t: WebMessageTranslator
+}): MobileNavAttentionIndicator {
+  let bestTone: StatusLightTone | null = null
+  let bestRank = 0
+  const summaryParts: string[] = []
+
+  if (
+    input.conversationIndicator.totalCount > 0 &&
+    input.conversationIndicator.tone !== null
+  ) {
+    const convRank = STATUS_LIGHT_PRIORITY[input.conversationIndicator.tone] ?? 0
+    if (convRank > 0) {
+      bestTone = input.conversationIndicator.tone
+      bestRank = convRank
+      const convSummary = composeAttentionSummary(input.conversationIndicator, input.t)
+      if (convSummary !== '') summaryParts.push(convSummary)
+    }
+  }
+
+  const screenByCoord = new Map<string, QualifiedUiSpec<ScreenSpec>>()
+  for (const screen of input.screens) {
+    screenByCoord.set(`${screen.pluginId}/${screen.spec.id}`, screen)
+  }
+
+  const seenCoords = new Set<string>()
+  for (const entry of input.entries) {
+    const coord = `${entry.target.pluginId}/${entry.target.screenId}`
+    if (seenCoords.has(coord)) continue
+    seenCoords.add(coord)
+
+    const matchedScreen = screenByCoord.get(coord)
+    const wsSpec = matchedScreen?.spec.workspaceTabs
+    if (matchedScreen !== undefined && wsSpec?.itemStatus !== undefined) {
+      const { wholeScreenViewed, excludedItemIds } = collectExcludedScreenItemIds(
+        matchedScreen.pluginId,
+        matchedScreen.spec.id,
+        wsSpec,
+        input.viewedScreenTargets,
+      )
+      if (wholeScreenViewed) continue
+      const resolved = resolveScreenAggregateDocStatus(
+        matchedScreen.pluginId,
+        wsSpec,
+        input.pluginDocs,
+        input.locale,
+        { excludedItemIds },
+      )
+      if (resolved.statusTone === undefined) continue
+      const rank = STATUS_LIGHT_PRIORITY[resolved.statusTone] ?? 0
+      if (rank <= 0) continue
+      if (rank > bestRank) {
+        bestRank = rank
+        bestTone = resolved.statusTone
+      }
+      summaryParts.push(
+        resolved.statusLabel !== undefined && resolved.statusLabel !== ''
+          ? `${entry.label} · ${resolved.statusLabel}`
+          : entry.label,
+      )
+      continue
+    }
+
+    if (entry.badge !== undefined) {
+      const screenViewed = input.viewedScreenTargets.some(
+        (target) =>
+          target.pluginId === entry.target.pluginId && target.screenId === entry.target.screenId,
+      )
+      if (screenViewed) continue
+      const resolved = resolveScreenBadgeDocStatus(
+        entry.pluginId,
+        entry.badge,
+        input.pluginDocs,
+        input.locale,
+      )
+      if (resolved.statusTone === undefined) continue
+      const rank = STATUS_LIGHT_PRIORITY[resolved.statusTone] ?? 0
+      if (rank <= 0) continue
+      if (rank > bestRank) {
+        bestRank = rank
+        bestTone = resolved.statusTone
+      }
+      summaryParts.push(
+        resolved.statusLabel !== undefined && resolved.statusLabel !== ''
+          ? `${entry.label} · ${resolved.statusLabel}`
+          : entry.label,
+      )
+    }
+  }
+
+  return {
+    tone: bestTone,
+    summary: summaryParts.join(' · '),
+  }
 }

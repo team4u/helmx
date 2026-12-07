@@ -45,7 +45,9 @@ import {
   reopenClosedWorkspaceTab,
   reopenLastClosedWorkspaceTab,
   reorderWorkspaceTab,
+  collectMissingWorkspaceTabStatusDocs,
   replaceWorkspaceTab,
+  resolveBackgroundTabsStatusLight,
   resolveConversationTabStatus,
   resolvePrimaryNewTopicProfileId,
   resolveWorkspaceTabTarget,
@@ -2943,6 +2945,195 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       pushSummaryDoc([{ id: 'job-1', statusTone: null }])
       assert.equal(getTab()?.statusTone, undefined)
       assert.equal(getTab()?.statusLabel, undefined)
+    } finally {
+      store.dispose()
+    }
+  })
+
+  test('directory base tab aggregates workspaceTabs.itemStatus excluding viewed doc item, and single-page screen tab projects sidebarItem.badge onto [N] TabCountButton', { timeout: 60_000 }, async () => {
+    const MIXED_SCREEN_UI: typeof NOTES_UI = [
+      {
+        pluginId: 'ext:runner',
+        surface: 'sidebar.item',
+        spec: {
+          id: 'runner',
+          label: { en: 'Runner', 'zh-CN': '运行器' },
+          icon: 'terminal',
+          target: 'screen:ext:runner/workspace',
+          quickEntry: true,
+        },
+      },
+      {
+        pluginId: 'ext:runner',
+        surface: 'screen',
+        spec: {
+          id: 'workspace',
+          label: { en: 'Runner', 'zh-CN': '运行器' },
+          icon: 'terminal',
+          workspaceTabs: {
+            keyParams: ['id'],
+            requiredKeyParams: ['id'],
+            itemIcon: 'terminal',
+            titleParam: 'id',
+            itemStatus: {
+              doc: 'summary',
+              itemsField: 'terminals',
+              keyParam: 'id',
+            },
+          },
+        },
+      },
+      {
+        pluginId: 'ext:monitor',
+        surface: 'sidebar.item',
+        spec: {
+          id: 'monitor',
+          label: { en: 'Monitor', 'zh-CN': '监控' },
+          icon: 'activity',
+          target: 'screen:ext:monitor/dashboard',
+          badge: {
+            doc: 'alerts',
+            countField: 'count',
+            toneField: 'tone',
+            dotField: 'running',
+            summaryField: 'summary',
+          },
+        },
+      },
+      {
+        pluginId: 'ext:monitor',
+        surface: 'screen',
+        spec: {
+          id: 'dashboard',
+          label: { en: 'Monitor', 'zh-CN': '监控' },
+          icon: 'activity',
+        },
+      },
+    ]
+
+    const conv1 = makeConv(1, { title: 'Main Chat' })
+    const store = makeTestStore({
+      locale: 'zh-CN',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [conv1],
+      plugins: [makePlugin('ext:runner'), makePlugin('ext:monitor')],
+      uiContributions: MIXED_SCREEN_UI,
+      profiles: DEFAULT_PROFILES,
+      pluginDocs: {
+        'ext:runner/summary': {
+          terminals: [
+            { id: 'job-1', statusTone: 'working', statusLabel: { en: 'Working', 'zh-CN': '工作中' } },
+            { id: 'job-2', statusTone: 'idle', statusLabel: { en: 'Offline', 'zh-CN': '离线' } },
+          ],
+        },
+        'ext:monitor/alerts': { count: 0, running: false },
+      },
+    })
+
+    const pushDoc = (docKey: string, value: unknown): void => {
+      store.updateLive((s) => ({
+        ...s,
+        pluginDocs: { ...s.pluginDocs, [docKey]: value },
+      }))
+    }
+
+    try {
+      // Pin the multi-doc directory root tab alongside c/1, then return to c/1
+      store.actions.openTarget(
+        { kind: 'screen', pluginId: 'ext:runner', screenId: 'workspace' },
+        { tabMode: 'pinned' },
+      )
+      store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+
+      const dirKey = 'screen:ext:runner/workspace'
+      const getTab = (k: string) => store.getWorkspaceTabs().strip.tabs.find((t) => t.key === k)
+
+      // 1. Background directory tab aggregates highest-priority live itemStatus ('working'), ignoring 'idle'
+      assert.equal(getTab(dirKey)?.statusTone, 'working')
+      assert.equal(getTab(dirKey)?.statusLabel, '工作中')
+      assert.equal(
+        resolveBackgroundTabsStatusLight(
+          store.getWorkspaceTabs().strip.tabs,
+          store.getWorkspaceTabs().strip.activeKey,
+        )?.statusTone,
+        'working',
+        'mobile [N] TabCountButton surfaces background directory tab status',
+      )
+
+      // 2. Open job-1 as active doc tab -> background directory tab excludes job-1 (now calm!)
+      store.actions.openTarget(
+        { kind: 'screen', pluginId: 'ext:runner', screenId: 'workspace', params: { id: 'job-1' } },
+        { tabMode: 'pinned' },
+      )
+      assert.equal(getTab(dirKey)?.statusTone, undefined, 'background directory tab excludes currently active doc item')
+      assert.equal(
+        resolveBackgroundTabsStatusLight(
+          store.getWorkspaceTabs().strip.tabs,
+          store.getWorkspaceTabs().strip.activeKey,
+        ),
+        null,
+        'mobile [N] stays calm when the only working item is the active tab',
+      )
+
+      // 3. Another unviewed item job-2 becomes blocked -> background directory tab + [N] both light blocked!
+      pushDoc('ext:runner/summary', {
+        terminals: [
+          { id: 'job-1', statusTone: 'working', statusLabel: { en: 'Working', 'zh-CN': '工作中' } },
+          { id: 'job-2', statusTone: 'blocked', statusLabel: { en: 'Needs Attention', 'zh-CN': '待确认' } },
+        ],
+      })
+      assert.equal(getTab(dirKey)?.statusTone, 'blocked')
+      assert.equal(
+        resolveBackgroundTabsStatusLight(
+          store.getWorkspaceTabs().strip.tabs,
+          store.getWorkspaceTabs().strip.activeKey,
+        )?.statusTone,
+        'blocked',
+      )
+
+      // 4. Active directory root tab suppresses green 'done' while still showing non-done states
+      pushDoc('ext:runner/summary', {
+        terminals: [{ id: 'job-2', statusTone: 'done', statusLabel: { en: 'Done', 'zh-CN': '已完成' } }],
+      })
+      store.actions.openTarget({ kind: 'screen', pluginId: 'ext:runner', screenId: 'workspace' })
+      assert.equal(getTab(dirKey)?.statusTone, undefined, 'active directory tab suppresses green done dot')
+
+      // 5. Single-page plugin screen tab projects sidebarItem.badge reactively on SSE pluginDocs update
+      const monitorKey = 'screen:ext:monitor/dashboard'
+      store.actions.openTarget(
+        { kind: 'screen', pluginId: 'ext:monitor', screenId: 'dashboard' },
+        { tabMode: 'pinned' },
+      )
+      store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+      assert.equal(getTab(monitorKey)?.statusTone, undefined)
+
+      pushDoc('ext:monitor/alerts', {
+        count: 2,
+        tone: 'error',
+        summary: { en: '2 alerts', 'zh-CN': '2 条告警' },
+      })
+      assert.equal(getTab(monitorKey)?.statusTone, 'failed')
+      assert.equal(getTab(monitorKey)?.statusLabel, '2 条告警')
+      assert.equal(
+        resolveBackgroundTabsStatusLight(
+          store.getWorkspaceTabs().strip.tabs,
+          store.getWorkspaceTabs().strip.activeKey,
+        )?.statusTone,
+        'failed',
+        'single-page badge error outranks background directory done on [N]',
+      )
+
+      // 6. Missing doc discovery covers both directory base tabs and single-page badge tabs
+      const missingDocs = collectMissingWorkspaceTabStatusDocs(
+        store.getWorkspaceTabs().strip.tabs,
+        store.getGroupedUi().screens,
+        {},
+        store.getGroupedUi().sidebarItems,
+      )
+      assert.deepEqual(
+        missingDocs.map((ref) => `${ref.pluginId}/${ref.doc}`).sort(),
+        ['ext:monitor/alerts', 'ext:runner/summary'],
+      )
     } finally {
       store.dispose()
     }
