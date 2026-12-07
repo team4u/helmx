@@ -826,6 +826,15 @@ export interface TerminalStateMachineOptions {
   onPendingIdleChange?: (active: boolean) => void
 }
 
+/**
+ * Lifecycle states that authoritative tmux metadata (`pane_dead === 0`) may resume into `running`.
+ * `error` is deliberately absent: it is only left through an explicit `restart`.
+ */
+const RESUMABLE_PROCESS_STATES: ReadonlySet<TerminalProcessState> = new Set([
+  'starting',
+  'offline',
+])
+
 export class TerminalStateMachine {
   readonly #presetAgentKind: DetectedAgentKind | null
   readonly #blockedPatterns: readonly string[]
@@ -1171,8 +1180,11 @@ export class TerminalStateMachine {
       this.setProcessState('exited', { exitCode: meta.exitCode ?? null })
       return
     }
-    if (meta.paneDead === false && this.#processState === 'starting') {
-      this.setProcessState('running')
+    if (meta.paneDead === false && RESUMABLE_PROCESS_STATES.has(this.#processState)) {
+      // Only authoritative tmux metadata resumes the lifecycle: a resolved `attach()` or an open
+      // control pipe proves nothing about the pane. `error` is never overridden here (explicit
+      // `restart` only) and the exit code of the previous run must not outlive the recovery.
+      this.setProcessState('running', { exitCode: null })
     }
 
     // Priority 1: Hook `@helmx_state` (explicit high-confidence signal).

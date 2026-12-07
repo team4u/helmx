@@ -5089,4 +5089,228 @@ describe('builtin:terminal review regression hardening', () => {
     assert.equal(res!.matchedLine!.includes(SECRET), false)
     await manager.stop()
   })
+
+  it('legacy public sessions records carrying command/args/env are re-published under the public contract and never reach a DTO', TEST_TIMEOUT, async () => {
+    const hooks: LifecycleHooks = {
+      nodeOnline: true,
+      setOptionExitCode: 0,
+      killExitCode: 0,
+      listExitCode: 0,
+      execDelayMs: 0,
+      remoteSessions: [],
+      spawned: [],
+      respawned: [],
+      killed: [],
+      setOptions: [],
+    }
+    const sessionsDoc = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
+    // A record written by an older build: launch configuration (incl. a credential) inline in the
+    // PUBLIC `sessions` doc, with no matching private launch entry.
+    sessionsDoc.set({
+      items: [
+        {
+          id: 'term_legacy1',
+          nodeId: 'node-1',
+          cwd: '/work',
+          title: 'Legacy claude',
+          presetId: 'claude',
+          tmuxSessionName: 'term_legacy1',
+          ownerId: 'aabbccddeeff',
+          generation: 1,
+          requestId: 'legacy-req',
+          createdAt: 1,
+          desiredState: 'open',
+          command: 'claude',
+          args: ['--dangerously-skip-permissions'],
+          env: { ANTHROPIC_API_KEY: 'legacy-credential-value' },
+        } as TerminalSession,
+      ],
+    })
+    hooks.remoteSessions.push({
+      sessionName: 'term_legacy1',
+      ownerId: 'aabbccddeeff',
+      terminalId: 'term_legacy1',
+    })
+    const PUBLIC_SESSION_KEYS = [
+      'createdAt',
+      'cwd',
+      'desiredState',
+      'generation',
+      'id',
+      'nodeId',
+      'ownerId',
+      'presetId',
+      'requestId',
+      'title',
+      'tmuxSessionName',
+    ]
+    const { manager, launchDoc } = createLifecycleManager(hooks, { sessionsDoc })
+
+    // Every read is reduced to the public contract, even before start() normalizes the durable doc.
+    const listed = manager.list()
+    assert.doesNotThrow(() => validateOrThrow(LIST_OUTPUT_SCHEMA, listed, 'terminal list output'))
+    assert.equal(listed.items.length, 1)
+    assert.equal(listed.items[0]!.requestId, 'legacy-req')
+    for (const key of ['command', 'args', 'env']) {
+      assert.equal(key in listed.items[0]!, false)
+    }
+    assert.equal(JSON.stringify(listed).includes('legacy-credential-value'), false)
+
+    // start() re-publishes the public doc: the bytes `core:plugins.doc(builtin:terminal, sessions)`
+    // serves are clean, and the private launch doc remains the ONLY launch configuration source
+    // (legacy inline config is dropped, not migrated).
+    await manager.start()
+    assert.deepEqual(Object.keys(sessionsDoc.get().items[0]!).sort(), PUBLIC_SESSION_KEYS)
+    assert.equal(JSON.stringify(sessionsDoc.get()).includes('legacy-credential-value'), false)
+    assert.equal(JSON.stringify(sessionsDoc.get()).includes('dangerously'), false)
+    assert.ok(sessionsDoc.flushCount >= 1)
+    assert.equal(launchDoc.get().sessions['term_legacy1'], undefined)
+
+    // Later writes spread the normalized record, so the doc and every DTO stay clean.
+    const renamed = await manager.rename({ id: 'term_legacy1', title: 'Renamed' })
+    assert.doesNotThrow(() => validateOrThrow(RENAME_OUTPUT_SCHEMA, renamed, 'terminal rename output'))
+    assert.equal('env' in renamed.item, false)
+    const restarted = await manager.restart({ id: 'term_legacy1' })
+    assert.doesNotThrow(() => validateOrThrow(RESTART_OUTPUT_SCHEMA, restarted, 'terminal restart output'))
+    for (const key of ['command', 'args', 'env']) {
+      assert.equal(key in restarted.item, false)
+    }
+    assert.equal(restarted.item.generation, 2)
+    assert.equal(restarted.item.title, 'Renamed')
+    const deduped = await manager.create({ nodeId: 'node-1', cwd: '/work', requestId: 'legacy-req' })
+    assert.equal(deduped.deduplicated, true)
+    assert.equal('command' in deduped.item, false)
+    assert.doesNotThrow(() => validateOrThrow(CREATE_OUTPUT_SCHEMA, deduped, 'terminal create output'))
+    assert.deepEqual(
+      sessionsDoc.get().items.map((s) => Object.keys(s).sort()),
+      [PUBLIC_SESSION_KEYS],
+    )
+
+    // Normalization is idempotent: an already canonical doc is not rewritten by a later start().
+    await manager.stop()
+    const setCountBefore = sessionsDoc.setCount
+    await manager.start()
+    assert.equal(sessionsDoc.setCount, setCountBefore)
+    await manager.stop()
+  })
+
+  it('reconnect: only valid tmux hydration metadata with pane_dead=0 resumes offline -> running with a cleared exitCode; attach() alone never does', TEST_TIMEOUT, async () => {
+    let cmdSeq = 1
+    let hydrationReply: 'alive' | 'dead' | 'garbled' | 'empty' = 'alive'
+    const deadExit = 7
+    let currentPipe: FakePipeHandle | undefined
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        currentPipe = new FakePipeHandle((cmdLine, pipe) => {
+          const n = cmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            // %{pane_id} alternate_on cursor_x cursor_y cursor_flag width height pane_dead dead_status cmd title @helmx_state
+            const meta =
+              hydrationReply === 'dead'
+                ? `%0\t0\t2\t1\t1\t100\t30\t1\t${deadExit}\tbash\tshell\t`
+                : hydrationReply === 'garbled'
+                  ? 'not-a-pane-metadata-line'
+                  : `%0\t0\t2\t1\t1\t100\t30\t0\t\tbash\tshell\t`
+            pipe.pushStdout(
+              hydrationReply === 'empty'
+                ? `%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`
+                : `%begin 1700000000 ${n} 1\n${meta}\n%end 1700000000 ${n} 1\n`,
+            )
+          } else if (cmdLine.startsWith('capture-pane')) {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\nsnapshot\n%end 1700000000 ${n} 1\n`)
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+        return currentPipe
+      },
+      async exec() {
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    }
+    const session: TerminalSession = {
+      id: 'term_reconnect1',
+      nodeId: 'local',
+      cwd: '/repo',
+      title: 'Reconnect Test',
+      presetId: 'shell',
+      tmuxSessionName: 'term_reconnect1',
+      ownerId: 'aabbccddeeff',
+      generation: 1,
+      createdAt: Date.now(),
+      desiredState: 'open',
+    }
+    const caps: NodeTmuxCapabilities = {
+      platform: 'linux',
+      supported: true,
+      tmuxAvailable: true,
+      tmuxVersion: 'tmux 3.5a',
+      supportsControlMode: true,
+      supportsExtendedKeys: false,
+      supportsAllowPassthrough: false,
+      supportsSubscription: false,
+      supportsPauseAfter: false,
+      supportsSendKeysHexUtf8: true,
+      installedBinaries: {},
+      probedAt: Date.now(),
+    }
+    const actor = new TerminalActor({
+      session,
+      preset: BUILTIN_TERMINAL_PRESETS[0],
+      capabilities: caps,
+      provider,
+      onStateChange: () => undefined,
+      onClientCountChange: () => undefined,
+    })
+
+    // 1. First attach: authoritative pane_dead=0 metadata moves starting -> running.
+    await actor.attach()
+    assert.equal(actor.getDetailedRuntime().processState, 'running')
+    assert.equal(actor.getDetailedRuntime().exitCode, null)
+
+    // 2. pane_dead=1 metadata -> exited carrying its exit code.
+    hydrationReply = 'dead'
+    await actor.refreshMetadata()
+    assert.equal(actor.getDetailedRuntime().processState, 'exited')
+    assert.equal(actor.getDetailedRuntime().exitCode, deadExit)
+
+    // 3. Transport drop -> offline; the previous exit code is now stale.
+    currentPipe!.emitTransportDrop()
+    await waitForCondition(() => actor.getDetailedRuntime().processState === 'offline')
+    assert.equal(actor.isPipeAttached, false)
+    assert.equal(actor.getDetailedRuntime().exitCode, deadExit)
+
+    // 4. Reconnect WITHOUT metadata (empty reply): attach() resolves and the pipe is attached,
+    //    yet the lifecycle stays offline.
+    hydrationReply = 'empty'
+    await actor.attach()
+    assert.equal(actor.isPipeAttached, true)
+    assert.equal(actor.getDetailedRuntime().processState, 'offline')
+
+    // 5. Unparseable metadata keeps offline as well.
+    hydrationReply = 'garbled'
+    await actor.refreshMetadata()
+    assert.equal(actor.getDetailedRuntime().processState, 'offline')
+
+    // 6. Valid pane_dead=0 metadata -> running, stale exitCode cleared (never resurrected).
+    hydrationReply = 'alive'
+    await actor.refreshMetadata()
+    assert.equal(actor.getDetailedRuntime().processState, 'running')
+    assert.equal(actor.getDetailedRuntime().exitCode, null)
+
+    // 7. The pipe dropping again must return to offline.
+    currentPipe!.emitTransportDrop()
+    await waitForCondition(() => actor.getDetailedRuntime().processState === 'offline')
+    assert.equal(actor.isPipeAttached, false)
+
+    // 8. Reconnecting into a dead pane reports exited (with its code), never running.
+    hydrationReply = 'dead'
+    await actor.attach()
+    assert.equal(actor.isPipeAttached, true)
+    assert.equal(actor.getDetailedRuntime().processState, 'exited')
+    assert.equal(actor.getDetailedRuntime().exitCode, deadExit)
+
+    actor.dispose()
+  })
 })

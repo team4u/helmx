@@ -63,6 +63,7 @@ import {
   TERMINAL_PLUGIN_ID,
   TERMINAL_SCREEN_ID,
   isAllowedNamedKey,
+  toPublicSession,
   type NodeTmuxCapabilities,
   type TerminalBracketedPasteMode,
   type TerminalClearResult,
@@ -2622,6 +2623,10 @@ export class TerminalManager {
     }
 
     this.#publishSummary(true)
+    // Durable docs written by an older build may still carry launch configuration inside the public
+    // `sessions` doc; re-publish it under the current contract so `core:plugins.doc` is clean too,
+    // not only the DTOs projected from it.
+    await this.#normalizeSessionsDoc()
   }
 
   get ownerId(): string {
@@ -4099,7 +4104,8 @@ export class TerminalManager {
         if (remote.paneDead) {
           actor.markProcessState('exited', { exitCode: remote.exitCode })
         } else {
-          actor.markProcessState('running')
+          // The exit code of a previous run must not outlive the recovery.
+          actor.markProcessState('running', { exitCode: null })
         }
         await actor.attach().catch(() => undefined)
       }
@@ -4229,7 +4235,20 @@ export class TerminalManager {
   // -------------------------------------------------------------------------
 
   #getSessions(): TerminalSession[] {
-    return this.#sessionsDoc.get()?.items ?? []
+    // Every read is reduced to the public contract, so records left behind by an older `sessions`
+    // doc can neither reach a DTO nor be spread back into persistence by a later write.
+    return (this.#sessionsDoc.get()?.items ?? []).map(toPublicSession)
+  }
+
+  /** Re-publish the public `sessions` doc when persisted records deviate from the public contract. */
+  async #normalizeSessionsDoc(): Promise<void> {
+    await this.#locks.enqueue('__sessions_doc__', async () => {
+      const stored = this.#sessionsDoc.get()?.items ?? []
+      const items = stored.map(toPublicSession)
+      if (JSON.stringify(stored) === JSON.stringify(items)) return
+      this.#sessionsDoc.set({ items })
+      await this.#sessionsDoc.flush()
+    })
   }
 
   #getLaunch(): TerminalLaunchDoc {

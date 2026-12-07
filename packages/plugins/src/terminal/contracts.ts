@@ -243,7 +243,11 @@ export interface TerminalPresetsDoc {
   hiddenBuiltinIds?: string[]
 }
 
-/** Public session record (persisted in the public `sessions` doc and returned by `list`/`create`/`restart`/`rename`). */
+/**
+ * Public session record (persisted in the public `sessions` doc and returned by
+ * `list`/`create`/`restart`/`rename`). Never carries launch configuration; build it via
+ * `toPublicSession` so unknown or legacy keys cannot sneak into the doc or a DTO.
+ */
 export interface TerminalSession {
   id: string
   nodeId: string
@@ -386,6 +390,30 @@ export const DEFAULT_TERMINAL_PREFERENCES_DOC: TerminalPreferencesDoc = {
 
 export interface TerminalSessionsDoc {
   items: TerminalSession[]
+}
+
+/**
+ * Canonical public projection of a session record: the single source of truth for which fields may
+ * exist in the public `sessions` doc and in every DTO built from it. Launch configuration
+ * (`command` / `args` / `env`) lives ONLY in the private `launch` doc; a record that still carries
+ * it (or any other unknown key) is reduced to this contract instead of being spread through.
+ */
+export function toPublicSession(session: TerminalSession): TerminalSession {
+  return {
+    id: session.id,
+    nodeId: session.nodeId,
+    cwd: session.cwd,
+    title: session.title,
+    presetId: session.presetId,
+    tmuxSessionName: session.tmuxSessionName,
+    ownerId: session.ownerId,
+    generation: session.generation,
+    ...(session.requestId !== undefined ? { requestId: session.requestId } : {}),
+    ...(session.conversationId !== undefined ? { conversationId: session.conversationId } : {}),
+    createdAt: session.createdAt,
+    desiredState: session.desiredState,
+    ...(session.model !== undefined ? { model: session.model } : {}),
+  }
 }
 
 /**
