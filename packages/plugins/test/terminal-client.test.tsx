@@ -372,6 +372,15 @@ class FakeTerminal {
     this.buffer.active.viewportY = this.buffer.active.baseY
   }
 
+  scrollToLine(line: number): void {
+    const prev = this.buffer.active.viewportY
+    const next = Math.max(0, Math.min(this.buffer.active.baseY, line))
+    this.buffer.active.viewportY = next
+    if (next !== prev) {
+      this.emitScroll()
+    }
+  }
+
   scrollLines(amount: number): void {
     this.scrollLinesCalls.push(amount)
     if (amount === 0) return
@@ -7614,6 +7623,322 @@ describe('builtin:terminal client frontend', () => {
       )
     } finally {
       await mounted.unmount()
+    }
+  })
+
+  test('XtermManager guards against stale scrollTop=0 jumps during reconnect hydration, display:none wake, and visibilitychange foreground restore without fighting user scroll', TIMEOUT, async () => {
+    const { ctors, tracker } = createFakeXtermCtors()
+    const scrollbackEvents: Array<{ scrolledUp: boolean; newLines: number }> = []
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    Object.defineProperty(container, 'clientWidth', { configurable: true, get: () => 800 })
+    Object.defineProperty(container, 'clientHeight', { configurable: true, get: () => 400 })
+    container.getBoundingClientRect = () =>
+      ({
+        width: 800,
+        height: 400,
+        top: 0,
+        left: 0,
+        right: 800,
+        bottom: 400,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect
+
+    const manager = new XtermManager({
+      leaseId: 'term-scroll-top-guard',
+      fontSize: 14,
+      active: true,
+      ctors,
+      onScrollbackStateChange: (state) => scrollbackEvents.push(state),
+    })
+
+    try {
+      manager.mount(container)
+      const term = tracker.terminals[0]!
+      const viewportEl = container.querySelector('.xterm-viewport') as HTMLElement | null
+      assert.ok(viewportEl !== null, 'xterm viewport element must exist')
+      Object.defineProperty(viewportEl, 'scrollHeight', { configurable: true, get: () => 8020 })
+      Object.defineProperty(viewportEl, 'clientHeight', { configurable: true, get: () => 400 })
+      let mockScrollTop = 7620
+      Object.defineProperty(viewportEl, 'scrollTop', {
+        configurable: true,
+        get: () => mockScrollTop,
+        set: (v: number) => {
+          mockScrollTop = v
+        },
+      })
+
+      // 1. Reconnect hydration race: applyReset -> snapshot writes baseY=480 -> stale browser DOM scroll event
+      //    from Viewport.reset() shrinking scrollArea clamps viewportY to 0 before snapshot _innerRefresh runs.
+      //    XtermManager must restore bottom synchronously with zero scrolledUp flicker.
+      term.buffer.active.baseY = 380
+      term.buffer.active.viewportY = 380
+      scrollbackEvents.length = 0
+
+      manager.applyReset({
+        seq: 12,
+        cols: 80,
+        rows: 24,
+        alternateOn: false,
+        cursorX: 0,
+        cursorY: 20,
+        cursorVisible: true,
+      })
+      manager.writeBinary(new TextEncoder().encode('hydrated snapshot'))
+      term.buffer.active.baseY = 480
+      term.buffer.active.viewportY = 480
+      term.emitWriteParsed()
+
+      // Simulate browser firing queued reset scroll-clamp event (scrollTop=0 -> xterm yanks viewportY to 0)
+      mockScrollTop = 0
+      term.buffer.active.viewportY = 0
+      viewportEl.dispatchEvent(new Event('scroll'))
+
+      assert.equal(
+        term.buffer.active.viewportY,
+        480,
+        'stale scroll event during hydration must restore bottom instead of sticking at page 1',
+      )
+      assert.deepEqual(
+        scrollbackEvents,
+        [],
+        'guarded hydration drift must not flicker scrolledUp=true',
+      )
+
+      // Complete hydration and wait for 2-frame settle so guard disarms cleanly
+      manager.completeHydration()
+      await new Promise((r) => setTimeout(r, 50))
+
+      // Genuine user scroll up after hydration settles MUST work immediately
+      viewportEl.dispatchEvent(new Event('wheel'))
+      term.buffer.active.viewportY = 120
+      mockScrollTop = 2400
+      viewportEl.dispatchEvent(new Event('scroll'))
+      assert.equal(term.buffer.active.viewportY, 120)
+      assert.deepEqual(scrollbackEvents, [{ scrolledUp: true, newLines: 0 }])
+
+      // Return to bottom before testing wake guard
+      manager.scrollToBottom()
+      mockScrollTop = 7620
+      scrollbackEvents.length = 0
+
+      // 2. KeepAlive wake (display:none -> visible) where browser resets scrollTop to 0:
+      //    syncViewportScroll must pre-restore scrollTop synchronously AND guard against
+      //    a scrollTop=0 DOM scroll event firing before xterm _innerRefresh() rAF.
+      manager.setActive(false)
+      mockScrollTop = 0
+      manager.setActive(true)
+      assert.equal(
+        mockScrollTop,
+        7620,
+        'wake must synchronously pre-restore .xterm-viewport.scrollTop when browser reset it to 0',
+      )
+
+      // Even if browser still fires a queued scrollTop=0 event yanking viewportY to 0 before rAF:
+      mockScrollTop = 0
+      term.buffer.active.viewportY = 0
+      viewportEl.dispatchEvent(new Event('scroll'))
+      assert.equal(
+        term.buffer.active.viewportY,
+        480,
+        'wake guard must recover from pre-rAF scrollTop=0 jump back to bottom',
+      )
+      assert.deepEqual(scrollbackEvents, [], 'wake guard recovery must not flicker scrolledUp=true')
+      await new Promise((r) => setTimeout(r, 50))
+
+      // 3. Mid-history wake: user intentionally scrolled to line 150 -> hide -> wake with scrollTop=0 event:
+      //    must restore line 150 (NOT page 1 and NOT bottom!).
+      viewportEl.dispatchEvent(new Event('wheel'))
+      term.buffer.active.viewportY = 150
+      mockScrollTop = 2380
+      viewportEl.dispatchEvent(new Event('scroll'))
+      scrollbackEvents.length = 0
+
+      manager.setActive(false)
+      mockScrollTop = 0
+      manager.setActive(true)
+      assert.ok(mockScrollTop > 0 && mockScrollTop < 7620, 'mid-history wake pre-restores proportional scrollTop')
+
+      mockScrollTop = 0
+      term.buffer.active.viewportY = 0
+      viewportEl.dispatchEvent(new Event('scroll'))
+      assert.equal(
+        term.buffer.active.viewportY,
+        150,
+        'mid-history wake guard must restore exact line 150 instead of jumping to page 1 or bottom',
+      )
+      assert.deepEqual(scrollbackEvents, [], 'mid-history wake guard recovery must not flicker scrollback state')
+
+      // 4. Genuine user wheel scroll during wake guard window MUST disarm guard immediately
+      viewportEl.dispatchEvent(new Event('wheel'))
+      term.buffer.active.viewportY = 40
+      mockScrollTop = 800
+      viewportEl.dispatchEvent(new Event('scroll'))
+      assert.equal(term.buffer.active.viewportY, 40, 'user wheel scroll must immediately disarm wake guard')
+
+      // 5. Foreground visibility restore (`visibilitychange` hidden -> visible while active stayed true):
+      //    must recover bottom-pinning if browser suspension reset viewportY/scrollTop to 0.
+      manager.scrollToBottom()
+      scrollbackEvents.length = 0
+      term.scrollLinesCalls.length = 0
+      mockScrollTop = 0
+      term.buffer.active.viewportY = 0
+      manager.handleVisibilityRestore()
+      assert.equal(
+        term.buffer.active.viewportY,
+        480,
+        'handleVisibilityRestore must restore bottom when user was pinned and browser reset viewportY to 0',
+      )
+      assert.equal(mockScrollTop, 7620, 'handleVisibilityRestore must pre-restore scrollTop from 0')
+      assert.deepEqual(term.scrollLinesCalls, [-1, 1], 'handleVisibilityRestore must nudge xterm scroll sync')
+      assert.deepEqual(scrollbackEvents, [], 'handleVisibilityRestore must not flicker scrolledUp')
+    } finally {
+      manager.dispose()
+      container.remove()
+    }
+  })
+
+  test('TerminalViewport triggers viewport scroll resync on document visibilitychange hidden -> visible and signals hydration completion on status ready', TIMEOUT, async () => {
+    const sockets: FakeWebSocket[] = []
+    const { ctors, tracker } = createFakeXtermCtors()
+    const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
+
+    const origGetBcr = Element.prototype.getBoundingClientRect
+    Element.prototype.getBoundingClientRect = function () {
+      return {
+        width: 800,
+        height: 400,
+        top: 0,
+        left: 0,
+        right: 800,
+        bottom: 400,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect
+    }
+
+    let visState: DocumentVisibilityState = 'visible'
+    const origVisDesc = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visState,
+    })
+
+    const terminal = {
+      id: 'term_vis_restore',
+      title: 'Visibility Restore',
+      nodeId: 'local',
+      cwd: '/repo',
+      presetId: 'shell',
+      generation: 1,
+      createdAt: 1000,
+      desiredState: 'open' as const,
+      processState: 'running' as const,
+      agentSignal: {
+        kind: 'idle_hint' as const,
+        confidence: 'medium' as const,
+        source: 'tmux_meta' as const,
+        updatedAt: 1000,
+      },
+      unreadAttention: false,
+      attachedClients: 1,
+      nodeOnline: true,
+    }
+
+    const mounted = await mountInHost(
+      React.createElement(TerminalViewport, {
+        terminal,
+        active: true,
+        wsOptionsOverride: {
+          requestTicket: async () => 'tkt-vis-restore',
+          webSocketFactory: (url) => {
+            const ws = new FakeWebSocket(url)
+            sockets.push(ws)
+            return ws
+          },
+        },
+        xtermCtors: ctors,
+      }),
+      harness,
+    )
+
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+      const ws = sockets[0]!
+      const fakeTerm = tracker.terminals[0]!
+      const viewportEl = mounted.container.querySelector('.xterm-viewport') as HTMLElement | null
+      assert.ok(viewportEl !== null)
+
+      await act(async () => {
+        ws.emitOpen()
+        ws.emitJson({ type: 'ok' })
+        ws.emitJson({
+          type: 'reset',
+          seq: 1,
+          cols: 80,
+          rows: 24,
+          alternateOn: false,
+          cursorX: 0,
+          cursorY: 10,
+          cursorVisible: true,
+        })
+        ws.emitBinary(new TextEncoder().encode('snapshot body'))
+        fakeTerm.buffer.active.baseY = 200
+        fakeTerm.buffer.active.viewportY = 200
+        fakeTerm.emitWriteParsed()
+        // Stale scroll-to-top event right before status ready
+        fakeTerm.buffer.active.viewportY = 0
+        viewportEl.dispatchEvent(new Event('scroll'))
+        ws.emitJson({ type: 'status', phase: 'ready' })
+      })
+
+      assert.equal(
+        fakeTerm.buffer.active.viewportY,
+        200,
+        'TerminalViewport hydration must stay pinned to bottom despite stale scroll=0 event',
+      )
+
+      // Wait for hydration guard release
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50))
+      })
+
+      // Simulate switching away from browser/app and returning (hidden -> visible)
+      fakeTerm.scrollLinesCalls.length = 0
+      await act(async () => {
+        visState = 'hidden'
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await act(async () => {
+        // Browser suspension reset viewportY to 0 while hidden
+        fakeTerm.buffer.active.viewportY = 0
+        visState = 'visible'
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+
+      assert.equal(
+        fakeTerm.buffer.active.viewportY,
+        200,
+        'returning from background visibilitychange must restore bottom when pinned',
+      )
+      assert.deepEqual(
+        fakeTerm.scrollLinesCalls,
+        [-1, 1],
+        'returning from background visibilitychange must trigger xterm viewport scroll sync',
+      )
+    } finally {
+      Element.prototype.getBoundingClientRect = origGetBcr
+      if (origVisDesc) {
+        Object.defineProperty(document, 'visibilityState', origVisDesc)
+      } else {
+        delete (document as unknown as Record<string, unknown>)['visibilityState']
+      }
+      await mounted.unmount().catch(() => {})
     }
   })
 })

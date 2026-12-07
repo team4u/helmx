@@ -1007,10 +1007,16 @@ export function TerminalViewport({
 
   useEffect(() => {
     if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return
+    let wasVisible = document.visibilityState === 'visible'
+    setPageVisible(wasVisible)
     const onVisibilityChange = (): void => {
-      setPageVisible(document.visibilityState === 'visible')
+      const nowVisible = document.visibilityState === 'visible'
+      setPageVisible(nowVisible)
+      if (!wasVisible && nowVisible && activeRef.current) {
+        managerRef.current?.handleVisibilityRestore()
+      }
+      wasVisible = nowVisible
     }
-    onVisibilityChange()
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange)
@@ -1222,6 +1228,9 @@ export function TerminalViewport({
       },
       onStatus: (frame) => {
         setStatusReason(frame.reason)
+        if (frame.phase === 'ready') {
+          managerRef.current?.completeHydration()
+        }
         wsOptionsOverride?.onStatus?.(frame)
       },
       onRuntime: (detail) => {
