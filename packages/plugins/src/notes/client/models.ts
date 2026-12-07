@@ -20,6 +20,7 @@ export interface NotesVaultSource {
   label: string
   nodeId: string
   path: string
+  autoCommit?: boolean
 }
 
 export interface NotesSourcesDoc {
@@ -34,6 +35,7 @@ export interface NotesVaultInfo {
   isDefault: boolean
   exists: boolean
   online: boolean
+  autoCommit: boolean
 }
 
 export interface NotesVaultsResult {
@@ -145,6 +147,8 @@ export interface NoteHistoryEntry {
 export interface NoteHistoryResult {
   gitAvailable: boolean
   canInitGit: boolean
+  autoCommit: boolean
+  isOwnRepo: boolean
   entries: NoteHistoryEntry[]
 }
 
@@ -265,7 +269,7 @@ export function readClientVaultSources(doc: unknown): NotesVaultSource[] {
       continue
     }
     seen.add(id)
-    out.push({ id, label, nodeId, path: p })
+    out.push({ id, label, nodeId, path: p, autoCommit: rec.autoCommit === true })
   }
   return out
 }

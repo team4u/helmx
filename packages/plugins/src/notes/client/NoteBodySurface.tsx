@@ -295,6 +295,7 @@ export function NoteBodySurface({
   const handleProseDoubleClick = useCallback(
     (event: MouseEvent<HTMLDivElement>): void => {
       if (editing || onDoubleClickParagraph === undefined) return
+      if (lastPointerTypeRef.current !== 'mouse') return
       const target = event.target
       if (!(target instanceof Element)) return
       if (target.closest(PROSE_DBLCLICK_IGNORE_SELECTOR) !== null) return

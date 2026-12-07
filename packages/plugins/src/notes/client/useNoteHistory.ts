@@ -7,23 +7,33 @@
 import { useCallback, useRef, useState, type RefObject } from 'react'
 import type { HelmxLocale, PluginClientContext } from '@helmx/protocol/browser'
 import {
+  NOTES_DEFAULT_VAULT_ID,
   getNoteBasenameTitle,
   parseNoteTabKey,
   vaultActionParam,
   type NoteHistoryEntry,
   type NoteHistoryResult,
   type NoteRevisionResult,
+  type NotesVaultInfo,
 } from './models.ts'
-import { notesGitInitializedNotice, notesHistoryRestoredNotice } from './copy.ts'
+import {
+  notesGitInitializedNotice,
+  notesHistoryRestoredNotice,
+  notesVaultAutoCommitNotice,
+} from './copy.ts'
 import type { NoteTabSession } from './note-session.ts'
 
 export interface NoteHistoryDrawerModel {
   open: boolean
   noteTitle: string
   notePath: string
+  isDefaultVault: boolean
   gitAvailable: boolean
   canInitGit: boolean
+  autoCommit: boolean
+  isOwnRepo: boolean
   initializingGit: boolean
+  enablingAutoCommit: boolean
   entries: readonly NoteHistoryEntry[]
   selectedRev: string | null
   selectedContent: string | null
@@ -36,6 +46,7 @@ export interface NoteHistoryDrawerModel {
   close: () => void
   selectRev: (rev: string) => void
   initGit: () => void
+  enableAutoCommit: () => void
   restore: (rev: string) => void
 }
 
@@ -50,16 +61,29 @@ export interface UseNoteHistoryInput {
     opts?: { silent?: boolean; forceResetDraft?: boolean },
   ) => Promise<void>
   fetchIndex: (opts?: { silent?: boolean; vaultId?: string; force?: boolean }) => Promise<void>
+  onVaultUpdated?: () => Promise<void>
 }
 
 export function useNoteHistory(input: UseNoteHistoryInput): NoteHistoryDrawerModel {
-  const { ctx, locale, mountedRef, sessionsRef, sessionsByPath, fetchNote, fetchIndex } = input
+  const {
+    ctx,
+    locale,
+    mountedRef,
+    sessionsRef,
+    sessionsByPath,
+    fetchNote,
+    fetchIndex,
+    onVaultUpdated,
+  } = input
 
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyTabKey, setHistoryTabKey] = useState<string>('')
   const [historyGitAvailable, setHistoryGitAvailable] = useState(false)
   const [historyCanInitGit, setHistoryCanInitGit] = useState(false)
+  const [historyAutoCommit, setHistoryAutoCommit] = useState(true)
+  const [historyIsOwnRepo, setHistoryIsOwnRepo] = useState(false)
   const [historyInitializingGit, setHistoryInitializingGit] = useState(false)
+  const [historyEnablingAutoCommit, setHistoryEnablingAutoCommit] = useState(false)
   const [historyEntries, setHistoryEntries] = useState<NoteHistoryEntry[]>([])
   const [historySelectedRev, setHistorySelectedRev] = useState<string | null>(null)
   const [historySelectedContent, setHistorySelectedContent] = useState<string | null>(null)
@@ -114,6 +138,12 @@ export function useNoteHistory(input: UseNoteHistoryInput): NoteHistoryDrawerMod
         if (!mountedRef.current || historyReqSeqRef.current !== reqId) return
         setHistoryGitAvailable(res.gitAvailable)
         setHistoryCanInitGit(res.canInitGit)
+        setHistoryAutoCommit(
+          typeof res.autoCommit === 'boolean'
+            ? res.autoCommit
+            : vaultId === NOTES_DEFAULT_VAULT_ID,
+        )
+        setHistoryIsOwnRepo(typeof res.isOwnRepo === 'boolean' ? res.isOwnRepo : res.gitAvailable)
         setHistoryEntries(res.entries)
         setHistoryLoading(false)
         if (res.entries.length > 0) {
@@ -171,6 +201,31 @@ export function useNoteHistory(input: UseNoteHistoryInput): NoteHistoryDrawerMod
     })()
   }, [ctx, locale, mountedRef, historyInitializingGit, historyTabKey, loadHistoryForTab])
 
+  const enableHistoryAutoCommit = useCallback((): void => {
+    if (historyTabKey === '' || historyEnablingAutoCommit) return
+    const { vaultId } = parseNoteTabKey(historyTabKey)
+    if (vaultId === NOTES_DEFAULT_VAULT_ID) return
+    setHistoryEnablingAutoCommit(true)
+    setHistoryError(null)
+    void (async () => {
+      try {
+        const updated = (await ctx.callAction('update_vault', {
+          id: vaultId,
+          autoCommit: true,
+        })) as NotesVaultInfo
+        if (!mountedRef.current) return
+        setHistoryAutoCommit(updated.autoCommit === true)
+        ctx.notify(notesVaultAutoCommitNotice(updated.label || vaultId, true, locale), 'info')
+        setHistoryEnablingAutoCommit(false)
+        await onVaultUpdated?.()
+      } catch (err) {
+        if (!mountedRef.current) return
+        setHistoryError(err instanceof Error ? err.message : String(err))
+        setHistoryEnablingAutoCommit(false)
+      }
+    })()
+  }, [ctx, historyEnablingAutoCommit, historyTabKey, locale, mountedRef, onVaultUpdated])
+
   const restoreHistoryRev = useCallback(
     (rev: string): void => {
       if (historyTabKey === '' || historyRestoring) return
@@ -227,8 +282,10 @@ export function useNoteHistory(input: UseNoteHistoryInput): NoteHistoryDrawerMod
   )
 
   const historySession = historyTabKey !== '' ? sessionsByPath[historyTabKey] : undefined
-  const historyNotePath =
-    historyTabKey !== '' ? parseNoteTabKey(historyTabKey).relPath : ''
+  const historyParsed = historyTabKey !== '' ? parseNoteTabKey(historyTabKey) : undefined
+  const historyIsDefaultVault =
+    historyParsed === undefined || historyParsed.vaultId === NOTES_DEFAULT_VAULT_ID
+  const historyNotePath = historyParsed?.relPath ?? ''
   const historyNoteTitle =
     historySession?.note?.title ?? (historyNotePath !== '' ? getNoteBasenameTitle(historyNotePath) : '')
   const historyCurrentContent = historySession?.note?.content ?? ''
@@ -237,9 +294,13 @@ export function useNoteHistory(input: UseNoteHistoryInput): NoteHistoryDrawerMod
     open: historyOpen,
     noteTitle: historyNoteTitle,
     notePath: historyNotePath,
+    isDefaultVault: historyIsDefaultVault,
     gitAvailable: historyGitAvailable,
     canInitGit: historyCanInitGit,
+    autoCommit: historyAutoCommit,
+    isOwnRepo: historyIsOwnRepo,
     initializingGit: historyInitializingGit,
+    enablingAutoCommit: historyEnablingAutoCommit,
     entries: historyEntries,
     selectedRev: historySelectedRev,
     selectedContent: historySelectedContent,
@@ -252,6 +313,7 @@ export function useNoteHistory(input: UseNoteHistoryInput): NoteHistoryDrawerMod
     close: closeHistory,
     selectRev: selectHistoryRev,
     initGit: initHistoryGit,
+    enableAutoCommit: enableHistoryAutoCommit,
     restore: restoreHistoryRev,
   }
 }

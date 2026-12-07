@@ -188,8 +188,14 @@ export interface NotesLibraryModel {
   setDeleteOrphanAssetsChecked: (checked: boolean) => void
   pendingClose: PendingTabCloseRequest | null
   selectVault: (vaultId: string) => void
-  addVault: (input: { nodeId?: string; path: string; label?: string }) => Promise<NotesVaultInfo>
+  addVault: (input: {
+    nodeId?: string
+    path: string
+    label?: string
+    autoCommit?: boolean
+  }) => Promise<NotesVaultInfo>
   renameVault: (id: string, label: string) => Promise<NotesVaultInfo>
+  setVaultAutoCommit: (id: string, autoCommit: boolean) => Promise<NotesVaultInfo>
   removeVault: (id: string) => Promise<void>
   setTagFilter: (tag: string) => void
   selectTagFromNote: (tag: string) => void
@@ -610,6 +616,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     fetchVaults,
     addVault,
     renameVault,
+    setVaultAutoCommit,
     removeVault,
   } = useVaults({
     ctx,
@@ -901,6 +908,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     sessionsByPath,
     fetchNote,
     fetchIndex,
+    onVaultUpdated: () => fetchVaults({ force: true }),
   })
 
   // Sync external URL `path` changes (initial mount deep link, browser Back/Forward, Mod+K).
@@ -1517,6 +1525,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     selectVault,
     addVault,
     renameVault,
+    setVaultAutoCommit,
     removeVault,
     setTagFilter,
     selectTagFromNote,

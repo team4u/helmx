@@ -118,6 +118,7 @@ export function NoteLinkCompleter({
       }
       if (event.key === 'Escape') {
         event.preventDefault()
+        event.stopPropagation()
         onCloseRef.current()
         return
       }

@@ -43,9 +43,13 @@ export interface NoteHistoryDrawerProps {
   locale: HelmxLocale
   noteTitle: string
   notePath: string
+  isDefaultVault?: boolean
   gitAvailable: boolean
   canInitGit: boolean
+  autoCommit?: boolean
+  isOwnRepo?: boolean
   initializingGit: boolean
+  enablingAutoCommit?: boolean
   entries: readonly NoteHistoryEntry[]
   selectedRev: string | null | undefined
   selectedContent: string | null | undefined
@@ -57,6 +61,7 @@ export interface NoteHistoryDrawerProps {
   inline?: boolean
   onSelectRev: (rev: string) => void
   onInitGit: () => void
+  onEnableAutoCommit?: () => void
   onRestore: (rev: string) => void
 }
 
@@ -75,6 +80,15 @@ const HISTORY_COPY = {
     'zh-CN': '当前笔记库未在 Git 仓库内且宿主未检测到 Git，无法读取或初始化历史版本。',
   },
   initGitButton: { en: 'Initialize Git', 'zh-CN': '初始化 Git' },
+  autoCommitDisabledDesc: {
+    en: 'Auto-commit is off for this vault. Only manual commits are shown.',
+    'zh-CN': '此笔记本未开启自动提交，仅显示手动提交的版本',
+  },
+  enableAutoCommitButton: { en: 'Enable auto-commit', 'zh-CN': '开启自动提交' },
+  parentRepoNotice: {
+    en: 'This vault is inside a parent Git repository, so auto-commit will not take effect.',
+    'zh-CN': '此笔记本位于上层 Git 仓库内，自动提交不会生效',
+  },
   emptyCommitsTitle: { en: 'No recorded revisions yet', 'zh-CN': '尚无历史提交记录' },
   emptyCommitsDesc: {
     en: 'This note has not been committed to Git history yet.',
@@ -110,9 +124,13 @@ export function NoteHistoryDrawer({
   locale,
   noteTitle,
   notePath,
+  isDefaultVault = false,
   gitAvailable,
   canInitGit,
+  autoCommit = true,
+  isOwnRepo = true,
   initializingGit,
+  enablingAutoCommit = false,
   entries,
   selectedRev,
   selectedContent,
@@ -124,6 +142,7 @@ export function NoteHistoryDrawer({
   inline,
   onSelectRev,
   onInitGit,
+  onEnableAutoCommit,
   onRestore,
 }: NoteHistoryDrawerProps): ReactNode {
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -254,88 +273,115 @@ export function NoteHistoryDrawer({
               ) : undefined
             }
           />
-        ) : entries.length === 0 ? (
-          <EmptyState
-            compact
-            icon="git-commit"
-            title={t(HISTORY_COPY.emptyCommitsTitle)}
-            hint={t(HISTORY_COPY.emptyCommitsDesc)}
-          />
         ) : (
           <>
-            <div>
-              <div className="notes-history-section-label">
-                {t(HISTORY_COPY.commitsSectionLabel)}
-              </div>
-              <List density="compact">
-                {entries.map((entry) => {
-                  const isSelected = entry.rev === selectedRev
-                  return (
-                    <ListRow
-                      key={entry.rev}
-                      selected={isSelected}
-                      title={entry.subject || entry.shortRev}
-                      meta={
-                        <span className="notes-history-meta-row">
-                          <span className="mono">{entry.shortRev}</span>
-                          {entry.author !== '' ? <span>{entry.author}</span> : null}
-                          <span className="tabular-nums">{entry.date}</span>
-                        </span>
-                      }
-                      onSelect={() => onSelectRev(entry.rev)}
-                    />
-                  )
-                })}
-              </List>
-            </div>
+            {!isOwnRepo ? (
+              <Callout tone={autoCommit ? 'warn' : 'info'}>
+                <div>{t(HISTORY_COPY.parentRepoNotice)}</div>
+              </Callout>
+            ) : !autoCommit && !isDefaultVault ? (
+              <Callout tone="info">
+                <Stack gap="xs" align="start">
+                  <div>{t(HISTORY_COPY.autoCommitDisabledDesc)}</div>
+                  {onEnableAutoCommit !== undefined ? (
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      pending={enablingAutoCommit}
+                      disabled={enablingAutoCommit}
+                      onClick={onEnableAutoCommit}
+                    >
+                      {t(HISTORY_COPY.enableAutoCommitButton)}
+                    </Button>
+                  ) : null}
+                </Stack>
+              </Callout>
+            ) : null}
 
-            <div>
-              <div className="notes-history-section-label">
-                {t(HISTORY_COPY.diffSectionLabel)}
-              </div>
-              {loadingRevision ? (
-                <LoadingState label={t(HISTORY_COPY.loadingRevision)} />
-              ) : !selectedRev ? (
-                <div className="notes-diff-unchanged">
-                  {t(HISTORY_COPY.selectRevisionHint)}
+            {entries.length === 0 ? (
+              <EmptyState
+                compact
+                icon="git-commit"
+                title={t(HISTORY_COPY.emptyCommitsTitle)}
+                hint={t(HISTORY_COPY.emptyCommitsDesc)}
+              />
+            ) : (
+              <>
+                <div>
+                  <div className="notes-history-section-label">
+                    {t(HISTORY_COPY.commitsSectionLabel)}
+                  </div>
+                  <List density="compact">
+                    {entries.map((entry) => {
+                      const isSelected = entry.rev === selectedRev
+                      return (
+                        <ListRow
+                          key={entry.rev}
+                          selected={isSelected}
+                          title={entry.subject || entry.shortRev}
+                          meta={
+                            <span className="notes-history-meta-row">
+                              <span className="mono">{entry.shortRev}</span>
+                              {entry.author !== '' ? <span>{entry.author}</span> : null}
+                              <span className="tabular-nums">{entry.date}</span>
+                            </span>
+                          }
+                          onSelect={() => onSelectRev(entry.rev)}
+                        />
+                      )
+                    })}
+                  </List>
                 </div>
-              ) : !hasSelectedContent ? null : hasVisibleDiff ? (
-                <div
-                  className="notes-diff-viewer"
-                  role="region"
-                  aria-label={t(HISTORY_COPY.diffAria)}
-                >
-                  {diffLines.map((line, idx) => {
-                    const marker =
-                      line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' '
-                    const lineClass =
-                      line.kind === 'add'
-                        ? 'notes-diff-line notes-diff-line--add'
-                        : line.kind === 'remove'
-                          ? 'notes-diff-line notes-diff-line--remove'
-                          : 'notes-diff-line'
-                    return (
-                      <div
-                        key={`${idx}:${line.kind}`}
-                        className={lineClass}
-                        data-diff-kind={line.kind}
-                      >
-                        <span className="notes-diff-gutter" aria-hidden="true">
-                          {marker}
-                        </span>
-                        <span className="notes-diff-text">
-                          {line.text === '' ? ' ' : line.text}
-                        </span>
-                      </div>
-                    )
-                  })}
+
+                <div>
+                  <div className="notes-history-section-label">
+                    {t(HISTORY_COPY.diffSectionLabel)}
+                  </div>
+                  {loadingRevision ? (
+                    <LoadingState label={t(HISTORY_COPY.loadingRevision)} />
+                  ) : !selectedRev ? (
+                    <div className="notes-diff-unchanged">
+                      {t(HISTORY_COPY.selectRevisionHint)}
+                    </div>
+                  ) : !hasSelectedContent ? null : hasVisibleDiff ? (
+                    <div
+                      className="notes-diff-viewer"
+                      role="region"
+                      aria-label={t(HISTORY_COPY.diffAria)}
+                    >
+                      {diffLines.map((line, idx) => {
+                        const marker =
+                          line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' '
+                        const lineClass =
+                          line.kind === 'add'
+                            ? 'notes-diff-line notes-diff-line--add'
+                            : line.kind === 'remove'
+                              ? 'notes-diff-line notes-diff-line--remove'
+                              : 'notes-diff-line'
+                        return (
+                          <div
+                            key={`${idx}:${line.kind}`}
+                            className={lineClass}
+                            data-diff-kind={line.kind}
+                          >
+                            <span className="notes-diff-gutter" aria-hidden="true">
+                              {marker}
+                            </span>
+                            <span className="notes-diff-text">
+                              {line.text === '' ? ' ' : line.text}
+                            </span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ) : (
+                    <div className="notes-diff-unchanged">
+                      {t(HISTORY_COPY.diffUnchanged)}
+                    </div>
+                  )}
                 </div>
-              ) : (
-                <div className="notes-diff-unchanged">
-                  {t(HISTORY_COPY.diffUnchanged)}
-                </div>
-              )}
-            </div>
+              </>
+            )}
           </>
         )}
       </Stack>

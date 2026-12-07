@@ -771,6 +771,7 @@ describe('notes-client-vault-attachments', () => {
             path: String(input['path']),
             isDefault: false,
             exists: true,
+            autoCommit: input['autoCommit'] === true,
           }
           vaultsList.push(created)
           return structuredClone(created)
@@ -778,7 +779,12 @@ describe('notes-client-vault-attachments', () => {
         if (actionId === 'update_vault') {
           updatedCalls.push(structuredClone(input))
           const target = vaultsList.find((v) => v.id === input['id'])!
-          target.label = String(input['label'])
+          if (typeof input['label'] === 'string') {
+            target.label = input['label']
+          }
+          if (typeof input['autoCommit'] === 'boolean') {
+            ;(target as { autoCommit?: boolean }).autoCommit = input['autoCommit']
+          }
           return structuredClone(target)
         }
         if (actionId === 'remove_vault') {
@@ -1051,6 +1057,8 @@ describe('notes-client-vault-attachments', () => {
           return {
             gitAvailable: true,
             canInitGit: false,
+            autoCommit: true,
+            isOwnRepo: true,
             entries: [
               {
                 rev: 'aaaaaaa111111111111111111111111111111111',
@@ -1149,18 +1157,40 @@ describe('notes-client-vault-attachments', () => {
         })
       }
 
-      // 5) Double-clicking a reading prose paragraph enters edit mode
+      // 5) Touch/pen double-clicking prose paragraph does NOT enter edit mode; mouse double-clicking does
       const mdBody = stageHost.querySelector('.notes-markdown-body') as HTMLElement | null
       assert.ok(mdBody !== null, 'reading view must render markdown body')
       const prosePara = document.createElement('p')
       prosePara.textContent = 'Core architecture paragraph for reading and editing.'
       mdBody.appendChild(prosePara)
+      const firePointerDown = (pointerType: 'touch' | 'pen' | 'mouse'): void => {
+        const evt = new Event('pointerdown', { bubbles: true })
+        Object.defineProperty(evt, 'pointerType', { value: pointerType })
+        prosePara.dispatchEvent(evt)
+      }
       await act(async () => {
+        firePointerDown('touch')
         prosePara.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
       })
       await flushMacrotask()
       await act(async () => {})
-      assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null, 'double-clicking prose paragraph must enter edit mode')
+      assert.ok(stageHost.querySelector('.notes-editor-wrap') === null, 'touch double-click must NOT enter edit mode')
+
+      await act(async () => {
+        firePointerDown('pen')
+        prosePara.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(stageHost.querySelector('.notes-editor-wrap') === null, 'pen double-click must NOT enter edit mode')
+
+      await act(async () => {
+        firePointerDown('mouse')
+        prosePara.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null, 'mouse double-clicking prose paragraph must enter edit mode')
     } finally {
       mounted.unmount()
     }
@@ -1475,6 +1505,253 @@ describe('notes-client-vault-attachments', () => {
       })
       assert.equal(scrolledTargets.length, 2)
       assert.ok(scrolledTargets[1] === alphaH2Shared, 'after tab switch, must scroll active Alpha tab heading')
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Vault autoCommit switches in Manage/Link drawers and History drawer states (off/enable, empty entries, parent repo)', TIMEOUT, async () => {
+    const addedCalls: Array<Record<string, unknown>> = []
+    const updatedCalls: Array<Record<string, unknown>> = []
+    let vaultsFetchCount = 0
+    const vaultsList = [
+      { id: 'default', label: 'Default Vault', nodeId: 'local', path: '/vaults/default', isDefault: true, exists: true, online: true, autoCommit: true },
+      { id: 'ext-own', label: 'Own Repo', nodeId: 'local', path: '/vaults/own', isDefault: false, exists: true, online: true, autoCommit: false },
+      { id: 'ext-parent', label: 'Parent Repo', nodeId: 'local', path: '/repo/notes', isDefault: false, exists: true, online: true, autoCommit: false },
+    ]
+    let historyScenario: 'own-off-empty' | 'parent-off' | 'parent-on' = 'own-off-empty'
+
+    setBuiltinClientStub({
+      docs: { meta: { rev: 0 }, sources: { vaults: vaultsList.slice(1) } },
+      conversations: [],
+    })
+
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      autoSaveDelayMs: 60_000,
+      onAction: (actionId, input) => {
+        const vault = String(input['vault'] ?? 'default')
+        if (actionId === 'vaults') {
+          vaultsFetchCount += 1
+          return { vaults: structuredClone(vaultsList) }
+        }
+        if (actionId === 'index') {
+          return {
+            vaultDir: vault === 'ext-own' ? '/vaults/own' : vault === 'ext-parent' ? '/repo/notes' : '/vaults/default',
+            notes: [
+              {
+                path: 'doc.md',
+                title: 'Vault Note',
+                excerpt: 'Body',
+                tags: [],
+                modifiedAt: Date.now(),
+                size: 20,
+                folder: '',
+              },
+            ],
+            tree: [{ name: 'doc.md', path: 'doc.md', kind: 'file', title: 'Vault Note', modifiedAt: Date.now() }],
+            tags: [],
+          }
+        }
+        if (actionId === 'read') {
+          return {
+            vault,
+            path: 'doc.md',
+            title: 'Vault Note',
+            content: '---\ntitle: "Vault Note"\n---\n\nBody.\n',
+            ...noteLineMeta('---\ntitle: "Vault Note"\n---\n\nBody.\n'),
+            tags: [],
+            modifiedAt: Date.now(),
+            size: 36,
+            sha256: 'sha-doc-1',
+          }
+        }
+        if (actionId === 'add_vault') {
+          addedCalls.push(structuredClone(input))
+          const created = {
+            id: 'linked-new',
+            label: String(input['label'] ?? 'Linked New'),
+            nodeId: 'local',
+            path: String(input['path']),
+            isDefault: false,
+            exists: true,
+            online: true,
+            autoCommit: input['autoCommit'] === true,
+          }
+          vaultsList.push(created)
+          return structuredClone(created)
+        }
+        if (actionId === 'update_vault') {
+          updatedCalls.push(structuredClone(input))
+          const target = vaultsList.find((v) => v.id === input['id'])!
+          if (typeof input['label'] === 'string') target.label = input['label']
+          if (typeof input['autoCommit'] === 'boolean') target.autoCommit = input['autoCommit']
+          return structuredClone(target)
+        }
+        if (actionId === 'history') {
+          if (historyScenario === 'own-off-empty') {
+            const own = vaultsList.find((v) => v.id === 'ext-own')!
+            return {
+              gitAvailable: true,
+              canInitGit: false,
+              autoCommit: own.autoCommit,
+              isOwnRepo: true,
+              entries: [],
+            }
+          }
+          if (historyScenario === 'parent-off') {
+            return {
+              gitAvailable: true,
+              canInitGit: false,
+              autoCommit: false,
+              isOwnRepo: false,
+              entries: [],
+            }
+          }
+          return {
+            gitAvailable: true,
+            canInitGit: false,
+            autoCommit: true,
+            isOwnRepo: false,
+            entries: [],
+          }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ vault: 'ext-own', path: 'doc.md' })
+    const { stageHost, sidebarSlot } = mounted
+    try {
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(sidebarSlot !== null)
+
+      // 1) Open Manage Vaults drawer: Default Vault has NO auto-commit switch; external vaults have switches
+      const switcherBtn = sidebarSlot.querySelector('.notes-vault-switcher-trigger') as HTMLButtonElement
+      await act(async () => {
+        switcherBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const manageItem = [...document.querySelectorAll('.popover-item')].find((el) =>
+        (el.textContent ?? '').includes('Manage vaults'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        manageItem.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      const manageSwitches = [...stageHost.querySelectorAll('button[role="switch"]')] as HTMLButtonElement[]
+      assert.equal(manageSwitches.length, 2, 'only external vaults (not Default Vault) render auto-commit switches')
+      assert.equal(manageSwitches[0]!.getAttribute('aria-checked'), 'false')
+      assert.ok((stageHost.textContent ?? '').includes('Requires this folder to be its own Git repository'))
+
+      // Toggle external vault autoCommit ON -> calls update_vault({ id, autoCommit: true }) with auto-commit notice (NOT rename notice)
+      await act(async () => {
+        manageSwitches[0]!.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(updatedCalls.at(-1), { id: 'ext-own', autoCommit: true })
+      assert.ok(
+        harness.logs.notices.at(-1)?.message.includes('Enabled auto-commit'),
+        'toggling autoCommit must show auto-commit notice, never rename notice',
+      )
+
+      // Toggle back OFF so we can test History drawer enable flow
+      const manageSwitchesAfter = [...stageHost.querySelectorAll('button[role="switch"]')] as HTMLButtonElement[]
+      await act(async () => {
+        manageSwitchesAfter[0]!.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(updatedCalls.at(-1), { id: 'ext-own', autoCommit: false })
+
+      // 2) Switch to Link Folder drawer -> autoCommit switch defaults OFF, toggling ON passes autoCommit: true to add_vault
+      await act(async () => {
+        buttonByText(stageHost, 'Link Folder').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const linkSwitch = stageHost.querySelector('button[role="switch"]') as HTMLButtonElement | null
+      assert.ok(linkSwitch !== null, 'Link Folder drawer must render auto-commit switch')
+      assert.equal(linkSwitch.getAttribute('aria-checked'), 'false')
+      const pathInput = stageHost.querySelector('input[placeholder="/path/to/your/notes"]') as HTMLInputElement
+      const valSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      await act(async () => {
+        valSetter?.call(pathInput, '/vaults/new-auto')
+        pathInput.dispatchEvent(new Event('input', { bubbles: true }))
+        linkSwitch.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      await act(async () => {
+        buttonByText(stageHost, 'Link Folder').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(addedCalls.length, 1)
+      assert.equal(addedCalls[0]!['autoCommit'], true)
+
+      // 3) History drawer on external own-repo vault with autoCommit=false & 0 commits shows banner + Enable auto-commit button
+      await act(async () => {
+        switcherBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const ownItem = [...document.querySelectorAll('.popover-item')].find((el) =>
+        (el.textContent ?? '').includes('Own Repo'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        ownItem.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const card = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
+        (el.textContent ?? '').includes('Vault Note'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        card.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      const tabMenuTrigger = stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement
+      await openDropdownMenu(tabMenuTrigger)
+      await clickMenuItemByText(document.body, 'Version History')
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok((stageHost.textContent ?? '').includes('Auto-commit is off for this vault'))
+      const fetchesBeforeEnable = vaultsFetchCount
+      const enableBtn = buttonByText(stageHost, 'Enable auto-commit')
+      await act(async () => {
+        enableBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(updatedCalls.at(-1), { id: 'ext-own', autoCommit: true })
+      assert.ok(vaultsFetchCount > fetchesBeforeEnable, 'enabling auto-commit from history drawer must refresh vaults cache')
+      assert.equal((stageHost.textContent ?? '').includes('Auto-commit is off for this vault'), false)
+
+      // Close drawer, re-open under parent-repo (isOwnRepo=false, autoCommit=false) -> shows parent repo notice and NO Enable button
+      const closeBtn = stageHost.querySelector('button[aria-label="Close"]') as HTMLButtonElement
+      await act(async () => {
+        closeBtn.click()
+      })
+      historyScenario = 'parent-off'
+      await openDropdownMenu(tabMenuTrigger)
+      await clickMenuItemByText(document.body, 'Version History')
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok((stageHost.textContent ?? '').includes('inside a parent Git repository'))
+      assert.equal(
+        [...stageHost.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Enable auto-commit')),
+        false,
+        'parent Git repo vault must NOT offer Enable auto-commit CTA',
+      )
     } finally {
       mounted.unmount()
     }

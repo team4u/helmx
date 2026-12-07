@@ -161,6 +161,15 @@ export function isModEnterKey(event: ModEnterKeyEventShape): boolean {
   return event.key === 'Enter'
 }
 
+export function isPlainEscapeKey(
+  event: ModEnterKeyEventShape & { repeat?: boolean },
+): boolean {
+  if (event.repeat === true) return false
+  if (event.isComposing === true || event.keyCode === 229) return false
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false
+  return event.key === 'Escape'
+}
+
 /**
  * Read trimmed active DOM text selection strictly inside `.notes-reader-prose-host`
  * of `readerRoot` (returns `''` when collapsed, detached, or outside the prose body).

@@ -102,6 +102,8 @@ export function SelectionRewriteCard({
       }
     } else if (event.key === 'Escape') {
       event.preventDefault()
+      event.stopPropagation()
+      event.nativeEvent.stopPropagation()
       onDiscard()
     }
   }

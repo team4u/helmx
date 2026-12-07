@@ -375,7 +375,8 @@ export function readVaultSources(doc: NotesSourcesDoc | undefined): NotesVaultSo
       continue
     }
     seen.add(id)
-    out.push({ id, label, nodeId, path: p })
+    const autoCommit = (raw as Partial<NotesVaultSource>).autoCommit === true
+    out.push({ id, label, nodeId, path: p, autoCommit })
   }
   return out
 }

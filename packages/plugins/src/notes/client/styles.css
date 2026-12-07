@@ -223,6 +223,25 @@
   min-width: 0;
 }
 
+.notes-vault-row-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.notes-vault-autocommit-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.notes-vault-autocommit-hint {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
 .notes-sidebar-search {
   padding: 6px 8px 6px;
   flex-shrink: 0;
