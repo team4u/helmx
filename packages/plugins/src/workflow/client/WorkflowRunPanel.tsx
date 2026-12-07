@@ -52,7 +52,6 @@ import {
   canResumeWorkflowRun,
   effectiveRunStatus,
   executionLightStatus,
-  isActiveExecutionStatus,
   listResumableFailedRuns,
   resolveRunDisplayName,
   resolveRunModelSpecs,
@@ -354,9 +353,6 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
       parse: parsePersistedRunIdList,
     },
   )
-  // Tracks ONLY manual collapse of currently-active cards so background refreshes never reopen them.
-  const [collapsedActiveIds, setCollapsedActiveIds] = useState<Record<string, boolean>>({})
-
   const expandedRunIdsRef = useRef(expandedRunIds)
   expandedRunIdsRef.current = expandedRunIds
   const resultOpenRunIdsRef = useRef(resultOpenRunIds)
@@ -427,7 +423,6 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
       prevConversationId.current = conversationId
       nodeRefs.current = {}
       scrolledToken.current = undefined
-      setCollapsedActiveIds({})
       if (requestedRunId !== undefined) {
         consumedFocusTokenRef.current = { conversationId, token: focusToken }
         addExpandedRunId(requestedRunId)
@@ -438,11 +433,6 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
       const prev = consumedFocusTokenRef.current
       if (prev === null || prev.conversationId !== conversationId || prev.token !== focusToken) {
         consumedFocusTokenRef.current = { conversationId, token: focusToken }
-        setCollapsedActiveIds((prevCollapsed) => {
-          if (!prevCollapsed[requestedRunId]) return prevCollapsed
-          const { [requestedRunId]: _dropped, ...rest } = prevCollapsed
-          return rest
-        })
         addExpandedRunId(requestedRunId)
       }
     } else {
@@ -467,11 +457,6 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
     const matched = tree.find((n) => nodeMatchesRunId(n, focusedRunId))
     if (matched === undefined) return
     const refKey = matched.run?.id ?? matched.key
-    setCollapsedActiveIds((prev) => {
-      if (!prev[refKey]) return prev
-      const { [refKey]: _dropped, ...rest } = prev
-      return rest
-    })
     addExpandedRunId(refKey)
     const el = nodeRefs.current[refKey]
     if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' })
@@ -561,25 +546,11 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
             const run = node.run
             const itemKey = run?.id ?? node.key
             const isFocused = focusedRunId !== undefined && nodeMatchesRunId(node, focusedRunId)
-            const isActive = isActiveExecutionStatus(node.aggregated.status)
-            const isOpen =
-              expandedRunIdSet.has(itemKey) ||
-              pendingFocusRunId === itemKey ||
-              (isActive && collapsedActiveIds[itemKey] !== true)
+            // 展开态只由用户操作决定：进行中卡片与已结束卡片一样默认收起，不随状态变化自动展开或收起。
+            const isOpen = expandedRunIdSet.has(itemKey) || pendingFocusRunId === itemKey
             const toggleOpen = () => {
-              if (isOpen) {
-                removeExpandedRunId(itemKey)
-                if (isActive) {
-                  setCollapsedActiveIds((prev) => (prev[itemKey] ? prev : { ...prev, [itemKey]: true }))
-                }
-              } else {
-                setCollapsedActiveIds((prev) => {
-                  if (!prev[itemKey]) return prev
-                  const { [itemKey]: _dropped, ...rest } = prev
-                  return rest
-                })
-                addExpandedRunId(itemKey)
-              }
+              if (isOpen) removeExpandedRunId(itemKey)
+              else addExpandedRunId(itemKey)
             }
 
             return (
