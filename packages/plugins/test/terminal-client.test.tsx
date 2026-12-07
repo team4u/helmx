@@ -2846,7 +2846,10 @@ describe('builtin:terminal client frontend', () => {
 
       const menu = await openMoreMenu()
       const menuText = menu.textContent ?? ''
-      assert.ok(menuText.includes('local · /workspace/helmx'))
+      // `...` menu holds actions only: `node · cwd` / status metadata lives in the clickable
+      // topbar title detail popover (TerminalTitlePopover), never as a menu header.
+      assert.ok(!menuText.includes('local · /workspace/helmx'))
+      assert.ok(menu.querySelector('.helmx-dropdown-label') === null)
       assert.ok(menuText.includes('Find'))
       assert.ok(menuText.includes('Links'))
       assert.ok(menuText.includes('Select Text'))

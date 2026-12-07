@@ -35,7 +35,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   HelmxIcon,
@@ -74,7 +73,6 @@ import {
   parsePersistedTerminalThemeMode,
   resolveDefaultTerminalFontSize,
   resolveEffectiveTerminalTheme,
-  resolveTerminalStatusPresentation,
   type KeybarVisibilityOverride,
   type TerminalConnectionPhase,
   type TerminalListItem,
@@ -222,18 +220,12 @@ export function TerminalMoreMenu({
   onRestart,
   onRequestClose,
 }: TerminalMoreMenuProps): ReactNode {
-  const locale = usePluginLocale()
   const t = usePluginTranslator()
   const searchShortcut = formatTerminalShortcut('⌘F', 'Ctrl+Shift+F')
   const clearShortcut = formatShortcutDisplay('Mod+Shift+L')
   const zoomOutShortcut = formatTerminalShortcut('⌘-', 'Ctrl+Shift+-')
   const zoomResetShortcut = formatTerminalShortcut('⌘0', 'Ctrl+Shift+0')
   const zoomInShortcut = formatTerminalShortcut('⌘=', 'Ctrl+Shift+=')
-
-  const status = useMemo(
-    () => (terminal ? resolveTerminalStatusPresentation(terminal, locale) : null),
-    [terminal, locale],
-  )
 
   const globalManagementItems = (
     <>
@@ -301,20 +293,6 @@ export function TerminalMoreMenu({
         ) : null}
         {terminal ? (
           <>
-            <DropdownMenuLabel
-              className="term-more-menu-meta"
-              title={`${terminal.nodeId} · ${terminal.cwd}`}
-            >
-              <span className="term-more-menu-path mono">
-                {terminal.nodeId} · {terminal.cwd}
-              </span>
-              {status !== null && status.tone !== null ? (
-                <span className="term-more-menu-status">
-                  {status.badgeLabel ?? status.tooltip}
-                </span>
-              ) : null}
-            </DropdownMenuLabel>
-            <DropdownMenuSeparator />
             <DropdownMenuItem
               icon="search"
               shortcut={<Kbd size="sm" desktopOnly>{searchShortcut}</Kbd>}
