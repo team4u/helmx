@@ -1533,6 +1533,7 @@ export const TERMINAL_INPUT_COPY = {
     'zh-CN': '仅粘贴到终端，不发送回车',
   },
   sendBoxSendOptions: { en: 'Send options', 'zh-CN': '发送选项' },
+  sendBoxAttachImage: { en: 'Upload image (insert path)', 'zh-CN': '上传图片并插入路径' },
   sendBoxMultiLineWarn: {
     en: 'Bracketed paste is off; multi-line input may execute immediately.',
     'zh-CN': '当前终端未启用括号粘贴模式，多行文本可能立即逐行执行。',

@@ -517,6 +517,40 @@
   top: 52px;
 }
 
+/* Image Drag-and-Drop Overlay inside Terminal Canvas */
+.term-canvas-host--drag-over {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+}
+
+.term-image-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-floating);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-bg);
+  pointer-events: none;
+}
+
+.term-image-drop-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--accent-border);
+  background: var(--pop-bg, var(--bg-elevated));
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-sm);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
 /* Floating Bottom-Right Scroll-to-Bottom Pill (visible ONLY when scrolled up) */
 .term-scroll-bottom-pill {
   position: absolute;

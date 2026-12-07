@@ -230,6 +230,8 @@ export interface MobileControlsProps {
   onOpenToolbarManager?: () => void
   /** Opens `KeybindingManagerDrawer` when tapping Manage inside `MobileShortcutDeck`. */
   onOpenKeybindingManager?: () => void
+  /** Uploads pasted/picked images and returns node-local paths for SendBox insertion. */
+  onUploadImages?: (files: readonly File[]) => Promise<readonly string[]>
 }
 
 const REPEAT_DELAY_MS = 350
@@ -253,6 +255,7 @@ export function MobileControls({
   preferences: preferencesProp,
   onOpenToolbarManager,
   onOpenKeybindingManager,
+  onUploadImages,
 }: MobileControlsProps): ReactNode {
   const t = usePluginTranslator()
   const rawPrefs = usePluginDoc(TERMINAL_PREFERENCES_DOC)
@@ -596,6 +599,7 @@ export function MobileControls({
           onClose={() => setActivePanel('none')}
           autoFocus={autoFocusSendBox}
           pendingInsert={pendingSendBoxInsert}
+          onUploadImages={onUploadImages}
         />
       ) : null}
 

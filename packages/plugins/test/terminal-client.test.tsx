@@ -92,7 +92,11 @@ const {
   copyTextPreservingFocus,
   createTerminalKeyEventHandler,
   decodeOsc52Payload,
+  extractDroppedImageFiles,
+  extractPastedImagesFromClipboardData,
   extractTerminalUrls,
+  formatPastedImagePath,
+  formatPastedImagePathsForTerminal,
 } = await import('../src/terminal/client/clipboard-links.ts')
 const {
   CONSECUTIVE_FLICK_CARRY_FACTOR,
@@ -7060,6 +7064,225 @@ describe('builtin:terminal client frontend', () => {
       }
     } finally {
       window.matchMedia = origMatchMedia
+    }
+  })
+
+  test('image paste helpers disambiguate rich-text copies, reject SVG, and quote paths only when needed', TIMEOUT, () => {
+    const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'screenshot.png', {
+      type: 'image/png',
+    })
+    const svgFile = new File(['<svg/>'], 'icon.svg', { type: 'image/svg+xml' })
+    const makeClipboardData = (files: File[], plainText: string): DataTransfer =>
+      ({
+        items: files.map((f) => ({ kind: 'file', type: f.type, getAsFile: () => f })),
+        files,
+        getData: (mime: string) => (mime === 'text/plain' ? plainText : ''),
+      }) as unknown as DataTransfer
+
+    // 1. Pure screenshot (empty text/plain) -> extracted
+    assert.equal(extractPastedImagesFromClipboardData(makeClipboardData([pngFile], '')).length, 1)
+
+    // 2. Finder/Explorer file copy (text/plain equals filename) -> extracted
+    assert.equal(extractPastedImagesFromClipboardData(makeClipboardData([pngFile], 'screenshot.png')).length, 1)
+
+    // 3. Rich-text / Excel table copy (substantive text/plain + companion image/png) -> text wins!
+    assert.equal(
+      extractPastedImagesFromClipboardData(makeClipboardData([pngFile], 'col1\tcol2\n1\t2')).length,
+      0,
+    )
+
+    // 4. SVG markup rejected on both paste and drop
+    assert.equal(extractPastedImagesFromClipboardData(makeClipboardData([svgFile], '')).length, 0)
+    assert.equal(extractDroppedImageFiles(makeClipboardData([svgFile, pngFile], '')).length, 1)
+
+    // 5. Path quoting & multi-image spacing
+    assert.equal(
+      formatPastedImagePath('/root/.helmx/plugins/builtin%3Aterminal/paste-images/t1/paste-1.png'),
+      '/root/.helmx/plugins/builtin%3Aterminal/paste-images/t1/paste-1.png',
+    )
+    assert.equal(
+      formatPastedImagePath("/Users/alice/My Project/it's.png"),
+      "'/Users/alice/My Project/it'\\''s.png'",
+    )
+    assert.equal(
+      formatPastedImagePath('C:\\Users\\Alice Smith\\paste.png'),
+      '"C:\\Users\\Alice Smith\\paste.png"',
+    )
+    assert.equal(
+      formatPastedImagePathsForTerminal(['/a/one.png', '/b/two img.png']),
+      "/a/one.png '/b/two img.png' ",
+    )
+  })
+
+  test('createTerminalKeyEventHandler routes agent Ctrl+V without breaking shell Ctrl+V and upgrades Shift+V for images', TIMEOUT, async () => {
+    const fakeTerm = { hasSelection: () => false, getSelection: () => '', clearSelection: () => {} } as never
+    const pastedImages: File[][] = []
+    const pastedTexts: string[] = []
+    let insecureHints = 0
+    const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'clip.png', { type: 'image/png' })
+
+    // 1. Shell terminal preserves raw Ctrl+V (\x16) for vim/readline on all OSes
+    const shellHandler = createTerminalKeyEventHandler({
+      getTerminal: () => fakeTerm,
+      isMac: false,
+      isAgentTerminal: () => false,
+      onPasteImages: (files) => pastedImages.push(files),
+    })
+    const shellEv = new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, cancelable: true })
+    assert.equal(shellHandler(shellEv), true, 'shell Ctrl+V must pass straight through to PTY')
+    assert.equal(shellEv.defaultPrevented, false)
+
+    // 2. Agent terminal on Linux/Windows: returns false WITHOUT preventDefault so browser fires native paste
+    const linuxAgentHandler = createTerminalKeyEventHandler({
+      getTerminal: () => fakeTerm,
+      isMac: false,
+      isAgentTerminal: () => true,
+      onPasteImages: (files) => pastedImages.push(files),
+    })
+    const linuxEv = new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, cancelable: true })
+    assert.equal(linuxAgentHandler(linuxEv), false, 'agent Linux/Win Ctrl+V must stop xterm \\x16')
+    assert.equal(linuxEv.defaultPrevented, false, 'must NOT preventDefault so browser emits native paste')
+
+    // 3. Agent terminal on macOS: Ctrl+V prevents default and reads clipboard image via Clipboard API
+    const macAgentHandler = createTerminalKeyEventHandler({
+      getTerminal: () => fakeTerm,
+      isMac: true,
+      isAgentTerminal: () => true,
+      onPasteImages: (files) => pastedImages.push(files),
+      onPaste: (text) => pastedTexts.push(text),
+      readClipboardContentImpl: async () => ({ kind: 'images', files: [pngFile] }),
+    })
+    const macEv = new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, cancelable: true })
+    assert.equal(macAgentHandler(macEv), false)
+    assert.equal(macEv.defaultPrevented, true)
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(pastedImages.length, 1)
+    assert.equal(pastedImages[0]?.[0]?.name, 'clip.png')
+
+    // 4. macOS Ctrl+V on insecure HTTP LAN surfaces dedicated Cmd+V / drag-drop hint
+    const macInsecureHandler = createTerminalKeyEventHandler({
+      getTerminal: () => fakeTerm,
+      isMac: true,
+      isAgentTerminal: () => true,
+      onPasteImages: (files) => pastedImages.push(files),
+      onAgentCtrlVInsecureHint: () => {
+        insecureHints += 1
+      },
+      readClipboardContentImpl: async () => ({ kind: 'error', error: 'insecure' }),
+    })
+    macInsecureHandler(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, cancelable: true }))
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(insecureHints, 1)
+
+    // 5. Ctrl/Cmd+Shift+V reads images when clipboard holds an image, and text otherwise
+    const shiftVTextHandler = createTerminalKeyEventHandler({
+      getTerminal: () => fakeTerm,
+      isMac: false,
+      onPasteImages: (files) => pastedImages.push(files),
+      onPaste: (text) => pastedTexts.push(text),
+      readClipboardContentImpl: async () => ({ kind: 'text', text: 'hello' }),
+    })
+    shiftVTextHandler(new KeyboardEvent('keydown', { key: 'V', ctrlKey: true, shiftKey: true, cancelable: true }))
+    await new Promise((r) => setTimeout(r, 10))
+    assert.deepEqual(pastedTexts, ['hello'])
+  })
+
+  test('XtermManager capture-phase paste intercepts images before xterm bubble stopPropagation and SendBox inserts uploaded paths at caret', TIMEOUT, async () => {
+    const fake = createFakeXtermCtors()
+    const capturedImages: File[][] = []
+    const mgr = new XtermManager({
+      leaseId: 'paste-capture-test',
+      theme: 'dark',
+      ctors: fake.ctors,
+      onPasteImages: (files) => capturedImages.push(files),
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    try {
+      mgr.mount(host)
+      const textarea = fake.tracker.terminals[0]?.textarea
+      assert.ok(textarea !== null && textarea !== undefined, 'xterm mounts helper textarea')
+
+      // Simulate xterm's bubble-phase listener calling stopPropagation()
+      let bubbleReachedTextarea = false
+      textarea.addEventListener('paste', (ev) => {
+        bubbleReachedTextarea = true
+        ev.stopPropagation()
+      })
+
+      const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'cap.png', { type: 'image/png' })
+      const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as Event & {
+        clipboardData?: DataTransfer
+      }
+      pasteEvent.clipboardData = {
+        items: [{ kind: 'file', type: 'image/png', getAsFile: () => pngFile }],
+        files: [pngFile],
+        getData: () => '',
+      } as unknown as DataTransfer
+
+      textarea.dispatchEvent(pasteEvent)
+      assert.equal(capturedImages.length, 1, 'capture-phase handler receives image paste first')
+      assert.equal(bubbleReachedTextarea, false, 'image paste stops before xterm bubble handler')
+    } finally {
+      mgr.dispose()
+      host.remove()
+    }
+
+    // Verify SendBox inserts uploaded image path into textarea at caret without sending to PTY prematurely
+    const sent: string[] = []
+    const uploadedBatches: File[][] = []
+    const mounted = await mountInHost(
+      React.createElement(SendBox, {
+        mode: 'desktop',
+        terminalId: 'term_sb_img',
+        onSendSequence: (seq) => sent.push(seq),
+        onUploadImages: async (files) => {
+          uploadedBatches.push([...files])
+          return ['/home/u/.helmx/paste-images/term_sb_img/paste-1.png']
+        },
+      }),
+      createHarness({ locale: 'en' }),
+    )
+    try {
+      const textarea = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(textarea !== null, 'SendBox textarea renders')
+      const attachBtn = mounted.container.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-sendbox-attach-image"]',
+      )
+      assert.ok(attachBtn !== null, 'SendBox renders image attach IconButton when onUploadImages is wired')
+
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+        setter?.call(textarea, 'check this')
+        textarea.dispatchEvent(new Event('input', { bubbles: true }))
+        textarea.setSelectionRange(10, 10)
+      })
+
+      const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'sb.png', { type: 'image/png' })
+      await act(async () => {
+        const ev = new Event('paste', { bubbles: true, cancelable: true }) as Event & {
+          clipboardData?: DataTransfer
+        }
+        ev.clipboardData = {
+          items: [{ kind: 'file', type: 'image/png', getAsFile: () => pngFile }],
+          files: [pngFile],
+          getData: () => '',
+        } as unknown as DataTransfer
+        textarea.dispatchEvent(ev)
+        await new Promise((r) => setTimeout(r, 10))
+      })
+
+      assert.equal(uploadedBatches.length, 1)
+      assert.equal(sent.length, 0, 'SendBox image paste must NOT dispatch directly to PTY before user submits')
+      assert.equal(
+        textarea.value,
+        'check this /home/u/.helmx/paste-images/term_sb_img/paste-1.png ',
+      )
+    } finally {
+      await mounted.unmount()
     }
   })
 })

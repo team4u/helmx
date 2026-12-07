@@ -26,6 +26,8 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type ClipboardEvent as ReactClipboardEvent,
+  type DragEvent as ReactDragEvent,
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -39,6 +41,7 @@ import {
   DropdownMenuTrigger,
   EmptyState,
   HelmxIcon,
+  IconButton,
   Kbd,
   LoadingState,
   Popover,
@@ -51,6 +54,12 @@ import {
   usePersistedState,
 } from '@helmx/ui'
 import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
+import {
+  dataTransferHasImageDrag,
+  extractDroppedImageFiles,
+  extractPastedImagesFromClipboardData,
+  formatPastedImagePathsForTerminal,
+} from './clipboard-links.ts'
 import {
   MAX_SENDBOX_HEIGHT,
   MIN_SENDBOX_HEIGHT,
@@ -95,6 +104,8 @@ export interface SendBoxProps {
   onClearModifiers?: () => void
   /** Pending macro text insertion (increment `seq` each time to insert & focus). */
   pendingInsert?: { seq: number; text: string } | null
+  /** Uploads pasted/dropped/selected images and returns target-node paths to insert at caret. */
+  onUploadImages?: (files: readonly File[]) => Promise<readonly string[]>
 }
 
 const DEFAULT_MENTION_DEBOUNCE_MS = 120
@@ -158,12 +169,14 @@ export function SendBox({
   onConsumeOnceModifiers,
   onClearModifiers,
   pendingInsert,
+  onUploadImages,
 }: SendBoxProps): ReactNode {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
 
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
+  const [uploadingImages, setUploadingImages] = useState(false)
   const [pendingMultiLineSubmit, setPendingMultiLineSubmit] = useState<boolean | null>(null)
   const [history, setHistory] = usePersistedState<string[]>('sendbox-history', [], {
     tier: 'local',
@@ -179,7 +192,10 @@ export function SendBox({
   const [mentionError, setMentionError] = useState(false)
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
   const cardRef = useRef<HTMLDivElement | null>(null)
+  const textRef = useRef<string>(text)
+  textRef.current = text
   const composingRef = useRef(false)
   const lastCompositionEndRef = useRef(0)
   const lastInterceptedAtRef = useRef(0)
@@ -429,6 +445,90 @@ export function SendBox({
       }
     },
     [disabled, sending, text, getXterm, onSendSequence, setHistory],
+  )
+
+  const insertUploadedImagePaths = useCallback(
+    async (files: readonly File[]): Promise<void> => {
+      if (!onUploadImages || disabled || files.length === 0) return
+      const el = textareaRef.current
+      const start = el?.selectionStart ?? textRef.current.length
+      const end = el?.selectionEnd ?? start
+      setUploadingImages(true)
+      try {
+        const paths = await onUploadImages(files)
+        const formatted = formatPastedImagePathsForTerminal(paths)
+        if (formatted.length === 0) return
+        setText((prev) => {
+          const safeStart = Math.max(0, Math.min(start, prev.length))
+          const safeEnd = Math.max(safeStart, Math.min(end, prev.length))
+          const needsLeadingSpace = safeStart > 0 && !/\s/.test(prev.charAt(safeStart - 1))
+          const insertion = `${needsLeadingSpace ? ' ' : ''}${formatted}`
+          const next = `${prev.slice(0, safeStart)}${insertion}${prev.slice(safeEnd)}`
+          const nextCursor = safeStart + insertion.length
+          if (el) {
+            queueMicrotask(() => {
+              if (!el.isConnected) return
+              el.focus()
+              try {
+                el.setSelectionRange(nextCursor, nextCursor)
+              } catch {
+                // Ignore selection range errors on detached inputs.
+              }
+            })
+          }
+          return next
+        })
+        setPendingMultiLineSubmit(null)
+      } finally {
+        setUploadingImages(false)
+      }
+    },
+    [disabled, onUploadImages],
+  )
+
+  const handlePaste = useCallback(
+    (e: ReactClipboardEvent<HTMLTextAreaElement>): void => {
+      if (!onUploadImages || disabled) return
+      const images = extractPastedImagesFromClipboardData(e.clipboardData)
+      if (images.length === 0) return
+      e.preventDefault()
+      e.stopPropagation()
+      void insertUploadedImagePaths(images)
+    },
+    [disabled, insertUploadedImagePaths, onUploadImages],
+  )
+
+  const handleCardDragOver = useCallback(
+    (e: ReactDragEvent<HTMLDivElement>): void => {
+      if (!onUploadImages || disabled) return
+      if (!dataTransferHasImageDrag(e.dataTransfer)) return
+      e.preventDefault()
+      e.stopPropagation()
+      e.dataTransfer.dropEffect = 'copy'
+    },
+    [disabled, onUploadImages],
+  )
+
+  const handleCardDrop = useCallback(
+    (e: ReactDragEvent<HTMLDivElement>): void => {
+      if (!onUploadImages || disabled) return
+      const images = extractDroppedImageFiles(e.dataTransfer)
+      if (images.length === 0) return
+      e.preventDefault()
+      e.stopPropagation()
+      void insertUploadedImagePaths(images)
+    },
+    [disabled, insertUploadedImagePaths, onUploadImages],
+  )
+
+  const handleFileInputChange = useCallback(
+    (e: ChangeEvent<HTMLInputElement>): void => {
+      const files = e.target.files ? Array.from(e.target.files) : []
+      e.target.value = ''
+      if (files.length === 0) return
+      void insertUploadedImagePaths(files)
+    },
+    [insertUploadedImagePaths],
   )
 
   const handleBeforeInput = (e: FormEvent<HTMLTextAreaElement>): void => {
@@ -708,7 +808,12 @@ export function SendBox({
           </Callout>
         ) : null}
 
-        <div ref={cardRef} className={`term-sendbox-card${hasActiveMods ? ' term-sendbox-card--mod-active' : ''}`}>
+        <div
+          ref={cardRef}
+          className={`term-sendbox-card${hasActiveMods ? ' term-sendbox-card--mod-active' : ''}`}
+          onDragOver={handleCardDragOver}
+          onDrop={handleCardDrop}
+        >
           {hasActiveMods && activeModifiers ? (
             <div
               className="term-sendbox-modifier-banner"
@@ -740,6 +845,34 @@ export function SendBox({
           ) : null}
 
           <div className="term-sendbox-row">
+            {onUploadImages ? (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/gif,image/webp"
+                  multiple
+                  className="term-sendbox-file-input"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  data-testid="terminal-sendbox-image-input"
+                  onChange={handleFileInputChange}
+                />
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  icon={uploadingImages ? 'loader' : 'paperclip'}
+                  label={t(TERMINAL_INPUT_COPY.sendBoxAttachImage)}
+                  disabled={disabled || uploadingImages}
+                  className="term-sendbox-attach-btn"
+                  data-testid="terminal-sendbox-attach-image"
+                  onPointerDown={(e) => e.preventDefault()}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => fileInputRef.current?.click()}
+                />
+              </>
+            ) : null}
+
             <textarea
               ref={textareaRef}
               rows={1}
@@ -748,6 +881,7 @@ export function SendBox({
               onChange={handleChange}
               onKeyDown={handleKeyDown}
               onBeforeInput={handleBeforeInput}
+              onPaste={handlePaste}
               onFocus={onFocus}
               onCompositionStart={() => {
                 composingRef.current = true

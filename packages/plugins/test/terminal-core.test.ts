@@ -6,9 +6,20 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, it } from 'node:test'
-import { HelmxError, validateOrThrow } from '@helmx/protocol'
+import { HelmxError, validateOrThrow, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
+import {
+  TerminalPasteImageStore,
+  generatePasteImageFilename,
+  joinTargetAbsolutePath,
+  readImageUploadStreamWithLimit,
+  sanitizeTerminalDirSegment,
+  sniffTerminalPasteImage,
+} from '../src/terminal/image-paste.js'
 import {
   TerminalActor,
   TerminalManager,
@@ -5416,6 +5427,229 @@ describe('builtin:terminal review regression hardening', () => {
       assert.equal(recordedArgs[3]?.includes('COLORTERM=truecolor'), false)
     } finally {
       await manager.stop()
+    }
+  })
+
+  it('sniffTerminalPasteImage and readImageUploadStreamWithLimit validate magic bytes and stream limits', { timeout: 60_000 }, async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01])
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+    const gif89Bytes = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00])
+    const webpBytes = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50,
+    ])
+    const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+    const textBytes = new TextEncoder().encode('hello world')
+
+    assert.deepEqual(sniffTerminalPasteImage(pngBytes), { mime: 'image/png', ext: 'png' })
+    assert.deepEqual(sniffTerminalPasteImage(jpegBytes), { mime: 'image/jpeg', ext: 'jpg' })
+    assert.deepEqual(sniffTerminalPasteImage(gif89Bytes), { mime: 'image/gif', ext: 'gif' })
+    assert.deepEqual(sniffTerminalPasteImage(webpBytes), { mime: 'image/webp', ext: 'webp' })
+    assert.equal(sniffTerminalPasteImage(svgBytes), null, 'SVG active markup must be rejected')
+    assert.equal(sniffTerminalPasteImage(textBytes), null)
+    assert.equal(sniffTerminalPasteImage(new Uint8Array(0)), null)
+
+    // Filename & path utilities
+    const filename = generatePasteImageFilename('png', Date.UTC(2026, 11, 7, 11, 20, 30), 'A1B2C3D4')
+    assert.equal(filename, 'paste-20261207-112030-a1b2c3d4.png')
+    assert.equal(sanitizeTerminalDirSegment('term_abc-123'), 'term_abc-123')
+    assert.throws(() => sanitizeTerminalDirSegment('../escape'), HelmxError)
+    assert.equal(joinTargetAbsolutePath('/home/u/.helmx/cache', 'term_1/a.png', 'posix'), '/home/u/.helmx/cache/term_1/a.png')
+    assert.equal(joinTargetAbsolutePath('C:\\Users\\u\\work\\', '.helmx/terminal-paste/t1/a.png', 'win32'), 'C:\\Users\\u\\work\\.helmx\\terminal-paste\\t1\\a.png')
+
+    // Stream upload: valid payload
+    const okReq = new Request('http://localhost/paste-image', { method: 'POST', body: pngBytes })
+    const readOk = await readImageUploadStreamWithLimit(okReq, 1024)
+    assert.deepEqual(readOk, pngBytes)
+
+    // Stream upload: empty body -> 400
+    const emptyReq = new Request('http://localhost/paste-image', { method: 'POST', body: new Uint8Array(0) })
+    await assert.rejects(
+      () => readImageUploadStreamWithLimit(emptyReq, 1024),
+      (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'validation_error',
+    )
+
+    // Stream upload: upfront Content-Length over limit -> 413
+    const declaredBigReq = new Request('http://localhost/paste-image', {
+      method: 'POST',
+      headers: { 'content-length': '2048' },
+      body: pngBytes,
+    })
+    await assert.rejects(
+      () => readImageUploadStreamWithLimit(declaredBigReq, 1024),
+      (err: unknown) => err instanceof HelmxError && err.status === 413 && err.code === 'terminal_image_too_large',
+    )
+
+    // Stream upload: streaming chunks exceeding limit without Content-Length -> 413
+    const bigStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(600))
+        controller.enqueue(new Uint8Array(600))
+        controller.close()
+      },
+    })
+    const streamBigReq = new Request('http://localhost/paste-image', {
+      method: 'POST',
+      body: bigStream,
+      duplex: 'half',
+    } as RequestInit)
+    await assert.rejects(
+      () => readImageUploadStreamWithLimit(streamBigReq, 1024),
+      (err: unknown) => err instanceof HelmxError && err.status === 413 && err.code === 'terminal_image_too_large',
+    )
+  })
+
+  it('TerminalPasteImageStore enforces local/restricted/remote storage, offline 409, and cleanup/orphan GC', { timeout: 60_000 }, async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), 'helmx-term-paste-'))
+    const dataDir = join(baseDir, 'data')
+    const cwdDir = join(baseDir, 'workspace')
+    const remoteFiles = new Map<string, Uint8Array>()
+    const remoteExecCalls: Array<{ nodeId: string; command: string; args: readonly string[] }> = []
+    let remoteOnline = true
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xde, 0xad, 0xbe, 0xef])
+
+    const makeScopedFs = (target: ScopedFsTarget): ScopedNodeFs => {
+      if (target.nodeId === 'local') {
+        return {
+          nodeId: 'local',
+          rootPath: target.rootPath,
+          canonicalRoot: async () => target.rootPath,
+          writeBinary: async (relPath: string, bytes: Uint8Array) => {
+            const abs = join(target.rootPath, relPath)
+            await mkdir(join(abs, '..'), { recursive: true })
+            await writeFile(abs, bytes)
+            return { size: bytes.byteLength, mtimeMs: Date.now(), sha256: 'test' }
+          },
+          listDir: async (relDir: string = '') => {
+            const { readdir } = await import('node:fs/promises')
+            const entries = await readdir(join(target.rootPath, relDir), { withFileTypes: true })
+            return entries.map((e) => ({
+              name: e.name,
+              relPath: relDir ? `${relDir}/${e.name}` : e.name,
+              path: join(target.rootPath, relDir, e.name),
+              kind: e.isDirectory() ? 'dir' : 'file',
+              size: 0,
+              mtimeMs: 0,
+            }))
+          },
+          removeFile: async (relPath: string) => {
+            await rm(join(target.rootPath, relPath), { force: true })
+          },
+        } as unknown as ScopedNodeFs
+      }
+      return {
+        nodeId: target.nodeId,
+        rootPath: target.rootPath,
+        canonicalRoot: async () => target.rootPath,
+        writeBinary: async (relPath: string, bytes: Uint8Array) => {
+          remoteFiles.set(`${target.rootPath}/${relPath}`, new Uint8Array(bytes))
+          return { size: bytes.byteLength, mtimeMs: Date.now(), sha256: 'remote' }
+        },
+        listDir: async (relDir: string = '') => {
+          const prefix = `${target.rootPath}/${relDir}/`
+          const out: Array<{ name: string; relPath: string; path: string; kind: 'file'; size: number; mtimeMs: number }> = []
+          for (const key of remoteFiles.keys()) {
+            if (!key.startsWith(prefix)) continue
+            const name = key.slice(prefix.length)
+            if (name.includes('/')) continue
+            out.push({ name, relPath: `${relDir}/${name}`, path: key, kind: 'file', size: 0, mtimeMs: 0 })
+          }
+          return out
+        },
+        removeFile: async (relPath: string) => {
+          remoteFiles.delete(`${target.rootPath}/${relPath}`)
+        },
+      } as unknown as ScopedNodeFs
+    }
+
+    try {
+      await mkdir(dataDir, { recursive: true })
+      await mkdir(cwdDir, { recursive: true })
+
+      const store = new TerminalPasteImageStore({
+        localDataDir: dataDir,
+        getNodeInfo: (nodeId) => {
+          if (nodeId === 'local') return { id: 'local', online: true, platform: 'linux' }
+          if (nodeId === 'remote-1') return { id: 'remote-1', online: remoteOnline, platform: 'linux' }
+          return undefined
+        },
+        scopedFs: makeScopedFs,
+        exec: async (nodeId, command, args) => {
+          remoteExecCalls.push({ nodeId, command, args })
+          if (command === 'sh') {
+            return { exitCode: 0, stdout: '/home/dev/.helmx/cache/terminal-paste\n', stderr: '' }
+          }
+          return { exitCode: 0, stdout: '', stderr: '' }
+        },
+        now: () => Date.UTC(2026, 11, 7, 12, 0, 0),
+        randomHex: () => 'cafebabe',
+      })
+
+      const localSession = {
+        id: 'term_local_1',
+        nodeId: 'local',
+        cwd: cwdDir,
+        title: 'Local Agy',
+        presetId: 'agy',
+        tmuxSessionName: 'term_local_1',
+        ownerId: '112233445566',
+        generation: 1,
+        createdAt: 1,
+        desiredState: 'open' as const,
+      }
+
+      // 1. Local unrestricted write -> inside dataDir/paste-images/<id>, never polluting cwd
+      const localRes = await store.writeImage({ session: localSession, bytes: pngBytes, restricted: false })
+      assert.equal(localRes.restricted, false)
+      assert.equal(localRes.mime, 'image/png')
+      assert.equal(localRes.filename, 'paste-20261207-120000-cafebabe.png')
+      assert.ok(localRes.path.startsWith(join(dataDir, 'paste-images', 'term_local_1')))
+      assert.deepEqual(new Uint8Array(await readFile(localRes.path)), pngBytes)
+
+      // 2. Reject non-image SVG with 415
+      await assert.rejects(
+        () => store.writeImage({ session: localSession, bytes: new TextEncoder().encode('<svg/>'), restricted: false }),
+        (err: unknown) => err instanceof HelmxError && err.status === 415 && err.code === 'unsupported_media_type',
+      )
+
+      // 3. Restricted session (Profile.restrictToCwd) -> strictly inside cwd/.helmx/terminal-paste/<id>
+      const restrictedSession = { ...localSession, id: 'term_restricted_1' }
+      const restrictedRes = await store.writeImage({ session: restrictedSession, bytes: pngBytes, restricted: true })
+      assert.equal(restrictedRes.restricted, true)
+      assert.ok(restrictedRes.path.startsWith(join(cwdDir, '.helmx', 'terminal-paste', 'term_restricted_1')))
+      assert.deepEqual(new Uint8Array(await readFile(restrictedRes.path)), pngBytes)
+
+      // 4. Remote POSIX node write -> resolves remote cache root once and transfers via scopedFs
+      const remoteSession = { ...localSession, id: 'term_remote_1', nodeId: 'remote-1', cwd: '/srv/app' }
+      const remoteRes = await store.writeImage({ session: remoteSession, bytes: pngBytes, restricted: false })
+      assert.equal(remoteRes.path, '/home/dev/.helmx/cache/terminal-paste/term_remote_1/paste-20261207-120000-cafebabe.png')
+      assert.ok(remoteFiles.has(remoteRes.path))
+
+      // 5. Offline node fails fast with 409 node_offline (never falls back to local)
+      remoteOnline = false
+      store.onNodeOffline('remote-1')
+      await assert.rejects(
+        () => store.writeImage({ session: remoteSession, bytes: pngBytes, restricted: false }),
+        (err: unknown) => err instanceof HelmxError && err.status === 409 && err.code === 'node_offline',
+      )
+
+      // 6. Session cleanup removes local, restricted, and online remote directories
+      remoteOnline = true
+      await store.cleanupSessions([localSession, restrictedSession, remoteSession])
+      await assert.rejects(() => stat(localRes.path))
+      await assert.rejects(() => stat(restrictedRes.path))
+      assert.equal(remoteFiles.has(remoteRes.path), false)
+      assert.ok(remoteExecCalls.some((c) => c.command === 'rmdir'))
+
+      // 7. Orphan GC removes stale local directories while preserving active ones
+      const activeDir = join(store.localCacheRoot, 'term_active')
+      const orphanDir = join(store.localCacheRoot, 'term_orphan')
+      await mkdir(activeDir, { recursive: true })
+      await mkdir(orphanDir, { recursive: true })
+      await store.pruneLocalOrphans(new Set(['term_active']))
+      await stat(activeDir)
+      await assert.rejects(() => stat(orphanDir))
+    } finally {
+      await rm(baseDir, { recursive: true, force: true })
     }
   })
 })

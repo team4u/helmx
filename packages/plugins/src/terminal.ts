@@ -56,6 +56,12 @@ import {
 } from './contracts.js'
 import { getConversationOrUndefined } from './shared-helpers.js'
 import {
+  MAX_TERMINAL_PASTE_IMAGE_BYTES,
+  TERMINAL_PASTE_IMAGE_ROUTE_PATH,
+  TerminalPasteImageStore,
+  readImageUploadStreamWithLimit,
+} from './terminal/image-paste.js'
+import {
   TerminalManager,
   type CreateTerminalInput,
   type ReadTerminalInput,
@@ -606,6 +612,12 @@ export function createTerminalPlugin(): PluginDefinition {
 
       const workspaceFileCache = createWorkspaceFileCache()
       const provider = createHostTerminalPipeProvider(ctx)
+      const pasteImageStore = new TerminalPasteImageStore({
+        localDataDir: ctx.dataDir,
+        getNodeInfo: (nodeId) => provider.getNodeInfo(nodeId),
+        scopedFs: (target) => ctx.host.scopedFs(target),
+        exec: (nodeId, command, args, options) => provider.exec(nodeId, command, args, options),
+      })
       const manager = new TerminalManager({
         provider,
         identityDoc,
@@ -614,6 +626,7 @@ export function createTerminalPlugin(): PluginDefinition {
         launchDoc,
         summaryDoc,
         redact: (text) => ctx.host.redact(text),
+        onSessionsRemoved: (removed) => pasteImageStore.cleanupSessions(removed),
       })
 
       /** Resolve a conversation into a `TerminalScopeGuardContext`; fail-closed on any doubt. */
@@ -767,6 +780,9 @@ export function createTerminalPlugin(): PluginDefinition {
             const nodeId = typeof ev.node?.id === 'string' ? ev.node.id : ''
             if (nodeId === '') return
             const online = ev.removed === true ? false : ev.node?.online === true
+            if (!online) {
+              pasteImageStore.onNodeOffline(nodeId)
+            }
             await manager.onNodeChanged(nodeId, online).catch(() => undefined)
           })
           manager.trackUnsubscribe(unsubNode)
@@ -775,6 +791,7 @@ export function createTerminalPlugin(): PluginDefinition {
         },
         async reconcile() {
           await manager.reconcile()
+          await pasteImageStore.pruneLocalOrphans(manager.getSessionIds()).catch(() => undefined)
         },
         async stop() {
           await manager.stop()
@@ -1286,6 +1303,68 @@ export function createTerminalPlugin(): PluginDefinition {
         async handler(input, context) {
           const scope = await resolveScopeGuard(context)
           return manager.pruneExited(input, scope)
+        },
+      })
+
+      // ---------------------------------------------------------------------
+      // Binary Route: Pasted / Dropped Image Upload (`POST /terminals/:id/paste-image`)
+      // ---------------------------------------------------------------------
+      ctx.route({
+        method: 'POST',
+        path: TERMINAL_PASTE_IMAGE_ROUTE_PATH,
+        async handler(req, { params }) {
+          const rawId = params['id'] ?? ''
+          const id = rawId.trim()
+          if (id.length === 0) {
+            throw new HelmxError('validation_error', 'Terminal ID is required for image upload', 400)
+          }
+
+          // Fail fast before reading the upload body: verify open terminal, Profile.restrictToCwd
+          // boundary, and target node online status.
+          const session = manager.getOpenSession(id)
+          let restricted = false
+          if (session.conversationId !== undefined) {
+            const conv = getConversationOrUndefined(ctx.host, session.conversationId)
+            if (conv === undefined) {
+              throw new HelmxError(
+                'path_outside_workspace',
+                `path_outside_workspace: conversation #${session.conversationId} not found; refusing to store image with an unverified scope`,
+                403,
+                { conversationId: session.conversationId, id: session.id },
+              )
+            }
+            const scope = await resolveScopeGuardForConversation(conv)
+            manager.getOpenSession(id, scope)
+            restricted = scope?.restricted === true
+          }
+
+          const nodeInfo = provider.getNodeInfo(session.nodeId)
+          if (
+            !nodeInfo?.online ||
+            (session.nodeId !== 'local' && !ctx.host.nodeIpc.isOnline(session.nodeId))
+          ) {
+            throw new HelmxError(
+              'node_offline',
+              `Compute node '${session.nodeId}' is offline; cannot store pasted image`,
+              409,
+              { nodeId: session.nodeId, id: session.id },
+            )
+          }
+
+          const bytes = await readImageUploadStreamWithLimit(req, MAX_TERMINAL_PASTE_IMAGE_BYTES)
+          const result = await pasteImageStore.writeImage({
+            session,
+            bytes,
+            restricted,
+            signal: req.signal,
+          })
+          return new Response(JSON.stringify(result), {
+            status: 201,
+            headers: {
+              'content-type': 'application/json; charset=utf-8',
+              'cache-control': 'no-store',
+            },
+          })
         },
       })
 

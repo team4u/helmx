@@ -1584,6 +1584,26 @@ export const TERMINAL_COPY = {
     en: 'Clipboard read permission denied; use native paste.',
     'zh-CN': '剪贴板读取权限被拒绝，请使用系统粘贴。',
   },
+  pasteAgentCtrlVInsecureHint: {
+    en: 'On HTTP LAN, use Cmd+V or drag and drop to paste images.',
+    'zh-CN': '非 HTTPS 环境下请使用 Cmd+V 或拖放图片进行粘贴。',
+  },
+  imageUploading: {
+    en: 'Uploading image...',
+    'zh-CN': '正在上传图片...',
+  },
+  imageUploadTooLarge: {
+    en: 'Image exceeds the 15 MiB limit.',
+    'zh-CN': '图片大小超过 15 MiB 上限。',
+  },
+  imageUploadFailed: {
+    en: 'Failed to paste image',
+    'zh-CN': '图片粘贴上传失败',
+  },
+  imageDropHint: {
+    en: 'Drop image to insert path',
+    'zh-CN': '松开以上传并插入图片路径',
+  },
   // Enhanced SearchBar
   caseSensitive: { en: 'Match Case', 'zh-CN': '区分大小写' },
   regexMode: { en: 'Regular Expression', 'zh-CN': '正则表达式' },

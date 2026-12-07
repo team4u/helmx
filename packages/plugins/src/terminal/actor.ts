@@ -2481,6 +2481,8 @@ export interface TerminalManagerOptions {
   /** Host redaction applied to `wait` snippets BEFORE length bounding. */
   redact?: TerminalRedact
   onRevokeChannels?: () => void
+  /** Best-effort hook invoked after sessions are permanently removed from `sessionsDoc`. */
+  onSessionsRemoved?: (removed: ReadonlyArray<TerminalSession>) => Promise<void> | void
 }
 
 export interface CreateTerminalInput {
@@ -2575,6 +2577,7 @@ export class TerminalManager {
   readonly #now: () => number
   readonly #redact: TerminalRedact
   readonly #onRevokeChannels?: () => void
+  readonly #onSessionsRemoved?: (removed: ReadonlyArray<TerminalSession>) => Promise<void> | void
 
   readonly #actors = new Map<string, TerminalActor>()
   readonly #probeCache = new Map<string, NodeTmuxCapabilities>()
@@ -2617,6 +2620,7 @@ export class TerminalManager {
     this.#now = options.timers?.now ?? (() => Date.now())
     this.#redact = options.redact ?? identityRedact
     this.#onRevokeChannels = options.onRevokeChannels
+    this.#onSessionsRemoved = options.onSessionsRemoved
     this.#sendDedup = new SendDedupCache(SEND_DEDUP_TTL_MS, SEND_DEDUP_MAX_ENTRIES, this.#now)
   }
 
@@ -4027,6 +4031,11 @@ export class TerminalManager {
     return session
   }
 
+  /** Returns all currently tracked session IDs (open and closing tombstones) for orphan cleanup. */
+  getSessionIds(): Set<string> {
+    return new Set(this.#getSessions().map((s) => s.id))
+  }
+
   // -------------------------------------------------------------------------
   // Reconcile, nodeBusyReason, inUse, and deterministic 5-step stop()
   // -------------------------------------------------------------------------
@@ -4299,11 +4308,15 @@ export class TerminalManager {
   /** Delete sessions and their private launch configuration in one serialized write. */
   async #removeSessions(ids: ReadonlySet<string>): Promise<void> {
     if (ids.size === 0) return
+    const removed = this.#getSessions().filter((s) => ids.has(s.id))
     await this.#mutateSessions(
       (current) => current.filter((s) => !ids.has(s.id)),
       // `sessionsDoc.set` already ran synchronously, so the current list IS the surviving set.
       (launch) => pruneSessionLaunch(launch, new Set(this.#getSessions().map((s) => s.id))),
     )
+    if (removed.length > 0 && this.#onSessionsRemoved !== undefined) {
+      await Promise.resolve(this.#onSessionsRemoved(removed)).catch(() => undefined)
+    }
   }
 
   #requireOpenSession(id: string): TerminalSession {

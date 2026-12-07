@@ -25,6 +25,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent as ReactDragEvent,
   type ReactNode,
   type RefObject,
 } from 'react'
@@ -106,11 +107,15 @@ import {
 } from './mobile-helpers.ts'
 import {
   copyTextPreservingFocus,
+  dataTransferHasImageDrag,
   dispatchDesktopNotification,
+  extractDroppedImageFiles,
+  formatPastedImagePathsForTerminal,
   formatTerminalShortcut,
   isDesktopNotificationSupported,
   isLocalhostHostname,
   openSafeExternalUrl,
+  uploadTerminalPasteImage,
   type ExtractedTerminalUrl,
 } from './clipboard-links.ts'
 import {
@@ -118,6 +123,7 @@ import {
   TERMINAL_INPUT_COPY,
   applyMobileModifiersToInput,
   consumeOneShotModifiers,
+  dispatchSendBoxText,
   hasActiveMobileModifier,
   syncXtermTextareaMobileLock,
   type MobileBottomPanel,
@@ -746,6 +752,9 @@ export function TerminalViewport({
   const [pageVisible, setPageVisible] = useState<boolean>(() =>
     typeof document === 'undefined' ? true : document.visibilityState === 'visible',
   )
+  const [uploadingImageCount, setUploadingImageCount] = useState(0)
+  const [imageDragOver, setImageDragOver] = useState(false)
+  const imageDragDepthRef = useRef(0)
 
   const mobilePanBus = useMemo(() => createMobileStagePanBus(), [])
   const stageRef = useRef<HTMLDivElement | null>(null)
@@ -825,6 +834,10 @@ export function TerminalViewport({
   urlDrawerOpenRef.current = urlDrawerOpen
   const terminalTitleRef = useRef(terminal.title)
   terminalTitleRef.current = terminal.title
+  const terminalIdRef = useRef(terminal.id)
+  terminalIdRef.current = terminal.id
+  const terminalPresetIdRef = useRef(terminal.presetId)
+  terminalPresetIdRef.current = terminal.presetId
   const fontSizeRef = useRef(fontSize)
   fontSizeRef.current = fontSize
   const effectiveTerminalThemeRef = useRef<'light' | 'dark'>(effectiveTerminalTheme)
@@ -856,6 +869,110 @@ export function TerminalViewport({
       }
     }
   }, [])
+
+  const handlePasteImagesRef = useRef<(files: readonly File[]) => void>(() => {})
+  const uploadTerminalImages = useCallback(
+    async (files: readonly File[]): Promise<string[]> => {
+      const targetTerminalId = terminalIdRef.current
+      if (files.length === 0 || targetTerminalId === '') return []
+      setUploadingImageCount((prev) => prev + files.length)
+      const uploadedPaths: string[] = []
+      try {
+        for (const file of files) {
+          try {
+            const uploaded = await uploadTerminalPasteImage(
+              (path, init) => ctx.fetchRoute(path, init),
+              targetTerminalId,
+              file,
+            )
+            if (terminalIdRef.current === targetTerminalId) {
+              uploadedPaths.push(uploaded.path)
+            }
+          } catch (err) {
+            const rawMsg = err instanceof Error ? err.message : formatErrorMessage(err)
+            const detail =
+              rawMsg === 'image_too_large' ? tRef.current(TERMINAL_COPY.imageUploadTooLarge) : rawMsg
+            ctx.notify(`${tRef.current(TERMINAL_COPY.imageUploadFailed)}: ${detail}`, 'error')
+          } finally {
+            setUploadingImageCount((prev) => Math.max(0, prev - 1))
+          }
+        }
+      } catch {
+        // Per-file failures already notified above.
+      }
+      return uploadedPaths
+    },
+    [ctx],
+  )
+
+  const handlePasteImagesToTerminal = useCallback(
+    async (files: readonly File[]): Promise<void> => {
+      if (wsClientRef.current?.isInputLocked) return
+      const targetTerminalId = terminalIdRef.current
+      const paths = await uploadTerminalImages(files)
+      if (paths.length === 0 || terminalIdRef.current !== targetTerminalId) return
+      const formatted = formatPastedImagePathsForTerminal(paths)
+      if (formatted.length === 0) return
+      await dispatchSendBoxText({
+        term: managerRef.current?.getTerminal() ?? null,
+        text: formatted,
+        submit: false,
+        sendSequence: (seq) => {
+          wsClientRef.current?.sendData(seq)
+        },
+      })
+    },
+    [uploadTerminalImages],
+  )
+  handlePasteImagesRef.current = (files) => {
+    void handlePasteImagesToTerminal(files)
+  }
+
+  const handleCanvasDragEnter = useCallback(
+    (e: ReactDragEvent<HTMLDivElement>): void => {
+      if (wsClientRef.current?.isInputLocked) return
+      if (!dataTransferHasImageDrag(e.dataTransfer)) return
+      e.preventDefault()
+      imageDragDepthRef.current += 1
+      setImageDragOver(true)
+    },
+    [],
+  )
+
+  const handleCanvasDragOver = useCallback(
+    (e: ReactDragEvent<HTMLDivElement>): void => {
+      if (wsClientRef.current?.isInputLocked) return
+      if (!dataTransferHasImageDrag(e.dataTransfer)) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'copy'
+      if (!imageDragOver) setImageDragOver(true)
+    },
+    [imageDragOver],
+  )
+
+  const handleCanvasDragLeave = useCallback((): void => {
+    if (imageDragDepthRef.current > 0) {
+      imageDragDepthRef.current -= 1
+    }
+    if (imageDragDepthRef.current <= 0) {
+      imageDragDepthRef.current = 0
+      setImageDragOver(false)
+    }
+  }, [])
+
+  const handleCanvasDrop = useCallback(
+    (e: ReactDragEvent<HTMLDivElement>): void => {
+      imageDragDepthRef.current = 0
+      setImageDragOver(false)
+      if (wsClientRef.current?.isInputLocked) return
+      const images = extractDroppedImageFiles(e.dataTransfer)
+      if (images.length === 0) return
+      e.preventDefault()
+      e.stopPropagation()
+      void handlePasteImagesToTerminal(images)
+    },
+    [handlePasteImagesToTerminal],
+  )
 
   const isViewportVisible = active && pageVisible
   const isViewportVisibleRef = useRef(isViewportVisible)
@@ -1153,6 +1270,13 @@ export function TerminalViewport({
       },
       onClipboardCopy: () => {
         flashCopiedNotice()
+      },
+      onPasteImages: (files) => {
+        handlePasteImagesRef.current(files)
+      },
+      isAgentTerminal: () => terminalPresetIdRef.current !== 'shell',
+      onAgentCtrlVInsecureHint: () => {
+        ctx.notify(tRef.current(TERMINAL_COPY.pasteAgentCtrlVInsecureHint), 'warning')
       },
       onPasteError: (reason) => {
         if (reason === 'insecure') {
@@ -2021,8 +2145,12 @@ export function TerminalViewport({
       {/* Edge-to-edge xterm canvas + zero-footprint floating overlays */}
       <div
         ref={canvasHostRef}
-        className="term-canvas-host"
+        className={`term-canvas-host${imageDragOver ? ' term-canvas-host--drag-over' : ''}`}
         data-activity-scroll="manual"
+        onDragEnter={handleCanvasDragEnter}
+        onDragOver={handleCanvasDragOver}
+        onDragLeave={handleCanvasDragLeave}
+        onDrop={handleCanvasDrop}
         onPointerDown={(e) => {
           blurMobileSendBoxIfFocused(e.target)
         }}
@@ -2121,8 +2249,30 @@ export function TerminalViewport({
           </div>
         ) : null}
 
+        {/* Floating Top-Right Image Upload Status Pill (zero layout shift) */}
+        {uploadingImageCount > 0 ? (
+          <div
+            className={`term-copied-pill${searchOpen ? ' term-copied-pill--below-search' : ''}`}
+            role="status"
+            data-testid="terminal-image-uploading-indicator"
+          >
+            <HelmxIcon name="loader" size={12} className="term-shortcut-running-spin" />
+            <span>{t(TERMINAL_COPY.imageUploading)}</span>
+          </div>
+        ) : null}
+
+        {/* Floating Drag-and-Drop Image Target Overlay */}
+        {imageDragOver && !selectMode ? (
+          <div className="term-image-drop-overlay" data-testid="terminal-image-drop-overlay">
+            <div className="term-image-drop-pill">
+              <HelmxIcon name="upload" size={14} />
+              <span>{t(TERMINAL_COPY.imageDropHint)}</span>
+            </div>
+          </div>
+        ) : null}
+
         {/* Floating Top-Right Touch-Selection Hint Pill (non-interactive) */}
-        {touchSelecting ? (
+        {touchSelecting && uploadingImageCount === 0 ? (
           <div
             className={`term-copied-pill${searchOpen ? ' term-copied-pill--below-search' : ''}`}
             role="status"
@@ -2134,7 +2284,7 @@ export function TerminalViewport({
         ) : null}
 
         {/* Floating Top-Right Subtle Copied Pill (1.5s auto-fade, zero layout shift) */}
-        {copiedNotice && !touchSelecting ? (
+        {copiedNotice && !touchSelecting && uploadingImageCount === 0 ? (
           <div
             className={`term-copied-pill${searchOpen ? ' term-copied-pill--below-search' : ''}`}
             role="status"
@@ -2247,6 +2397,7 @@ export function TerminalViewport({
             }}
             autoFocus
             pendingInsert={pendingSendBoxInsert}
+            onUploadImages={uploadTerminalImages}
           />
         ) : null}
 
@@ -2280,6 +2431,7 @@ export function TerminalViewport({
         onOpenSelectMode={handleOpenSelectMode}
         onOpenToolbarManager={onOpenToolbarManager}
         onOpenKeybindingManager={onOpenShortcutsManager}
+        onUploadImages={uploadTerminalImages}
       />
 
       {/* Right-side URL Extractor DetailDrawer */}
