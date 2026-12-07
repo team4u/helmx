@@ -106,6 +106,8 @@ export interface SendBoxProps {
   pendingInsert?: { seq: number; text: string } | null
   /** Uploads pasted/dropped/selected images and returns target-node paths to insert at caret. */
   onUploadImages?: (files: readonly File[]) => Promise<readonly string[]>
+  /** Invoked when the user attempts to submit while `disabled` is true (e.g. to reveal a silent reconnect pill). */
+  onBlockedAttempt?: () => void
 }
 
 const DEFAULT_MENTION_DEBOUNCE_MS = 120
@@ -170,6 +172,7 @@ export function SendBox({
   onClearModifiers,
   pendingInsert,
   onUploadImages,
+  onBlockedAttempt,
 }: SendBoxProps): ReactNode {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
@@ -413,7 +416,11 @@ export function SendBox({
 
   const executeDispatch = useCallback(
     async (submit: boolean, confirmMultiLine = false): Promise<void> => {
-      if (disabled || sending || text.length === 0) return
+      if (disabled) {
+        if (text.length > 0) onBlockedAttempt?.()
+        return
+      }
+      if (sending || text.length === 0) return
       setSending(true)
       try {
         const result = await dispatchSendBoxText({
@@ -444,7 +451,7 @@ export function SendBox({
         setSending(false)
       }
     },
-    [disabled, sending, text, getXterm, onSendSequence, setHistory],
+    [disabled, sending, text, getXterm, onSendSequence, setHistory, onBlockedAttempt],
   )
 
   const insertUploadedImagePaths = useCallback(
@@ -877,7 +884,7 @@ export function SendBox({
               ref={textareaRef}
               rows={1}
               value={text}
-              disabled={disabled}
+              disabled={disabled && hasActiveMods}
               onChange={handleChange}
               onKeyDown={handleKeyDown}
               onBeforeInput={handleBeforeInput}
@@ -897,7 +904,7 @@ export function SendBox({
               enterKeyHint="send"
               aria-label={t(TERMINAL_INPUT_COPY.sendBoxTitle)}
               placeholder={
-                disabled
+                disabled && hasActiveMods
                   ? t(TERMINAL_INPUT_COPY.sendBoxPlaceholderDisabled)
                   : t(TERMINAL_INPUT_COPY.sendBoxPlaceholder)
               }

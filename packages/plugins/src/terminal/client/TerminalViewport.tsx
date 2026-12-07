@@ -32,7 +32,6 @@ import {
 import type { ContextReference } from '@helmx/protocol/browser'
 import {
   Button,
-  Callout,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -138,6 +137,9 @@ import { DesktopMacroStrip } from './ShortcutDrawers.tsx'
 import { UrlExtractorDrawer } from './UrlExtractorDrawer.tsx'
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
+
+export const DEFAULT_RECONNECT_GRACE_MS = 1_500
+const RECONNECT_STALLED_ATTEMPTS = 3
 
 export interface TerminalViewportUiState {
   desktopSendBoxOpen: boolean
@@ -630,6 +632,8 @@ export interface TerminalViewportProps {
   onViewportStateChange?: (state: TerminalViewportUiState) => void
   onRuntimeUpdate?: (detail: TerminalRuntimeDetail) => void
   onRestart?: () => void
+  /** Silent grace period in ms before transient connecting/reconnecting pill appears (defaults to 1500; 0 shows immediately). */
+  reconnectGraceMs?: number
   /** Injectable test overrides for WS client & xterm constructors. */
   wsOptionsOverride?: Partial<TerminalWsClientOptions>
   xtermCtors?: XtermAddonConstructors
@@ -652,6 +656,7 @@ export function TerminalViewport({
   onViewportStateChange,
   onRuntimeUpdate,
   onRestart,
+  reconnectGraceMs = DEFAULT_RECONNECT_GRACE_MS,
   wsOptionsOverride,
   xtermCtors,
 }: TerminalViewportProps): ReactNode {
@@ -724,6 +729,9 @@ export function TerminalViewport({
 
   const [connectionPhase, setConnectionPhase] = useState<TerminalConnectionPhase>('connecting')
   const [statusReason, setStatusReason] = useState<string | undefined>(undefined)
+  const [reconnectFailures, setReconnectFailures] = useState(0)
+  const [transientGraceElapsed, setTransientGraceElapsed] = useState(false)
+  const [exitedDismissedGen, setExitedDismissedGen] = useState<number | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false)
@@ -858,6 +866,18 @@ export function TerminalViewport({
       : keybarVisibility === 'hide'
         ? false
         : detectMobileKeybarDefault()
+
+  const revealTransientStatusNow = useCallback((): void => {
+    setTransientGraceElapsed(true)
+  }, [])
+  const revealTransientStatusNowRef = useRef(revealTransientStatusNow)
+  revealTransientStatusNowRef.current = revealTransientStatusNow
+
+  useEffect(() => {
+    if (terminal.processState !== 'exited' && exitedDismissedGen !== null) {
+      setExitedDismissedGen(null)
+    }
+  }, [terminal.processState, exitedDismissedGen])
 
   const flashCopiedNotice = useCallback((): void => {
     setCopiedNotice(true)
@@ -1181,11 +1201,16 @@ export function TerminalViewport({
       terminalId: terminal.id,
       ctx,
       getInitialSize: () => managerRef.current?.getFittedSize() ?? null,
+      isActive: () => activeRef.current,
       ...wsOptionsOverride,
       onPhaseChange: (phase, reason) => {
         setConnectionPhase(phase)
         setStatusReason(reason)
         wsOptionsOverride?.onPhaseChange?.(phase, reason)
+      },
+      onReconnectAttempt: (attempt) => {
+        setReconnectFailures(attempt)
+        wsOptionsOverride?.onReconnectAttempt?.(attempt)
       },
       onReset: (frame) => {
         managerRef.current?.applyReset(frame)
@@ -1238,8 +1263,14 @@ export function TerminalViewport({
       defaultNotificationTitle: tRef.current(TERMINAL_COPY.notificationBellTitle),
       ctors: xtermCtors,
       onData: (data) => {
-        if (wsClient.isInputLocked) return
         const isSynthetic = syntheticDispatchDepthRef.current > 0
+        if (wsClient.isInputLocked) {
+          const probe = stripTerminalQueryResponses(data)
+          if (!isSynthetic && probe.length > 0 && !isNonKeyboardTerminalData(probe)) {
+            revealTransientStatusNowRef.current()
+          }
+          return
+        }
         let finalData = data
         if (
           !isSynthetic &&
@@ -1427,6 +1458,9 @@ export function TerminalViewport({
   // Cleanup calls `setActive(false)` so `<Activity mode="hidden">` deactivates immediately without interfering with `dispose()`.
   useIsomorphicLayoutEffect(() => {
     managerRef.current?.setActive(active)
+    if (active) {
+      wsClientRef.current?.notifyActive()
+    }
     return () => {
       managerRef.current?.setActive(false)
     }
@@ -1959,12 +1993,18 @@ export function TerminalViewport({
     (seq: string): void => {
       const cleaned = stripTerminalQueryResponses(seq)
       if (cleaned.length === 0) return
+      if (wsClientRef.current?.isInputLocked) {
+        if (!isNonKeyboardTerminalData(cleaned)) {
+          revealTransientStatusNow()
+        }
+        return
+      }
       if (!isNonKeyboardTerminalData(cleaned)) {
         mobilePanBus.resetToCursor(resolvePanResetModeForInput(cleaned))
       }
       wsClientRef.current?.sendData(cleaned)
     },
-    [mobilePanBus],
+    [mobilePanBus, revealTransientStatusNow],
   )
 
   // Bind imperative controller handle & notify parent header of state updates.
@@ -2064,14 +2104,149 @@ export function TerminalViewport({
 
   const getXterm = useCallback(() => managerRef.current?.getTerminal() ?? null, [])
 
+  const isNodeRestarting =
+    connectionPhase === 'reconnecting' && statusReason === 'node_restarting'
+
+  const isTerminalConnError =
+    connectionPhase === 'error' || connectionPhase === 'closed'
+
   const inputLocked =
     connectionPhase === 'reconnecting' ||
     connectionPhase === 'connecting' ||
     connectionPhase === 'authenticating' ||
+    isTerminalConnError ||
     terminal.processState === 'offline'
 
-  const isNodeRestarting =
-    connectionPhase === 'reconnecting' && statusReason === 'node_restarting'
+  const isGraceGatedTransientState =
+    !isNodeRestarting &&
+    !isTerminalConnError &&
+    terminal.processState !== 'offline' &&
+    (connectionPhase === 'connecting' ||
+      connectionPhase === 'authenticating' ||
+      connectionPhase === 'reconnecting')
+
+  useEffect(() => {
+    if (!isGraceGatedTransientState) {
+      setTransientGraceElapsed(false)
+      return
+    }
+    if (reconnectGraceMs <= 0) {
+      setTransientGraceElapsed(true)
+      return
+    }
+    const timer = setTimeout(() => {
+      setTransientGraceElapsed(true)
+    }, reconnectGraceMs)
+    return () => {
+      clearTimeout(timer)
+    }
+  }, [isGraceGatedTransientState, reconnectGraceMs])
+
+  const isSilentGraceActive = isGraceGatedTransientState && !transientGraceElapsed
+  const controlsDisabled = inputLocked && !isSilentGraceActive
+
+  const statusPill = useMemo((): {
+    testId: string
+    kind: 'offline' | 'node-restarting' | 'error' | 'connecting' | 'reconnecting' | 'exited'
+    tone: 'neutral' | 'warn' | 'err'
+    indicator: 'spinner' | 'dot'
+    label: string
+    tooltip?: string
+    action: 'reconnect' | 'restart' | null
+    dismissible?: boolean
+  } | null => {
+    if (terminal.processState === 'offline') {
+      return {
+        testId: 'terminal-offline-banner',
+        kind: 'offline',
+        tone: 'warn',
+        indicator: 'dot',
+        label: t(TERMINAL_COPY.offlineBanner),
+        action: null,
+      }
+    }
+    if (isNodeRestarting) {
+      return {
+        testId: 'terminal-reconnecting-banner',
+        kind: 'node-restarting',
+        tone: 'warn',
+        indicator: 'spinner',
+        label: t(TERMINAL_COPY.nodeRestartingBanner),
+        action: 'reconnect',
+      }
+    }
+    if (isTerminalConnError) {
+      return {
+        testId: 'terminal-error-banner',
+        kind: 'error',
+        tone: 'err',
+        indicator: 'dot',
+        label: t(TERMINAL_COPY.connectionErrorBanner),
+        ...(statusReason ? { tooltip: statusReason } : {}),
+        action: 'reconnect',
+      }
+    }
+    if (isGraceGatedTransientState && transientGraceElapsed) {
+      const isInitialAttach =
+        reconnectFailures === 0 &&
+        (connectionPhase === 'connecting' ||
+          connectionPhase === 'authenticating' ||
+          statusReason === 'attaching')
+      if (isInitialAttach) {
+        return {
+          testId: 'terminal-connecting-banner',
+          kind: 'connecting',
+          tone: 'neutral',
+          indicator: 'spinner',
+          label: t(TERMINAL_COPY.connectingBanner),
+          action: null,
+        }
+      }
+      const stalled = reconnectFailures >= RECONNECT_STALLED_ATTEMPTS
+      return {
+        testId: 'terminal-reconnecting-banner',
+        kind: 'reconnecting',
+        tone: stalled ? 'warn' : 'neutral',
+        indicator: stalled ? 'dot' : 'spinner',
+        label: stalled
+          ? t(TERMINAL_COPY.reconnectStalledBanner)
+          : t(TERMINAL_COPY.reconnectingBanner),
+        action: 'reconnect',
+      }
+    }
+    if (terminal.processState === 'exited' && exitedDismissedGen !== terminal.generation) {
+      return {
+        testId: 'terminal-exited-banner',
+        kind: 'exited',
+        tone: 'neutral',
+        indicator: 'dot',
+        label: `${t(TERMINAL_COPY.exitedBanner)}${
+          terminal.exitCode !== undefined && terminal.exitCode !== null
+            ? ` (exit ${terminal.exitCode})`
+            : ''
+        }`,
+        action: onRestart ? 'restart' : null,
+        dismissible: true,
+      }
+    }
+    return null
+  }, [
+    terminal.processState,
+    terminal.exitCode,
+    terminal.generation,
+    isNodeRestarting,
+    isTerminalConnError,
+    isGraceGatedTransientState,
+    transientGraceElapsed,
+    reconnectFailures,
+    connectionPhase,
+    statusReason,
+    exitedDismissedGen,
+    onRestart,
+    t,
+  ])
+
+  const shiftRightStatusPills = searchOpen || statusPill !== null
 
   const searchCountLabel = useMemo(() => {
     if (searchQuery === '') return ''
@@ -2094,52 +2269,10 @@ export function TerminalViewport({
       data-canvas-theme={effectiveTerminalTheme}
       data-input-locked={inputLocked ? 'true' : 'false'}
     >
-      {/* Honest status banners (node restarting / reconnecting / offline / exited) */}
-      {connectionPhase === 'reconnecting' ? (
-        <div className="term-banner-wrap" data-testid="terminal-reconnecting-banner">
-          <Callout tone="warn">
-            <div className="term-banner-row">
-              <span>
-                {isNodeRestarting
-                  ? t(TERMINAL_COPY.nodeRestartingBanner)
-                  : t(TERMINAL_COPY.reconnectingBanner)}
-              </span>
-              <Button variant="secondary" size="xs" icon="refresh-cw" onClick={handleReconnectNow}>
-                {t(TERMINAL_COPY.reconnectNow)}
-              </Button>
-            </div>
-          </Callout>
-        </div>
-      ) : terminal.processState === 'offline' ? (
-        <div className="term-banner-wrap" data-testid="terminal-offline-banner">
-          <Callout tone="warn">
-            <span>{t(TERMINAL_COPY.offlineBanner)}</span>
-          </Callout>
-        </div>
-      ) : terminal.processState === 'exited' ? (
-        <div className="term-banner-wrap" data-testid="terminal-exited-banner">
-          <Callout tone="info">
-            <div className="term-banner-row">
-              <span>
-                {t(TERMINAL_COPY.exitedBanner)}
-                {terminal.exitCode !== undefined && terminal.exitCode !== null
-                  ? ` (exit ${terminal.exitCode})`
-                  : ''}
-              </span>
-              {onRestart ? (
-                <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onRestart}>
-                  {t(TERMINAL_COPY.restart)}
-                </Button>
-              ) : null}
-            </div>
-          </Callout>
-        </div>
-      ) : null}
-
       {/* Non-occluding single-row horizontal DesktopMacroStrip when pinned */}
       {shortcutsPinned ? (
         <DesktopMacroStrip
-          disabled={inputLocked}
+          disabled={controlsDisabled}
           activePresetId={terminal.presetId}
           preferencesOverride={preferences}
           onSendSequence={handleSendMobileSequence}
@@ -2177,6 +2310,67 @@ export function TerminalViewport({
             }
           }}
         />
+
+        {/* Zero-reflow Floating Top-Center Status Pill (grace-gated for transient reconnects) */}
+        {statusPill !== null && !selectMode ? (
+          <div
+            className={`term-status-pill${statusPill.tone !== 'neutral' ? ` term-status-pill--${statusPill.tone}` : ''}${statusPill.action === null && !statusPill.dismissible ? ' term-status-pill--text-only' : ''}${searchOpen ? ' term-status-pill--below-search' : ''}`}
+            role="status"
+            aria-live="polite"
+            title={statusPill.tooltip}
+            data-testid={statusPill.testId}
+            data-status-pill={statusPill.kind}
+          >
+            {statusPill.indicator === 'spinner' ? (
+              <HelmxIcon
+                name="loader"
+                size={12}
+                className="term-status-pill-icon term-shortcut-running-spin"
+              />
+            ) : (
+              <span className="term-status-pill-dot" aria-hidden="true" />
+            )}
+            <span className="term-status-pill-text">{statusPill.label}</span>
+            {statusPill.action !== null || statusPill.dismissible ? (
+              <div className="term-status-pill-actions">
+                {statusPill.action === 'reconnect' ? (
+                  <Button
+                    variant="inline"
+                    size="xs"
+                    icon="refresh-cw"
+                    onPointerDown={(e) => e.preventDefault()}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={handleReconnectNow}
+                  >
+                    {t(TERMINAL_COPY.reconnectNow)}
+                  </Button>
+                ) : statusPill.action === 'restart' && onRestart ? (
+                  <Button
+                    variant="inline"
+                    size="xs"
+                    icon="rotate-cw"
+                    onPointerDown={(e) => e.preventDefault()}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={onRestart}
+                  >
+                    {t(TERMINAL_COPY.restart)}
+                  </Button>
+                ) : null}
+                {statusPill.dismissible ? (
+                  <IconButton
+                    variant="ghost"
+                    size="xs"
+                    icon="x"
+                    label={t(TERMINAL_COPY.dismissStatusPill)}
+                    onPointerDown={(e) => e.preventDefault()}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setExitedDismissedGen(terminal.generation)}
+                  />
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         {/* Floating Top-Right Search Pill (0px height when closed) */}
         {searchOpen ? (
@@ -2259,7 +2453,7 @@ export function TerminalViewport({
         {/* Floating Top-Right Image Upload Status Pill (zero layout shift) */}
         {uploadingImageCount > 0 ? (
           <div
-            className={`term-copied-pill${searchOpen ? ' term-copied-pill--below-search' : ''}`}
+            className={`term-copied-pill${shiftRightStatusPills ? ' term-copied-pill--below-search' : ''}`}
             role="status"
             data-testid="terminal-image-uploading-indicator"
           >
@@ -2281,7 +2475,7 @@ export function TerminalViewport({
         {/* Floating Top-Right Touch-Selection Hint Pill (non-interactive) */}
         {touchSelecting && uploadingImageCount === 0 ? (
           <div
-            className={`term-copied-pill${searchOpen ? ' term-copied-pill--below-search' : ''}`}
+            className={`term-copied-pill${shiftRightStatusPills ? ' term-copied-pill--below-search' : ''}`}
             role="status"
             data-testid="terminal-touch-selecting-indicator"
           >
@@ -2293,7 +2487,7 @@ export function TerminalViewport({
         {/* Floating Top-Right Subtle Copied Pill (1.5s auto-fade, zero layout shift) */}
         {copiedNotice && !touchSelecting && uploadingImageCount === 0 ? (
           <div
-            className={`term-copied-pill${searchOpen ? ' term-copied-pill--below-search' : ''}`}
+            className={`term-copied-pill${shiftRightStatusPills ? ' term-copied-pill--below-search' : ''}`}
             role="status"
             data-testid="terminal-copied-indicator"
           >
@@ -2394,6 +2588,7 @@ export function TerminalViewport({
             mode="desktop"
             terminalId={terminal.id}
             disabled={inputLocked}
+            onBlockedAttempt={revealTransientStatusNow}
             getXterm={getXterm}
             onSendSequence={handleSendMobileSequence}
             onClose={() => {
@@ -2424,7 +2619,9 @@ export function TerminalViewport({
 
       {/* tern-style flex-wrap mobile keybar, shortcut deck, SendBox & virtual keyboard */}
       <MobileControls
-        disabled={inputLocked}
+        disabled={controlsDisabled}
+        sendDisabled={inputLocked}
+        onBlockedAttempt={revealTransientStatusNow}
         visibility={keybarVisibility}
         terminalId={terminal.id}
         activePresetId={terminal.presetId}

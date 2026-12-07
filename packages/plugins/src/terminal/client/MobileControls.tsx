@@ -204,6 +204,10 @@ export function MobileShortcutDeck({
 
 export interface MobileControlsProps {
   disabled?: boolean
+  /** Protocol-level send lock for SendBox submit/attach actions (defaults to `disabled`). */
+  sendDisabled?: boolean
+  /** Invoked when the user attempts to submit SendBox while `sendDisabled` is true. */
+  onBlockedAttempt?: () => void
   /** Responsive visibility override (`auto` hides on fine-pointer desktop, `show` forces visible, `hide` hides). */
   visibility?: KeybarVisibilityOverride
   onSendSequence: (sequence: string) => void
@@ -240,6 +244,8 @@ const REPEAT_CANCEL_PX = 12
 
 export function MobileControls({
   disabled = false,
+  sendDisabled,
+  onBlockedAttempt,
   visibility = 'auto',
   onSendSequence,
   onOpenSelectMode,
@@ -589,7 +595,8 @@ export function MobileControls({
         <SendBox
           mode="mobile"
           terminalId={terminalId}
-          disabled={disabled}
+          disabled={sendDisabled ?? disabled}
+          onBlockedAttempt={onBlockedAttempt}
           getXterm={getXterm}
           onSendSequence={onSendSequence}
           activeModifiers={effectiveModifiers}

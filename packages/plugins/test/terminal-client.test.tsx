@@ -1244,15 +1244,26 @@ describe('builtin:terminal client frontend', () => {
       // Zero Emoji anywhere in rendered text
       assert.equal(EMOJI_RE.test(mounted.container.textContent ?? ''), false)
 
-      // Node restarting banner locks input & provides Reconnect now
+      // Node restarting pill locks input immediately, mounts inside `.term-canvas-host` (zero `.term-banner-wrap`),
+      // and clicking Retry sends `{ type: 'reconnect' }` on the healthy WS without tearing it down.
       await act(async () => {
         ws.emitJson({ type: 'status', phase: 'reconnecting', reason: 'node_restarting' })
       })
+      assert.ok(mounted.container.querySelector('.term-banner-wrap') === null)
       const banner = mounted.container.querySelector('[data-testid="terminal-reconnecting-banner"]')
       assert.ok(banner !== null)
-      assert.ok((banner.textContent ?? '').includes('节点正在重启/升级'))
+      assert.ok(banner.classList.contains('term-status-pill'))
+      assert.ok(mounted.container.querySelector('.term-canvas-host')?.contains(banner) === true)
+      assert.ok((banner.textContent ?? '').includes('节点重启中，进程保持运行'))
       const vp = mounted.container.querySelector('[data-testid="terminal-viewport"]')
       assert.equal(vp?.getAttribute('data-input-locked'), 'true')
+      const retryBtn = banner.querySelector('button') as HTMLButtonElement | null
+      assert.ok(retryBtn !== null)
+      await act(async () => {
+        retryBtn.click()
+      })
+      assert.equal(sockets.length, 1, 'Retry on live WS with server status=reconnecting must not tear down healthy WS')
+      assert.ok(ws.sent.some((m) => m === JSON.stringify({ type: 'reconnect' })))
 
       // Unlock back to ready
       await act(async () => {
@@ -7035,7 +7046,7 @@ describe('builtin:terminal client frontend', () => {
         await mountedWb.unmount()
       }
 
-      // 5. Mobile viewport stays completely unfocused and defaults independently to 13px
+      // 5. Mobile viewport stays completely unfocused and defaults independently to 14px (unaffected by PC persisted 13px)
       mobileViewport = true
       const mobXterm = createFakeXtermCtors()
       const mountedMob = await mountInHost(
@@ -7056,8 +7067,8 @@ describe('builtin:terminal client frontend', () => {
         )
         assert.equal(
           mobXterm.tracker.terminals[0]!.options['fontSize'],
-          13,
-          'mobile terminal must keep its independent 13px default',
+          14,
+          'mobile terminal must keep its independent 14px default even when PC persisted 13px',
         )
       } finally {
         await mountedMob.unmount()
@@ -7280,6 +7291,326 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(
         textarea.value,
         'check this /home/u/.helmx/paste-images/term_sb_img/paste-1.png ',
+      )
+    } finally {
+      await mounted.unmount()
+    }
+  })
+
+  test('TerminalWsClient wakes from long mobile backoff on visibility/online/pageshow, guards burst in-flight connects, defers hidden KeepAlive wake, and fast-probes half-open sockets', TIMEOUT, async () => {
+    const activeSockets: FakeWebSocket[] = []
+    let activeTicketCalls = 0
+    let pendingTicketGate: Promise<void> | null = null
+
+    const origVisibilityDesc = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    let visibilityValue: DocumentVisibilityState = 'visible'
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityValue,
+    })
+
+    const activeClient = new TerminalWsClient({
+      terminalId: 'term-wake-active',
+      isActive: () => true,
+      requestTicket: async () => {
+        activeTicketCalls += 1
+        if (pendingTicketGate !== null) {
+          await pendingTicketGate
+        }
+        return `tkt-active-${activeTicketCalls}`
+      },
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url)
+        activeSockets.push(ws)
+        return ws
+      },
+      reconnectDelaysMs: [15_000],
+      heartbeatIntervalMs: 0,
+      heartbeatTimeoutMs: 5_000,
+      wakeHeartbeatTimeoutMs: 30,
+      visibilityProbeIdleMs: 10,
+    })
+
+    let hiddenActive = false
+    const hiddenSockets: FakeWebSocket[] = []
+    const hiddenClient = new TerminalWsClient({
+      terminalId: 'term-wake-hidden',
+      isActive: () => hiddenActive,
+      backgroundWakeDelayMs: 120,
+      requestTicket: async () => 'tkt-hidden',
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url)
+        hiddenSockets.push(ws)
+        return ws
+      },
+      reconnectDelaysMs: [15_000],
+      heartbeatIntervalMs: 0,
+    })
+
+    try {
+      activeClient.connect()
+      hiddenClient.connect()
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal(activeSockets.length, 1)
+      assert.equal(hiddenSockets.length, 1)
+      activeSockets[0]!.emitOpen()
+      activeSockets[0]!.emitJson({ type: 'ok' })
+      hiddenSockets[0]!.emitOpen()
+      hiddenSockets[0]!.emitJson({ type: 'ok' })
+
+      // Simulate mobile browser backgrounding -> OS drops both WS sockets into 15s backoff
+      visibilityValue = 'hidden'
+      document.dispatchEvent(new Event('visibilitychange'))
+      activeSockets[0]!.emitClose(1006, 'os_suspend')
+      hiddenSockets[0]!.emitClose(1006, 'os_suspend')
+      assert.equal(activeClient.currentPhase, 'reconnecting')
+      assert.equal(activeClient.reconnectFailures, 1)
+      assert.equal(hiddenClient.currentPhase, 'reconnecting')
+
+      // Hold the wake ticket POST mid-flight while visibilitychange + pageshow + online fire in a burst
+      let releaseTicket!: () => void
+      pendingTicketGate = new Promise<void>((resolve) => {
+        releaseTicket = resolve
+      })
+
+      visibilityValue = 'visible'
+      document.dispatchEvent(new Event('visibilitychange'))
+      window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+      window.dispatchEvent(new Event('online'))
+
+      assert.equal(activeTicketCalls, 2, 'burst wake events must reuse the in-flight connect without self-aborting')
+      pendingTicketGate = null
+      releaseTicket()
+
+      await new Promise((r) => setTimeout(r, 15))
+      // Active client connected immediately at 0ms without waiting 15s!
+      assert.equal(activeSockets.length, 2)
+      assert.equal(activeClient.reconnectFailures, 0)
+
+      // Hidden KeepAlive client deferred its wake (still 1 socket at 15ms), then flushes immediately on notifyActive()
+      assert.equal(hiddenSockets.length, 1, 'hidden KeepAlive terminal must defer wake to avoid thundering herd')
+      hiddenActive = true
+      hiddenClient.notifyActive()
+      await new Promise((r) => setTimeout(r, 15))
+      assert.equal(hiddenSockets.length, 2, 'switching to hidden tab flushes deferred wake immediately')
+
+      // Authenticate activeSockets[1], wait past 10ms idle threshold, and trigger wake probe on half-open dead socket:
+      // wakeHeartbeatTimeoutMs (30ms) detaches and reconnects without waiting 5000ms heartbeatTimeoutMs!
+      activeSockets[1]!.emitOpen()
+      activeSockets[1]!.emitJson({ type: 'ok' })
+      await new Promise((r) => setTimeout(r, 20))
+      window.dispatchEvent(new Event('online'))
+      assert.ok(activeSockets[1]!.sent.some((m) => m === JSON.stringify({ type: 'ping' })))
+      await new Promise((r) => setTimeout(r, 55))
+      assert.equal(activeSockets.length, 3, 'unanswered wake probe must detach half-open socket within wakeHeartbeatTimeoutMs')
+    } finally {
+      activeClient.dispose()
+      hiddenClient.dispose()
+      if (origVisibilityDesc) {
+        Object.defineProperty(document, 'visibilityState', origVisibilityDesc)
+      } else {
+        delete (document as unknown as Record<string, unknown>)['visibilityState']
+      }
+    }
+  })
+
+  test('TerminalViewport hides transient reconnect pill within grace window, reveals immediately on blocked input, preserves SendBox textarea focus, escalates after 3 failures, and dismisses exited pill', TIMEOUT, async () => {
+    const sockets: FakeWebSocket[] = []
+    const { ctors, tracker } = createFakeXtermCtors()
+    const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
+
+    const makeTerminal = (overrides: Record<string, unknown> = {}) => ({
+      id: 'term-pill-1',
+      nodeId: 'local',
+      cwd: '/workspace/app',
+      title: 'shell @ app',
+      presetId: 'shell',
+      generation: 1,
+      createdAt: 1000,
+      desiredState: 'open' as const,
+      processState: 'running' as const,
+      agentSignal: {
+        kind: 'unknown' as const,
+        source: 'none' as const,
+        confidence: 'low' as const,
+        updatedAt: 1000,
+      },
+      unreadAttention: false,
+      attachedClients: 1,
+      nodeOnline: true,
+      ...overrides,
+    })
+
+    let restartCount = 0
+    const controllerRef = React.createRef<TerminalViewportController>()
+    const wsOptions = {
+      requestTicket: async () => 'tkt-pill',
+      webSocketFactory: (url: string) => {
+        const ws = new FakeWebSocket(url)
+        sockets.push(ws)
+        return ws
+      },
+      reconnectDelaysMs: [25, 25, 200],
+    }
+
+    const mounted = await mountInHost(
+      React.createElement(TerminalViewport, {
+        terminal: makeTerminal(),
+        active: true,
+        reconnectGraceMs: 120,
+        controllerRef,
+        onRestart: () => {
+          restartCount += 1
+        },
+        wsOptionsOverride: wsOptions,
+        xtermCtors: ctors,
+      }),
+      harness,
+    )
+
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+      const ws1 = sockets[0]!
+      await act(async () => {
+        ws1.emitOpen()
+        ws1.emitJson({ type: 'ok' })
+      })
+
+      // Open desktop SendBox, focus textarea, and draft text before simulating a transient mobile-style disconnect
+      await act(async () => {
+        controllerRef.current?.toggleSendBox()
+      })
+      const textarea = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      const sendBtn = mounted.container.querySelector<HTMLButtonElement>(
+        '.term-sendbox-split-main',
+      )
+      assert.ok(textarea !== null && sendBtn !== null)
+      await act(async () => {
+        textarea.focus()
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+        setter?.call(textarea, 'echo pasted-from-clipboard')
+        textarea.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      assert.ok(document.activeElement === textarea)
+
+      // 1. Transient WS drop within 120ms grace window: ZERO pill shown, SendBox textarea stays enabled & focused!
+      await act(async () => {
+        ws1.emitClose(1006, 'transient_drop')
+      })
+      assert.ok(
+        mounted.container.querySelector('[data-testid="terminal-reconnecting-banner"]') === null,
+        'transient disconnect must stay silent during grace window',
+      )
+      assert.equal(textarea.disabled, false, 'SendBox draft textarea must remain editable across reconnect')
+      assert.ok(document.activeElement === textarea, 'SendBox textarea must not lose focus on transient disconnect')
+      assert.equal(sendBtn.disabled, true, 'SendBox submit button stays honestly locked until reconnected')
+
+      // Recover within grace window (< 120ms) -> pill never flashed at all
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 35))
+      })
+      const ws2 = sockets[1]!
+      await act(async () => {
+        ws2.emitOpen()
+        ws2.emitJson({ type: 'ok' })
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-reconnecting-banner"]') === null)
+      assert.equal(sendBtn.disabled, false)
+
+      // 2. Disconnect again, and press a key in xterm BEFORE grace expires -> pill reveals immediately (0ms)!
+      await act(async () => {
+        ws2.emitClose(1006, 'drop_with_typing')
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-reconnecting-banner"]') === null)
+      await act(async () => {
+        tracker.terminals[0]!.emitUserInput('a')
+      })
+      const earlyPill = mounted.container.querySelector('[data-testid="terminal-reconnecting-banner"]')
+      assert.ok(earlyPill !== null, 'blocked user typing must reveal reconnecting pill immediately')
+      assert.equal(earlyPill.classList.contains('term-status-pill--warn'), false, 'initial reconnecting pill uses calm neutral tone')
+      assert.ok((earlyPill.textContent ?? '').includes('正在重连'))
+
+      // 3. Let 2 more reconnect attempts fail (total failures >= 3) -> escalates to subtle `--warn` + search collision offset
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 35))
+      })
+      const ws3 = sockets[2]!
+      await act(async () => {
+        ws3.emitClose(1006, 'fail_2')
+        await new Promise((r) => setTimeout(r, 35))
+      })
+      const ws4 = sockets[3]!
+      await act(async () => {
+        ws4.emitClose(1006, 'fail_3')
+        controllerRef.current?.openSearch()
+      })
+      const stalledPill = mounted.container.querySelector('[data-testid="terminal-reconnecting-banner"]')
+      assert.ok(stalledPill !== null)
+      assert.equal(stalledPill.classList.contains('term-status-pill--warn'), true)
+      assert.equal(stalledPill.classList.contains('term-status-pill--below-search'), true)
+      assert.ok((stalledPill.textContent ?? '').includes('连接中断'))
+
+      // 4. Non-retryable close (4009) renders honest error pill with input locked
+      await act(async () => {
+        controllerRef.current?.closeSearch()
+        await new Promise((r) => setTimeout(r, 210))
+      })
+      const ws5 = sockets[sockets.length - 1]!
+      await act(async () => {
+        ws5.emitClose(4009, 'plugin_stopped')
+      })
+      const errPill = mounted.container.querySelector('[data-testid="terminal-error-banner"]')
+      assert.ok(errPill !== null)
+      assert.equal(errPill.classList.contains('term-status-pill--err'), true)
+      assert.equal(
+        mounted.container.querySelector('[data-testid="terminal-viewport"]')?.getAttribute('data-input-locked'),
+        'true',
+      )
+
+      // 5. Reconnect back to healthy, then transition to `exited` -> floating pill supports Restart & `×` dismiss
+      const retryBtn = errPill.querySelector('button') as HTMLButtonElement | null
+      assert.ok(retryBtn !== null)
+      await act(async () => {
+        retryBtn.click()
+        await new Promise((r) => setTimeout(r, 10))
+      })
+      const ws6 = sockets[sockets.length - 1]!
+      await act(async () => {
+        ws6.emitOpen()
+        ws6.emitJson({ type: 'ok' })
+      })
+      await mounted.rerender(
+        React.createElement(TerminalViewport, {
+          terminal: makeTerminal({ processState: 'exited', exitCode: 0 }),
+          active: true,
+          reconnectGraceMs: 120,
+          controllerRef,
+          onRestart: () => {
+            restartCount += 1
+          },
+          wsOptionsOverride: wsOptions,
+          xtermCtors: ctors,
+        }),
+      )
+      const exitedPill = mounted.container.querySelector('[data-testid="terminal-exited-banner"]')
+      assert.ok(exitedPill !== null)
+      assert.ok((exitedPill.textContent ?? '').includes('进程已退出 (exit 0)'))
+      const pillButtons = exitedPill.querySelectorAll('button')
+      assert.equal(pillButtons.length, 2)
+      await act(async () => {
+        ;(pillButtons[0] as HTMLButtonElement).click()
+      })
+      assert.equal(restartCount, 1)
+      await act(async () => {
+        ;(pillButtons[1] as HTMLButtonElement).click()
+      })
+      assert.ok(
+        mounted.container.querySelector('[data-testid="terminal-exited-banner"]') === null,
+        'clicking dismiss button hides exited pill so line 1 of output can be inspected unobstructed',
       )
     } finally {
       await mounted.unmount()

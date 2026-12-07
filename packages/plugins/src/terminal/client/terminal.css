@@ -371,21 +371,6 @@
   color-scheme: dark;
 }
 
-.term-banner-wrap {
-  padding: var(--space-2) var(--space-3);
-  background: var(--bg-subtle);
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
-.term-banner-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-}
-
 .term-canvas-host {
   flex: 1 1 auto;
   min-height: 0;
@@ -515,6 +500,93 @@
 
 .term-copied-pill--below-search {
   top: 52px;
+}
+
+/* Floating Top-Center Connection / Process Status Pill (zero layout shift) */
+.term-status-pill {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-floating);
+  max-width: calc(100% - 24px);
+  min-height: var(--control-h-sm);
+  padding: 3px 6px 3px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--pop-bg, var(--bg-elevated));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-sm);
+  color: var(--fg-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+}
+
+.term-status-pill--text-only {
+  padding: 3px 11px;
+}
+
+.term-status-pill--below-search {
+  top: 52px;
+}
+
+.term-status-pill--warn {
+  border-color: var(--warn-border);
+  color: var(--fg);
+}
+
+.term-status-pill--err {
+  border-color: var(--err-border);
+  color: var(--fg);
+}
+
+.term-status-pill-icon {
+  flex-shrink: 0;
+  color: var(--fg-muted);
+}
+
+.term-status-pill--warn .term-status-pill-icon {
+  color: var(--warn);
+}
+
+.term-status-pill--err .term-status-pill-icon {
+  color: var(--err);
+}
+
+.term-status-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--fg-muted);
+}
+
+.term-status-pill--warn .term-status-pill-dot {
+  background: var(--warn);
+}
+
+.term-status-pill--err .term-status-pill-dot {
+  background: var(--err);
+}
+
+.term-status-pill-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.2;
+}
+
+.term-status-pill-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 /* Image Drag-and-Drop Overlay inside Terminal Canvas */

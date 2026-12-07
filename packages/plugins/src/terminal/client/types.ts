@@ -26,7 +26,7 @@ export const TERMINAL_SUMMARY_DOC = 'summary' as const
 export const TERMINAL_CHANNEL_ID = 'attach' as const
 
 export const TERMINAL_DESKTOP_DEFAULT_FONT_SIZE = 14
-export const TERMINAL_MOBILE_DEFAULT_FONT_SIZE = 13
+export const TERMINAL_MOBILE_DEFAULT_FONT_SIZE = 14
 export const TERMINAL_DEFAULT_FONT_SIZE = TERMINAL_DESKTOP_DEFAULT_FONT_SIZE
 export const TERMINAL_MIN_FONT_SIZE = 10
 export const TERMINAL_MAX_FONT_SIZE = 24
@@ -267,6 +267,7 @@ export type TerminalClientControlFrame =
   | { type: 'focus'; focused: boolean }
   | { type: 'redraw' }
   | { type: 'resync' }
+  | { type: 'reconnect' }
   | { type: 'ping' }
 
 export type TerminalConnectionPhase =
@@ -1417,26 +1418,38 @@ export const TERMINAL_COPY = {
   create: { en: 'Create', 'zh-CN': '创建' },
   save: { en: 'Save', 'zh-CN': '保存' },
   delete: { en: 'Delete', 'zh-CN': '删除' },
-  reconnectNow: { en: 'Reconnect now', 'zh-CN': '立即重连' },
+  reconnectNow: { en: 'Retry', 'zh-CN': '重试' },
   nodeRestartingBanner: {
-    en: 'Node is restarting/upgrading. Your terminal process remains running in tmux; keyboard input is paused until reattached.',
-    'zh-CN': '节点正在重启/升级，任务进程保持运行中；重附完成前暂锁键盘输入。',
+    en: 'Node restarting, process kept alive',
+    'zh-CN': '节点重启中，进程保持运行',
   },
   reconnectingBanner: {
-    en: 'Connection interrupted. Reattaching to tmux session...',
-    'zh-CN': '连接已中断，正在自动重附 tmux 会话...',
+    en: 'Reconnecting…',
+    'zh-CN': '正在重连…',
+  },
+  reconnectStalledBanner: {
+    en: 'Connection interrupted',
+    'zh-CN': '连接中断',
   },
   connectingBanner: {
-    en: 'Connecting to terminal session...',
-    'zh-CN': '正在连接终端会话...',
+    en: 'Connecting…',
+    'zh-CN': '正在连接…',
+  },
+  connectionErrorBanner: {
+    en: 'Terminal disconnected',
+    'zh-CN': '终端连接已断开',
   },
   exitedBanner: {
-    en: 'Process exited. Screen output is preserved for inspection.',
-    'zh-CN': '进程已退出，终端画面已保留供查阅。',
+    en: 'Process exited',
+    'zh-CN': '进程已退出',
   },
   offlineBanner: {
-    en: 'Node is offline. Session will reattach automatically when the node comes back online.',
-    'zh-CN': '节点已离线，节点恢复在线后将自动重附。',
+    en: 'Node offline, will auto-reattach',
+    'zh-CN': '节点已离线，上线后自动恢复',
+  },
+  dismissStatusPill: {
+    en: 'Dismiss status notice',
+    'zh-CN': '收起状态提示',
   },
   selectOverlayTitle: { en: 'Text Selection Mode', 'zh-CN': '自由选区模式' },
   selectOverlayHint: {
