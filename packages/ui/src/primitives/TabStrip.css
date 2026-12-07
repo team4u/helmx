@@ -1,5 +1,5 @@
 /* ==========================================================================
- * TabStrip 通用动态多页签条原语（Quiet Surface：workspace 38px / panel 36px）
+ * TabStrip 通用动态多页签条原语（Quiet Surface：workspace 40px / panel 36px）
  * ========================================================================== */
 
 .helmx-tab-strip {
@@ -15,11 +15,13 @@
 }
 
 .helmx-tab-strip-workspace {
-  --tab-strip-h: 38px;
+  --tab-strip-h: 40px;
   --tab-strip-bg: var(--tab-rail-bg);
   height: var(--tab-strip-h);
-  padding: 0 8px;
-  background: var(--tab-strip-bg);
+  padding: 6px 8px 0;
+  border-bottom: none;
+  /* 底部 1px 分割线绘在底轨最底端，让溢出滚动区内的贴底激活页签自然覆盖其正下方而无裁剪 */
+  background: linear-gradient(to top, var(--border) 1px, transparent 1px), var(--tab-strip-bg);
 }
 
 .helmx-tab-strip-panel {
@@ -50,6 +52,8 @@
 
 .helmx-tab-strip-workspace .helmx-tab-strip-list {
   flex: 0 1 auto;
+  align-items: flex-end;
+  padding: 0 6px;
 }
 
 .helmx-tab-strip-after-list {
@@ -58,6 +62,11 @@
   gap: 4px;
   flex-shrink: 0;
   margin-left: 4px;
+}
+
+.helmx-tab-strip-workspace .helmx-tab-strip-after-list,
+.helmx-tab-strip-workspace .helmx-tab-strip-end {
+  padding-bottom: 1px;
 }
 
 /* Mobile / extreme-narrow single-row active-tab trigger (hidden on desktop) */
@@ -153,17 +162,19 @@
   max-width: 160px;
 }
 
-/* 工作区页签是独立的发丝线浮卡：下方紧邻的是 --bg 的 .pane-topbar（及分屏聚焦 2px 顶边），
-   不与下方底部开口拼接，而是以微凹 --tab-rail-bg 托起 32px (md) 弹性圆角页签卡，兼顾浏览器体量与 Quiet Surface。 */
+/* 工作区页签采用 Edge 贴底风格：微凹 --tab-rail-bg 顶轨上托起弹性宽页签，
+   激活页签以 --bg 直连下方 .pane-topbar 并带左右下沿反向外圆角，静默融入 Quiet Surface。 */
 .helmx-tab-strip-workspace .helmx-tab-strip-item {
-  align-self: center;
+  align-self: flex-end;
   width: 200px;
   flex: 0 1 200px;
   min-width: 112px;
   max-width: 220px;
-  height: var(--control-h-md);
+  height: 33px;
+  margin-bottom: 1px;
   border: 1px solid transparent;
-  border-radius: var(--control-radius-md);
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
 }
 
 .helmx-tab-strip-workspace .helmx-tab-strip-item.is-fixed {
@@ -171,14 +182,51 @@
 }
 
 .helmx-tab-strip-workspace .helmx-tab-strip-item.is-active {
-  background: var(--bg-elevated);
+  z-index: 2;
+  height: 34px;
+  margin-bottom: 0;
+  padding-bottom: 1px;
+  background: var(--bg);
   color: var(--fg);
   border-color: var(--border);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
+}
+
+/* 激活页签左右下沿反向外圆角（与 1px 侧边及底部顶轨发丝线无缝衔接） */
+.helmx-tab-strip-workspace .helmx-tab-strip-item.is-active::before,
+.helmx-tab-strip-workspace .helmx-tab-strip-item.is-active::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  width: 7px;
+  height: 7px;
+  pointer-events: none;
+}
+
+.helmx-tab-strip-workspace .helmx-tab-strip-item.is-active::before {
+  left: -7px;
+  background: radial-gradient(
+    circle at 0 0,
+    transparent 5.75px,
+    var(--border) 6px,
+    var(--border) 6.75px,
+    var(--bg) 7px
+  );
+}
+
+.helmx-tab-strip-workspace .helmx-tab-strip-item.is-active::after {
+  right: -7px;
+  background: radial-gradient(
+    circle at 100% 0,
+    transparent 5.75px,
+    var(--border) 6px,
+    var(--border) 6.75px,
+    var(--bg) 7px
+  );
 }
 
 /* 相邻非激活工作区页签间的 1px 竖向短分隔线，精确居中于 2px 间隙 */
-.helmx-tab-strip-workspace .helmx-tab-strip-item::before {
+.helmx-tab-strip-workspace .helmx-tab-strip-item:not(.is-active)::before {
   content: '';
   position: absolute;
   left: -2px;
@@ -187,16 +235,15 @@
   height: 16px;
   transform: translateY(-50%);
   background: var(--border-strong);
-  opacity: 0.68;
+  opacity: 0.72;
   pointer-events: none;
   transition: opacity var(--dur-fast) ease;
 }
 
-.helmx-tab-strip-workspace .helmx-tab-strip-item:first-child::before,
-.helmx-tab-strip-workspace .helmx-tab-strip-item.is-active::before,
-.helmx-tab-strip-workspace .helmx-tab-strip-item.is-active + .helmx-tab-strip-item::before,
-.helmx-tab-strip-workspace .helmx-tab-strip-item:focus-within::before,
-.helmx-tab-strip-workspace .helmx-tab-strip-item:focus-within + .helmx-tab-strip-item::before {
+.helmx-tab-strip-workspace .helmx-tab-strip-item:not(.is-active):first-child::before,
+.helmx-tab-strip-workspace .helmx-tab-strip-item.is-active + .helmx-tab-strip-item:not(.is-active)::before,
+.helmx-tab-strip-workspace .helmx-tab-strip-item:not(.is-active):focus-within::before,
+.helmx-tab-strip-workspace .helmx-tab-strip-item:focus-within + .helmx-tab-strip-item:not(.is-active)::before {
   opacity: 0;
 }
 
@@ -257,7 +304,7 @@
 }
 
 .helmx-tab-strip-workspace .helmx-tab-strip-trigger:focus-visible {
-  border-radius: calc(var(--control-radius-md) - 1px);
+  border-radius: 7px 7px 0 0;
 }
 
 .helmx-tab-strip-icon {
@@ -530,8 +577,8 @@
     background: var(--tab-hover-bg);
   }
 
-  .helmx-tab-strip-workspace .helmx-tab-strip-item:hover::before,
-  .helmx-tab-strip-workspace .helmx-tab-strip-item:hover + .helmx-tab-strip-item::before {
+  .helmx-tab-strip-workspace .helmx-tab-strip-item:not(.is-active):hover::before,
+  .helmx-tab-strip-workspace .helmx-tab-strip-item:hover + .helmx-tab-strip-item:not(.is-active)::before {
     opacity: 0;
   }
 
@@ -570,13 +617,7 @@
   }
 
   .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close .helmx-tab-strip-indicator,
-  .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close .helmx-tab-strip-workspace .helmx-tab-strip-close {
-  min-width: var(--control-h-xs);
-  height: var(--control-h-xs);
-  margin-right: 5px;
-}
-
-.helmx-tab-strip-close-icon {
+  .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close .helmx-tab-strip-close-icon {
     position: absolute;
     transition: opacity var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out);
   }
@@ -586,13 +627,7 @@
     transform: scale(1);
   }
 
-  .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close .helmx-tab-strip-workspace .helmx-tab-strip-close {
-  min-width: var(--control-h-xs);
-  height: var(--control-h-xs);
-  margin-right: 5px;
-}
-
-.helmx-tab-strip-close-icon {
+  .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close .helmx-tab-strip-close-icon {
     opacity: 0;
     transform: scale(0.75);
   }
@@ -604,13 +639,7 @@
   }
 
   .helmx-tab-strip-item.has-indicator:hover .helmx-tab-strip-close .helmx-tab-strip-close-icon,
-  .helmx-tab-strip-item.has-indicator:focus-within .helmx-tab-strip-close .helmx-tab-strip-workspace .helmx-tab-strip-close {
-  min-width: var(--control-h-xs);
-  height: var(--control-h-xs);
-  margin-right: 5px;
-}
-
-.helmx-tab-strip-close-icon {
+  .helmx-tab-strip-item.has-indicator:focus-within .helmx-tab-strip-close .helmx-tab-strip-close-icon {
     opacity: 1;
     transform: scale(1);
   }

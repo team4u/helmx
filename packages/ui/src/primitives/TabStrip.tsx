@@ -1,7 +1,7 @@
 /**
  * Quiet Surface dynamic `<TabStrip>` primitive (`@helmx/ui`).
  *
- * Shared by both the host workspace (`variant="workspace"`, 38px) and panel/plugin
+ * Shared by both the host workspace (`variant="workspace"`, 40px) and panel/plugin
  * divider bars (`variant="panel"`, 36px aligned with `Tabs(variant="underline")`):
  * - WAI-ARIA `role="tablist"` with horizontal roving keyboard navigation
  *   (`ArrowLeft`/`ArrowRight`/`Home`/`End`) across `<button role="tab">` triggers
@@ -74,7 +74,7 @@ export interface TabStripLabels {
 export interface TabStripProps {
   items: ReadonlyArray<TabStripItem>
   activeKey: string
-  /** `'workspace'`: 38px desktop workspace strip with 32px rounded tab cards; `'panel'`: 36px container divider strip aligned with `Tabs(variant="underline")` baseline (customizable via `--tab-strip-h` / `--tab-strip-bg`). */
+  /** `'workspace'`: 40px desktop workspace strip with bottom-attached Edge-style tabs; `'panel'`: 36px container divider strip aligned with `Tabs(variant="underline")` baseline (customizable via `--tab-strip-h` / `--tab-strip-bg`). */
   variant?: TabStripVariant
   ariaLabel: string
   onActivate: (key: string) => void
