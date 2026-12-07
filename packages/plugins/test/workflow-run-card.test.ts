@@ -344,7 +344,7 @@ test('extractCleanPreviewLine：跳过前置标题与代码块围栏提取首条
 // 3. SSR & DOM：同源状态、零 Emoji、按需懒加载 inspect 完整结果
 // ---------------------------------------------------------------------------
 
-test('DOM：WorkflowToolView 与 WorkflowWorkbenchPanel 同源有效状态不假完成，零 Emoji 无分屏按钮', { timeout: 60_000 }, () => {
+test('DOM：WorkflowToolView 与 WorkflowWorkbenchPanel 同源有效状态不假完成，零 Emoji 无分屏按钮', { timeout: 60_000 }, async () => {
   const conv11 = makeConvSummary(11, { status: 'working', parentConversationId: 1, doing: '后台补测试' })
   const wfRun = run({
     id: 'wf_straggler',
@@ -387,6 +387,10 @@ test('DOM：WorkflowToolView 与 WorkflowWorkbenchPanel 同源有效状态不假
 
   const wbUi = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: summary(1, 'idle') }))
   try {
+    // 工作台卡片无论子树是否仍在运行都默认收起，点开后才渲染详情正文
+    await act(async () => {
+      wbUi.container.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!.click()
+    })
     const wbHtml = wbUi.container.innerHTML
     assert.match(wbHtml, /Self: Completed; subtree aggregate: Running/, '自身终态与子树聚合状态如实呈现')
     assert.ok(wbHtml.includes('调研'))
@@ -1009,7 +1013,7 @@ test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号
   }
 })
 
-test('WorkflowWorkbenchPanel：running/blocked 置顶并默认展开；其余按时间倒序且默认收起；结束自动收起；用户手动收起（含时间线聚焦与独立子代理）绝不回弹', { timeout: 60_000 }, async () => {
+test('WorkflowWorkbenchPanel：running/blocked 置顶但与已结束卡片一致默认收起；其余按时间倒序；用户展开态跨后台刷新与运行结束保持，手动收起绝不回弹（含时间线聚焦与独立子代理）', { timeout: 60_000 }, async () => {
   const rootConv = summary(1, 'idle')
   const convBlocked = makeConvSummary(11, {
     parentConversationId: 1,
@@ -1105,7 +1109,7 @@ test('WorkflowWorkbenchPanel：running/blocked 置顶并默认展开；其余按
     locale: 'en',
   })
 
-  // 1. 无聚焦参数进入：仅 blocked & working 置顶并默认展开；done / failed 按时间倒序且默认收起
+  // 1. 无聚焦参数进入：blocked & working 仍置顶，但与已结束卡片一样默认收起；done / failed 按时间倒序
   const ui1 = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: rootConv }))
   try {
     const orderedIds = [...ui1.container.querySelectorAll('.wf-workbench-item')].map((el) =>
@@ -1113,54 +1117,65 @@ test('WorkflowWorkbenchPanel：running/blocked 置顶并默认展开；其余按
     )
     assert.deepEqual(orderedIds, ['wf_blocked', 'wf_working', 'wf_new_done', 'wf_old_failed', 'wf_sub_failed'])
 
-    const blockedCard = ui1.container.querySelector('[data-run-id="wf_blocked"]')!
-    const workingCard = ui1.container.querySelector('[data-run-id="wf_working"]')!
-    const newDoneCard = ui1.container.querySelector('[data-run-id="wf_new_done"]')!
-    const oldFailedCard = ui1.container.querySelector('[data-run-id="wf_old_failed"]')!
-    const subFailedCard = ui1.container.querySelector('[data-run-id="wf_sub_failed"]')!
+    const card = (runId: string): Element => ui1.container.querySelector(`[data-run-id="${runId}"]`)!
+    const expandedOf = (runId: string): string | null | undefined =>
+      card(runId).querySelector('.helmx-exec-card-main[aria-expanded]')?.getAttribute('aria-expanded')
+    const clickRunToggle = async (runId: string): Promise<void> => {
+      await act(async () => {
+        card(runId).querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!.click()
+      })
+    }
 
-    assert.equal(blockedCard.querySelector('.helmx-exec-card-main[aria-expanded]')?.getAttribute('aria-expanded'), 'true')
-    assert.equal(workingCard.querySelector('.helmx-exec-card-main[aria-expanded]')?.getAttribute('aria-expanded'), 'true')
-    assert.equal(newDoneCard.querySelector('.helmx-exec-card-main[aria-expanded]')?.getAttribute('aria-expanded'), 'false')
-    assert.equal(oldFailedCard.querySelector('.helmx-exec-card-main[aria-expanded]')?.getAttribute('aria-expanded'), 'false')
+    assert.equal(expandedOf('wf_blocked'), 'false', 'blocked 工作流与已结束卡片一致默认收起')
+    assert.equal(expandedOf('wf_working'), 'false', 'running 工作流与已结束卡片一致默认收起')
+    assert.equal(expandedOf('wf_new_done'), 'false')
+    assert.equal(expandedOf('wf_old_failed'), 'false')
     assert.equal(
-      subFailedCard.querySelector('.helmx-exec-card-disclosure')?.getAttribute('aria-expanded'),
+      card('wf_sub_failed').querySelector('.helmx-exec-card-disclosure')?.getAttribute('aria-expanded'),
       'false',
       'settled 失败独立子代理默认收起详情与子树',
     )
-    assert.equal(subFailedCard.querySelectorAll('.wf-node-children').length, 0, '未展开时子树隐藏')
+    assert.ok(card('wf_working').querySelector('.wf-run-body') === null, '未展开的 running 卡片不渲染详情体')
+    assert.ok(card('wf_sub_failed').querySelector('.wf-node-children') === null, '未展开时子树隐藏')
 
     // 运行中工作流顶栏无中止按钮，中止落在展开详情底部并经 ConfirmDialog 二次确认
     assert.ok(
-      workingCard.querySelector(':scope > .helmx-exec-card > .helmx-exec-card-header .btn-danger') === null,
+      card('wf_working').querySelector(':scope > .helmx-exec-card > .helmx-exec-card-header .btn-danger') === null,
       '工作流卡头部不渲染中止按钮',
     )
-    const detailAbortBtn = workingCard.querySelector<HTMLButtonElement>('.wf-detail-danger-footer .btn-danger')
-    assert.ok(detailAbortBtn !== null, '展开后的工作流详情底部保留受保护的中止按钮')
+    await clickRunToggle('wf_working')
+    assert.equal(expandedOf('wf_working'), 'true')
+    assert.ok(
+      card('wf_working').querySelector('.wf-detail-danger-footer .btn-danger') !== null,
+      '展开后的工作流详情底部保留受保护的中止按钮',
+    )
 
-    // 共享详情齐备：running blocked 卡片内有待审批 Ask 横幅；展开 done 卡片 Result 有 CopyButton
-    assert.match(blockedCard.textContent ?? '', /Approval required in child agent/)
-    await act(async () => {
-      newDoneCard.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!.click()
-    })
-    assert.ok(newDoneCard.querySelector('.wf-result-actions button') !== null, '工作台结果区包含 CopyButton')
+    // 待审批 Ask 横幅只存在于点开后的 blocked 详情里
+    await clickRunToggle('wf_blocked')
+    assert.match(card('wf_blocked').textContent ?? '', /Approval required in child agent/)
 
-    // 用户手动折叠运行中的 wf_working，随后 runs 更新（updatedAt 刷新），绝不自动回弹打开
-    const workingToggle = workingCard.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!
-    await act(async () => {
-      workingToggle.click()
-    })
-    assert.equal(workingToggle.getAttribute('aria-expanded'), 'false')
+    // 展开 done 卡片后 Result 有 CopyButton
+    await clickRunToggle('wf_new_done')
+    assert.ok(card('wf_new_done').querySelector('.wf-result-actions button') !== null, '工作台结果区包含 CopyButton')
+
+    // 后台刷新（updatedAt 推进）不改变任何展开态：点开的保持展开，未点开的保持收起
     await act(async () => {
       h.setRuns(1, [rOldFailed, rSubFailed, { ...rWorking, updatedAt: 85 }, rNewDone, rBlocked, rGrandSub])
     })
-    assert.equal(
-      ui1.container.querySelector('[data-run-id="wf_working"] .helmx-exec-card-main[aria-expanded]')?.getAttribute('aria-expanded'),
-      'false',
-      '用户手动收起的 running 卡片不得在后台刷新时回弹打开',
-    )
+    assert.equal(expandedOf('wf_working'), 'true', '用户点开的 running 卡片在后台刷新后保持展开')
+    assert.equal(expandedOf('wf_blocked'), 'true', '用户点开的 blocked 卡片在后台刷新后保持展开')
+    assert.equal(expandedOf('wf_new_done'), 'true', '用户点开的 done 卡片在后台刷新后保持展开')
+    assert.equal(expandedOf('wf_old_failed'), 'false', '未点开的卡片不因后台刷新自动展开')
 
-    // 用户未手动干预的 wf_blocked 在子审批与运行一并结束（settled failed）后，自动收拢为单行
+    // 用户手动折叠 running 的 wf_working，随后 runs 再次更新（updatedAt 刷新），绝不自动回弹打开
+    await clickRunToggle('wf_working')
+    assert.equal(expandedOf('wf_working'), 'false')
+    await act(async () => {
+      h.setRuns(1, [rOldFailed, rSubFailed, { ...rWorking, updatedAt: 90 }, rNewDone, rBlocked, rGrandSub])
+    })
+    assert.equal(expandedOf('wf_working'), 'false', '用户手动收起的 running 卡片不得在后台刷新时回弹打开')
+
+    // 用户点开过的 wf_blocked 在子审批与运行一并结束（settled failed）后仍保持展开（与已结束卡片一致）；未点开的仍收起
     await act(async () => {
       h.setConversations([
         rootConv,
@@ -1172,17 +1187,14 @@ test('WorkflowWorkbenchPanel：running/blocked 置顶并默认展开；其余按
       h.setRuns(1, [
         rOldFailed,
         rSubFailed,
-        { ...rWorking, updatedAt: 85 },
+        { ...rWorking, updatedAt: 90 },
         rNewDone,
         { ...rBlocked, status: 'failed', error: '审批超时', updatedAt: 95, settledAt: 95, nodes: [node({ id: 'b1', status: 'failed', conversationId: 11 })] },
         rGrandSub,
       ])
     })
-    assert.equal(
-      ui1.container.querySelector('[data-run-id="wf_blocked"] .helmx-exec-card-main[aria-expanded]')?.getAttribute('aria-expanded'),
-      'false',
-      '用户未手动点开过的卡片在运行结束失败后应自动收起',
-    )
+    assert.equal(expandedOf('wf_blocked'), 'true', '运行结束不改变用户点开的展开态')
+    assert.equal(expandedOf('wf_old_failed'), 'false', '未点开的卡片在运行结束后仍保持收起')
 
     // 失败独立子代理可点开展示嵌套子树，再点必须能关闭
     const subCollapseBtn = ui1.container.querySelector<HTMLButtonElement>(
