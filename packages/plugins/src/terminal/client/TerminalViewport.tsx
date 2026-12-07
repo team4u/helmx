@@ -197,6 +197,12 @@ export interface TerminalMoreMenuProps {
   onOpenShortcutsManager?: () => void
   onOpenToolbarManager?: () => void
   onOpenFullScreen?: () => void
+  /**
+   * Open the create-terminal drawer. Rendered as the FIRST menu item but only visible on
+   * mobile (`<= 680px`): it is the counterpart of the desktop standalone topbar primary button
+   * (`.term-topbar-new-terminal-btn`); the two swap per viewport via `terminal.css`.
+   */
+  onOpenCreate?: () => void
   onRequestRename?: () => void
   onRestart?: () => void
   onRequestClose?: () => void
@@ -211,6 +217,7 @@ export function TerminalMoreMenu({
   onOpenShortcutsManager,
   onOpenToolbarManager,
   onOpenFullScreen,
+  onOpenCreate,
   onRequestRename,
   onRestart,
   onRequestClose,
@@ -278,6 +285,20 @@ export function TerminalMoreMenu({
         className="term-more-menu"
         data-testid="terminal-more-menu"
       >
+        {onOpenCreate ? (
+          // Mobile-only counterpart of the desktop topbar primary button; `.term-more-new-terminal-slot`
+          // swaps per viewport in terminal.css (hidden on desktop where the topbar button exists).
+          <div className="term-more-new-terminal-slot">
+            <DropdownMenuItem
+              icon="plus"
+              data-testid="terminal-menu-new-terminal"
+              onSelect={onOpenCreate}
+            >
+              {t(TERMINAL_COPY.newTerminal)}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </div>
+        ) : null}
         {terminal ? (
           <>
             <DropdownMenuLabel

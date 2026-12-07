@@ -23,6 +23,7 @@
    - **零占位悬浮搜索、回底胶囊与可选桌面通知**：支持 `Ctrl/Cmd+Shift+F` 或 `...` 菜单呼出右上角磨砂搜索浮层（关闭时占 `0px`，显示 `当前 / 总数` 匹配计数、区分大小写 `Aa`、正则 `.*` 与正则错误提示）；向上回看历史时右下角自动浮现圆形回底按钮；桌面通知默认关闭，仅在用户主动开启后请求浏览器 `Notification` 权限，并在后台进入 `needs_attention` / 未读完成 / 收到 OSC 9/777/99 或 BEL 时提醒。
    - **桌面端快捷宏浮层与右侧抽屉管理**：支持通过 `DesktopShortcutPopover` 搜索与一键执行多步快捷宏（支持 Pin/Unpin 固定为非模态悬浮面板），并在右侧 `<DetailDrawer>` 中通过 `KeybindingManagerDrawer`（名称、图标、组合键录制、多步 `key`/`text`/`delay`/`raw` 编排与 `<ConfirmDialog danger>` 删除）与 `MobileToolbarManagerDrawer`（拖拽与上下排序、勾选工具/修饰键/按键/宏）经 `preferences_save` 同步至服务端。
 4. **移动端工作流**：
+   - **顶栏去重**：`<= 680px` 下隐藏顶栏独立「+ 新建终端」主按钮，新建入口收敛为 `...` 更多菜单首项；桌面端保持顶栏主按钮、该菜单项隐藏。
    - **`tern` 风格 `flex-wrap` 流式按键栏与四态互斥底部输入**：桌面细指针默认隐藏底部按键栏（可在 `...` 菜单开启），移动端自动展示流式折行按键栏（展开时 `flex-wrap` + 上限高度可纵向滚动，收起时单行横向滚动；右侧固定 `[折叠箭头 + 设置齿轮]` 列直达 `MobileToolbarManagerDrawer`），完整支持 `Ctrl` / `Alt` / `Shift` 三修饰键三态状态机（单击 `once`、350ms 双击 `locked` 带底杠指示，且激活时自动拦截 `SendBox` 的 `beforeinput` / `keydown` 单键直发终端而不污染草稿），并与 `SendBox`、`MobileShortcutDeck`（2 列紧凑快捷宏面板 + 管理入口）及内置三布局虚拟键盘（QWERTY / 符号 / F1–F12）保持严格四态互斥（`'none' | 'sendbox' | 'virtual-keyboard' | 'shortcuts'`）。
    - **xterm 隐藏输入框硬锁与 GPU 视口平移**：打开 `SendBox`、`MobileShortcutDeck` 或内置虚拟键盘时均硬锁 `.xterm-helper-textarea`，防止轻点画布唤醒系统输入法；弹出系统软键盘或底部面板时冻结 `FitAddon`（绝不压缩远端 `tmux` 行数）并启用 GPU `translate3d` 平滑平移，同时支持单指惯性滚屏、380ms 长按呼出纯文本自由选区层与双指捏合缩放字号。
 

@@ -2,7 +2,8 @@
  * Full-screen Terminal Workspace (`screen:builtin:terminal/workspace`):
  * - Single unified 46px `<Screen layout="full-bleed">` topbar (ZERO `.term-viewport-bar`):
  *   Desktop (`> 680px`): `[SendBox]` + `[Split Diff]` (when `builtin:changes` active) + `[...]` + `[+ 新建终端]`;
- *   Mobile (`<= 680px`): `[...]` + `[+]` (plus host `[N]` tab count), giving the title 200+ px of calm space;
+ *   Mobile (`<= 680px`): `[...]` + host `[N]` tab count; the standalone primary button is CSS-hidden to keep
+ *     the title calm, and `+ New Terminal` lives on as the FIRST `...` menu item (swapped per viewport by terminal.css);
  * - Sidebar grouped by compute node with 3-axis status indicator (`processState`, `agentSignal`,
  *   `unreadAttention`) and `<SearchBox surface="subtle" size="sm">`;
  * - Right-side `520~560px` `<DetailDrawer>` for creating terminals and managing CLI presets;
@@ -873,7 +874,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
 
   // Single unified 46px topbar actions: ZERO `node · cwd` text in `.pane-actions`.
   // Desktop (> 680px): [Shortcuts] + [SendBox] + [Split Diff]? + [...] + [+ New Terminal]
-  // Mobile (<= 680px): [...] + [+]
+  // Mobile (<= 680px): [...] (first item = + New Terminal; the standalone button is CSS-hidden)
   const topbarActions = (
     <>
       {!sidebarHosted ? (
@@ -945,6 +946,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         onOpenPresets={() => drawer.openItem('presets')}
         onOpenShortcutsManager={() => drawer.openItem('shortcuts')}
         onOpenToolbarManager={() => drawer.openItem('toolbar')}
+        onOpenCreate={() => handleOpenCreateDrawer()}
         onRequestRename={
           activeTerminal
             ? () => {
@@ -962,6 +964,8 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         variant="primary"
         size="sm"
         icon="plus"
+        className="term-topbar-new-terminal-btn"
+        data-testid="terminal-topbar-new-terminal"
         title={`${t(TERMINAL_COPY.newTerminal)} (${formatShortcutDisplay('Mod+Alt+T')})`}
         onClick={() => handleOpenCreateDrawer()}
       >

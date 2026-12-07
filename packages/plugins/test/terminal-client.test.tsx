@@ -2719,7 +2719,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('TerminalWorkspaceScreen renders single unified 46px topbar (no .term-viewport-bar, no node·cwd in .pane-actions), floating desktop SendBox, ... menu actions, and typed Screen tabStatusTone', TIMEOUT, async () => {
+  test('TerminalWorkspaceScreen renders single unified 46px topbar (no .term-viewport-bar, no node·cwd in .pane-actions), floating desktop SendBox, ... menu actions, typed Screen tabStatusTone, and mobile-only New Terminal as the first ... menu item', TIMEOUT, async () => {
     const { ctors } = createFakeXtermCtors()
     const tabMetaUpdates: ScreenTabMetaUpdate[] = []
     const harness = createHarness({
@@ -2791,6 +2791,15 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(mounted.container.querySelector('.term-viewport-bar') === null)
       assert.equal((hostActionsSlot.textContent ?? '').includes('/workspace/helmx'), false)
       assert.equal((hostActionsSlot.textContent ?? '').includes('local ·'), false)
+
+      // 2b. Standalone primary "New Terminal" button carries .term-topbar-new-terminal-btn (the
+      // <= 680px CSS decluttering hook that hides it on mobile in favour of the first `...` menu item).
+      const topbarNewTerminal = hostActionsSlot.querySelector(
+        '[data-testid="terminal-topbar-new-terminal"]',
+      )
+      assert.ok(topbarNewTerminal !== null)
+      assert.ok(topbarNewTerminal.classList.contains('term-topbar-new-terminal-btn'))
+      assert.ok((topbarNewTerminal.textContent ?? '').includes('New Terminal'))
 
       // 3. Desktop SendBox toggle opens zero-reflow floating Composer-grade SendBox inside canvas, and Escape closes it
       const sendBoxToggle = hostActionsSlot.querySelector(
@@ -2873,6 +2882,18 @@ describe('builtin:terminal client frontend', () => {
       })
       const mobileRoot = mounted.container.querySelector('[data-testid="terminal-mobile-controls"]')
       assert.equal(mobileRoot?.getAttribute('data-visibility'), 'show')
+
+      // 5. `...` menu lists "New Terminal" as its FIRST item (mobile-only counterpart of the topbar
+      // button via CSS); selecting it opens the right-side CreateTerminalDrawer.
+      assert.ok(mounted.container.querySelector('.cwd-picker-row') === null)
+      const menu3 = await openMoreMenu()
+      const firstMenuItem = menu3.querySelector('[role="menuitem"]')
+      assert.ok(firstMenuItem?.getAttribute('data-testid') === 'terminal-menu-new-terminal')
+      assert.ok((firstMenuItem.textContent ?? '').includes('New Terminal'))
+      await act(async () => {
+        firstMenuItem.click()
+      })
+      assert.ok(mounted.container.querySelector('.cwd-picker-row') !== null)
     } finally {
       await mounted.unmount()
       hostActionsSlot.remove()
@@ -4405,6 +4426,9 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(overviewMenuText.includes('管理预设'))
       assert.ok(overviewMenuText.includes('管理快捷键'))
       assert.ok(overviewMenuText.includes('自定义移动工具栏'))
+      assert.ok(
+        overviewMenu.querySelector('[role="menuitem"]')?.getAttribute('data-testid') === 'terminal-menu-new-terminal',
+      )
       // Terminal-instance-only items must be hidden in Overview mode
       assert.equal(overviewMenuText.includes('查找'), false)
       assert.equal(overviewMenuText.includes('提取链接'), false)

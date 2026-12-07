@@ -83,6 +83,11 @@
   max-width: min(300px, calc(100vw - 16px));
 }
 
+/* 桌面端顶栏保留独立「新建终端」主按钮，`...` 菜单首项的新建入口仅在 <= 680px 移动端显现（二者按视口互换）。 */
+.term-more-new-terminal-slot {
+  display: none;
+}
+
 .term-more-menu-meta {
   display: flex;
   flex-direction: column;
@@ -1118,6 +1123,15 @@
 @media (max-width: 680px) {
   .term-topbar-desktop-only {
     display: none;
+  }
+
+  /* 移动端顶栏去重：隐藏独立「新建终端」主按钮，由 `...` 菜单首项承接。 */
+  .term-topbar-new-terminal-btn {
+    display: none;
+  }
+
+  .term-more-new-terminal-slot {
+    display: contents;
   }
 
   .term-xterm-container,
