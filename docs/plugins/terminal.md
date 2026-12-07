@@ -77,7 +77,7 @@ helmx terminal prune-exited --only-clean
 
 - **实例级 Socket 隔离**：插件私有持久化文档 `identity` 生成 12 位 hex `ownerId`，所有 `tmux` 命令统一加 `-L helmx-<ownerId> -f /dev/null`，建会话即原子开启 `remain-on-exit on` 与 `history-limit 10000` 并打标 `@helmx_owner` 与 `@helmx_term_id`；`reconcile()` 严格校验归属后接管或清理离线 `closing` 墓碑，绝不触碰异主或未知会话。
 - **Hub 单例扇出与诚实水合**：每活跃终端在 Hub 仅维持 1 条 `detachable: true` 的 `tmux -C` 控制管道，按原始字节 `0x0A` 切行解码 `%output` 八进制转义（跨块多字节 UTF-8 零撕裂），向在线浏览器按独立 `512 KiB` 背压扇出；连接/重连时以 `{ type: 'reset' }` + `capture-pane` 快照 + `256 KiB` 有界水合队列同步可见画面，序号失步自动重水合，顶栏亦提供「刷新画面」手动重绘入口。
-- **公开 API WebGL 租约与主题隔离**：全页仅允许当前可见活跃终端持有单份 WebGL 纹理上下文，后台标签或 `<Activity mode="hidden">` 立即释放并阻断 `0x0` `ResizeObserver` 误缩放；主题切换与上下文恢复完全基于 xterm 公开 `clearTextureAtlas()` 与 `±3` RGB 微偏移实现纹理隔离（零 `_core` 私有属性侵入）。
+- **公开 API WebGL 租约与浅/深色主题**：全页仅允许当前可见活跃终端持有单份 WebGL 纹理上下文，后台标签或 `<Activity mode="hidden">` 立即释放并阻断 `0x0` `ResizeObserver` 误缩放；终端画布默认跟随界面浅/深色主题切换（浅色采用 GitHub Light / One Light 风格 `#fafafa` 画布 + `minimumContrastRatio: 4.5` 对比度保护，深色采用 Dracula 风格 `#1e1e1e` 画布），并可在 `...` 菜单或终端设置中单独固定为浅色或深色；主题切换与上下文恢复完全基于 xterm 公开 `clearTextureAtlas()` 与 `±3` RGB 微偏移实现纹理隔离（零 `_core` 私有属性侵入）。
 - **节点升级协同**：`detachable: true` 管道不计入 EnvFabric 阻塞管道计数，节点 `draining` 排空时主动摘除控制管道放行升级（不杀独立进程组的 `tmux` pane 进程）；仅当存在最近 `30s` 内有真实人类交互的活跃查看终端或未结单 `wait` 时，`nodeBusyReason` 才会推迟自动升级。
 
 ### 2. 声明式 Preset、CLI 模型探测与权限安全
@@ -127,7 +127,7 @@ helmx terminal prune-exited --only-clean
 
 - **分层存储**：`identity`（私有持久化 `ownerId`）、`sessions`（公开持久化终端目录，上限 `100`，不含启动配置）、`presets`（公开持久化预设元数据，上限 `50`，不含启动配置）、`launch`（**私有**持久化：每个终端 / 预设的 `command`/`args`/`env` 启动配置，可能携带凭据，永不进入公开文档、SSE 或动作 DTO；`restart` 据此原样重启）、`preferences`（公开持久化快捷宏与移动端工具栏偏好，跨设备同步）、`summary`（瞬态轻量公开文档，仅含角标 3 标量与每终端 5 项离散状态，零高频时间戳）。
 - **作用域 fail-closed**：绑定对话的动作与 `@` 上下文解析按该对话 Profile 的 `restrictToCwd`/节点/`cwd` 守卫；Profile 读取失败或对话不存在时拒绝（`403 path_outside_workspace`），`Mod+K` 搜索 / 建议在无法核实作用域时不返回任何终端。
-- **设备本地视图态**：字号、侧栏折叠、划词自动复制、可选桌面通知开关、桌面快捷浮层固定态、底部按键栏显隐/展开态与移动端当前展开的底部面板均经 `@helmx/ui` `usePersistedState` 按 `local`/`session` 分层管理，严禁直读写裸 `localStorage`。
+- **设备本地视图态**：字号、终端配色模式（跟随界面 / 浅色 / 深色）、侧栏折叠、划词自动复制、可选桌面通知开关、桌面快捷浮层固定态、底部按键栏显隐/展开态与移动端当前展开的底部面板均经 `@helmx/ui` `usePersistedState` 按 `local`/`session` 分层管理，严禁直读写裸 `localStorage`。
 - **两段式停用**：存在 `open` 终端、活跃浏览器 WS 连接或进行中的 `wait` 时，停用插件被 `inUse()` 拦下报 `409 plugin_in_use`；使用 `--force` 停用时，插件按确定性 5 步释放资源（中止 `wait` -> 撤销 Ticket 并以 `4009 plugin_stopped` 断开 WS -> 仅关闭 `tmux -C` 客户端管道，**绝不杀节点 `tmux` Server** -> 清理定时器与事件监听 -> 落盘文档）。停用后界面入口、动作、CLI 与受管技能 `terminal` 即时消失；重新启用后 `reconcile()` 无损接回存量 `tmux` 会话。
 
 ## 源码与测试入口

@@ -4,7 +4,7 @@
  * 2. `TerminalWsClient` ticket exchange, auth first-frame, reset/binary/status/runtime, input lock,
  *    seq-gap resync trigger, exponential reconnect backoff, and `4009` stop handling;
  * 3. `XtermManager` single-lease WebGL handoff, `<Activity mode="hidden">` 0x0 ResizeObserver guard,
- *    80ms debounced resize, permanent dark canvas theme sync, buffer text extraction, and clean dispose;
+ *    80ms debounced resize, Light/Dark canvas theme sync, buffer text extraction, and clean dispose;
  * 4. `TerminalViewport`, `TextSelectionOverlay` (Select All / Copy / Ask Helmx), `MobileControls`,
  *    and `MobileVirtualKeyboard` interactions;
  * 5. `CreateTerminalDrawer` & `PresetManagerDrawer` (probe_node, `<DirectoryInput>`, Radix `<Select>`, CRUD);
@@ -75,9 +75,11 @@ const {
   TerminalWsClient,
 } = await import('../src/terminal/client/ws-client.ts')
 const {
+  LIGHT_MODE_MINIMUM_CONTRAST_RATIO,
   MOBILE_HEIGHT_SETTLE_MS,
   REMOTE_REPORT_DEBOUNCE_MS,
-  TERMINAL_THEME,
+  TERMINAL_DARK_THEME,
+  TERMINAL_LIGHT_THEME,
   XtermManager,
   buildXtermTheme,
   getActiveWebglLeaseOwner,
@@ -1080,13 +1082,21 @@ describe('builtin:terminal client frontend', () => {
     assert.equal(tracker.fits, fitsBeforeHidden)
     assert.equal(resizeEventsA.length, 1)
 
-    // Permanent Dracula-family dark theme (`#1e1e1e`) with deterministic atlas micro-offset & refreshTheme()
-    const defaultDarkTheme = buildXtermTheme()
-    const bucketDarkTheme = buildXtermTheme('bucket-a')
+    // Curated Light (`#fafafa`) & Dark (`#1e1e1e`) themes with deterministic atlas micro-offset & setTheme()
+    const defaultDarkTheme = buildXtermTheme('dark')
+    const bucketDarkTheme = buildXtermTheme('dark', 'bucket-a')
+    const defaultLightTheme = buildXtermTheme('light')
+    const bucketLightTheme = buildXtermTheme('light', 'bucket-a')
     assert.equal(defaultDarkTheme.background, '#212121')
+    assert.equal(defaultLightTheme.background, '#f7f7f7')
     assert.ok(typeof bucketDarkTheme.background === 'string' && /^#(1f1f1f|202020|212121)$/.test(bucketDarkTheme.background))
-    mgrA.refreshTheme('bucket-a')
+    assert.ok(typeof bucketLightTheme.background === 'string' && /^#(f7f7f7|f8f8f8|f9f9f9)$/.test(bucketLightTheme.background))
+    mgrA.setTheme('light', 'bucket-a')
+    assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, bucketLightTheme.background)
+    assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], LIGHT_MODE_MINIMUM_CONTRAST_RATIO)
+    mgrA.setTheme('dark', 'bucket-a')
     assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, bucketDarkTheme.background)
+    assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], 1)
 
     // Extract buffer text & applyReset
     assert.ok(mgrA.extractBufferText().includes('line-1: hello from tmux'))
@@ -1837,6 +1847,10 @@ describe('builtin:terminal client frontend', () => {
     try {
       assert.ok((mountedSettings.container.textContent ?? '').includes('持久终端设置'))
       assert.ok((mountedSettings.container.textContent ?? '').includes('13px'))
+      assert.ok((mountedSettings.container.textContent ?? '').includes('终端配色'))
+      assert.ok((mountedSettings.container.textContent ?? '').includes('跟随界面'))
+      assert.ok((mountedSettings.container.textContent ?? '').includes('浅色'))
+      assert.ok((mountedSettings.container.textContent ?? '').includes('深色'))
       assert.equal(EMOJI_RE.test(mountedSettings.container.textContent ?? ''), false)
     } finally {
       await mountedSettings.unmount()
@@ -2472,7 +2486,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('XtermManager.setFitFrozen freezes resize emissions and flushes on unfreeze; refreshTheme calls public clearTextureAtlas', TIMEOUT, async () => {
+  test('XtermManager.setFitFrozen freezes resize emissions and flushes on unfreeze; setTheme calls public clearTextureAtlas and refreshCanvas', TIMEOUT, async () => {
     const { ctors, tracker } = createFakeXtermCtors()
     const resizeEvents: Array<{ cols: number; rows: number }> = []
 
@@ -2511,9 +2525,12 @@ describe('builtin:terminal client frontend', () => {
     // getTerminal() returns live xterm instance until disposed
     assert.ok(mgr.getTerminal() === mgr.instance)
 
-    // Theme refresh calls public clearTextureAtlas()
-    mgr.refreshTheme()
+    // Theme switch calls public clearTextureAtlas() and refreshCanvas()
+    const initialRefreshes = tracker.terminals[0]!.refreshCount
+    mgr.setTheme('light')
     assert.ok(tracker.atlasClears > initialAtlasClears)
+    assert.ok(tracker.terminals[0]!.refreshCount > initialRefreshes)
+    assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], LIGHT_MODE_MINIMUM_CONTRAST_RATIO)
 
     mgr.dispose()
     assert.equal(mgr.getTerminal(), null)
@@ -2819,7 +2836,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('buildXtermTheme always produces the Dracula-family #1e1e1e TERMINAL_THEME even in Light Mode, XtermManager omits minimumContrastRatio workaround, and ... menu omits redundant Always Dark Canvas toggle', TIMEOUT, async () => {
+  test('buildXtermTheme supports WCAG-AA calibrated Light Mode (#fafafa) and Dracula Dark Mode (#1e1e1e), follows host theme by default, and allows Light/Dark override via ... menu & settings', TIMEOUT, async () => {
     const parseHexRgb = (hex: string | undefined): [number, number, number] => {
       assert.ok(typeof hex === 'string' && /^#[0-9a-f]{6}$/i.test(hex), `expected 6-digit hex, got ${String(hex)}`)
       return [
@@ -2835,65 +2852,87 @@ describe('builtin:terminal client frontend', () => {
       }) as [number, number, number]
       return 0.2126 * r + 0.7152 * g + 0.0722 * b
     }
+    const contrastRatio = (a: string, b: string): number => {
+      const la = relativeLuminance(a)
+      const lb = relativeLuminance(b)
+      return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+    }
 
-    assert.equal(TERMINAL_THEME.background, '#1e1e1e')
-    assert.equal(TERMINAL_THEME.foreground, '#f8f8f2')
-    assert.equal(TERMINAL_THEME.cursor, '#a78bfa')
-    assert.equal(TERMINAL_THEME.green, '#50fa7b')
+    // 1. Canonical Dark & Light palette invariants + WCAG AA >= 4.5:1 on every Light ANSI 16 color
+    assert.equal(TERMINAL_DARK_THEME.background, '#1e1e1e')
+    assert.equal(TERMINAL_DARK_THEME.foreground, '#f8f8f2')
+    assert.equal(TERMINAL_DARK_THEME.cursor, '#a78bfa')
+    assert.equal(TERMINAL_DARK_THEME.green, '#50fa7b')
 
-    // 1. In Light Mode, light shell CSS vars MUST NEVER leak onto the Dracula dark canvas
+    assert.equal(TERMINAL_LIGHT_THEME.background, '#fafafa')
+    assert.equal(TERMINAL_LIGHT_THEME.foreground, '#1f2328')
+    assert.equal(TERMINAL_LIGHT_THEME.cursor, '#4f46e5')
+    const lightInkKeys = [
+      'foreground',
+      'cursor',
+      'black',
+      'red',
+      'green',
+      'yellow',
+      'blue',
+      'magenta',
+      'cyan',
+      'white',
+      'brightBlack',
+      'brightRed',
+      'brightGreen',
+      'brightYellow',
+      'brightBlue',
+      'brightMagenta',
+      'brightCyan',
+      'brightWhite',
+    ] as const
+    for (const key of lightInkKeys) {
+      const ratio = contrastRatio(TERMINAL_LIGHT_THEME[key], TERMINAL_LIGHT_THEME.background)
+      assert.ok(
+        ratio >= 4.5,
+        `TERMINAL_LIGHT_THEME.${key} (${TERMINAL_LIGHT_THEME[key]}) contrast ${ratio.toFixed(2)} must be >= 4.5 on ${TERMINAL_LIGHT_THEME.background}`,
+      )
+    }
+
+    // 2. buildXtermTheme applies inward ±3 RGB atlas micro-offsets and stays deterministic across shell themes
+    const lightBuilt = buildXtermTheme('light')
+    assert.equal(lightBuilt.background, '#f7f7f7')
+    assert.equal(lightBuilt.foreground, '#22262b')
+    assert.equal(lightBuilt.cursorAccent, '#f7f7f7')
+    assert.equal(lightBuilt.cursor, '#4f46e5')
+    assert.ok(relativeLuminance(lightBuilt.background) > 0.85)
+    assert.ok(relativeLuminance(lightBuilt.foreground) < 0.05)
+
+    const darkBuilt = buildXtermTheme('dark')
+    assert.equal(darkBuilt.background, '#212121')
+    assert.equal(darkBuilt.foreground, '#f5f5ef')
+    assert.equal(darkBuilt.cursorAccent, '#212121')
+    assert.equal(darkBuilt.cursor, '#a78bfa')
+    assert.ok(relativeLuminance(darkBuilt.background) < 0.05)
+    assert.ok(relativeLuminance(darkBuilt.foreground) > 0.7)
+
+    // 3. XtermManager applies minimumContrastRatio 4.5 in Light Mode and 1 in Dark Mode
     ensureHappyDom({ react: React })
-    document.documentElement.dataset.theme = 'light'
-    document.documentElement.style.setProperty('--code-bg', '#f8f8fa')
-    document.documentElement.style.setProperty('--fg', '#1c1c21')
-    document.documentElement.style.setProperty('--accent', '#4f46e5')
-    try {
-      const darkInLightShell = buildXtermTheme()
-      assert.equal(darkInLightShell.background, '#212121')
-      assert.equal(darkInLightShell.foreground, '#f5f5ef')
-      assert.equal(darkInLightShell.cursor, '#a78bfa')
-      assert.equal(darkInLightShell.selectionBackground, '#3e3e3e')
-      assert.equal(darkInLightShell.white, '#f8f8f2')
-      assert.equal(darkInLightShell.brightWhite, '#ffffff')
-      assert.ok(relativeLuminance(darkInLightShell.background) < 0.05)
-      assert.ok(relativeLuminance(darkInLightShell.foreground) > 0.7)
-    } finally {
-      document.documentElement.style.removeProperty('--code-bg')
-      document.documentElement.style.removeProperty('--fg')
-      document.documentElement.style.removeProperty('--accent')
-    }
-
-    // 2. In Dark Mode, buildXtermTheme still returns canonical TERMINAL_THEME with ±3 RGB atlas offset
-    document.documentElement.dataset.theme = 'dark'
-    document.documentElement.style.setProperty('--code-bg', '#101014')
-    document.documentElement.style.setProperty('--accent', '#818cf8')
-    try {
-      const darkInDarkShell = buildXtermTheme()
-      assert.equal(darkInDarkShell.background, '#212121')
-      assert.equal(darkInDarkShell.cursor, '#a78bfa')
-      assert.equal(darkInDarkShell.green, '#50fa7b')
-    } finally {
-      document.documentElement.style.removeProperty('--code-bg')
-      document.documentElement.style.removeProperty('--accent')
-    }
-
-    // 3. XtermManager omits minimumContrastRatio light-mode workaround so dark ANSI colors stay authentic
-    document.documentElement.dataset.theme = 'light'
     const { ctors, tracker } = createFakeXtermCtors()
     const mgr = new XtermManager({
-      leaseId: 'term-dark-locked',
+      leaseId: 'term-theme-dual',
+      theme: 'light',
       fontSize: 13,
       active: false,
       ctors,
     })
-    assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], undefined)
+    assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], LIGHT_MODE_MINIMUM_CONTRAST_RATIO)
+    assert.ok(relativeLuminance((tracker.terminals[0]!.options['theme'] as { background?: string }).background) > 0.85)
+    mgr.setTheme('dark')
+    assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], 1)
     assert.ok(relativeLuminance((tracker.terminals[0]!.options['theme'] as { background?: string }).background) < 0.05)
-    mgr.refreshTheme()
-    assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], undefined)
-    assert.ok(relativeLuminance((tracker.terminals[0]!.options['theme'] as { background?: string }).background) < 0.05)
+    mgr.setTheme('light')
+    assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], LIGHT_MODE_MINIMUM_CONTRAST_RATIO)
+    assert.ok(relativeLuminance((tracker.terminals[0]!.options['theme'] as { background?: string }).background) > 0.85)
     mgr.dispose()
 
-    // 4. TerminalWorkspaceScreen in Light Mode locks xterm canvas to dark theme and omits "始终深色终端画布" from ... menu
+    // 4. TerminalWorkspaceScreen in Light Mode defaults to Light canvas ('follow') and lets user cycle follow -> light -> dark -> follow in ... menu
     const screenHarness = createHarness({
       locale: 'zh-CN',
       theme: 'light',
@@ -2934,25 +2973,48 @@ describe('builtin:terminal client frontend', () => {
     try {
       const vp = mounted.container.querySelector('[data-testid="terminal-viewport"]')
       assert.ok(vp !== null)
+      assert.equal(vp.getAttribute('data-canvas-theme'), 'light')
       const liveTerm = tracker.terminals[tracker.terminals.length - 1]!
-      assert.equal(liveTerm.options['minimumContrastRatio'], undefined)
+      assert.equal(liveTerm.options['minimumContrastRatio'], LIGHT_MODE_MINIMUM_CONTRAST_RATIO)
+      assert.ok(relativeLuminance((liveTerm.options['theme'] as { background?: string }).background) > 0.85)
+
+      const clickThemeMenuItem = async (expectedLabelBeforeClick: string): Promise<void> => {
+        const trigger = mounted.container.querySelector(
+          '[data-testid="terminal-more-menu-trigger"]',
+        ) as HTMLButtonElement | null
+        assert.ok(trigger !== null)
+        await act(async () => {
+          trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        })
+        const item = mounted.container.querySelector(
+          '[data-testid="terminal-menu-theme-mode"]',
+        ) as HTMLElement | null
+        assert.ok(item !== null, 'terminal-menu-theme-mode item must be present in ... menu')
+        assert.ok(
+          (item.textContent ?? '').includes(expectedLabelBeforeClick),
+          `expected menu item to include "${expectedLabelBeforeClick}", got "${item.textContent ?? ''}"`,
+        )
+        await act(async () => {
+          item.click()
+        })
+      }
+
+      // follow -> light (effective stays light)
+      await clickThemeMenuItem('跟随界面')
+      assert.equal(vp.getAttribute('data-canvas-theme'), 'light')
+      assert.ok(relativeLuminance((liveTerm.options['theme'] as { background?: string }).background) > 0.85)
+
+      // light -> dark (overrides light host shell to dark terminal canvas)
+      await clickThemeMenuItem('浅色')
+      assert.equal(vp.getAttribute('data-canvas-theme'), 'dark')
+      assert.equal(liveTerm.options['minimumContrastRatio'], 1)
       assert.ok(relativeLuminance((liveTerm.options['theme'] as { background?: string }).background) < 0.05)
 
-      const trigger = mounted.container.querySelector(
-        '[data-testid="terminal-more-menu-trigger"]',
-      ) as HTMLButtonElement | null
-      assert.ok(trigger !== null)
-      await act(async () => {
-        trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-      })
-      const menu = mounted.container.querySelector('[data-testid="terminal-more-menu"]')
-      assert.ok(menu !== null)
-      const menuTexts = [...menu.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent ?? '')
-      assert.ok(menuTexts.some((txt) => txt.includes('显示底部按键栏')))
-      assert.equal(
-        menuTexts.some((txt) => txt.includes('始终深色终端画布') || txt.includes('Always Dark Canvas')),
-        false,
-      )
+      // dark -> follow (returns to light canvas matching light host shell)
+      await clickThemeMenuItem('深色')
+      assert.equal(vp.getAttribute('data-canvas-theme'), 'light')
+      assert.equal(liveTerm.options['minimumContrastRatio'], LIGHT_MODE_MINIMUM_CONTRAST_RATIO)
+      assert.ok(relativeLuminance((liveTerm.options['theme'] as { background?: string }).background) > 0.85)
     } finally {
       await mounted.unmount()
     }
@@ -5495,7 +5557,7 @@ describe('builtin:terminal client frontend', () => {
         'wake must NOT call scrollToBottom() when user is scrolled up in history',
       )
 
-      // 4. Genuine theme change (`dark -> light`) DOES trigger refreshTheme() / clearTextureAtlas()
+      // 4. Genuine theme change (`dark -> light`) DOES trigger setTheme('light') / clearTextureAtlas() and switches canvas to light
       const atlasBeforeThemeChange = tracker.atlasClears
       const lightHarness = createHarness({ locale: 'zh-CN', theme: 'light' })
       await mounted.rerender(renderTree(true), lightHarness)
@@ -5503,6 +5565,11 @@ describe('builtin:terminal client frontend', () => {
         tracker.atlasClears > atlasBeforeThemeChange,
         'real host theme change must refresh theme and clear texture atlas',
       )
+      assert.equal(
+        mounted.container.querySelector('[data-testid="terminal-viewport"]')?.getAttribute('data-canvas-theme'),
+        'light',
+      )
+      assert.equal(fakeTerm.options['minimumContrastRatio'], LIGHT_MODE_MINIMUM_CONTRAST_RATIO)
 
       // 5. Changing `terminal.id` while visible (`active={true}`) immediately disposes old runtime and mounts new one
       const termB = makeTerminal('term_keepalive_b', 'KeepAlive B')

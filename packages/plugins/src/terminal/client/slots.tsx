@@ -50,6 +50,7 @@ import {
   parsePersistedBoolean,
   parsePersistedFontSize,
   parsePersistedKeybarVisibility,
+  parsePersistedTerminalThemeMode,
   parsePresetsDoc,
   parseProbeNodeResult,
   parseSessionsDoc,
@@ -59,6 +60,7 @@ import {
   synthesizeTerminalList,
   type KeybarVisibilityOverride,
   type TerminalProbeNodeResult,
+  type TerminalThemeMode,
 } from './types.ts'
 
 export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
@@ -256,6 +258,14 @@ export function TerminalSettingsPanel(): ReactNode {
       parse: parsePersistedKeybarVisibility,
     },
   )
+  const [themeMode, setThemeMode] = usePersistedState<TerminalThemeMode>(
+    'terminal-theme-mode',
+    'follow',
+    {
+      tier: 'local',
+      parse: parsePersistedTerminalThemeMode,
+    },
+  )
 
   const handleToggleDesktopNotifications = useCallback(
     async (checked: boolean): Promise<void> => {
@@ -385,6 +395,23 @@ export function TerminalSettingsPanel(): ReactNode {
               { value: 'auto', label: t(TERMINAL_COPY.keybarPolicyAuto) },
               { value: 'show', label: t(TERMINAL_COPY.keybarPolicyShow) },
               { value: 'hide', label: t(TERMINAL_COPY.keybarPolicyHide) },
+            ]}
+          />
+        </div>
+
+        <div className="term-settings-switch-row">
+          <div className="term-settings-switch-text">
+            <span>{t(TERMINAL_COPY.themeModeLabel)}</span>
+            <HelperText>{t(TERMINAL_COPY.themeModeHint)}</HelperText>
+          </div>
+          <SegmentedControl<TerminalThemeMode>
+            size="sm"
+            value={themeMode}
+            onValueChange={setThemeMode}
+            items={[
+              { value: 'follow', label: t(TERMINAL_COPY.themeModeFollow) },
+              { value: 'light', label: t(TERMINAL_COPY.themeModeLight) },
+              { value: 'dark', label: t(TERMINAL_COPY.themeModeDark) },
             ]}
           />
         </div>

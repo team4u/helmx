@@ -8,8 +8,9 @@
  *   and zero-reflow floating desktop Composer-grade `SendBox`);
  * - Mounts xterm.js INSIDE the plugin root (zero `document.body` offscreen DOM);
  * - Enforces `active && !fitFrozen && width > 0 && height > 0` ResizeObserver guard via `XtermManager`;
- * - Permanently locks xterm canvas to the Dracula-family dark `#1e1e1e` theme with ±1..±3 WebGL atlas isolation
- *   and public `clearTextureAtlas()`, while surrounding Helmx chrome tracks Light/Dark theme tokens;
+ * - Syncs curated Light (`#fafafa` GitHub/One Light hybrid) & Dark (`#1e1e1e` Dracula-family) xterm themes
+ *   following host Light/Dark mode by default (or user Light/Dark override) with ±1..±3 WebGL atlas
+ *   isolation and public `clearTextureAtlas()`;
  * - Complete clipboard suite, URL Extractor `<DetailDrawer>`, opt-in Desktop Notifications,
  *   touch inertia scrolling, 320ms long-press selection trigger, 2-finger pinch zoom, and
  *   GPU `translate3d` mobile viewport pan while mobile soft keyboard is open (`fitFrozen`).
@@ -61,14 +62,18 @@ import {
   formatErrorMessage,
   formatScrollToBottomWithCount,
   isPluginActive,
+  nextTerminalThemeMode,
   parsePersistedBoolean,
   parsePersistedFontSize,
   parsePersistedKeybarVisibility,
+  parsePersistedTerminalThemeMode,
+  resolveEffectiveTerminalTheme,
   resolveTerminalStatusPresentation,
   type KeybarVisibilityOverride,
   type TerminalConnectionPhase,
   type TerminalListItem,
   type TerminalRuntimeDetail,
+  type TerminalThemeMode,
 } from './types.ts'
 import {
   TerminalWsClient,
@@ -128,6 +133,7 @@ export interface TerminalViewportUiState {
   desktopNotifications: boolean
   keybarVisibility: KeybarVisibilityOverride
   keybarChecked: boolean
+  themeMode: TerminalThemeMode
 }
 
 export interface TerminalViewportController {
@@ -144,6 +150,7 @@ export interface TerminalViewportController {
   clearTerminal: () => Promise<void>
   toggleNotifications: () => Promise<void>
   toggleKeybar: () => void
+  cycleThemeMode: () => void
   scrollToBottom: () => void
   sendSequence: (sequence: string) => void
 }
@@ -341,6 +348,26 @@ export function TerminalMoreMenu({
               onSelect={() => controllerRef.current?.toggleKeybar()}
             >
               {t(TERMINAL_COPY.showBottomKeybar)}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              icon={
+                viewportState.themeMode === 'follow'
+                  ? 'monitor'
+                  : viewportState.themeMode === 'light'
+                    ? 'sun'
+                    : 'moon'
+              }
+              trailing={t(
+                viewportState.themeMode === 'follow'
+                  ? TERMINAL_COPY.themeModeFollow
+                  : viewportState.themeMode === 'light'
+                    ? TERMINAL_COPY.themeModeLight
+                    : TERMINAL_COPY.themeModeDark,
+              )}
+              data-testid="terminal-menu-theme-mode"
+              onSelect={() => controllerRef.current?.cycleThemeMode()}
+            >
+              {t(TERMINAL_COPY.themeModeLabel)}
             </DropdownMenuItem>
             {onRestart || onRequestClose ? <DropdownMenuSeparator /> : null}
             {onRestart ? (
@@ -603,6 +630,16 @@ export function TerminalViewport({
       parse: parsePersistedKeybarVisibility,
     },
   )
+  const [themeMode, setThemeMode] = usePersistedState<TerminalThemeMode>(
+    'terminal-theme-mode',
+    'follow',
+    {
+      tier: 'local',
+      parse: parsePersistedTerminalThemeMode,
+    },
+  )
+
+  const effectiveTerminalTheme = resolveEffectiveTerminalTheme(themeMode, ctx.theme)
 
   const [connectionPhase, setConnectionPhase] = useState<TerminalConnectionPhase>('connecting')
   const [statusReason, setStatusReason] = useState<string | undefined>(undefined)
@@ -715,6 +752,8 @@ export function TerminalViewport({
   terminalTitleRef.current = terminal.title
   const fontSizeRef = useRef(fontSize)
   fontSizeRef.current = fontSize
+  const effectiveTerminalThemeRef = useRef<'light' | 'dark'>(effectiveTerminalTheme)
+  effectiveTerminalThemeRef.current = effectiveTerminalTheme
   const tRef = useRef(t)
   tRef.current = t
 
@@ -990,6 +1029,7 @@ export function TerminalViewport({
 
     const manager = new XtermManager({
       leaseId: `${terminal.id}:${compact ? 'wb' : 'main'}:${viewportId}`,
+      theme: effectiveTerminalThemeRef.current,
       fontSize: fontSizeRef.current,
       active: activeRef.current,
       isMobile: () => isMobileLayoutRef.current,
@@ -1087,7 +1127,7 @@ export function TerminalViewport({
       },
     })
     managerRef.current = manager
-    lastSyncedThemeRef.current = ctx.theme
+    lastSyncedThemeRef.current = effectiveTerminalThemeRef.current
     manager.mount(container)
     wsClient.connect()
     setScrollbackState({ scrolledUp: false, newLines: 0 })
@@ -1212,13 +1252,13 @@ export function TerminalViewport({
     }
   }, [isViewportVisible, terminal.id, compact])
 
-  // Re-sync dark canvas tokens and clear WebGL glyph atlas only when host shell theme actually
-  // changes (never on initial mount or `<Activity mode="visible">` wake with unchanged theme).
+  // Sync Light/Dark xterm palette and clear WebGL glyph atlas only when the effective canvas theme
+  // actually changes (never on initial mount or `<Activity mode="visible">` wake with unchanged theme).
   useEffect(() => {
-    if (lastSyncedThemeRef.current === ctx.theme) return
-    lastSyncedThemeRef.current = ctx.theme
-    managerRef.current?.refreshTheme()
-  }, [ctx.theme])
+    if (lastSyncedThemeRef.current === effectiveTerminalTheme) return
+    lastSyncedThemeRef.current = effectiveTerminalTheme
+    managerRef.current?.setTheme(effectiveTerminalTheme)
+  }, [effectiveTerminalTheme])
 
   // Sync persisted font size live.
   useEffect(() => {
@@ -1609,6 +1649,10 @@ export function TerminalViewport({
     setKeybarVisibility(keybarChecked ? 'hide' : 'show')
   }, [keybarChecked, setKeybarVisibility])
 
+  const handleCycleThemeMode = useCallback((): void => {
+    setThemeMode((prev) => nextTerminalThemeMode(prev))
+  }, [setThemeMode])
+
   const handleScrollToBottom = useCallback((): void => {
     managerRef.current?.scrollToBottom()
     setScrollbackState({ scrolledUp: false, newLines: 0 })
@@ -1691,6 +1735,7 @@ export function TerminalViewport({
       clearTerminal: handleClearTerminal,
       toggleNotifications: handleToggleNotifications,
       toggleKeybar: handleToggleKeybar,
+      cycleThemeMode: handleCycleThemeMode,
       scrollToBottom: handleScrollToBottom,
       sendSequence: handleSendMobileSequence,
     }
@@ -1712,6 +1757,7 @@ export function TerminalViewport({
     handleClearTerminal,
     handleToggleNotifications,
     handleToggleKeybar,
+    handleCycleThemeMode,
     handleScrollToBottom,
     handleSendMobileSequence,
   ])
@@ -1724,6 +1770,7 @@ export function TerminalViewport({
       desktopNotifications,
       keybarVisibility,
       keybarChecked,
+      themeMode,
     })
   }, [
     onViewportStateChange,
@@ -1733,6 +1780,7 @@ export function TerminalViewport({
     desktopNotifications,
     keybarVisibility,
     keybarChecked,
+    themeMode,
   ])
 
   const handleAskHelmx = useCallback(
@@ -1792,6 +1840,7 @@ export function TerminalViewport({
       className={`term-viewport-root${compact ? ' term-viewport-root--compact' : ''}`}
       data-testid="terminal-viewport"
       data-terminal-id={terminal.id}
+      data-canvas-theme={effectiveTerminalTheme}
       data-input-locked={inputLocked ? 'true' : 'false'}
     >
       {/* Honest status banners (node restarting / reconnecting / offline / exited) */}

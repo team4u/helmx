@@ -3,9 +3,10 @@
  * - Module-scoped single-lease WebGL manager (pure preemption + dispose release):
  *   switching to a non-terminal view (conversation/notes) keeps the single WebGL context warm
  *   with zero rebuild flicker; another terminal acquiring the lease preempts it immediately;
- * - Permanent Dracula-family dark terminal theme (`TERMINAL_THEME` on `#1e1e1e`) with deterministic ±1..±3 RGB
- *   channel micro-offset and public `term.clearTextureAtlas()` on theme refresh & WebGL context restore
- *   (100% public xterm.js APIs, ZERO private `_core` access);
+ * - Dual curated terminal themes (`TERMINAL_LIGHT_THEME` GitHub/One Light hybrid on `#fafafa` with
+ *   `minimumContrastRatio: 4.5`, and `TERMINAL_DARK_THEME` Dracula-family on `#1e1e1e` with `1`) with
+ *   deterministic ±1..±3 RGB channel micro-offset and public `term.clearTextureAtlas()` on theme switch
+ *   & WebGL context restore (100% public xterm.js APIs, ZERO private `_core` access);
  * - Pixel-idempotent `lastContainerSize` cache, rAF-coalesced local `fit()`, decoupled 150ms remote resize
  *   trailing debounce, `document.fonts.ready` calibration, and 180ms mobile same-width height-settle guard
  *   so `<Activity mode="hidden">` and open mobile keyboards/panels NEVER shrink remote `tmux` rows;
@@ -119,13 +120,50 @@ export function resetWebglLeaseRegistryForTest(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Shared Dracula-family xterm color theme (`#1e1e1e`) with ±1..±3 RGB atlas offset
+// Curated Light (GitHub Light / One Light) & Dark (Dracula-family) xterm themes
+// with deterministic ±1..±3 RGB atlas micro-offset
 // ---------------------------------------------------------------------------
 
 /**
- * Shared xterm color theme (Dracula-family, WCAG-AAA calibrated greens, parity with `tern`).
+ * WCAG AA minimum contrast ratio applied in Light Mode (matching VS Code's
+ * `terminal.integrated.minimumContrastRatio: 4.5`) so dark-assuming CLI tools
+ * emitting pale 256-color or 24-bit RGB output stay legible on `#fafafa`.
  */
-export const TERMINAL_THEME = {
+export const LIGHT_MODE_MINIMUM_CONTRAST_RATIO = 4.5
+
+/**
+ * Curated Light terminal color theme (GitHub Light / One Light hybrid on `#fafafa`,
+ * every ANSI 16 color calibrated >= 4.5:1 WCAG AA contrast against `#fafafa`).
+ */
+export const TERMINAL_LIGHT_THEME = {
+  background: '#fafafa',
+  foreground: '#1f2328',
+  cursor: '#4f46e5',
+  cursorAccent: '#fafafa',
+  selectionBackground: 'rgba(79, 70, 229, 0.22)',
+  selectionInactiveBackground: 'rgba(31, 35, 40, 0.10)',
+  black: '#24292f',
+  red: '#cf222e',
+  green: '#116329',
+  yellow: '#9a6700',
+  blue: '#0969da',
+  magenta: '#8250df',
+  cyan: '#0e7490',
+  white: '#57606a',
+  brightBlack: '#656d76',
+  brightRed: '#a40e26',
+  brightGreen: '#1a7f37',
+  brightYellow: '#7d4e00',
+  brightBlue: '#216ce7',
+  brightMagenta: '#7c3aed',
+  brightCyan: '#157a8a',
+  brightWhite: '#424a53',
+} as const
+
+/**
+ * Curated Dark terminal color theme (Dracula-family on `#1e1e1e`, WCAG-AAA calibrated greens).
+ */
+export const TERMINAL_DARK_THEME = {
   background: '#1e1e1e',
   foreground: '#f8f8f2',
   cursor: '#a78bfa',
@@ -188,8 +226,8 @@ function formatRgbHex(r: number, g: number, b: number): string {
 
 /**
  * Applies a deterministic ±1..±3 RGB channel micro-offset so WebGL texture atlas
- * glyph keys stay strictly isolated across buckets using only xterm's public
- * theme API (zero `_core` monkey-patching).
+ * glyph keys stay strictly isolated across light/dark switches and buckets using
+ * only xterm's public theme API (zero `_core` monkey-patching).
  */
 export function applyAtlasColorOffset(color: string, offset: number): string {
   if (offset === 0) return color
@@ -208,12 +246,16 @@ function computeAtlasOffset(atlasBucket?: string | number): number {
   return (Math.abs(hash) % 3) + 1 // 1..3
 }
 
-export function buildXtermTheme(atlasBucket?: string | number): ITheme {
+export function buildXtermTheme(mode: 'light' | 'dark', atlasBucket?: string | number): ITheme {
+  const base = mode === 'light' ? TERMINAL_LIGHT_THEME : TERMINAL_DARK_THEME
   const offset = computeAtlasOffset(atlasBucket)
-  const background = applyAtlasColorOffset(TERMINAL_THEME.background, offset)
-  const foreground = applyAtlasColorOffset(TERMINAL_THEME.foreground, -offset)
+  // Shift background inward (darker for light, lighter for dark) and foreground oppositely
+  // so RGB channels never clamp at 0/255 and WebGL atlas keys remain distinct across modes/buckets.
+  const bgDelta = mode === 'light' ? -offset : offset
+  const background = applyAtlasColorOffset(base.background, bgDelta)
+  const foreground = applyAtlasColorOffset(base.foreground, -bgDelta)
   return {
-    ...TERMINAL_THEME,
+    ...base,
     background,
     foreground,
     cursorAccent: background,
@@ -438,6 +480,7 @@ export interface ScrollbackStateSnapshot {
 
 export interface XtermManagerOptions {
   leaseId: string
+  theme?: 'light' | 'dark'
   fontSize: number
   active: boolean
   /** Trailing debounce for remote `onResize` reporting (defaults to `REMOTE_REPORT_DEBOUNCE_MS = 150`). */
@@ -531,11 +574,13 @@ export class XtermManager {
     const WebLinksCtor = options.ctors?.WebLinksAddonCtor ?? DefaultWebLinksAddonCtor()
     this.WebglAddonCtor = options.ctors?.WebglAddonCtor ?? DefaultWebglAddonCtor()
 
+    const initialTheme = options.theme ?? 'dark'
     this.terminal = new TerminalCtor({
       fontSize: options.fontSize,
       fontFamily: resolveTerminalFontFamily(),
       lineHeight: 1.25,
-      theme: buildXtermTheme(),
+      theme: buildXtermTheme(initialTheme),
+      minimumContrastRatio: initialTheme === 'light' ? LIGHT_MODE_MINIMUM_CONTRAST_RATIO : 1,
       cursorBlink: true,
       scrollback: 5000,
       allowProposedApi: true,
@@ -977,10 +1022,13 @@ export class XtermManager {
     }
   }
 
-  refreshTheme(atlasBucket?: string | number): void {
+  setTheme(mode: 'light' | 'dark', atlasBucket?: string | number): void {
     if (this.disposed) return
-    this.terminal.options.theme = buildXtermTheme(atlasBucket)
+    this.terminal.options.theme = buildXtermTheme(mode, atlasBucket)
+    this.terminal.options.minimumContrastRatio =
+      mode === 'light' ? LIGHT_MODE_MINIMUM_CONTRAST_RATIO : 1
     this.clearTextureAtlas()
+    this.refreshCanvas()
   }
 
   clearTextureAtlas(): void {

@@ -114,6 +114,7 @@ const DEFAULT_VIEWPORT_UI_STATE: TerminalViewportUiState = {
   desktopNotifications: false,
   keybarVisibility: 'auto',
   keybarChecked: false,
+  themeMode: 'follow',
 }
 
 interface SidebarListProps {

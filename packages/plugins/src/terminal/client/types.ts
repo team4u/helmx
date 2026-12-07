@@ -330,6 +330,21 @@ export const DEFAULT_FALLBACK_PRESETS: readonly TerminalPreset[] = BUILTIN_DEFAU
 
 export type KeybarVisibilityOverride = 'auto' | 'show' | 'hide'
 
+export type TerminalThemeMode = 'follow' | 'light' | 'dark'
+
+export function resolveEffectiveTerminalTheme(
+  mode: TerminalThemeMode,
+  hostTheme: 'light' | 'dark',
+): 'light' | 'dark' {
+  return mode === 'follow' ? hostTheme : mode
+}
+
+export function nextTerminalThemeMode(prev: TerminalThemeMode): TerminalThemeMode {
+  if (prev === 'follow') return 'light'
+  if (prev === 'light') return 'dark'
+  return 'follow'
+}
+
 // ---------------------------------------------------------------------------
 // Defensive doc & payload parsers
 // ---------------------------------------------------------------------------
@@ -1091,6 +1106,11 @@ export function parsePersistedKeybarVisibility(raw: unknown): KeybarVisibilityOv
   return undefined
 }
 
+export function parsePersistedTerminalThemeMode(raw: unknown): TerminalThemeMode | undefined {
+  if (raw === 'follow' || raw === 'light' || raw === 'dark') return raw
+  return undefined
+}
+
 export function parsePersistedCollapsedNodes(raw: unknown): Record<string, boolean> | undefined {
   if (!isRecord(raw)) return undefined
   const out: Record<string, boolean> = {}
@@ -1639,6 +1659,14 @@ export const TERMINAL_COPY = {
   keybarPolicyAuto: { en: 'Auto', 'zh-CN': '自动' },
   keybarPolicyShow: { en: 'Always Show', 'zh-CN': '始终显示' },
   keybarPolicyHide: { en: 'Hide', 'zh-CN': '隐藏' },
+  themeModeLabel: { en: 'Terminal Theme', 'zh-CN': '终端配色' },
+  themeModeHint: {
+    en: 'Follows the app light/dark theme by default, or pins the terminal canvas to light or dark.',
+    'zh-CN': '默认跟随界面浅色/深色主题，也可单独固定为浅色或深色画布。',
+  },
+  themeModeFollow: { en: 'Follow', 'zh-CN': '跟随界面' },
+  themeModeLight: { en: 'Light', 'zh-CN': '浅色' },
+  themeModeDark: { en: 'Dark', 'zh-CN': '深色' },
 } as const satisfies Record<string, LocalizedText>
 
 export function processStateLabel(state: TerminalProcessState, locale: HelmxLocale): string {

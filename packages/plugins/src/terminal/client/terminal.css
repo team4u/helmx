@@ -279,14 +279,37 @@
  * -------------------------------------------------------------------------- */
 
 .term-viewport-root {
+  --term-canvas-bg: #1e1e1e;
+  --term-canvas-fg: #f8f8f2;
+  --term-scrollbar-thumb: rgba(248, 248, 242, 0.22);
   position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
   width: 100%;
-  background: var(--code-bg);
+  background: var(--term-canvas-bg);
   container-type: inline-size;
+}
+
+.term-viewport-root[data-canvas-theme='light'] {
+  --term-canvas-bg: #fafafa;
+  --term-canvas-fg: #1f2328;
+  --term-scrollbar-thumb: rgba(31, 35, 40, 0.22);
+}
+
+.term-viewport-root[data-canvas-theme='dark'] {
+  --term-canvas-bg: #1e1e1e;
+  --term-canvas-fg: #f8f8f2;
+  --term-scrollbar-thumb: rgba(248, 248, 242, 0.22);
+}
+
+.term-viewport-root[data-canvas-theme='light'] .term-canvas-host {
+  color-scheme: light;
+}
+
+.term-viewport-root[data-canvas-theme='dark'] .term-canvas-host {
+  color-scheme: dark;
 }
 
 .term-banner-wrap {
@@ -309,8 +332,8 @@
   min-height: 0;
   position: relative;
   overflow: hidden;
-  background: #1e1e1e;
-  background-color: #1e1e1e;
+  background: var(--term-canvas-bg);
+  background-color: var(--term-canvas-bg);
 }
 
 .term-xterm-container {
@@ -320,8 +343,8 @@
   box-sizing: border-box;
   overflow: hidden;
   touch-action: none;
-  background: #1e1e1e;
-  background-color: #1e1e1e;
+  background: var(--term-canvas-bg);
+  background-color: var(--term-canvas-bg);
   will-change: transform;
 }
 
@@ -347,13 +370,23 @@
 }
 
 .term-canvas-host .xterm .xterm-viewport {
-  background: #1e1e1e;
-  background-color: #1e1e1e;
+  background: var(--term-canvas-bg);
+  background-color: var(--term-canvas-bg);
+  scrollbar-color: var(--term-scrollbar-thumb) transparent;
+}
+
+.term-canvas-host .xterm .xterm-viewport::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.term-canvas-host .xterm .xterm-viewport::-webkit-scrollbar-thumb {
+  background: var(--term-scrollbar-thumb);
+  border-radius: 999px;
 }
 
 .term-canvas-host .xterm .composition-view {
-  background: #1e1e1e;
-  color: #f8f8f2;
+  background: var(--term-canvas-bg);
+  color: var(--term-canvas-fg);
 }
 
 /* Floating Top-Right Search Pill (0px height when closed) */
