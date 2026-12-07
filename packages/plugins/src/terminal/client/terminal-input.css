@@ -1290,12 +1290,6 @@
   cursor: pointer;
 }
 
-.term-kb-picker-key--active {
-  border-color: var(--accent);
-  background: var(--accent-bg);
-  color: var(--accent);
-}
-
 .term-kb-inline-row {
   display: flex;
   align-items: center;
@@ -1362,48 +1356,6 @@
   border-color: var(--accent);
   background: var(--accent-bg);
   color: var(--accent);
-}
-
-.term-toolbar-mgr-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-}
-
-.term-toolbar-mgr-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: var(--control-h-sm);
-  max-width: 100%;
-  padding: 0 8px;
-  overflow: hidden;
-  border-radius: var(--radius-xs);
-  border: 1px solid var(--border);
-  background: var(--bg-elevated);
-  color: var(--fg);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  cursor: pointer;
-  box-sizing: border-box;
-}
-
-.term-toolbar-mgr-chip > svg {
-  flex-shrink: 0;
-}
-
-.term-toolbar-mgr-chip > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.term-toolbar-mgr-chip--active {
-  border-color: var(--accent);
-  background: var(--accent-bg);
-  color: var(--accent);
-  font-weight: 500;
 }
 
 .term-toolbar-mgr-drag {
@@ -1501,14 +1453,6 @@
 
   .term-keybar-preview-cap:hover {
     background: var(--bg-hover);
-  }
-
-  .term-toolbar-mgr-chip:hover {
-    background: var(--bg-hover);
-  }
-
-  .term-toolbar-mgr-chip--active:hover {
-    background: var(--accent-bg);
   }
 
   .term-desktop-macro-chip:hover:not(:disabled) {

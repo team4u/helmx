@@ -2161,7 +2161,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(EMOJI_RE.test(tbDrawer.textContent ?? ''), false)
 
       // Toggle `ctrl-l` (`^L`) into toolbar
-      const ctrlLChip = [...tbDrawer.querySelectorAll('button.term-toolbar-mgr-chip')].find(
+      const ctrlLChip = [...tbDrawer.querySelectorAll('button.helmx-toggle-chip')].find(
         (b) => (b.textContent ?? '').trim() === '^L',
       ) as HTMLButtonElement | undefined
       assert.ok(ctrlLChip !== undefined)
@@ -2475,7 +2475,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal((tbDrawer.textContent ?? '').includes('sendbox'), false)
 
       // Custom macro chip sets title tooltip
-      const macroChip = [...tbDrawer.querySelectorAll('button.term-toolbar-mgr-chip')].find(
+      const macroChip = [...tbDrawer.querySelectorAll('button.helmx-toggle-chip')].find(
         (b) => b.getAttribute('title') === '/RESUME',
       )
       assert.ok(macroChip !== undefined)
@@ -2769,7 +2769,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       await act(async () => {
         keybarTabBtn.click()
       })
-      const activeChips = drawerMounted.container.querySelectorAll('button.term-toolbar-mgr-chip--active')
+      const activeChips = drawerMounted.container.querySelectorAll('button.helmx-toggle-chip--selected')
       assert.ok(activeChips.length > 0, 'keybar library should show highlighted active chips')
       for (const chip of activeChips) {
         assert.ok(
@@ -2782,17 +2782,17 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         )
       }
       // Tool chip keeps its own semantic icon even when selected; modifier & key chips render clean text only
-      const quickInputChip = [...drawerMounted.container.querySelectorAll('button.term-toolbar-mgr-chip')].find(
+      const quickInputChip = [...drawerMounted.container.querySelectorAll('button.helmx-toggle-chip')].find(
         (b) => (b.textContent ?? '').trim() === '快捷输入',
       ) as HTMLButtonElement | undefined
       assert.ok(quickInputChip !== undefined)
-      assert.ok(quickInputChip.classList.contains('term-toolbar-mgr-chip--active'))
+      assert.ok(quickInputChip.classList.contains('helmx-toggle-chip--selected'))
       assert.ok(quickInputChip.querySelector('svg.lucide-message-square') !== null)
-      const altKeybarChip = [...drawerMounted.container.querySelectorAll('button.term-toolbar-mgr-chip')].find(
+      const altKeybarChip = [...drawerMounted.container.querySelectorAll('button.helmx-toggle-chip')].find(
         (b) => (b.textContent ?? '').trim() === 'Alt',
       ) as HTMLButtonElement | undefined
       assert.ok(altKeybarChip !== undefined)
-      assert.ok(altKeybarChip.classList.contains('term-toolbar-mgr-chip--active'))
+      assert.ok(altKeybarChip.classList.contains('helmx-toggle-chip--selected'))
       assert.ok(altKeybarChip.querySelector('svg') === null)
     } finally {
       await drawerMounted.unmount()

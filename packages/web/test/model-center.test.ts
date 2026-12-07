@@ -491,15 +491,15 @@ test('ModelDetailDrawer SSR: inline={true} renders the credentials form, connect
   // 3. Static unprobeable providers must not show a fake Test connection button
   assert.doesNotMatch(html, /Test connection/, 'unprobeable static provider must not render a fake Test connection button')
 
-  // 4. Model list and flat model chips
+  // 4. Model list and flat model toggle chips (highlight-only, zero checkmarks)
   assert.match(html, /Models and routing control/)
   assert.match(html, /aria-label="Select enabled models"/)
-  assert.match(html, /mchips/)
-  assert.match(html, /mchip/)
+  assert.match(html, /helmx-toggle-chip-group/)
+  assert.match(html, /helmx-toggle-chip/)
   assert.match(html, /role="checkbox"/)
   assert.match(html, /GPT-4o/)
   assert.match(html, /Multimodal/)
-  assert.match(html, /model-drawer-tags-wrap/)
+  assert.doesNotMatch(html, /mchip-check/, 'model toggle chips must not render checkmark boxes')
   assert.match(html, /Enable all/)
   assert.match(html, /Disable all/)
 

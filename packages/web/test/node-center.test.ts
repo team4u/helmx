@@ -971,7 +971,7 @@ test('NodeDetailDrawer: interactive Hub address chips, More toggle, Custom URL i
     assert.doesNotMatch(container.textContent ?? '', EMOJI_REGEX)
 
     // Switch to hostname chip
-    const hostChip = Array.from(container.querySelectorAll<HTMLButtonElement>('.node-endpoint-chip')).find((b) =>
+    const hostChip = Array.from(container.querySelectorAll<HTMLButtonElement>('button.helmx-toggle-chip')).find((b) =>
       b.textContent?.includes('dev-box.local:3202'),
     )
     assert.ok(hostChip !== undefined)
@@ -982,7 +982,7 @@ test('NodeDetailDrawer: interactive Hub address chips, More toggle, Custom URL i
     assert.ok(container.textContent?.includes('helmx-node start -d --hub http://dev-box.local:3202 --token <TOKEN>'))
 
     // Expand More -> reveals docker0 virtual chip and loopback chip
-    const moreBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('.node-endpoint-chip')).find((b) =>
+    const moreBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="group"] button')).find((b) =>
       /More \(\d+\)/.test(b.textContent ?? ''),
     )
     assert.ok(moreBtn !== undefined)
@@ -993,7 +993,7 @@ test('NodeDetailDrawer: interactive Hub address chips, More toggle, Custom URL i
     assert.ok(container.textContent?.includes('127.0.0.1:3202'))
 
     // Selecting 127.0.0.1 updates command and displays loopback selected warning
-    const loChip = Array.from(container.querySelectorAll<HTMLButtonElement>('.node-endpoint-chip')).find((b) =>
+    const loChip = Array.from(container.querySelectorAll<HTMLButtonElement>('button.helmx-toggle-chip')).find((b) =>
       b.textContent?.includes('127.0.0.1:3202'),
     )
     assert.ok(loChip !== undefined)
@@ -1005,7 +1005,7 @@ test('NodeDetailDrawer: interactive Hub address chips, More toggle, Custom URL i
     assert.ok(container.textContent?.includes('Loopback address is selected'))
 
     // Custom mode updates command live and clears loopback warning
-    const customBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('.node-endpoint-chip')).find((b) =>
+    const customBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button.helmx-toggle-chip')).find((b) =>
       b.textContent?.includes('Custom'),
     )
     assert.ok(customBtn !== undefined)
@@ -1034,7 +1034,7 @@ test('NodeDetailDrawer: interactive Hub address chips, More toggle, Custom URL i
       )
     })
     // Wait/reset: customMode stays active only until node/open changes; toggle off custom or check via fresh node switch
-    const loOnlyChip = Array.from(container.querySelectorAll<HTMLButtonElement>('.node-endpoint-chip')).find((b) =>
+    const loOnlyChip = Array.from(container.querySelectorAll<HTMLButtonElement>('button.helmx-toggle-chip')).find((b) =>
       b.textContent?.includes('127.0.0.1:3202'),
     )
     assert.ok(loOnlyChip !== undefined)

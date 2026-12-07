@@ -7,6 +7,8 @@ import {
   HelmxIcon,
   SearchBox,
   Stack,
+  ToggleChip,
+  ToggleChipGroup,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { ProviderItem, ProviderModelItem } from './model-center-model.js'
@@ -143,10 +145,9 @@ export function ProviderModelChipsSection({
             </div>
           </div>
 
-          <div
-            className={`mchips model-drawer-tags-wrap ${isExpanded ? 'open is-expanded' : ''}`}
-            role="group"
-            aria-label={t('models.models.selectAria')}
+          <ToggleChipGroup
+            className={`mchips${isExpanded ? ' is-expanded' : ''}`}
+            label={t('models.models.selectAria')}
           >
             {visibleModels.length === 0 ? (
               <HelperText>
@@ -156,13 +157,13 @@ export function ProviderModelChipsSection({
               visibleModels.map((model) => {
                 const isChecked = Boolean(model.enabled)
                 return (
-                  <button
+                  <ToggleChip
                     key={model.id}
-                    type="button"
                     role="checkbox"
                     aria-checked={isChecked}
+                    size="xs"
+                    selected={isChecked}
                     disabled={!filterEligible}
-                    className={`mchip pick model-drawer-tag ${isChecked ? 'on active' : ''}`}
                     onClick={() => onToggleModel(model.id)}
                     title={t(
                       isChecked
@@ -171,20 +172,17 @@ export function ProviderModelChipsSection({
                       { name: model.name, id: model.id },
                     )}
                   >
-                    <span className="mchip-check" aria-hidden="true">
-                      <HelmxIcon name="check" size={10} />
-                    </span>
                     <span>{model.name}</span>
                     {model.tags?.map((tag) => (
-                      <Badge key={tag} tone="neutral" className="mi-effort mchip-tag mtell">
+                      <Badge key={tag} tone="neutral">
                         {tag}
                       </Badge>
                     ))}
-                  </button>
+                  </ToggleChip>
                 )
               })
             )}
-          </div>
+          </ToggleChipGroup>
 
           {models.length > 12 && (
             <Button

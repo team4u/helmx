@@ -327,6 +327,13 @@ export { Button, IconButton } from './primitives/Button.js'
 export type { ButtonProps, ButtonSize, ButtonVariant, IconButtonProps } from './primitives/Button.js'
 export { Badge } from './primitives/Badge.js'
 export type { BadgeProps, BadgeTone } from './primitives/Badge.js'
+export { ToggleChip, ToggleChipGroup } from './primitives/ToggleChip.js'
+export type {
+  ToggleChipGroupGap,
+  ToggleChipGroupProps,
+  ToggleChipProps,
+  ToggleChipSize,
+} from './primitives/ToggleChip.js'
 export { Kbd } from './primitives/Kbd.js'
 export type { KbdProps, KbdSize } from './primitives/Kbd.js'
 export { Stack } from './primitives/Stack.js'

@@ -30,6 +30,8 @@ import {
   Select,
   Stack,
   Textarea,
+  ToggleChip,
+  ToggleChipGroup,
   usePersistedState,
   type SelectOption,
 } from '@helmx/ui'
@@ -530,21 +532,21 @@ export function CreateTerminalDrawer({
                   <span className="term-recent-cwds-label">
                     {t(TERMINAL_COPY.recentDirectories)}
                   </span>
-                  <div className="term-recent-cwds-chips">
+                  <ToggleChipGroup label={t(TERMINAL_COPY.recentDirectories)}>
                     {recentCwds[nodeId]!.map((dir) => (
-                      <button
+                      <ToggleChip
                         key={dir}
-                        type="button"
+                        mono
+                        icon="folder"
+                        selected={cwd.trim() === dir}
                         disabled={submitting}
                         title={dir}
-                        className={`term-toolbar-mgr-chip${cwd.trim() === dir ? ' term-toolbar-mgr-chip--active' : ''}`}
                         onClick={() => setCwd(dir)}
                       >
-                        <HelmxIcon name="folder" size={11} />
-                        <span className="mono">{dir}</span>
-                      </button>
+                        {dir}
+                      </ToggleChip>
                     ))}
-                  </div>
+                  </ToggleChipGroup>
                 </div>
               ) : null}
             </Stack>

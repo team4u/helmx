@@ -43,7 +43,7 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
    - **`md`（默认表单与工具栏）**：`--control-h-md: 32px`、`--control-font-md: 13px`
    - **`sm`（密集工具条与筛选栏）**：`--control-h-sm: 28px`、`--control-font-sm: 12px`
    - **`xs`（行内标签与轻量触发器）**：`--control-h-xs: 22px`、`--control-font-xs: 11px`
-2. **5 变体 `Button`**：默认变体为 **`secondary`**；`primary` 严格限定为当前视图最核心的单一主行动，其余操作按需选用 `ghost`、`danger` 或 `inline`（无边框紧凑行内微动作）。
+2. **5 变体 `Button` 与 `ToggleChip`**：`Button` 默认变体为 **`secondary`**；`primary` 严格限定为当前视图最核心的单一主行动，其余操作按需选用 `ghost`、`danger` 或 `inline`（无边框紧凑行内微动作）。行内可切换/多选高亮标签统一使用 `@helmx/ui` 的 **`<ToggleChip>`** + **`<ToggleChipGroup>`**（对齐 `sm 28px` / `xs 22px` / `md 32px` 三档高度，仅以 `--accent` 描边/底色/字色高亮表达选中，严禁渲染冗余勾选框或 `+` 图标，自带语义图标选中时保持原图标）。
 3. **Z-Index 分层**：所有浮层严禁写死任意魔数 `z-index`，统一消费语义令牌：
    - 常规内容与局部浮层：`--z-base`（`1`）-> `--z-composer-popover`（`40`）-> `--z-pane-popover`（`50`）
    - 状态横幅与移动端侧栏：`--z-banner`（`65`）-> `--z-mobile-nav`（`70`）-> `--z-mobile-backdrop`（`71`）-> `--z-mobile-drawer`（`72`）

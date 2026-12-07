@@ -704,12 +704,6 @@
   color: var(--fg-muted);
 }
 
-.term-recent-cwds-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
 .term-overview-card-subtitle {
   display: block;
   overflow: hidden;

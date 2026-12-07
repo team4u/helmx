@@ -222,52 +222,6 @@
   color: var(--fg-muted);
 }
 
-.node-endpoint-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.node-endpoint-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  max-width: 100%;
-  min-width: 0;
-  min-height: var(--control-h-sm);
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border);
-  background: var(--bg-elevated);
-  color: var(--fg-secondary);
-  font-size: var(--control-font-sm);
-  line-height: 1.3;
-  box-sizing: border-box;
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-}
-
-@media (hover: hover) {
-  .node-endpoint-chip:hover:not(:disabled) {
-    background: var(--bg-subtle);
-    color: var(--fg);
-  }
-}
-
-.node-endpoint-chip.is-active,
-.node-endpoint-chip[aria-pressed='true'] {
-  background: var(--bg-elevated);
-  color: var(--nav-active-fg);
-  border-color: var(--accent);
-}
-
-.node-endpoint-chip:focus-visible {
-  outline: none;
-  background: var(--bg-hover);
-  color: var(--fg);
-}
-
 .node-endpoint-chip-host {
   font-family: var(--font-mono);
   font-size: 11px;

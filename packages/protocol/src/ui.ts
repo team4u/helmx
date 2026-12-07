@@ -1008,7 +1008,7 @@ export interface PluginClientContext {
  *    - form, card, list & feedback primitives: ViewBoundary / Callout / StatusLight +
  *      STATUS_LIGHT_TONES / STATUS_LIGHT_PRIORITY / normalizeStatusLightTone /
  *      isKnownStatusLightStatus /
- *      Button / IconButton / Badge / Kbd / Stack / Input / Textarea / Field /
+ *      Button / IconButton / Badge / ToggleChip / ToggleChipGroup / Kbd / Stack / Input / Textarea / Field /
  *      HelperText / ErrorText / Card / SelectCard / CardGrid / List / ListRow / MonoId /
  *      SearchBox / EmptyState / LoadingState;
  *    - layout shells: Screen / useScreenSidebarHosted / ScreenSection / ScreenToolbar /
@@ -1249,6 +1249,8 @@ export const UI_SHARED_EXPORTS = [
   'Button',
   'IconButton',
   'Badge',
+  'ToggleChip',
+  'ToggleChipGroup',
   'Kbd',
   'Stack',
   'Input',

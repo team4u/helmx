@@ -58,6 +58,8 @@ import {
   TabsList,
   TabsTrigger,
   Textarea,
+  ToggleChip,
+  ToggleChipGroup,
   formatShortcutDisplay,
   useListKeyboardNav,
   usePersistedState,
@@ -1753,25 +1755,24 @@ export function TerminalShortcutsDrawer({
                         </Button>
                       ) : null}
                     </div>
-                    <div className="term-toolbar-mgr-chips">
+                    <ToggleChipGroup label={t(TERMINAL_INPUT_COPY.kbChordModifiersLabel)}>
                       {(['ctrl', 'alt', 'shift'] as const).map((mod) => {
                         const active = chordDraft[mod]
                         const modLabel = mod === 'ctrl' ? 'Ctrl' : mod === 'alt' ? 'Alt' : 'Shift'
                         return (
-                          <button
+                          <ToggleChip
                             key={mod}
-                            type="button"
-                            aria-pressed={active}
-                            className={`term-toolbar-mgr-chip${active ? ' term-toolbar-mgr-chip--active' : ''}`}
+                            mono
+                            selected={active}
                             onClick={() =>
                               setChordDraft((prev) => ({ ...prev, [mod]: !prev[mod] }))
                             }
                           >
-                            <span>{modLabel}</span>
-                          </button>
+                            {modLabel}
+                          </ToggleChip>
                         )
                       })}
-                    </div>
+                    </ToggleChipGroup>
                     <Field label={t(TERMINAL_INPUT_COPY.kbChordKeyLabel)} htmlFor={false}>
                       <Stack gap="xs">
                         <Input
@@ -1786,22 +1787,18 @@ export function TerminalShortcutsDrawer({
                             setChordDraft((prev) => ({ ...prev, key: ch }))
                           }}
                         />
-                        <div className="term-kb-key-grid">
-                          {CHORD_BASE_KEY_OPTIONS.map((opt) => {
-                            const active = chordDraft.key === opt.key
-                            return (
-                              <button
-                                key={opt.key}
-                                type="button"
-                                aria-pressed={active}
-                                className={`term-kb-picker-key${active ? ' term-kb-picker-key--active' : ''}`}
-                                onClick={() => setChordDraft((prev) => ({ ...prev, key: opt.key }))}
-                              >
-                                {opt.label}
-                              </button>
-                            )
-                          })}
-                        </div>
+                        <ToggleChipGroup label={t(TERMINAL_INPUT_COPY.kbChordKeyLabel)}>
+                          {CHORD_BASE_KEY_OPTIONS.map((opt) => (
+                            <ToggleChip
+                              key={opt.key}
+                              mono
+                              selected={chordDraft.key === opt.key}
+                              onClick={() => setChordDraft((prev) => ({ ...prev, key: opt.key }))}
+                            >
+                              {opt.label}
+                            </ToggleChip>
+                          ))}
+                        </ToggleChipGroup>
                       </Stack>
                     </Field>
                   </Stack>
@@ -2194,15 +2191,13 @@ export function TerminalShortcutsDrawer({
               {presets && presets.length > 0 ? (
                 <Field label={t(TERMINAL_INPUT_COPY.kbPresetScopeField)} htmlFor={false}>
                   <Stack gap="xs">
-                    <div className="term-toolbar-mgr-chips">
+                    <ToggleChipGroup label={t(TERMINAL_INPUT_COPY.kbPresetScopeField)}>
                       {presets.map((p) => {
                         const active = presetIds.includes(p.id)
                         return (
-                          <button
+                          <ToggleChip
                             key={p.id}
-                            type="button"
-                            aria-pressed={active}
-                            className={`term-toolbar-mgr-chip${active ? ' term-toolbar-mgr-chip--active' : ''}`}
+                            selected={active}
                             onClick={() =>
                               setPresetIds((prev) =>
                                 prev.includes(p.id)
@@ -2211,11 +2206,11 @@ export function TerminalShortcutsDrawer({
                               )
                             }
                           >
-                            <span>{p.name}</span>
-                          </button>
+                            {p.name}
+                          </ToggleChip>
                         )
                       })}
-                    </div>
+                    </ToggleChipGroup>
                     {presetIds.length === 0 ? (
                       <span className="text-muted">{t(TERMINAL_INPUT_COPY.kbPresetScopeAll)}</span>
                     ) : null}
@@ -2340,25 +2335,23 @@ export function TerminalShortcutsDrawer({
               <Card variant="subtle">
                 <Stack gap="sm">
                   <strong>{t(TERMINAL_INPUT_COPY.toolbarToolModGroup)}</strong>
-                  <div className="term-toolbar-mgr-chips">
+                  <ToggleChipGroup label={t(TERMINAL_INPUT_COPY.toolbarToolModGroup)}>
                     {toolAndModItems.map((item) => {
                       const active = activeKeybarSet.has(item.id)
                       const resolved = resolveMobileToolbarItem(item.id, prefs.keybindings)
                       const humanLabel = getToolbarItemLocalizedLabel(item.id, resolved, t)
                       return (
-                        <button
+                        <ToggleChip
                           key={item.id}
-                          type="button"
-                          aria-pressed={active}
-                          className={`term-toolbar-mgr-chip${active ? ' term-toolbar-mgr-chip--active' : ''}`}
+                          icon={item.icon}
+                          selected={active}
                           onClick={() => toggleKeybarItem(item.id)}
                         >
-                          {item.icon ? <HelmxIcon name={item.icon} size={12} /> : null}
-                          <span>{humanLabel}</span>
-                        </button>
+                          {humanLabel}
+                        </ToggleChip>
                       )
                     })}
-                  </div>
+                  </ToggleChipGroup>
                 </Stack>
               </Card>
 
@@ -2366,25 +2359,24 @@ export function TerminalShortcutsDrawer({
               <Card variant="subtle">
                 <Stack gap="sm">
                   <strong>{t(TERMINAL_INPUT_COPY.toolbarBuiltinGroup)}</strong>
-                  <div className="term-toolbar-mgr-chips">
+                  <ToggleChipGroup label={t(TERMINAL_INPUT_COPY.toolbarBuiltinGroup)}>
                     {terminalKeyItems.map((item) => {
                       const active = activeKeybarSet.has(item.id)
                       const resolved = resolveMobileToolbarItem(item.id, prefs.keybindings)
                       const humanLabel = getToolbarItemLocalizedLabel(item.id, resolved, t)
                       return (
-                        <button
+                        <ToggleChip
                           key={item.id}
-                          type="button"
-                          aria-pressed={active}
+                          mono
+                          selected={active}
                           title={humanLabel}
-                          className={`term-toolbar-mgr-chip${active ? ' term-toolbar-mgr-chip--active' : ''}`}
                           onClick={() => toggleKeybarItem(item.id)}
                         >
-                          <span>{item.label}</span>
-                        </button>
+                          {item.label}
+                        </ToggleChip>
                       )
                     })}
-                  </div>
+                  </ToggleChipGroup>
                 </Stack>
               </Card>
 
@@ -2407,25 +2399,23 @@ export function TerminalShortcutsDrawer({
                   {prefs.keybindings.length === 0 ? (
                     <span className="text-muted">{t(TERMINAL_INPUT_COPY.shortcutDeckEmpty)}</span>
                   ) : (
-                    <div className="term-toolbar-mgr-chips">
+                    <ToggleChipGroup label={t(TERMINAL_INPUT_COPY.toolbarMacroGroup)}>
                       {prefs.keybindings.map((kb) => {
                         const toolbarId = `kb:${kb.id}`
                         const active = activeKeybarSet.has(toolbarId)
                         return (
-                          <button
+                          <ToggleChip
                             key={toolbarId}
-                            type="button"
-                            aria-pressed={active}
+                            icon={resolveShortcutIcon(kb.icon)}
+                            selected={active}
                             title={kb.label}
-                            className={`term-toolbar-mgr-chip${active ? ' term-toolbar-mgr-chip--active' : ''}`}
                             onClick={() => toggleKeybarItem(toolbarId)}
                           >
-                            <HelmxIcon name={resolveShortcutIcon(kb.icon)} size={12} />
-                            <span>{kb.label}</span>
-                          </button>
+                            {kb.label}
+                          </ToggleChip>
                         )
                       })}
-                    </div>
+                    </ToggleChipGroup>
                   )}
                 </Stack>
               </Card>
