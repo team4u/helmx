@@ -65,6 +65,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { list as tarList } from 'tar';
@@ -80,6 +81,20 @@ const cliStagingDir = path.join(payloadPkgRoot, 'dist-cli');
 const nodeStagingDir = path.join(payloadPkgRoot, 'dist-node');
 const cliPackageName = process.env.HELMX_CLI_PACKAGE ?? '@helmx/cli';
 const nodePackageName = process.env.HELMX_NODE_PACKAGE ?? '@helmx/node';
+
+/**
+ * Scratch dir for the acceptance paths that must run outside the repository (isolated unpack /
+ * npm install / launch): it has to stay beyond `repoRoot` so Node module resolution cannot reach
+ * the repo's `node_modules`, which is exactly the unreachability these tests prove. The OS temp
+ * dir provides that like the rest of the suite, and a run killed before its `finally` leaves the
+ * dir where the OS or the CI runner reclaims it, not beside the repo (inside `.helmx-worktrees/`
+ * for a managed worktree) where nothing ever cleans it up.
+ */
+function mkdtempOutsideRepo(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  assert.ok(!dir.startsWith(`${repoRoot}${path.sep}`), `payload isolation needs a temp dir outside the repository, got ${dir}`);
+  return dir;
+}
 
 /** Minimal type shape of the manifest contract (validated isomorphically on the start.mjs side). */
 interface PayloadManifest {
@@ -477,7 +492,7 @@ test('start.mjs check: uninstalled payload exits with code 3 before checksum ver
 });
 
 test('start.mjs check: tampered checksum or manifest path escape exits explicitly with code 1', { timeout: 60_000 }, () => {
-  const broken = mkdtempSync(path.join(path.dirname(repoRoot), 'helmx-payload-broken-'));
+  const broken = mkdtempOutsideRepo('helmx-payload-broken-');
   cpSync(stagingDir, broken, { recursive: true });
   try {
     // Materialize the archives under node_modules exactly like a consumer-side npm install (the
@@ -579,7 +594,7 @@ test('cli artifact assembly contract: dist-cli is a zero-dependency publish pack
 });
 
 test('cli bundle: help and honest error paths run for real from the single file', { timeout: 60_000 }, () => {
-  const dataDir = mkdtempSync(path.join(path.dirname(repoRoot), 'helmx-cli-bundle-'));
+  const dataDir = mkdtempOutsideRepo('helmx-cli-bundle-');
   try {
     // isolated data dir + dead endpoint: help must never fail on Hub/credential issues (core help
     // prints with a separate diagnostic line), and exit 0.
@@ -627,7 +642,7 @@ test('cli tarball acceptance: npm pack → npm install -g into an isolated prefi
   timeout: 240_000,
   skip: process.platform === 'win32' ? 'bin link execution via shebang is verified on POSIX lanes' : false,
 }, () => {
-  const outsideRoot = mkdtempSync(path.join(path.dirname(repoRoot), 'helmx-cli-tgz-'));
+  const outsideRoot = mkdtempOutsideRepo('helmx-cli-tgz-');
   try {
     const packDir = path.join(outsideRoot, 'pack');
     mkdirSync(packDir, { recursive: true });
@@ -728,7 +743,7 @@ test('node artifact assembly contract: dist-node is a two-external-dependency pu
 });
 
 test('node bundle: help, honest error paths, and release delegation run for real from the single file', { timeout: 60_000 }, async () => {
-  const dataDir = mkdtempSync(path.join(path.dirname(repoRoot), 'helmx-node-bundle-'));
+  const dataDir = mkdtempOutsideRepo('helmx-node-bundle-');
   try {
     // 1. Export contract required by cross-release launcher delegation.
     const mod = await import(pathToFileURL(path.join(nodeStagingDir, 'dist/cli.js')).href) as { runNodeCli?: unknown };
@@ -821,7 +836,7 @@ test('node tarball acceptance: npm pack → npm install -g into an isolated pref
       ? 'bin link execution via shebang is verified on POSIX lanes'
       : false,
 }, () => {
-  const outsideRoot = mkdtempSync(path.join(path.dirname(repoRoot), 'helmx-node-tgz-'));
+  const outsideRoot = mkdtempOutsideRepo('helmx-node-tgz-');
   try {
     const packDir = path.join(outsideRoot, 'pack');
     mkdirSync(packDir, { recursive: true });
@@ -882,7 +897,7 @@ test('end-to-end: npm pack → isolated npm install → check → start really l
   timeout: 240_000,
   skip: process.env.PAYLOAD_NPM_SMOKE !== '1' ? 'the real npm network acceptance runs as a dedicated CI step with PAYLOAD_NPM_SMOKE=1' : false,
 }, async () => {
-  const outsideRoot = mkdtempSync(path.join(path.dirname(repoRoot), 'helmx-payload-e2e-'));
+  const outsideRoot = mkdtempOutsideRepo('helmx-payload-e2e-');
   const packDir = path.join(outsideRoot, 'pack');
   let extractDir = path.join(outsideRoot, 'extracted');
   try {
@@ -1098,7 +1113,7 @@ function mkdirSyncRecursive(dir: string) {
 }
 
 test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks without node_modules/mermaid or buildProvider', { timeout: 60_000 }, async () => {
-  const outsideRoot = mkdtempSync(path.join(path.dirname(repoRoot), 'helmx-payload-mermaid-'));
+  const outsideRoot = mkdtempOutsideRepo('helmx-payload-mermaid-');
   try {
     const isoPlugins = path.join(outsideRoot, 'plugins');
     const isoProtocol = path.join(outsideRoot, 'plugins/node_modules/@helmx/protocol');
@@ -1210,7 +1225,7 @@ test('cli golden sequence: installed helmx updates from a real payload tarball, 
       : false,
 }, async () => {
   const payloadPkg = JSON.parse(readFileSync(path.join(stagingDir, 'package.json'), 'utf-8'));
-  const outsideRoot = mkdtempSync(path.join(path.dirname(repoRoot), 'helmx-cli-golden-'));
+  const outsideRoot = mkdtempOutsideRepo('helmx-cli-golden-');
   const installRoot = path.join(outsideRoot, 'install-root');
   const dataDir = path.join(outsideRoot, 'hub-data');
   const binPath = path.join(outsideRoot, 'global-prefix', 'bin', 'helmx');
