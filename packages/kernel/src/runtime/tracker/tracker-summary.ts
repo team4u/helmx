@@ -25,6 +25,7 @@ import type { ConversationView } from '@earendil-works/pi-durable'
 import type { ConvMeta } from '../store.js'
 import { summaryOf } from '../store.js'
 import type { LiveStateShape } from '../conversation-mirror.js'
+import { compactingOf } from '../context-usage.js'
 import type { ContextUsageHost } from '../context-usage-refresh.js'
 import { ContextUsageRefresh } from '../context-usage-refresh.js'
 import { isReportableRunFailure, lastErrorOf, summaryKeyOf } from '../conversation-tracker-helpers.js'
@@ -94,7 +95,7 @@ export class TrackerSummary {
       runtimeModelOverride: this.core.hasRuntimeModelOverride?.(conversationId),
       forkedFrom: this.core.forkSourceOf?.(conversationId),
     })
-    const usage = this.usage.cachedOrSchedule(conversationId)
+    const usage = this.usage.peek(conversationId)
     return usage === undefined ? summary : { ...summary, contextUsage: usage }
   }
 
@@ -225,18 +226,25 @@ export class TrackerSummary {
   /** Invalidate context usage cache on models.changed.
    *
    * Catalog refreshes/rebuilds can resolve or change a model's context window (or remove providers): previously
-   * observed/cached conversations must recompute rather than remaining stuck with stale windows on idle threads.
+   * cached or currently active/compacting conversations must recompute rather than remaining stuck with stale windows.
    * Schedules the existing refresh chain (in-flight invalidation, generation guard, fingerprint dedupe) without new
    * async machinery or LLM calls; usage-only updates never advance stateChangeSeq (existing discipline in applyContextUsage).
    *
    * - non-empty providers: refresh only conversations whose effective model belongs to those providers;
-   * - empty providers: entire catalog may have rotated, so refresh all;
-   * - only touches observed or already-cached conversations rather than scanning the entire history store on startup;
-   *   unobserved conversations compute using the updated catalog upon first visit.
+   * - empty providers: entire catalog may have rotated, so refresh all cached/active targets;
+   * - skips uncached idle historical conversations (even when observed on startup recovery): they have no stale cache
+   *   and will compute against the updated catalog lazily on first visit, preventing N-conversation SQLite storms
+   *   when startup plugins emit models.changed.
    */
   onModelsChanged(providers: readonly string[]): void {
     const wanted = providers.length > 0 ? new Set(providers) : undefined
-    const targets = new Set([...this.usage.cachedConversationIds(), ...this.observedConversationIds()])
+    const targets = new Set<number>(this.usage.cachedConversationIds())
+    for (const id of this.observedConversationIds()) {
+      const live = this.core.mirrors.get(id)?.live
+      if (live?.run !== undefined || compactingOf(live?.compactions) === true) {
+        targets.add(id)
+      }
+    }
     for (const id of targets) {
       const meta = this.core.store.getConv(id)
       if (!meta || meta.model === '') continue

@@ -42,14 +42,17 @@ RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store \
 COPY . .
 RUN node scripts/build.mjs --skip-payload
 
-# 3. Runtime environment configuration
+# 3. Runtime environment configuration + pre-warmed V8 compile cache for fast container startup
 ENV NODE_ENV=production \
     HOME=/home/node \
     HELMX_HOST=0.0.0.0 \
     HELMX_PORT=3202 \
-    HELMX_DATA_DIR=/data/.helmx
+    HELMX_DATA_DIR=/data/.helmx \
+    NODE_COMPILE_CACHE=/app/.node-compile-cache
 
-RUN mkdir -p /data/.helmx /home/node && chown -R node:node /data/.helmx /home/node
+RUN node -e "import('./packages/hub/dist/app.js')" \
+  && mkdir -p /data/.helmx /home/node \
+  && chown -R node:node /data/.helmx /home/node /app/.node-compile-cache
 
 USER node
 

@@ -246,6 +246,8 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
 
       let stopped = false
       let unsubNodeChanged: (() => void) | null = null
+      let bootstrapSyncController: AbortController | null = null
+      let bootstrapSyncPromise: Promise<void> | null = null
 
       const getConfig = (): NotesPluginConfig => ctx.getConfig() as NotesPluginConfig
       const redact = (text: string): string => ctx.host.redact(text)
@@ -285,13 +287,26 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           await ctx.host.skills.ensureSkill(readNotesSkillAsset())
           await bootstrapNotesProfile({ host: ctx.host, registry, autoCommit })
 
-          // Initialize and warm plugin-isolated SQLite FTS5 + backlinks index (skips offline remote vaults cleanly).
+          // Initialize plugin-isolated SQLite FTS5 + backlinks index synchronously, then warm vaults
+          // asynchronously so Hub startup does not block on scanning large note trees. Every read/search
+          // action still awaits `indexSync.syncAllVaults` on demand (serialized with this warm-up).
           indexSync.get()
-          try {
-            await indexSync.syncAllVaults(undefined, { force: true })
-          } catch {
-            // Never block plugin startup if a mounted vault is temporarily unreachable.
-          }
+          bootstrapSyncController?.abort()
+          const controller = new AbortController()
+          bootstrapSyncController = controller
+          const warmup = indexSync
+            .syncAllVaults(controller.signal, { force: true })
+            .then(() => undefined)
+            .catch(() => undefined)
+            .finally(() => {
+              if (bootstrapSyncPromise === warmup) {
+                bootstrapSyncPromise = null
+              }
+              if (bootstrapSyncController === controller) {
+                bootstrapSyncController = null
+              }
+            })
+          bootstrapSyncPromise = warmup
 
           // Event-driven reconnect sync (zero background polling): when a remote node comes online,
           // refresh any vaults hosted on that node and notify the UI via meta.rev.
@@ -336,6 +351,12 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           if (unsubNodeChanged !== null) {
             unsubNodeChanged()
             unsubNodeChanged = null
+          }
+          bootstrapSyncController?.abort()
+          bootstrapSyncController = null
+          if (bootstrapSyncPromise !== null) {
+            await bootstrapSyncPromise
+            bootstrapSyncPromise = null
           }
           await autoCommit.stop()
           indexSync.stop()

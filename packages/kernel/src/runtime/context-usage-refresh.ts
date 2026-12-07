@@ -101,14 +101,6 @@ export class ContextUsageRefresh {
     return [...this.cache.keys()]
   }
 
-  /** Synchronously read cached usage, scheduling a background refresh on miss (deduplicated via pending/dirty). */
-  cachedOrSchedule(conversationId: number): ConversationContextUsage | undefined {
-    const cached = this.cache.get(conversationId)
-    if (cached !== undefined) return cached
-    this.schedule(conversationId)
-    return undefined
-  }
-
   /** Schedule an asynchronous context usage refresh (fire-and-forget; safe to invoke inside synchronous observe callbacks). */
   schedule(conversationId: number, options?: { publishWhenReady?: boolean }): void {
     if (this.host.isClosing?.()) return

@@ -355,18 +355,18 @@ describe('context usage refresh: ensureContextUsage', { timeout: 60_000 }, () =>
 describe('context usage refresh: epoch generation guard', { timeout: 60_000 }, () => {
   it('unobserved refresh racing with concurrent observe: drops stale late value and uses fresh refresh', { timeout: 60_000 }, async () => {
     const env = trackerEnv({})
-    // R1: unobserved (generation === undefined) triggered via cache-miss read in summaryOf.
+    // R1: unobserved (generation === undefined) triggered explicitly before observe attaches.
     const gate = env.harness.pushDeferred()
     env.harness.pushView(usageView(800))
-    env.tracker.summaryOf(1)
-    assert.equal(env.harness.contextCalls, 1, 'cache miss read triggers initial refresh')
+    env.tracker.scheduleContextUsageRefresh(1)
+    assert.equal(env.harness.contextCalls, 1, 'explicit schedule triggers initial refresh')
 
-    // Concurrent observe: advances generation + adoptInitial schedules dirty follow-up (R1 in flight, doesn't spawn yet).
+    // Concurrent observe: advances generation so stale R1 completion is discarded cleanly.
     const observed = env.tracker.observe(1)
-    assert.equal(env.harness.contextCalls, 1, 'new trigger during in-flight refresh only sets dirty flag')
+    assert.equal(env.harness.contextCalls, 1, 'idle observe does not spawn a duplicate refresh')
     await observed
 
-    gate.resolve(usageView(120)) // R1 arrives late with stale value
+    gate.resolve(usageView(120)) // R1 arrives late with stale value (discarded by generation guard)
     await env.tracker.ensureContextUsage(1)
     assert.equal(env.harness.contextCalls, 2, 're-runs once after R1 discarded')
 
@@ -386,6 +386,7 @@ describe('context usage refresh: stopObserving and deletion guards', { timeout: 
     await env.tracker.observe(1)
     await env.tracker.ensureContextUsage(1)
     assert.equal(env.harness.contextCalls, 1)
+    env.events.summaries.length = 0
 
     const gate = env.harness.pushDeferred()
     env.harness.pushView(usageView(200))
@@ -407,6 +408,7 @@ describe('context usage refresh: stopObserving and deletion guards', { timeout: 
     const env = trackerEnv({})
     await env.tracker.observe(1)
     await env.tracker.ensureContextUsage(1)
+    env.events.summaries.length = 0
 
     const gate = env.harness.pushDeferred()
     env.tracker.scheduleContextUsageRefresh(1)
@@ -438,12 +440,21 @@ describe('context usage refresh: initial populate publishing rules', { timeout: 
     assert.equal(usage?.compacting, true, 'published frame must carry compacting boolean')
   })
 
-  it('stays silent on startup initial populate when not compacting (unchanged frame discipline)', { timeout: 60_000 }, async () => {
-    const env = trackerEnv({})
-    await env.tracker.observe(1)
+  it('idle initial attach and summaryOf stay lazy (zero context scans until opened); active run populates silently', { timeout: 60_000 }, async () => {
+    const idle = trackerEnv({})
+    await idle.tracker.observe(1)
+    assert.equal(idle.tracker.summaryOf(1).contextUsage, undefined, 'idle summaryOf reads cache without scheduling')
+    idle.tracker.onModelsChanged([])
     await flush()
-    assert.equal(env.events.summaries.length, 0)
-    assert.ok(env.tracker.summaryOf(1).contextUsage, 'quietly populated usage remains visible on read path')
+    assert.equal(idle.harness.contextCalls, 0, 'idle observe, summaryOf, and models.changed must not scan SQLite context')
+    assert.equal(idle.events.summaries.length, 0)
+
+    const active = trackerEnv({ initialLive: { run: { taskId: 2, inputs: [] } } })
+    await active.tracker.observe(1)
+    await flush()
+    assert.equal(active.harness.contextCalls, 1, 'active run initial attach populates usage once')
+    assert.equal(active.events.summaries.length, 0, 'active run initial populate without compacting stays silent')
+    assert.ok(active.tracker.summaryOf(1).contextUsage, 'quietly populated active usage remains visible on read path')
   })
 
   it('on-demand ensureContextUsage or publishWhenReady publishes upsert when uncached usage becomes ready, without duplicating cached calls', { timeout: 60_000 }, async () => {
@@ -616,6 +627,7 @@ describe('context usage refresh: models.changed window backfill', { timeout: 60_
     const env = trackerEnv({ model: 'faux/m-1', models: () => models })
     await env.tracker.observe(1)
     await env.tracker.ensureContextUsage(1)
+    env.events.summaries.length = 0
 
     const gate = env.harness.pushDeferred()
     models = modelsWithWindowState(250_000, true, true)
@@ -680,9 +692,7 @@ describe('context usage refresh: mid-run updates', { timeout: 60_000 }, () => {
       initialLive: { run: { taskId: 11, inputs: [] } },
     })
     // Initial attach sees an empty context (tokens=0) just like a freshly created conversation entering its first long run.
-    // (adoptInitial triggers initial refresh + seeds summaryOf while in-flight, queuing one dirty pass; keep both empty.)
     const emptyView = { head: undefined, entries: [], contributions: [], messages: [] } as unknown as ContextView
-    env.harness.pushView(emptyView)
     env.harness.pushView(emptyView)
     await env.tracker.observe(1)
     await env.tracker.ensureContextUsage(1)

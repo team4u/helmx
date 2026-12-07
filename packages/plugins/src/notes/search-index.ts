@@ -1352,7 +1352,17 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
 
   let searchIndex: NotesSearchIndex | null = null
   let stopped = false
+  let syncChain: Promise<void> = Promise.resolve()
   const lastVaultSyncMs = new Map<string, number>()
+
+  const runSerialized = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = syncChain.then(fn, fn)
+    syncChain = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
+  }
 
   const get = (): NotesSearchIndex => {
     if (searchIndex === null) {
@@ -1370,41 +1380,43 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
   const syncAllVaults = async (
     signal?: AbortSignal,
     opts: { force?: boolean } = {},
-  ): Promise<NotesVaultInfo[]> => {
-    if (signal?.aborted || stopped) return []
-    const vaults = await listAllVaults(signal)
-    if (signal?.aborted || stopped) return vaults
+  ): Promise<NotesVaultInfo[]> =>
+    runSerialized(async () => {
+      if (signal?.aborted || stopped) return []
+      const vaults = await listAllVaults(signal)
+      if (signal?.aborted || stopped) return vaults
 
-    const now = Date.now()
-    const onlineTargets: NotesIndexVaultSyncTarget[] = []
-    const preserveVaultIds: string[] = []
+      const now = Date.now()
+      const onlineTargets: NotesIndexVaultSyncTarget[] = []
+      const preserveVaultIds: string[] = []
 
-    for (const v of vaults) {
-      if (!v.online) {
-        // Temporarily offline remote vault: NEVER delete cached FTS5/backlink rows!
-        preserveVaultIds.push(v.id)
-        continue
-      }
-      if (!v.exists || v.path === '') {
-        continue
-      }
-      if (v.nodeId !== 'local' && opts.force !== true) {
-        const lastSync = lastVaultSyncMs.get(v.id)
-        if (lastSync !== undefined && now - lastSync < REMOTE_VAULT_SYNC_TTL_MS) {
+      for (const v of vaults) {
+        if (!v.online) {
+          // Temporarily offline remote vault: NEVER delete cached FTS5/backlink rows!
           preserveVaultIds.push(v.id)
           continue
         }
+        if (!v.exists || v.path === '') {
+          continue
+        }
+        if (v.nodeId !== 'local' && opts.force !== true) {
+          const lastSync = lastVaultSyncMs.get(v.id)
+          if (lastSync !== undefined && now - lastSync < REMOTE_VAULT_SYNC_TTL_MS) {
+            preserveVaultIds.push(v.id)
+            continue
+          }
+        }
+        onlineTargets.push(makeSyncTarget(v, signal))
       }
-      onlineTargets.push(makeSyncTarget(v, signal))
-    }
 
-    await get().syncAllVaults(onlineTargets, { preserveVaultIds })
-    const syncedAt = Date.now()
-    for (const t of onlineTargets) {
-      lastVaultSyncMs.set(t.id, syncedAt)
-    }
-    return vaults
-  }
+      if (signal?.aborted || stopped) return vaults
+      await get().syncAllVaults(onlineTargets, { preserveVaultIds })
+      const syncedAt = Date.now()
+      for (const t of onlineTargets) {
+        lastVaultSyncMs.set(t.id, syncedAt)
+      }
+      return vaults
+    })
 
   return {
     start() {
@@ -1413,9 +1425,12 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
     get,
     syncAllVaults,
     async syncVault(vault, signal) {
-      const target = makeSyncTarget(vault, signal)
-      await get().syncVault(vault.id, target)
-      lastVaultSyncMs.set(vault.id, Date.now())
+      await runSerialized(async () => {
+        if (signal?.aborted || stopped) return
+        const target = makeSyncTarget(vault, signal)
+        await get().syncVault(vault.id, target)
+        lastVaultSyncMs.set(vault.id, Date.now())
+      })
     },
     markSynced(vaultId) {
       lastVaultSyncMs.set(vaultId, Date.now())

@@ -580,18 +580,22 @@ export function createCollabGroupRuntime(
       } catch (err) {
         if (!isEnoent(err)) throw err
       }
-      for (const entry of dirEntries) {
-        if (!entry.isDirectory()) continue
-        const groupId = assertGroupId(entry.name)
-        const { record, posts } = await loadGroupFromDisk(
-          {
-            ...diskPorts,
-            isCoordinatorMissing: (coordId) => !getCoordinator().readConversationOrUndefined(coordId),
-          },
+      const groupIds = dirEntries.filter((entry) => entry.isDirectory()).map((entry) => assertGroupId(entry.name))
+      const loadedGroups = await Promise.all(
+        groupIds.map(async (groupId) => ({
           groupId,
-        )
-        groupsById.set(groupId, record)
-        if (posts !== undefined) postsByGroup.set(groupId, posts)
+          loaded: await loadGroupFromDisk(
+            {
+              ...diskPorts,
+              isCoordinatorMissing: (coordId) => !getCoordinator().readConversationOrUndefined(coordId),
+            },
+            groupId,
+          ),
+        })),
+      )
+      for (const { groupId, loaded } of loadedGroups) {
+        groupsById.set(groupId, loaded.record)
+        if (loaded.posts !== undefined) postsByGroup.set(groupId, loaded.posts)
       }
       for (const g of [...groupsById.values()]) {
         if (g.status !== 'active') continue

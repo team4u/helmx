@@ -46,6 +46,7 @@ import {
 interface PluginClientAssetsLookup {
   clientRoot?: string;
   prebuiltClientDir?: string;
+  epoch?: number;
 }
 
 interface ClientModuleOptions {
@@ -68,7 +69,7 @@ interface ClientModuleOptions {
 export type ClientLifecycleLookup = Pick<ClientModuleOptions, 'getPluginLifecycle' | 'dataDir' | 'isDisposed'>;
 
 interface CachedPrebuiltPlugin {
-  epoch: number;
+  epoch: number | undefined;
   prebuiltClientDir: string;
   rootReal: string;
   manifest: PrebuiltClientManifest;
@@ -194,9 +195,15 @@ export class UiRegistry {
       }
       if (prebuiltClientDir !== undefined) {
         // Prebuilt track: verify manifest integrity, declared module, containment, backing files,
-        // and exported symbol upfront — no buildProvider needed and never falls back to clientRoot.
-        const { rootReal, manifest } = readPrebuiltClientManifest(prebuiltClientDir, pluginId);
-        const { entry } = assertPrebuiltEntryIntegrity(rootReal, prebuiltClientDir, moduleRef, manifest, pluginId);
+        // and exported symbol upfront (reusing per-plugin cache across multiple `ctx.ui.*` surfaces
+        // and subsequent `precompileClientModules`) — no buildProvider needed and never falls back to clientRoot.
+        const { verified } = this.getOrVerifyPrebuiltEntry(
+          pluginId,
+          lifecycleAssets?.epoch,
+          prebuiltClientDir,
+          moduleRef,
+        );
+        const { entry } = verified;
         if (!entry.exports.includes(client.export)) {
           throw new HelmxError(
             'invalid_client_export',
@@ -352,7 +359,7 @@ export class UiRegistry {
     }
     const compiled = await Promise.all(
       modules.map(async (moduleRef) => {
-        const bundle = await this.compileModuleChecked(pluginId, moduleRef, options, 'defining-or-idle');
+        const bundle = await this.compileModuleChecked(pluginId, moduleRef, options, 'defining-or-idle', true);
         return [moduleRef, bundle.contentHash] as const;
       }),
     );
@@ -390,15 +397,18 @@ export class UiRegistry {
 
   private getOrLoadPrebuiltState(
     pluginId: string,
-    epoch: number,
+    epoch: number | undefined,
     prebuiltClientDir: string,
   ): CachedPrebuiltPlugin {
     const existing = this.prebuiltCache.get(pluginId);
     if (
       existing !== undefined &&
-      existing.epoch === epoch &&
-      existing.prebuiltClientDir === prebuiltClientDir
+      existing.prebuiltClientDir === prebuiltClientDir &&
+      (existing.epoch === epoch || existing.epoch === undefined)
     ) {
+      if (existing.epoch === undefined && epoch !== undefined) {
+        existing.epoch = epoch;
+      }
       return existing;
     }
     const { rootReal, manifest } = readPrebuiltClientManifest(prebuiltClientDir, pluginId);
@@ -416,7 +426,7 @@ export class UiRegistry {
 
   private getOrVerifyPrebuiltEntry(
     pluginId: string,
-    epoch: number,
+    epoch: number | undefined,
     prebuiltClientDir: string,
     moduleRef: string,
   ): { state: CachedPrebuiltPlugin; verified: VerifiedPrebuiltEntry } {
@@ -440,6 +450,7 @@ export class UiRegistry {
     moduleRef: string,
     options: ClientLifecycleLookup,
     allowedPhases: 'idle-only' | 'defining-or-idle',
+    metadataOnly = false,
   ): Promise<PluginClientBundle> {
     assertModuleRefShape(pluginId, moduleRef);
     const info = this.assertClientLifecyclePhase(pluginId, moduleRef, options, allowedPhases);
@@ -450,6 +461,13 @@ export class UiRegistry {
         info.prebuiltClientDir,
         moduleRef,
       );
+      if (metadataOnly) {
+        return {
+          code: '',
+          contentHash: verified.entry.contentHash,
+          exports: [...verified.entry.exports],
+        };
+      }
       const cacheKey = `${moduleRef}\0`;
       let bundle = state.bundles.get(cacheKey);
       if (bundle === undefined) {

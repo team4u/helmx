@@ -33,6 +33,7 @@ const NON_NEGATIVE_KEYS = [
 const BOUND_KEYS = ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum'] as const
 
 const compiledCache = new WeakMap<object, CompiledValidator>()
+const validatedSchemas = new WeakSet<object>()
 const MAX_STRUCTURAL_SCHEMA_CACHE = 512
 const structuralCache = new Map<string, CompiledValidator>()
 
@@ -191,7 +192,10 @@ function compile(schema: JsonSchema | TSchema): CompiledValidator {
     }
   }
 
-  assertValidSubschema(schema as JsonSchema, schema, '#', new Set<object>(), false)
+  if (!validatedSchemas.has(schema)) {
+    assertValidSubschema(schema as JsonSchema, schema, '#', new Set<object>(), false)
+    validatedSchemas.add(schema)
+  }
   let validator: CompiledValidator
   try {
     const compiled = Compile(schema as never)
@@ -223,9 +227,16 @@ function compile(schema: JsonSchema | TSchema): CompiledValidator {
   return validator
 }
 
-/** Pre-validate at registration boundary so invalid or $async schemas fail immediately with invalid_plugin_schema. */
+/**
+ * Pre-validate at registration boundary so invalid or `$async` schemas fail immediately with
+ * `invalid_plugin_schema`, without eagerly running TypeBox JIT codegen (`new Function`) for
+ * actions/tools that may never be invoked during a Hub's lifetime.
+ */
 export function assertSchemaCompilable(schema: JsonSchema | TSchema): void {
-  compile(schema)
+  if (!isPlainObject(schema)) throw invalidSchemaError(schema, 'root schema must be a plain object')
+  if (compiledCache.has(schema) || validatedSchemas.has(schema)) return
+  assertValidSubschema(schema as JsonSchema, schema, '#', new Set<object>(), false)
+  validatedSchemas.add(schema)
 }
 
 export function validateOrThrow(

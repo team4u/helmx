@@ -21,6 +21,7 @@
 
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { ConversationView, Observation, Observer } from '@earendil-works/pi-durable'
+import { compactingOf } from '../context-usage.js'
 import { toConversationEntry, type EntryRecordLike } from '../entries.js'
 import { rewindIntervalOf, coveredByRewind, type RewindInterval } from '../conversation-rewind.js'
 import {
@@ -200,9 +201,12 @@ export class TrackerObserver {
     this.inputs.adoptFromInbox(id, inboxItems)
     this.activity.syncMirror(mirror)
     this.activity.noteMutation()
-    // Populate context usage cache on initial attach (initial read path for restart/fork/new conversations),
-    // including idle conversations so opening a historical conversation displays its usage pill.
-    this.summary.scheduleUsage(id)
+    // Only eagerly populate contextUsage on initial attach for active runs or active compactions.
+    // Idle historical conversations compute contextUsage lazily on detail open (`ensureContextUsage`)
+    // or on the next turn boundary, preventing O(N) full-context SQLite scans on startup.
+    if (live?.run !== undefined || compactingOf(live?.compactions) === true) {
+      this.summary.scheduleUsage(id)
+    }
     if (initialLastEntryId === 0 && view.before !== undefined) {
       initialLastEntryId = await this.scanLatestVisibleEntryId(id)
       if (this.core.mirrors.get(id)?.observeGeneration !== generation) return
