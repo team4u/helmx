@@ -1,8 +1,9 @@
 /**
  * xterm.js lifecycle manager for `builtin:terminal`:
- * - Module-scoped single-lease WebGL manager (pure preemption + dispose release):
- *   switching to a non-terminal view (conversation/notes) keeps the single WebGL context warm
- *   with zero rebuild flicker; another terminal acquiring the lease preempts it immediately;
+ * - Module-scoped bounded LRU WebGL lease pool (default cap `DEFAULT_MAX_WEBGL_LEASES = 4`)
+ *   with `preserveDrawingBuffer: true`: switching continuously across 3–4 terminals or non-terminal
+ *   views keeps every WebGL context and its backbuffer warm with ZERO rebuild or blank-frame flicker;
+ *   overflow beyond the cap evicts the least-recently-used inactive terminal cleanly;
  * - Dual curated terminal themes (`TERMINAL_LIGHT_THEME` Helmx Quiet Paper on `#f4f4f6` aligned with
  *   Markdown/code OKHSL desaturated inks and gentle `minimumContrastRatio: 2.5`, and `TERMINAL_DARK_THEME`
  *   Dracula-family on `#1e1e1e` with `1`) with deterministic ANSI micro-offsets and public
@@ -83,41 +84,84 @@ export function stripTerminalQueryResponses(data: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Single-lease WebGL registry (only one active terminal holds a WebGL context)
+// Bounded LRU WebGL lease pool (keeps up to 4 concurrent terminals warm in
+// WebGL to prevent blank-frame rebuild flicker when switching across tabs
+// while staying safely below browser WebGL context limits on mobile & desktop)
 // ---------------------------------------------------------------------------
 
-let activeWebglLeaseId: string | null = null
-const webglLeaseReleasers = new Map<string, () => void>()
+export const DEFAULT_MAX_WEBGL_LEASES = 4
 
-export function getActiveWebglLeaseOwner(): string | null {
-  return activeWebglLeaseId
+interface WebglLeaseEntry {
+  ownerId: string
+  releaseSelf: () => void
+  isActive: () => boolean
 }
 
-export function acquireWebglLease(ownerId: string, releaseSelf: () => void): void {
-  if (activeWebglLeaseId !== null && activeWebglLeaseId !== ownerId) {
-    const prevId = activeWebglLeaseId
-    const prevRelease = webglLeaseReleasers.get(prevId)
-    activeWebglLeaseId = null
-    webglLeaseReleasers.delete(prevId)
-    prevRelease?.()
+let maxWebglLeases = DEFAULT_MAX_WEBGL_LEASES
+const webglLeases = new Map<string, WebglLeaseEntry>()
+
+export function getMaxWebglLeases(): number {
+  return maxWebglLeases
+}
+
+export function setMaxWebglLeasesForTest(limit: number): void {
+  maxWebglLeases = Math.max(1, Math.floor(limit))
+}
+
+export function getWebglLeaseOwners(): string[] {
+  return [...webglLeases.keys()]
+}
+
+export function getActiveWebglLeaseOwner(): string | null {
+  let latest: string | null = null
+  for (const key of webglLeases.keys()) {
+    latest = key
   }
-  activeWebglLeaseId = ownerId
-  webglLeaseReleasers.set(ownerId, releaseSelf)
+  return latest
+}
+
+export function acquireWebglLease(
+  ownerId: string,
+  releaseSelf: () => void,
+  isActive: () => boolean = () => true,
+): void {
+  const existing = webglLeases.get(ownerId)
+  if (existing !== undefined) {
+    // Refresh recency in O(1) without disposing or recreating WebGL.
+    webglLeases.delete(ownerId)
+    webglLeases.set(ownerId, { ownerId, releaseSelf, isActive })
+    return
+  }
+  while (webglLeases.size >= maxWebglLeases) {
+    // Prefer evicting the oldest inactive terminal; fall back to oldest overall if all are active.
+    let victim: WebglLeaseEntry | undefined
+    for (const entry of webglLeases.values()) {
+      if (!entry.isActive()) {
+        victim = entry
+        break
+      }
+    }
+    if (victim === undefined) {
+      victim = webglLeases.values().next().value
+    }
+    if (victim === undefined) break
+    webglLeases.delete(victim.ownerId)
+    victim.releaseSelf()
+  }
+  webglLeases.set(ownerId, { ownerId, releaseSelf, isActive })
 }
 
 export function releaseWebglLease(ownerId: string): void {
-  webglLeaseReleasers.delete(ownerId)
-  if (activeWebglLeaseId === ownerId) {
-    activeWebglLeaseId = null
-  }
+  webglLeases.delete(ownerId)
 }
 
 export function resetWebglLeaseRegistryForTest(): void {
-  for (const [, release] of [...webglLeaseReleasers.entries()]) {
-    release()
+  for (const entry of [...webglLeases.values()]) {
+    webglLeases.delete(entry.ownerId)
+    entry.releaseSelf()
   }
-  webglLeaseReleasers.clear()
-  activeWebglLeaseId = null
+  webglLeases.clear()
+  maxWebglLeases = DEFAULT_MAX_WEBGL_LEASES
 }
 
 // ---------------------------------------------------------------------------
@@ -1228,9 +1272,14 @@ export class XtermManager {
     if (!this.active) return
 
     const force = this.frozenForce
+    const dirty = this.frozenDirty
     this.frozenDirty = false
     this.frozenForce = false
     this.refreshCanvas()
+
+    if (!force && !dirty) {
+      return
+    }
 
     if (this.isMobileFn()) {
       this.clearUnfreezeTimer()
@@ -1385,7 +1434,28 @@ export class XtermManager {
     }
 
     try {
-      this.fitAddon.fit()
+      const proposed =
+        typeof this.fitAddon.proposeDimensions === 'function'
+          ? this.fitAddon.proposeDimensions()
+          : undefined
+      if (
+        proposed &&
+        Number.isFinite(proposed.cols) &&
+        Number.isFinite(proposed.rows) &&
+        proposed.cols > 0 &&
+        proposed.rows > 0 &&
+        typeof this.terminal.resize === 'function'
+      ) {
+        const nextCols = Math.floor(proposed.cols)
+        const nextRows = Math.floor(proposed.rows)
+        if (this.terminal.cols !== nextCols || this.terminal.rows !== nextRows) {
+          // Resize directly without FitAddon.fit()'s extra `_renderService.clear()` to avoid blank-frame flicker.
+          this.terminal.resize(nextCols, nextRows)
+          this.refreshCanvas()
+        }
+      } else {
+        this.fitAddon.fit()
+      }
     } catch {
       return false
     }
@@ -1771,17 +1841,28 @@ export class XtermManager {
 
   private tryAttachWebgl(): void {
     if (this.disposed || !this.active || !this.container) return
+    const isActiveLease = (): boolean => this.active && !this.disposed
     if (this.webglAddon !== null) {
-      acquireWebglLease(this.leaseId, () => {
-        this.detachWebglInternal()
-      })
+      acquireWebglLease(
+        this.leaseId,
+        () => {
+          this.detachWebglInternal()
+        },
+        isActiveLease,
+      )
       return
     }
-    acquireWebglLease(this.leaseId, () => {
-      this.detachWebglInternal()
-    })
+    acquireWebglLease(
+      this.leaseId,
+      () => {
+        this.detachWebglInternal()
+      },
+      isActiveLease,
+    )
     try {
-      const addon = new this.WebglAddonCtor()
+      // Enable `preserveDrawingBuffer` so WebGL canvases retain their last rendered frame across
+      // `<Activity mode="hidden">` (`display: none`) transitions and paint on Frame 0 on wake.
+      const addon = new this.WebglAddonCtor(true)
       addon.onContextLoss(() => {
         this.detachWebgl()
         this.clearTextureAtlas()
@@ -1798,7 +1879,6 @@ export class XtermManager {
       })
       this.terminal.loadAddon(addon as unknown as ITerminalAddon)
       this.webglAddon = addon
-      this.clearTextureAtlas()
     } catch {
       // Headless / WebGL-unsupported browser: gracefully keep DOM/Canvas renderer.
       releaseWebglLease(this.leaseId)

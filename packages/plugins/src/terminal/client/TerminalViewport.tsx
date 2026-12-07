@@ -91,7 +91,6 @@ import {
   type XtermAddonConstructors,
 } from './xterm-manager.ts'
 import {
-  MOBILE_HEIGHT_SETTLE_MS,
   attachMobileViewportPan,
   attachTouchInertiaScroll,
   attachVisualViewportSync,
@@ -784,6 +783,7 @@ export function TerminalViewport({
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lockedStageSizeRef = useRef<LockedStageSize | null>(null)
   lockedStageSizeRef.current = lockedStageSize
+  const lastUnlockedStageSizeRef = useRef<LockedStageSize | null>(null)
   const mobileKeyboardOpenRef = useRef(mobileKeyboardOpen)
   const mobilePanelLockedRef = useRef(mobilePanelLocked)
   mobilePanelLockedRef.current = mobilePanelLocked
@@ -791,11 +791,6 @@ export function TerminalViewport({
   mobileActivePanelRef.current = mobileActivePanel
   const isMobileLayoutRef = useRef(isMobileLayout)
   isMobileLayoutRef.current = isMobileLayout
-  const prevBottomPanelOpenRef = useRef(false)
-  const prevMobileSendBoxRef = useRef(false)
-  const allowShrinkOnceRef = useRef(false)
-  const pendingShrinkOnKeyboardCloseRef = useRef(false)
-  const shrinkSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const syncStageSizeRef = useRef<() => void>(() => {})
   const focusedRef = useRef(false)
   const modifiersRef = useRef<MobileModifierState>(modifiers)
@@ -1584,28 +1579,55 @@ export function TerminalViewport({
     }
   }, [])
 
-  // Lock full-screen mobile canvas height via ResizeObserver on `.term-canvas-host` + `mobilePanBus`
-  // so opening/closing the OS keyboard, SendBox, or Virtual Keyboard NEVER triggers tmux row shrinkage.
-  useEffect(() => {
-    const clearShrinkTimer = (): void => {
-      if (shrinkSettleTimerRef.current !== null) {
-        clearTimeout(shrinkSettleTimerRef.current)
-        shrinkSettleTimerRef.current = null
-      }
-    }
+  const hasBottomPanelOpen = mobilePanelLocked || mobileActivePanel !== 'none'
 
-    if (!isMobileLayout || !active) {
-      clearShrinkTimer()
-      allowShrinkOnceRef.current = false
-      pendingShrinkOnKeyboardCloseRef.current = false
-      syncStageSizeRef.current = () => {}
-      if (!isMobileLayout) {
-        mobilePanBus.setVisibleHeight(0)
-        if (lockedStageSizeRef.current !== null) {
-          lockedStageSizeRef.current = null
-          setLockedStageSize(null)
-        }
+  // Synchronously freeze FitAddon, enable GPU pan, and lock canvas height BEFORE paint / ResizeObserver
+  // whenever any bottom overlay (Shortcuts deck, VirtualKeyboard, SendBox, or OS keyboard) opens.
+  const syncFitFreezeAndStageLock = useCallback((): void => {
+    const panelOpen = mobilePanelLockedRef.current || mobileActivePanelRef.current !== 'none'
+    const osKeyboardOpen =
+      mobileKeyboardOpenRef.current ||
+      Boolean(stageRef.current?.hasAttribute('data-keyboard-visible'))
+    const overlayOpen = panelOpen || osKeyboardOpen
+    const frozen = overlayOpen || selectModeRef.current
+    managerRef.current?.setFitFrozen(frozen)
+    panControllerRef.current?.setActive(isMobileLayoutRef.current || overlayOpen)
+    if (overlayOpen && lockedStageSizeRef.current === null) {
+      const baseline = lastUnlockedStageSizeRef.current
+      if (baseline !== null) {
+        lockedStageSizeRef.current = baseline
+        setLockedStageSize(baseline)
       }
+    } else if (!overlayOpen && !isMobileLayoutRef.current && lockedStageSizeRef.current !== null) {
+      lockedStageSizeRef.current = null
+      setLockedStageSize(null)
+    }
+  }, [])
+
+  const handleMobilePanelOpenChange = useCallback(
+    (locked: boolean): void => {
+      mobilePanelLockedRef.current = locked
+      syncFitFreezeAndStageLock()
+      setMobilePanelLocked(locked)
+    },
+    [syncFitFreezeAndStageLock],
+  )
+
+  const handleMobileActivePanelChange = useCallback(
+    (panel: MobileBottomPanel): void => {
+      mobileActivePanelRef.current = panel
+      syncFitFreezeAndStageLock()
+      setMobileActivePanel(panel)
+    },
+    [syncFitFreezeAndStageLock],
+  )
+
+  // Observe `.term-canvas-host` pre-paint on all active viewports so we always know the full idle
+  // stage height and keep `.term-xterm-container` locked while OS keyboard, SendBox, Shortcuts, or
+  // VirtualKeyboard is open — preventing any xterm resize, blank canvas flash, or tmux SIGWINCH refresh.
+  useIsomorphicLayoutEffect(() => {
+    if (!active) {
+      syncStageSizeRef.current = () => {}
       return
     }
 
@@ -1622,56 +1644,70 @@ export function TerminalViewport({
         stageEl.scrollTop = 0
       }
 
-      mobilePanBus.setVisibleHeight(height)
-
       const osKeyboardOpen =
         mobileKeyboardOpenRef.current ||
         Boolean(stageRef.current?.hasAttribute('data-keyboard-visible'))
-      const isKeyboardOpen = mobilePanelLockedRef.current || osKeyboardOpen
+      const panelOpen = mobilePanelLockedRef.current || mobileActivePanelRef.current !== 'none'
+      const isBottomOverlayOpen = panelOpen || osKeyboardOpen
 
-      if (isKeyboardOpen) {
-        clearShrinkTimer()
-      } else if (
-        pendingShrinkOnKeyboardCloseRef.current &&
-        shrinkSettleTimerRef.current === null
-      ) {
-        shrinkSettleTimerRef.current = setTimeout(() => {
-          shrinkSettleTimerRef.current = null
-          if (!pendingShrinkOnKeyboardCloseRef.current) return
-          const stillOpen =
-            mobilePanelLockedRef.current ||
-            mobileKeyboardOpenRef.current ||
-            Boolean(stageRef.current?.hasAttribute('data-keyboard-visible'))
-          if (stillOpen) return
-          pendingShrinkOnKeyboardCloseRef.current = false
-          allowShrinkOnceRef.current = true
-          syncStageSize()
-        }, MOBILE_HEIGHT_SETTLE_MS)
+      if (!isBottomOverlayOpen) {
+        lastUnlockedStageSizeRef.current = { width, height }
       }
 
-      const next = resolveNextLockedStageSize(lockedStageSizeRef.current, {
-        width,
-        height,
-        isKeyboardOpen,
-        allowShrinkForLayoutChange: allowShrinkOnceRef.current,
-      })
+      if (isMobileLayoutRef.current) {
+        mobilePanBus.setVisibleHeight(height)
 
-      if (next !== lockedStageSizeRef.current) {
-        lockedStageSizeRef.current = next
-        allowShrinkOnceRef.current = false
-        pendingShrinkOnKeyboardCloseRef.current = false
-        clearShrinkTimer()
-        setLockedStageSize(next)
-      } else if (!isKeyboardOpen && allowShrinkOnceRef.current) {
-        allowShrinkOnceRef.current = false
-      }
-
-      const lockedH = lockedStageSizeRef.current?.height ?? 0
-      if (!isKeyboardOpen && lockedH > 0 && height >= lockedH) {
-        if (typeof window !== 'undefined' && (window.scrollY !== 0 || window.scrollX !== 0)) {
-          window.scrollTo(0, 0)
+        // Never seed initial locked height from a shrunk overlay frame; wait for full idle height.
+        if (lockedStageSizeRef.current === null && isBottomOverlayOpen) {
+          return
         }
-        managerRef.current?.refreshCanvas()
+
+        const next = resolveNextLockedStageSize(lockedStageSizeRef.current, {
+          width,
+          height,
+          isKeyboardOpen: isBottomOverlayOpen,
+          allowShrinkForLayoutChange: false,
+        })
+
+        if (next !== lockedStageSizeRef.current) {
+          lockedStageSizeRef.current = next
+          setLockedStageSize(next)
+        }
+
+        const lockedH = lockedStageSizeRef.current?.height ?? 0
+        if (!isBottomOverlayOpen && lockedH > 0 && height >= lockedH) {
+          if (typeof window !== 'undefined' && (window.scrollY !== 0 || window.scrollX !== 0)) {
+            window.scrollTo(0, 0)
+          }
+          managerRef.current?.refreshCanvas()
+        }
+        return
+      }
+
+      // Wide / desktop viewports: only lock stage height & drive GPU pan while a bottom dock overlay
+      // (Shortcuts deck, VirtualKeyboard, SendBox) or OS keyboard is open.
+      if (isBottomOverlayOpen) {
+        mobilePanBus.setVisibleHeight(height)
+        const base = lockedStageSizeRef.current ?? lastUnlockedStageSizeRef.current
+        const next =
+          base !== null
+            ? resolveNextLockedStageSize(base, {
+                width,
+                height,
+                isKeyboardOpen: true,
+                allowShrinkForLayoutChange: false,
+              })
+            : null
+        if (next !== null && next !== lockedStageSizeRef.current) {
+          lockedStageSizeRef.current = next
+          setLockedStageSize(next)
+        }
+      } else {
+        mobilePanBus.setVisibleHeight(0)
+        if (lockedStageSizeRef.current !== null) {
+          lockedStageSizeRef.current = null
+          setLockedStageSize(null)
+        }
       }
     }
 
@@ -1681,7 +1717,6 @@ export function TerminalViewport({
     if (typeof ResizeObserver === 'undefined') {
       return () => {
         syncStageSizeRef.current = () => {}
-        clearShrinkTimer()
       }
     }
 
@@ -1693,34 +1728,8 @@ export function TerminalViewport({
     return () => {
       observer.disconnect()
       syncStageSizeRef.current = () => {}
-      clearShrinkTimer()
     }
   }, [isMobileLayout, active, mobilePanBus])
-
-  // Re-anchor locked stage height once when user explicitly toggles mobile SendBox open
-  // while no keyboard/bottom panel is active (never shrinking during multi-line typing).
-  const showMobileSendBox = mobileActivePanel === 'sendbox'
-  useEffect(() => {
-    const prevBottomPanelOpen = prevBottomPanelOpenRef.current
-    const prevSendBox = prevMobileSendBoxRef.current
-    prevBottomPanelOpenRef.current = mobilePanelLocked
-    prevMobileSendBoxRef.current = showMobileSendBox
-
-    if (!isMobileLayout || !active) return
-
-    if (!prevBottomPanelOpen && !mobilePanelLocked && !prevSendBox && showMobileSendBox) {
-      const osKeyboardOpen =
-        mobileKeyboardOpenRef.current ||
-        Boolean(stageRef.current?.hasAttribute('data-keyboard-visible'))
-      if (!osKeyboardOpen) {
-        allowShrinkOnceRef.current = true
-        pendingShrinkOnKeyboardCloseRef.current = false
-        syncStageSizeRef.current()
-      } else {
-        pendingShrinkOnKeyboardCloseRef.current = true
-      }
-    }
-  }, [isMobileLayout, active, showMobileSendBox, mobilePanelLocked])
 
   // Sync mobile visualViewport height, scroll reset, and `data-keyboard-visible` synchronously.
   useEffect(() => {
@@ -1730,9 +1739,7 @@ export function TerminalViewport({
       onResize: ({ keyboardOpen }) => {
         const wasOpen = mobileKeyboardOpenRef.current
         mobileKeyboardOpenRef.current = keyboardOpen
-        managerRef.current?.setFitFrozen(
-          mobilePanelLockedRef.current || selectModeRef.current || keyboardOpen,
-        )
+        syncFitFreezeAndStageLock()
         if (canvasHostRef.current && canvasHostRef.current.scrollTop !== 0) {
           canvasHostRef.current.scrollTop = 0
         }
@@ -1754,21 +1761,27 @@ export function TerminalViewport({
         }
       },
     })
-  }, [])
+  }, [syncFitFreezeAndStageLock])
 
-  const mobileLockedHeight = isMobileLayout ? (lockedStageSize?.height ?? null) : null
+  const lockedStageHeight =
+    isMobileLayout || hasBottomPanelOpen || mobileKeyboardOpen
+      ? (lockedStageSize?.height ?? null)
+      : null
 
-  // Coordinate FitAddon freeze and GPU viewport pan across OS soft keyboard, mobile panels, and select mode.
+  // Coordinate FitAddon freeze and GPU viewport pan pre-paint across OS soft keyboard, bottom panels, and select mode.
+  useIsomorphicLayoutEffect(() => {
+    const overlayOpen = hasBottomPanelOpen || mobileKeyboardOpen
+    managerRef.current?.setFitFrozen(overlayOpen || selectMode)
+    panControllerRef.current?.setActive(isMobileLayout || overlayOpen)
+  }, [isMobileLayout, hasBottomPanelOpen, selectMode, mobileKeyboardOpen, terminal.id, compact])
+
+  // Sync viewport pan cleanly without animation when locked height updates.
   useEffect(() => {
-    managerRef.current?.setFitFrozen(mobilePanelLocked || selectMode || mobileKeyboardOpen)
-    panControllerRef.current?.setActive(isMobileLayout || mobileKeyboardOpen || mobilePanelLocked)
-  }, [isMobileLayout, mobilePanelLocked, selectMode, mobileKeyboardOpen, terminal.id, compact])
-
-  // Sync viewport pan cleanly without animation when locked height updates on mobile.
-  useEffect(() => {
-    if (!isMobileLayout || !active || touchSelectingRef.current) return
+    if ((!isMobileLayout && !hasBottomPanelOpen && !mobileKeyboardOpen) || !active || touchSelectingRef.current) {
+      return
+    }
     panControllerRef.current?.sync(false)
-  }, [isMobileLayout, active, mobileLockedHeight])
+  }, [isMobileLayout, hasBottomPanelOpen, mobileKeyboardOpen, active, lockedStageHeight])
 
   // Fire opt-in desktop notifications on background attention / unread done transitions.
   const prevSignalRef = useRef<{ kind: string; unread: boolean }>({
@@ -2301,8 +2314,8 @@ export function TerminalViewport({
       >
         <div
           ref={containerRef}
-          className={`term-xterm-container${mobileLockedHeight ? ' term-xterm-container--locked' : ''}${touchSelecting ? ' term-touch-selecting' : ''}`}
-          style={mobileLockedHeight ? { height: `${mobileLockedHeight}px` } : undefined}
+          className={`term-xterm-container${lockedStageHeight ? ' term-xterm-container--locked' : ''}${touchSelecting ? ' term-touch-selecting' : ''}`}
+          style={lockedStageHeight ? { height: `${lockedStageHeight}px` } : undefined}
           data-testid="terminal-xterm-container"
           data-swipe-allow={!selectMode && !touchSelecting ? 'true' : undefined}
           onClick={() => {
@@ -2631,8 +2644,8 @@ export function TerminalViewport({
         onModifiersChange={setModifiers}
         preferences={preferences}
         getXterm={getXterm}
-        onPanelOpenChange={setMobilePanelLocked}
-        onActivePanelChange={setMobileActivePanel}
+        onPanelOpenChange={handleMobilePanelOpenChange}
+        onActivePanelChange={handleMobileActivePanelChange}
         onSendSequence={handleSendMobileSequence}
         onOpenSelectMode={handleOpenSelectMode}
         onOpenToolbarManager={onOpenToolbarManager}

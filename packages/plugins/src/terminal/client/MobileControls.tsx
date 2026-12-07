@@ -35,6 +35,8 @@ import {
   IconButton,
   Kbd,
   SegmentedControl,
+  useIsomorphicLayoutEffect,
+  useKeepAliveBoundary,
   usePersistedState,
   type HelmxIconName,
 } from '@helmx/ui'
@@ -443,6 +445,9 @@ export function MobileControls({
   onUploadImages,
 }: MobileControlsProps): ReactNode {
   const t = usePluginTranslator()
+  const keepAliveBoundary = useKeepAliveBoundary()
+  const keepAliveBoundaryRef = useRef(keepAliveBoundary)
+  keepAliveBoundaryRef.current = keepAliveBoundary
   const rawPrefs = usePluginDoc(TERMINAL_PREFERENCES_DOC)
   const prefs = useMemo(
     () => preferencesProp ?? parsePreferencesDoc(rawPrefs),
@@ -595,25 +600,32 @@ export function MobileControls({
   const effectiveDeckTab: MobileDeckTab =
     effectivePanel === 'virtual-keyboard' ? 'keyboard' : deckTab === 'keyboard' ? 'shortcuts' : deckTab
 
-  useEffect(() => {
+  // Sync xterm native-keyboard lock and parent panel-lock state synchronously before paint
+  // so ResizeObserver never fires with `fitFrozen === false` when the deck/SendBox opens.
+  useIsomorphicLayoutEffect(() => {
     const term = getXtermRef.current?.() ?? null
     syncXtermTextareaMobileLock(term, shouldLockXterm)
     wasXtermLockedRef.current = shouldLockXterm
   }, [shouldLockXterm])
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (isBottomDeckOpen !== wasBottomDeckOpenRef.current) {
       wasBottomDeckOpenRef.current = isBottomDeckOpen
       onPanelOpenChangeRef.current?.(isBottomDeckOpen)
     }
   }, [isBottomDeckOpen])
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     onActivePanelChangeRef.current?.(effectivePanel)
   }, [effectivePanel])
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     return () => {
+      // Preserve parent panel-lock state across `<Activity mode="hidden">` tab switches;
+      // only clear on real unmount.
+      if (keepAliveBoundaryRef.current?.isHidden() === true) {
+        return
+      }
       onActivePanelChangeRef.current?.('none')
       if (wasXtermLockedRef.current) {
         wasXtermLockedRef.current = false

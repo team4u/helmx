@@ -84,9 +84,11 @@ const {
   buildXtermTheme,
   captureHydrationScrollAnchor,
   getActiveWebglLeaseOwner,
+  getWebglLeaseOwners,
   proposeExactDimensions,
   resetWebglLeaseRegistryForTest,
   resolveHydrationScrollAnchorLine,
+  setMaxWebglLeasesForTest,
   stripTerminalQueryResponses,
 } = await import('../src/terminal/client/xterm-manager.ts')
 const {
@@ -193,6 +195,7 @@ interface FakeXtermTracker {
   fits: number
   webglCreations: number
   webglDisposals: number
+  webglPreserveDrawingBufferArgs: Array<boolean | undefined>
   atlasClears: number
   searchCalls: Array<{ dir: 'next' | 'prev' | 'clear'; query?: string; opts?: unknown }>
   emitSearchResults?: (res: { resultIndex: number; resultCount: number }) => void
@@ -453,6 +456,7 @@ function createFakeXtermCtors(): { ctors: XtermAddonConstructors; tracker: FakeX
     fits: 0,
     webglCreations: 0,
     webglDisposals: 0,
+    webglPreserveDrawingBufferArgs: [],
     atlasClears: 0,
     searchCalls: [],
   }
@@ -511,8 +515,9 @@ function createFakeXtermCtors(): { ctors: XtermAddonConstructors; tracker: FakeX
 
   class FakeWebglAddon {
     disposed = false
-    constructor() {
+    constructor(preserveDrawingBuffer?: boolean) {
       tracker.webglCreations += 1
+      tracker.webglPreserveDrawingBufferArgs.push(preserveDrawingBuffer)
     }
     activate(): void {}
     onContextLoss(): { dispose(): void } {
@@ -1073,7 +1078,7 @@ describe('builtin:terminal client frontend', () => {
     assert.equal(getActiveWebglLeaseOwner(), 'term-a')
     assert.equal(resizeEventsA.length, 1)
 
-    // Mounting active B revokes A's WebGL lease (single WebGL lease)
+    // Mounting active B keeps A warm inside the bounded LRU WebGL pool (cap = 4) and promotes B to MRU
     const mgrB = new XtermManager({
       leaseId: 'term-b',
       fontSize: 14,
@@ -1082,10 +1087,11 @@ describe('builtin:terminal client frontend', () => {
       ctors,
     })
     mgrB.mount(elB)
-    assert.equal(mgrA.hasWebgl, false)
+    assert.equal(mgrA.hasWebgl, true)
     assert.equal(mgrB.hasWebgl, true)
     assert.equal(getActiveWebglLeaseOwner(), 'term-b')
-    assert.equal(tracker.webglDisposals, 1)
+    assert.deepEqual(getWebglLeaseOwners(), ['term-a', 'term-b'])
+    assert.equal(tracker.webglDisposals, 0)
 
     // Simulate <Activity mode="hidden">: active=false AND 0x0 rect must NEVER call fit or emit resize
     const fitsBeforeHidden = tracker.fits
@@ -3242,8 +3248,9 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(tracker.webglDisposals, webglDisposalsBefore)
       assert.equal(tracker.webglCreations, webglCreationsBefore)
 
-      // Preemption by a second active terminal releases the first terminal's WebGL immediately
+      // LRU WebGL eviction triggers only when the lease cap is exceeded (e.g. cap = 1)
       mgr.setActive(false)
+      setMaxWebglLeasesForTest(1)
       const peerEl = document.createElement('div')
       document.body.appendChild(peerEl)
       const peerMgr = new XtermManager({
@@ -3260,6 +3267,7 @@ describe('builtin:terminal client frontend', () => {
       } finally {
         peerMgr.dispose()
         peerEl.remove()
+        setMaxWebglLeasesForTest(4)
       }
 
       // 5. Public getMobilePanMetrics() detects attached dropdown rows with ZERO `_core` access
@@ -5869,7 +5877,7 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(tracker.webglDisposals, 0)
 
       // 1. Mount second non-compact viewport for the same terminalId (e.g. Right Split View alongside Primary Tab):
-      //    must get a distinct leaseId and cleanly evict viewport A's WebGL addon (single active context).
+      //    must get a distinct leaseId and keep BOTH viewports warm inside the bounded LRU WebGL pool (cap = 4).
       await mounted.rerender(renderDual({ activeA: true, showB: true, activeB: true }))
       await act(async () => {
         await new Promise((r) => setTimeout(r, 15))
@@ -5883,24 +5891,24 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(ownerB !== null && ownerB.startsWith('term_dual_view:main:'), `expected unique main leaseId for B, got ${String(ownerB)}`)
       assert.notEqual(ownerB, ownerA, 'simultaneous non-compact viewports for same terminalId must not share a WebGL leaseId')
       assert.equal(tracker.webglCreations, 2)
-      assert.equal(tracker.webglDisposals, 1, 'mounting B must evict A WebGL addon cleanly')
-      assert.equal(tracker.webglCreations - tracker.webglDisposals, 1, 'at most one WebGL context live')
+      assert.equal(tracker.webglDisposals, 0, 'both split viewports must stay warm in WebGL pool')
+      assert.equal(tracker.webglCreations - tracker.webglDisposals, 2)
 
       // 2. Hiding viewport A must NOT clobber viewport B's active WebGL lease or dispose either runtime.
       await mounted.rerender(renderDual({ activeA: false, showB: true, activeB: true }))
       assert.equal(getActiveWebglLeaseOwner(), ownerB, 'hiding A must preserve B active WebGL lease')
-      assert.equal(tracker.webglDisposals, 1, 'hiding A must not release B WebGL addon')
+      assert.equal(tracker.webglDisposals, 0, 'hiding A must not release either warm WebGL addon')
       assert.equal(wsA.closedWith, null)
       assert.equal(termA.disposed, false)
       assert.equal(wsB.closedWith, null)
       assert.equal(termB.disposed, false)
 
-      // 3. Waking viewport A hands the single WebGL lease back to A and evicts B's WebGL addon cleanly.
+      // 3. Waking viewport A promotes A back to MRU with ZERO WebGL disposals or recreations.
       await mounted.rerender(renderDual({ activeA: true, showB: true, activeB: true }))
-      assert.equal(getActiveWebglLeaseOwner(), ownerA, 'waking A must reclaim its own leaseId')
-      assert.equal(tracker.webglCreations, 3)
-      assert.equal(tracker.webglDisposals, 2, 'waking A must evict B WebGL addon cleanly')
-      assert.equal(tracker.webglCreations - tracker.webglDisposals, 1)
+      assert.equal(getActiveWebglLeaseOwner(), ownerA, 'waking A must promote its own leaseId to MRU')
+      assert.equal(tracker.webglCreations, 2, 'waking warm A must not recreate WebGL')
+      assert.equal(tracker.webglDisposals, 0, 'waking warm A must not evict warm B inside pool cap')
+      assert.equal(tracker.webglCreations - tracker.webglDisposals, 2)
 
       // 4. Unmounting viewport B disposes only B and leaves A's active lease & runtime intact.
       await mounted.rerender(renderDual({ activeA: true, showB: false, activeB: false }))
@@ -8276,6 +8284,394 @@ describe('builtin:terminal client frontend', () => {
       }
     } finally {
       await mounted.unmount()
+    }
+  })
+
+  test('Switching continuously across 3 terminals keeps warm WebGL leases with preserveDrawingBuffer=true and zero rebuilds/atlas clears', TIMEOUT, async () => {
+    const { ctors, tracker } = createFakeXtermCtors()
+    const makeEl = (): HTMLDivElement => {
+      const el = document.createElement('div')
+      document.body.appendChild(el)
+      el.getBoundingClientRect = () =>
+        ({ width: 800, height: 480, top: 0, left: 0, right: 800, bottom: 480, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+      return el
+    }
+    const els = [makeEl(), makeEl(), makeEl(), makeEl(), makeEl()]
+    const mgrs = ['term-1', 'term-2', 'term-3', 'term-4', 'term-5'].map(
+      (leaseId) =>
+        new XtermManager({
+          leaseId,
+          fontSize: 13,
+          active: false,
+          ctors,
+        }),
+    )
+
+    try {
+      // Mount 3 terminals and activate each in turn
+      mgrs[0]!.mount(els[0]!)
+      mgrs[0]!.setActive(true)
+      mgrs[0]!.setActive(false)
+
+      mgrs[1]!.mount(els[1]!)
+      mgrs[1]!.setActive(true)
+      mgrs[1]!.setActive(false)
+
+      mgrs[2]!.mount(els[2]!)
+      mgrs[2]!.setActive(true)
+
+      assert.equal(tracker.webglCreations, 3)
+      assert.equal(tracker.webglDisposals, 0, '3 terminals must all stay warm without preemption')
+      assert.deepEqual(
+        tracker.webglPreserveDrawingBufferArgs,
+        [true, true, true],
+        'WebglAddon must enable preserveDrawingBuffer so hidden/reshown canvases paint on Frame 0',
+      )
+      assert.equal(
+        tracker.atlasClears,
+        0,
+        'fresh WebglAddon attach must not trigger redundant clearTextureAtlas rebuilds',
+      )
+
+      // Rapidly cycle across the 3 terminals multiple times -> ZERO disposals, ZERO recreations
+      for (let round = 0; round < 3; round += 1) {
+        mgrs[2]!.setActive(false)
+        mgrs[0]!.setActive(true)
+        mgrs[0]!.setActive(false)
+        mgrs[1]!.setActive(true)
+        mgrs[1]!.setActive(false)
+        mgrs[2]!.setActive(true)
+      }
+      assert.equal(tracker.webglCreations, 3, 'rapid 3-terminal switching must never recreate WebGL')
+      assert.equal(tracker.webglDisposals, 0, 'rapid 3-terminal switching must never dispose WebGL')
+      assert.equal(mgrs[0]!.hasWebgl, true)
+      assert.equal(mgrs[1]!.hasWebgl, true)
+      assert.equal(mgrs[2]!.hasWebgl, true)
+      assert.equal(getActiveWebglLeaseOwner(), 'term-3')
+
+      // 4th terminal still fits in pool (cap = 4); 5th terminal evicts oldest inactive (term-1)
+      mgrs[2]!.setActive(false)
+      mgrs[3]!.mount(els[3]!)
+      mgrs[3]!.setActive(true)
+      assert.equal(tracker.webglDisposals, 0)
+      assert.equal(tracker.webglCreations, 4)
+
+      mgrs[3]!.setActive(false)
+      mgrs[4]!.mount(els[4]!)
+      mgrs[4]!.setActive(true)
+      assert.equal(tracker.webglDisposals, 1, '5th terminal must evict oldest inactive WebGL lease')
+      assert.equal(mgrs[0]!.hasWebgl, false, 'oldest inactive term-1 evicted first')
+      assert.equal(mgrs[1]!.hasWebgl, true)
+      assert.equal(mgrs[2]!.hasWebgl, true)
+      assert.equal(mgrs[3]!.hasWebgl, true)
+      assert.equal(mgrs[4]!.hasWebgl, true)
+    } finally {
+      for (const m of mgrs) m.dispose()
+      for (const e of els) e.remove()
+      resetWebglLeaseRegistryForTest()
+    }
+  })
+
+  test('TerminalViewport synchronously locks height and freezes fit across repeated Shortcuts, VirtualKeyboard, and SendBox toggles on desktop and mobile with zero tmux resizes', TIMEOUT, async () => {
+    const { ctors, tracker } = createFakeXtermCtors()
+    const sockets: FakeWebSocket[] = []
+    const wsOptionsOverride: Partial<TerminalWsClientOptions> = {
+      requestTicket: async () => 'ticket-panel-lock',
+      webSocketFactory: () => {
+        const ws = new FakeWebSocket()
+        sockets.push(ws)
+        return ws
+      },
+      heartbeatIntervalMs: 0,
+    }
+
+    // Track ResizeObserver observers per DOM element so tests can simulate browser layout shrink
+    const observerMap = new Map<Element, Array<() => void>>()
+    const origRO = (globalThis as Record<string, unknown>).ResizeObserver
+    class TrackedResizeObserver {
+      private cb: (entries: Array<{ target: Element; contentRect: { width: number; height: number } }>) => void
+      private targets = new Set<Element>()
+      constructor(
+        cb: (entries: Array<{ target: Element; contentRect: { width: number; height: number } }>) => void,
+      ) {
+        this.cb = cb
+      }
+      observe(el: Element): void {
+        this.targets.add(el)
+        const list = observerMap.get(el) ?? []
+        const trigger = () => {
+          const rect = el.getBoundingClientRect()
+          this.cb([{ target: el, contentRect: { width: rect.width, height: rect.height } }])
+        }
+        list.push(trigger)
+        observerMap.set(el, list)
+      }
+      unobserve(el: Element): void {
+        this.targets.delete(el)
+      }
+      disconnect(): void {
+        this.targets.clear()
+      }
+    }
+    ;(globalThis as Record<string, unknown>).ResizeObserver = TrackedResizeObserver
+
+    const terminalItem = {
+      id: 'term-height-lock',
+      nodeId: 'local',
+      cwd: '/workspace/app',
+      title: 'HeightLock',
+      presetId: 'shell',
+      generation: 1,
+      createdAt: 1000,
+      desiredState: 'open' as const,
+      processState: 'running' as const,
+      agentSignal: { kind: 'idle' as const },
+      unreadAttention: false,
+      attachedClients: 1,
+    }
+
+    const harness = createHarness({ locale: 'zh-CN' })
+    const renderViewport = (active: boolean) =>
+      React.createElement(
+        KeepAliveBoundary,
+        { active },
+        React.createElement(TerminalViewport, {
+          terminal: terminalItem,
+          active,
+          compact: false,
+          wsOptionsOverride,
+          xtermCtors: ctors,
+        }),
+      )
+
+    const mounted = await mountInHost(renderViewport(true), harness)
+
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+      const ws = sockets[0]!
+      assert.ok(ws !== undefined)
+      await act(async () => {
+        ws.emitOpen()
+        ws.emitJson({ type: 'ok' })
+      })
+
+      const canvasHost = mounted.container.querySelector<HTMLElement>('.term-canvas-host')!
+      const xtermContainer = mounted.container.querySelector<HTMLElement>(
+        '[data-testid="terminal-xterm-container"]',
+      )!
+      assert.ok(canvasHost !== null && xtermContainer !== null)
+
+      // Simulate real flex layout: `.term-canvas-host` height reflects whichever bottom dock panel is mounted.
+      const readHostHeight = (): number => {
+        if (mounted.container.querySelector('[data-testid="terminal-mobile-shortcut-deck"]') !== null) {
+          return 384
+        }
+        if (mounted.container.querySelector('[data-testid="terminal-sendbox-input"]') !== null) {
+          return 584
+        }
+        return 640
+      }
+      const measureHost = () => {
+        const h = readHostHeight()
+        return {
+          width: 390,
+          height: h,
+          top: 0,
+          left: 0,
+          right: 390,
+          bottom: h,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect
+      }
+      canvasHost.getBoundingClientRect = measureHost
+      Object.defineProperty(canvasHost, 'clientWidth', { configurable: true, get: () => 390 })
+      Object.defineProperty(canvasHost, 'clientHeight', { configurable: true, get: () => readHostHeight() })
+
+      // Container height follows inline locked height when present, otherwise matches canvasHost
+      const readContainerHeight = (): number => {
+        const inlineH = parseFloat(xtermContainer.style.height)
+        return Number.isFinite(inlineH) && inlineH > 0 ? inlineH : readHostHeight()
+      }
+      xtermContainer.getBoundingClientRect = () => {
+        const h = readContainerHeight()
+        return {
+          width: 390,
+          height: h,
+          top: 0,
+          left: 0,
+          right: 390,
+          bottom: h,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect
+      }
+      Object.defineProperty(xtermContainer, 'clientWidth', { configurable: true, get: () => 390 })
+      Object.defineProperty(xtermContainer, 'clientHeight', {
+        configurable: true,
+        get: () => readContainerHeight(),
+      })
+
+      // Seed initial idle size (390x640)
+      await act(async () => {
+        for (const fn of observerMap.get(canvasHost) ?? []) fn()
+        for (const fn of observerMap.get(xtermContainer) ?? []) fn()
+        await new Promise((r) => setTimeout(r, 30))
+      })
+
+      const countWsResizes = () =>
+        ws.sent
+          .map((s) => {
+            try {
+              return JSON.parse(s) as { type?: string }
+            } catch {
+              return {}
+            }
+          })
+          .filter((f) => f.type === 'resize').length
+
+      const baselineFits = tracker.fits
+      const baselineResizes = countWsResizes()
+
+      // Repeatedly open/close Shortcuts (256px), VirtualKeyboard deck tab (256px), and SendBox (56px)
+      const shortcutsBtn = mounted.container.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-keybar-shortcuts-toggle"]',
+      )!
+      const sendBoxBtn = mounted.container.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-keybar-sendbox-toggle"]',
+      )!
+      assert.ok(shortcutsBtn !== null && sendBoxBtn !== null)
+
+      const cycles: Array<{ btn: HTMLButtonElement; switchToVkTab?: boolean }> = [
+        { btn: shortcutsBtn },
+        { btn: shortcutsBtn, switchToVkTab: true },
+        { btn: sendBoxBtn },
+        { btn: shortcutsBtn },
+        { btn: sendBoxBtn },
+      ]
+
+      for (const cycle of cycles) {
+        await act(async () => {
+          cycle.btn.click()
+        })
+        if (cycle.switchToVkTab) {
+          const vkTabBtn = [...mounted.container.querySelectorAll<HTMLButtonElement>('[role="radio"], button')].find(
+            (b) => (b.textContent ?? '').includes('裸键'),
+          )
+          assert.ok(vkTabBtn !== undefined, 'expected 裸键 tab inside unified bottom deck')
+          await act(async () => {
+            vkTabBtn.click()
+          })
+        }
+        await act(async () => {
+          for (const fn of observerMap.get(canvasHost) ?? []) fn()
+          for (const fn of observerMap.get(xtermContainer) ?? []) fn()
+          await new Promise((r) => setTimeout(r, 200))
+        })
+        assert.equal(
+          xtermContainer.style.height,
+          '640px',
+          'xterm container height must stay locked at 640px while bottom panel is open',
+        )
+        assert.equal(tracker.fits, baselineFits, 'opening bottom panel must trigger ZERO fit()')
+        assert.equal(countWsResizes(), baselineResizes, 'opening bottom panel must trigger ZERO tmux resizes')
+
+        await act(async () => {
+          cycle.btn.click()
+        })
+        await act(async () => {
+          for (const fn of observerMap.get(canvasHost) ?? []) fn()
+          for (const fn of observerMap.get(xtermContainer) ?? []) fn()
+          await new Promise((r) => setTimeout(r, 200))
+        })
+        assert.equal(tracker.fits, baselineFits, 'closing bottom panel must trigger ZERO fit()')
+        assert.equal(countWsResizes(), baselineResizes, 'closing bottom panel must trigger ZERO tmux resizes')
+      }
+
+      // Open Shortcuts, hide inside <KeepAliveBoundary>, then wake -> must stay locked with ZERO resizes
+      await act(async () => {
+        shortcutsBtn.click()
+      })
+      await mounted.rerender(renderViewport(false))
+      await mounted.rerender(renderViewport(true))
+      await act(async () => {
+        for (const fn of observerMap.get(canvasHost) ?? []) fn()
+        for (const fn of observerMap.get(xtermContainer) ?? []) fn()
+        await new Promise((r) => setTimeout(r, 200))
+      })
+      assert.equal(
+        xtermContainer.style.height,
+        '640px',
+        'waking kept-alive tab with open deck must preserve 640px height lock',
+      )
+      assert.equal(tracker.fits, baselineFits, 'waking kept-alive tab with open deck must trigger ZERO fit()')
+      assert.equal(countWsResizes(), baselineResizes, 'waking kept-alive tab with open deck must trigger ZERO tmux resizes')
+    } finally {
+      ;(globalThis as Record<string, unknown>).ResizeObserver = origRO
+      await mounted.unmount().catch(() => {})
+      resetWebglLeaseRegistryForTest()
+    }
+  })
+
+  test('XtermManager fitIfVisible resizes directly via proposeDimensions without FitAddon.fit destructive clear and skips no-op dimension proposals', TIMEOUT, async () => {
+    const { ctors, tracker } = createFakeXtermCtors()
+    let proposed = { cols: 100, rows: 30 }
+    class ProposingFitAddon {
+      activate(): void {}
+      proposeDimensions() {
+        return proposed
+      }
+      fit(): void {
+        tracker.fits += 1
+      }
+      dispose(): void {}
+    }
+
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    let rect = { width: 800, height: 600 }
+    el.getBoundingClientRect = () =>
+      ({ ...rect, top: 0, left: 0, right: rect.width, bottom: rect.height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+
+    const mgr = new XtermManager({
+      leaseId: 'term-direct-resize',
+      fontSize: 13,
+      active: true,
+      ctors: {
+        ...ctors,
+        FitAddonCtor: ProposingFitAddon as unknown as XtermAddonConstructors['FitAddonCtor'],
+      },
+    })
+
+    try {
+      mgr.mount(el)
+      const term = tracker.terminals[0]!
+      assert.equal(tracker.fits, 0, 'must not call destructive FitAddon.fit() when proposeDimensions is available')
+      assert.deepEqual(term.resizeCalls, [{ cols: 100, rows: 30 }])
+
+      // Sub-cell container height change that proposes the same cols/rows -> ZERO resizeCalls!
+      rect = { width: 800, height: 596 }
+      mgr.fitIfVisible(false, true)
+      assert.equal(term.resizeCalls.length, 1, 'identical proposed cols/rows must not call terminal.resize()')
+      assert.equal(tracker.fits, 0)
+
+      // Genuine row change -> calls terminal.resize directly + refresh without FitAddon.fit()
+      rect = { width: 800, height: 540 }
+      proposed = { cols: 100, rows: 27 }
+      const refreshBefore = term.refreshCount
+      mgr.fitIfVisible(false, true)
+      assert.equal(term.resizeCalls.length, 2)
+      assert.deepEqual(term.resizeCalls[1], { cols: 100, rows: 27 })
+      assert.ok(term.refreshCount > refreshBefore)
+      assert.equal(tracker.fits, 0)
+    } finally {
+      mgr.dispose()
+      el.remove()
+      resetWebglLeaseRegistryForTest()
     }
   })
 })
