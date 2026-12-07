@@ -564,6 +564,13 @@ async function openHubApp(
   dir: string,
   options: {
     autoResume?: boolean
+    /**
+     * Commit-confirmation budget handed to the Hub (`KernelRuntime.nodeUpgradeTimeoutMs`); default 250ms.
+     * Why: the short default serves the cases that must fail explicitly when no commit ever arrives (they
+     * only finish quickly through the timeout). Success-path cases wait for a real WS reconnect + candidate
+     * `register` round trip + commit heartbeat, which a slow runner (Windows CI) can stretch past 250ms, so
+     * they pass a generous budget; what they assert is unchanged (only the commit confirms the upgrade).
+     */
     nodeUpgradeTimeoutMs?: number
     faux?: ReturnType<typeof fauxProvider>
   } = {},
@@ -661,7 +668,7 @@ test('upgrade: candidate registration alone (without commit) never succeeds -- e
 
 test('upgrade: matching commit (after old RPC disconnects) succeeds and confirms result', { timeout: 60_000 }, async () => {
   const dir = await mkdtemp(join(rootDir, 'commit-ok-'))
-  const app = await openHubApp(dir)
+  const app = await openHubApp(dir, { nodeUpgradeTimeoutMs: 5_000 })
   try {
     const node = await provisionNode(app.hub.url, app.token, 'up-ok', '1.0.0')
     node.setPlan({
@@ -847,13 +854,15 @@ test('upgrade: node disconnects mid-RPC -- never falsely succeeds (unconfirmed 5
       // RPC succeeded, but the node disappears without reconnecting or committing.
       rpcResult: { ok: true, value: { ok: true, previousVersion: '1.0.0', targetVersion: '1.1.0', upgraded: true } },
     })
-    // Disconnect immediately after RPC returns (produces no candidate).
+    // Disconnect as soon as the RPC reaches the fixture (produces no candidate).
+    // Why: a fixed 50ms is not enough on a loaded runner -- if the request has not reached the upgrade
+    // step when the node drops, the Hub reports 409 node_offline instead of the 502 under test.
     const resPromise = fetch(`${app.hub.url}/api/nodes/up-drop/upgrade`, {
       method: 'POST',
       headers: authHeaders(app.token),
       body: JSON.stringify({ targetVersion: '1.1.0' }),
     })
-    await delay(50)
+    await waitFor(() => node.upgradeCalls.length === 1, 5_000, 'hub issued nodeUpgrade before the fixture drops')
     node.close()
     const res = await resPromise
     assert.equal(res.status, 502, 'upgrade must not succeed without a candidate commit')
@@ -1004,7 +1013,7 @@ test('bare KernelRuntime exposes pure node lifecycle ports without auto-upgradin
 
 test('upgrade: waits for commit after candidate registers 50ms later even when transport disconnects first', { timeout: 60_000 }, async () => {
   const dir = await mkdtemp(join(rootDir, 'late-commit-'))
-  const app = await openHubApp(dir)
+  const app = await openHubApp(dir, { nodeUpgradeTimeoutMs: 5_000 })
   try {
     const node = await provisionNode(app.hub.url, app.token, 'up-late', '1.0.0')
     // Upgrade flow: RPC replies -> old socket disconnects (rpcError must reach Hub first) ->
@@ -1033,7 +1042,7 @@ test('upgrade: waits for commit after candidate registers 50ms later even when t
 
 test('upgrade: in-flight RPC closed by candidate takeover (reply swallowed as undefined) -- waits for real commit and succeeds', { timeout: 60_000 }, async () => {
   const dir = await mkdtemp(join(rootDir, 'inflight-close-'))
-  const app = await openHubApp(dir)
+  const app = await openHubApp(dir, { nodeUpgradeTimeoutMs: 5_000 })
   try {
     const node = await provisionNode(app.hub.url, app.token, 'up-inflight', '1.0.0')
     // Real-world restart timing: reconnect runs concurrently (old socket closes + candidate registers)
@@ -1128,7 +1137,7 @@ test('upgrade: waiter cleans up after invalid RpcResult/payload -- same node can
 
 test('upgrade: uses real currentVersion from check as previousVersion when node omits reported version (never unknown)', { timeout: 60_000 }, async () => {
   const dir = await mkdtemp(join(rootDir, 'prev-'))
-  const app = await openHubApp(dir)
+  const app = await openHubApp(dir, { nodeUpgradeTimeoutMs: 5_000 })
   try {
     // When registration omits version, Hub must populate currentVersion=1.0.0 via check.
     const node = await provisionNode(app.hub.url, app.token, 'up-prev', '1.0.0')
