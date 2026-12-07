@@ -23,6 +23,7 @@
 import type { ContextReference, ConversationEntry, InputOrigin } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { extractMarkdownFrontmatter } from './markdown-frontmatter-model.js'
+import { extractAstHeadingsUpToH3, type AstHeadingInfo } from './markdown-model.js'
 import {
   parseHelmxInputData,
   toolSummaryText,
@@ -134,13 +135,13 @@ export interface ExtractedHeading {
 
 /** Build reusable outline heading nodes from a standalone Markdown document. */
 export function buildMarkdownOutline(markdown: string): OutlineHeadingNode[] {
-  return extractMarkdownHeadings(markdown).map((heading, headingIndex) => ({
+  return scanAstHeadings(markdown, true).headings.map(({ level, text, headingIndex }) => ({
     kind: 'heading',
     key: `outline:markdown:${headingIndex}`,
     entryId: 'markdown-preview',
     headingIndex,
-    level: heading.level,
-    text: heading.text,
+    level,
+    text,
   }))
 }
 
@@ -210,69 +211,54 @@ export function summarizeOutlineText(
   return t('conv.outline.emptyMessage')
 }
 
+interface ScannedOutlineHeading extends ExtractedHeading {
+  line: number
+  headingIndex: number
+}
+
 /**
- * Extract `#` ~ `###` headings from Markdown text:
- * - strictly ignore comment lines inside ``` or ~~~ code fences (e.g. `# bash comment`);
- * - extract H1~H3 only (H4~H6 are too fine-grained and would add noise).
+ * Extract `#` ~ `###` headings via the real Markdown AST (shared with `remarkHeadingIndices`):
+ * - handles ATX, Setext (`===` / `---`), blockquote/list nesting, multi-backtick fences, and indented code blocks;
+ * - skips valid YAML frontmatter when `skipFrontmatter` is true while preserving 1-indexed source line numbers.
  */
-function scanHeadingsFromMarkdown(
+function scanAstHeadings(
   markdown: string,
-  state: { activeFence: string | null },
-  out: ExtractedHeading[],
-  linesOut?: number[],
   skipFrontmatter = false,
-): void {
-  if (typeof markdown !== 'string' || markdown === '') return
-  const lines = markdown.split(/\r?\n/)
-  let startLine = 0
-  if (skipFrontmatter && state.activeFence === null) {
+): { headings: ScannedOutlineHeading[]; totalAstCount: number } {
+  if (typeof markdown !== 'string' || markdown === '') {
+    return { headings: [], totalAstCount: 0 }
+  }
+  let source = markdown
+  let lineOffset = 0
+  if (skipFrontmatter) {
     const frontmatter = extractMarkdownFrontmatter(markdown)
     if (frontmatter !== null) {
-      startLine = frontmatter.closeFenceLine + 1
+      const lines = markdown.split(/\r?\n/)
+      lineOffset = frontmatter.closeFenceLine + 1
+      source = lines.slice(lineOffset).join('\n')
     }
   }
-  for (let lineIdx = startLine; lineIdx < lines.length; lineIdx++) {
-    const rawLine = lines[lineIdx]!
-    const trimmedStart = rawLine.trimStart().replace(/^(?:>\s*)+/, '')
-    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmedStart)
-    if (fenceMatch !== null) {
-      const marker = fenceMatch[1]!
-      if (state.activeFence === null) {
-        state.activeFence = marker[0]!
-      } else if (trimmedStart.startsWith(state.activeFence.repeat(3))) {
-        state.activeFence = null
-      }
-      continue
-    }
-    if (state.activeFence !== null) continue
-
-    const match = /^(#{1,3})\s+(.+?)\s*#*$/.exec(trimmedStart)
-    if (match === null) continue
-    const hashes = match[1]!
-    const rawTitle = match[2]!
-    const text = stripInlineMarkdown(rawTitle)
-    if (text === '') continue
-    const level = hashes.length as 1 | 2 | 3
-    out.push({
-      level,
-      text: truncateLabel(text, HEADING_MAX_CHARS),
+  const astHeadings: ReadonlyArray<AstHeadingInfo> = extractAstHeadingsUpToH3(source)
+  const headings: ScannedOutlineHeading[] = []
+  for (const item of astHeadings) {
+    if (item.text === '') continue
+    headings.push({
+      level: item.level,
+      text: truncateLabel(item.text, HEADING_MAX_CHARS),
+      line: item.line + lineOffset,
+      headingIndex: item.headingIndex,
     })
-    linesOut?.push(lineIdx + 1)
   }
+  return { headings, totalAstCount: astHeadings.length }
 }
 
 export function extractMarkdownHeadings(markdown: string): ExtractedHeading[] {
-  const headings: ExtractedHeading[] = []
-  scanHeadingsFromMarkdown(markdown, { activeFence: null }, headings, undefined, true)
-  return headings
+  return scanAstHeadings(markdown, true).headings.map(({ level, text }) => ({ level, text }))
 }
 
 /** Return 1-indexed source line numbers corresponding 1:1 to `buildMarkdownOutline(markdown)`. */
 export function extractMarkdownHeadingLines(markdown: string): number[] {
-  const headings: ExtractedHeading[] = []
-  const lines: number[] = []
-  scanHeadingsFromMarkdown(markdown, { activeFence: null }, headings, lines, true)
-  return lines
+  return scanAstHeadings(markdown, true).headings.map((heading) => heading.line)
 }
 
 // ---------------------------------------------------------------------------
@@ -410,39 +396,57 @@ function appendAssistantNodes(
       textSegments.push(seg)
     }
   }
-  // Single linear pass across all text segments carrying shared fence state (avoids O(M^2) re-scanning).
-  const fenceState: { activeFence: string | null } = { activeFence: null }
-  const headingsPerSegment: ExtractedHeading[][] = []
+  // Extract AST headings across text segments in one pass (single segment hits cache directly;
+  // multi-segment turns join with `\n\n` so an unclosed fence in an earlier segment does not
+  // misclassify lines in a later segment, while mapping each heading back to its owning segment by line).
+  const scannedPerSegment: ScannedOutlineHeading[][] = textSegments.map(() => [])
   let totalHeadings = 0
   let hasText = false
   for (const seg of textSegments) {
     if (!hasText && seg.text.trim() !== '') hasText = true
-    const segHeadings: ExtractedHeading[] = []
-    scanHeadingsFromMarkdown(seg.text, fenceState, segHeadings)
-    headingsPerSegment.push(segHeadings)
-    totalHeadings += segHeadings.length
+  }
+  if (textSegments.length === 1) {
+    const scanned = scanAstHeadings(textSegments[0]!.text)
+    scannedPerSegment[0] = scanned.headings
+    totalHeadings = scanned.headings.length
+  } else if (textSegments.length > 1) {
+    const segmentRanges: Array<{ startLine: number; endLine: number }> = []
+    let cursorLine = 1
+    for (const seg of textSegments) {
+      const lineCount = seg.text.split(/\r?\n/).length
+      segmentRanges.push({ startLine: cursorLine, endLine: cursorLine + lineCount - 1 })
+      cursorLine += lineCount + 1
+    }
+    const combined = textSegments.map((seg) => seg.text).join('\n\n')
+    const scanned = scanAstHeadings(combined)
+    let segIdx = 0
+    for (const heading of scanned.headings) {
+      while (segIdx + 1 < segmentRanges.length && heading.line > segmentRanges[segIdx]!.endLine) {
+        segIdx += 1
+      }
+      scannedPerSegment[segIdx]!.push(heading)
+    }
+    totalHeadings = scanned.headings.length
   }
   const fullMarkdown = hasText && totalHeadings === 0 ? textSegments.map((seg) => seg.text).join('\n\n') : ''
 
   let bodyEmitted = false
   let cardEmitted = false
-  let headingCursor = 0
   let textSegIndex = 0
   for (const seg of turn.segments) {
     if (seg.kind === 'text') {
-      const segHeadings = headingsPerSegment[textSegIndex++] ?? []
+      const segHeadings = scannedPerSegment[textSegIndex++] ?? []
       if (totalHeadings > 0) {
         for (const heading of segHeadings) {
           out.push({
             kind: 'heading',
-            key: `outline:heading:${turn.key}:${headingCursor}`,
+            key: `outline:heading:${turn.key}:${heading.headingIndex}`,
             entryId: anchorId,
-            headingIndex: headingCursor,
+            headingIndex: heading.headingIndex,
             level: heading.level,
             text: heading.text,
             ...(parentHumanKey !== undefined ? { parentHumanKey } : {}),
           })
-          headingCursor += 1
         }
       } else if (hasText && !bodyEmitted) {
         bodyEmitted = true

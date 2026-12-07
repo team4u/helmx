@@ -959,30 +959,29 @@
 .helmx-md-prosemirror th,
 .helmx-md-prosemirror td {
   min-width: 64px;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
+  padding: 7px 12px;
+  border: none;
+  border-bottom: 1px solid var(--line-2);
   vertical-align: top;
   text-align: left;
 }
 
-.helmx-md-prosemirror .helmx-md-table-wrap th:first-child,
-.helmx-md-prosemirror .helmx-md-table-wrap td:first-child {
-  border-left: none;
+.helmx-md-prosemirror th {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-secondary);
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
 }
 
-.helmx-md-prosemirror .helmx-md-table-wrap th:last-child,
-.helmx-md-prosemirror .helmx-md-table-wrap td:last-child {
-  border-right: none;
-}
-
-.helmx-md-prosemirror .helmx-md-table-wrap tr:first-child th,
-.helmx-md-prosemirror .helmx-md-table-wrap tr:first-child td {
-  border-top: none;
-}
-
-.helmx-md-prosemirror .helmx-md-table-wrap tr:last-child th,
 .helmx-md-prosemirror .helmx-md-table-wrap tr:last-child td {
   border-bottom: none;
+}
+
+@media (hover: hover) {
+  .helmx-md-prosemirror tbody tr:hover td {
+    background: color-mix(in srgb, var(--fg) 3%, transparent);
+  }
 }
 
 @media (pointer: coarse) {

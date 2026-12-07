@@ -94,6 +94,41 @@ describe("conversation-outline", () => {
     assert.deepEqual(extractMarkdownHeadingLines(''), [])
   })
 
+  test('extractMarkdownHeadings 与 AST 同源：支持 Setext 标题、4 反引号嵌套围栏与缩进代码块过滤', { timeout: 60_000 }, () => {
+    const md = [
+      'Setext 一级标题',
+      '===',
+      '',
+      '````markdown',
+      '```bash',
+      '# 嵌套围栏内的伪标题绝不能被提取',
+      '```',
+      '````',
+      '',
+      '    # 缩进代码块内的伪标题',
+      '',
+      'Setext 二级标题',
+      '---',
+      '',
+      '## 正常 ATX 标题',
+    ].join('\n')
+
+    assert.deepEqual(extractMarkdownHeadings(md), [
+      { level: 1, text: 'Setext 一级标题' },
+      { level: 2, text: 'Setext 二级标题' },
+      { level: 2, text: '正常 ATX 标题' },
+    ])
+    assert.deepEqual(extractMarkdownHeadingLines(md), [1, 12, 15])
+    assert.deepEqual(
+      buildMarkdownOutline(md).map((node) => [node.headingIndex, node.level, node.text]),
+      [
+        [0, 1, 'Setext 一级标题'],
+        [1, 2, 'Setext 二级标题'],
+        [2, 2, '正常 ATX 标题'],
+      ],
+    )
+  })
+
   test('buildConversationOutline 与 filterOutlineNodes：构建完整树、支持关键词过滤与父提问保留', { timeout: 60_000 }, () => {
     const entries: ConversationEntry[] = [
       { id: '1', kind: 'helmx.input', data: { id: 'in-1', text: '帮我分析数据库慢查询\n附上日志', origin: 'human' }, createdAt: 1000 },

@@ -59,6 +59,22 @@ const EXT_LANGUAGE_MAP: Record<string, string> = {
   proto: 'protobuf',
   ps1: 'powershell',
   nginx: 'nginx',
+  graphql: 'graphql',
+  gql: 'graphql',
+  mk: 'makefile',
+  cmake: 'cmake',
+  dart: 'dart',
+  ex: 'elixir',
+  exs: 'elixir',
+  groovy: 'groovy',
+  gradle: 'groovy',
+  nix: 'nix',
+  scala: 'scala',
+  pl: 'perl',
+  pm: 'perl',
+  r: 'r',
+  wat: 'wasm',
+  wasm: 'wasm',
 }
 
 /** mimeType -> highlight.js 语言标识。 */
@@ -100,6 +116,8 @@ export function languageFromFilename(name: string | undefined): string {
   if (!name) return ''
   const base = name.split(/[\\/]/).pop()?.toLowerCase() ?? ''
   if (base === 'dockerfile' || base.startsWith('dockerfile.')) return 'dockerfile'
+  if (base === 'makefile' || base === 'gnumakefile') return 'makefile'
+  if (base === 'cmakelists.txt') return 'cmake'
   return EXT_LANGUAGE_MAP[fileExtension(name)] ?? ''
 }
 

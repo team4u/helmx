@@ -31,8 +31,121 @@ type MarkdownAstNode = {
   type?: string
   depth?: number
   value?: string
+  alt?: string
   children?: MarkdownAstNode[]
+  position?: { start?: { line?: number } }
   data?: { hProperties?: Record<string, unknown> }
+}
+
+export interface AstHeadingInfo {
+  level: 1 | 2 | 3
+  text: string
+  /** 1-indexed start line in the parsed source string. */
+  line: number
+  /** 0-indexed DOM order among H1~H3 headings (matches `data-heading-index`). */
+  headingIndex: number
+}
+
+export interface BlockHeadingStats {
+  h1ToH3Count: number
+  baseSlugs: string[]
+}
+
+/** Extract plain display text from a Markdown heading AST node (matching mdast-util-to-string semantics). */
+export function extractMdastHeadingText(node: MarkdownAstNode): string {
+  const parts: string[] = []
+  const collect = (current: MarkdownAstNode): void => {
+    if (typeof current.value === 'string' && (current.type === 'text' || current.type === 'inlineCode')) {
+      parts.push(current.value)
+      return
+    }
+    if (current.type === 'image' && typeof current.alt === 'string') {
+      parts.push(current.alt)
+      return
+    }
+    if (current.type === 'break') {
+      parts.push(' ')
+      return
+    }
+    for (const child of current.children ?? []) {
+      collect(child)
+    }
+  }
+  collect(node)
+  return parts.join('').replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * GitHub-compatible heading slug generator (zero dependencies, supports Unicode/CJK):
+ * lowercases, strips punctuation outside letters/numbers/whitespace/hyphens/underscores,
+ * and replaces whitespace with `-`. Returns `''` for punctuation-only or empty text.
+ */
+export function slugifyMarkdownHeading(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]+/gu, '')
+    .replace(/\s/g, '-')
+}
+
+/** Allocate the next unique heading slug in `occurrences` (GitHub `-1`, `-2`, ... disambiguation). */
+export function allocateHeadingSlug(base: string, occurrences: Map<string, number>): string {
+  let candidate = base
+  if (occurrences.has(base)) {
+    let suffix = occurrences.get(base)!
+    candidate = `${base}-${suffix}`
+    while (occurrences.has(candidate)) {
+      suffix += 1
+      candidate = `${base}-${suffix}`
+    }
+    occurrences.set(base, suffix + 1)
+  } else {
+    occurrences.set(base, 1)
+  }
+  if (!occurrences.has(candidate)) {
+    occurrences.set(candidate, 1)
+  }
+  return candidate
+}
+
+/** Serialize only the prior slug counts relevant to `blockBaseSlugs` as a memo-stable string seed. */
+export function encodeHeadingSlugSeed(
+  occurrences: ReadonlyMap<string, number>,
+  blockBaseSlugs: readonly string[],
+): string {
+  if (occurrences.size === 0 || blockBaseSlugs.length === 0) return ''
+  const uniqueBases = new Set(blockBaseSlugs)
+  const entries: string[] = []
+  for (const [key, count] of occurrences.entries()) {
+    let relevant = uniqueBases.has(key)
+    if (!relevant) {
+      for (const base of uniqueBases) {
+        if (key.startsWith(`${base}-`)) {
+          relevant = true
+          break
+        }
+      }
+    }
+    if (relevant) {
+      entries.push(`${encodeURIComponent(key)}=${count}`)
+    }
+  }
+  return entries.join('&')
+}
+
+function decodeHeadingSlugSeed(seed: string | undefined): Map<string, number> {
+  const occurrences = new Map<string, number>()
+  if (seed === undefined || seed === '') return occurrences
+  for (const pair of seed.split('&')) {
+    const eq = pair.indexOf('=')
+    if (eq <= 0) continue
+    const key = decodeURIComponent(pair.slice(0, eq))
+    const count = Number.parseInt(pair.slice(eq + 1), 10)
+    if (key !== '' && Number.isFinite(count) && count > 0) {
+      occurrences.set(key, count)
+    }
+  }
+  return occurrences
 }
 
 export const GITHUB_ALERT_TYPES = ['note', 'tip', 'important', 'warning', 'caution'] as const
@@ -129,11 +242,107 @@ export function remarkHeadingIndices(options?: HeadingIndicesOptions) {
   }
 }
 
+export interface HeadingSlugsOptions {
+  /** Encoded prior heading slug occurrence counts from preceding streaming blocks. */
+  slugSeed?: string
+}
+
+/**
+ * Attach deterministic GitHub-compatible `id` slugs to all H1~H6 headings so
+ * in-document `#section` anchor links resolve cleanly inside `.msg-ai-body`.
+ */
+export function remarkHeadingSlugs(options?: HeadingSlugsOptions) {
+  const seed = options?.slugSeed
+  return (tree: unknown): void => {
+    const occurrences = decodeHeadingSlugSeed(seed)
+    const visit = (node: MarkdownAstNode): void => {
+      if (node.type === 'heading' && node.depth !== undefined && node.depth >= 1 && node.depth <= 6) {
+        const base = slugifyMarkdownHeading(extractMdastHeadingText(node))
+        if (base !== '') {
+          const slug = allocateHeadingSlug(base, occurrences)
+          node.data ??= {}
+          node.data.hProperties = {
+            ...node.data.hProperties,
+            id: slug,
+          }
+        }
+      }
+      for (const child of node.children ?? []) visit(child)
+    }
+    visit(tree as MarkdownAstNode)
+  }
+}
+
 let astProcessor: ReturnType<typeof createMarkdownAstProcessor> | null = null
+const AST_HEADING_CACHE_LIMIT = 256
+const astHeadingCache = new Map<string, ReadonlyArray<AstHeadingInfo>>()
 
 function createMarkdownAstProcessor() {
   // Same parser family as react-markdown (remark-parse + remark-gfm), read-only, no side effects
   return unified().use(remarkParse).use(remarkGfm)
+}
+
+function parseMarkdownAst(source: string): MarkdownAstNode {
+  const processor = (astProcessor ??= createMarkdownAstProcessor())
+  return processor.runSync(processor.parse(source)) as unknown as MarkdownAstNode
+}
+
+/**
+ * Extract all H1~H3 headings from a Markdown source via the real AST (ATX, Setext,
+ * blockquote/list-nested headings; fenced and indented code blocks skipped).
+ * Guarantees 1:1 index alignment with `remarkHeadingIndices`.
+ */
+export function extractAstHeadingsUpToH3(source: string): ReadonlyArray<AstHeadingInfo> {
+  if (source === '') return []
+  const cached = astHeadingCache.get(source)
+  if (cached !== undefined) return cached
+
+  const tree = parseMarkdownAst(source)
+  const out: AstHeadingInfo[] = []
+  let headingIndex = 0
+  const visit = (node: MarkdownAstNode): void => {
+    if (node.type === 'heading' && node.depth !== undefined && node.depth >= 1 && node.depth <= 3) {
+      const text = extractMdastHeadingText(node)
+      const line = node.position?.start?.line ?? 1
+      out.push({
+        level: node.depth as 1 | 2 | 3,
+        text,
+        line,
+        headingIndex,
+      })
+      headingIndex += 1
+    }
+    for (const child of node.children ?? []) visit(child)
+  }
+  visit(tree)
+
+  if (astHeadingCache.size >= AST_HEADING_CACHE_LIMIT) {
+    const oldest = astHeadingCache.keys().next().value
+    if (oldest !== undefined) astHeadingCache.delete(oldest)
+  }
+  astHeadingCache.set(source, out)
+  return out
+}
+
+/**
+ * Extract heading count (H1~H3) and raw H1~H6 base slugs for a single streaming block
+ * in one AST pass so chunked rendering stays byte-for-byte identical to whole-document rendering.
+ */
+export function extractBlockHeadingStats(source: string): BlockHeadingStats {
+  if (source === '') return { h1ToH3Count: 0, baseSlugs: [] }
+  const tree = parseMarkdownAst(source)
+  let h1ToH3Count = 0
+  const baseSlugs: string[] = []
+  const visit = (node: MarkdownAstNode): void => {
+    if (node.type === 'heading' && node.depth !== undefined && node.depth >= 1 && node.depth <= 6) {
+      if (node.depth <= 3) h1ToH3Count += 1
+      const base = slugifyMarkdownHeading(extractMdastHeadingText(node))
+      if (base !== '') baseSlugs.push(base)
+    }
+    for (const child of node.children ?? []) visit(child)
+  }
+  visit(tree)
+  return { h1ToH3Count, baseSlugs }
 }
 
 /**
@@ -143,15 +352,7 @@ function createMarkdownAstProcessor() {
  * remarkHeadingIndices sees. Pure function: the same source always yields the same value.
  */
 export function countHeadingsUpToH3(source: string): number {
-  const processor = (astProcessor ??= createMarkdownAstProcessor())
-  const tree = processor.runSync(processor.parse(source)) as unknown as MarkdownAstNode
-  let count = 0
-  const visit = (node: MarkdownAstNode): void => {
-    if (node.type === 'heading' && node.depth !== undefined && node.depth <= 3) count += 1
-    for (const child of node.children ?? []) visit(child)
-  }
-  visit(tree)
-  return count
+  return extractAstHeadingsUpToH3(source).length
 }
 
 /** Container prefixes (blockquote / list markers / indentation): strip layer by layer before judging the line start. */

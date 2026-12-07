@@ -25,13 +25,37 @@ function loadCommonHighlighter(): Promise<HLJSApi> {
     import('highlight.js/lib/languages/protobuf'),
     import('highlight.js/lib/languages/nginx'),
     import('highlight.js/lib/languages/powershell'),
+    import('highlight.js/lib/languages/cmake'),
+    import('highlight.js/lib/languages/dart'),
+    import('highlight.js/lib/languages/elixir'),
+    import('highlight.js/lib/languages/groovy'),
+    import('highlight.js/lib/languages/nix'),
+    import('highlight.js/lib/languages/scala'),
   ])
-    .then(([commonMod, dockerfileMod, protobufMod, nginxMod, powershellMod]) => {
+    .then(([
+      commonMod,
+      dockerfileMod,
+      protobufMod,
+      nginxMod,
+      powershellMod,
+      cmakeMod,
+      dartMod,
+      elixirMod,
+      groovyMod,
+      nixMod,
+      scalaMod,
+    ]) => {
       const highlighter = commonMod.default
       highlighter.registerLanguage('dockerfile', dockerfileMod.default)
       highlighter.registerLanguage('protobuf', protobufMod.default)
       highlighter.registerLanguage('nginx', nginxMod.default)
       highlighter.registerLanguage('powershell', powershellMod.default)
+      highlighter.registerLanguage('cmake', cmakeMod.default)
+      highlighter.registerLanguage('dart', dartMod.default)
+      highlighter.registerLanguage('elixir', elixirMod.default)
+      highlighter.registerLanguage('groovy', groovyMod.default)
+      highlighter.registerLanguage('nix', nixMod.default)
+      highlighter.registerLanguage('scala', scalaMod.default)
       commonHighlighter = highlighter
       return highlighter
     })

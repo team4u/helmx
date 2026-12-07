@@ -23,6 +23,7 @@ import {
   isGithubAlertType,
   remarkGithubAlerts,
   remarkHeadingIndices,
+  slugifyMarkdownHeading,
   splitStreamingMarkdownBlocks,
 } from '../src/conversation/markdown-model.js'
 import { MarkdownView } from '../src/conversation/MarkdownView.js'
@@ -866,6 +867,48 @@ describe('MarkdownView GitHub Alerts 与流式分块兼容', { timeout: 60_000 }
       }
     } finally {
       globalThis.ResizeObserver = originalRO
+    }
+  })
+
+  test('重复标题跨流式分块时 slug id 与整篇逐字节等价，且前缀代码块保持零重解析', { timeout: 60_000 }, async () => {
+    assert.equal(slugifyMarkdownHeading('1. 架构设计 (Core)'), '1-架构设计-core')
+    assert.equal(slugifyMarkdownHeading('   '), '')
+
+    resetPluginStats()
+    const prefix = [
+      '## Summary',
+      longPara('第一段'),
+      '```cnt\nSLUG-CODE\n```',
+      '### 架构设计',
+    ].join('\n\n')
+    const streamView = await mountView({ text: prefix, streaming: true })
+    try {
+      assert.equal(pluginStats.mounts, 1)
+      const rendersAfterPrefix = pluginStats.renders
+
+      const full = [
+        prefix,
+        '## Summary',
+        '#### Summary 1',
+        '## Summary',
+        '### 架构设计',
+        longPara('尾段'),
+      ].join('\n\n')
+      await streamView.render({ text: full, streaming: true })
+      assert.equal(pluginStats.mounts, 1, '前序代码块保持挂载身份')
+      assert.equal(pluginStats.renders, rendersAfterPrefix, '前序冻结块零重复解析')
+
+      await streamView.render({ text: full, streaming: false })
+      const wholeView = await mountView({ text: full })
+      try {
+        assert.equal(streamView.host.innerHTML, wholeView.host.innerHTML, '含跨块重复标题时流式与整篇 DOM 逐字节等价')
+        const ids = [...streamView.host.querySelectorAll('h1, h2, h3, h4, h5, h6')].map((el) => el.id)
+        assert.deepEqual(ids, ['summary', '架构设计', 'summary-1', 'summary-1-1', 'summary-2', '架构设计-1'])
+      } finally {
+        wholeView.unmount()
+      }
+    } finally {
+      streamView.unmount()
     }
   })
 })

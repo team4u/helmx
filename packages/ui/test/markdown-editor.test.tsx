@@ -273,6 +273,18 @@ describe('MarkdownEditor pure Node round-trip & runtime helpers', () => {
     assert.ok(protoSpans.some((s) => s.token === 'keyword') && protoSpans.some((s) => s.token === 'string'))
     const vueSpans = extractCodeHighlightSpans('<template><div class="box">hi</div></template>', 'vue')
     assert.ok(vueSpans.length > 0)
+    const cmakeSpans = extractCodeHighlightSpans('cmake_minimum_required(VERSION 3.20)\nproject(Demo)', 'cmake')
+    assert.ok(cmakeSpans.some((s) => s.token === 'keyword'))
+    const dartSpans = extractCodeHighlightSpans('final count = 42;\nvoid main() {}', 'dart')
+    assert.ok(dartSpans.some((s) => s.token === 'keyword') && dartSpans.some((s) => s.token === 'number'))
+    const elixirSpans = extractCodeHighlightSpans('defmodule Demo do\n  def run, do: :ok\nend', 'ex')
+    assert.ok(elixirSpans.some((s) => s.token === 'keyword'))
+    const gradleSpans = extractCodeHighlightSpans('plugins { id "java" }\nfinal ver = 1', 'gradle')
+    assert.ok(gradleSpans.some((s) => s.token === 'string'))
+    const nixSpans = extractCodeHighlightSpans('{ pkgs }: let x = 1; in pkgs.hello', 'nix')
+    assert.ok(nixSpans.some((s) => s.token === 'keyword'))
+    const scalaSpans = extractCodeHighlightSpans('object Main { val n: Int = 7 }', 'scala')
+    assert.ok(scalaSpans.some((s) => s.token === 'keyword') && scalaSpans.some((s) => s.token === 'number'))
 
     // Graceful skip for mermaid, empty, and unknown languages
     assert.deepEqual(extractCodeHighlightSpans('graph TD; A-->B', 'mermaid'), [])

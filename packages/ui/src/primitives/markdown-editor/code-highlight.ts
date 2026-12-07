@@ -10,16 +10,28 @@
 import type { Node as ProseNode } from '@milkdown/prose/model'
 import { Decoration, DecorationSet } from '@milkdown/prose/view'
 import hljs from 'highlight.js/lib/common'
+import cmake from 'highlight.js/lib/languages/cmake'
+import dart from 'highlight.js/lib/languages/dart'
 import dockerfile from 'highlight.js/lib/languages/dockerfile'
+import elixir from 'highlight.js/lib/languages/elixir'
+import groovy from 'highlight.js/lib/languages/groovy'
 import nginx from 'highlight.js/lib/languages/nginx'
+import nix from 'highlight.js/lib/languages/nix'
 import powershell from 'highlight.js/lib/languages/powershell'
 import protobuf from 'highlight.js/lib/languages/protobuf'
+import scala from 'highlight.js/lib/languages/scala'
 import type { CodeHighlightSpan, HljsTokenKind } from './types.js'
 
 hljs.registerLanguage('dockerfile', dockerfile)
 hljs.registerLanguage('protobuf', protobuf)
 hljs.registerLanguage('nginx', nginx)
 hljs.registerLanguage('powershell', powershell)
+hljs.registerLanguage('cmake', cmake)
+hljs.registerLanguage('dart', dart)
+hljs.registerLanguage('elixir', elixir)
+hljs.registerLanguage('groovy', groovy)
+hljs.registerLanguage('nix', nix)
+hljs.registerLanguage('scala', scala)
 
 const HIGHLIGHT_LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
   vue: 'xml',
@@ -30,6 +42,13 @@ const HIGHLIGHT_LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
   ps1: 'powershell',
   pwsh: 'powershell',
   json5: 'json',
+  nginxconf: 'nginx',
+  gql: 'graphql',
+  make: 'makefile',
+  mk: 'makefile',
+  gradle: 'groovy',
+  ex: 'elixir',
+  exs: 'elixir',
 }
 
 const HLJS_TOKEN_CLASSES = {

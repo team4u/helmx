@@ -28,6 +28,14 @@ test('languageFromFilename 按后缀推导语言', { timeout: 60_000 }, () => {
   assert.equal(languageFromFilename('main.go'), 'go')
   assert.equal(languageFromFilename('changes.diff'), 'diff')
   assert.equal(languageFromFilename('x.patch'), 'diff')
+  assert.equal(languageFromFilename('Makefile'), 'makefile')
+  assert.equal(languageFromFilename('CMakeLists.txt'), 'cmake')
+  assert.equal(languageFromFilename('schema.graphql'), 'graphql')
+  assert.equal(languageFromFilename('main.dart'), 'dart')
+  assert.equal(languageFromFilename('router.ex'), 'elixir')
+  assert.equal(languageFromFilename('build.gradle'), 'groovy')
+  assert.equal(languageFromFilename('flake.nix'), 'nix')
+  assert.equal(languageFromFilename('Main.scala'), 'scala')
 })
 
 test('languageFromFilename 无法识别时返回空串', { timeout: 60_000 }, () => {

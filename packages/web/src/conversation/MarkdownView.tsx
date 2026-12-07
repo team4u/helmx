@@ -33,11 +33,15 @@ import {
   type WorkspaceFileRef,
 } from './workspace-file-url.js'
 import {
-  countHeadingsUpToH3,
+  allocateHeadingSlug,
+  encodeHeadingSlugSeed,
+  extractBlockHeadingStats,
   isGithubAlertType,
   remarkGithubAlerts,
   remarkHeadingIndices,
+  remarkHeadingSlugs,
   splitStreamingMarkdownBlocks,
+  type BlockHeadingStats,
   type GithubAlertType,
 } from './markdown-model.js'
 
@@ -50,8 +54,32 @@ const GITHUB_ALERT_META: Record<GithubAlertType, { icon: HelmxIconName; labelKey
 }
 
 /** 整篇渲染（非流式与 gate 回退路径）复用同一无状态插件组；breaks 路径追加 remark-breaks（用户手输正文单换行即换行）。 */
-const wholeDocumentRemarkPlugins = [remarkGfm, remarkGithubAlerts, remarkHeadingIndices]
-const wholeDocumentBreaksRemarkPlugins = [remarkGfm, remarkGithubAlerts, remarkBreaks, remarkHeadingIndices]
+const wholeDocumentRemarkPlugins = [remarkGfm, remarkGithubAlerts, remarkHeadingIndices, remarkHeadingSlugs]
+const wholeDocumentBreaksRemarkPlugins = [
+  remarkGfm,
+  remarkGithubAlerts,
+  remarkBreaks,
+  remarkHeadingIndices,
+  remarkHeadingSlugs,
+]
+
+const FOOTNOTE_BACKREF_ARROW_RE = /^\u21a9[\ufe0e\ufe0f]?$/
+
+function renderFootnoteBackrefChildren(children: ReactNode): ReactNode {
+  let replaced = false
+  const mapped = Children.map(children, (child) => {
+    if (!replaced && typeof child === 'string' && FOOTNOTE_BACKREF_ARROW_RE.test(child.trim())) {
+      replaced = true
+      return <HelmxIcon name="corner-down-left" size={11} aria-hidden="true" />
+    }
+    return child
+  })
+  return replaced ? mapped : children
+}
+
+function normalizeAnchorId(value: string): string {
+  return value.trim().toLowerCase().replace(/-+/g, '-').replace(/^-+|-+$/g, '')
+}
 
 /**
  * 透传 `<a href>` 与 `<img src>` 至 `components.a` / `components.img` 出口，
@@ -60,12 +88,21 @@ const wholeDocumentBreaksRemarkPlugins = [remarkGfm, remarkGithubAlerts, remarkB
  */
 function findElementByIdWithin(root: Element | null, id: string): HTMLElement | null {
   if (root === null) return null
+  const lowerTarget = id.toLowerCase()
+  const normalizedTarget = normalizeAnchorId(id)
+  let caseInsensitiveMatch: HTMLElement | null = null
+  let looseMatch: HTMLElement | null = null
   for (const el of root.querySelectorAll('[id]')) {
-    if (el.id === id && el instanceof HTMLElement) {
-      return el
+    if (!(el instanceof HTMLElement)) continue
+    if (el.id === id) return el
+    if (caseInsensitiveMatch === null && el.id.toLowerCase() === lowerTarget) {
+      caseInsensitiveMatch = el
+    }
+    if (looseMatch === null && normalizedTarget !== '' && normalizeAnchorId(el.id) === normalizedTarget) {
+      looseMatch = el
     }
   }
-  return null
+  return caseInsensitiveMatch ?? looseMatch
 }
 
 function passthroughHandledMarkdownUrl(
@@ -590,6 +627,8 @@ interface StreamingMarkdownBlockProps {
   block: string
   /** 本块之前文档已出现的 H1~H3 数量（父组件从纯计数前缀和预算）。 */
   headingOffset: number
+  /** 本块之前与本块标题冲突的 slug 出现次数编码（空串表示无前序冲突，保证 memo 零抖动）。 */
+  slugSeed: string
   components: Components
   deferMediaFetch: boolean
   /** 单换行渲染为硬换行（用户手输正文）；与整篇路径的 breaks 语义一致。 */
@@ -723,13 +762,18 @@ function HelmxTargetLink({
 const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
   block,
   headingOffset,
+  slugSeed,
   components,
   deferMediaFetch,
   breaks,
 }: StreamingMarkdownBlockProps): ReactNode {
   const remarkPlugins: Options['remarkPlugins'] = breaks
-    ? [remarkGfm, remarkGithubAlerts, remarkBreaks, [remarkHeadingIndices, { offset: headingOffset }]]
-    : [remarkGfm, remarkGithubAlerts, [remarkHeadingIndices, { offset: headingOffset }]]
+    ? slugSeed === ''
+      ? [remarkGfm, remarkGithubAlerts, remarkBreaks, [remarkHeadingIndices, { offset: headingOffset }], remarkHeadingSlugs]
+      : [remarkGfm, remarkGithubAlerts, remarkBreaks, [remarkHeadingIndices, { offset: headingOffset }], [remarkHeadingSlugs, { slugSeed }]]
+    : slugSeed === ''
+      ? [remarkGfm, remarkGithubAlerts, [remarkHeadingIndices, { offset: headingOffset }], remarkHeadingSlugs]
+      : [remarkGfm, remarkGithubAlerts, [remarkHeadingIndices, { offset: headingOffset }], [remarkHeadingSlugs, { slugSeed }]]
   return (
     <DeferWorkspaceMediaContext.Provider value={deferMediaFetch}>
       <Markdown remarkPlugins={remarkPlugins} urlTransform={passthroughHandledMarkdownUrl} components={components}>
@@ -810,7 +854,7 @@ export const MarkdownView = memo(function MarkdownView({
       return <blockquote>{children}</blockquote>
     },
     table: ({ children }) => <MarkdownTableWrap>{children}</MarkdownTableWrap>,
-    a: ({ href, children }) => {
+    a: ({ href, children, id, className, ...rest }) => {
       const artifactId = parseArtifactUrl(href)
       if (artifactId !== null) {
         return (
@@ -885,10 +929,27 @@ export const MarkdownView = memo(function MarkdownView({
         return <span>{children}</span>
       }
       const isHashOnly = safeHref.startsWith('#')
+      const extraProps = rest as Record<string, unknown>
+      const footnoteRef = extraProps['data-footnote-ref']
+      const footnoteBackref = extraProps['data-footnote-backref']
+      const ariaLabel = typeof extraProps['aria-label'] === 'string' ? extraProps['aria-label'] : undefined
+      const ariaDescribedBy =
+        typeof extraProps['aria-describedby'] === 'string' ? extraProps['aria-describedby'] : undefined
+      const safeId = typeof id === 'string' && id !== '' ? id : undefined
+      const safeClassName = typeof className === 'string' && className !== '' ? className : undefined
+      const isFootnoteBackref = footnoteBackref !== undefined
+      const renderedChildren = isFootnoteBackref ? renderFootnoteBackrefChildren(children) : children
+
       return (
         <InsideMarkdownLinkContext.Provider value={true}>
           <a
             href={safeHref}
+            id={safeId}
+            className={safeClassName}
+            aria-label={ariaLabel}
+            aria-describedby={ariaDescribedBy}
+            {...(footnoteRef !== undefined ? { 'data-footnote-ref': footnoteRef } : {})}
+            {...(isFootnoteBackref ? { 'data-footnote-backref': footnoteBackref } : {})}
             target={isHashOnly ? undefined : '_blank'}
             rel={isHashOnly ? undefined : 'noreferrer noopener'}
             onClick={(event) => {
@@ -898,8 +959,8 @@ export const MarkdownView = memo(function MarkdownView({
               }
               if (isHashOnly && !event.defaultPrevented) {
                 // Prevent native hash jumps from clobbering Helmx's SPA hash router
-                // (e.g. GFM footnotes `#user-content-fn-1` falling back to `#/settings/profiles`).
-                // Scope lookup to the enclosing `.msg-ai-body` so duplicate footnote IDs across turns
+                // (e.g. GFM footnotes `#user-content-fn-1` or heading anchors `#section`).
+                // Scope lookup to the enclosing `.msg-ai-body` so duplicate footnote/heading IDs across turns
                 // scroll to the matching turn rather than an earlier message.
                 event.preventDefault()
                 const rawId = safeHref.slice(1)
@@ -917,13 +978,17 @@ export const MarkdownView = memo(function MarkdownView({
                   const fallbackTarget =
                     localTarget ?? (typeof document !== 'undefined' ? document.getElementById(targetId) : null)
                   if (fallbackTarget !== null && typeof fallbackTarget.scrollIntoView === 'function') {
-                    fallbackTarget.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+                    const isHeading = /^H[1-6]$/.test(fallbackTarget.tagName)
+                    fallbackTarget.scrollIntoView({
+                      behavior: 'smooth',
+                      block: isHeading ? 'start' : 'nearest',
+                    })
                   }
                 }
               }
             }}
           >
-            {children}
+            {renderedChildren}
           </a>
         </InsideMarkdownLinkContext.Provider>
       )
@@ -1005,7 +1070,7 @@ export const MarkdownView = memo(function MarkdownView({
   }), [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, openArtifactPreview, openFilePreview, t, hasResolveImage])
 
   const lastSplitTextRef = useRef<string | null>(null)
-  const headingCacheRef = useRef<Map<string, number> | null>(null)
+  const headingCacheRef = useRef<Map<string, BlockHeadingStats> | null>(null)
 
   const lastSplitText = lastSplitTextRef.current
   // 完成/续流帧沿用分块路径的条件：正文仍是已分块正文的 append（或纯尾部收缩，如收尾
@@ -1033,26 +1098,39 @@ export const MarkdownView = memo(function MarkdownView({
 
   const blocks = splitStreamingMarkdownBlocks(text)
   lastSplitTextRef.current = text
-  // 纯计数缓存：块源串 → H1~H3 数量（countHeadingsUpToH3 为纯函数，同源恒同值）。
-  // 每帧把缓存界收敛到当前块集合：逐帧增长的旧 tail 源即时清除，缓存有界且随组件
-  // 实例卸载释放；并发放弃的渲染只会写入确定的 source→纯值条目，不改变任何已提交
-  // 视图的偏移语义。块偏移 = 前序块计数前缀和，作为不可变 prop 传给 memo 块组件。
-  const headingCache = (headingCacheRef.current ??= new Map<string, number>())
+  // 纯标题元数据缓存：块源串 → { H1~H3 数量, H1~H6 基础 slug 列表 }（纯函数，同源恒同值）。
+  // 每帧把缓存界收敛到当前冻结块集合：逐帧增长的旧 tail 源即时清除，缓存有界且随组件
+  // 实例卸载释放；前序块累计偏移与冲突 slug 种子作为不可变原始类型 prop 传给 memo 块组件。
+  const headingCache = (headingCacheRef.current ??= new Map<string, BlockHeadingStats>())
   const liveSources = new Set<string>()
   const offsets: number[] = []
+  const slugSeeds: string[] = []
+  const slugOccurrences = new Map<string, number>()
   let headingTotal = 0
   const lastBlockIndex = blocks.length - 1
   for (let index = 0; index < blocks.length; index++) {
     const block = blocks[index]!
     offsets.push(headingTotal)
-    if (index === lastBlockIndex) continue
-    liveSources.add(block)
-    let count = headingCache.get(block)
-    if (count === undefined) {
-      count = countHeadingsUpToH3(block)
-      headingCache.set(block, count)
+    if (index === lastBlockIndex) {
+      if (slugOccurrences.size === 0) {
+        slugSeeds.push('')
+      } else {
+        const tailStats = extractBlockHeadingStats(block)
+        slugSeeds.push(encodeHeadingSlugSeed(slugOccurrences, tailStats.baseSlugs))
+      }
+      continue
     }
-    headingTotal += count
+    liveSources.add(block)
+    let stats = headingCache.get(block)
+    if (stats === undefined) {
+      stats = extractBlockHeadingStats(block)
+      headingCache.set(block, stats)
+    }
+    slugSeeds.push(encodeHeadingSlugSeed(slugOccurrences, stats.baseSlugs))
+    headingTotal += stats.h1ToH3Count
+    for (const base of stats.baseSlugs) {
+      allocateHeadingSlug(base, slugOccurrences)
+    }
   }
   for (const source of headingCache.keys()) {
     if (!liveSources.has(source)) headingCache.delete(source)
@@ -1067,6 +1145,7 @@ export const MarkdownView = memo(function MarkdownView({
           <StreamingMarkdownBlock
             block={block}
             headingOffset={offsets[index] ?? 0}
+            slugSeed={slugSeeds[index] ?? ''}
             components={components}
             deferMediaFetch={streaming === true && index === blocks.length - 1}
             breaks={breaks === true}

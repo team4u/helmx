@@ -236,20 +236,94 @@ describe('MarkdownView 产物内联渲染', { timeout: 60_000 }, () => {
       assert.equal(bodies.length, 2)
       const firstFootnote = bodies[0]!.querySelector<HTMLElement>('#user-content-fn-1')
       const secondFootnote = bodies[1]!.querySelector<HTMLElement>('#user-content-fn-1')
-      const secondRef = bodies[1]!.querySelector<HTMLAnchorElement>('a[href="#user-content-fn-1"]')
-      assert.ok(firstFootnote !== null && secondFootnote !== null && secondRef !== null)
+      const firstRef = bodies[0]!.querySelector<HTMLAnchorElement>('a[data-footnote-ref]')
+      const secondRef = bodies[1]!.querySelector<HTMLAnchorElement>('a[data-footnote-ref]')
+      const secondBackref = bodies[1]!.querySelector<HTMLAnchorElement>('a.data-footnote-backref[data-footnote-backref]')
+      assert.ok(firstFootnote !== null && secondFootnote !== null && firstRef !== null && secondRef !== null && secondBackref !== null)
+      assert.equal(secondRef.getAttribute('id'), 'user-content-fnref-1', '脚注引用必须保留 id 供双向返回定位')
+      assert.equal(secondRef.getAttribute('href'), '#user-content-fn-1')
+      assert.equal(secondBackref.getAttribute('href'), '#user-content-fnref-1')
+      assert.ok(!secondBackref.textContent!.includes('\u21a9'), '脚注返回链接不得渲染原始 Emoji 箭头')
+      assert.ok(secondBackref.querySelector('svg') !== null, '脚注返回链接应使用矢量 HelmxIcon')
 
       const scrolled: string[] = []
-      firstFootnote.scrollIntoView = () => { scrolled.push('first') }
-      secondFootnote.scrollIntoView = () => { scrolled.push('second') }
+      firstFootnote.scrollIntoView = () => { scrolled.push('first-fn') }
+      secondFootnote.scrollIntoView = () => { scrolled.push('second-fn') }
+      firstRef.scrollIntoView = () => { scrolled.push('first-ref') }
+      secondRef.scrollIntoView = () => { scrolled.push('second-ref') }
 
       act(() => {
         secondRef.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
       })
       assert.equal(defaultPreventedAtBody, true, '未传 onLinkClick 时 # 锚点也必须 preventDefault 避免破坏 Hash 路由')
-      assert.deepEqual(scrolled, ['second'], '多轮对话重复脚注 ID 必须优先滚动到当前 .msg-ai-body 内的目标')
+      assert.deepEqual(scrolled, ['second-fn'], '多轮对话重复脚注 ID 必须优先滚动到当前 .msg-ai-body 内的目标')
+
+      act(() => {
+        secondBackref.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      })
+      assert.deepEqual(scrolled, ['second-fn', 'second-ref'], '点击脚注返回链接应双向滚回当前正文内的引用处')
     } finally {
       document.body.removeEventListener('click', captureBubble)
+      act(() => {
+        root.unmount()
+      })
+      host.remove()
+    }
+  })
+
+  test('MarkdownView：标题自动生成确定性 slug id，文内 #锚点 链接就近滚动至当前正文对应标题', { timeout: 60_000 }, () => {
+    const store = makeTestStore()
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    try {
+      const md = [
+        '目录：[概览](#Overview) · [架构设计](#架构设计) · [重复节](#架构设计-1)',
+        '',
+        '## Overview',
+        '',
+        '### 架构设计',
+        '',
+        '#### 架构设计',
+      ].join('\n')
+      act(() => {
+        root.render(
+          React.createElement(
+            HostStoreProviders,
+            { value: store },
+            React.createElement(MarkdownView, { text: md, conversationId: 1 }),
+          ),
+        )
+      })
+
+      const h2 = host.querySelector<HTMLElement>('h2')
+      const h3 = host.querySelector<HTMLElement>('h3')
+      const h4 = host.querySelector<HTMLElement>('h4')
+      assert.ok(h2 !== null && h3 !== null && h4 !== null)
+      assert.equal(h2.id, 'overview')
+      assert.equal(h3.id, '架构设计')
+      assert.equal(h4.id, '架构设计-1')
+
+      const scrolled: Array<{ id: string; block?: ScrollLogicalPosition }> = []
+      for (const el of [h2, h3, h4]) {
+        el.scrollIntoView = ((opts?: ScrollIntoViewOptions | boolean) => {
+          scrolled.push({ id: el.id, block: typeof opts === 'object' ? opts.block : undefined })
+        }) as typeof el.scrollIntoView
+      }
+
+      const links = [...host.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')]
+      assert.equal(links.length, 3)
+      for (const link of links) {
+        act(() => {
+          link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+        })
+      }
+      assert.deepEqual(scrolled, [
+        { id: 'overview', block: 'start' },
+        { id: '架构设计', block: 'start' },
+        { id: '架构设计-1', block: 'start' },
+      ])
+    } finally {
       act(() => {
         root.unmount()
       })

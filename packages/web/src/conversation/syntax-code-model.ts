@@ -20,6 +20,13 @@ const HIGHLIGHT_LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
   ps1: 'powershell',
   pwsh: 'powershell',
   json5: 'json',
+  nginxconf: 'nginx',
+  gql: 'graphql',
+  make: 'makefile',
+  mk: 'makefile',
+  gradle: 'groovy',
+  ex: 'elixir',
+  exs: 'elixir',
 }
 
 /** Normalize a fenced code language tag (case/whitespace/aliases) without fabricating unsupported languages. */

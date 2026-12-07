@@ -134,6 +134,10 @@
   cursor: not-allowed;
 }
 
+.msg-ai-body :is(h1, h2, h3, h4, h5, h6, sup a[id], section.footnotes li[id]) {
+  scroll-margin-top: 16px;
+}
+
 /* GFM 脚注上标行高隔离与脚注区排版 */
 .msg-ai-body sup {
   font-size: 0.75em;
@@ -143,8 +147,7 @@
   top: -0.45em;
 }
 
-/* data-footnote-ref / data-footnote-backref 来自 remark-gfm 默认输出：宿主 MarkdownView 的自定义 a 渲染器会丢弃它们，
-   但 SDK MarkdownText（如 json-render 的 Markdown 卡片）在 .msg-ai-body 内保留完整属性。 */
+/* data-footnote-ref / data-footnote-backref 来自 remark-gfm 默认输出，宿主 MarkdownView 与 SDK MarkdownText 均保留完整属性。 */
 .msg-ai-body sup a[data-footnote-ref] {
   padding: 0 2px;
   text-decoration: none;
@@ -171,8 +174,19 @@
 }
 
 .msg-ai-body a.data-footnote-backref {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  vertical-align: middle;
   text-decoration: none;
-  margin-left: 3px;
+  margin-left: 4px;
+  color: var(--fg-muted);
+}
+
+@media (hover: hover) {
+  .msg-ai-body a.data-footnote-backref:hover {
+    color: var(--prose-link);
+  }
 }
 
 .msg-ai-body ul,
@@ -253,6 +267,21 @@
   border-right: 1.75px solid var(--fg-on-solid);
   border-bottom: 1.75px solid var(--fg-on-solid);
   transform: rotate(45deg);
+}
+
+/* 已完成任务项视觉降噪（与 Milkdown 编辑态一致，同时隔离嵌套子列表避免误加删除线） */
+.msg-ai-body li.task-list-item:has(> input[type='checkbox']:checked),
+.msg-ai-body li.task-list-item > p:first-child:has(> input[type='checkbox']:checked) {
+  color: var(--prose-muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--prose-muted) 65%, transparent);
+}
+
+.msg-ai-body li.task-list-item:has(> input[type='checkbox']:checked) > ul,
+.msg-ai-body li.task-list-item:has(> input[type='checkbox']:checked) > ol {
+  display: flow-root;
+  color: var(--prose-fg);
+  text-decoration: none;
 }
 
 .msg-ai-body blockquote {
