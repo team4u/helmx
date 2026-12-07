@@ -92,14 +92,14 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     })
   }, [newTopicProfileId, openTarget])
 
-  const trailing = useMemo(
+  const afterList = useMemo(
     () =>
       newTopicProfileId !== null ? (
         <Tooltip content={t('shell.tabs.newTopic')} side="bottom">
           <IconButton
             variant="ghost"
             size="sm"
-            icon={<HelmxIcon name="plus" size={13} />}
+            icon={<HelmxIcon name="plus" size={14} />}
             className="workspace-tab-add-btn"
             aria-label={t('shell.tabs.newTopic')}
             onClick={handleNewTopic}
@@ -207,7 +207,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       onCloseToRight={closeWorkspaceTabsToRight}
       onCloseAll={closeAllWorkspaceTabs}
       renderMenuItems={renderMenuItems}
-      trailing={trailing}
+      afterList={afterList}
       labels={labels}
     />
   )

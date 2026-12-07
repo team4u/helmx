@@ -1048,7 +1048,18 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
 
       // 1. Desktop cold boot with 1 idle preview tab and expanded sidebar -> ALWAYS visible!
       assert.ok(host.querySelector('.workspace-tab-bar') !== null, 'desktop shows tab bar even for 1 unpinned preview tab')
-      assert.ok(host.querySelector('.workspace-tab-add-btn') !== null, 'desktop renders trailing [+] button')
+      assert.ok(
+        host.querySelector('.workspace-tab-bar .helmx-tab-strip-after-list .workspace-tab-add-btn') !== null,
+        'desktop renders [+] button in afterList immediately after tabs',
+      )
+      assert.ok(
+        host.querySelector('.workspace-tab-bar [role="tablist"] .workspace-tab-add-btn') === null,
+        '[+] button must sit outside role="tablist"',
+      )
+      assert.ok(
+        host.querySelector('.workspace-tab-bar .helmx-tab-strip-end .workspace-tab-add-btn') === null,
+        '[+] button must not be pushed into far-right end cluster',
+      )
 
       // Mobile viewport with 1 tab -> hidden; switching back to desktop shows it again; double-click pins it.
       mobileViewport = true

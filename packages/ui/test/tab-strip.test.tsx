@@ -303,7 +303,8 @@ test('TabStrip SSR renderToString renders both workspace and panel variants clea
       ariaLabel: 'Workspace tabs',
       onActivate: () => {},
       onClose: () => {},
-      trailing: e('span', { className: 'test-trailing' }, '+'),
+      afterList: e('button', { type: 'button', className: 'test-after-list' }, '+'),
+      trailing: e('span', { className: 'test-trailing' }, 'end'),
     }),
   )
 
@@ -322,6 +323,7 @@ test('TabStrip SSR renderToString renders both workspace and panel variants clea
   assert.match(workspaceHtml, /status-dot-working/)
   assert.match(workspaceHtml, /title="Running"/)
   assert.doesNotMatch(workspaceHtml, /helmx-sr-only/, 'decorative StatusLight inside tab button must not inject sr-only text')
+  assert.match(workspaceHtml, /helmx-tab-strip-after-list/)
   assert.match(workspaceHtml, /helmx-tab-strip-trailing/)
   assert.doesNotMatch(workspaceHtml, /Close Recent/, 'fixed tab must not render a close button')
 
@@ -329,6 +331,20 @@ test('TabStrip SSR renderToString renders both workspace and panel variants clea
   // no StatusLight left of icon/label on closable tabs, and non-closable tabs place dot after label.
   const ssrHost = document.createElement('div')
   ssrHost.innerHTML = workspaceHtml
+  const stripRoot = ssrHost.querySelector<HTMLElement>('.helmx-tab-strip-workspace')!
+  const stripChildren = [...stripRoot.children]
+  const listIdx = stripChildren.findIndex((el) => el.classList.contains('helmx-tab-strip-list'))
+  const compactIdx = stripChildren.findIndex((el) => el.classList.contains('helmx-tab-strip-compact'))
+  const afterListIdx = stripChildren.findIndex((el) => el.classList.contains('helmx-tab-strip-after-list'))
+  const endIdx = stripChildren.findIndex((el) => el.classList.contains('helmx-tab-strip-end'))
+  assert.ok(
+    listIdx >= 0 && compactIdx > listIdx && afterListIdx > compactIdx && endIdx > afterListIdx,
+    'afterList must sit outside tablist, after compact trigger, and before end cluster',
+  )
+  assert.ok(
+    stripRoot.querySelector('[role="tablist"] .test-after-list') === null,
+    'afterList must not render inside role="tablist"',
+  )
   const n2Item = ssrHost.querySelector<HTMLElement>('.helmx-tab-strip-item[data-tab-key="n2"]')!
   assert.ok(n2Item.querySelector('.helmx-tab-strip-trigger .helmx-status-light') === null, 'closable trigger must not render StatusLight on the left')
   assert.ok(n2Item.querySelector('.helmx-tab-strip-close .helmx-status-light-working') !== null, 'closable close slot renders StatusLight')

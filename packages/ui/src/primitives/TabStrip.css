@@ -1,5 +1,5 @@
 /* ==========================================================================
- * TabStrip 通用动态多页签条原语（Quiet Surface：workspace 34px / panel 36px）
+ * TabStrip 通用动态多页签条原语（Quiet Surface：workspace 38px / panel 36px）
  * ========================================================================== */
 
 .helmx-tab-strip {
@@ -15,10 +15,10 @@
 }
 
 .helmx-tab-strip-workspace {
-  --tab-strip-h: 34px;
-  --tab-strip-bg: var(--bg-subtle);
+  --tab-strip-h: 38px;
+  --tab-strip-bg: var(--tab-rail-bg);
   height: var(--tab-strip-h);
-  padding: 0 6px;
+  padding: 0 8px;
   background: var(--tab-strip-bg);
 }
 
@@ -46,6 +46,18 @@
   flex: 1 1 auto;
   min-width: 0;
   gap: 2px;
+}
+
+.helmx-tab-strip-workspace .helmx-tab-strip-list {
+  flex: 0 1 auto;
+}
+
+.helmx-tab-strip-after-list {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-left: 4px;
 }
 
 /* Mobile / extreme-narrow single-row active-tab trigger (hidden on desktop) */
@@ -141,19 +153,51 @@
   max-width: 160px;
 }
 
-/* 工作区页签是独立的发丝线卡片：下方紧邻的是 --bg 灰底的 .pane-topbar 而非白底，
-   不能用"底部开口"与内容拼接，否则分割线会在页签下被咬掉一块并露出 1px 白边。 */
+/* 工作区页签是独立的发丝线浮卡：下方紧邻的是 --bg 的 .pane-topbar（及分屏聚焦 2px 顶边），
+   不与下方底部开口拼接，而是以微凹 --tab-rail-bg 托起 32px (md) 弹性圆角页签卡，兼顾浏览器体量与 Quiet Surface。 */
 .helmx-tab-strip-workspace .helmx-tab-strip-item {
   align-self: center;
-  height: var(--control-h-sm);
+  width: 200px;
+  flex: 0 1 200px;
+  min-width: 112px;
+  max-width: 220px;
+  height: var(--control-h-md);
   border: 1px solid transparent;
-  border-radius: var(--control-radius-sm);
+  border-radius: var(--control-radius-md);
+}
+
+.helmx-tab-strip-workspace .helmx-tab-strip-item.is-fixed {
+  max-width: 220px;
 }
 
 .helmx-tab-strip-workspace .helmx-tab-strip-item.is-active {
   background: var(--bg-elevated);
   color: var(--fg);
   border-color: var(--border);
+  box-shadow: var(--shadow-sm);
+}
+
+/* 相邻非激活工作区页签间的 1px 竖向短分隔线，精确居中于 2px 间隙 */
+.helmx-tab-strip-workspace .helmx-tab-strip-item::before {
+  content: '';
+  position: absolute;
+  left: -2px;
+  top: 50%;
+  width: 1px;
+  height: 16px;
+  transform: translateY(-50%);
+  background: var(--border-strong);
+  opacity: 0.68;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) ease;
+}
+
+.helmx-tab-strip-workspace .helmx-tab-strip-item:first-child::before,
+.helmx-tab-strip-workspace .helmx-tab-strip-item.is-active::before,
+.helmx-tab-strip-workspace .helmx-tab-strip-item.is-active + .helmx-tab-strip-item::before,
+.helmx-tab-strip-workspace .helmx-tab-strip-item:focus-within::before,
+.helmx-tab-strip-workspace .helmx-tab-strip-item:focus-within + .helmx-tab-strip-item::before {
+  opacity: 0;
 }
 
 .helmx-tab-strip-panel .helmx-tab-strip-item {
@@ -189,6 +233,14 @@
   box-sizing: border-box;
 }
 
+.helmx-tab-strip-workspace .helmx-tab-strip-trigger {
+  flex: 1 1 auto;
+  gap: 7px;
+  padding: 0 10px;
+  font-size: var(--control-font-md);
+  text-align: left;
+}
+
 .helmx-tab-strip-panel .helmx-tab-strip-trigger {
   font-size: var(--control-font-md);
 }
@@ -202,6 +254,10 @@
   color: var(--fg);
   box-shadow: inset 0 0 0 1.5px var(--border-focus);
   border-radius: var(--radius-xs);
+}
+
+.helmx-tab-strip-workspace .helmx-tab-strip-trigger:focus-visible {
+  border-radius: calc(var(--control-radius-md) - 1px);
 }
 
 .helmx-tab-strip-icon {
@@ -221,6 +277,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.helmx-tab-strip-workspace .helmx-tab-strip-label {
+  flex: 1 1 auto;
 }
 
 .helmx-tab-strip-item.is-preview .helmx-tab-strip-label {
@@ -272,6 +332,12 @@
   opacity: 0.85;
   transition: opacity var(--dur-fast) ease, background-color var(--dur-fast) ease,
     color var(--dur-fast) ease;
+}
+
+.helmx-tab-strip-workspace .helmx-tab-strip-close {
+  min-width: var(--control-h-xs);
+  height: var(--control-h-xs);
+  margin-right: 5px;
 }
 
 .helmx-tab-strip-close-icon {
@@ -461,7 +527,12 @@
   }
 
   .helmx-tab-strip-workspace .helmx-tab-strip-item:hover:not(.is-active) {
-    background: var(--bg-hover);
+    background: var(--tab-hover-bg);
+  }
+
+  .helmx-tab-strip-workspace .helmx-tab-strip-item:hover::before,
+  .helmx-tab-strip-workspace .helmx-tab-strip-item:hover + .helmx-tab-strip-item::before {
+    opacity: 0;
   }
 
   .helmx-tab-strip-close {
@@ -470,6 +541,12 @@
     height: 18px;
     padding: 0;
     opacity: 0;
+  }
+
+  .helmx-tab-strip-workspace .helmx-tab-strip-close {
+    width: var(--control-h-xs);
+    min-width: var(--control-h-xs);
+    height: var(--control-h-xs);
   }
 
   .helmx-tab-strip-item.is-active .helmx-tab-strip-close {
@@ -493,7 +570,13 @@
   }
 
   .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close .helmx-tab-strip-indicator,
-  .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close .helmx-tab-strip-close-icon {
+  .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close .helmx-tab-strip-workspace .helmx-tab-strip-close {
+  min-width: var(--control-h-xs);
+  height: var(--control-h-xs);
+  margin-right: 5px;
+}
+
+.helmx-tab-strip-close-icon {
     position: absolute;
     transition: opacity var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out);
   }
@@ -503,7 +586,13 @@
     transform: scale(1);
   }
 
-  .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close .helmx-tab-strip-close-icon {
+  .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close .helmx-tab-strip-workspace .helmx-tab-strip-close {
+  min-width: var(--control-h-xs);
+  height: var(--control-h-xs);
+  margin-right: 5px;
+}
+
+.helmx-tab-strip-close-icon {
     opacity: 0;
     transform: scale(0.75);
   }
@@ -515,7 +604,13 @@
   }
 
   .helmx-tab-strip-item.has-indicator:hover .helmx-tab-strip-close .helmx-tab-strip-close-icon,
-  .helmx-tab-strip-item.has-indicator:focus-within .helmx-tab-strip-close .helmx-tab-strip-close-icon {
+  .helmx-tab-strip-item.has-indicator:focus-within .helmx-tab-strip-close .helmx-tab-strip-workspace .helmx-tab-strip-close {
+  min-width: var(--control-h-xs);
+  height: var(--control-h-xs);
+  margin-right: 5px;
+}
+
+.helmx-tab-strip-close-icon {
     opacity: 1;
     transform: scale(1);
   }
@@ -526,6 +621,13 @@
     background: var(--bg-hover);
     color: var(--fg);
   }
+
+  .helmx-tab-strip-workspace .helmx-tab-strip-after-list .btn-ghost:hover:not(:disabled),
+  .helmx-tab-strip-workspace .helmx-tab-strip-overflow-btn:hover,
+  .helmx-tab-strip-workspace .helmx-tab-strip-menu-btn:hover {
+    background: var(--tab-hover-bg);
+    color: var(--fg);
+  }
 }
 
 /* Narrow desktop panes (421px–680px, e.g. >= 1024px inline right-stage splits ~537px):
@@ -534,6 +636,14 @@
 @container (max-width: 680px) {
   .helmx-tab-strip-item {
     max-width: 160px;
+  }
+
+  .helmx-tab-strip-workspace .helmx-tab-strip-item,
+  .helmx-tab-strip-workspace .helmx-tab-strip-item.is-fixed {
+    width: 156px;
+    flex-basis: 156px;
+    min-width: 96px;
+    max-width: 176px;
   }
 }
 

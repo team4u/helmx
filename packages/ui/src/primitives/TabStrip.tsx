@@ -1,7 +1,7 @@
 /**
  * Quiet Surface dynamic `<TabStrip>` primitive (`@helmx/ui`).
  *
- * Shared by both the host workspace (`variant="workspace"`, 34px) and panel/plugin
+ * Shared by both the host workspace (`variant="workspace"`, 38px) and panel/plugin
  * divider bars (`variant="panel"`, 36px aligned with `Tabs(variant="underline")`):
  * - WAI-ARIA `role="tablist"` with horizontal roving keyboard navigation
  *   (`ArrowLeft`/`ArrowRight`/`Home`/`End`) across `<button role="tab">` triggers
@@ -74,7 +74,7 @@ export interface TabStripLabels {
 export interface TabStripProps {
   items: ReadonlyArray<TabStripItem>
   activeKey: string
-  /** `'workspace'`: 34px top workspace strip; `'panel'`: 36px container divider strip aligned with `Tabs(variant="underline")` baseline (customizable via `--tab-strip-h` / `--tab-strip-bg`). */
+  /** `'workspace'`: 38px desktop workspace strip with 32px rounded tab cards; `'panel'`: 36px container divider strip aligned with `Tabs(variant="underline")` baseline (customizable via `--tab-strip-h` / `--tab-strip-bg`). */
   variant?: TabStripVariant
   ariaLabel: string
   onActivate: (key: string) => void
@@ -89,7 +89,9 @@ export interface TabStripProps {
   renderMenuItems?: (item: TabStripItem, closeMenu: () => void) => ReactNode
   /** Left-aligned compact actions slot rendered before the tablist (e.g. exit maximize or folders popover trigger). */
   leading?: ReactNode
-  /** Right-aligned compact actions slot (e.g. Edit/Save/Delete or `+`). */
+  /** Inline actions slot rendered immediately after the tablist (outside `role="tablist"`, e.g. browser-style `+` new-tab button); stays pinned next to the scrollport when overflowing and follows the compact trigger in narrow mode. */
+  afterList?: ReactNode
+  /** Right-aligned compact actions slot (e.g. Edit/Save/Delete or panel controls). */
   trailing?: ReactNode
   /** Optional MRU key ordering forwarded to the compact mobile `<TabSwitcherDialog>`. */
   mruKeys?: ReadonlyArray<string>
@@ -281,6 +283,7 @@ export function TabStrip({
   onCloseAll,
   renderMenuItems,
   leading,
+  afterList,
   trailing,
   mruKeys,
   overflowGroups,
@@ -517,8 +520,11 @@ export function TabStrip({
 
   const showOverflowTrigger = isOverflowing || hasMultipleTabs
   const hasLeading = leading !== undefined && leading !== null && leading !== false
+  const hasAfterList = afterList !== undefined && afterList !== null && afterList !== false
   const hasTrailing = trailing !== undefined && trailing !== null && trailing !== false
   const hasEndCluster = showOverflowTrigger || stripMenuData !== null || hasTrailing
+  const tabIconSize = variant === 'workspace' ? 14 : 13
+  const closeIconSize = variant === 'workspace' ? 13 : 12
 
   const firstFixedItem = items[0]?.fixed === true ? items[0] : null
   const showCompactBackToFixed = firstFixedItem !== null && activeKey !== firstFixedItem.key
@@ -755,7 +761,7 @@ export function TabStrip({
               >
                 {item.icon !== undefined && (
                   <span className="helmx-tab-strip-icon" aria-hidden="true">
-                    <HelmxIcon name={item.icon} size={13} />
+                    <HelmxIcon name={item.icon} size={tabIconSize} />
                   </span>
                 )}
                 <span className="helmx-tab-strip-label">{item.label}</span>
@@ -779,7 +785,7 @@ export function TabStrip({
                     </span>
                   )}
                   <span className="helmx-tab-strip-close-icon" aria-hidden="true">
-                    <HelmxIcon name="x" size={12} />
+                    <HelmxIcon name="x" size={closeIconSize} />
                   </span>
                 </button>
               )}
@@ -848,6 +854,8 @@ export function TabStrip({
           />
         </div>
       )}
+
+      {hasAfterList && <div className="helmx-tab-strip-after-list">{afterList}</div>}
 
       {hasEndCluster && (
         <div className="helmx-tab-strip-end">

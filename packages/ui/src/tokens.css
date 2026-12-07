@@ -119,6 +119,10 @@
   --seg-thumb: #ffffff;
   --seg-edge: 0 1px 1.5px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.07);
 
+  /* 工作区页签顶轨（微凹于 --bg 顶栏，托起 --bg-elevated 激活页签卡） */
+  --tab-rail-bg: var(--seg-track);
+  --tab-hover-bg: rgba(28, 28, 33, 0.055);
+
   /* 侧栏交互与选中态色阶 */
   --nav-hover-bg: #eeeef3;
   --nav-list-hover-bg: #f0f0f4;
@@ -231,6 +235,10 @@
   --seg-track: rgba(255, 255, 255, 0.03);
   --seg-thumb: rgba(255, 255, 255, 0.11);
   --seg-edge: inset 0 0.5px 0 rgba(255, 255, 255, 0.1), 0 1px 2px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+
+  /* 工作区页签顶轨（低一阶于 --bg，避免深色下与 --bg-muted 亮度反转） */
+  --tab-rail-bg: #141418;
+  --tab-hover-bg: rgba(255, 255, 255, 0.06);
 
   --nav-hover-bg: #2a2a31;
   --nav-list-hover-bg: #26262c;
