@@ -145,6 +145,9 @@ export const TERMINAL_LIGHT_THEME = {
   cursorAccent: '#f4f4f6',
   selectionBackground: 'rgba(82, 88, 204, 0.16)',
   selectionInactiveBackground: 'rgba(46, 49, 61, 0.09)',
+  scrollbarSliderBackground: 'rgba(46, 49, 61, 0.18)',
+  scrollbarSliderHoverBackground: 'rgba(46, 49, 61, 0.30)',
+  scrollbarSliderActiveBackground: 'rgba(46, 49, 61, 0.42)',
   black: '#1f2128',
   red: '#b83b44',
   green: '#2f7653',
@@ -173,6 +176,9 @@ export const TERMINAL_DARK_THEME = {
   cursorAccent: '#1e1e1e',
   selectionBackground: '#3e3e3e',
   selectionForeground: '#ffffff',
+  scrollbarSliderBackground: 'rgba(248, 248, 242, 0.22)',
+  scrollbarSliderHoverBackground: 'rgba(248, 248, 242, 0.34)',
+  scrollbarSliderActiveBackground: 'rgba(248, 248, 242, 0.46)',
   black: '#21222c',
   red: '#ff5555',
   green: '#50fa7b',
@@ -435,21 +441,13 @@ export function proposeExactDimensions(
     }
   }
 
-  const viewportEl =
+  const scrollableEl =
     typeof rootEl.querySelector === 'function'
-      ? (rootEl.querySelector('.xterm-viewport') as HTMLElement | null)
+      ? (rootEl.querySelector('.xterm-scrollable-element, .xterm-viewport') as HTMLElement | null)
       : null
-  if (viewportEl && viewportEl.offsetWidth > 0 && fallback.cols > 2) {
-    const scrollAreaEl =
-      typeof viewportEl.querySelector === 'function'
-        ? (viewportEl.querySelector('.xterm-scroll-area') as HTMLElement | null)
-        : null
-    const measuredGap =
-      scrollAreaEl && scrollAreaEl.offsetWidth > 0
-        ? viewportEl.offsetWidth - scrollAreaEl.offsetWidth
-        : 0
-    // Mirrors xterm.js Viewport scrollbar fallback (`offsetWidth - scrollArea.offsetWidth || 15`).
-    const xtermScrollbarWidth = measuredGap > 0 ? measuredGap : 15
+  if (scrollableEl && scrollableEl.offsetWidth > 0 && fallback.cols > 2) {
+    // Mirrors @xterm/addon-fit@0.11.0 scrollbar subtraction (`overviewRuler?.width || 14`).
+    const xtermScrollbarWidth = 14
     const fallbackAvailableWidth = availableWidthNoScrollbar - xtermScrollbarWidth
     if (xtermScrollbarWidth > scrollbarWidth && fallbackAvailableWidth > 0) {
       const estimatedCellWidth = fallbackAvailableWidth / fallback.cols
@@ -695,7 +693,6 @@ export class XtermManager {
   private webglAddon: WebglAddon | null = null
   private webglRestoreTimer: ReturnType<typeof setTimeout> | null = null
   private container: HTMLElement | null = null
-  private viewportEl: HTMLElement | null = null
   private resizeObserver: ResizeObserver | null = null
   private resizeTimer: ReturnType<typeof setTimeout> | null = null
   private remoteReportTimer: ReturnType<typeof setTimeout> | null = null
@@ -713,14 +710,9 @@ export class XtermManager {
   private lastScrolledUp = false
   private scrollbackNewLines = 0
   private suppressScrollSync = false
-  private viewportNeedsScrollSync = false
   private hydrationPending = false
-  private hydrationReadyReceived = false
+  private pendingResetFrame: TerminalResetFrame | null = null
   private pendingHydrationAnchor: HydrationScrollAnchor | null = null
-  private pendingScrollGuard: { kind: 'bottom' } | { kind: 'line'; line: number } | null = null
-  private scrollGuardRaf1: number | null = null
-  private scrollGuardRaf2: number | null = null
-  private scrollGuardTimer: ReturnType<typeof setTimeout> | null = null
   private lastContainerSize: { width: number; height: number } = { width: 0, height: 0 }
   private lastEmittedSize: { cols: number; rows: number } | null = null
   private readonly disposables: Array<{ dispose(): void }> = []
@@ -841,7 +833,7 @@ export class XtermManager {
       this.disposables.push(
         this.terminal.onScroll(() => {
           if (this.suppressScrollSync) return
-          if (this.enforceScrollGuardIfDrifted()) return
+          if (this.hydrationPending && this.pendingHydrationAnchor !== null) return
           this.syncScrollbackState(false)
         }),
       )
@@ -850,23 +842,8 @@ export class XtermManager {
       this.disposables.push(
         this.terminal.onWriteParsed(() => {
           options.onWriteParsed?.()
-          if (this.hydrationPending) {
-            if (this.pendingHydrationAnchor === null) {
-              this.enforceScrollGuardIfDrifted()
-              const buf = this.terminal.buffer?.active
-              if (buf && buf.baseY > 0) {
-                this.scheduleScrollGuardRelease()
-              }
-            } else if (!this.hydrationReadyReceived) {
-              const buf = this.terminal.buffer?.active
-              if (buf && buf.baseY > 0) {
-                this.scheduleScrollGuardRelease()
-              }
-            }
-          }
-          if (!this.hydrationPending || this.pendingHydrationAnchor === null) {
-            this.syncScrollbackState(true)
-          }
+          if (this.hydrationPending && this.pendingHydrationAnchor !== null) return
+          this.syncScrollbackState(true)
         }),
       )
     }
@@ -1013,53 +990,23 @@ export class XtermManager {
       })
     }
 
-    const viewportEl =
-      typeof container.querySelector === 'function'
-        ? (container.querySelector('.xterm-viewport') as HTMLElement | null)
-        : null
-    this.viewportEl = viewportEl
-    const handleUserScrollIntent = (): void => {
-      if (this.disposed) return
-      this.clearScrollGuard(true)
+    // Cancel any pending silent-reconnect anchor restoration if the user explicitly scrolls mid-hydration.
+    const cancelPendingAnchorOnUserScroll = (): void => {
+      if (this.disposed || this.pendingHydrationAnchor === null) return
+      this.pendingHydrationAnchor = null
     }
-    const handleScrollKeyIntent = (event: Event): void => {
-      if (this.disposed) return
-      const ke = event as KeyboardEvent
-      if (
-        ke.shiftKey &&
-        (ke.key === 'PageUp' || ke.key === 'PageDown' || ke.key === 'Home' || ke.key === 'End')
-      ) {
-        this.clearScrollGuard(true)
-      }
-    }
-    container.addEventListener('wheel', handleUserScrollIntent, { passive: true, capture: true })
-    container.addEventListener('touchmove', handleUserScrollIntent, { passive: true, capture: true })
-    container.addEventListener('keydown', handleScrollKeyIntent, { passive: true, capture: true })
-    this.containerCleanups.push(() => {
-      container.removeEventListener('wheel', handleUserScrollIntent, { capture: true })
-      container.removeEventListener('touchmove', handleUserScrollIntent, { capture: true })
-      container.removeEventListener('keydown', handleScrollKeyIntent, { capture: true })
+    container.addEventListener('wheel', cancelPendingAnchorOnUserScroll, {
+      passive: true,
+      capture: true,
     })
-    if (viewportEl) {
-      // xterm.js 5.5 suppresses `terminal.onScroll` on native `.xterm-viewport` scroll events
-      // (`suppressScrollEvent: true` inside Viewport._handleScroll), so listen directly on the
-      // viewport element to keep `scrolledUp` / scroll-to-bottom pill accurate during idle manual scrolling
-      // and recover synchronously when a stale scrollTop=0 event fires before xterm's rAF refresh.
-      const handleViewportScroll = (): void => {
-        if (this.disposed || !this.active || this.suppressScrollSync) return
-        if (this.enforceScrollGuardIfDrifted()) return
-        this.syncScrollbackState(false)
-      }
-      viewportEl.addEventListener('pointerdown', handleUserScrollIntent, {
-        passive: true,
-        capture: true,
-      })
-      viewportEl.addEventListener('scroll', handleViewportScroll, { passive: true })
-      this.containerCleanups.push(() => {
-        viewportEl.removeEventListener('pointerdown', handleUserScrollIntent, { capture: true })
-        viewportEl.removeEventListener('scroll', handleViewportScroll)
-      })
-    }
+    container.addEventListener('touchmove', cancelPendingAnchorOnUserScroll, {
+      passive: true,
+      capture: true,
+    })
+    this.containerCleanups.push(() => {
+      container.removeEventListener('wheel', cancelPendingAnchorOnUserScroll, { capture: true })
+      container.removeEventListener('touchmove', cancelPendingAnchorOnUserScroll, { capture: true })
+    })
 
     // Capture-phase image paste listener: xterm.js calls `e.stopPropagation()` on its bubble-phase
     // `textarea` paste handler, so capture phase ensures screenshot/file image pastes are caught first.
@@ -1099,20 +1046,13 @@ export class XtermManager {
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver((entries) => {
         if (this.disposed || !this.active) return
-        const entry = entries[entries.length - 1]
-        const { width, height } = this.readContainerSize(entry)
-        if (width <= 0 || height <= 0) {
-          this.viewportNeedsScrollSync = true
-          return
-        }
-        if (this.viewportNeedsScrollSync) {
-          this.viewportNeedsScrollSync = false
-          this.syncViewportScroll()
-        }
         if (this.fitFrozen) {
           this.frozenDirty = true
           return
         }
+        const entry = entries[entries.length - 1]
+        const { width, height } = this.readContainerSize(entry)
+        if (width <= 0 || height <= 0) return
 
         // Mobile same-width height-only settle guard (matching tern MOBILE_HEIGHT_SETTLE_MS = 180):
         // holds intermediate keyboard animation frames so tmux never receives a transient row shrink.
@@ -1170,12 +1110,6 @@ export class XtermManager {
     this.active = nextActive
     if (!nextActive) {
       if (!wasActive) return
-      this.viewportNeedsScrollSync = true
-      if (!this.hydrationPending) {
-        this.clearScrollGuard(false)
-      } else {
-        this.clearScrollGuardTimers()
-      }
       this.cancelPendingFit()
       this.clearWebglRestoreTimer()
       return
@@ -1185,13 +1119,6 @@ export class XtermManager {
       if (!this.lastScrolledUp) {
         this.scrollToBottom()
       }
-      const { width, height } = this.readContainerSize()
-      if (width > 0 && height > 0) {
-        this.viewportNeedsScrollSync = false
-        this.syncViewportScroll()
-      } else {
-        this.viewportNeedsScrollSync = true
-      }
       this.refreshCanvas()
       if (!this.fitFrozen) {
         this.scheduleFitOnNextFrame(false)
@@ -1199,77 +1126,58 @@ export class XtermManager {
     }
   }
 
-  /**
-   * Re-syncs xterm's viewport scroll state when the browser tab/app returns from background
-   * (`visibilitychange` -> `visible`) while this viewport stayed `active`: guards against
-   * OS/browser tab suspension resetting `.xterm-viewport.scrollTop` to `0` without toggling
-   * `<KeepAliveBoundary>`.
-   */
+  /** Repaints the visible canvas when the browser tab/app returns from background (`visibilitychange` -> `visible`). */
   handleVisibilityRestore(): void {
     if (this.disposed || !this.active) return
-    const { width, height } = this.readContainerSize()
-    if (width <= 0 || height <= 0) {
-      this.viewportNeedsScrollSync = true
-      return
-    }
     if (!this.lastScrolledUp && !this.isAtBottom()) {
       this.scrollToBottom()
-    }
-    const buf = this.terminal.buffer?.active
-    if (buf && buf.baseY > 0) {
-      this.viewportNeedsScrollSync = false
-      this.syncViewportScroll()
     }
     this.refreshCanvas()
   }
 
-  /** Signals that server hydration has reached `status: ready` so any saved scroll anchor restores and the guard releases after settle. */
+  /**
+   * Completes server hydration (`status: ready`): flushes any empty-snapshot deferred reset,
+   * restores a captured scrolled-up reading anchor once queued writes parse, and clears hydration state.
+   */
   completeHydration(): void {
-    if (this.disposed || !this.hydrationPending) return
-    this.hydrationReadyReceived = true
-    this.clearScrollGuardTimers()
-    const runFinish = (): void => {
+    if (this.disposed) return
+    if (this.pendingResetFrame !== null) {
+      this.flushPendingReset()
+    }
+    if (!this.hydrationPending) return
+    const finish = (): void => {
       if (this.disposed || !this.hydrationPending) return
+      this.hydrationPending = false
       this.applyPendingHydrationAnchor()
-      this.scheduleScrollGuardRelease()
     }
     if (typeof this.terminal.write === 'function' && this.terminal.write.length >= 2) {
       let called = false
-      const done = (): void => {
+      this.terminal.write('', () => {
         if (called) return
         called = true
-        runFinish()
-      }
-      this.terminal.write('', done)
+        finish()
+      })
       return
     }
-    runFinish()
+    finish()
   }
 
   private applyPendingHydrationAnchor(): void {
     const anchor = this.pendingHydrationAnchor
-    if (anchor === null) {
-      this.enforceScrollGuardIfDrifted()
-      return
-    }
     this.pendingHydrationAnchor = null
     const buf = this.terminal.buffer?.active
+    if (anchor === null) {
+      this.syncScrollbackState(false)
+      return
+    }
     const targetLine = buf ? resolveHydrationScrollAnchorLine(buf, anchor) : null
     if (buf && targetLine !== null && targetLine < buf.baseY) {
-      this.armScrollGuard({ kind: 'line', line: targetLine }, false)
       this.suppressScrollSync = true
       try {
         if (typeof this.terminal.scrollToLine === 'function') {
           this.terminal.scrollToLine(targetLine)
         } else if (typeof this.terminal.scrollLines === 'function') {
           this.terminal.scrollLines(targetLine - buf.viewportY)
-        }
-        const vp = this.viewportEl
-        if (vp && buf.baseY > 0) {
-          const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight)
-          if (maxScroll > 0) {
-            vp.scrollTop = Math.round((targetLine / buf.baseY) * maxScroll)
-          }
         }
       } catch {
         /* ignore in headless DOM */
@@ -1296,157 +1204,6 @@ export class XtermManager {
     if (changed) {
       this.onScrollbackStateChangeCb?.({ scrolledUp: false, newLines: 0 })
     }
-    this.enforceScrollGuardIfDrifted()
-  }
-
-  /**
-   * Forces xterm.js `Viewport._innerRefresh()` after waking from `display: none` or background
-   * visibility using strictly public APIs (zero `_core` access):
-   * - Browsers reset `.xterm-viewport.scrollTop` to `0` under `display: none` while xterm keeps
-   *   `ydisp` and `_lastScrollTop`, making `scrollToBottom()` a no-op (`scrollLines(0)`) and
-   *   causing a pre-rAF `scroll` event (which runs before `requestAnimationFrame` in the HTML
-   *   event loop) or first user scroll to yank `ydisp` back to page 1 (`viewportY = 0`).
-   * - Background output while hidden runs `Viewport._innerRefresh()` with `offsetHeight === 0`,
-   *   shrinking `.xterm-scroll-area.style.height` by an entire viewport height (`0 - canvas.height`),
-   *   which clamps manual downward scrolling one full screen above the bottom.
-   * Pre-restores `.xterm-viewport.scrollTop` synchronously when scroll height is ready, arms a
-   * short scroll guard across xterm's `_innerRefresh()` rAF (cancelled immediately on any user
-   * scroll gesture), and performs a symmetric ±1-line `scrollLines` round-trip so xterm misses
-   * its `_lastScrollTop` cache and repaints the full scroll area on the next visible frame.
-   */
-  private syncViewportScroll(): void {
-    if (this.disposed || !this.active) return
-    if (typeof this.terminal.scrollLines !== 'function') return
-    const buf = this.terminal.buffer?.active
-    if (!buf || buf.baseY <= 0) return
-    const target: { kind: 'bottom' } | { kind: 'line'; line: number } =
-      (this.hydrationPending && this.pendingHydrationAnchor === null) || !this.lastScrolledUp
-        ? { kind: 'bottom' }
-        : { kind: 'line', line: buf.viewportY }
-    this.armScrollGuard(target, !this.hydrationPending)
-    const vp = this.viewportEl
-    if (vp && vp.scrollTop === 0 && buf.viewportY > 0) {
-      const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight)
-      if (maxScroll > 0) {
-        vp.scrollTop =
-          target.kind === 'bottom'
-            ? maxScroll
-            : Math.round((target.line / buf.baseY) * maxScroll)
-      }
-    }
-    this.suppressScrollSync = true
-    try {
-      if (buf.viewportY > 0) {
-        this.terminal.scrollLines(-1)
-        this.terminal.scrollLines(1)
-      } else {
-        this.terminal.scrollLines(1)
-        this.terminal.scrollLines(-1)
-      }
-    } catch {
-      /* ignore in headless DOM */
-    } finally {
-      this.suppressScrollSync = false
-    }
-  }
-
-  private clearScrollGuardTimers(): void {
-    if (this.scrollGuardRaf1 !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this.scrollGuardRaf1)
-      this.scrollGuardRaf1 = null
-    }
-    if (this.scrollGuardRaf2 !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this.scrollGuardRaf2)
-      this.scrollGuardRaf2 = null
-    }
-    if (this.scrollGuardTimer !== null) {
-      clearTimeout(this.scrollGuardTimer)
-      this.scrollGuardTimer = null
-    }
-  }
-
-  private clearScrollGuard(clearHydration: boolean): void {
-    this.clearScrollGuardTimers()
-    this.pendingScrollGuard = null
-    if (clearHydration) {
-      this.hydrationPending = false
-      this.hydrationReadyReceived = false
-      this.pendingHydrationAnchor = null
-    }
-  }
-
-  private armScrollGuard(
-    target: { kind: 'bottom' } | { kind: 'line'; line: number },
-    scheduleRelease: boolean,
-  ): void {
-    this.clearScrollGuardTimers()
-    this.pendingScrollGuard = target
-    if (scheduleRelease) {
-      this.scheduleScrollGuardRelease()
-    }
-  }
-
-  private scheduleScrollGuardRelease(): void {
-    this.clearScrollGuardTimers()
-    const finalize = (): void => {
-      if (this.disposed) return
-      if (this.pendingHydrationAnchor !== null) {
-        this.applyPendingHydrationAnchor()
-      } else {
-        this.enforceScrollGuardIfDrifted()
-      }
-      this.pendingScrollGuard = null
-      this.hydrationPending = false
-      this.hydrationReadyReceived = false
-    }
-    if (typeof requestAnimationFrame === 'function') {
-      this.scrollGuardRaf1 = requestAnimationFrame(() => {
-        this.scrollGuardRaf1 = null
-        if (this.disposed) return
-        this.enforceScrollGuardIfDrifted()
-        this.scrollGuardRaf2 = requestAnimationFrame(() => {
-          this.scrollGuardRaf2 = null
-          finalize()
-        })
-      })
-    } else {
-      this.scrollGuardTimer = setTimeout(() => {
-        this.scrollGuardTimer = null
-        finalize()
-      }, 32)
-    }
-  }
-
-  private enforceScrollGuardIfDrifted(): boolean {
-    const guard = this.pendingScrollGuard
-    if (!guard || this.disposed) return false
-    const buf = this.terminal.buffer?.active
-    if (!buf || buf.type === 'alternate' || buf.baseY <= 0) return false
-    const desiredLine =
-      guard.kind === 'bottom' ? buf.baseY : Math.max(0, Math.min(buf.baseY, guard.line))
-    if (buf.viewportY === desiredLine) return false
-    // During server hydration, any non-user scroll drift is a Viewport.reset() scroll-clamp artifact.
-    // During wake resync, recover from browser scrollTop=0 jumps (viewportY === 0) or any non-user
-    // drift when real DOM scroll layout is present.
-    const hasRealScrollLayout = (this.viewportEl?.scrollHeight ?? 0) > 0
-    if (!this.hydrationPending && !hasRealScrollLayout && buf.viewportY !== 0) {
-      return false
-    }
-    this.suppressScrollSync = true
-    try {
-      if (guard.kind === 'bottom') {
-        this.terminal.scrollToBottom()
-      } else if (typeof this.terminal.scrollToLine === 'function') {
-        this.terminal.scrollToLine(desiredLine)
-      } else if (typeof this.terminal.scrollLines === 'function') {
-        this.terminal.scrollLines(desiredLine - buf.viewportY)
-      }
-    } catch {
-      /* ignore in headless DOM */
-    } finally {
-      this.suppressScrollSync = false
-    }
-    return true
   }
 
   /**
@@ -1531,19 +1288,28 @@ export class XtermManager {
 
   writeBinary(bytes: Uint8Array): void {
     if (this.disposed || bytes.byteLength === 0) return
+    if (this.pendingResetFrame !== null) {
+      this.flushPendingReset()
+    }
     this.terminal.write(bytes)
   }
 
   writeText(text: string): void {
     if (this.disposed || text.length === 0) return
+    if (this.pendingResetFrame !== null) {
+      this.flushPendingReset()
+    }
     this.terminal.write(text)
   }
 
+  /**
+   * Stages a server hydration reset frame without wiping the live screen until the snapshot
+   * bytes arrive (or `completeHydration()` flushes an empty snapshot), avoiding blank-screen
+   * flashes over slow mobile/WAN reconnects and preserving scrolled-up reading position via
+   * content-based line anchoring.
+   */
   applyReset(frame: TerminalResetFrame): void {
     if (this.disposed) return
-    // Preserve scrolled-up reading position across silent reconnect hydrations (e.g. mobile
-    // screen lock/unlock) via content-based line anchoring; keep an existing pending anchor
-    // intact if a second reset arrives before the first snapshot finishes hydrating.
     if (frame.alternateOn) {
       this.pendingHydrationAnchor = null
     } else if (this.pendingHydrationAnchor === null) {
@@ -1552,12 +1318,14 @@ export class XtermManager {
         this.scrollbackNewLines,
       )
     }
-    // Guard against xterm.js 5.5 Viewport.reset() shrinking `.xterm-scroll-area` two frames later,
-    // which clamps `scrollTop` to 0 and queues an unignored DOM `scroll` event that otherwise yanks
-    // `ydisp` back to page 1 right after hydration snapshot bytes arrive.
     this.hydrationPending = true
-    this.hydrationReadyReceived = false
-    this.armScrollGuard({ kind: 'bottom' }, false)
+    this.pendingResetFrame = frame
+  }
+
+  private flushPendingReset(): void {
+    const frame = this.pendingResetFrame
+    if (frame === null || this.disposed) return
+    this.pendingResetFrame = null
     this.suppressScrollSync = true
     try {
       this.terminal.reset()
@@ -1725,9 +1493,6 @@ export class XtermManager {
   scrollToBottom(): void {
     if (this.disposed) return
     this.pendingHydrationAnchor = null
-    if (this.pendingScrollGuard && this.pendingScrollGuard.kind === 'line') {
-      this.pendingScrollGuard = this.hydrationPending ? { kind: 'bottom' } : null
-    }
     try {
       this.terminal.scrollToBottom()
       const buf = this.terminal.buffer?.active
@@ -1850,7 +1615,9 @@ export class XtermManager {
     if (this.disposed) return
     this.disposed = true
     this.active = false
-    this.clearScrollGuard(true)
+    this.hydrationPending = false
+    this.pendingResetFrame = null
+    this.pendingHydrationAnchor = null
     this.cancelPendingFit()
     this.clearRemoteReportTimer()
     this.clearWebglRestoreTimer()
@@ -1880,7 +1647,6 @@ export class XtermManager {
     } catch {
       /* ignore */
     }
-    this.viewportEl = null
     this.container = null
   }
 

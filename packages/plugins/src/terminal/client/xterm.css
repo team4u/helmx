@@ -4,7 +4,7 @@
  * https://github.com/chjj/term.js
  * @license MIT
  *
- * Inlined local copy of @xterm/xterm/css/xterm.css (5.5.0) for plugin-build
+ * Inlined local copy of @xterm/xterm/css/xterm.css (6.0.0) for plugin-build
  * relative CSS scoping under :where([data-plugin-id="builtin:terminal"]).
  */
 
@@ -63,8 +63,7 @@
 
 .xterm .xterm-viewport {
   background-color: var(--term-canvas-bg, #1e1e1e);
-  overflow-y: auto;
-  scrollbar-width: thin;
+  overflow-y: scroll;
   cursor: default;
   position: absolute;
   right: 0;
@@ -73,23 +72,10 @@
   bottom: 0;
 }
 
-.xterm .xterm-viewport::-webkit-scrollbar {
-  width: 4px;
-}
-
 .xterm .xterm-screen,
-.xterm .xterm-viewport {
+.xterm .xterm-viewport,
+.xterm .xterm-scrollable-element {
   touch-action: none;
-}
-
-@media (max-width: 860px), (pointer: coarse) {
-  .xterm .xterm-viewport {
-    scrollbar-width: none;
-  }
-
-  .xterm .xterm-viewport::-webkit-scrollbar {
-    width: 0;
-  }
 }
 
 .xterm .xterm-screen {
@@ -100,10 +86,6 @@
   position: absolute;
   left: 0;
   top: 0;
-}
-
-.xterm .xterm-scroll-area {
-  visibility: hidden;
 }
 
 .xterm-char-measure-element {
@@ -145,8 +127,14 @@
 }
 
 .xterm .xterm-accessibility-tree {
+  font-family: monospace;
   user-select: text;
   white-space: pre;
+}
+
+.xterm .xterm-accessibility-tree > div {
+  transform-origin: left;
+  width: fit-content;
 }
 
 .xterm .live-region {
@@ -221,4 +209,72 @@
 .xterm-decoration-top {
   z-index: 2;
   position: relative;
+}
+
+/* Derived from vs/base/browser/ui/scrollbar/media/scrollbar.css (@xterm/xterm 6.0.0) */
+
+.xterm .xterm-scrollable-element > .scrollbar {
+  cursor: default;
+}
+
+.xterm .xterm-scrollable-element > .scrollbar > .scra {
+  cursor: pointer;
+  font-size: 11px !important;
+}
+
+.xterm .xterm-scrollable-element > .visible {
+  opacity: 1;
+  background: rgba(0, 0, 0, 0);
+  transition: opacity 100ms linear;
+  z-index: 11;
+}
+
+.xterm .xterm-scrollable-element > .invisible {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.xterm .xterm-scrollable-element > .invisible.fade {
+  transition: opacity 800ms linear;
+}
+
+.xterm .xterm-scrollable-element > .shadow {
+  position: absolute;
+  display: none;
+}
+
+.xterm .xterm-scrollable-element > .shadow.top {
+  display: block;
+  top: 0;
+  left: 3px;
+  height: 3px;
+  width: 100%;
+  box-shadow: #000 0 6px 6px -6px inset;
+}
+
+.xterm .xterm-scrollable-element > .shadow.left {
+  display: block;
+  top: 3px;
+  left: 0;
+  height: 100%;
+  width: 3px;
+  box-shadow: #000 6px 0 6px -6px inset;
+}
+
+.xterm .xterm-scrollable-element > .shadow.top-left-corner {
+  display: block;
+  top: 0;
+  left: 0;
+  height: 3px;
+  width: 3px;
+}
+
+.xterm .xterm-scrollable-element > .shadow.top.left {
+  box-shadow: #000 6px 0 6px -6px inset;
+}
+
+@media (max-width: 860px), (pointer: coarse) {
+  .xterm .xterm-scrollable-element > .scrollbar {
+    display: none;
+  }
 }

@@ -1142,6 +1142,7 @@ describe('builtin:terminal client frontend', () => {
       cursorY: 2,
       cursorVisible: false,
     })
+    mgrA.completeHydration()
     assert.equal(tracker.terminals[0]!.resetCount, 1)
     assert.ok(String(tracker.terminals[0]!.written.at(-1)).includes('\x1b[?1049h'))
 
@@ -4640,7 +4641,8 @@ describe('builtin:terminal client frontend', () => {
     assert.equal(fakeTerm.cols, 80)
     assert.equal(fakeTerm.rows, 24)
 
-    // 1. applyReset on unfitted manager resizes to server frame dims and keeps cursor at (1, 1), NEVER frame.cursorY
+    // 1. applyReset stages reset atomically (zero blank-screen wipe before snapshot bytes arrive),
+    //    then flushes reset + pre-fit resize + (1, 1) home cursor right before snapshot write
     mgr.applyReset({
       type: 'reset',
       seq: 7,
@@ -4651,12 +4653,14 @@ describe('builtin:terminal client frontend', () => {
       cursorY: 20,
       cursorVisible: true,
     })
+    assert.equal(fakeTerm.resetCount, 0, 'applyReset must stage reset until snapshot or ready arrives')
+    mgr.writeBinary(new TextEncoder().encode('snap-body'))
     assert.equal(fakeTerm.resetCount, 1)
     assert.deepEqual(fakeTerm.resizeCalls, [{ cols: 120, rows: 32 }])
-    assert.equal(fakeTerm.written.at(-1), '\x1b[H\x1b[?25h')
-    assert.equal(String(fakeTerm.written.at(-1)).includes('\x1b[21;'), false)
+    assert.equal(fakeTerm.written.at(-2), '\x1b[H\x1b[?25h')
+    assert.equal(String(fakeTerm.written.at(-2)).includes('\x1b[21;'), false)
 
-    // Alternate screen reset switches to alt screen AND homes cursor at (1, 1)
+    // Alternate screen reset with empty snapshot flushes cleanly on completeHydration()
     mgr.applyReset({
       type: 'reset',
       seq: 8,
@@ -4667,6 +4671,7 @@ describe('builtin:terminal client frontend', () => {
       cursorY: 10,
       cursorVisible: false,
     })
+    mgr.completeHydration()
     assert.equal(fakeTerm.written.at(-1), '\x1b[?1049h\x1b[H\x1b[?25l')
     mgr.dispose()
 
@@ -4687,8 +4692,10 @@ describe('builtin:terminal client frontend', () => {
     })
     const realTerm = realMgr.instance
     const flushXtermWrite = async (payload: string): Promise<void> => {
+      realMgr.writeBinary(new TextEncoder().encode(payload))
+      realMgr.completeHydration()
       await new Promise<void>((resolveWrite) => {
-        realTerm.write(payload, () => resolveWrite())
+        realTerm.write('', () => resolveWrite())
       })
     }
 
@@ -4856,10 +4863,12 @@ describe('builtin:terminal client frontend', () => {
     let syntheticBatchCalls = 0
     let syntheticDepth = 0
     const batchSizes: number[] = []
+    const wheelDeltas: Array<number | undefined> = []
     screen.addEventListener('wheel', (ev) => {
-      const we = ev as WheelEvent
+      const we = ev as WheelEvent & { wheelDeltaY?: number }
       assert.equal(syntheticDepth, 1)
       emitted.push({ deltaY: we.deltaY, deltaMode: we.deltaMode })
+      wheelDeltas.push(we.wheelDeltaY)
     })
 
     const detach = attachTouchInertiaScroll({
@@ -4889,6 +4898,7 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(emitted.length, 1)
       assert.equal(emitted[0]!.deltaMode, DOM_DELTA_PIXEL)
       assert.equal(emitted[0]!.deltaY, -25)
+      assert.equal(wheelDeltas[0], 60, 'xterm 6.0 StandardWheelEvent 1:1 ratio: 25px * 2.4 = 60 wheelDeltaY')
 
       // Sub-pixel drags: 0.4 + 0.4 + 0.4 = 1.2px -> emits -1px with 0.2px preserved!
       emitted.length = 0
@@ -6701,7 +6711,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('XtermManager forces xterm viewport scroll-area resync across display:none wake (pinned, mid-history, top, and ResizeObserver unhide while fitFrozen) and tracks native .xterm-viewport DOM scroll events', TIMEOUT, async () => {
+  test('XtermManager preserves bottom-pinning and mid-history position across Activity wake, ResizeObserver 0x0 unhide, and terminal.onScroll without synthetic scrollLines nudges', TIMEOUT, async () => {
     const { ctors, tracker } = createFakeXtermCtors()
     const scrollbackEvents: Array<{ scrolledUp: boolean; newLines: number }> = []
     const scrollPosEvents: boolean[] = []
@@ -6755,12 +6765,8 @@ describe('builtin:terminal client frontend', () => {
     try {
       manager.mount(container)
       const term = tracker.terminals[0]!
-      const viewportEl = container.querySelector('.xterm-viewport') as HTMLElement | null
-      assert.ok(viewportEl !== null, 'xterm viewport element must exist')
 
-      // 1. Pinned at bottom (viewportY === baseY > 0): hide -> wake must trigger a symmetric
-      //    [-1, +1] scrollLines round-trip so xterm Viewport._innerRefresh() repairs scroll-area
-      //    height and scrollTop without spurious scrollback state churn.
+      // 1. Pinned at bottom: hide -> wake stays pinned at bottom with zero synthetic scrollLines nudges or flicker.
       term.buffer.active.baseY = 80
       term.buffer.active.viewportY = 80
       term.scrollLinesCalls.length = 0
@@ -6770,86 +6776,50 @@ describe('builtin:terminal client frontend', () => {
       manager.setActive(false)
       manager.setActive(true)
 
-      assert.deepEqual(
-        term.scrollLinesCalls,
-        [-1, 1],
-        'wake while pinned at bottom must nudge scrollLines(-1, +1) to force xterm Viewport syncScrollArea',
-      )
+      assert.deepEqual(term.scrollLinesCalls, [], 'xterm 6.0 virtual viewport needs zero synthetic scrollLines nudges on wake')
       assert.equal(term.buffer.active.viewportY, 80, 'viewportY must remain pinned at baseY')
-      assert.deepEqual(scrollbackEvents, [], 'symmetric resync nudge must not emit transient scrolledUp flicker')
-      assert.deepEqual(scrollPosEvents, [], 'symmetric resync nudge must not emit transient atBottom flicker')
+      assert.deepEqual(scrollbackEvents, [], 'wake while pinned must not emit scrolledUp flicker')
+      assert.deepEqual(scrollPosEvents, [], 'wake while pinned must not emit atBottom flicker')
 
-      // 2. User scrolls up in an idle terminal via native `.xterm-viewport` DOM scroll
-      //    (xterm.js passes suppressScrollEvent=true on wheel/touch, never firing terminal.onScroll):
-      //    manager must sync scrolledUp immediately on the DOM scroll event.
-      term.buffer.active.viewportY = 30
-      viewportEl.dispatchEvent(new Event('scroll'))
+      // 2. User scrolls up via terminal.onScroll (fired natively by xterm 6.0 on wheel/scrollbar/touch):
+      term.scrollToLine(30)
       assert.deepEqual(
         scrollbackEvents,
         [{ scrolledUp: true, newLines: 0 }],
-        'native .xterm-viewport scroll up must immediately report scrolledUp=true even without terminal.onScroll',
+        'terminal.onScroll up must immediately report scrolledUp=true',
       )
 
-      // 3. Hide -> wake while scrolled up mid-history (0 < viewportY < baseY):
-      //    must NOT call scrollToBottom(), MUST nudge [-1, 1], and MUST preserve viewportY=30.
+      // 3. Hide -> wake while scrolled up mid-history must NOT call scrollToBottom() and must preserve line 30.
       const scrollBottomBeforeMid = term.scrollBottomCount
-      term.scrollLinesCalls.length = 0
       scrollbackEvents.length = 0
 
       manager.setActive(false)
       manager.setActive(true)
 
       assert.equal(term.scrollBottomCount, scrollBottomBeforeMid, 'wake while scrolled up must not jump to bottom')
-      assert.deepEqual(term.scrollLinesCalls, [-1, 1], 'wake while mid-history must nudge [-1, 1]')
       assert.equal(term.buffer.active.viewportY, 30, 'wake while mid-history must preserve exact viewportY')
-      assert.deepEqual(scrollbackEvents, [], 'mid-history resync nudge must not flicker scrollback state')
+      assert.deepEqual(scrollbackEvents, [], 'mid-history wake must not flicker scrollback state')
 
-      // 4. Hide -> wake while scrolled to the very top (viewportY === 0, baseY > 0):
-      //    must nudge [+1, -1] instead of [-1, +1] and preserve viewportY=0.
-      term.buffer.active.viewportY = 0
-      term.scrollLinesCalls.length = 0
-      scrollbackEvents.length = 0
-
-      manager.setActive(false)
-      manager.setActive(true)
-
-      assert.deepEqual(term.scrollLinesCalls, [1, -1], 'wake at viewportY=0 must nudge [+1, -1]')
-      assert.equal(term.buffer.active.viewportY, 0, 'wake at viewportY=0 must preserve viewportY=0')
-      assert.deepEqual(scrollbackEvents, [], 'top-of-history resync nudge must not flicker scrollback state')
-
-      // 5. User manually scrolls all the way back to bottom via native `.xterm-viewport` DOM scroll:
-      //    must immediately clear scrolledUp=false without waiting for new PTY output.
-      term.buffer.active.viewportY = 80
-      viewportEl.dispatchEvent(new Event('scroll'))
+      // 4. User scrolls back to bottom via terminal.onScroll: clears scrolledUp immediately.
+      term.scrollToLine(80)
       assert.deepEqual(
         scrollbackEvents,
         [{ scrolledUp: false, newLines: 0 }],
-        'native .xterm-viewport scroll back to bottom must immediately clear scrolledUp',
+        'scrolling back to bottom must immediately clear scrolledUp',
       )
 
-      // 6. Ancestor display:none -> visible transition observed only via ResizeObserver (e.g.
-      //    WorkbenchView tab switch or mobile wake while fitFrozen=true):
-      //    going 0x0 -> 390x640 must trigger scrollLines resync without calling FitAddon.fit().
+      // 5. ResizeObserver 0x0 -> 390x640 while fitFrozen=true must not trigger FitAddon.fit()
       manager.setFitFrozen(true)
       const fitsBeforeZeroCycle = tracker.fits
-      term.scrollLinesCalls.length = 0
-
       containerSize = { width: 0, height: 0 }
       for (const cb of observedCallbacks) {
         cb([{ contentRect: { width: 0, height: 0 } } as ResizeObserverEntry])
       }
-      assert.deepEqual(term.scrollLinesCalls, [], 'zero-sized hidden observation must not nudge scroll')
-
       containerSize = { width: 390, height: 640 }
       for (const cb of observedCallbacks) {
         cb([{ contentRect: { width: 390, height: 640 } } as ResizeObserverEntry])
       }
-      assert.deepEqual(
-        term.scrollLinesCalls,
-        [-1, 1],
-        'returning from 0x0 to visible size must resync xterm viewport scroll even when fitFrozen=true',
-      )
-      assert.equal(tracker.fits, fitsBeforeZeroCycle, 'resync while fitFrozen must not trigger FitAddon.fit()')
+      assert.equal(tracker.fits, fitsBeforeZeroCycle, 'ResizeObserver while fitFrozen must not trigger FitAddon.fit()')
     } finally {
       manager.dispose()
       container.remove()
@@ -7662,181 +7632,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('XtermManager guards against stale scrollTop=0 jumps during reconnect hydration, display:none wake, and visibilitychange foreground restore without fighting user scroll', TIMEOUT, async () => {
-    const { ctors, tracker } = createFakeXtermCtors()
-    const scrollbackEvents: Array<{ scrolledUp: boolean; newLines: number }> = []
-    const container = document.createElement('div')
-    document.body.appendChild(container)
-    Object.defineProperty(container, 'clientWidth', { configurable: true, get: () => 800 })
-    Object.defineProperty(container, 'clientHeight', { configurable: true, get: () => 400 })
-    container.getBoundingClientRect = () =>
-      ({
-        width: 800,
-        height: 400,
-        top: 0,
-        left: 0,
-        right: 800,
-        bottom: 400,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      }) as DOMRect
-
-    const manager = new XtermManager({
-      leaseId: 'term-scroll-top-guard',
-      fontSize: 14,
-      active: true,
-      ctors,
-      onScrollbackStateChange: (state) => scrollbackEvents.push(state),
-    })
-
-    try {
-      manager.mount(container)
-      const term = tracker.terminals[0]!
-      const viewportEl = container.querySelector('.xterm-viewport') as HTMLElement | null
-      assert.ok(viewportEl !== null, 'xterm viewport element must exist')
-      Object.defineProperty(viewportEl, 'scrollHeight', { configurable: true, get: () => 8020 })
-      Object.defineProperty(viewportEl, 'clientHeight', { configurable: true, get: () => 400 })
-      let mockScrollTop = 7620
-      Object.defineProperty(viewportEl, 'scrollTop', {
-        configurable: true,
-        get: () => mockScrollTop,
-        set: (v: number) => {
-          mockScrollTop = v
-        },
-      })
-
-      // 1. Reconnect hydration race: applyReset -> snapshot writes baseY=480 -> stale browser DOM scroll event
-      //    from Viewport.reset() shrinking scrollArea clamps viewportY to 0 before snapshot _innerRefresh runs.
-      //    XtermManager must restore bottom synchronously with zero scrolledUp flicker.
-      term.buffer.active.baseY = 380
-      term.buffer.active.viewportY = 380
-      scrollbackEvents.length = 0
-
-      manager.applyReset({
-        seq: 12,
-        cols: 80,
-        rows: 24,
-        alternateOn: false,
-        cursorX: 0,
-        cursorY: 20,
-        cursorVisible: true,
-      })
-      manager.writeBinary(new TextEncoder().encode('hydrated snapshot'))
-      term.buffer.active.baseY = 480
-      term.buffer.active.viewportY = 480
-      term.emitWriteParsed()
-
-      // Simulate browser firing queued reset scroll-clamp event (scrollTop=0 -> xterm yanks viewportY to 0)
-      mockScrollTop = 0
-      term.buffer.active.viewportY = 0
-      viewportEl.dispatchEvent(new Event('scroll'))
-
-      assert.equal(
-        term.buffer.active.viewportY,
-        480,
-        'stale scroll event during hydration must restore bottom instead of sticking at page 1',
-      )
-      assert.deepEqual(
-        scrollbackEvents,
-        [],
-        'guarded hydration drift must not flicker scrolledUp=true',
-      )
-
-      // Complete hydration and wait for 2-frame settle so guard disarms cleanly
-      manager.completeHydration()
-      await new Promise((r) => setTimeout(r, 50))
-
-      // Genuine user scroll up after hydration settles MUST work immediately
-      viewportEl.dispatchEvent(new Event('wheel'))
-      term.buffer.active.viewportY = 120
-      mockScrollTop = 2400
-      viewportEl.dispatchEvent(new Event('scroll'))
-      assert.equal(term.buffer.active.viewportY, 120)
-      assert.deepEqual(scrollbackEvents, [{ scrolledUp: true, newLines: 0 }])
-
-      // Return to bottom before testing wake guard
-      manager.scrollToBottom()
-      mockScrollTop = 7620
-      scrollbackEvents.length = 0
-
-      // 2. KeepAlive wake (display:none -> visible) where browser resets scrollTop to 0:
-      //    syncViewportScroll must pre-restore scrollTop synchronously AND guard against
-      //    a scrollTop=0 DOM scroll event firing before xterm _innerRefresh() rAF.
-      manager.setActive(false)
-      mockScrollTop = 0
-      manager.setActive(true)
-      assert.equal(
-        mockScrollTop,
-        7620,
-        'wake must synchronously pre-restore .xterm-viewport.scrollTop when browser reset it to 0',
-      )
-
-      // Even if browser still fires a queued scrollTop=0 event yanking viewportY to 0 before rAF:
-      mockScrollTop = 0
-      term.buffer.active.viewportY = 0
-      viewportEl.dispatchEvent(new Event('scroll'))
-      assert.equal(
-        term.buffer.active.viewportY,
-        480,
-        'wake guard must recover from pre-rAF scrollTop=0 jump back to bottom',
-      )
-      assert.deepEqual(scrollbackEvents, [], 'wake guard recovery must not flicker scrolledUp=true')
-      await new Promise((r) => setTimeout(r, 50))
-
-      // 3. Mid-history wake: user intentionally scrolled to line 150 -> hide -> wake with scrollTop=0 event:
-      //    must restore line 150 (NOT page 1 and NOT bottom!).
-      viewportEl.dispatchEvent(new Event('wheel'))
-      term.buffer.active.viewportY = 150
-      mockScrollTop = 2380
-      viewportEl.dispatchEvent(new Event('scroll'))
-      scrollbackEvents.length = 0
-
-      manager.setActive(false)
-      mockScrollTop = 0
-      manager.setActive(true)
-      assert.ok(mockScrollTop > 0 && mockScrollTop < 7620, 'mid-history wake pre-restores proportional scrollTop')
-
-      mockScrollTop = 0
-      term.buffer.active.viewportY = 0
-      viewportEl.dispatchEvent(new Event('scroll'))
-      assert.equal(
-        term.buffer.active.viewportY,
-        150,
-        'mid-history wake guard must restore exact line 150 instead of jumping to page 1 or bottom',
-      )
-      assert.deepEqual(scrollbackEvents, [], 'mid-history wake guard recovery must not flicker scrollback state')
-
-      // 4. Genuine user wheel scroll during wake guard window MUST disarm guard immediately
-      viewportEl.dispatchEvent(new Event('wheel'))
-      term.buffer.active.viewportY = 40
-      mockScrollTop = 800
-      viewportEl.dispatchEvent(new Event('scroll'))
-      assert.equal(term.buffer.active.viewportY, 40, 'user wheel scroll must immediately disarm wake guard')
-
-      // 5. Foreground visibility restore (`visibilitychange` hidden -> visible while active stayed true):
-      //    must recover bottom-pinning if browser suspension reset viewportY/scrollTop to 0.
-      manager.scrollToBottom()
-      scrollbackEvents.length = 0
-      term.scrollLinesCalls.length = 0
-      mockScrollTop = 0
-      term.buffer.active.viewportY = 0
-      manager.handleVisibilityRestore()
-      assert.equal(
-        term.buffer.active.viewportY,
-        480,
-        'handleVisibilityRestore must restore bottom when user was pinned and browser reset viewportY to 0',
-      )
-      assert.equal(mockScrollTop, 7620, 'handleVisibilityRestore must pre-restore scrollTop from 0')
-      assert.deepEqual(term.scrollLinesCalls, [-1, 1], 'handleVisibilityRestore must nudge xterm scroll sync')
-      assert.deepEqual(scrollbackEvents, [], 'handleVisibilityRestore must not flicker scrolledUp')
-    } finally {
-      manager.dispose()
-      container.remove()
-    }
-  })
-
-  test('TerminalViewport triggers viewport scroll resync on document visibilitychange hidden -> visible and signals hydration completion on status ready', TIMEOUT, async () => {
+  test('TerminalViewport performs atomic hydration on reset+snapshot+ready and repaints canvas on document visibilitychange hidden -> visible', TIMEOUT, async () => {
     const sockets: FakeWebSocket[] = []
     const { ctors, tracker } = createFakeXtermCtors()
     const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
@@ -7907,8 +7703,6 @@ describe('builtin:terminal client frontend', () => {
       })
       const ws = sockets[0]!
       const fakeTerm = tracker.terminals[0]!
-      const viewportEl = mounted.container.querySelector('.xterm-viewport') as HTMLElement | null
-      assert.ok(viewportEl !== null)
 
       await act(async () => {
         ws.emitOpen()
@@ -7923,50 +7717,30 @@ describe('builtin:terminal client frontend', () => {
           cursorY: 10,
           cursorVisible: true,
         })
+      })
+      assert.equal(fakeTerm.resetCount, 0, 'reset stays staged until snapshot bytes or ready arrive (no black flash)')
+
+      await act(async () => {
         ws.emitBinary(new TextEncoder().encode('snapshot body'))
         fakeTerm.buffer.active.baseY = 200
         fakeTerm.buffer.active.viewportY = 200
         fakeTerm.emitWriteParsed()
-        // Stale scroll-to-top event right before status ready
-        fakeTerm.buffer.active.viewportY = 0
-        viewportEl.dispatchEvent(new Event('scroll'))
         ws.emitJson({ type: 'status', phase: 'ready' })
       })
+      assert.equal(fakeTerm.resetCount, 1, 'snapshot write flushes staged reset atomically')
+      assert.equal(fakeTerm.buffer.active.viewportY, 200)
 
-      assert.equal(
-        fakeTerm.buffer.active.viewportY,
-        200,
-        'TerminalViewport hydration must stay pinned to bottom despite stale scroll=0 event',
-      )
-
-      // Wait for hydration guard release
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 50))
-      })
-
-      // Simulate switching away from browser/app and returning (hidden -> visible)
-      fakeTerm.scrollLinesCalls.length = 0
+      // Returning from background (`hidden` -> `visible`) repaints canvas and restores bottom if pinned
+      const refreshBeforeVis = fakeTerm.refreshCount
       await act(async () => {
         visState = 'hidden'
         document.dispatchEvent(new Event('visibilitychange'))
       })
       await act(async () => {
-        // Browser suspension reset viewportY to 0 while hidden
-        fakeTerm.buffer.active.viewportY = 0
         visState = 'visible'
         document.dispatchEvent(new Event('visibilitychange'))
       })
-
-      assert.equal(
-        fakeTerm.buffer.active.viewportY,
-        200,
-        'returning from background visibilitychange must restore bottom when pinned',
-      )
-      assert.deepEqual(
-        fakeTerm.scrollLinesCalls,
-        [-1, 1],
-        'returning from background visibilitychange must trigger xterm viewport scroll sync',
-      )
+      assert.ok(fakeTerm.refreshCount > refreshBeforeVis, 'returning from background repaints canvas')
     } finally {
       Element.prototype.getBoundingClientRect = origGetBcr
       if (origVisDesc) {
@@ -8073,13 +7847,16 @@ describe('builtin:terminal client frontend', () => {
       }
       return out
     }
-    const writeAndFlush = (mgr: InstanceType<typeof XtermManager>, text: string): Promise<void> =>
-      new Promise((resolve) => {
-        mgr.instance.write(text, () => resolve())
+    const writeAndFlush = (mgr: InstanceType<typeof XtermManager>, text: string): Promise<void> => {
+      mgr.writeBinary(new TextEncoder().encode(text))
+      return new Promise((resolve) => {
+        mgr.instance.write('', () => resolve())
       })
+    }
 
     try {
-      realMgr.mount(container)
+      // Run headless real @xterm/xterm@6.0 buffer without DOM mount (Happy-DOM has 0px cell metrics;
+      // real rendered DOM scroll behavior is verified in Chromium).
       realMgr.instance.resize(80, 24)
       await writeAndFlush(realMgr, makeLines(1, 300))
 
@@ -8210,6 +7987,8 @@ describe('builtin:terminal client frontend', () => {
         cursorVisible: true,
       })
       await writeAndFlush(realMgr, makeLines(1, 200))
+      realMgr.completeHydration()
+      await new Promise((r) => setTimeout(r, 20))
       realMgr.instance.scrollToLine(40)
       realMgr.applyReset({
         seq: 90,
