@@ -360,6 +360,30 @@ describe('real tool execution', { timeout: 60_000 }, () => {
       await kernel.close()
     }
   })
+
+  it('spawn gate: a passing command printing >1 MiB passes with bounded diagnostics instead of gate_failed', { timeout: 60_000 }, async () => {
+    const kernel = await openRuntime(join(root, 't22'))
+    try {
+      kernel.__faux.setResponses([fauxAssistantMessage('answer')])
+      const reported: Array<{ ok: boolean; output: string; exitCode?: number | null; timedOut?: boolean }> = []
+      const result = await kernel.agentSpawn.spawnAgent({
+        parentConversationId: 1,
+        prompt: 'work',
+        gate: `head -c 1500000 /dev/zero | tr '\\0' 'A'; echo; echo gate-pass-marker`,
+        onGateResult: (gate) => reported.push({ ...gate }),
+      })
+      assert.equal(result, 'answer')
+      assert.equal(reported.length, 1)
+      assert.equal(reported[0]!.ok, true)
+      assert.equal(reported[0]!.exitCode, 0)
+      assert.equal(reported[0]!.timedOut, false)
+      assert.ok(reported[0]!.output.includes('gate-pass-marker'))
+      assert.ok(!reported[0]!.output.includes('output_limit_exceeded'))
+      assert.ok(reported[0]!.output.length < 70_000, 'gate diagnostics are bounded')
+    } finally {
+      await kernel.close()
+    }
+  })
 })
 
 describe('native subagent', { timeout: 60_000 }, () => {

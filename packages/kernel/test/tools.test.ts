@@ -351,6 +351,52 @@ describe('runGate gate real execute', { timeout: 60_000 }, () => {
     assert.ok(fail.output.includes('gate-err'))
   })
 
+  it('output volume never decides the verdict: a passing command printing >1 MiB keeps a bounded tail instead of output_limit_exceeded', { timeout: 60_000 }, async () => {
+    const deps = await makeRealDeps(join(rootDir, 'rg4'))
+    // 1.5 MiB of output (above the legacy 1 MiB fail threshold), marker as the last line.
+    const pass = await runGate(deps, `head -c 1500000 /dev/zero | tr '\\0' 'A'; echo; echo gate-pass-marker`)
+    assert.equal(pass.ok, true)
+    assert.equal(pass.exitCode, 0)
+    assert.equal(pass.timedOut, false)
+    assert.ok(pass.output.includes('gate-pass-marker'), 'tail must keep the end of the output')
+    assert.ok(!pass.output.includes('output_limit_exceeded'))
+    const truncated = /\[Output truncated \(bytes\): showing trailing \d+ lines \/ (\d+) bytes of \d+ lines \/ (\d+) total bytes\]/.exec(pass.output)
+    assert.ok(truncated !== null, `truncation note must state what was dropped (actual tail: ${pass.output.slice(-200)})`)
+    assert.ok(Number(truncated[1]) <= 64 * 1024, 'retained diagnostics stay within the 64 KiB tail')
+    assert.ok(Number(truncated[2]) > 1024 * 1024, 'total output really exceeded the legacy 1 MiB cap')
+    assert.ok(pass.output.length < 70_000, `gate output must be bounded (actual ${pass.output.length})`)
+
+    // A non-zero exit still fails the gate, keeping the exit code and the trailing diagnostics.
+    const fail = await runGate(deps, `head -c 1500000 /dev/zero | tr '\\0' 'B'; echo; echo gate-fail-marker >&2; exit 3`)
+    assert.equal(fail.ok, false)
+    assert.equal(fail.exitCode, 3)
+    assert.equal(fail.timedOut, false)
+    assert.ok(fail.output.includes('gate-fail-marker'))
+    assert.ok(!fail.output.includes('output_limit_exceeded'))
+    assert.ok(fail.output.length < 70_000)
+  })
+
+  it('bounded gate tail is redacted before the tail cut: chunk-split secrets straddling the cut never leak', { timeout: 60_000 }, async () => {
+    const stash = new SecretStash()
+    const secretValue = 's3cr3t-t41l-b0undary-7f9e2c'
+    stash.addRedaction(secretValue)
+    const deps = await makeRealDeps(join(rootDir, 'rg5'), stash)
+    // 8000 back-to-back secrets emitted byte by byte (forced chunk tears): the 64 KiB tail cut necessarily lands
+    // inside the secret run, both in the raw stream and after redaction.
+    const result = await runGate(
+      deps,
+      `head -c 1000 /dev/zero | tr '\\0' 'A'; i=0; while [ $i -lt 8000 ]; do printf '%s' '${secretValue}'; i=$((i + 1)); done | dd bs=1 2>/dev/null; echo; echo gate-end-marker`,
+    )
+    assert.equal(result.ok, true)
+    assert.ok(result.output.includes('\n\n[Output truncated (bytes):'), 'the run must really exercise the tail cut')
+    const body = result.output.slice(0, result.output.indexOf('\n\n[Output truncated'))
+    // Beyond redaction markers (and their leading fragment after the cut) only the final marker line may remain:
+    // a leaked secret fragment (the secret is lowercase/digits only) would survive this cleanup.
+    const residue = body.replaceAll('[REDACTED]', '').replace(/[A-Z[\]]+/g, '').trim()
+    assert.equal(residue, 'gate-end-marker')
+    assert.ok(body.includes('[REDACTED]'), 'secrets are redacted, not merely dropped')
+  })
+
   it('timeoutMs can match: short timeout kill process group and return timedOut=true / exitCode=null', { timeout: 60_000 }, async () => {
     const deps = await makeRealDeps(join(rootDir, 'rg2'))
     const started = Date.now()

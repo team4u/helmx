@@ -16,6 +16,8 @@
  * - Fallback redaction for inherited host `HELMX_TOKEN`: `runShell` can be invoked without the caller
  *   registering it in `deps.redact`, so any host token is captured and explicitly redacted across returned text.
  * - Fails explicitly with `output_limit_exceeded` when output exceeds `maxOutputBytes` (never silently truncates).
+ *   Verification gates opt into `tailOutput` instead: their output is diagnostic only, so a bounded redacted tail
+ *   is kept and the verdict follows the process outcome alone (a verbose passing command must still pass).
  */
 import { StringDecoder } from 'node:string_decoder'
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context'
@@ -43,6 +45,8 @@ const BASH_TAIL_MAX_LINES = 2_000
 const BASH_TAIL_MAX_BYTES = 50 * 1024
 const BASH_SPILL_READ_CHUNK_BYTES = 256 * 1024
 const TAIL_COALESCE_CHARS = 8 * 1024
+/** Gate diagnostics retention: only the trailing tail is kept, so output volume never decides the gate verdict. */
+export const GATE_TAIL = { tailBytes: 64 * 1024, tailLines: 2_000 } as const
 
 export interface ShellRunResult {
   ok: boolean
@@ -326,6 +330,39 @@ class RollingTailBuffer {
   }
 }
 
+type TailSummary = ReturnType<RollingTailBuffer['finish']>
+
+/** Truncation footer of a bounded tail (single wording for `bash` tool output and verification gate diagnostics). */
+function tailTruncationNote(tail: TailSummary): string {
+  return tail.truncated
+    ? `\n\n[Output truncated (${tail.truncatedBy ?? 'limit'}): showing trailing ${tail.retainedLines} lines / ${tail.retainedBytes} bytes of ${tail.totalLines} lines / ${tail.totalBytes} total bytes]`
+    : ''
+}
+
+/**
+ * Bounded-tail output collector for diagnostic-only callers (verification gates). Redacts while streaming so a
+ * secret split across chunks — or straddling the tail cut — never survives, then retains only the trailing tail.
+ */
+function createTailCollector(
+  deps: HelmxToolDeps,
+  redactAll: (text: string) => string,
+  limits: { tailBytes: number; tailLines: number },
+): { push(text: string): void; finish(): TailSummary } {
+  const buffer = new RollingTailBuffer(limits.tailLines, limits.tailBytes)
+  const redactor = createCombinedStreamingRedactor(deps, redactAll)
+  return {
+    push(text: string): void {
+      const safeDelta = redactor.push(text)
+      if (safeDelta !== '') buffer.push(safeDelta)
+    },
+    finish(): TailSummary {
+      const flushed = redactor.flush()
+      if (flushed !== '') buffer.push(flushed)
+      return buffer.finish(redactAll)
+    },
+  }
+}
+
 async function readSpillFileBounded(
   shell: ExecutionEnv,
   spillPath: string,
@@ -410,6 +447,12 @@ export async function runShell(
     signal?: AbortSignal
     maxOutputBytes?: number
     /**
+     * Bounded-tail collection for diagnostic-only callers (verification gates): redacts while streaming, keeps only
+     * the trailing `tailBytes` / `tailLines` and appends a truncation note. Output volume never fails the run — the
+     * verdict follows the process outcome alone. Replaces the `maxOutputBytes` aggregation.
+     */
+    tailOutput?: { tailBytes: number; tailLines: number }
+    /**
      * Per-chunk streaming callback (`stdout`/`stderr` in arrival order; aggregation budget still applies):
      * used by `POST /api/env/exec` NDJSON streaming without altering aggregate redaction semantics.
      */
@@ -455,6 +498,9 @@ export async function runShell(
   // Streaming mode (`onOutputChunk`) uses a smaller aggregation budget and fails explicitly with `output_limit_exceeded`
   // on overflow (streaming clients already received all chunks; terminal output is purely diagnostic).
   const aggregateLimit = options.onOutputChunk !== undefined ? STREAM_AGGREGATE_LIMIT_BYTES : maxOutputBytes
+  // Bounded-tail mode (verification gates): output is diagnostic only, so volume never decides the verdict.
+  const tail =
+    options.tailOutput === undefined ? undefined : createTailCollector(deps, redactAll, options.tailOutput)
   let combined = ''
   let outputBytes = 0
   let exceeded = false
@@ -472,6 +518,10 @@ export async function runShell(
           } catch {
             // Streaming callback errors do not halt aggregation.
           }
+        }
+        if (tail !== undefined) {
+          tail.push(text)
+          return
         }
         if (exceeded) return
         outputBytes += Buffer.byteLength(text, 'utf8')
@@ -501,6 +551,28 @@ export async function runShell(
         : errorCode!
     : undefined
 
+  if (tail !== undefined) {
+    // The verdict follows the process outcome alone; only the diagnostics are bounded.
+    const tailResult = tail.finish()
+    const body = `${tailResult.text}${tailTruncationNote(tailResult)}`
+    if (!result.ok) {
+      return withTarget({
+        ok: false,
+        exitCode: null,
+        output: redactAll(`${body}${body === '' ? '' : '\n'}[shell ${statusTag}: ${result.error.message}]`),
+        timedOut,
+        signal,
+        ...(errorCode !== undefined ? { errorCode } : {}),
+      })
+    }
+    return withTarget({
+      ok: result.value.exitCode === 0,
+      exitCode: result.value.exitCode,
+      output: redactAll(body),
+      timedOut: false,
+      signal,
+    })
+  }
   if (exceeded) {
     const limit = options.onOutputChunk !== undefined ? aggregateLimit : maxOutputBytes
     const streamNote =
@@ -549,7 +621,8 @@ export async function runShell(
  * managed env via `spawnEnv`, sharing the same CI/tool PATH); managed variables stay pinned.
  * Optional `timeoutMs` (default `120_000`) bounds each gate run; `runShell` kills the entire process group
  * (`SIGTERM` -> `SIGKILL`) on timeout and surfaces `{ timedOut: true, exitCode: null }`.
- * Failures never report success; outputs are redacted.
+ * Failures never report success; outputs are redacted. Output volume never decides the verdict: only the trailing
+ * `GATE_TAIL` diagnostics are kept, so a verbose passing command (e.g. a full `pnpm verify`) still passes.
  */
 export async function runGate(
   deps: HelmxToolDeps,
@@ -567,6 +640,7 @@ export async function runGate(
   const result = await runShell(deps, command, {
     ...options,
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    tailOutput: GATE_TAIL,
   })
   return { ok: result.ok, output: result.output, exitCode: result.exitCode, timedOut: result.timedOut }
 }
@@ -729,9 +803,7 @@ export function createBashTool(deps: HelmxToolDeps): ToolRegistration<typeof bas
             redactAll,
           )
         }
-        const truncationNote = tailResult.truncated
-          ? `\n\n[Output truncated (${tailResult.truncatedBy ?? 'limit'}): showing trailing ${tailResult.retainedLines} lines / ${tailResult.retainedBytes} bytes of ${tailResult.totalLines} lines / ${tailResult.totalBytes} total bytes]`
-          : ''
+        const truncationNote = tailTruncationNote(tailResult)
         const fallbackNote = tailResult.truncated && spillPath === undefined
           ? '\n[Note: environment did not provide a spill file for omitted prefix]'
           : ''

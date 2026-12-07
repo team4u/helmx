@@ -43,6 +43,7 @@ flowchart LR
 - **执行位置与频率**：`gate` 在子代理本轮执行**结束（settled）后执行且仅执行一次**，运行于子代理的生效 `effectiveCwd`（若启用了 Worktree，即运行在隔离 Worktree 内）及所属 `nodeId` 上，底层经 EnvFabric `runGate` 调用对应节点执行。
 - **超时约束（v0.8.0）**：`gateTimeoutMs` 默认 **`120_000` ms（2 分钟）**，可调范围 `1_000 .. 1_800_000` ms，**上限为 30 分钟（`1_800_000` ms，即 `ENV_EXEC_MAX_TIMEOUT_MS`）**。
 - **判定逻辑**：仅当命令 `exitCode === 0 && !timedOut` 时 `gate.passed = true`；非零退出码或超时时，若使用 `agent()` 且未达到/无 `maxAttempts` 预算则直接抛出门禁失败错误，若使用 `agent.withMeta()` 或 `goal()` 且仍有重试配额，则携带门禁输出摘要进入下一轮修复。
+- **输出只作诊断**：门禁输出（stdout + stderr）只保留末尾约 64 KiB，超出部分截断并在尾部标注；输出多少不影响判定，完整的 `pnpm verify` 日志不会再因超过输出上限被误判为失败。
 - **并行合入建议**：多分支分别用 Worktree 跑通各自 `gate` 后，**切忌直接盲合进主分支**；推荐在独立集成 Worktree（或协调者检查各分支 `inspect_worktree` 差异）中合并后再跑一次全量集成验证，确认无交叉冲突后再合入主线。
 
 ---
