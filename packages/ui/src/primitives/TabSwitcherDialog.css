@@ -50,8 +50,11 @@
 .helmx-tab-switcher-count {
   font-size: var(--control-font-xs);
   color: var(--fg-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-  flex-shrink: 0;
+  flex-shrink: 1;
 }
 
 .helmx-tab-switcher-header-actions {
@@ -59,6 +62,14 @@
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+.helmx-tab-switcher-more-btn {
+  flex-shrink: 0;
+}
+
+.helmx-tab-switcher-menu {
+  min-width: 176px;
 }
 
 .helmx-tab-switcher-search {
@@ -324,19 +335,6 @@
   flex-shrink: 0;
 }
 
-.helmx-tab-switcher-footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 10px 14px;
-  border-top: 1px solid var(--line-2);
-  background: var(--bg-subtle);
-  flex-shrink: 0;
-  box-sizing: border-box;
-}
-
 @media (hover: hover) {
   .helmx-tab-switcher-row:hover {
     background: var(--bg-hover);
@@ -398,10 +396,6 @@
   .helmx-tab-switcher-body {
     padding: 8px;
     padding-bottom: max(8px, env(safe-area-inset-bottom));
-  }
-
-  .helmx-tab-switcher-footer {
-    padding: 10px 14px max(10px, env(safe-area-inset-bottom));
   }
 }
 

@@ -1048,6 +1048,20 @@ test('TabStrip mobile compact trigger: ←firstFixed back button, active label/d
     })
     const dialog = document.body.querySelector<HTMLElement>('.helmx-tab-switcher[role="dialog"]')!
     assert.ok(dialog !== null, 'clicking compact trigger opens TabSwitcherDialog')
+    assert.ok(dialog.querySelector('.helmx-tab-switcher-footer') === null, 'compact TabSwitcherDialog renders no footer bar')
+    const compactMoreBtn = dialog.querySelector<HTMLButtonElement>('.helmx-tab-switcher-more-btn')!
+    assert.ok(compactMoreBtn !== null, 'compact TabSwitcherDialog exposes batch close actions in header `...` menu when >= 2 closable tabs exist')
+    await act(async () => {
+      compactMoreBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    const compactMenuLabels = Array.from(
+      document.body.querySelectorAll<HTMLElement>('.helmx-tab-switcher-menu [role="menuitem"]'),
+    ).map((el) => el.textContent?.trim())
+    assert.deepEqual(compactMenuLabels, ['Close Others', 'Close All'])
+    // Close dropdown menu before activating tab row.
+    await act(async () => {
+      compactMoreBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
     const rowKeys = Array.from(dialog.querySelectorAll<HTMLElement>('.helmx-tab-switcher-row')).map((el) =>
       el.getAttribute('data-tab-key'),
     )

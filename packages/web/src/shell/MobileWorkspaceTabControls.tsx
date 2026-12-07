@@ -13,6 +13,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
   HelmxIcon,
   ScreenTopbarTrailingContext,
   TabCountButton,
@@ -193,8 +195,9 @@ export function MobileWorkspaceTabControls({
     [workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey],
   )
 
-  const hasClosableAny = useMemo(
-    () => workspaceTabs.strip.tabs.some((tab) => tab.fixed !== true),
+  const hasClosableAll = useMemo(
+    () =>
+      workspaceTabs.strip.tabs.reduce((acc, tab) => acc + (tab.fixed !== true ? 1 : 0), 0) >= 2,
     [workspaceTabs.strip.tabs],
   )
 
@@ -280,14 +283,13 @@ export function MobileWorkspaceTabControls({
     () => ({
       title: t('shell.tabs.switcherTitle'),
       close: t('shell.tabs.close'),
+      moreActions: t('shell.tabs.tabActions'),
       closeTab: t('shell.tabs.close'),
       closeGroup: t('shell.tabs.closeGroup'),
       pin: t('shell.tabs.pin'),
       searchPlaceholder: t('shell.tabs.searchPlaceholder'),
       emptyText: t('shell.tabs.emptyTabs'),
       noResultsText: t('shell.tabs.noMatchingTabs'),
-      openTabsCount: (count: number) =>
-        count === 1 ? t('shell.tabs.openTabsOne') : t('shell.tabs.openTabsCount', { count }),
     }),
     [t],
   )
@@ -308,52 +310,44 @@ export function MobileWorkspaceTabControls({
     [newTopicProfileId, handleNewTopic, t],
   )
 
-  const footer = useMemo<ReactNode>(() => {
-    if (!canReopenClosed && !hasClosableOthers && !hasClosableAny) return undefined
+  const menuItems = useMemo<ReactNode>(() => {
+    const hasBatchClose = hasClosableOthers || hasClosableAll
+    if (!canReopenClosed && !hasBatchClose) return undefined
     return (
-      <div className="mobile-tab-switcher-footer">
+      <>
         {canReopenClosed && (
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={<HelmxIcon name="rotate-ccw" size={13} />}
-            onClick={() => {
+          <DropdownMenuItem
+            icon="rotate-ccw"
+            onSelect={() => {
               setSwitcherOpen(false)
               reopenLastClosedWorkspaceTab()
             }}
           >
             {t('shell.tabs.reopenClosed')}
-          </Button>
+          </DropdownMenuItem>
         )}
-        <div className="mobile-tab-switcher-footer-end">
-          {hasClosableOthers && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={handleSwitcherCloseOthers}
-            >
-              {t('shell.tabs.closeOthers')}
-            </Button>
-          )}
-          {hasClosableAny && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setSwitcherOpen(false)
-                closeAllWorkspaceTabs()
-              }}
-            >
-              {t('shell.tabs.closeAll')}
-            </Button>
-          )}
-        </div>
-      </div>
+        {canReopenClosed && hasBatchClose && <DropdownMenuSeparator />}
+        {hasClosableOthers && (
+          <DropdownMenuItem onSelect={handleSwitcherCloseOthers}>
+            {t('shell.tabs.closeOthers')}
+          </DropdownMenuItem>
+        )}
+        {hasClosableAll && (
+          <DropdownMenuItem
+            onSelect={() => {
+              setSwitcherOpen(false)
+              closeAllWorkspaceTabs()
+            }}
+          >
+            {t('shell.tabs.closeAll')}
+          </DropdownMenuItem>
+        )}
+      </>
     )
   }, [
     canReopenClosed,
     hasClosableOthers,
-    hasClosableAny,
+    hasClosableAll,
     reopenLastClosedWorkspaceTab,
     handleSwitcherCloseOthers,
     closeAllWorkspaceTabs,
@@ -375,7 +369,7 @@ export function MobileWorkspaceTabControls({
           onClose={handleSwitcherCloseTab}
           onPin={pinWorkspaceTab}
           headerActions={headerActions}
-          footer={footer}
+          menuItems={menuItems}
           groups={tabGroups}
           groupThreshold={4}
           getItemSubtitle={getItemSubtitle}

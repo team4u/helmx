@@ -9,7 +9,7 @@
  *   restores opener focus on close (`useDialogFocusReturn`), zero nested `<button>`,
  *   sibling close/pin triggers (omitted on fixed tabs, keep dialog open on close),
  *   keyboard navigation (`ArrowDown`/`ArrowUp`/`Home`/`End`/`Enter`/layered `Escape`),
- *   and `headerActions` / `footer` slots.
+ *   and `headerActions` / `menuItems` slots.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -24,6 +24,7 @@ const {
   TabCountButton,
   TabSwitcherDialog,
   Button,
+  DropdownMenuItem,
   Screen,
   ScreenFrame,
   ScreenHostContext,
@@ -156,7 +157,7 @@ test('TabCountButton SSR and DOM: count formatting (0, 1..99, 99+), corner Statu
   }
 })
 
-test('TabSwitcherDialog SSR inline renders rows, metadata, headerActions, and footer cleanly', { timeout: 60_000 }, () => {
+test('TabSwitcherDialog SSR inline renders rows, metadata, headerActions, and header actions menu cleanly', { timeout: 60_000 }, () => {
   const items: TabStripItem[] = [
     { key: 'recent', label: 'Recent', icon: 'clock', fixed: true },
     { key: 't1', label: 'Draft Spec', icon: 'file-text', preview: true, subtitle: 'docs/spec.md' },
@@ -177,7 +178,7 @@ test('TabSwitcherDialog SSR inline renders rows, metadata, headerActions, and fo
       onClose: () => {},
       onPin: () => {},
       headerActions: e(Button, { size: 'sm', variant: 'primary' }, 'New Topic'),
-      footer: e(Button, { size: 'sm', variant: 'ghost' }, 'Close All'),
+      menuItems: e(DropdownMenuItem, { onSelect: () => {} }, 'Close All'),
     }),
   )
 
@@ -189,9 +190,25 @@ test('TabSwitcherDialog SSR inline renders rows, metadata, headerActions, and fo
   assert.match(html, /helmx-tab-switcher-dirty/)
   assert.match(html, /helmx-status-light-blocked/)
   assert.match(html, /New Topic/)
-  assert.match(html, /Close All/)
+  assert.match(html, /helmx-tab-switcher-more-btn/)
+  assert.match(html, /aria-label="Tab actions"/)
+  assert.doesNotMatch(html, /helmx-tab-switcher-footer/, 'no bottom footer bar is rendered')
   assert.doesNotMatch(html, /helmx-tab-switcher-search/, 'search is hidden when items.length < 6')
   assert.doesNotMatch(html, /Close Recent/, 'fixed tab must not render a close button')
+
+  // Empty fragment menuItems must not emit an empty `...` trigger.
+  const emptyMenuHtml = renderToString(
+    e(TabSwitcherDialog, {
+      open: true,
+      inline: true,
+      onOpenChange: () => {},
+      items,
+      activeKey: 't2',
+      onActivate: () => {},
+      menuItems: e(React.Fragment, null, false, null),
+    }),
+  )
+  assert.doesNotMatch(emptyMenuHtml, /helmx-tab-switcher-more-btn/, 'empty menuItems fragment omits `...` trigger')
 
   const host = document.createElement('div')
   host.innerHTML = html
@@ -255,7 +272,7 @@ test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, deskto
         onClose: (key) => events.push(`close:${key}`),
         onPin: (key) => events.push(`pin:${key}`),
         headerActions: e(Button, { size: 'sm', variant: 'secondary', onClick: () => events.push('newTopic') }, 'New Topic'),
-        footer: e(Button, { size: 'sm', variant: 'ghost', onClick: () => events.push('reopen') }, 'Reopen last closed'),
+        menuItems: e(DropdownMenuItem, { onSelect: () => events.push('reopen') }, 'Reopen last closed'),
       }),
     )
   }
@@ -311,6 +328,21 @@ test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, deskto
     })
     assert.deepEqual(events, ['pin:a', 'close:a'])
 
+    // Header `...` menu opens cleanly above the dialog and invokes menuItems callbacks.
+    const moreBtn = dialog.querySelector<HTMLButtonElement>('.helmx-tab-switcher-more-btn')!
+    assert.ok(moreBtn !== null, 'header `...` button renders when menuItems are provided')
+    assert.ok(dialog.querySelector('.helmx-tab-switcher-footer') === null, 'no bottom footer bar is rendered')
+    await act(async () => {
+      moreBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    const reopenMenuItem = document.body.querySelector<HTMLElement>('.helmx-tab-switcher-menu [role="menuitem"]')!
+    assert.ok(reopenMenuItem !== null, 'header `...` dropdown menu renders menu items')
+    assert.equal(reopenMenuItem.textContent, 'Reopen last closed')
+    await act(async () => {
+      reopenMenuItem.click()
+    })
+    assert.deepEqual(events, ['pin:a', 'close:a', 'reopen'])
+
     // Keyboard nav from dialog container: initial highlight is active tab 'b' (index 1); ArrowDown -> 'a' (index 2), End -> 'e' (index 5), Home -> 'd' (index 0), Enter activates 'd' and closes.
     assert.equal(dialog.querySelector('.helmx-tab-switcher-row[data-highlighted="true"]')?.getAttribute('data-tab-key'), 'b')
     await act(async () => {
@@ -328,7 +360,7 @@ test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, deskto
     await act(async () => {
       dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
-    assert.deepEqual(events, ['pin:a', 'close:a', 'activate:d', 'openChange:false'])
+    assert.deepEqual(events, ['pin:a', 'close:a', 'reopen', 'activate:d', 'openChange:false'])
 
     // Closing dialog restores focus to opener button (useDialogFocusReturn).
     await renderOpen(false)

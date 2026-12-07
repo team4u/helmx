@@ -29,7 +29,7 @@ import {
 } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
-import { Button, IconButton } from './Button.js'
+import { IconButton } from './Button.js'
 import { Kbd } from './Kbd.js'
 import {
   DropdownMenu,
@@ -601,38 +601,37 @@ export function TabStrip({
       ? `${activeStripItem.label} — ${resolvedLabels.allTabs}`
       : `${resolvedLabels.openTabsCount(items.length)} — ${resolvedLabels.allTabs}`
 
+  const closableTabCount = useMemo(
+    () => items.reduce((acc, item) => acc + (item.fixed !== true ? 1 : 0), 0),
+    [items],
+  )
   const canCompactCloseOthers =
     onCloseOthers !== undefined &&
     activeStripItem !== null &&
     items.some((item) => item.key !== activeStripItem.key && item.fixed !== true)
-  const canCompactCloseAll =
-    onCloseAll !== undefined && items.some((item) => item.fixed !== true)
-  const compactSwitcherFooter =
+  const canCompactCloseAll = onCloseAll !== undefined && closableTabCount >= 2
+  const compactSwitcherMenuItems =
     canCompactCloseOthers || canCompactCloseAll ? (
       <>
         {canCompactCloseOthers && activeStripItem !== null && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
+          <DropdownMenuItem
+            onSelect={() => {
               onCloseOthers(activeStripItem.key)
               setCompactSwitcherOpen(false)
             }}
           >
             {resolvedLabels.closeOthers}
-          </Button>
+          </DropdownMenuItem>
         )}
         {canCompactCloseAll && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
+          <DropdownMenuItem
+            onSelect={() => {
               onCloseAll()
               setCompactSwitcherOpen(false)
             }}
           >
             {resolvedLabels.closeAll}
-          </Button>
+          </DropdownMenuItem>
         )}
       </>
     ) : undefined
@@ -925,11 +924,11 @@ export function TabStrip({
             onClose={onClose}
             onPin={onPin}
             extraSections={compactSections}
-            footer={compactSwitcherFooter}
+            menuItems={compactSwitcherMenuItems}
             labels={{
               closeTab: resolvedLabels.close,
               pin: resolvedLabels.pin,
-              openTabsCount: resolvedLabels.openTabsCount,
+              moreActions: resolvedLabels.tabActions,
             }}
           />
         </div>

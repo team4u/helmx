@@ -751,4 +751,120 @@ describe('mobile-workspace-tabs', () => {
     })
     assert.ok(host!.querySelector('.mobile-workspace-tab-switcher') === null)
   })
+
+  test('Mobile TabSwitcherDialog folds reopen/close-others/close-all into header `...` menu, hides redundant Close all on single tab, and renders no footer', { timeout: 60_000 }, async () => {
+    setViewportWidth(360, true)
+    const store = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [
+        makeConv(1, { title: 'Chat 1' }),
+        makeConv(2, { title: 'Chat 2' }),
+        makeConv(3, { title: 'Chat 3' }),
+      ],
+      profiles: DEFAULT_PROFILES,
+    })
+    activeStore = store
+
+    mount(
+      <HostStoreProviders value={store}>
+        <TooltipProvider>
+          <MobileWorkspaceTabControls inlineDialog>
+            <ScreenFrame title="Primary">
+              <div>Body</div>
+            </ScreenFrame>
+          </MobileWorkspaceTabControls>
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+
+    // 1. Single open tab with no recently closed history: NO `...` menu and NO footer.
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!.click()
+    })
+    await flushMacrotask(0)
+
+    const switcherSingle = host!.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
+    assert.ok(switcherSingle !== null)
+    assert.equal(switcherSingle.querySelector('.helmx-tab-switcher-count')?.textContent, '1')
+    assert.ok(switcherSingle.querySelector('.helmx-tab-switcher-footer') === null, 'zero bottom footer')
+    assert.ok(
+      switcherSingle.querySelector('.helmx-tab-switcher-more-btn') === null,
+      'single closable tab without reopen history omits redundant `...` menu',
+    )
+
+    // Dismiss switcher, open 2 more tabs, close c/3 so reopen history exists, then reopen switcher.
+    await act(async () => {
+      window.dispatchEvent(new Event('popstate'))
+    })
+    await flushMacrotask(0)
+    await act(async () => {
+      store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
+      store.actions.openTarget({ kind: 'conversation', conversationId: 3 })
+      store.actions.closeWorkspaceTab('c/3')
+    })
+
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!.click()
+    })
+    await flushMacrotask(0)
+
+    const switcherMulti = host!.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
+    assert.ok(switcherMulti !== null)
+    assert.equal(switcherMulti.querySelector('.helmx-tab-switcher-count')?.textContent, '2')
+    assert.ok(switcherMulti.querySelector('.helmx-tab-switcher-footer') === null, 'zero bottom footer')
+
+    const moreBtn = switcherMulti.querySelector<HTMLButtonElement>('.helmx-tab-switcher-more-btn')!
+    assert.ok(moreBtn !== null, 'header `...` button renders for reopen + batch close actions')
+    assert.equal(moreBtn.getAttribute('aria-label'), 'Tab actions')
+
+    // Open header `...` menu and verify items + neutral semantics (zero danger classes).
+    await act(async () => {
+      moreBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    await flushMacrotask(0)
+
+    const menuItems = Array.from(
+      switcherMulti.querySelectorAll<HTMLElement>('.helmx-tab-switcher-menu [role="menuitem"]'),
+    )
+    assert.deepEqual(
+      menuItems.map((el) => el.textContent?.trim()),
+      ['Reopen closed tab', 'Close others', 'Close all'],
+    )
+    assert.ok(
+      menuItems.every((el) => !el.classList.contains('helmx-dropdown-item-danger')),
+      'closing tabs never deletes underlying data and must not misuse danger styling',
+    )
+
+    // Trigger "Reopen closed tab" -> reopens c/3 and closes switcher.
+    await act(async () => {
+      menuItems[0]!.click()
+    })
+    await flushMacrotask(0)
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/3')
+    assert.ok(host!.querySelector('.mobile-workspace-tab-switcher') === null)
+
+    // Reopen switcher and trigger "Close others" -> keeps only active c/3.
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!.click()
+    })
+    await flushMacrotask(0)
+    const moreBtn2 = host!.querySelector<HTMLButtonElement>('.mobile-workspace-tab-switcher .helmx-tab-switcher-more-btn')!
+    await act(async () => {
+      moreBtn2.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    await flushMacrotask(0)
+    const closeOthersItem = Array.from(
+      host!.querySelectorAll<HTMLElement>('.helmx-tab-switcher-menu [role="menuitem"]'),
+    ).find((el) => el.textContent?.trim() === 'Close others')!
+    assert.ok(closeOthersItem !== undefined)
+    await act(async () => {
+      closeOthersItem.click()
+    })
+    await flushMacrotask(0)
+    assert.deepEqual(
+      store.getWorkspaceTabs().strip.tabs.map((tab) => tab.key),
+      ['c/3'],
+    )
+  })
 })

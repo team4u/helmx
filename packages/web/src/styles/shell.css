@@ -279,23 +279,6 @@
   display: none;
 }
 
-/* 移动端工作区标签切换器底部操作行 */
-.mobile-tab-switcher-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  flex-wrap: wrap;
-}
-
-.mobile-tab-switcher-footer-end {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-}
-
 .helmx-right-pane {
   flex: 1;
   min-width: 0;

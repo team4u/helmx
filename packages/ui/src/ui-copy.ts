@@ -40,6 +40,7 @@ export const uiCopy = {
     'zh-CN': '拖拽调整侧边停靠宽度，双击重置默认宽度',
   },
   openTabs: { en: 'Open tabs', 'zh-CN': '已打开页签' },
+  tabActions: { en: 'Tab actions', 'zh-CN': '页签操作' },
   searchTabs: { en: 'Search open tabs…', 'zh-CN': '搜索已打开页签…' },
   noOpenTabs: { en: 'No open tabs', 'zh-CN': '暂无已打开页签' },
   noMatchingTabs: { en: 'No matching tabs', 'zh-CN': '无匹配页签' },

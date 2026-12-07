@@ -18,6 +18,8 @@
  * - SSR `renderToString` safe and Fast Refresh compliant.
  */
 import {
+  Fragment,
+  isValidElement,
   useEffect,
   useMemo,
   useRef,
@@ -39,6 +41,11 @@ import {
   DialogPortal,
   DialogTitle,
 } from './Dialog.js'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from './DropdownMenu.js'
 import { EmptyState } from './EmptyState.js'
 import { SearchBox } from './SearchBox.js'
 import { StatusLight } from './StatusLight.js'
@@ -85,6 +92,8 @@ export interface TabSwitcherDialogLabels {
   title?: string
   /** Close dialog button label (defaults to localized `uiCopy.close`). */
   close?: string
+  /** Accessible label for the header `...` actions menu trigger (defaults to localized `uiCopy.tabActions`). */
+  moreActions?: string
   /** Prefix for each tab row's close button accessible name (defaults to `close`). */
   closeTab?: string
   /** Prefix for each preview tab row's pin button accessible name. */
@@ -122,10 +131,10 @@ export interface TabSwitcherDialogProps {
   onClose?: (key: string) => void
   /** Optional pin handler for non-fixed preview tabs. */
   onPin?: (key: string) => void
-  /** Optional actions rendered in the header before the close button (e.g. `+ New Topic`). */
+  /** Optional actions rendered in the header before the `...` menu and close button (e.g. `+ New Topic`). */
   headerActions?: ReactNode
-  /** Optional footer bar (e.g. `Reopen last closed` / `Close others` / `Close all`). */
-  footer?: ReactNode
+  /** Optional dropdown menu items rendered inside the header `...` actions menu (e.g. Reopen closed / Close others / Close all). */
+  menuItems?: ReactNode
   /** Optional semantic groups for automatic sectioned layout when `items.length >= groupThreshold` and >= 2 groups are populated. */
   groups?: ReadonlyArray<TabSwitcherGroup>
   /** Minimum open tab count required to activate sectioned group headers (default `4`). */
@@ -210,6 +219,18 @@ function matchesActionItemQuery(item: TabSwitcherActionItem, normalizedQuery: st
   return false
 }
 
+function hasRenderableMenuItems(node: ReactNode): boolean {
+  if (node === undefined || node === null || typeof node === 'boolean') return false
+  if (typeof node === 'string') return node.trim() !== ''
+  if (Array.isArray(node)) {
+    return node.some((child) => hasRenderableMenuItems(child))
+  }
+  if (isValidElement<{ children?: ReactNode }>(node) && node.type === Fragment) {
+    return hasRenderableMenuItems(node.props.children)
+  }
+  return true
+}
+
 export function TabSwitcherDialog({
   open,
   onOpenChange,
@@ -221,7 +242,7 @@ export function TabSwitcherDialog({
   onClose,
   onPin,
   headerActions,
-  footer,
+  menuItems,
   groups,
   groupThreshold = 4,
   extraSections,
@@ -240,10 +261,12 @@ export function TabSwitcherDialog({
   const onOpenChangeRef = useRef(onOpenChange)
   onOpenChangeRef.current = onOpenChange
   const [query, setQuery] = useState('')
+  const [menuOpen, setMenuOpen] = useState(false)
 
   useEffect(() => {
     if (!open) {
       setQuery('')
+      setMenuOpen(false)
     }
   }, [open])
 
@@ -251,6 +274,7 @@ export function TabSwitcherDialog({
   useEffect(() => {
     if (!open || typeof window === 'undefined') return
     const handleNavigate = (): void => {
+      setMenuOpen(false)
       onOpenChangeRef.current(false)
     }
     window.addEventListener('popstate', handleNavigate)
@@ -263,6 +287,7 @@ export function TabSwitcherDialog({
 
   const resolvedTitle = hasRenderable(title) ? title : (labels?.title ?? t(uiCopy.openTabs))
   const closeLabel = labels?.close ?? t(uiCopy.close)
+  const moreActionsLabel = labels?.moreActions ?? t(uiCopy.tabActions)
   const closeTabLabel = labels?.closeTab ?? closeLabel
   const closeGroupLabel = labels?.closeGroup ?? t(uiCopy.closeGroup)
   const pinLabel = labels?.pin ?? t(uiCopy.keepTabOpen)
@@ -499,7 +524,7 @@ export function TabSwitcherDialog({
   }
 
   const hasHeaderActions = hasRenderable(headerActions)
-  const hasFooter = hasRenderable(footer)
+  const hasMenuItems = hasRenderableMenuItems(menuItems)
   const countLabel = labels?.openTabsCount
     ? labels.openTabsCount(items.length)
     : String(items.length)
@@ -651,6 +676,28 @@ export function TabSwitcherDialog({
               </div>
               <div className="helmx-tab-switcher-header-actions">
                 {hasHeaderActions && headerActions}
+                {hasMenuItems && (
+                  <DropdownMenu open={open && menuOpen} onOpenChange={setMenuOpen}>
+                    <DropdownMenuTrigger asChild>
+                      <IconButton
+                        icon="more-horizontal"
+                        size="sm"
+                        variant="ghost"
+                        label={moreActionsLabel}
+                        className="helmx-tab-switcher-more-btn"
+                      />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      portalled
+                      inline={inline}
+                      align="end"
+                      sideOffset={4}
+                      className="helmx-tab-switcher-menu"
+                    >
+                      {menuItems}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
                 <DialogClose asChild>
                   <IconButton icon="x" size="sm" variant="ghost" label={closeLabel} />
                 </DialogClose>
@@ -834,8 +881,6 @@ export function TabSwitcherDialog({
                 </>
               )}
             </div>
-
-            {hasFooter && <div className="helmx-tab-switcher-footer">{footer}</div>}
           </DialogContent>
         </DialogOverlay>
       </DialogPortal>
