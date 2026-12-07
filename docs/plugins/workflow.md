@@ -14,7 +14,7 @@
 
 - **对话内派工**：直接让助理委派独立子任务（触发 `subagent`）或执行多步并行编排（触发 `SubagentWorkflow`）；当存在运行中的后台原生子代理时，模型工具列表会自动提供 `workflow_steer` 与 `workflow_switch_model`。
 - **工作台与活动托盘**：右侧工作台「工作流与子代理」（`workbenchPanel: tasks`）通过共享 `<ExecutionCard>` + `<ModelBadge>` 汇总本会话及后代发起的执行树、模型与有效思考强度（`thinkingLevel`）及运行结果；有任务在途或受阻时，输入框上方出现活动托盘可一键展开查看进度与跳转详情（为防移动端误触，卡片头与托盘行不放中止按钮；原生子代理在详情会话抽屉内停止，多步工作流与外部运行时在展开详情底部或运行抽屉底部经二次确认中止）。
-- **全屏「工作流库」**：左侧导航进入「工作流库」（`screen:builtin:workflow/library`，带独立在途任务数角标 `standaloneRunningCount`）或按 `⌘K` Omnibox 搜索快捷预设与工作流名称，提供「工作流定义 / 运行记录」双视图。存在快捷预设时，定义页顶部直接展示可折叠的「快捷预设」卡片面板（双端同步 `nodeId`/`cwd`/`profileId`/`args`、按 `presetId` 隔离的最近状态灯与耗时、一键运行与可选高危二次确认）；无必填参数的定义行亦支持行尾一键独立运行；顶栏支持「导入脚本」与「新建预设」，也支持从定义表单或任意历史运行一键「存为预设」；右侧 `WorkflowRunDrawer` 展示已脱敏运行参数，区分「全新重跑（`rerunFromRunId`）」与「断点重放（`resumeFromRunId`）」，并支持实时步骤观察、`pendingAsk` 子会话一键审批、Abort/Resume 与「带结果进对话」。
+- **全屏「工作流库」**：左侧导航进入「工作流库」（`screen:builtin:workflow/library`，带独立在途任务数角标 `standaloneRunningCount` 与入口状态灯：运行中蓝色，等待审批黄色）或按 `⌘K` Omnibox 搜索快捷预设与工作流名称，提供「工作流定义 / 运行记录」双视图。存在快捷预设时，定义页顶部直接展示可折叠的「快捷预设」卡片面板（双端同步 `nodeId`/`cwd`/`profileId`/`args`、按 `presetId` 隔离的最近状态灯与耗时、一键运行与可选高危二次确认）；无必填参数的定义行亦支持行尾一键独立运行；顶栏支持「导入脚本」与「新建预设」，也支持从定义表单或任意历史运行一键「存为预设」；右侧 `WorkflowRunDrawer` 展示已脱敏运行参数，区分「全新重跑（`rerunFromRunId`）」与「断点重放（`resumeFromRunId`）」，并支持实时步骤观察、`pendingAsk` 子会话一键审批、Abort/Resume 与「带结果进对话」。
 
 ### CLI 速用示例
 
@@ -100,7 +100,7 @@ sequenceDiagram
   - `toolView` `subagent-card` / `workflow-card` / `switch-model-card`：将调用收口为公共 `<TimelineRow>` + `<ModelBadge>`（`props.disclosure` 承接宿主输入/输出折叠；子会话 / 工作台跳转经 `navigation` 兄弟按钮，`PluginSlot` 注入的 worktree 检视动作包在 `<TimelineRowAction>` 内），只消费有界 `presentationMeta` 与共享 1Hz 时钟；
   - `slot` `active-tray`（`COMPOSER_DOCK_SLOT`）：仅在有在途或受阻任务时挂载，空闲返回 `null`；
   - `workbenchPanel` `tasks`：订阅按会话分片的 `runs`（单卡折叠仅渲染 `resultPreview`，展开结果才调 `inspect` 按需拉取并缓存完整 `result`），并通过 `<PluginSlot name="worktree-inspect" />` 与 `worktree-trace-inspect` 对接 [`builtin:changes`](changes.md)；
-  - `sidebarItem` + `screen` `library` + `command` + `helmx.search`：左侧「工作流库」附 `standaloneRunningCount` 角标；全屏视图支持顶置「快捷预设」卡片面板（一键运行与 `confirmBeforeRun` 二次确认）、无必填参定义行尾一键运行、工作流定义/运行记录双视图、`meta.inputSchema` 表单、独立运行启动、单一互斥三抽屉（定义 / 预设 / `WorkflowRunDrawer` 实时观察、参数展示、全新重跑、断点重放与存为预设）；配套 `screenIds: ['library']` 上下文命令（`view-definitions`、`view-runs`）以及支持空态 `suggest`（快捷预设优先于定义）的 `helmx.search` 提供方。
+  - `sidebarItem` + `screen` `library` + `command` + `helmx.search`：左侧「工作流库」附 `standaloneRunningCount` 角标与 `tone` 语义色（运行中 `accent` / 等待审批 `warn`）；全屏视图支持顶置「快捷预设」卡片面板（一键运行与 `confirmBeforeRun` 二次确认）、无必填参定义行尾一键运行、工作流定义/运行记录双视图、`meta.inputSchema` 表单、独立运行启动、单一互斥三抽屉（定义 / 预设 / `WorkflowRunDrawer` 实时观察、参数展示、全新重跑、断点重放与存为预设）；配套 `screenIds: ['library']` 上下文命令（`view-definitions`、`view-runs`）以及支持空态 `suggest`（快捷预设优先于定义）的 `helmx.search` 提供方。
 
 ## 动作、工具与 CLI 速查
 
@@ -150,7 +150,7 @@ sequenceDiagram
 ### 存储、投影与能力提供
 
 - **私有 KV 与详情文件**：`ctx.kv('runs')` 按 `runId` 存储紧凑 `RunHeader`（含可选 `presetId`/`presetName`；接管关系 `resumedByRunId` 由单键 `replayedFrom` 内存派生），`ctx.kv('presets')` 存储跨端同步的快捷预设 `WorkflowPreset`，完整详情原子写至 `<ctx.dataDir>/runs/<runId>.detail.json`（`128` 项 LRU 缓存，含已脱敏 `args` 与 `argsRedacted` 标记），JSONL 账本平铺位于 `<ctx.dataDir>/runs/<runId>.jsonl`；`ctx.kv('depth')` 按会话 ID 持久化子代理深度事实；工作流定义文件保存在 `<ctx.dataDir>/workflows/<name>.js`。
-- **公共瞬态投影（`durable: false`）**：`runs`（`ctx.sessionDoc`，单会话分片保留全部 `running` + 最新终态最多 `100` 条，`MAX_PROJECTED_RUNS_PER_CONVERSATION = 100`，绝不含独立运行）、`run-badges`（`ctx.doc`，仅计会话绑定的一级 run）与 `runs-signal`（`ctx.doc`，仅含 `{ rev, runningCount, standaloneRunningCount, updatedAt }` 计数信号驱动工作流库实时刷新，恒定 `< 120 B`）；启动时从 `ctx.kv('runs')` 重建，停用不落盘。
+- **公共瞬态投影（`durable: false`）**：`runs`（`ctx.sessionDoc`，单会话分片保留全部 `running` + 最新终态最多 `100` 条，`MAX_PROJECTED_RUNS_PER_CONVERSATION = 100`，绝不含独立运行）、`run-badges`（`ctx.doc`，仅计会话绑定的一级 run）与 `runs-signal`（`ctx.doc`，仅含 `{ rev, runningCount, standaloneRunningCount, tone, updatedAt }`，计数信号驱动工作流库实时刷新，`tone` 是入口语义色：有独立运行等待审批为 `warn`，否则运行中为 `accent`，否则 `neutral`，由 `sidebar.item` badge 的 `toneField` 读取；恒定 `< 120 B`）；启动时从 `ctx.kv('runs')` 重建，停用不落盘。
 - **进程内事件与能力提供**：发布 `workflow.updated` 与 `workflow.settled`（`broadcast: false`）；向宿主提供 `helmx.dispatch-tools`（`['subagent', 'SubagentWorkflow']`）、`helmx.planning-orchestration-tools`（含 `workflow_steer`）与 `helmx.search`。
 
 ### 停用与失败语义

@@ -68,6 +68,7 @@ export function registerWorkflowUi(ctx: HelmxPluginContext): void {
     badge: {
       doc: WORKFLOW_RUNS_SIGNAL_DOC,
       countField: 'standaloneRunningCount',
+      toneField: 'tone',
     },
   })
   ctx.ui.screen({

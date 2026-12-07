@@ -3,7 +3,7 @@
  * `contracts.ts` (imports ONLY `@helmx/protocol/browser`, keeping client typechecks free
  * of server-only SDK/TypeBox declarations).
  */
-import type { AgentGateResult } from '@helmx/protocol/browser'
+import type { AgentGateResult, SidebarBadgeTone } from '@helmx/protocol/browser'
 export * from './git-diff/git-diff-types.js'
 
 export const CHANGES_PLUGIN_ID = 'builtin:changes' as const
@@ -123,6 +123,12 @@ export interface WorkflowRunsSignalDocState {
   rev: number
   runningCount: number
   standaloneRunningCount: number
+  /**
+   * 工作流库入口语义色（宿主 `SidebarBadgeTone` 子集，由 `sidebar.item` badge 的 `toneField` 读取）：
+   * 有独立运行等待审批为 `warn`，否则有独立运行在途为 `accent`，否则静息 `neutral`。
+   * 入口必须显式声明语义色——宿主对无语义色的计数徽标缺省按 `warn`（需处理）解释。
+   */
+  tone: Extract<SidebarBadgeTone, 'accent' | 'warn' | 'neutral'>
   updatedAt: number
 }
 

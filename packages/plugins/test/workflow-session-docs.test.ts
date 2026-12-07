@@ -553,7 +553,7 @@ test('增量投影与 100 条滑窗：upsertRun 零 listRuns 磁盘读，超出 
       listRunsCalls += 1
       return initialRuns
     },
-    listConversations: () => [{ id: 1 }],
+    listConversations: () => [makeConversationSummary({ id: 1 })],
   })
 
   projection.sync()
@@ -598,7 +598,7 @@ test('增量投影与 100 条滑窗：upsertRun 零 listRuns 磁盘读，超出 
 
 test('run-badges 上限裁剪：超限优先保留 running/failed 活跃会话并按时间淘汰最早 completed 会话', { timeout: 60_000 }, () => {
   const total = MAX_RUN_BADGE_ENTRIES + 12
-  const conversations = Array.from({ length: total }, (_, idx) => ({ id: idx + 1 }))
+  const conversations = Array.from({ length: total }, (_, idx) => makeConversationSummary({ id: idx + 1 }))
   const runs: WorkflowRunSummary[] = [
     {
       id: 'wf_active_running',
@@ -767,7 +767,7 @@ test('runs 分片节点/进度瘦身与 1.5 MiB 字节预算保护、conversatio
         createdAt: 100 + i,
         updatedAt: 200 + i,
       })),
-    listConversations: () => [{ id: 1 }],
+    listConversations: () => [makeConversationSummary({ id: 1 })],
   })
   budgetProjection.sync()
   assert.ok(capturedShard)
