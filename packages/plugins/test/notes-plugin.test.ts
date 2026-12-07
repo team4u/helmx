@@ -2141,7 +2141,10 @@ test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git histor
   )
 
   const sim = createSimulatedRemoteFabricFactory([
-    { nodeId: 'remote-box', platform: 'linux', online: true },
+    // Why: this simulated node reaches a real host directory through native (unmapped) paths, so it must
+    // report the host's own platform. A native `C:\...` path fed to a "linux" node is not POSIX-shaped and
+    // the same-node overlap check (posix rules) cannot see that `topics` is nested in the vault root.
+    { nodeId: 'remote-box', platform: process.platform === 'win32' ? 'win32' : 'linux', online: true },
     {
       nodeId: 'win-box',
       platform: 'win32',
