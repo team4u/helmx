@@ -320,16 +320,17 @@ export function isChildDocOfBaseTabKey(
 }
 
 /**
- * Whether `target` is an auto-replaceable navigation target (settings centers and
- * multi-doc screen base directory pages) that stays in scoped preview on mobile
- * instead of accumulating pinned tabs, while conversations, multi-doc documents,
- * overview, and single-page views remain protected.
+ * Whether `target` is an auto-replaceable navigation target (agent standby pages,
+ * settings centers, and multi-doc screen base directory pages) that stays in scoped
+ * preview on mobile instead of accumulating pinned tabs, while conversations,
+ * multi-doc documents, overview, and single-page views remain protected.
  */
 export function isAutoReplaceableNavTarget(
   target: ResolvedTarget,
   screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
 ): boolean {
   if (
+    target.kind === 'agent' ||
     target.kind === 'profiles' ||
     target.kind === 'models' ||
     target.kind === 'skills' ||
@@ -1209,70 +1210,150 @@ function finalizeControllerState(
 // Controller Transitions
 // ---------------------------------------------------------------------------
 
-/**
- * Atomically replace an open `agent:<profileId>` standby tab with `c/<conversationId>`
- * and pin it (`preview: false`) when a standby draft commits its first message.
- */
-export function commitWorkspaceStandbyTab(
+function resolveTargetOpenMode(
   state: WorkspaceTabsControllerState,
-  profileId: string,
-  conversationId: number,
+  key: string,
+  target: ResolvedTarget,
   catalog: WorkspaceTabsCatalog,
-  dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>,
-): WorkspaceTabsControllerState {
-  const standbyKey = `agent:${profileId}`
-  const convKey = `c/${conversationId}`
-  const target: ResolvedTarget = { kind: 'conversation', conversationId }
-  const convItem: TabStripItem = {
-    ...buildWorkspaceTabItem(convKey, catalog, true, state.persistedLabels[convKey]),
-    preview: false,
-  }
-
-  const conv = catalog.conversations.find((c) => c.id === conversationId)
+  options?: {
+    mode?: 'preview' | 'pinned'
+    dirtyStandbyTabKeys?: ReadonlySet<string>
+  },
+): {
+  mode: 'preview' | 'pinned'
+  nextBaselines: Record<number, ConversationActivityBaseline>
+  nextSuppressed: ReadonlyArray<string>
+} {
+  let mode: 'preview' | 'pinned' = options?.mode === 'pinned' ? 'pinned' : 'preview'
   const nextBaselines: Record<number, ConversationActivityBaseline> = {
     ...state.conversationBaselines,
-    ...(conv !== undefined
-      ? { [conversationId]: { completionSeq: conv.completionSeq, updatedAt: conv.updatedAt } }
-      : {}),
   }
+  let nextSuppressed =
+    mode === 'pinned' ? state.suppressedAutoPinKeys.filter((k) => k !== key) : state.suppressedAutoPinKeys
+
+  if (target.kind === 'conversation') {
+    const conv = catalog.conversations.find((c) => c.id === target.conversationId)
+    if (conv !== undefined) {
+      const existingBaseline = nextBaselines[conv.id]
+      const suppressed = nextSuppressed.includes(key)
+      if (!suppressed && shouldAutoPinConversation(conv, existingBaseline)) {
+        mode = 'pinned'
+      }
+      if (existingBaseline === undefined) {
+        nextBaselines[conv.id] = {
+          completionSeq: conv.completionSeq,
+          updatedAt: conv.updatedAt,
+        }
+      }
+    }
+    // Navigating explicitly to a different tab then back clears any one-shot close suppression.
+    if (state.strip.activeKey !== '' && state.strip.activeKey !== key && nextSuppressed.includes(key)) {
+      nextSuppressed = nextSuppressed.filter((k) => k !== key)
+    }
+  } else if (target.kind === 'agent' && options?.dirtyStandbyTabKeys?.has(key) === true) {
+    mode = 'pinned'
+  }
+
+  return { mode, nextBaselines, nextSuppressed }
+}
+
+/**
+ * Atomically replace an existing workspace tab (`fromKey`) with `target`:
+ * - `fromKey === toKey`: updates `targetByKey` and activates/promotes in place without deleting the slot;
+ * - `fromKey` open and `toKey` absent: replaces `fromKey` in-place, preserving pinned state when `mode === 'pinned'`,
+ *   target is dirty/auto-pinned, or `fromKey` was pinned in a multi-tab strip;
+ * - both `fromKey` and `toKey` open: closes `fromKey` and activates `toKey` (merging pinned state from `fromKey`);
+ * - `fromKey` absent: falls back to `openTab`.
+ * Never records `fromKey` in `recentlyClosed`.
+ */
+export function replaceWorkspaceTab(
+  state: WorkspaceTabsControllerState,
+  fromKey: string,
+  target: ResolvedTarget,
+  catalog: WorkspaceTabsCatalog,
+  options?: {
+    mode?: 'preview' | 'pinned'
+    dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>
+    dirtyStandbyTabKeys?: ReadonlySet<string>
+  },
+): WorkspaceTabsControllerState {
+  if (isWorkspaceTargetPruned(target, catalog)) {
+    return state
+  }
+
+  const key = targetToWorkspaceTabKey(target, catalog.groupedUi.screens)
+  const item = buildWorkspaceTabItem(
+    key,
+    catalog,
+    true,
+    state.persistedLabels[key],
+    options?.dynamicMetaByKey?.get(key),
+  )
+
+  const { mode, nextBaselines, nextSuppressed: baseSuppressed } = resolveTargetOpenMode(
+    state,
+    key,
+    target,
+    catalog,
+    options,
+  )
+
   const nextTargets: Record<string, ResolvedTarget> = {
     ...state.targetByKey,
-    [convKey]: target,
+    [key]: target,
   }
-  delete nextTargets[standbyKey]
+  let nextSuppressed = baseSuppressed
 
-  const standbyIdx = state.strip.tabs.findIndex((t) => t.key === standbyKey)
-  const existingConvIdx = state.strip.tabs.findIndex((t) => t.key === convKey)
+  const fromIdx = state.strip.tabs.findIndex((t) => t.key === fromKey)
+  const existingToIdx = state.strip.tabs.findIndex((t) => t.key === key)
 
   let nextStrip: TabStripState
-  if (standbyIdx !== -1 && existingConvIdx === -1) {
-    const nextTabs = state.strip.tabs.slice()
-    nextTabs[standbyIdx] = convItem
-    const nextMru = [
-      convKey,
-      ...state.strip.mru.filter((k) => k !== standbyKey && k !== convKey),
-    ]
-    nextStrip = {
-      tabs: nextTabs,
-      activeKey: convKey,
-      mru: nextMru,
+  if (fromKey === key) {
+    nextStrip = openTab(state.strip, item, { mode })
+  } else if (fromIdx !== -1 && existingToIdx === -1) {
+    const fromTab = state.strip.tabs[fromIdx]!
+    const fromWasPinned =
+      state.strip.tabs.length > 1 && fromTab.fixed !== true && fromTab.preview !== true
+    const shouldPin = mode === 'pinned' || item.dirty === true || fromWasPinned
+    const replacementItem: TabStripItem = {
+      ...item,
+      preview: !shouldPin,
     }
-  } else if (standbyIdx !== -1 && existingConvIdx !== -1) {
-    const withoutStandby = closeTab(state.strip, standbyKey)
-    nextStrip = openTab(withoutStandby, convItem, { mode: 'pinned' })
+    nextStrip = replaceTabAtIndexInPlace(state.strip, fromIdx, replacementItem)
+    delete nextTargets[fromKey]
+    nextSuppressed = nextSuppressed.filter((k) => k !== fromKey)
+  } else if (fromIdx !== -1 && existingToIdx !== -1) {
+    const fromTab = state.strip.tabs[fromIdx]!
+    const fromWasPinned =
+      state.strip.tabs.length > 1 && fromTab.fixed !== true && fromTab.preview !== true
+    const effectiveMode: 'preview' | 'pinned' =
+      mode === 'pinned' || fromWasPinned ? 'pinned' : 'preview'
+    const withoutFrom = closeTab(state.strip, fromKey)
+    nextStrip = openTab(withoutFrom, item, { mode: effectiveMode })
+    delete nextTargets[fromKey]
+    nextSuppressed = nextSuppressed.filter((k) => k !== fromKey)
   } else {
-    nextStrip = openTab(state.strip, convItem, { mode: 'pinned' })
+    nextStrip = openTab(state.strip, item, { mode })
   }
 
-  const refreshedStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels, dynamicMetaByKey)
+  if (mode === 'pinned') {
+    nextSuppressed = nextSuppressed.filter((k) => k !== key)
+  }
+
+  const refreshedStrip = refreshAllTabMetadata(
+    nextStrip,
+    catalog,
+    state.persistedLabels,
+    options?.dynamicMetaByKey,
+  )
   return finalizeControllerState(
     state,
     refreshedStrip,
     nextTargets,
     state.persistedLabels,
     nextBaselines,
-    state.suppressedAutoPinKeys.filter((k) => k !== convKey),
-    state.recentlyClosed.filter((entry) => entry.key !== convKey),
+    nextSuppressed,
+    state.recentlyClosed.filter((entry) => entry.key !== key),
     catalogHasFallbackProfile(catalog),
   )
 }
@@ -1441,11 +1522,14 @@ function insertTabAfterActiveWithoutReplacingPreview(
  * - opens new targets in `'preview'` mode by default (reusing any clean italic preview slot);
  * - replaces an unpinned multi-doc base directory tab (`screen:P/S`) in-place when navigating
  *   into a child document (`screen:P/S?...`) of the same screen, regardless of preview/pinned mode;
+ * - replaces a clean sole or clean unpinned preview standby tab (`agent:*`) in-place when opening
+ *   a new target, preventing orphan "New Topic" tabs while protecting standby tabs with unsent drafts;
  * - when `scopedPreview` is true (mobile auto-replaceable nav targets), replaces only clean
- *   unpinned tabs in the same replaceable family (`settings:*` <-> `settings:*`, multi-doc base
- *   <-> multi-doc base) without disturbing working tabs;
- * - auto-pins conversations that are actively `working` or `blocked` (`pendingAskCount > 0`);
- * - atomically replaces `agent:<profileId>` with `c/<id>` (pinned) on standby first-message commit;
+ *   unpinned tabs in the same replaceable family (`agent:*`, `settings:*`, multi-doc base)
+ *   without disturbing working tabs;
+ * - auto-pins conversations that are actively `working` or `blocked` (`pendingAskCount > 0`) and
+ *   standby tabs carrying unsent drafts;
+ * - atomically replaces `options.replaceTabKey` via `replaceWorkspaceTab` on explicit slot replacement;
  * - updates remembered `sp.*` params / draft env / center drawer coordinates in `targetByKey`.
  */
 export function syncWorkspacePrimaryTarget(
@@ -1453,24 +1537,25 @@ export function syncWorkspacePrimaryTarget(
   target: ResolvedTarget,
   catalog: WorkspaceTabsCatalog,
   options?: {
-    committedFromStandbyProfileId?: string
+    replaceTabKey?: string
     mode?: 'preview' | 'pinned'
     scopedPreview?: boolean
     dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>
+    dirtyStandbyTabKeys?: ReadonlySet<string>
   },
 ): WorkspaceTabsControllerState {
   if (isWorkspaceTargetPruned(target, catalog)) {
     return state
   }
 
-  if (target.kind === 'conversation' && options?.committedFromStandbyProfileId !== undefined) {
-    return commitWorkspaceStandbyTab(
-      state,
-      options.committedFromStandbyProfileId,
-      target.conversationId,
-      catalog,
-      options.dynamicMetaByKey,
-    )
+  if (options?.replaceTabKey !== undefined) {
+    return replaceWorkspaceTab(state, options.replaceTabKey, target, catalog, {
+      ...(options.mode !== undefined ? { mode: options.mode } : {}),
+      ...(options.dynamicMetaByKey !== undefined ? { dynamicMetaByKey: options.dynamicMetaByKey } : {}),
+      ...(options.dirtyStandbyTabKeys !== undefined
+        ? { dirtyStandbyTabKeys: options.dirtyStandbyTabKeys }
+        : {}),
+    })
   }
 
   const key = targetToWorkspaceTabKey(target, catalog.groupedUi.screens)
@@ -1482,67 +1567,64 @@ export function syncWorkspacePrimaryTarget(
     options?.dynamicMetaByKey?.get(key),
   )
 
-  let mode: 'preview' | 'pinned' = options?.mode === 'pinned' ? 'pinned' : 'preview'
-  const nextBaselines: Record<number, ConversationActivityBaseline> = {
-    ...state.conversationBaselines,
-  }
-  let nextSuppressed =
-    mode === 'pinned' ? state.suppressedAutoPinKeys.filter((k) => k !== key) : state.suppressedAutoPinKeys
-
-  if (target.kind === 'conversation') {
-    const conv = catalog.conversations.find((c) => c.id === target.conversationId)
-    if (conv !== undefined) {
-      const existingBaseline = nextBaselines[conv.id]
-      const suppressed = nextSuppressed.includes(key)
-      if (!suppressed && shouldAutoPinConversation(conv, existingBaseline)) {
-        mode = 'pinned'
-      }
-      if (existingBaseline === undefined) {
-        nextBaselines[conv.id] = {
-          completionSeq: conv.completionSeq,
-          updatedAt: conv.updatedAt,
-        }
-      }
-    }
-    // Navigating explicitly to a different tab then back clears any one-shot close suppression.
-    if (state.strip.activeKey !== '' && state.strip.activeKey !== key && nextSuppressed.includes(key)) {
-      nextSuppressed = nextSuppressed.filter((k) => k !== key)
-    }
-  }
+  const { mode, nextBaselines, nextSuppressed: baseSuppressed } = resolveTargetOpenMode(
+    state,
+    key,
+    target,
+    catalog,
+    options,
+  )
+  let nextSuppressed = baseSuppressed
 
   let nextStrip: TabStripState
   let replacedKey: string | null = null
 
   const activeIdx = state.strip.tabs.findIndex((t) => t.key === state.strip.activeKey)
   const activeTab = activeIdx !== -1 ? state.strip.tabs[activeIdx] : undefined
+  const existingTargetIdx = state.strip.tabs.findIndex((t) => t.key === key)
   const replacingBaseDirectory =
     activeTab !== undefined &&
     activeTab.fixed !== true &&
     activeTab.preview === true &&
     activeTab.dirty !== true &&
     isChildDocOfBaseTabKey(key, activeTab.key, catalog.groupedUi.screens)
+  const replacingCleanStandby =
+    existingTargetIdx === -1 &&
+    activeTab !== undefined &&
+    activeTab.key.startsWith('agent:') &&
+    activeTab.key !== key &&
+    activeTab.dirty !== true &&
+    !(options?.dirtyStandbyTabKeys?.has(activeTab.key) ?? false) &&
+    (state.strip.tabs.length === 1 || (activeTab.fixed !== true && activeTab.preview === true))
 
-  if (replacingBaseDirectory) {
-    replacedKey = activeTab.key
-    const existingChildIdx = state.strip.tabs.findIndex((t) => t.key === key)
-    if (existingChildIdx === -1) {
-      const nextChild: TabStripItem = {
+  if (replacingBaseDirectory || replacingCleanStandby) {
+    replacedKey = activeTab!.key
+    if (existingTargetIdx === -1) {
+      const nextItem: TabStripItem = {
         ...item,
         preview: mode === 'preview' && item.dirty !== true,
       }
-      nextStrip = replaceTabAtIndexInPlace(state.strip, activeIdx, nextChild)
+      nextStrip = replaceTabAtIndexInPlace(state.strip, activeIdx, nextItem)
     } else {
-      const withoutBase = closeTab(state.strip, activeTab.key)
-      nextStrip = openTab(withoutBase, item, { mode })
+      const withoutPlaceholder = closeTab(state.strip, activeTab!.key)
+      nextStrip = openTab(withoutPlaceholder, item, { mode })
     }
   } else if (options?.scopedPreview === true && mode === 'preview') {
-    const existingIdx = state.strip.tabs.findIndex((t) => t.key === key)
-    if (existingIdx !== -1) {
+    if (existingTargetIdx !== -1) {
       nextStrip = openTab(state.strip, item, { mode: 'preview' })
     } else {
       const newPreviewItem: TabStripItem = { ...item, preview: item.dirty !== true }
       let familyReplaceIdx = -1
-      if (isSettingsTabKey(key)) {
+      if (key.startsWith('agent:')) {
+        familyReplaceIdx = state.strip.tabs.findIndex(
+          (t) =>
+            t.fixed !== true &&
+            t.preview === true &&
+            t.dirty !== true &&
+            !(options?.dirtyStandbyTabKeys?.has(t.key) ?? false) &&
+            t.key.startsWith('agent:'),
+        )
+      } else if (isSettingsTabKey(key)) {
         familyReplaceIdx = state.strip.tabs.findIndex(
           (t) => t.fixed !== true && t.preview === true && t.dirty !== true && isSettingsTabKey(t.key),
         )

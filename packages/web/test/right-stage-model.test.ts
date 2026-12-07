@@ -10,7 +10,6 @@ import {
   closeOtherRightStageTabs,
   closeRightStageTab,
   closeRightStageTabsToRight,
-  commitRightStageStandbyTab,
   collectRightStageConversationIds,
   computeRightStageKeptAliveKeys,
   DEFAULT_WORKBENCH_TAB,
@@ -32,6 +31,7 @@ import {
   removeConversationFromRightStage,
   replaceActiveRightWorkbenchTab,
   replaceRightFrameParams,
+  replaceRightStageTab,
   resolveRightWorkbenchConversationId,
   rightStageActiveAsResolvedTarget,
   rightStageFrameAsResolvedTarget,
@@ -417,8 +417,8 @@ test('right-stage-model 历史策略（shouldPushRightStageFrameHistory）与会
   assert.deepEqual(prunedPlugins.tabs.map(rightStageFrameKey), ['wb:primary:artifacts'])
 })
 
-test('commitRightStageStandbyTab 就地替换 a:<profileId> 为 c:<conversationId>、清理 preview 并在已打开或缺失时保持单页签', TIMEOUT, () => {
-  // 1. Just standby tab open -> replaces in place at exact same index
+test('replaceRightStageTab 就地替换标签、按 mode 迁移或清理 previewKey、支持自反更新与已存在去重', TIMEOUT, () => {
+  // 1. Replace preview standby tab with pinned conversation commit -> replaces in place & clears previewKey
   const baseStage = openRightStageTab(
     openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 1, tab: 'files' }),
     { kind: 'agent', profileId: 'notes' },
@@ -428,26 +428,59 @@ test('commitRightStageStandbyTab 就地替换 a:<profileId> 为 c:<conversationI
   const activated = activateRightStageTab(withTrailing, 'a:notes')
   assert.equal(activated.previewKey, 'a:notes')
 
-  const committed = commitRightStageStandbyTab(activated, 'notes', 99)
+  const committed = replaceRightStageTab(
+    activated,
+    'a:notes',
+    { kind: 'conversation', conversationId: 99 },
+    { mode: 'pinned' },
+  )
   assert.deepEqual(
     committed.tabs.map(rightStageFrameKey),
     ['wb:1:files', 'c:99', 'overview'],
     'replaces a:notes in place at index 1 without creating duplicate tab',
   )
   assert.equal(committed.activeKey, 'c:99')
-  assert.equal(committed.previewKey, undefined, 'clears previewKey when standby tab was preview')
+  assert.equal(committed.previewKey, undefined, 'clears previewKey when mode is pinned')
   assert.equal(committed.mru[0], 'c:99')
   assert.equal(committed.mru.includes('a:notes'), false)
 
-  // 2. Conversation tab already open elsewhere alongside standby tab -> closes a:notes and activates c:99
-  let bothOpen = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'conversation', conversationId: 99 })
-  bothOpen = openRightStageTab(bothOpen, { kind: 'agent', profileId: 'notes' })
-  const deduped = commitRightStageStandbyTab(bothOpen, 'notes', 99)
+  // 2. Replace preview standby tab with another standby profile without forcing pinned -> migrates previewKey
+  const switched = replaceRightStageTab(activated, 'a:notes', { kind: 'agent', profileId: 'coder' })
+  assert.deepEqual(switched.tabs.map(rightStageFrameKey), ['wb:1:files', 'a:coder', 'overview'])
+  assert.equal(switched.activeKey, 'a:coder')
+  assert.equal(switched.previewKey, 'a:coder', 'migrates previewKey to replacement key when not forcing pinned')
+
+  // 3. Reflexive replacement (fromKey === nextKey) updates params in place without reordering or losing previewKey
+  const envUpdated = replaceRightStageTab(switched, 'a:coder', {
+    kind: 'agent',
+    profileId: 'coder',
+    nodeId: 'remote-1',
+    cwd: '/srv',
+  })
+  assert.deepEqual(envUpdated.tabs.map(rightStageFrameKey), ['wb:1:files', 'a:coder', 'overview'])
+  assert.equal(envUpdated.previewKey, 'a:coder')
+  assert.deepEqual(envUpdated.tabs[1], {
+    kind: 'agent',
+    profileId: 'coder',
+    nodeId: 'remote-1',
+    cwd: '/srv',
+  })
+
+  // 4. Target already open elsewhere alongside source tab -> closes source and activates target (merging pinned)
+  let bothOpen = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'conversation', conversationId: 99 }, { mode: 'preview' })
+  bothOpen = openRightStageTab(bothOpen, { kind: 'agent', profileId: 'notes' }, { mode: 'pinned' })
+  const deduped = replaceRightStageTab(bothOpen, 'a:notes', { kind: 'conversation', conversationId: 99 })
   assert.deepEqual(deduped.tabs.map(rightStageFrameKey), ['c:99'])
   assert.equal(deduped.activeKey, 'c:99')
+  assert.equal(deduped.previewKey, undefined, 'pinned source promotes existing preview target to pinned')
 
-  // 3. Standby tab absent -> opens/pins conversation tab normally
-  const fallback = commitRightStageStandbyTab(EMPTY_RIGHT_STAGE, 'notes', 42)
+  // 5. Source tab absent -> opens target normally
+  const fallback = replaceRightStageTab(
+    EMPTY_RIGHT_STAGE,
+    'a:notes',
+    { kind: 'conversation', conversationId: 42 },
+    { mode: 'pinned' },
+  )
   assert.deepEqual(fallback.tabs.map(rightStageFrameKey), ['c:42'])
   assert.equal(fallback.activeKey, 'c:42')
 })

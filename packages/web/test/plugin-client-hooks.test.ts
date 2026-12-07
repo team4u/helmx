@@ -432,7 +432,7 @@ test('createPluginClientHostPort.openAgentStandby：分屏/窄屏退化、幂等
     )
     storeSplitNav.actions.openTarget(
       { kind: 'conversation', conversationId: 99 },
-      { split: true, history: 'replace', committedFromStandbyProfileId: 'notes' },
+      { split: true, history: 'replace', tabMode: 'pinned', replaceTarget: { kind: 'agent', profileId: 'notes' } },
     )
     assert.deepEqual(
       storeSplitNav.getRightStage().tabs.map(rightStageFrameKey),

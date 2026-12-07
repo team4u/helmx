@@ -109,8 +109,9 @@ export function useStandbySend(input: {
           { kind: 'conversation', conversationId },
           {
             history: 'replace',
+            tabMode: 'pinned',
             ...(isSplit ? { split: true } : {}),
-            committedFromStandbyProfileId: profileId,
+            replaceTarget: { kind: 'agent', profileId },
           },
         )
       },

@@ -6,8 +6,9 @@
  */
 import { useCallback } from 'react'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
-import { useStoreActions } from '../../lib/store-context.js'
+import { useLocationTargets, useStoreActions } from '../../lib/store-context.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
+import { isSameResolvedTarget } from '../../lib/types.js'
 import { openStandbyWithFocus } from '../standby-focus.js'
 import {
   resetEnvStandbyDraft,
@@ -36,6 +37,7 @@ export function useStandbyProfileNavigation(input: {
 }): StandbyProfileNavigation {
   const { draftKey, draft, panel, profileId, isSplit, pushNotice, t } = input
   const { openTarget } = useStoreActions()
+  const { primaryTarget } = useLocationTargets()
 
   const resetEnvToDefault = useCallback((): void => {
     if (draft.sending || draft.conversationId !== undefined) return
@@ -63,7 +65,10 @@ export function useStandbyProfileNavigation(input: {
         return
       }
       if (draft.sending || draft.conversationId !== undefined) return
-      const toKey = standbyDraftKey({ panel, profileId: nextProfileId })
+      const nextTarget = { kind: 'agent' as const, profileId: nextProfileId }
+      const duplicatesPrimary = Boolean(isSplit && isSameResolvedTarget(nextTarget, primaryTarget))
+      const targetPanel: 'primary' | 'split' = duplicatesPrimary ? 'primary' : panel
+      const toKey = standbyDraftKey({ panel: targetPanel, profileId: nextProfileId })
       const result = transferStandbyDraftOnProfileSwitch(draftKey, toKey)
       if (result === 'target-occupied') {
         pushNotice({
@@ -73,15 +78,28 @@ export function useStandbyProfileNavigation(input: {
           body: t('composer.standby.switchProfileTargetOccupiedBody'),
         })
       }
-      openStandbyWithFocus({ panel, profileId: nextProfileId }, () => {
+      const shouldReplace = result !== 'target-occupied'
+      openStandbyWithFocus({ panel: targetPanel, profileId: nextProfileId }, () => {
         closePicker?.()
-        openTarget(
-          { kind: 'agent', profileId: nextProfileId },
-          { history: 'replace', ...(isSplit ? { split: true } : {}) },
-        )
+        openTarget(nextTarget, {
+          history: 'replace',
+          ...(isSplit ? { split: true } : {}),
+          ...(shouldReplace ? { replaceTarget: { kind: 'agent', profileId } } : {}),
+        })
       })
     },
-    [draft.sending, draft.conversationId, draftKey, isSplit, openTarget, panel, profileId, pushNotice, t],
+    [
+      draft.sending,
+      draft.conversationId,
+      draftKey,
+      isSplit,
+      openTarget,
+      panel,
+      primaryTarget,
+      profileId,
+      pushNotice,
+      t,
+    ],
   )
 
   return { resetEnvToDefault, switchProfile }

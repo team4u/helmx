@@ -20,6 +20,7 @@ import { act } from 'react'
 import type { ConversationSummary, PluginSummary, Profile } from '@helmx/protocol/browser'
 import { buildRightStageTabStripItems, resolveRightFrameIcon } from '../src/conversation/right-stage-view-model.js'
 import { clearComposerDirty, setComposerDirty } from '../src/conversation/composer-dirty.js'
+import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/standby-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import type { RememberedTabRightStage } from '../src/lib/right-stage-model.js'
 import { groupUiContributions, type HelmxStoreValue, type ResolvedTarget } from '../src/lib/types.js'
@@ -33,8 +34,8 @@ import {
   applyWorkspaceTabDynamicMeta,
   buildWorkspaceTabItem,
   closeWorkspaceTabSet,
-  commitWorkspaceStandbyTab,
   createEmptyWorkspaceTabsState,
+  isAutoReplaceableNavTarget,
   isPersistableWorkspaceTabKey,
   parseScreenTabKey,
   parseWorkspaceTabKeyToTarget,
@@ -42,6 +43,7 @@ import {
   reconcileWorkspaceTabsCatalog,
   rekeyPreCatalogScreenTabs,
   reopenLastClosedWorkspaceTab,
+  replaceWorkspaceTab,
   resolveConversationTabStatus,
   resolvePrimaryNewTopicProfileId,
   resolveWorkspaceTabTarget,
@@ -165,6 +167,7 @@ function makeCatalog(overrides: Partial<WorkspaceTabsCatalog> = {}): WorkspaceTa
 afterEach(() => {
   globalThis.fetch = originalFetch
   clearWindowUiStateStorage()
+  resetStandbyDrafts()
 }, { timeout: 60_000 })
 
 describe('workspace-tabs-model (pure controller)', () => {
@@ -302,7 +305,9 @@ describe('workspace-tabs-model (pure controller)', () => {
         makeConv(99, { title: 'Fresh Thread', status: 'working', completionSeq: 0, updatedAt: 999 }),
       ],
     })
-    state = commitWorkspaceStandbyTab(state, 'assistant', 99, withCommittedConv)
+    state = replaceWorkspaceTab(state, 'agent:assistant', { kind: 'conversation', conversationId: 99 }, withCommittedConv, {
+      mode: 'pinned',
+    })
     assert.deepEqual(
       state.strip.tabs.map((t) => [t.key, t.preview, t.label]),
       [
@@ -714,13 +719,34 @@ describe('workspace-tabs-model (pure controller)', () => {
       'fixed sole standby tab is protected from close',
     )
 
-    const withSecondTab = syncWorkspacePrimaryTarget(
+    // Clean sole standby tab is replaced in-place by opening a conversation (no orphan "New Topic")
+    const replacedByConv = syncWorkspacePrimaryTarget(
       standbyOnly,
       { kind: 'conversation', conversationId: 1 },
       afterPluginDisable,
     )
-    assert.equal(withSecondTab.strip.tabs.length, 2)
+    assert.deepEqual(replacedByConv.strip.tabs.map((t) => t.key), ['c/1'])
+    assert.equal(replacedByConv.strip.tabs[0]!.fixed, false)
+
+    // Clean sole standby tab is also replaced in-place by another standby profile (no orphan)
+    const replacedByProfile = syncWorkspacePrimaryTarget(
+      standbyOnly,
+      { kind: 'agent', profileId: 'coder' },
+      afterPluginDisable,
+    )
+    assert.deepEqual(replacedByProfile.strip.tabs.map((t) => t.key), ['agent:coder'])
+    assert.equal(replacedByProfile.strip.tabs[0]!.fixed, true)
+
+    // Dirty sole standby tab (carrying unsent draft) stays open and relaxes fixed -> false when a 2nd tab opens
+    const withSecondTab = syncWorkspacePrimaryTarget(
+      standbyOnly,
+      { kind: 'conversation', conversationId: 1 },
+      afterPluginDisable,
+      { dirtyStandbyTabKeys: new Set(['agent:assistant']) },
+    )
+    assert.deepEqual(withSecondTab.strip.tabs.map((t) => t.key), ['agent:assistant', 'c/1'])
     assert.equal(withSecondTab.strip.tabs[0]!.fixed, false)
+    assert.equal(withSecondTab.strip.tabs[0]!.preview, false)
     assert.equal(withSecondTab.strip.tabs[1]!.fixed, false)
 
     const backToSoleStandby = closeWorkspaceTabSet(withSecondTab, new Set(['c/1']), afterPluginDisable)
@@ -1149,7 +1175,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         store.updateLive((s) => ({ ...s, conversations: [...s.conversations, conv99] }))
         store.actions.openTarget(
           { kind: 'conversation', conversationId: 99 },
-          { history: 'replace', committedFromStandbyProfileId: 'assistant' },
+          { history: 'replace', tabMode: 'pinned', replaceTarget: { kind: 'agent', profileId: 'assistant' } },
         )
       })
       assert.ok(host.querySelector('[data-tab-key="agent:assistant"]') === null, 'standby tab replaced')
@@ -2167,7 +2193,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     // First send commits conversation #9 BEFORE SSE delivers it in `conversations`.
     store.actions.openTarget(
       { kind: 'conversation', conversationId: 9 },
-      { history: 'replace', committedFromStandbyProfileId: 'assistant' },
+      { history: 'replace', tabMode: 'pinned', replaceTarget: { kind: 'agent', profileId: 'assistant' } },
     )
     assert.deepEqual(
       store.getPrimaryTarget(),
@@ -2983,6 +3009,188 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       act(() => root.unmount())
       host.remove()
       store.dispose()
+    }
+  })
+
+  test('replaceWorkspaceTab invariants: reflexive target update, preview/pinned preservation, dedupe merge, and never pollutes recentlyClosed', { timeout: 60_000 }, () => {
+    const notesScreen = {
+      pluginId: 'builtin:notes',
+      surface: 'screen' as const,
+      spec: {
+        id: 'library',
+        label: 'Notes',
+        workspaceTabs: { keyParams: ['path'], requiredKeyParams: ['path'], titleParam: 'path' },
+      },
+    }
+    const catalog = makeCatalog({
+      conversations: [makeConv(1, { title: 'Pinned Conv', status: 'idle' })],
+      plugins: [{ id: 'builtin:notes', enabled: true, status: 'active' } as PluginSummary],
+      groupedUi: { screens: [notesScreen], sidebarItems: [] },
+    })
+
+    // 1. Multi-tab preview slot replaced with clean target stays preview
+    let state = syncWorkspacePrimaryTarget(createEmptyWorkspaceTabsState(), { kind: 'conversation', conversationId: 1 }, catalog, { mode: 'pinned' })
+    state = syncWorkspacePrimaryTarget(state, { kind: 'agent', profileId: 'assistant' }, catalog)
+    assert.deepEqual(state.strip.tabs.map((t) => [t.key, t.preview]), [['c/1', false], ['agent:assistant', true]])
+
+    state = replaceWorkspaceTab(state, 'agent:assistant', { kind: 'agent', profileId: 'coder' }, catalog)
+    assert.deepEqual(
+      state.strip.tabs.map((t) => [t.key, t.preview]),
+      [['c/1', false], ['agent:coder', true]],
+      'replacing clean preview standby keeps preview: true',
+    )
+
+    // 2. Reflexive replacement (fromKey === toKey) updates targetByKey params without deleting the entry
+    state = replaceWorkspaceTab(state, 'agent:coder', { kind: 'agent', profileId: 'coder', nodeId: 'remote-1', cwd: '/srv' }, catalog)
+    assert.deepEqual(state.targetByKey['agent:coder'], { kind: 'agent', profileId: 'coder', nodeId: 'remote-1', cwd: '/srv' })
+
+    // 3. Pinned slot replaced with another target preserves pinned state and never enters recentlyClosed
+    state = syncWorkspacePrimaryTarget(
+      state,
+      { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'old.md' } },
+      catalog,
+      { mode: 'pinned' },
+    )
+    const renamed = replaceWorkspaceTab(
+      state,
+      'screen:builtin:notes/library?path=old.md',
+      { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'new.md' } },
+      catalog,
+    )
+    assert.equal(renamed.strip.tabs.some((t) => t.key === 'screen:builtin:notes/library?path=old.md'), false)
+    const newDocTab = renamed.strip.tabs.find((t) => t.key === 'screen:builtin:notes/library?path=new.md')
+    assert.equal(newDocTab?.preview, false, 'inherits pinned state from replaced pinned tab')
+    assert.equal(
+      renamed.recentlyClosed.some((entry) => entry.key === 'screen:builtin:notes/library?path=old.md'),
+      false,
+      'in-place identity replacement must never push replaced key into recentlyClosed',
+    )
+
+    // 4. Target already open as preview while source is pinned -> closes source and promotes target to pinned
+    let mix = syncWorkspacePrimaryTarget(createEmptyWorkspaceTabsState(), { kind: 'conversation', conversationId: 1 }, catalog, { mode: 'pinned' })
+    mix = syncWorkspacePrimaryTarget(mix, { kind: 'agent', profileId: 'assistant' }, catalog, { mode: 'pinned' })
+    mix = syncWorkspacePrimaryTarget(mix, { kind: 'agent', profileId: 'coder' }, catalog)
+    assert.deepEqual(mix.strip.tabs.map((t) => [t.key, t.preview]), [['c/1', false], ['agent:assistant', false], ['agent:coder', true]])
+    const merged = replaceWorkspaceTab(mix, 'agent:assistant', { kind: 'agent', profileId: 'coder' }, catalog)
+    assert.deepEqual(merged.strip.tabs.map((t) => [t.key, t.preview]), [['c/1', false], ['agent:coder', false]])
+    assert.equal(merged.strip.activeKey, 'agent:coder')
+  })
+
+  test('standby draft auto-pin, sole standby clean replacement vs dirty protection, right-stage migration, and narrow mobile scoped preview', { timeout: 60_000 }, () => {
+    const origMatchMedia = window.matchMedia
+    let narrowViewport = false
+    window.matchMedia = ((query: string): MediaQueryList => ({
+      matches: query.includes('max-width') ? narrowViewport : !narrowViewport,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }) as unknown as MediaQueryList) as typeof window.matchMedia
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'agent', profileId: 'assistant' },
+      conversations: [makeConv(1, { title: 'Existing Conv', status: 'idle' }), makeConv(2, { title: 'Second Conv', status: 'idle' })],
+      profiles: DEFAULT_PROFILES,
+    })
+    try {
+      assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map((t) => t.key), ['agent:assistant'])
+
+      // Attach companion right stage to agent:assistant and replace via replaceTarget -> migrates right stage!
+      store.actions.openRightConversation(2)
+      assert.equal(store.getRightStage().tabs.length, 1)
+      store.actions.openTarget(
+        { kind: 'agent', profileId: 'coder' },
+        { history: 'replace', replaceTarget: { kind: 'agent', profileId: 'assistant' } },
+      )
+      assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map((t) => t.key), ['agent:coder'])
+      assert.equal(store.getRightStage().tabs.length, 1, 'companion right stage migrates to replacement standby tab')
+
+      // Navigating from clean sole agent:coder to existing c/1 (even pinned!) replaces agent:coder with zero orphan
+      store.actions.openTarget({ kind: 'conversation', conversationId: 1 }, { tabMode: 'pinned' })
+      assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map((t) => t.key), ['c/1'])
+
+      // Multi-tab clean preview standby -> typing standby draft immediately auto-pins via subscribeStandbyDrafts
+      store.actions.openTarget({ kind: 'agent', profileId: 'assistant' })
+      assert.deepEqual(
+        store.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
+        [['c/1', false], ['agent:assistant', true]],
+      )
+      updateStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }), { text: 'unsent draft' })
+      assert.deepEqual(
+        store.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
+        [['c/1', false], ['agent:assistant', false]],
+        'typing standby draft auto-pins agent:assistant preview tab',
+      )
+
+      // Navigating to c/2 keeps dirty pinned agent:assistant intact
+      store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
+      assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map((t) => t.key), ['c/1', 'agent:assistant', 'c/2'])
+      store.dispose()
+
+      // 2. Sole standby carrying a draft (or partial-send conversationId anchor) is NEVER wiped when clicking c/1
+      resetStandbyDrafts()
+      const dirtySoleStore = makeTestStore({
+        locale: 'en',
+        primaryTarget: { kind: 'agent', profileId: 'assistant' },
+        conversations: [makeConv(1, { title: 'Existing Conv', status: 'idle' })],
+        profiles: DEFAULT_PROFILES,
+      })
+      updateStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }), {
+        text: '',
+        conversationId: 77,
+      })
+      dirtySoleStore.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+      assert.deepEqual(
+        dirtySoleStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.fixed, t.preview]),
+        [['agent:assistant', false, false], ['c/1', false, true]],
+        'dirty sole standby tab is protected and relaxes to pinned when opening c/1',
+      )
+      dirtySoleStore.dispose()
+
+      // 3. Narrow mobile (<= 860px): agent:* is auto-replaceable; clean standby replaces in-place without accumulating,
+      //    while dirty standby stays pinned in [N]
+      resetStandbyDrafts()
+      assert.equal(isAutoReplaceableNavTarget({ kind: 'agent', profileId: 'assistant' }), true)
+      narrowViewport = true
+      const mobileStore = makeTestStore({
+        locale: 'en',
+        primaryTarget: { kind: 'conversation', conversationId: 1 },
+        conversations: [makeConv(1, { title: 'Mobile Conv', status: 'idle' }), makeConv(2, { title: 'Mobile Conv 2', status: 'idle' })],
+        profiles: DEFAULT_PROFILES,
+      })
+      mobileStore.actions.openTarget({ kind: 'agent', profileId: 'assistant' })
+      assert.deepEqual(
+        mobileStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
+        [['c/1', false], ['agent:assistant', true]],
+        'mobile clean standby opens as scoped preview',
+      )
+      // Switching to another standby profile replaces clean preview standby in-place (no buildup in [N])
+      mobileStore.actions.openTarget({ kind: 'agent', profileId: 'coder' })
+      assert.deepEqual(
+        mobileStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
+        [['c/1', false], ['agent:coder', true]],
+      )
+      // Adding a draft to agent:coder pins it; switching back to c/1 then opening agent:assistant keeps both
+      updateStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'coder' }), { text: 'mobile draft' })
+      assert.equal(mobileStore.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'agent:coder')?.preview, false)
+      mobileStore.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+      mobileStore.actions.openTarget({ kind: 'agent', profileId: 'assistant' })
+      assert.deepEqual(
+        mobileStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
+        [['c/1', false], ['agent:assistant', true], ['agent:coder', false]],
+      )
+      // Opening c/2 (pinned on mobile) from clean active preview agent:assistant replaces agent:assistant in-place
+      mobileStore.actions.openTarget({ kind: 'conversation', conversationId: 2 })
+      assert.deepEqual(
+        mobileStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
+        [['c/1', false], ['c/2', false], ['agent:coder', false]],
+      )
+      mobileStore.dispose()
+    } finally {
+      window.matchMedia = origMatchMedia
     }
   })
 })

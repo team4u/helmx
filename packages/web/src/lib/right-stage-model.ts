@@ -475,47 +475,81 @@ export function replaceActiveRightWorkbenchTab(
 }
 
 /**
- * Atomically replace an open `a:<profileId>` standby tab with `c:<conversationId>`
- * and pin it (`previewKey` cleared if pointing at the standby tab) when a right-stage
- * standby draft commits its first message.
+ * Atomically replace an existing right-stage tab (`fromKey`) with `frame`:
+ * - `fromKey === nextKey`: updates frame metadata in place (preserving position, MRU, and `previewKey` unless `mode === 'pinned'`);
+ * - `fromKey` open and `nextKey` not open: replaces `fromKey` in-place, migrating `previewKey` to `nextKey` unless `opts?.mode === 'pinned'` (which pins and clears `previewKey`);
+ * - both `fromKey` and `nextKey` open: closes `fromKey` and focuses/updates `nextKey` (promoting to pinned if `opts?.mode === 'pinned'` or if `fromKey` was pinned);
+ * - `fromKey` absent: falls back to `openRightStageTab(stage, frame, opts)`.
  */
-export function commitRightStageStandbyTab(
+export function replaceRightStageTab(
   stage: RightStageState,
-  profileId: string,
-  conversationId: number,
+  fromKey: string,
+  frame: RightStageFrame,
+  opts?: { mode?: RightStageTabMode },
 ): RightStageState {
-  const convFrame: RightStageFrame = { kind: 'conversation', conversationId }
-  const convKey = rightStageFrameKey(convFrame)
-  const standbyKey = rightStageFrameKey({ kind: 'agent', profileId })
-  const standbyIdx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === standbyKey)
-  const existingConvIdx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === convKey)
+  const normalized = normalizeRightStageFrame(frame)
+  const nextKey = rightStageFrameKey(normalized)
+  const fromIdx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === fromKey)
 
-  if (standbyIdx !== -1 && existingConvIdx === -1) {
+  if (fromKey === nextKey) {
+    if (fromIdx === -1) {
+      return openRightStageTab(stage, normalized, opts)
+    }
+    const existing = stage.tabs[fromIdx]!
+    const nextPreviewKey =
+      stage.previewKey === fromKey && opts?.mode === 'pinned' ? undefined : stage.previewKey
     const nextTabs = stage.tabs.slice()
-    nextTabs[standbyIdx] = convFrame
-    const nextMru = touchMru(
-      stage.mru.map((k) => (k === standbyKey ? convKey : k)),
-      nextTabs,
-      convKey,
-    )
-    const nextPreviewKey = stage.previewKey === standbyKey ? undefined : stage.previewKey
+    nextTabs[fromIdx] = normalized
+    const nextMru = touchMru(stage.mru, nextTabs, nextKey)
+    if (
+      isSameRightStageFrame(existing, normalized) &&
+      stage.activeKey === nextKey &&
+      stage.previewKey === nextPreviewKey &&
+      stringArraysEqual(stage.mru, nextMru)
+    ) {
+      return stage
+    }
     return {
       tabs: nextTabs,
-      activeKey: convKey,
+      activeKey: nextKey,
       mru: nextMru,
       ...(nextPreviewKey !== undefined ? { previewKey: nextPreviewKey } : {}),
     }
   }
 
-  if (standbyIdx !== -1 && existingConvIdx !== -1) {
-    const withoutStandby = closeRightStageTab(stage, standbyKey)
-    const existingConv =
-      withoutStandby.tabs.find((t) => rightStageFrameKey(t) === convKey) ?? convFrame
-    return openRightStageTab(withoutStandby, existingConv, { mode: 'pinned' })
+  const existingNextIdx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === nextKey)
+
+  if (fromIdx !== -1 && existingNextIdx === -1) {
+    const nextTabs = stage.tabs.slice()
+    nextTabs[fromIdx] = normalized
+    const nextMru = touchMru(
+      stage.mru.map((k) => (k === fromKey ? nextKey : k)),
+      nextTabs,
+      nextKey,
+    )
+    const nextPreviewKey =
+      stage.previewKey === fromKey
+        ? opts?.mode === 'pinned'
+          ? undefined
+          : nextKey
+        : stage.previewKey
+    return {
+      tabs: nextTabs,
+      activeKey: nextKey,
+      mru: nextMru,
+      ...(nextPreviewKey !== undefined ? { previewKey: nextPreviewKey } : {}),
+    }
   }
 
-  const existingConv = stage.tabs.find((t) => rightStageFrameKey(t) === convKey) ?? convFrame
-  return openRightStageTab(stage, existingConv, { mode: 'pinned' })
+  if (fromIdx !== -1 && existingNextIdx !== -1) {
+    const fromWasPinned = stage.previewKey !== fromKey
+    const withoutFrom = closeRightStageTab(stage, fromKey)
+    const effectiveMode: RightStageTabMode =
+      opts?.mode === 'pinned' || fromWasPinned ? 'pinned' : 'preview'
+    return openRightStageTab(withoutFrom, normalized, { mode: effectiveMode })
+  }
+
+  return openRightStageTab(stage, normalized, opts)
 }
 
 export function replaceRightFrameParams(

@@ -212,8 +212,15 @@ function isStandbyDraftDirtyRecord(draft: StandbyDraftState): boolean {
     draft.references.length > 0 ||
     draft.localFiles.length > 0 ||
     draft.uploaded.length > 0 ||
-    draft.sending
+    draft.sending ||
+    draft.conversationId !== undefined
   )
+}
+
+/** Whether the standby draft at `key` holds unsent content, an active send, or a retryable conversation anchor. */
+export function isStandbyDraftDirty(key: string): boolean {
+  const draft = drafts.get(key)
+  return draft !== undefined && isStandbyDraftDirtyRecord(draft)
 }
 
 function syncDirtyKeysCache(): void {

@@ -24,7 +24,6 @@ import {
   closeOtherRightStageTabs,
   closeRightStageTab,
   closeRightStageTabsToRight,
-  commitRightStageStandbyTab,
   EMPTY_RIGHT_STAGE,
   excludePrimaryTargetFrame,
   isActiveRightWorkbench,
@@ -36,6 +35,7 @@ import {
   removeConversationFromRightStage,
   replaceActiveRightWorkbenchTab,
   replaceRightFrameParams,
+  replaceRightStageTab,
   rightStageFrameAsResolvedTarget,
   rightStageFrameKey,
   type RememberedTabRightStage,
@@ -73,7 +73,7 @@ export interface StoreNavHost {
   readonly requests: StoreRequestManager
   setLastSyncedLocation(location: WorkspaceLocationState): void
   setPendingHistoryMode(mode: 'push' | 'replace' | null): void
-  preparePrimaryTabOpen(opts: { mode?: 'preview' | 'pinned'; committedFromStandbyProfileId?: string }): void
+  preparePrimaryTabOpen(opts: { mode?: 'preview' | 'pinned'; replaceTabKey?: string }): void
   pinWorkspaceTab(key: string): void
   getTabRightStage(tabKey: string): RememberedTabRightStage | undefined
   setTabRightStage(tabKey: string, stage: RightStageState, collapsed?: boolean, maximized?: boolean): void
@@ -144,7 +144,7 @@ export interface StoreNavActions {
       highlightEntryId?: string
       history?: 'push' | 'replace'
       tabMode?: 'preview' | 'pinned'
-      committedFromStandbyProfileId?: string
+      replaceTarget?: ResolvedTarget
     },
   ) => void
   openSpace: (space: SidebarSpace) => void
@@ -654,6 +654,45 @@ export function createStoreNavActions(
     const patch: Partial<NavSlice> = {}
     if (opts?.split) {
       if (isDuplicateOfPrimaryTarget(resolved, nav.primaryTarget)) {
+        if (opts.replaceTarget !== undefined) {
+          const fromKey = rightStageFrameKey(opts.replaceTarget)
+          const withoutFrom = closeRightStageTab(nav.rightStage, fromKey)
+          if (withoutFrom !== nav.rightStage) {
+            const nextCollapsed = withoutFrom.tabs.length === 0 ? false : nav.rightCollapsed
+            const nextMaximized = nextCollapsed ? false : nav.rightMaximized
+            syncCurrentTabRightStage(nav, withoutFrom, nextCollapsed, nextMaximized)
+            const navAfterClose: NavSlice = {
+              ...nav,
+              rightStage: withoutFrom,
+              rightCollapsed: nextCollapsed,
+              rightMaximized: nextMaximized,
+            }
+            const dupPatch: Partial<NavSlice> = {
+              rightStage: withoutFrom,
+              rightCollapsed: nextCollapsed,
+              rightMaximized: nextMaximized,
+              focusedPanel: 'primary',
+            }
+            if (
+              navAfterClose.rightStage.tabs.length > 0 &&
+              !navAfterClose.rightCollapsed &&
+              (!isInlineRightStageViewport() || navAfterClose.rightMaximized)
+            ) {
+              syncCurrentTabRightStage(navAfterClose, navAfterClose.rightStage, true, false)
+              dupPatch.rightCollapsed = true
+              dupPatch.rightMaximized = false
+              dupPatch.workbenchParams = null
+            }
+            if (resolved.kind === 'conversation' && opts.highlightEntryId !== undefined) {
+              dupPatch.highlightedEntry = {
+                conversationId: resolved.conversationId,
+                entryId: opts.highlightEntryId,
+              }
+            }
+            host.patchNav(dupPatch)
+            return
+          }
+        }
         revealPrimaryTargetFromSplit(
           nav,
           opts.focus !== false,
@@ -664,23 +703,22 @@ export function createStoreNavActions(
         return
       }
       let nextStage: RightStageState
-      if (
-        resolved.kind === 'conversation' &&
-        opts.committedFromStandbyProfileId !== undefined
-      ) {
-        nextStage = commitRightStageStandbyTab(
+      const targetKey = rightStageFrameKey(resolved)
+      const existingConv =
+        resolved.kind === 'conversation'
+          ? nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === targetKey)
+          : undefined
+      const frame: RightStageFrame =
+        existingConv?.kind === 'conversation' ? existingConv : resolved
+      if (opts.replaceTarget !== undefined) {
+        const fromKey = rightStageFrameKey(opts.replaceTarget)
+        nextStage = replaceRightStageTab(
           nav.rightStage,
-          opts.committedFromStandbyProfileId,
-          resolved.conversationId,
+          fromKey,
+          frame,
+          opts.tabMode !== undefined ? { mode: opts.tabMode } : undefined,
         )
       } else {
-        const targetKey = rightStageFrameKey(resolved)
-        const existingConv =
-          resolved.kind === 'conversation'
-            ? nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === targetKey)
-            : undefined
-        const frame: RightStageFrame =
-          existingConv?.kind === 'conversation' ? existingConv : resolved
         nextStage = openRightStageTab(nav.rightStage, frame, { mode: 'pinned' })
       }
       patch.rightStage = nextStage
@@ -694,18 +732,18 @@ export function createStoreNavActions(
       const outgoingTabKey = tabKeyOf(nav.primaryTarget)
       const incomingTabKey = tabKeyOf(resolved)
       const primarySlotChanged = outgoingTabKey !== incomingTabKey
+      const replaceFromKey =
+        opts?.replaceTarget !== undefined ? tabKeyOf(opts.replaceTarget) : undefined
       if (opts?.focus !== false) {
         patch.focusedPanel = 'primary'
       }
-      if (opts?.tabMode !== undefined || opts?.committedFromStandbyProfileId !== undefined) {
-        if (!primaryChanged && opts.tabMode === 'pinned') {
+      if (opts?.tabMode !== undefined || replaceFromKey !== undefined) {
+        if (!primaryChanged && opts?.tabMode === 'pinned' && replaceFromKey === undefined) {
           host.pinWorkspaceTab(incomingTabKey)
         } else {
           host.preparePrimaryTabOpen({
-            ...(opts.tabMode !== undefined ? { mode: opts.tabMode } : {}),
-            ...(opts.committedFromStandbyProfileId !== undefined
-              ? { committedFromStandbyProfileId: opts.committedFromStandbyProfileId }
-              : {}),
+            ...(opts?.tabMode !== undefined ? { mode: opts.tabMode } : {}),
+            ...(replaceFromKey !== undefined ? { replaceTabKey: replaceFromKey } : {}),
           })
         }
       }
@@ -714,13 +752,11 @@ export function createStoreNavActions(
       }
       patch.primaryTarget = resolved
       if (primarySlotChanged) {
-        const isStandbyCommit =
-          opts?.committedFromStandbyProfileId !== undefined &&
-          resolved.kind === 'conversation' &&
-          outgoingTabKey === `agent:${opts.committedFromStandbyProfileId}`
+        const isReplacingActiveSlot =
+          replaceFromKey !== undefined && outgoingTabKey === replaceFromKey
 
-        if (isStandbyCommit) {
-          // Transfer the standby tab's companion right stage cleanly to the newly created conversation tab.
+        if (isReplacingActiveSlot) {
+          // Transfer the replaced tab's companion right stage cleanly to the incoming slot.
           host.clearTabRightStage(outgoingTabKey)
           const migratedStage = excludePrimaryTargetFrame(nav.rightStage, resolved)
           const migratedCollapsed = migratedStage.tabs.length > 0 ? nav.rightCollapsed : false
@@ -751,6 +787,19 @@ export function createStoreNavActions(
             )
           } else {
             host.clearTabRightStage(outgoingTabKey)
+          }
+
+          if (replaceFromKey !== undefined && replaceFromKey !== incomingTabKey) {
+            const migratedFromBg = host.getTabRightStage(replaceFromKey)
+            host.clearTabRightStage(replaceFromKey)
+            if (migratedFromBg !== undefined && host.getTabRightStage(incomingTabKey) === undefined) {
+              host.setTabRightStage(
+                incomingTabKey,
+                migratedFromBg.stage,
+                migratedFromBg.collapsed,
+                migratedFromBg.maximized,
+              )
+            }
           }
 
           // Restore incoming tab's companion right stage for ALL 5 primary tab kinds.

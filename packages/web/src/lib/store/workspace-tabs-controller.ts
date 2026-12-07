@@ -25,6 +25,11 @@ import {
   getComposerDirtySummary,
   subscribeComposerDirty,
 } from '../../conversation/composer-dirty.js'
+import {
+  isStandbyDraftDirty,
+  standbyDraftKey,
+  subscribeStandbyDrafts,
+} from '../../conversation/standby-model.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
 import {
   activateWorkspaceTab,
@@ -108,7 +113,7 @@ const WORKSPACE_TAB_RECONCILE_DOMAINS: ReadonlyArray<StoreDomainKey> = [
 
 export interface PrimaryTabOpenIntent {
   mode?: 'preview' | 'pinned'
-  committedFromStandbyProfileId?: string
+  replaceTabKey?: string
 }
 
 export interface StoreWorkspaceTabsDeps {
@@ -136,7 +141,7 @@ export interface StoreWorkspaceTabsDeps {
       highlightEntryId?: string
       history?: 'push' | 'replace'
       tabMode?: 'preview' | 'pinned'
-      committedFromStandbyProfileId?: string
+      replaceTarget?: ResolvedTarget
     },
   ) => void
   readonly runInBatch: <T>(fn: () => T) => T
@@ -163,6 +168,7 @@ export class StoreWorkspaceTabsController {
   private pendingPrimaryOpen: PrimaryTabOpenIntent | null = null
   private deferredPrimaryOpen: { key: string; intent: PrimaryTabOpenIntent } | null = null
   private composerDirtyUnsubscribe: (() => void) | null = null
+  private standbyDirtyUnsubscribe: (() => void) | null = null
   private reconciling = false
   private sceneDirty = false
 
@@ -176,6 +182,9 @@ export class StoreWorkspaceTabsController {
     this.composerDirtyUnsubscribe = subscribeComposerDirty(() => {
       this.autoPinDirtyConversations()
     })
+    this.standbyDirtyUnsubscribe = subscribeStandbyDrafts(() => {
+      this.autoPinDirtyConversations()
+    })
   }
 
   getState = (): WorkspaceTabsControllerState => this.state
@@ -184,6 +193,8 @@ export class StoreWorkspaceTabsController {
     this.disposed = true
     this.composerDirtyUnsubscribe?.()
     this.composerDirtyUnsubscribe = null
+    this.standbyDirtyUnsubscribe?.()
+    this.standbyDirtyUnsubscribe = null
     this.pendingPrimaryOpen = null
     this.deferredPrimaryOpen = null
     this.dynamicMetaByKey.clear()
@@ -446,15 +457,59 @@ export class StoreWorkspaceTabsController {
     return map
   }
 
+  private collectDirtyStandbyTabKeys(
+    state: WorkspaceTabsControllerState,
+    extraTarget?: ResolvedTarget,
+  ): ReadonlySet<string> {
+    const dirty = new Set<string>()
+    for (const tab of state.strip.tabs) {
+      if (!tab.key.startsWith('agent:')) continue
+      const target = resolveWorkspaceTabTarget(state, tab.key)
+      if (target?.kind !== 'agent') continue
+      const draftKey = standbyDraftKey({
+        panel: 'primary',
+        profileId: target.profileId,
+        nodeId: target.nodeId,
+        cwd: target.cwd,
+      })
+      if (isStandbyDraftDirty(draftKey)) {
+        dirty.add(tab.key)
+      }
+    }
+    if (extraTarget?.kind === 'agent') {
+      const key = `agent:${extraTarget.profileId}`
+      const draftKey = standbyDraftKey({
+        panel: 'primary',
+        profileId: extraTarget.profileId,
+        nodeId: extraTarget.nodeId,
+        cwd: extraTarget.cwd,
+      })
+      if (isStandbyDraftDirty(draftKey)) {
+        dirty.add(key)
+      }
+    }
+    return dirty
+  }
+
   private applyAutoPinDirty(state: WorkspaceTabsControllerState): WorkspaceTabsControllerState {
-    const summary = getComposerDirtySummary()
-    if (!summary.anyDirty || summary.conversationIds.length === 0) return state
     let next = state
-    for (const convId of summary.conversationIds) {
-      const key = `c/${convId}`
-      const tab = next.strip.tabs.find((t) => t.key === key)
-      if (tab !== undefined && tab.preview === true) {
-        next = pinWorkspaceTab(next, key)
+    const summary = getComposerDirtySummary()
+    if (summary.anyDirty && summary.conversationIds.length > 0) {
+      for (const convId of summary.conversationIds) {
+        const key = `c/${convId}`
+        const tab = next.strip.tabs.find((t) => t.key === key)
+        if (tab !== undefined && tab.preview === true) {
+          next = pinWorkspaceTab(next, key)
+        }
+      }
+    }
+    const dirtyStandbyKeys = this.collectDirtyStandbyTabKeys(next)
+    if (dirtyStandbyKeys.size > 0) {
+      for (const key of dirtyStandbyKeys) {
+        const tab = next.strip.tabs.find((t) => t.key === key)
+        if (tab !== undefined && tab.preview === true) {
+          next = pinWorkspaceTab(next, key)
+        }
       }
     }
     return next
@@ -674,9 +729,10 @@ export class StoreWorkspaceTabsController {
       const activeIntent: PrimaryTabOpenIntent | null =
         pending ?? (this.deferredPrimaryOpen?.key === primaryKey ? this.deferredPrimaryOpen.intent : null)
 
-      let committedFromStandbyProfileId = activeIntent?.committedFromStandbyProfileId
+      let replaceTabKey = activeIntent?.replaceTabKey
+      let pendingMode = activeIntent?.mode
       if (
-        committedFromStandbyProfileId === undefined &&
+        replaceTabKey === undefined &&
         primaryChanged &&
         prevPrimary !== null &&
         prevPrimary.kind === 'agent' &&
@@ -689,7 +745,8 @@ export class StoreWorkspaceTabsController {
           !this.knownConvIdsBeforeStandby.has(primaryTarget.conversationId) &&
           (matchedConv === undefined || matchedConv.profileId === prevPrimary.profileId)
         if (isNewProfileConversation) {
-          committedFromStandbyProfileId = prevPrimary.profileId
+          replaceTabKey = `agent:${prevPrimary.profileId}`
+          pendingMode = 'pinned'
         }
       }
 
@@ -698,30 +755,31 @@ export class StoreWorkspaceTabsController {
       }
 
       const primaryPruned = isWorkspaceTargetPruned(primaryTarget, catalog)
-      const pendingMode = activeIntent?.mode
+      const dirtyStandbyTabKeys = this.collectDirtyStandbyTabKeys(next, primaryTarget)
       // Mobile preview protection (<= 860px, where the horizontal tab bar is hidden):
       // working tabs (conversations, multi-doc documents, overview, single-page views) open as
       // 'pinned' so they accumulate cleanly in [N], while auto-replaceable navigation targets
-      // (settings centers & multi-doc base directory pages) stay in scoped preview so switching
-      // settings or drilling from a directory into a document does not leave orphan tabs behind.
+      // (clean agent standby, settings centers & multi-doc base directory pages) stay in scoped
+      // preview so switching settings, switching standby assistants, or drilling from a directory
+      // into a document does not leave orphan tabs behind.
       const narrowMobile = isNarrowViewportForSplit()
       const autoReplaceable = isAutoReplaceableNavTarget(primaryTarget, catalog.groupedUi.screens)
       const effectiveMode: 'preview' | 'pinned' | undefined = narrowMobile
         ? pendingMode === 'pinned'
           ? 'pinned'
-          : autoReplaceable
+          : autoReplaceable && !dirtyStandbyTabKeys.has(primaryKey)
             ? 'preview'
             : 'pinned'
         : pendingMode
       const scopedPreview = narrowMobile && effectiveMode === 'preview'
 
       if (primaryPruned) {
-        if (primaryChanged && (committedFromStandbyProfileId !== undefined || pendingMode !== undefined)) {
+        if (primaryChanged && (replaceTabKey !== undefined || pendingMode !== undefined)) {
           this.deferredPrimaryOpen = {
             key: primaryKey,
             intent: {
               ...(pendingMode !== undefined ? { mode: pendingMode } : {}),
-              ...(committedFromStandbyProfileId !== undefined ? { committedFromStandbyProfileId } : {}),
+              ...(replaceTabKey !== undefined ? { replaceTabKey } : {}),
             },
           }
         }
@@ -734,12 +792,11 @@ export class StoreWorkspaceTabsController {
           pendingMode === 'pinned'
         ) {
           next = syncWorkspacePrimaryTarget(next, primaryTarget, catalog, {
-            ...(committedFromStandbyProfileId !== undefined
-              ? { committedFromStandbyProfileId }
-              : {}),
+            ...(replaceTabKey !== undefined ? { replaceTabKey } : {}),
             ...(effectiveMode !== undefined ? { mode: effectiveMode } : {}),
             ...(scopedPreview ? { scopedPreview: true } : {}),
             dynamicMetaByKey: this.dynamicMetaByKey,
+            dirtyStandbyTabKeys,
           })
         }
       }

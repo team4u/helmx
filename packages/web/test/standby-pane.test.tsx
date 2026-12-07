@@ -701,9 +701,80 @@ describe('standby-pane UX', () => {
     })
     await flushMacrotask(0)
     assert.deepEqual(splitStore.getRightTarget(), { kind: 'agent', profileId: 'coder' })
+    assert.deepEqual(
+      splitStore.getRightStage().tabs.map((frame) => (frame.kind === 'agent' ? `a:${frame.profileId}` : frame.kind)),
+      ['a:coder'],
+      'split profile switch replaces a:assistant in-place with a:coder (no orphan standby tab)',
+    )
     assert.equal(splitStore.pendingHistoryMode, 'replace')
     assert.equal(getStandbyDraft(splitCoderKey).text, 'split draft')
     assert.equal(getStandbyDraft(splitAssistantKey).text, '')
+
+    // Split profile switch targeting the same agent already open on primary moves draft to primary
+    // and closes the split standby slot; if primary already holds a draft, keeps split slot intact.
+    cleanup()
+    stubMatchMedia(() => false)
+    const splitDupPrimaryKey = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
+    const splitDupSourceKey = standbyDraftKey({ panel: 'split', profileId: 'assistant' })
+    updateStandbyDraft(splitDupSourceKey, { text: 'carry to primary' })
+    const dupStore = makeStandbyStore({
+      primaryTarget: { kind: 'agent', profileId: 'coder' },
+      rightTarget: { kind: 'agent', profileId: 'assistant' },
+      focusedPanel: 'split',
+    })
+    mounted = await mountDomRoot(
+      e(
+        'div',
+        { 'data-helmx-panel': 'split' },
+        e(HostStoreProviders, { value: dupStore }, e(AgentStandbyPane, { profileId: 'assistant', isSplit: true })),
+      ),
+    )
+    const dupTrigger = mounted.host.querySelector<HTMLButtonElement>('button.agent-standby-profile-trigger')!
+    await act(async () => {
+      dupTrigger.click()
+    })
+    await flushMacrotask(0)
+    const dupCoderItem = document.querySelector<HTMLElement>('.agent-standby-profile-item[data-profile-id="coder"]')!
+    await act(async () => {
+      dupCoderItem.click()
+    })
+    await flushMacrotask(0)
+    assert.equal(getStandbyDraft(splitDupPrimaryKey).text, 'carry to primary', 'draft moves to primary panel coordinate')
+    assert.equal(getStandbyDraft(splitDupSourceKey).text, '', 'split source draft cleared after move')
+    assert.equal(dupStore.getRightStage().tabs.length, 0, 'split standby slot closes instead of staying orphaned')
+    assert.equal(dupStore.getFocusedPanel(), 'primary')
+
+    // Occupied primary target keeps split draft and split standby slot intact (never loses draft)
+    cleanup()
+    stubMatchMedia(() => false)
+    updateStandbyDraft(splitDupPrimaryKey, { text: 'existing primary draft' })
+    updateStandbyDraft(splitDupSourceKey, { text: 'split draft kept safe' })
+    const occupiedDupStore = makeStandbyStore({
+      primaryTarget: { kind: 'agent', profileId: 'coder' },
+      rightTarget: { kind: 'agent', profileId: 'assistant' },
+      focusedPanel: 'split',
+    })
+    mounted = await mountDomRoot(
+      e(
+        'div',
+        { 'data-helmx-panel': 'split' },
+        e(HostStoreProviders, { value: occupiedDupStore }, e(AgentStandbyPane, { profileId: 'assistant', isSplit: true })),
+      ),
+    )
+    const occTrigger = mounted.host.querySelector<HTMLButtonElement>('button.agent-standby-profile-trigger')!
+    await act(async () => {
+      occTrigger.click()
+    })
+    await flushMacrotask(0)
+    const occCoderItem = document.querySelector<HTMLElement>('.agent-standby-profile-item[data-profile-id="coder"]')!
+    await act(async () => {
+      occCoderItem.click()
+    })
+    await flushMacrotask(0)
+    assert.equal(getStandbyDraft(splitDupPrimaryKey).text, 'existing primary draft', 'primary draft untouched')
+    assert.equal(getStandbyDraft(splitDupSourceKey).text, 'split draft kept safe', 'split draft preserved')
+    assert.equal(occupiedDupStore.getRightStage().tabs.length, 1, 'split standby tab stays open when target occupied')
+    assert.equal(occupiedDupStore.getNotices().some((n) => n.level === 'warning'), true, 'warns user on target-occupied')
   })
 
   test('StandbyEnvBar Custom button auto-focuses cwd input on desktop non-touch and skips focus on coarse touch', { timeout: 60_000 }, async () => {
@@ -803,7 +874,7 @@ describe('standby-pane UX', () => {
     }
   })
 
-  test('references render as removable .composer-file-ref-chip capsules, support click navigation, enable empty-body send, and split send navigates with committedFromStandbyProfileId', { timeout: 60_000 }, async () => {
+  test('references render as removable .composer-file-ref-chip capsules, support click navigation, enable empty-body send, and split send navigates with replaceTarget', { timeout: 60_000 }, async () => {
     stubMatchMedia(() => false)
     const splitKey = standbyDraftKey({ panel: 'split', profileId: 'assistant' })
     const overviewRef = {
@@ -879,7 +950,7 @@ describe('standby-pane UX', () => {
     assert.equal(mounted.host.querySelectorAll('.composer-file-ref-chip').length, 0)
     assert.equal(sendBtn.disabled, true, 'send disables when last reference removed and text is empty')
 
-    // Re-stage reference + send in split pane -> submits structured references and forwards committedFromStandbyProfileId
+    // Re-stage reference + send in split pane -> submits structured references and forwards replaceTarget + tabMode
     const origCreate = conversationsApi.create
     const origSubmitInput = conversationsApi.submitInput
     const submittedPayloads: Array<{ text: string; references?: unknown[] }> = []
@@ -922,8 +993,9 @@ describe('standby-pane UX', () => {
         target: { kind: 'conversation', conversationId: 99 },
         opts: {
           history: 'replace',
+          tabMode: 'pinned',
           split: true,
-          committedFromStandbyProfileId: 'assistant',
+          replaceTarget: { kind: 'agent', profileId: 'assistant' },
         },
       })
     } finally {
