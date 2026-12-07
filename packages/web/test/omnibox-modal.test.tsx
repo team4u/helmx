@@ -1451,4 +1451,98 @@ describe('omnibox-modal', () => {
       store.registerWorkspaceTabCloseGuard('c/3', null)
     }
   })
+
+  test('ArrowLeft/ArrowRight switches scope when search box is empty and preserves text-caret editing when non-empty', { timeout: 60_000 }, async () => {
+    const store = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      conversations: [makeConversation(1, { title: 'Alpha thread' })],
+      profiles: [{ id: 'coder', name: 'Coder' }],
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+    })
+
+    await act(async () => {
+      root.render(
+        <HostStoreProviders value={store}>
+          <OmniboxModal onClose={() => {}} searchDebounceMs={20} />
+        </HostStoreProviders>,
+      )
+    })
+    await settle()
+
+    const input = getInput()
+    const footerText = () => document.querySelector('.palette-footer-hints')?.textContent ?? ''
+    assert.ok(footerText().includes('←→'), 'empty-state footer should hint ←→ for scope switching')
+
+    // ArrowRight cycles All -> Tabs -> Conversations without leaving input
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+    assert.ok(
+      document.querySelector('[data-omnibox-scope="tabs"][data-state="active"], [data-omnibox-scope="tabs"].is-active') !== null,
+      'ArrowRight from empty All should switch to tabs',
+    )
+    assert.ok(document.activeElement === input, 'focus stays in input after ArrowRight')
+
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+    assert.ok(
+      document.querySelector('[data-omnibox-scope="conversations"][data-state="active"], [data-omnibox-scope="conversations"].is-active') !== null,
+      'second ArrowRight should switch to conversations',
+    )
+
+    // ArrowLeft cycles back Conversations -> Tabs -> All -> Commands
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+    })
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+    })
+    assert.ok(
+      document.querySelector('[data-omnibox-scope="all"][data-state="active"], [data-omnibox-scope="all"].is-active') !== null,
+      'ArrowLeft twice should return to all',
+    )
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+    })
+    assert.ok(
+      document.querySelector('[data-omnibox-scope="commands"][data-state="active"], [data-omnibox-scope="commands"].is-active') !== null,
+      'ArrowLeft from All wraps to commands',
+    )
+
+    // Modified ArrowRight (e.g. Shift+ArrowRight) must NOT switch scope
+    const shiftRight = new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true })
+    await act(async () => {
+      input.dispatchEvent(shiftRight)
+    })
+    assert.equal(shiftRight.defaultPrevented, false)
+    assert.ok(
+      document.querySelector('[data-omnibox-scope="commands"][data-state="active"], [data-omnibox-scope="commands"].is-active') !== null,
+    )
+
+    // Once text is typed, ArrowLeft/ArrowRight belongs strictly to text caret editing and Tab switches scope
+    await act(async () => {
+      typeIntoControl(input, 'alpha')
+    })
+    assert.ok(footerText().includes('Tab'), 'non-empty footer should hint Tab for scope switching')
+    assert.equal(footerText().includes('←→'), false)
+
+    const editLeft = new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })
+    await act(async () => {
+      input.dispatchEvent(editLeft)
+    })
+    assert.equal(editLeft.defaultPrevented, false, 'ArrowLeft with non-empty query must not be hijacked')
+    assert.ok(
+      document.querySelector('[data-omnibox-scope="commands"][data-state="active"], [data-omnibox-scope="commands"].is-active') !== null,
+    )
+
+    // Tab still switches scope when query is non-empty
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    })
+    assert.ok(
+      document.querySelector('[data-omnibox-scope="all"][data-state="active"], [data-omnibox-scope="all"].is-active') !== null,
+      'Tab should still cycle scope when query is non-empty',
+    )
+  })
 })

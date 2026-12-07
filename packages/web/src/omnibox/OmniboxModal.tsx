@@ -220,6 +220,20 @@ export function OmniboxModal({
       handleClearContextOnly()
       return
     }
+    if (
+      (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      search.query === '' &&
+      previewCmd === null
+    ) {
+      e.preventDefault()
+      const nextScope = resolveNextOmniboxScope(effectiveScope, e.key === 'ArrowRight' ? 1 : -1)
+      handleSelectScope(nextScope)
+      return
+    }
     if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault()
       const nextScope = resolveNextOmniboxScope(effectiveScope, e.shiftKey ? -1 : 1)
@@ -441,6 +455,7 @@ export function OmniboxModal({
             <OmniboxFooter
               secondaryActionLabel={selectedRow?.secondaryAction?.label}
               canCloseTab={selectedRow?.workspaceTabClosable === true}
+              canArrowSwitchScope={search.query === '' && previewCmd === null}
               onOpenShortcuts={catalog.openShortcutsModal}
             />
           </DialogContent>

@@ -6,12 +6,14 @@ import { formatModShortcut } from '../shell/shortcuts-model.js'
 export interface OmniboxFooterProps {
   secondaryActionLabel?: string
   canCloseTab?: boolean
+  canArrowSwitchScope?: boolean
   onOpenShortcuts: () => void
 }
 
 export function OmniboxFooter({
   secondaryActionLabel,
   canCloseTab = false,
+  canArrowSwitchScope = false,
   onOpenShortcuts,
 }: OmniboxFooterProps): React.JSX.Element {
   const { t } = useWebLocale()
@@ -47,7 +49,7 @@ export function OmniboxFooter({
           </span>
         )}
         <span className="palette-footer-hint">
-          <Kbd size="sm">Tab</Kbd>
+          <Kbd size="sm">{canArrowSwitchScope ? '←→' : 'Tab'}</Kbd>
           <span>{t('modals.omnibox.footerSwitchScope')}</span>
         </span>
         <span className="palette-footer-hint">
