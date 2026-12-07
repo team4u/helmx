@@ -22,7 +22,7 @@ import { buildRightStageTabStripItems, resolveRightFrameIcon } from '../src/conv
 import { clearComposerDirty, setComposerDirty } from '../src/conversation/composer-dirty.js'
 import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/standby-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import type { RememberedTabRightStage } from '../src/lib/right-stage-model.js'
+import { rightStageFrameKey, type RememberedTabRightStage } from '../src/lib/right-stage-model.js'
 import { groupUiContributions, type HelmxStoreValue, type ResolvedTarget } from '../src/lib/types.js'
 import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
 import type { OmniboxDomainBuildContext } from '../src/omnibox/domain-module.js'
@@ -3403,10 +3403,8 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       store.actions.openFilePreview({ conversationId: 1, path: 'README.md', mode: 'preview' })
       store.actions.reorderRightTab('file:1:README.md', 0)
       assert.deepEqual(
-        store.getNavSlice().rightStage.tabs.map((f) =>
-          f.kind === 'file' ? `file:${f.conversationId}:${f.path}` : f.kind === 'conversation' ? `c:${f.conversationId}` : `wb:${f.tab}`,
-        ),
-        ['file:1:README.md', 'wb:artifacts', 'c:2'],
+        store.getNavSlice().rightStage.tabs.map(rightStageFrameKey),
+        ['file:1:README.md', 'wb:primary:artifacts', 'c:2'],
       )
       assert.equal(store.getNavSlice().rightStage.previewKey, 'file:1:README.md')
     } finally {
