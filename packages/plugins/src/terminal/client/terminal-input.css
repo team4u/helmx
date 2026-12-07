@@ -1,11 +1,11 @@
 /* ==========================================================================
- * builtin:terminal — Composer-grade SendBox, `tern`-style Flex-Wrap Mobile
- * Keybar, MobileShortcutDeck, Built-in Virtual Keyboard & Shortcut Drawers CSS
- * Quiet Surface semantic tokens only; ALL :hover inside @media (hover: hover).
+ * builtin:terminal — Unified Quiet Surface Terminal Dock, Concentric SendBox,
+ * Balanced Keybar, 3-Tab Bottom Deck & Unified Shortcuts/Keybar Manager CSS.
+ * Semantic tokens only; ALL :hover rules strictly inside @media (hover: hover).
  * ========================================================================== */
 
 /* --------------------------------------------------------------------------
- * Composer-Grade SendBox & Restrained @ Workspace File Autocomplete
+ * Concentric SendBox & Restrained @ Workspace File Autocomplete
  * -------------------------------------------------------------------------- */
 
 .term-sendbox-root--desktop {
@@ -17,18 +17,20 @@
   pointer-events: none;
 }
 
+/* Mobile SendBox sits seamlessly inside the single `--bg-subtle` dock tray
+   (zero duplicate border-top, zero mismatched background band). */
 .term-sendbox-root--mobile {
   position: relative;
   flex-shrink: 0;
-  padding: 4px 8px;
-  background: var(--bg);
-  border-top: 1px solid var(--border);
+  padding: 6px max(8px, env(safe-area-inset-right, 0px)) 2px
+    max(8px, env(safe-area-inset-left, 0px));
+  background: transparent;
 }
 
 .term-sendbox-inner {
   pointer-events: auto;
   position: relative;
-  max-width: 820px;
+  max-width: 780px;
   width: 100%;
   margin: 0 auto;
   display: flex;
@@ -42,9 +44,9 @@
   flex-direction: column;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
-  border-radius: 18px;
+  border-radius: var(--radius-md);
   overflow: hidden;
-  transition: border-color 120ms ease;
+  transition: border-color var(--dur-fast) ease;
 }
 
 .term-sendbox-card--mod-active {
@@ -56,7 +58,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: 4px 12px;
+  padding: 4px 10px;
   background: var(--accent-bg);
   border-bottom: 1px solid var(--accent-border);
   font-size: 11.5px;
@@ -92,12 +94,14 @@
   box-shadow: var(--shadow-lg);
 }
 
+/* Mobile SendBox shares exact micro-radius DNA (`7px`) with keycaps (`6px`) below it. */
 .term-sendbox-root--mobile .term-sendbox-card {
-  border-radius: 14px;
+  border-color: var(--border);
+  border-radius: var(--radius-sm);
 }
 
 .term-sendbox-card:focus-within {
-  border-color: var(--fg-muted);
+  border-color: var(--border-focus);
 }
 
 .term-sendbox-card--mod-active:focus-within {
@@ -108,7 +112,7 @@
   display: flex;
   align-items: flex-end;
   gap: 6px;
-  padding: 5px 6px 5px 8px;
+  padding: 4px 4px 4px 6px;
   box-sizing: border-box;
 }
 
@@ -118,22 +122,25 @@
 
 .term-sendbox-attach-btn {
   flex-shrink: 0;
-  margin-bottom: 1px;
+}
+
+.term-sendbox-add-popover {
+  min-width: 210px;
 }
 
 .term-sendbox-textarea {
   flex: 1 1 auto;
   min-width: 0;
-  min-height: 30px;
+  min-height: 28px;
   max-height: 120px;
-  padding: 4px 0;
+  padding: 4px 2px;
   border: none;
   outline: none;
   background: transparent;
   resize: none;
   color: var(--fg);
   font-family: var(--font-sans);
-  font-size: 13.5px;
+  font-size: 14px;
   line-height: 1.45;
   overflow-y: hidden;
   box-sizing: border-box;
@@ -147,19 +154,18 @@
   opacity: 0.6;
 }
 
-/* Helmx Composer-style split-send pill (1:1 with .composer-split-send) */
+/* Concentric crisp split-send control (`5px` inner radius nested inside `7px`/`10px` card) */
 .term-sendbox-split-send {
   display: inline-flex;
   align-items: stretch;
-  height: 30px;
-  min-height: 30px;
+  height: var(--control-h-sm);
+  min-height: var(--control-h-sm);
   background: var(--fg);
   color: var(--fg-on-solid);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-xs);
   overflow: hidden;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
   flex-shrink: 0;
-  transition: opacity 120ms ease, background 120ms ease;
+  transition: opacity var(--dur-fast) ease, background var(--dur-fast) ease;
 }
 
 .term-sendbox-split-send:has(.term-sendbox-split-main:disabled),
@@ -167,7 +173,6 @@
   opacity: 0.55;
   background: var(--bg-muted);
   color: var(--fg-subtle);
-  box-shadow: none;
 }
 
 .term-sendbox-split-main {
@@ -181,8 +186,8 @@
   background: transparent;
   color: inherit;
   cursor: pointer;
-  border-top-left-radius: var(--radius-pill);
-  border-bottom-left-radius: var(--radius-pill);
+  border-top-left-radius: var(--radius-xs);
+  border-bottom-left-radius: var(--radius-xs);
   transition: background 100ms ease;
 }
 
@@ -194,7 +199,7 @@
   width: 1px;
   height: 14px;
   align-self: center;
-  background: color-mix(in srgb, var(--fg-on-solid) 20%, transparent);
+  background: color-mix(in srgb, var(--fg-on-solid) 22%, transparent);
   flex-shrink: 0;
 }
 
@@ -214,8 +219,8 @@
   background: transparent;
   color: inherit;
   cursor: pointer;
-  border-top-right-radius: var(--radius-pill);
-  border-bottom-right-radius: var(--radius-pill);
+  border-top-right-radius: var(--radius-xs);
+  border-bottom-right-radius: var(--radius-xs);
   transition: background 100ms ease;
 }
 
@@ -246,10 +251,6 @@
   flex-shrink: 0;
 }
 
-/* Restrained @ Mentions Popover: the surface (border / background / shadow / radius) is the shared
-   `.helmx-popover-content`; only business sizing + list scrolling live here. Radix exposes the anchored
-   card width as `--radix-popover-trigger-width`, so the legacy `min(420px, 100%)` keeps its meaning
-   even though the overlay is portalled outside the SendBox box. */
 .term-sendbox-mentions {
   width: min(420px, var(--radix-popover-trigger-width, 420px));
   max-height: min(260px, 42dvh);
@@ -275,7 +276,7 @@
 }
 
 /* --------------------------------------------------------------------------
- * `tern`-Style Flex-Wrap Mobile Keybar + Pinned Right [Chevron + Gear] Rail
+ * Unified Single-Surface Mobile Terminal Dock & Balanced Keybar
  * -------------------------------------------------------------------------- */
 
 .term-mobile-controls {
@@ -300,21 +301,21 @@
 
 .term-mobile-keybar {
   display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 4px max(8px, env(safe-area-inset-right, 0px))
+  align-items: center;
+  gap: 5px;
+  padding: 6px max(8px, env(safe-area-inset-right, 0px))
     max(6px, env(safe-area-inset-bottom, 0px))
     max(8px, env(safe-area-inset-left, 0px));
   user-select: none;
   -webkit-user-select: none;
 }
 
-.term-mobile-keybar--collapsed {
-  align-items: center;
+.term-mobile-controls--sendbox-open .term-mobile-keybar {
+  padding-top: 4px;
 }
 
 .term-mobile-controls--vk-open .term-mobile-keybar {
-  padding-bottom: 4px;
+  padding-bottom: 5px;
 }
 
 .term-mobile-keybar-keys {
@@ -327,34 +328,75 @@
   display: none;
 }
 
-.term-mobile-keybar-keys--wrap {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+/* Balanced edge-aligned grid when expanded (zero ragged right edges) */
+.term-mobile-keybar-keys--grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
   max-height: 112px;
   overflow-y: auto;
 }
 
+@container (max-width: 340px) {
+  .term-mobile-keybar-keys--grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 520px) {
+  .term-mobile-keybar-keys--grid {
+    grid-template-columns: repeat(9, minmax(0, 1fr));
+  }
+}
+
+/* Single-row strip with smooth 14px CSS mask fade at overflow edges */
 .term-mobile-keybar-keys--scroll {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.term-mobile-keybar-keys--scroll[data-overflow-right='true'] {
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 16px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 16px), transparent 100%);
+}
+
+.term-mobile-keybar-keys--scroll[data-overflow-left='true'] {
+  mask-image: linear-gradient(to right, transparent 0%, #000 16px, #000 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 16px, #000 100%);
+}
+
+.term-mobile-keybar-keys--scroll[data-overflow-left='true'][data-overflow-right='true'] {
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 16px,
+    #000 calc(100% - 16px),
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 16px,
+    #000 calc(100% - 16px),
+    transparent 100%
+  );
 }
 
 .term-keycap {
   position: relative;
-  height: 32px;
-  min-width: 32px;
-  max-width: 128px;
-  padding: 0 8px;
+  height: 34px;
+  min-width: 36px;
+  max-width: 120px;
+  padding: 0 7px;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 5px;
+  border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--bg-elevated);
   color: var(--fg);
@@ -369,6 +411,24 @@
   user-select: none;
   -webkit-user-select: none;
   box-sizing: border-box;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.term-mobile-keybar-keys--grid .term-keycap {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  padding: 0 4px;
+}
+
+.term-keycap:active:not(:disabled) {
+  background: var(--bg-active);
+}
+
+.term-keycap--interrupt:active:not(:disabled) {
+  color: var(--err);
+  border-color: var(--err-border);
+  background: var(--err-bg);
 }
 
 .term-keycap:disabled {
@@ -380,16 +440,28 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  min-width: 32px;
-  height: 32px;
+  width: 34px;
+  min-width: 34px;
+  height: 34px;
   padding: 0;
   color: var(--fg-secondary);
+}
+
+.term-mobile-keybar-keys--grid .term-keycap--icon {
+  width: 100%;
+  min-width: 0;
 }
 
 .term-keycap--icon > svg {
   display: block;
   flex-shrink: 0;
+}
+
+/* Mode/panel triggers sit on a recessed surface so they read cleanly apart from terminal keys */
+.term-keycap--panel {
+  background: var(--bg-muted);
+  border-color: transparent;
+  color: var(--fg-secondary);
 }
 
 .term-keycap--macro {
@@ -403,61 +475,64 @@
   color: var(--accent);
 }
 
-.term-keycap--locked {
+.term-keycap--once {
   background: var(--accent-bg);
-  border-color: var(--accent);
+  border-color: var(--accent-border);
   color: var(--accent);
+}
+
+.term-keycap--locked {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--fg-on-solid);
   font-weight: 600;
 }
 
-.term-keycap--danger {
-  color: var(--err);
-  border-color: var(--err-border);
-  background: var(--err-bg);
+.term-keycap-once-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 4px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  pointer-events: none;
 }
 
 .term-keycap-lock-bar {
   position: absolute;
-  bottom: 2px;
+  bottom: 3px;
   left: 50%;
   transform: translateX(-50%);
   width: 14px;
-  height: 2.5px;
+  height: 2px;
   border-radius: var(--radius-pill);
-  background: var(--accent);
+  background: var(--fg-on-solid);
+  opacity: 0.85;
   pointer-events: none;
 }
 
 .term-mobile-keybar-aside {
   flex-shrink: 0;
   display: flex;
-  border-left: 1px solid var(--border);
-  padding-left: 6px;
-}
-
-.term-mobile-keybar-aside--col {
-  flex-direction: column;
-  gap: 4px;
-}
-
-.term-mobile-keybar-aside--row {
-  flex-direction: row;
   align-items: center;
-  gap: 4px;
+  align-self: stretch;
+  padding-left: 4px;
+  border-left: 1px solid var(--line-2);
 }
 
 .term-mobile-keybar-toggle {
-  width: 32px;
-  min-width: 32px;
-  height: 32px;
+  width: 28px;
+  min-width: 28px;
+  height: 34px;
   padding: 0;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 5px;
-  border: 1px solid var(--border);
-  background: var(--bg-elevated);
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--fg-muted);
   cursor: pointer;
   touch-action: manipulation;
@@ -470,16 +545,29 @@
   cursor: not-allowed;
 }
 
+@container (max-width: 420px) {
+  .term-keycap,
+  .term-keycap--icon,
+  .term-mobile-keybar-toggle {
+    height: 32px;
+  }
+
+  .term-keycap {
+    min-width: 34px;
+    font-size: 11px;
+  }
+}
+
 /* --------------------------------------------------------------------------
- * MobileShortcutDeck (2-Column Compact Grid Docked Below Keybar)
+ * Unified 3-Tab Bottom Deck (Macros | Fn & Symbols | Raw ABC)
  * -------------------------------------------------------------------------- */
 
 .term-shortcut-deck {
   display: flex;
   flex-direction: column;
-  height: calc(224px + env(safe-area-inset-bottom, 0px));
+  height: calc(256px + env(safe-area-inset-bottom, 0px));
   background: var(--bg);
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--line-2);
   padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
@@ -493,11 +581,15 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  height: 36px;
-  padding: 0 10px;
-  border-bottom: 1px solid var(--border);
+  height: 38px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--line-2);
   background: var(--bg-subtle);
   flex-shrink: 0;
+}
+
+.term-deck-tabs {
+  min-width: 0;
 }
 
 .term-shortcut-deck-title {
@@ -519,7 +611,7 @@
 .term-shortcut-deck-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
 }
 
@@ -527,7 +619,15 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px 10px;
+  padding: 8px;
+}
+
+.term-shortcut-deck-vk-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
 }
 
 .term-shortcut-deck-grid {
@@ -544,7 +644,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  border-radius: var(--radius-xs);
+  border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--bg-elevated);
   color: var(--fg);
@@ -598,14 +698,83 @@
   white-space: nowrap;
 }
 
+/* Extended Fn & Symbols keypad inside Bottom Deck */
+.term-deck-fn-body {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+}
+
+.term-deck-fn-row {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+}
+
+.term-deck-fn-row--6 {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.term-deck-fn-row--12 {
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+}
+
+@container (max-width: 360px) {
+  .term-deck-fn-row--12 {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+.term-deck-fn-key {
+  height: 34px;
+  min-width: 0;
+  padding: 0 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-sizing: border-box;
+}
+
+.term-deck-fn-key--ctrl {
+  background: var(--bg-subtle);
+  font-weight: 600;
+}
+
+.term-deck-fn-key--subtle {
+  color: var(--fg-secondary);
+}
+
+.term-deck-fn-key--sym {
+  font-size: 13px;
+}
+
+.term-deck-fn-key:active:not(:disabled) {
+  background: var(--bg-active);
+}
+
+.term-deck-fn-key:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* --------------------------------------------------------------------------
- * Built-in Mobile Virtual Keyboard (Exact `tern` 44px Tactile Layout)
+ * Built-in Raw Mobile Virtual Keyboard (42px Tactile Layout)
  * -------------------------------------------------------------------------- */
 
 .term-vk-root {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   padding: 8px max(6px, env(safe-area-inset-right, 0px))
     max(8px, env(safe-area-inset-bottom, 0px))
     max(6px, env(safe-area-inset-left, 0px));
@@ -615,6 +784,12 @@
   -webkit-user-select: none;
   touch-action: none;
   box-sizing: border-box;
+}
+
+.term-vk-root--embedded {
+  border-top: none;
+  padding: 6px;
+  background: transparent;
 }
 
 .term-vk-row {
@@ -648,7 +823,7 @@
 .term-vk-key {
   flex: 1 1 0;
   min-width: 0;
-  height: 44px;
+  height: 42px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -688,8 +863,8 @@
 }
 
 .term-vk-key--w13 {
-  flex: 0 0 13%;
-  width: 13%;
+  flex: 0 0 14%;
+  width: 14%;
 }
 
 .term-vk-key--w11 {
@@ -698,13 +873,13 @@
 }
 
 .term-vk-key--w9 {
-  flex: 0 0 9%;
-  width: 9%;
+  flex: 0 0 9.5%;
+  width: 9.5%;
 }
 
 .term-vk-key--w16 {
-  flex: 0 0 16%;
-  width: 16%;
+  flex: 0 0 18%;
+  width: 18%;
 }
 
 .term-vk-key--space {
@@ -727,8 +902,8 @@
 }
 
 .term-vk-key--accent {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--fg);
+  border-color: var(--fg);
   color: var(--fg-on-solid);
   font-size: 12px;
   font-weight: 600;
@@ -739,7 +914,7 @@
   font-family: var(--font-sans);
 }
 
-@media (min-width: 420px) {
+@container (min-width: 420px) {
   .term-vk-return-label {
     display: inline;
   }
@@ -752,15 +927,15 @@
 }
 
 .term-vk-key--shift-once {
-  background: var(--bg-muted);
+  background: var(--accent-bg);
   border-color: var(--accent-border);
   color: var(--accent);
 }
 
 .term-vk-key--shift-locked {
-  background: var(--accent-bg);
+  background: var(--accent);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--fg-on-solid);
 }
 
 .term-vk-caps-bar {
@@ -769,7 +944,7 @@
   width: 12px;
   height: 2px;
   border-radius: var(--radius-pill);
-  background: var(--accent);
+  background: var(--fg-on-solid);
 }
 
 .term-vk-preview {
@@ -796,7 +971,7 @@
 }
 
 /* --------------------------------------------------------------------------
- * Desktop Shortcut Popover & Pinned Floating Quiet Surface Panel
+ * Desktop Shortcut Popover & Pinned Horizontal Quiet Surface Strip
  * -------------------------------------------------------------------------- */
 
 .term-shortcut-popover {
@@ -826,7 +1001,6 @@
   color: var(--fg-muted);
 }
 
-/* Single-row 32px non-occluding horizontal pinned macro strip inside .term-viewport-root */
 .term-desktop-macro-strip {
   display: flex;
   align-items: center;
@@ -926,8 +1100,49 @@
 }
 
 /* --------------------------------------------------------------------------
- * Right-Side Keybinding & Mobile Toolbar Manager Drawers
+ * Unified Right-Side Shortcuts & Keybar Manager Drawer
  * -------------------------------------------------------------------------- */
+
+.term-kb-back-row {
+  display: flex;
+  align-items: center;
+}
+
+.term-macro-drag-item {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line-2);
+}
+
+.term-macro-drag-item:last-child {
+  border-bottom: none;
+}
+
+.term-macro-drag-handle {
+  margin-left: 6px;
+  flex-shrink: 0;
+}
+
+.term-macro-drag-row {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-bottom: none;
+}
+
+.term-macro-row-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.term-kb-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-size: 13px;
+  color: var(--fg);
+}
 
 .term-kb-templates {
   display: flex;
@@ -1012,7 +1227,7 @@
   justify-content: space-between;
   gap: var(--space-2);
   min-width: 0;
-  padding-top: var(--space-1);
+  padding-top: var(--space-2);
   border-top: 1px solid var(--line-2);
   font-size: 12px;
   color: var(--fg-secondary);
@@ -1051,6 +1266,12 @@
   cursor: pointer;
 }
 
+.term-kb-picker-key--active {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
 .term-kb-inline-row {
   display: flex;
   align-items: center;
@@ -1072,6 +1293,51 @@
 
 .term-kb-drawer-spacer {
   flex: 1 1 auto;
+}
+
+/* WYSIWYG Wrapping Keycap Preview Tray inside Keybar Tab */
+.term-keybar-preview-tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.term-keybar-preview-cap {
+  height: 32px;
+  min-width: 34px;
+  max-width: 120px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: grab;
+  touch-action: none;
+  box-sizing: border-box;
+}
+
+.term-keybar-preview-cap--panel {
+  background: var(--bg-muted);
+  color: var(--fg-secondary);
+}
+
+.term-keybar-preview-cap--selected {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
 }
 
 .term-toolbar-mgr-chips {
@@ -1155,6 +1421,11 @@
     background: var(--bg-hover);
   }
 
+  .term-keycap--locked:hover:not(:disabled) {
+    background: var(--accent);
+    filter: brightness(1.06);
+  }
+
   .term-mobile-keybar-toggle:hover:not(:disabled) {
     background: var(--bg-hover);
     color: var(--fg);
@@ -1164,13 +1435,17 @@
     background: var(--bg-hover);
   }
 
+  .term-deck-fn-key:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+
   .term-vk-key:hover:not(:disabled) {
     background: var(--bg-hover);
   }
 
   .term-vk-key--accent:hover:not(:disabled) {
-    background: var(--accent);
-    filter: brightness(1.06);
+    background: var(--fg);
+    filter: brightness(1.1);
   }
 
   .term-kb-step-chip:hover {
@@ -1178,6 +1453,10 @@
   }
 
   .term-kb-picker-key:hover {
+    background: var(--bg-hover);
+  }
+
+  .term-keybar-preview-cap:hover {
     background: var(--bg-hover);
   }
 

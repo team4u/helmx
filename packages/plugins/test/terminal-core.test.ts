@@ -484,20 +484,20 @@ describe('builtin:terminal contracts & schemas', () => {
       ['kb-shift-tab', 'kb-yes-enter', 'kb-down-enter', 'kb-esc', 'kb-compact', 'kb-enter'],
     )
     assert.deepEqual(DEFAULT_MOBILE_TOOLBAR_IDS, [
-      'sendbox',
-      'keyboard',
       'shortcuts',
+      'sendbox',
       'esc',
-      'ctrl-c',
       'tab',
-      'shift-tab',
       'ctrl',
       'alt',
       'shift',
-      'arrow-up',
-      'arrow-down',
       'arrow-left',
+      'arrow-down',
+      'arrow-up',
       'arrow-right',
+      'enter',
+      'shift-tab',
+      'ctrl-c',
     ])
     assert.equal(DEFAULT_TERMINAL_PREFERENCES_DOC.keybindings.length, 6)
     assert.equal(MODEL_ID_PATTERN.test('gemini-4-neon-high'), true)

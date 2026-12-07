@@ -119,6 +119,29 @@ export interface TerminalPreferencesDoc {
 export type TerminalPreferences = TerminalPreferencesDoc
 
 export type MobileBottomPanel = 'none' | 'sendbox' | 'virtual-keyboard' | 'shortcuts'
+export type MobileDeckTab = 'shortcuts' | 'fn' | 'keyboard'
+
+export type MacroEditorMode = 'command' | 'chord' | 'sequence'
+export type MacroCommandDispatchMode = 'execute' | 'insert' | 'sendbox'
+
+export interface MacroCommandDraft {
+  text: string
+  dispatch: MacroCommandDispatchMode
+}
+
+export interface MacroChordDraft {
+  ctrl: boolean
+  alt: boolean
+  shift: boolean
+  key: string
+}
+
+export interface InferredMacroDraft {
+  mode: MacroEditorMode
+  command: MacroCommandDraft
+  chord: MacroChordDraft
+  steps: TerminalKeybindingStep[]
+}
 
 export type MobileModifierName = 'ctrl' | 'alt' | 'shift'
 export type MobileModifierMode = 'off' | 'once' | 'locked'
@@ -478,7 +501,7 @@ export const BUILTIN_MOBILE_TOOLBAR_ITEMS: readonly BuiltinMobileToolbarItem[] =
   { id: 'esc', label: 'Esc', sequence: '\x1b', category: 'key' },
   { id: 'tab', label: 'Tab', sequence: '\t', category: 'key' },
   { id: 'shift-tab', label: 'S-Tab', sequence: '\x1b[Z', category: 'key', direct: true },
-  { id: 'ctrl-c', label: '^C', sequence: '\x03', category: 'key', direct: true, danger: true },
+  { id: 'ctrl-c', label: '^C', sequence: '\x03', category: 'key', direct: true },
   { id: 'ctrl-d', label: '^D', sequence: '\x04', category: 'key', direct: true },
   { id: 'ctrl-l', label: '^L', sequence: '\x0c', category: 'key', direct: true },
   {
@@ -542,21 +565,149 @@ export const BUILTIN_MOBILE_TOOLBAR_ITEMS: readonly BuiltinMobileToolbarItem[] =
 ]
 
 export const DEFAULT_MOBILE_TOOLBAR_IDS: readonly string[] = Object.freeze([
-  'sendbox',
-  'keyboard',
   'shortcuts',
+  'sendbox',
   'esc',
-  'ctrl-c',
   'tab',
-  'shift-tab',
   'ctrl',
   'alt',
   'shift',
-  'arrow-up',
-  'arrow-down',
   'arrow-left',
+  'arrow-down',
+  'arrow-up',
   'arrow-right',
+  'enter',
+  'shift-tab',
+  'ctrl-c',
 ])
+
+export interface MobileDeckKeySpec {
+  id: string
+  label: string
+  sequence: string
+  direct?: boolean
+}
+
+export const MOBILE_DECK_CONTROL_KEYS: readonly MobileDeckKeySpec[] = Object.freeze([
+  { id: 'ctrl-c', label: '^C', sequence: '\x03', direct: true },
+  { id: 'ctrl-d', label: '^D', sequence: '\x04', direct: true },
+  { id: 'ctrl-z', label: '^Z', sequence: '\x1a', direct: true },
+  { id: 'ctrl-r', label: '^R', sequence: '\x12', direct: true },
+  { id: 'ctrl-l', label: '^L', sequence: '\x0c', direct: true },
+  { id: 'shift-tab', label: 'S-Tab', sequence: '\x1b[Z', direct: true },
+])
+
+export const MOBILE_DECK_NAV_KEYS: readonly MobileDeckKeySpec[] = Object.freeze([
+  { id: 'home', label: 'Home', sequence: '\x1b[H' },
+  { id: 'end', label: 'End', sequence: '\x1b[F' },
+  { id: 'pgup', label: 'PgUp', sequence: '\x1b[5~' },
+  { id: 'pgdn', label: 'PgDn', sequence: '\x1b[6~' },
+  { id: 'ins', label: 'Ins', sequence: '\x1b[2~' },
+  { id: 'del', label: 'Del', sequence: '\x1b[3~' },
+])
+
+export const MOBILE_DECK_FN_KEYS: readonly MobileDeckKeySpec[] = Object.freeze([
+  { id: 'f1', label: 'F1', sequence: '\x1bOP' },
+  { id: 'f2', label: 'F2', sequence: '\x1bOQ' },
+  { id: 'f3', label: 'F3', sequence: '\x1bOR' },
+  { id: 'f4', label: 'F4', sequence: '\x1bOS' },
+  { id: 'f5', label: 'F5', sequence: '\x1b[15~' },
+  { id: 'f6', label: 'F6', sequence: '\x1b[17~' },
+  { id: 'f7', label: 'F7', sequence: '\x1b[18~' },
+  { id: 'f8', label: 'F8', sequence: '\x1b[19~' },
+  { id: 'f9', label: 'F9', sequence: '\x1b[20~' },
+  { id: 'f10', label: 'F10', sequence: '\x1b[21~' },
+  { id: 'f11', label: 'F11', sequence: '\x1b[23~' },
+  { id: 'f12', label: 'F12', sequence: '\x1b[24~' },
+])
+
+export const MOBILE_DECK_SYMBOL_KEYS: readonly MobileDeckKeySpec[] = Object.freeze([
+  { id: 'sym-pipe', label: '|', sequence: '|' },
+  { id: 'sym-tilde', label: '~', sequence: '~' },
+  { id: 'sym-slash', label: '/', sequence: '/' },
+  { id: 'sym-minus', label: '-', sequence: '-' },
+  { id: 'sym-under', label: '_', sequence: '_' },
+  { id: 'sym-bslash', label: '\\', sequence: '\\' },
+  { id: 'sym-tick', label: '`', sequence: '`' },
+  { id: 'sym-dollar', label: '$', sequence: '$' },
+  { id: 'sym-star', label: '*', sequence: '*' },
+  { id: 'sym-amp', label: '&', sequence: '&' },
+  { id: 'sym-lbrack', label: '[', sequence: '[' },
+  { id: 'sym-rbrack', label: ']', sequence: ']' },
+])
+
+export const CHORD_BASE_KEY_OPTIONS: readonly { key: string; label: string; sequence: string }[] =
+  Object.freeze([
+    { key: 'Tab', label: 'Tab', sequence: '\t' },
+    { key: 'Escape', label: 'Esc', sequence: '\x1b' },
+    { key: 'Enter', label: 'Enter', sequence: '\r' },
+    { key: 'BSpace', label: 'BS', sequence: '\x7f' },
+    { key: 'Space', label: 'Space', sequence: ' ' },
+    { key: 'Up', label: '↑', sequence: '\x1b[A' },
+    { key: 'Down', label: '↓', sequence: '\x1b[B' },
+    { key: 'Left', label: '←', sequence: '\x1b[D' },
+    { key: 'Right', label: '→', sequence: '\x1b[C' },
+    { key: 'Home', label: 'Home', sequence: '\x1b[H' },
+    { key: 'End', label: 'End', sequence: '\x1b[F' },
+    { key: 'PageUp', label: 'PgUp', sequence: '\x1b[5~' },
+    { key: 'PageDown', label: 'PgDn', sequence: '\x1b[6~' },
+    { key: 'F1', label: 'F1', sequence: '\x1bOP' },
+    { key: 'F2', label: 'F2', sequence: '\x1bOQ' },
+    { key: 'F3', label: 'F3', sequence: '\x1bOR' },
+    { key: 'F4', label: 'F4', sequence: '\x1bOS' },
+    { key: 'F5', label: 'F5', sequence: '\x1b[15~' },
+    { key: 'F6', label: 'F6', sequence: '\x1b[17~' },
+    { key: 'F7', label: 'F7', sequence: '\x1b[18~' },
+    { key: 'F8', label: 'F8', sequence: '\x1b[19~' },
+    { key: 'F9', label: 'F9', sequence: '\x1b[20~' },
+    { key: 'F10', label: 'F10', sequence: '\x1b[21~' },
+    { key: 'F11', label: 'F11', sequence: '\x1b[23~' },
+    { key: 'F12', label: 'F12', sequence: '\x1b[24~' },
+  ])
+
+const CHORD_BASE_BY_KEY = new Map(CHORD_BASE_KEY_OPTIONS.map((opt) => [opt.key, opt]))
+
+const TOOLBAR_ITEM_HUMAN_LABELS: Readonly<Record<string, LocalizedText>> = {
+  sendbox: { en: 'Quick Input', 'zh-CN': '快捷输入' },
+  keyboard: { en: 'Raw Keyboard', 'zh-CN': '裸键键盘' },
+  shortcuts: { en: 'Deck (Macros & Fn)', 'zh-CN': '快捷宏与扩展键' },
+  select: { en: 'Select Text', 'zh-CN': '自由选区' },
+  ctrl: { en: 'Ctrl', 'zh-CN': 'Ctrl' },
+  alt: { en: 'Alt', 'zh-CN': 'Alt' },
+  shift: { en: 'Shift', 'zh-CN': 'Shift' },
+  esc: { en: 'Esc', 'zh-CN': 'Esc' },
+  tab: { en: 'Tab', 'zh-CN': 'Tab' },
+  'shift-tab': { en: 'Shift+Tab', 'zh-CN': 'Shift+Tab' },
+  'ctrl-c': { en: 'Ctrl+C', 'zh-CN': 'Ctrl+C' },
+  'ctrl-d': { en: 'Ctrl+D', 'zh-CN': 'Ctrl+D' },
+  'ctrl-l': { en: 'Ctrl+L', 'zh-CN': 'Ctrl+L' },
+  'arrow-left': { en: 'Left Arrow', 'zh-CN': '左方向键' },
+  'arrow-down': { en: 'Down Arrow', 'zh-CN': '下方向键' },
+  'arrow-up': { en: 'Up Arrow', 'zh-CN': '上方向键' },
+  'arrow-right': { en: 'Right Arrow', 'zh-CN': '右方向键' },
+  enter: { en: 'Enter', 'zh-CN': '回车' },
+  backspace: { en: 'Backspace', 'zh-CN': '退格' },
+  space: { en: 'Space', 'zh-CN': '空格' },
+  slash: { en: 'Slash (/)', 'zh-CN': '斜杠 (/)' },
+  pipe: { en: 'Pipe (|)', 'zh-CN': '管道符 (|)' },
+  tilde: { en: 'Tilde (~)', 'zh-CN': '波浪号 (~)' },
+  minus: { en: 'Dash (-)', 'zh-CN': '连字符 (-)' },
+}
+
+/** Returns a localized end-user label for a built-in toolbar ID (never leaks raw IDs like `arrow-up`). */
+export function getToolbarItemLocalizedLabel(
+  id: string,
+  resolved: ResolvedMobileToolbarItem | null,
+  translate: (text: LocalizedText) => string,
+): string {
+  if (resolved?.kind === 'keybinding') {
+    return resolved.label
+  }
+  const normalizedId = resolved?.id ?? id
+  const copy = TOOLBAR_ITEM_HUMAN_LABELS[normalizedId]
+  if (copy) return translate(copy)
+  return resolved?.label ?? id
+}
 
 export interface ResolvedMobileToolbarItem {
   id: string
@@ -762,6 +913,254 @@ export function parseMobileBottomPanel(raw: unknown): MobileBottomPanel | undefi
     return raw
   }
   return undefined
+}
+
+export function parseMobileDeckTab(raw: unknown): MobileDeckTab | undefined {
+  if (raw === 'shortcuts' || raw === 'fn' || raw === 'keyboard') {
+    return raw
+  }
+  return undefined
+}
+
+/** Encodes a raw byte sequence into a safe printable escape literal accepted by `kind: 'raw'`. */
+export function encodeRawEscapeLiteral(sequence: string): string {
+  let out = ''
+  for (let i = 0; i < sequence.length; i += 1) {
+    const code = sequence.charCodeAt(i)
+    if (code === 0x1b) {
+      out += '\\e'
+    } else if (code === 0x0d) {
+      out += '\\r'
+    } else if (code === 0x0a) {
+      out += '\\n'
+    } else if (code === 0x09) {
+      out += '\\t'
+    } else if (code < 0x20 || code === 0x7f) {
+      out += `\\x${code.toString(16).padStart(2, '0')}`
+    } else if (sequence[i] === '\\') {
+      out += '\\\\'
+    } else {
+      out += sequence[i]!
+    }
+  }
+  return out
+}
+
+/** Builds backend-valid steps + target from the Command/Text mode draft. */
+export function buildMacroStepsFromCommand(draft: MacroCommandDraft): {
+  steps: TerminalKeybindingStep[]
+  target: TerminalKeybindingTarget
+} {
+  if (draft.text === '') {
+    return { steps: [], target: draft.dispatch === 'sendbox' ? 'sendbox' : 'terminal' }
+  }
+  if (draft.dispatch === 'sendbox') {
+    return {
+      steps: [{ kind: 'text', value: draft.text }],
+      target: 'sendbox',
+    }
+  }
+  if (draft.dispatch === 'insert') {
+    return {
+      steps: [{ kind: 'text', value: draft.text }],
+      target: 'terminal',
+    }
+  }
+  return {
+    steps: [
+      { kind: 'text', value: draft.text },
+      { kind: 'delay', value: String(DEFAULT_SHORTCUT_STEP_DELAY_MS), delayMs: DEFAULT_SHORTCUT_STEP_DELAY_MS },
+      { kind: 'key', value: 'Enter' },
+    ],
+    target: 'terminal',
+  }
+}
+
+/**
+ * Builds a single backend-valid step from a Chord draft.
+ * Uses canonical named keys (`ALLOWED_NAMED_KEYS`) whenever representable, and falls back
+ * cleanly to CSI-u / VT `raw` escape sequences for multi-modifier chords (e.g. `Ctrl+Alt+A`,
+ * `Shift+Enter`, `Ctrl+Up`) so `preferences_save` always passes validation.
+ */
+export function buildMacroStepsFromChord(draft: MacroChordDraft): TerminalKeybindingStep[] {
+  const baseKey = draft.key.trim()
+  if (baseKey === '') return []
+  const { ctrl, alt, shift } = draft
+
+  if (baseKey === 'Tab' && shift && !ctrl && !alt) {
+    return [{ kind: 'key', value: 'BTab' }]
+  }
+
+  if (baseKey.length === 1 && /^[a-zA-Z]$/.test(baseKey)) {
+    const lower = baseKey.toLowerCase()
+    if (ctrl && !alt && !shift) {
+      return [{ kind: 'key', value: `C-${lower}` }]
+    }
+    if (alt && !ctrl && !shift) {
+      return [{ kind: 'key', value: `M-${lower}` }]
+    }
+    if (!ctrl && !alt) {
+      return [{ kind: 'text', value: shift ? lower.toUpperCase() : lower }]
+    }
+    const seq = applyMobileModifiersToInput(lower, {
+      ctrl: ctrl ? 'once' : 'off',
+      alt: alt ? 'once' : 'off',
+      shift: shift ? 'once' : 'off',
+    })
+    return [{ kind: 'raw', value: encodeRawEscapeLiteral(seq) }]
+  }
+
+  if (!ctrl && !alt && !shift && isAllowedNamedKey(baseKey)) {
+    return [{ kind: 'key', value: baseKey }]
+  }
+
+  const baseOpt = CHORD_BASE_BY_KEY.get(baseKey)
+  const rawBase = baseOpt ? baseOpt.sequence : baseKey.length === 1 ? baseKey : ''
+  if (rawBase === '') return []
+
+  const encoded = applyMobileModifiersToInput(rawBase, {
+    ctrl: ctrl ? 'once' : 'off',
+    alt: alt ? 'once' : 'off',
+    shift: shift ? 'once' : 'off',
+  })
+  if (encoded === rawBase && !ctrl && !alt && !shift) {
+    return [{ kind: 'text', value: rawBase }]
+  }
+  return [{ kind: 'raw', value: encodeRawEscapeLiteral(encoded) }]
+}
+
+/** Formats a human-readable label for a chord draft (e.g. `Ctrl+Alt+C`, `Shift+Tab`, `Esc`). */
+export function formatMacroChordLabel(draft: MacroChordDraft): string {
+  const baseKey = draft.key.trim()
+  if (baseKey === '') return ''
+  const parts: string[] = []
+  if (draft.ctrl) parts.push('Ctrl')
+  if (draft.alt) parts.push('Alt')
+  if (draft.shift) parts.push('Shift')
+  const baseOpt = CHORD_BASE_BY_KEY.get(baseKey)
+  const keyText = baseOpt
+    ? baseOpt.label
+    : baseKey.length === 1
+      ? baseKey.toUpperCase()
+      : baseKey
+  parts.push(keyText)
+  return parts.join('+')
+}
+
+/** Suggests a clean default macro label from the current editor mode draft. */
+export function suggestMacroLabel(
+  mode: MacroEditorMode,
+  command: MacroCommandDraft,
+  chord: MacroChordDraft,
+  steps: readonly TerminalKeybindingStep[],
+): string {
+  if (mode === 'command') {
+    const firstLine = command.text.split('\n')[0]?.trim() ?? ''
+    if (firstLine === '') return ''
+    return firstLine.slice(0, 28)
+  }
+  if (mode === 'chord') {
+    return formatMacroChordLabel(chord)
+  }
+  return formatKeybindingStepsSummary(steps).slice(0, 28)
+}
+
+/** Classifies an existing macro losslessly into the most natural Intent-First editor mode. */
+export function inferMacroEditorDraft(
+  binding: Pick<TerminalKeybinding, 'steps' | 'target'>,
+): InferredMacroDraft {
+  const clonedSteps = binding.steps.map((s) => ({ ...s }))
+  const emptyCommand: MacroCommandDraft = { text: '', dispatch: 'execute' }
+  const emptyChord: MacroChordDraft = { ctrl: false, alt: false, shift: false, key: '' }
+
+  if (binding.target === 'sendbox') {
+    return {
+      mode: 'command',
+      command: { text: extractKeybindingSendBoxText(binding as TerminalKeybinding), dispatch: 'sendbox' },
+      chord: emptyChord,
+      steps: clonedSteps,
+    }
+  }
+
+  if (clonedSteps.length === 1) {
+    const only = clonedSteps[0]!
+    if (only.kind === 'text') {
+      return {
+        mode: 'command',
+        command: { text: only.value, dispatch: 'insert' },
+        chord: emptyChord,
+        steps: clonedSteps,
+      }
+    }
+    if (only.kind === 'key') {
+      if (only.value === 'BTab') {
+        return {
+          mode: 'chord',
+          command: emptyCommand,
+          chord: { ctrl: false, alt: false, shift: true, key: 'Tab' },
+          steps: clonedSteps,
+        }
+      }
+      if (only.value.startsWith('C-') && only.value.length === 3) {
+        return {
+          mode: 'chord',
+          command: emptyCommand,
+          chord: { ctrl: true, alt: false, shift: false, key: only.value.charAt(2) },
+          steps: clonedSteps,
+        }
+      }
+      if (only.value.startsWith('M-') && only.value.length === 3) {
+        return {
+          mode: 'chord',
+          command: emptyCommand,
+          chord: { ctrl: false, alt: true, shift: false, key: only.value.charAt(2) },
+          steps: clonedSteps,
+        }
+      }
+      return {
+        mode: 'chord',
+        command: emptyCommand,
+        chord: { ctrl: false, alt: false, shift: false, key: only.value },
+        steps: clonedSteps,
+      }
+    }
+  }
+
+  if (
+    clonedSteps.length === 2 &&
+    clonedSteps[0]!.kind === 'text' &&
+    clonedSteps[1]!.kind === 'key' &&
+    clonedSteps[1]!.value === 'Enter'
+  ) {
+    return {
+      mode: 'command',
+      command: { text: clonedSteps[0]!.value, dispatch: 'execute' },
+      chord: emptyChord,
+      steps: clonedSteps,
+    }
+  }
+
+  if (
+    clonedSteps.length === 3 &&
+    clonedSteps[0]!.kind === 'text' &&
+    clonedSteps[1]!.kind === 'delay' &&
+    clonedSteps[2]!.kind === 'key' &&
+    clonedSteps[2]!.value === 'Enter'
+  ) {
+    return {
+      mode: 'command',
+      command: { text: clonedSteps[0]!.value, dispatch: 'execute' },
+      chord: emptyChord,
+      steps: clonedSteps,
+    }
+  }
+
+  return {
+    mode: 'sequence',
+    command: emptyCommand,
+    chord: emptyChord,
+    steps: clonedSteps,
+  }
 }
 
 export function parseDesktopShortcutPinned(raw: unknown): boolean | undefined {
@@ -1534,6 +1933,8 @@ export const TERMINAL_INPUT_COPY = {
   },
   sendBoxSendOptions: { en: 'Send options', 'zh-CN': '发送选项' },
   sendBoxAttachImage: { en: 'Upload image (insert path)', 'zh-CN': '上传图片并插入路径' },
+  sendBoxAddMenu: { en: 'Insert file or image', 'zh-CN': '插入文件或图片' },
+  sendBoxMentionFile: { en: 'Reference workspace file (@)', 'zh-CN': '引用工作区文件 (@)' },
   sendBoxMultiLineWarn: {
     en: 'Bracketed paste is off; multi-line input may execute immediately.',
     'zh-CN': '当前终端未启用括号粘贴模式，多行文本可能立即逐行执行。',
@@ -1574,9 +1975,15 @@ export const TERMINAL_INPUT_COPY = {
   shortcutDeckManage: { en: 'Manage Shortcuts', 'zh-CN': '管理快捷键' },
   shortcutDeckPin: { en: 'Keep open after tap', 'zh-CN': '点击后保持展开' },
   shortcutDeckUnpin: { en: 'Auto-close after tap', 'zh-CN': '点击后自动收起' },
-  shortcutDeckClose: { en: 'Close shortcuts', 'zh-CN': '收起快捷宏' },
-  manageToolbar: { en: 'Customize Toolbar', 'zh-CN': '管理工具栏' },
-  customizeMobileToolbar: { en: 'Customize Mobile Toolbar', 'zh-CN': '自定义移动工具栏' },
+  shortcutDeckClose: { en: 'Close deck', 'zh-CN': '收起面板' },
+  deckTabShortcuts: { en: 'Macros', 'zh-CN': '快捷宏' },
+  deckTabFn: { en: 'Fn & Symbols', 'zh-CN': '功能键' },
+  deckTabKeyboard: { en: 'Raw ABC', 'zh-CN': '裸键' },
+  deckFnControlGroup: { en: 'Control', 'zh-CN': '控制键' },
+  deckFnNavGroup: { en: 'Nav & Function', 'zh-CN': '导航与功能键' },
+  deckFnSymbolGroup: { en: 'Symbols', 'zh-CN': '常用符号' },
+  manageToolbar: { en: 'Customize Keybar', 'zh-CN': '自定义按键栏' },
+  customizeMobileToolbar: { en: 'Shortcuts & Keybar', 'zh-CN': '快捷按键与宏' },
 
   // Virtual Keyboard
   vkLabel: { en: 'Virtual Keyboard', 'zh-CN': '虚拟键盘' },
@@ -1607,17 +2014,36 @@ export const TERMINAL_INPUT_COPY = {
     'zh-CN': '此操作将覆盖并清除全部自定义快捷宏，恢复为内置默认列表，且无法撤销。',
   },
 
-  // KeybindingManagerDrawer
+  // Unified Shortcuts & Keybar Manager Drawer
+  unifiedManagerTitle: { en: 'Shortcuts & Keybar', 'zh-CN': '快捷按键与宏' },
+  unifiedTabMacros: { en: 'Macros', 'zh-CN': '快捷宏' },
+  unifiedTabKeybar: { en: 'Mobile Keybar', 'zh-CN': '移动按键栏' },
   kbManagerTitle: { en: 'Shortcut Macros', 'zh-CN': '快捷宏管理' },
   kbNewTitle: { en: 'New Shortcut Macro', 'zh-CN': '新建快捷宏' },
   kbEditTitle: { en: 'Edit Shortcut Macro', 'zh-CN': '编辑快捷宏' },
   kbNewButton: { en: 'New Macro', 'zh-CN': '新建宏' },
   kbResetDefaults: { en: 'Reset Defaults', 'zh-CN': '恢复默认' },
+  kbModeField: { en: 'Macro Type', 'zh-CN': '宏类型' },
+  kbModeCommand: { en: 'Command / Text', 'zh-CN': '命令 / 文本' },
+  kbModeChord: { en: 'Key Chord', 'zh-CN': '组合键' },
+  kbModeSequence: { en: 'Multi-Step', 'zh-CN': '多步序列' },
+  kbCommandPlaceholder: { en: 'e.g. /compact or git status', 'zh-CN': '例如 /compact 或 git status' },
+  kbDispatchExecute: { en: 'Send & Enter', 'zh-CN': '发送并回车' },
+  kbDispatchInsert: { en: 'Send text only', 'zh-CN': '仅发送文本' },
+  kbDispatchSendBox: { en: 'Fill Quick Input', 'zh-CN': '填入快捷输入' },
+  kbChordModifiersLabel: { en: 'Modifiers', 'zh-CN': '修饰键' },
+  kbChordKeyLabel: { en: 'Key', 'zh-CN': '按键' },
+  kbChordCharPlaceholder: { en: 'Or type a single letter (a-z)', 'zh-CN': '或输入单个字母（a-z）' },
+  kbPinToMobileKeybar: { en: 'Pin to mobile keybar', 'zh-CN': '固定到移动端按键栏' },
+  kbOnMobileBarBadge: { en: 'Keybar', 'zh-CN': '按键栏' },
+  kbPlacementField: { en: 'Show in', 'zh-CN': '显示位置' },
+  kbStepEditValue: { en: 'Edit step value', 'zh-CN': '修改步骤内容' },
+  kbAdvancedRawToggle: { en: 'Advanced: Raw escape sequence', 'zh-CN': '高级：原始转义序列' },
   kbLabelField: { en: 'Label', 'zh-CN': '显示名称' },
-  kbLabelPlaceholder: { en: 'e.g. Shift+Tab or /compact', 'zh-CN': '例如 Shift+Tab 或 /compact' },
+  kbLabelPlaceholder: { en: 'Auto-filled from action if empty', 'zh-CN': '留空将按内容自动命名' },
   kbIconField: { en: 'Icon', 'zh-CN': '图标' },
-  kbShowInDesktop: { en: 'Show in desktop popover', 'zh-CN': '在桌面端快捷浮层中显示' },
-  kbQuickTemplates: { en: 'Quick Templates', 'zh-CN': '快捷模板' },
+  kbShowInDesktop: { en: 'Desktop shortcuts palette', 'zh-CN': '桌面端快捷面板' },
+  kbQuickTemplates: { en: 'Quick Templates', 'zh-CN': '常用模板' },
   kbStepsTitle: { en: 'Action Sequence', 'zh-CN': '动作序列' },
   kbStepsEmpty: {
     en: 'Add steps via chord recorder or key picker below.',
@@ -1650,23 +2076,29 @@ export const TERMINAL_INPUT_COPY = {
     en: 'This permanently removes the macro from your synced terminal preferences.',
     'zh-CN': '此操作将从同步配置中永久删除该快捷宏。',
   },
-  kbBackToList: { en: 'Back', 'zh-CN': '返回列表' },
+  kbBackToList: { en: 'Back to Macros', 'zh-CN': '返回快捷宏列表' },
 
   // MobileToolbarManagerDrawer
-  toolbarManagerTitle: { en: 'Mobile Toolbar', 'zh-CN': '移动端工具栏管理' },
-  toolbarActiveSection: { en: 'Active Toolbar Keys', 'zh-CN': '当前工具栏按键' },
+  toolbarManagerTitle: { en: 'Mobile Keybar', 'zh-CN': '移动按键栏' },
+  toolbarActiveSection: { en: 'Active Keys Preview', 'zh-CN': '当前按键栏预览' },
   toolbarActiveHint: {
-    en: 'Drag or use arrows to reorder keys.',
-    'zh-CN': '支持拖动或点击箭头调整排序。',
+    en: 'Drag keycaps or tap one to reorder or remove.',
+    'zh-CN': '拖动键帽排序，或点选键帽前后微调与移除。',
   },
   toolbarActiveEmpty: {
-    en: 'Toolbar is empty. Add keys from the library below.',
-    'zh-CN': '当前工具栏为空，请从下方添加按键。',
+    en: 'Keybar is empty. Tap keys below to add.',
+    'zh-CN': '当前按键栏为空，点击下方按键即可添加。',
   },
+  toolbarResetConfirmTitle: { en: 'Reset mobile keybar to defaults?', 'zh-CN': '恢复默认移动按键栏？' },
+  toolbarResetConfirmDesc: {
+    en: 'This replaces your current mobile keybar layout with the built-in default keys.',
+    'zh-CN': '此操作将把当前移动端按键栏恢复为内置默认排布。',
+  },
+  toolbarSelectedLabel: { en: 'Selected:', 'zh-CN': '已选：' },
   toolbarLibrarySection: { en: 'Available Keys & Macros', 'zh-CN': '可选按键与快捷宏' },
-  toolbarToolModGroup: { en: 'Tools & Modifiers', 'zh-CN': '工具与修饰键' },
-  toolbarBuiltinGroup: { en: 'Terminal Keys', 'zh-CN': '终端按键' },
-  toolbarMacroGroup: { en: 'Shortcut Macros', 'zh-CN': '自定义快捷宏' },
+  toolbarToolModGroup: { en: 'Panels & Modifiers', 'zh-CN': '面板与修饰键' },
+  toolbarBuiltinGroup: { en: 'Terminal Keys & Symbols', 'zh-CN': '终端按键与符号' },
+  toolbarMacroGroup: { en: 'Custom Macros', 'zh-CN': '自定义快捷宏' },
   toolbarAdd: { en: 'Add', 'zh-CN': '添加' },
   toolbarRemove: { en: 'Remove', 'zh-CN': '移除' },
   save: { en: 'Save', 'zh-CN': '保存' },

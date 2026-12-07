@@ -846,7 +846,7 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(screenBundleText.includes('.term-viewport-root'))
       assert.ok(screenBundleText.includes('.term-sendbox-card'))
       assert.ok(screenBundleText.includes('.term-search-pill'))
-      assert.ok(screenBundleText.includes('.term-mobile-keybar-keys--wrap'))
+      assert.ok(screenBundleText.includes('.term-mobile-keybar-keys--grid'))
       assert.ok(screenBundleText.includes('.term-shortcut-popover'))
       assert.equal(screenBundleText.includes('.term-viewport-bar'), false)
     } finally {
@@ -1359,12 +1359,19 @@ describe('builtin:terminal client frontend', () => {
       const focusSentAfterBlur = ws.sent.filter((m) => m === JSON.stringify({ type: 'focus', focused: false })).length
       assert.equal(focusSentAfterBlur, focusSentBeforeBlur)
 
-      const vkToggle = mobileRoot.querySelector(
-        '[data-testid="terminal-keybar-vk-toggle"]',
+      const deckToggle = mobileRoot.querySelector(
+        '[data-testid="terminal-keybar-shortcuts-toggle"]',
       ) as HTMLButtonElement | null
-      assert.ok(vkToggle !== null)
+      assert.ok(deckToggle !== null)
       await act(async () => {
-        vkToggle.click()
+        deckToggle.click()
+      })
+      const rawKbTab = [...mounted.container.querySelectorAll('.term-deck-tabs button')].find(
+        (b) => (b.textContent ?? '').trim() === '裸键',
+      ) as HTMLButtonElement | undefined
+      assert.ok(rawKbTab !== undefined)
+      await act(async () => {
+        rawKbTab.click()
       })
       const vk = mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]')
       assert.ok(vk !== null)
@@ -1469,11 +1476,11 @@ describe('builtin:terminal client frontend', () => {
       const sendBoxToggle = mobileRoot.querySelector(
         '[data-testid="terminal-keybar-sendbox-toggle"]',
       ) as HTMLButtonElement | null
-      const vkToggle = mobileRoot.querySelector(
-        '[data-testid="terminal-keybar-vk-toggle"]',
+      const deckToggle = mobileRoot.querySelector(
+        '[data-testid="terminal-keybar-shortcuts-toggle"]',
       ) as HTMLButtonElement | null
       assert.ok(sendBoxToggle !== null)
-      assert.ok(vkToggle !== null)
+      assert.ok(deckToggle !== null)
 
       const blurBeforeSendBox = liveTerm.blurCount
       await act(async () => {
@@ -1506,9 +1513,16 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(liveTerm.scrollBottomCount, scrollBefore + 1)
       assert.equal(liveTerm.focusCount, focusDuringSendBox)
 
-      // 3. Switch SendBox -> VirtualKeyboard -> mutual exclusion closes SendBox, keeps xterm locked
+      // 3. Switch SendBox -> Unified Bottom Deck (`裸键` tab) -> mutual exclusion closes SendBox, keeps xterm locked
       await act(async () => {
-        vkToggle.click()
+        deckToggle.click()
+      })
+      const rawKbTab = [...mounted.container.querySelectorAll('.term-deck-tabs button')].find(
+        (b) => (b.textContent ?? '').trim() === '裸键',
+      ) as HTMLButtonElement | undefined
+      assert.ok(rawKbTab !== undefined)
+      await act(async () => {
+        rawKbTab.click()
       })
       assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox"]') === null)
       assert.ok(mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]') !== null)
@@ -1520,9 +1534,9 @@ describe('builtin:terminal client frontend', () => {
       })
       assert.equal(liveTerm.focusCount, focusDuringSendBox)
 
-      // 4. Close VirtualKeyboard -> activePanel === 'none' unlocks xterm textarea & restores canvas focus
+      // 4. Close Bottom Deck -> activePanel === 'none' unlocks xterm textarea & restores canvas focus
       await act(async () => {
-        vkToggle.click()
+        deckToggle.click()
       })
       assert.ok(mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]') === null)
       assert.equal(helperTa.readOnly, false)
@@ -4428,8 +4442,7 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(overviewMenu !== null)
       const overviewMenuText = overviewMenu.textContent ?? ''
       assert.ok(overviewMenuText.includes('管理预设'))
-      assert.ok(overviewMenuText.includes('管理快捷键'))
-      assert.ok(overviewMenuText.includes('自定义移动工具栏'))
+      assert.ok(overviewMenuText.includes('快捷按键与宏'))
       assert.ok(
         overviewMenu.querySelector('[role="menuitem"]')?.getAttribute('data-testid') === 'terminal-menu-new-terminal',
       )
@@ -4534,16 +4547,14 @@ describe('builtin:terminal client frontend', () => {
         activeMount.container.querySelector('[data-testid="terminal-keybinding-manager-drawer"]') !== null,
       )
 
-      // Open "自定义移动工具栏" from `...` menu -> opens MobileToolbarManagerDrawer right-side <DetailDrawer>
+      // Switch seamlessly to Mobile Keybar tab inside the unified right-side <DetailDrawer>
+      const keybarTab = activeMount.container.querySelector(
+        '[data-testid="terminal-shortcuts-tab-keybar"]',
+      ) as HTMLButtonElement | null
+      assert.ok(keybarTab !== null)
       await act(async () => {
-        moreTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-      })
-      const manageToolbarItem = activeMount.container.querySelector(
-        '[data-testid="terminal-menu-manage-toolbar"]',
-      ) as HTMLElement | null
-      assert.ok(manageToolbarItem !== null)
-      await act(async () => {
-        manageToolbarItem.click()
+        keybarTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+        keybarTab.click()
       })
       assert.ok(
         activeMount.container.querySelector('[data-testid="terminal-toolbar-manager-drawer"]') !== null,
@@ -7275,10 +7286,10 @@ describe('builtin:terminal client frontend', () => {
         '[data-testid="terminal-sendbox-input"]',
       )
       assert.ok(textarea !== null, 'SendBox textarea renders')
-      const attachBtn = mounted.container.querySelector<HTMLButtonElement>(
-        '[data-testid="terminal-sendbox-attach-image"]',
+      const addMenuBtn = mounted.container.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-sendbox-add-menu"]',
       )
-      assert.ok(attachBtn !== null, 'SendBox renders image attach IconButton when onUploadImages is wired')
+      assert.ok(addMenuBtn !== null, 'SendBox renders unified [+] add menu when both terminalId and onUploadImages are wired')
 
       await act(async () => {
         const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set

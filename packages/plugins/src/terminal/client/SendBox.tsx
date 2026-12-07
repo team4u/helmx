@@ -538,6 +538,35 @@ export function SendBox({
     [insertUploadedImagePaths],
   )
 
+  const handleTriggerAtMention = useCallback((): void => {
+    if (disabled || !terminalId) return
+    const el = textareaRef.current
+    const current = textRef.current
+    const start = el?.selectionStart ?? current.length
+    const end = el?.selectionEnd ?? start
+    const safeStart = Math.max(0, Math.min(start, current.length))
+    const safeEnd = Math.max(safeStart, Math.min(end, current.length))
+    const needsLeadingSpace = safeStart > 0 && !/\s/.test(current.charAt(safeStart - 1))
+    const insertion = needsLeadingSpace ? ' @' : '@'
+    const nextValue = `${current.slice(0, safeStart)}${insertion}${current.slice(safeEnd)}`
+    const nextCursor = safeStart + insertion.length
+    historyIdxRef.current = -1
+    setText(nextValue)
+    setPendingMultiLineSubmit(null)
+    setMention(extractAtMentionContext(nextValue, nextCursor))
+    if (el) {
+      queueMicrotask(() => {
+        if (!el.isConnected) return
+        el.focus()
+        try {
+          el.setSelectionRange(nextCursor, nextCursor)
+        } catch {
+          // Ignore selection errors on detached inputs.
+        }
+      })
+    }
+  }, [disabled, terminalId])
+
   const handleBeforeInput = (e: FormEvent<HTMLTextAreaElement>): void => {
     const nativeEvent = e.nativeEvent as InputEvent
     processBeforeInput(nativeEvent.inputType, nativeEvent.data, () => {
@@ -853,31 +882,88 @@ export function SendBox({
 
           <div className="term-sendbox-row">
             {onUploadImages ? (
-              <>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/gif,image/webp"
-                  multiple
-                  className="term-sendbox-file-input"
-                  tabIndex={-1}
-                  aria-hidden="true"
-                  data-testid="terminal-sendbox-image-input"
-                  onChange={handleFileInputChange}
-                />
-                <IconButton
-                  variant="ghost"
-                  size="sm"
-                  icon={uploadingImages ? 'loader' : 'paperclip'}
-                  label={t(TERMINAL_INPUT_COPY.sendBoxAttachImage)}
-                  disabled={disabled || uploadingImages}
-                  className="term-sendbox-attach-btn"
-                  data-testid="terminal-sendbox-attach-image"
-                  onPointerDown={(e) => e.preventDefault()}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => fileInputRef.current?.click()}
-                />
-              </>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/gif,image/webp"
+                multiple
+                className="term-sendbox-file-input"
+                tabIndex={-1}
+                aria-hidden="true"
+                data-testid="terminal-sendbox-image-input"
+                onChange={handleFileInputChange}
+              />
+            ) : null}
+
+            {onUploadImages && terminalId ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <IconButton
+                    variant="ghost"
+                    size="sm"
+                    icon={uploadingImages ? 'loader' : 'plus'}
+                    label={t(TERMINAL_INPUT_COPY.sendBoxAddMenu)}
+                    disabled={disabled || uploadingImages}
+                    className="term-sendbox-attach-btn"
+                    data-testid="terminal-sendbox-add-menu"
+                    onPointerDown={(e) => e.preventDefault()}
+                    onMouseDown={(e) => e.preventDefault()}
+                  />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  portalled
+                  align="start"
+                  side="top"
+                  sideOffset={6}
+                  className="term-sendbox-add-popover"
+                  onCloseAutoFocus={(e) => {
+                    if (!textareaRef.current || disabled) return
+                    e.preventDefault()
+                    textareaRef.current.focus()
+                  }}
+                >
+                  <DropdownMenuItem
+                    icon="at-sign"
+                    data-testid="terminal-sendbox-mention-trigger"
+                    onSelect={handleTriggerAtMention}
+                  >
+                    {t(TERMINAL_INPUT_COPY.sendBoxMentionFile)}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    icon="paperclip"
+                    data-testid="terminal-sendbox-attach-image"
+                    onSelect={() => fileInputRef.current?.click()}
+                  >
+                    {t(TERMINAL_INPUT_COPY.sendBoxAttachImage)}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : onUploadImages ? (
+              <IconButton
+                variant="ghost"
+                size="sm"
+                icon={uploadingImages ? 'loader' : 'paperclip'}
+                label={t(TERMINAL_INPUT_COPY.sendBoxAttachImage)}
+                disabled={disabled || uploadingImages}
+                className="term-sendbox-attach-btn"
+                data-testid="terminal-sendbox-attach-image"
+                onPointerDown={(e) => e.preventDefault()}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => fileInputRef.current?.click()}
+              />
+            ) : terminalId ? (
+              <IconButton
+                variant="ghost"
+                size="sm"
+                icon="at-sign"
+                label={t(TERMINAL_INPUT_COPY.sendBoxMentionFile)}
+                disabled={disabled}
+                className="term-sendbox-attach-btn"
+                data-testid="terminal-sendbox-mention-trigger"
+                onPointerDown={(e) => e.preventDefault()}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleTriggerAtMention}
+              />
             ) : null}
 
             <textarea

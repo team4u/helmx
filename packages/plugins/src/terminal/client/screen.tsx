@@ -99,8 +99,7 @@ import { TerminalTitlePopover } from './TerminalTitlePopover.tsx'
 import { CreateTerminalDrawer, PresetManagerDrawer } from './TerminalDrawers.tsx'
 import {
   DesktopShortcutPopover,
-  KeybindingManagerDrawer,
-  MobileToolbarManagerDrawer,
+  TerminalShortcutsDrawer,
 } from './ShortcutDrawers.tsx'
 
 export interface TerminalWorkspaceScreenProps extends Partial<ScreenProps> {
@@ -1177,20 +1176,13 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           onClose={() => drawer.close()}
         />
 
-        <KeybindingManagerDrawer
-          open={keybindingDrawerOpen}
+        <TerminalShortcutsDrawer
+          open={keybindingDrawerOpen || toolbarDrawerOpen}
           inline={props.inlineDrawer}
+          initialTab={toolbarDrawerOpen ? 'keybar' : 'macros'}
           presets={presets}
           onClose={() => drawer.close()}
           preferencesOverride={preferences}
-        />
-
-        <MobileToolbarManagerDrawer
-          open={toolbarDrawerOpen}
-          inline={props.inlineDrawer}
-          onClose={() => drawer.close()}
-          preferencesOverride={preferences}
-          onOpenKeybindingManager={() => drawer.openItem('shortcuts')}
         />
 
         <ConfirmDialog

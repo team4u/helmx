@@ -363,20 +363,20 @@ export const DEFAULT_TERMINAL_KEYBINDINGS: readonly TerminalKeybinding[] = Objec
 ])
 
 export const DEFAULT_MOBILE_TOOLBAR_IDS: readonly string[] = Object.freeze([
-  'sendbox',
-  'keyboard',
   'shortcuts',
+  'sendbox',
   'esc',
-  'ctrl-c',
   'tab',
-  'shift-tab',
   'ctrl',
   'alt',
   'shift',
-  'arrow-up',
-  'arrow-down',
   'arrow-left',
+  'arrow-down',
+  'arrow-up',
   'arrow-right',
+  'enter',
+  'shift-tab',
+  'ctrl-c',
 ])
 
 export const DEFAULT_TERMINAL_PREFERENCES_DOC: TerminalPreferencesDoc = {

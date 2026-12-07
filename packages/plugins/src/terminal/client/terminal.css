@@ -1109,7 +1109,15 @@
     padding: 2px 4px;
   }
 
-  .term-select-overlay-hint {
+  .term-select-overlay-hint,
+  .term-select-overlay-desktop-only {
+    display: none;
+  }
+}
+
+@container (max-width: 560px) {
+  .term-select-overlay-hint,
+  .term-select-overlay-desktop-only {
     display: none;
   }
 }

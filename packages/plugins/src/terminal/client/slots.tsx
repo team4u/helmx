@@ -507,14 +507,6 @@ export function TerminalSettingsPanel(): ReactNode {
           <Button
             size="sm"
             variant="secondary"
-            icon="keyboard"
-            onClick={() => ctx.openScreen(buildTerminalScreenTarget({ drawer: 'toolbar' }))}
-          >
-            {t(TERMINAL_COPY.manageMobileToolbar)}
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
             icon="external-link"
             onClick={() => ctx.openScreen(buildTerminalScreenTarget())}
           >

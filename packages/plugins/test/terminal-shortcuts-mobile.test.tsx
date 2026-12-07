@@ -55,6 +55,8 @@ const {
   advanceMobileModifierMode,
   applyAtMentionSelection,
   applyMobileModifiersToInput,
+  buildMacroStepsFromChord,
+  buildMacroStepsFromCommand,
   clampSendBoxHeight,
   consumeOneShotModifiers,
   dispatchSendBoxText,
@@ -62,14 +64,17 @@ const {
   extractSendBoxModifiedInput,
   formatKeybindingStepsSummary,
   formatShortcutSteps,
+  inferMacroEditorDraft,
   isCompactShortcutKbd,
   isShortcutSummaryRedundant,
   parseDesktopShortcutPinned,
   parsePreferencesDoc,
   runTerminalShortcut,
   sanitizeBracketedPasteText,
+  suggestMacroLabel,
   syncXtermTextareaMobileLock,
 } = await import('../src/terminal/client/keybindings.ts')
+const { validateKeybindingsList } = await import('../src/terminal/presets.ts')
 const {
   MOBILE_HEIGHT_SETTLE_MS,
   applyTouchPanDelta,
@@ -92,6 +97,7 @@ const {
   DesktopShortcutPopover,
   KeybindingManagerDrawer,
   MobileToolbarManagerDrawer,
+  TerminalShortcutsDrawer,
 } = await import('../src/terminal/client/ShortcutDrawers.tsx')
 
 const TIMEOUT = { timeout: 60_000 } as const
@@ -395,20 +401,20 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     const defaults = parsePreferencesDoc(undefined)
     assert.equal(defaults.keybindings.length, DEFAULT_SHORTCUTS.length)
     assert.deepEqual(DEFAULT_MOBILE_TOOLBAR_IDS, [
-      'sendbox',
-      'keyboard',
       'shortcuts',
+      'sendbox',
       'esc',
-      'ctrl-c',
       'tab',
-      'shift-tab',
       'ctrl',
       'alt',
       'shift',
-      'arrow-up',
-      'arrow-down',
       'arrow-left',
+      'arrow-down',
+      'arrow-up',
       'arrow-right',
+      'enter',
+      'shift-tab',
+      'ctrl-c',
     ])
     assert.deepEqual(defaults.mobileToolbarIds, [...DEFAULT_MOBILE_TOOLBAR_IDS])
     assert.equal(parseDesktopShortcutPinned(true), true)
@@ -504,27 +510,25 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(root.getAttribute('data-expanded'), 'true')
       assert.equal(ta.readOnly, false)
 
-      // tern-style flex-wrap flow rail by default (exact 13-key tern order)
+      // Balanced 7x2 CSS Grid by default (exact 14-key Quiet Surface order) with zero permanent gear clutter
       const keysWrap = root.querySelector('[data-testid="terminal-mobile-keybar-keys"]')
       assert.ok(keysWrap !== null)
-      assert.ok(keysWrap.classList.contains('term-mobile-keybar-keys--wrap'))
+      assert.ok(keysWrap.classList.contains('term-mobile-keybar-keys--grid'))
       const cells = [...keysWrap.querySelectorAll('button.term-keycap')]
       assert.equal(cells.length, DEFAULT_MOBILE_TOOLBAR_IDS.length)
-      assert.equal(cells[0]?.getAttribute('data-testid'), 'terminal-keybar-sendbox-toggle')
-      assert.equal(cells[1]?.getAttribute('data-testid'), 'terminal-keybar-vk-toggle')
-      assert.equal(cells[2]?.getAttribute('data-testid'), 'terminal-keybar-shortcuts-toggle')
-      assert.equal(cells[3]?.textContent, 'Esc')
-      assert.equal(cells[4]?.textContent, '^C')
-      assert.equal(cells[5]?.textContent, 'Tab')
-      assert.equal(cells[6]?.textContent, 'S-Tab')
-      assert.equal(cells[7]?.getAttribute('data-testid'), 'terminal-keybar-ctrl')
-      assert.equal(cells[8]?.getAttribute('data-testid'), 'terminal-keybar-alt')
-      assert.equal(cells[9]?.getAttribute('data-testid'), 'terminal-keybar-shift')
+      assert.equal(cells[0]?.getAttribute('data-testid'), 'terminal-keybar-shortcuts-toggle')
+      assert.equal(cells[1]?.getAttribute('data-testid'), 'terminal-keybar-sendbox-toggle')
+      assert.equal(cells[2]?.textContent, 'Esc')
+      assert.equal(cells[3]?.textContent, 'Tab')
+      assert.equal(cells[4]?.getAttribute('data-testid'), 'terminal-keybar-ctrl')
+      assert.equal(cells[5]?.getAttribute('data-testid'), 'terminal-keybar-alt')
+      assert.equal(cells[6]?.getAttribute('data-testid'), 'terminal-keybar-shift')
       const expectedArrows: ReadonlyArray<[number, string, string]> = [
-        [10, 'Up', 'lucide-arrow-up'],
-        [11, 'Down', 'lucide-arrow-down'],
-        [12, 'Left', 'lucide-arrow-left'],
-        [13, 'Right', 'lucide-arrow-right'],
+        [7, 'Left', 'lucide-arrow-left'],
+        [8, 'Down', 'lucide-arrow-down'],
+        [9, 'Up', 'lucide-arrow-up'],
+        [10, 'Right', 'lucide-arrow-right'],
+        [11, '回车', 'lucide-corner-down-left'],
       ]
       for (const [idx, label, svgClass] of expectedArrows) {
         const arrowBtn = cells[idx]
@@ -538,21 +542,16 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         assert.equal(svg.getAttribute('width'), '14')
         assert.equal(svg.getAttribute('height'), '14')
       }
+      assert.equal(cells[12]?.textContent, 'S-Tab')
+      assert.equal(cells[13]?.textContent, '^C')
 
-      // Pinned right-side [Collapse Chevron + Settings Gear]
+      // Only a slim Collapse Chevron on the right when idle (no permanent Settings Gear clutter)
       const collapseBtn = root.querySelector(
         '[data-testid="terminal-keybar-collapse-toggle"]',
       ) as HTMLButtonElement | null
-      const settingsBtn = root.querySelector(
-        '[data-testid="terminal-keybar-settings-btn"]',
-      ) as HTMLButtonElement | null
       assert.ok(collapseBtn !== null)
-      assert.ok(settingsBtn !== null)
+      assert.ok(root.querySelector('[data-testid="terminal-keybar-settings-btn"]') === null)
       assert.equal(collapseBtn.getAttribute('aria-expanded'), 'true')
-      await act(async () => {
-        settingsBtn.click()
-      })
-      assert.equal(toolbarMgrOpened, 1)
 
       await act(async () => {
         collapseBtn.click()
@@ -588,23 +587,81 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(shiftBtn.getAttribute('data-modifier-mode'), 'off')
       sent.length = 0
 
-      // 1. Open Virtual Keyboard -> hard locks textarea
-      const vkToggle = root.querySelector(
-        '[data-testid="terminal-keybar-vk-toggle"]',
+      // 1. Open Unified Bottom Deck -> auto-collapses keybar to single row, hard-locks textarea
+      const shortcutsToggle = root.querySelector(
+        '[data-testid="terminal-keybar-shortcuts-toggle"]',
       ) as HTMLButtonElement | null
-      assert.ok(vkToggle !== null)
-      assert.ok(vkToggle.querySelector('svg') !== null)
+      assert.ok(shortcutsToggle !== null)
       await act(async () => {
-        vkToggle.click()
+        shortcutsToggle.click()
       })
-      assert.equal(root.getAttribute('data-active-panel'), 'virtual-keyboard')
-      assert.ok(mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]') !== null)
-      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox"]') === null)
-      assert.ok(mounted.container.querySelector('[data-testid="terminal-mobile-shortcut-deck"]') === null)
+      assert.equal(root.getAttribute('data-active-panel'), 'shortcuts')
+      assert.equal(root.getAttribute('data-expanded'), 'false')
+      assert.ok(keysWrap.classList.contains('term-mobile-keybar-keys--scroll'))
       assert.equal(ta.readOnly, true)
       assert.equal(ta.inputMode, 'none')
       assert.ok(termBlurred >= 1)
       assert.deepEqual(lockTransitions, [true])
+
+      // Switch inside unified deck to `功能键` (Fn & Symbols) tab and verify customize keybar action + sequences
+      const deckEl = mounted.container.querySelector('[data-testid="terminal-mobile-shortcut-deck"]')
+      assert.ok(deckEl !== null)
+      const fnTabBtn = [...deckEl.querySelectorAll('.term-deck-tabs button')].find(
+        (b) => (b.textContent ?? '').trim() === '功能键',
+      ) as HTMLButtonElement | undefined
+      assert.ok(fnTabBtn !== undefined)
+      await act(async () => {
+        fnTabBtn.click()
+      })
+      assert.ok(deckEl.querySelector('[data-testid="terminal-deck-fn-panel"]') !== null)
+      const customizeBtn = deckEl.querySelector(
+        '[data-testid="terminal-deck-customize-keybar"]',
+      ) as HTMLButtonElement | null
+      assert.ok(customizeBtn !== null)
+      await act(async () => {
+        customizeBtn.click()
+      })
+      assert.equal(toolbarMgrOpened, 1)
+
+      const fnCtrlZ = deckEl.querySelector(
+        '[data-testid="terminal-deck-fn-ctrl-z"]',
+      ) as HTMLButtonElement | null
+      const fnPipe = deckEl.querySelector(
+        '[data-testid="terminal-deck-fn-sym-pipe"]',
+      ) as HTMLButtonElement | null
+      assert.ok(fnCtrlZ !== null && fnPipe !== null)
+      await act(async () => {
+        fnCtrlZ.click()
+        fnPipe.click()
+      })
+      assert.deepEqual(sent, ['\x1a', '|'])
+      sent.length = 0
+
+      // Switch inside unified deck to `裸键` (Raw ABC) tab -> renders synced MobileVirtualKeyboard
+      const rawTabBtn = [...deckEl.querySelectorAll('.term-deck-tabs button')].find(
+        (b) => (b.textContent ?? '').trim() === '裸键',
+      ) as HTMLButtonElement | undefined
+      assert.ok(rawTabBtn !== undefined)
+      await act(async () => {
+        rawTabBtn.click()
+      })
+      assert.equal(root.getAttribute('data-active-panel'), 'virtual-keyboard')
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]') !== null)
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox"]') === null)
+
+      // Unified Shift sync: tapping keybar Shift immediately turns embedded virtual keyboard uppercase!
+      await act(async () => {
+        shiftBtn.click()
+      })
+      const vkSynced = mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]')!
+      const upperA = [...vkSynced.querySelectorAll('button')].find((b) => b.textContent === 'A')
+      assert.ok(upperA !== undefined, 'keybar Shift syncs embedded virtual keyboard caps')
+      await act(async () => {
+        upperA.click()
+      })
+      assert.deepEqual(sent, ['A'])
+      assert.equal(shiftBtn.getAttribute('data-modifier-mode'), 'off')
+      sent.length = 0
 
       // Ctrl single-tap -> 'once'; double-tap within 350ms -> 'locked' with bottom lock bar
       const ctrlBtn = root.querySelector(
@@ -625,7 +682,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(ctrlBtn.getAttribute('data-ctrl-mode'), 'locked')
       assert.ok(ctrlBtn.querySelector('.term-keycap-lock-bar') !== null)
 
-      // Locked Ctrl persists across multiple keystrokes in Virtual Keyboard
+      // Locked Ctrl persists across multiple keystrokes in embedded Virtual Keyboard
       const vk = mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]')!
       const keyA = [...vk.querySelectorAll('button')].find((b) => b.textContent === 'a')!
       const keyC = [...vk.querySelectorAll('button')].find((b) => b.textContent === 'c')!
@@ -642,13 +699,13 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       })
       assert.equal(ctrlBtn.getAttribute('data-ctrl-mode'), 'off')
 
-      // 2. Switch directly to MobileShortcutDeck (`shortcuts`) -> closes VK, keeps xterm hard-locked!
-      const shortcutsToggle = root.querySelector(
-        '[data-testid="terminal-keybar-shortcuts-toggle"]',
-      ) as HTMLButtonElement | null
-      assert.ok(shortcutsToggle !== null)
+      // 2. Switch back to `快捷宏` tab inside deck -> keeps xterm hard-locked
+      const macrosTabBtn = [...deckEl.querySelectorAll('.term-deck-tabs button')].find(
+        (b) => (b.textContent ?? '').trim() === '快捷宏',
+      ) as HTMLButtonElement | undefined
+      assert.ok(macrosTabBtn !== undefined)
       await act(async () => {
-        shortcutsToggle.click()
+        macrosTabBtn.click()
       })
       assert.equal(root.getAttribute('data-active-panel'), 'shortcuts')
       assert.ok(mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]') === null)
@@ -661,7 +718,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(ta.inputMode, 'none')
       assert.equal(panelTransitions.at(-1), 'shortcuts')
 
-      // Manage opens KeybindingManagerDrawer; clicking a shortcut inside MobileShortcutDeck dispatches & auto-closes by default
+      // Manage opens Unified Manager Drawer; clicking a shortcut dispatches & auto-closes by default
       const manageBtn = deck.querySelector(
         '[data-testid="terminal-shortcut-deck-manage"]',
       ) as HTMLButtonElement | null
@@ -680,6 +737,8 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       })
       assert.deepEqual(sent, ['\x1b[Z'])
       assert.equal(root.getAttribute('data-active-panel'), 'none')
+      // Closing deck restores expanded balanced grid preference automatically!
+      assert.equal(root.getAttribute('data-expanded'), 'true')
       assert.ok(mounted.container.querySelector('[data-testid="terminal-mobile-shortcut-deck"]') === null)
       assert.equal(ta.readOnly, false)
       assert.equal(ta.inputMode, 'text')
@@ -693,7 +752,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(ta.readOnly, true)
       assert.equal(ta.inputMode, 'none')
 
-      // 3. Switch directly from `shortcuts` to `sendbox` -> closes deck, keeps xterm hard-locked, notifies onPanelOpenChange(false)
+      // 3. Switch directly from `shortcuts` to `sendbox` -> closes deck, keeps xterm hard-locked, auto-collapses keybar
       const sendBoxToggle = root.querySelector(
         '[data-testid="terminal-keybar-sendbox-toggle"]',
       ) as HTMLButtonElement | null
@@ -702,6 +761,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         sendBoxToggle.click()
       })
       assert.equal(root.getAttribute('data-active-panel'), 'sendbox')
+      assert.equal(root.getAttribute('data-expanded'), 'false')
       assert.ok(mounted.container.querySelector('[data-testid="terminal-mobile-shortcut-deck"]') === null)
       assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox"]') !== null)
       assert.equal(ta.readOnly, true)
@@ -1354,13 +1414,14 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.ok(textarea !== null)
       assert.equal(EMOJI_RE.test(mounted.container.textContent ?? ''), false)
 
-      // Single-row compact layout: NO footer, ZERO standalone @ button, ZERO close × button, ZERO standalone 仅插入 button
+      // Single-row compact layout: NO footer, ZERO close × button, ZERO standalone 仅插入 button;
+      // renders `@` mention trigger when `terminalId` is wired + concentric split-send (3 buttons total)
       assert.ok(mounted.container.querySelector('.term-sendbox-row') !== null)
       assert.ok(mounted.container.querySelector('.term-sendbox-footer') === null)
-      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-at-btn"]') === null)
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-mention-trigger"]') !== null)
       assert.ok(mounted.container.querySelector('button[aria-label="收起输入栏"]') === null)
       assert.ok(mounted.container.querySelector('button[aria-label="Hide quick input"]') === null)
-      assert.equal(mounted.container.querySelectorAll('.term-sendbox-row button').length, 2)
+      assert.equal(mounted.container.querySelectorAll('.term-sendbox-row button').length, 3)
       assert.ok(textarea.placeholder.includes('@'))
 
       const sendBtn = mounted.container.querySelector(
@@ -1991,7 +2052,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         newBtn.click()
       })
 
-      // Click Ctrl+C quick template, edit label, pick icon, and Save
+      // Click Ctrl+C quick template, edit label, pin to mobile keybar, and Save (atomic dual-field save!)
       const tplBtn = [...kbMounted.container.querySelectorAll('button')].find(
         (b) => (b.textContent ?? '').trim() === 'Ctrl+C',
       ) as HTMLButtonElement | undefined
@@ -2000,24 +2061,36 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         tplBtn.click()
       })
       const labelInput = kbMounted.container.querySelector(
-        'input[placeholder*="Shift+Tab"]',
+        '[data-testid="terminal-kb-label-input"]',
       ) as HTMLInputElement | null
       assert.ok(labelInput !== null)
       await act(async () => {
         setNativeControlValue(labelInput, 'Interrupt Now')
       })
-      const saveBtn = [...kbMounted.container.querySelectorAll('button')].find(
-        (b) => (b.textContent ?? '').trim() === 'Save',
-      ) as HTMLButtonElement | undefined
-      assert.ok(saveBtn !== undefined)
+      const pinMobileSwitch = kbMounted.container.querySelector(
+        'button[role="switch"][aria-label="Pin to mobile keybar"]',
+      ) as HTMLButtonElement | null
+      assert.ok(pinMobileSwitch !== null)
+      await act(async () => {
+        pinMobileSwitch.click()
+      })
+      const saveBtn = kbMounted.container.querySelector(
+        '[data-testid="terminal-kb-save-btn"]',
+      ) as HTMLButtonElement | null
+      assert.ok(saveBtn !== null)
       await act(async () => {
         saveBtn.click()
       })
 
       const saveCalls = harness.actionCalls.filter((c) => c.actionId === 'preferences_save')
       assert.equal(saveCalls.length, 1)
-      const savedList = (saveCalls[0]!.input as { keybindings: Array<{ label: string }> }).keybindings
-      assert.ok(savedList.some((item) => item.label === 'Interrupt Now'))
+      const savePayload = saveCalls[0]!.input as {
+        keybindings: Array<{ id: string; label: string }>
+        mobileToolbarIds?: string[]
+      }
+      const created = savePayload.keybindings.find((item) => item.label === 'Interrupt Now')
+      assert.ok(created !== undefined)
+      assert.ok(savePayload.mobileToolbarIds?.includes(`kb:${created.id}`))
     } finally {
       await kbMounted.unmount()
     }
@@ -2287,12 +2360,11 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.ok(rowKbd !== null)
       assert.equal(rowKbd.textContent, 'Ctrl+L')
 
-      // Click Edit on long macro -> verify timeline chip label & selected step bar label
-      const editBtns = [...rows[0]!.querySelectorAll('button')]
-      const editBtn = editBtns.find((b) => b.getAttribute('aria-label') === '编辑')
-      assert.ok(editBtn !== undefined)
+      // Click row surface on long macro -> opens multi-step editor; verify timeline chip label & selected step bar + inline edit
+      const rowTrigger = rows[0]!.querySelector('button.helmx-list-row-trigger') as HTMLButtonElement | null
+      assert.ok(rowTrigger !== null)
       await act(async () => {
-        editBtn.click()
+        rowTrigger.click()
       })
 
       const timeline = drawer.querySelector('[data-testid="terminal-kb-timeline"]')
@@ -2304,7 +2376,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.ok(chipLabel !== null)
       assert.equal(longTextChip.getAttribute('title'), '你来review上面的方案并给出详细修改建议')
 
-      // Select long step -> verify .term-kb-step-bar-label
+      // Select long step -> verify .term-kb-step-bar-label & inline value editor
       await act(async () => {
         longTextChip.click()
       })
@@ -2315,11 +2387,16 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         barLabel.getAttribute('title'),
         '#6 · 你来review上面的方案并给出详细修改建议',
       )
+      const stepEditInput = drawer.querySelector(
+        'input[aria-label="修改步骤内容"]',
+      ) as HTMLInputElement | null
+      assert.ok(stepEditInput !== null)
+      assert.equal(stepEditInput.value, '你来review上面的方案并给出详细修改建议')
     } finally {
       await mgrMounted.unmount()
     }
 
-    // 6. MobileToolbarManagerDrawer: uses .term-kb-summary for active macro rows & omits redundant meta
+    // 6. MobileToolbarManagerDrawer (Keybar tab): WYSIWYG wrapping keycap preview tray with zero raw code IDs
     const tbMgrMounted = await mountInHost(
       React.createElement(MobileToolbarManagerDrawer, {
         open: true,
@@ -2334,21 +2411,23 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         '[data-testid="terminal-toolbar-manager-drawer"]',
       )
       assert.ok(tbDrawer !== null)
-      const activeRows = [...tbDrawer.querySelectorAll('.helmx-list-row')]
-      assert.equal(activeRows.length, 3)
+      const previewCaps = [...tbDrawer.querySelectorAll('[data-testid^="terminal-keybar-preview-item-"]')]
+      assert.equal(previewCaps.length, 3)
+      assert.equal(previewCaps[0]?.getAttribute('title'), 'RE')
+      assert.equal(previewCaps[1]?.getAttribute('title'), '/RESUME')
+      assert.equal(previewCaps[2]?.getAttribute('title'), 'CTRL + L')
 
-      const firstSummary = activeRows[0]!.querySelector('.term-kb-summary')
-      assert.ok(firstSummary !== null)
-      assert.equal(
-        firstSummary.getAttribute('title'),
-        '/model c → ↓ → ↵ → 你来review上面的方案并给出详细修改建议 → ↵',
-      )
-      // Redundant active item (`/RESUME` -> `/resume`) omits meta
-      assert.ok(activeRows[1]!.querySelector('.term-kb-summary') === null)
-      // Non-redundant active item (`CTRL + L` -> `Ctrl+L`) uses .term-kb-summary
-      const thirdSummary = activeRows[2]!.querySelector('.term-kb-summary')
-      assert.ok(thirdSummary !== null)
-      assert.equal(thirdSummary.textContent, 'Ctrl+L')
+      // Tapping a preview cap reveals the selected-item move/remove bar
+      await act(async () => {
+        ;(previewCaps[1] as HTMLButtonElement).click()
+      })
+      const selectedBar = tbDrawer.querySelector('[data-testid="terminal-keybar-selected-bar"]')
+      assert.ok(selectedBar !== null)
+      assert.ok((selectedBar.textContent ?? '').includes('/RESUME'))
+
+      // Human-readable localized library labels (never leaks raw code IDs like `sendbox` or `arrow-up`)
+      assert.equal((tbDrawer.textContent ?? '').includes('arrow-up'), false)
+      assert.equal((tbDrawer.textContent ?? '').includes('sendbox'), false)
 
       // Custom macro chip sets title tooltip
       const macroChip = [...tbDrawer.querySelectorAll('button.term-toolbar-mgr-chip')].find(
@@ -2500,6 +2579,141 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(root.getAttribute('data-active-panel'), 'shortcuts')
     } finally {
       await remounted.unmount()
+    }
+  })
+
+  test('Intent-first macro helpers pass backend validation, MobileControls auto-collapses on OS keyboard, and TerminalShortcutsDrawer supports lossless mode promotion & back navigation', TIMEOUT, async () => {
+    // 1. Pure helpers: Command, Chord (named + multi-modifier CSI-u raw), and lossless inference
+    const cmdExec = buildMacroStepsFromCommand({ text: '/review', dispatch: 'execute' })
+    assert.equal(cmdExec.target, 'terminal')
+    assert.equal(cmdExec.steps.length, 3)
+    assert.equal(cmdExec.steps[0]?.kind, 'text')
+    assert.equal(cmdExec.steps[2]?.value, 'Enter')
+
+    const cmdSendBox = buildMacroStepsFromCommand({ text: 'explain ', dispatch: 'sendbox' })
+    assert.equal(cmdSendBox.target, 'sendbox')
+    assert.deepEqual(cmdSendBox.steps, [{ kind: 'text', value: 'explain ' }])
+
+    const chordShiftTab = buildMacroStepsFromChord({ ctrl: false, alt: false, shift: true, key: 'Tab' })
+    assert.deepEqual(chordShiftTab, [{ kind: 'key', value: 'BTab' }])
+
+    const chordCtrlB = buildMacroStepsFromChord({ ctrl: true, alt: false, shift: false, key: 'b' })
+    assert.deepEqual(chordCtrlB, [{ kind: 'key', value: 'C-b' }])
+
+    // Multi-modifier chord not in ALLOWED_NAMED_KEYS encodes safely to `raw` and passes backend validation!
+    const chordCtrlAltA = buildMacroStepsFromChord({ ctrl: true, alt: true, shift: false, key: 'a' })
+    const chordShiftEnter = buildMacroStepsFromChord({ ctrl: false, alt: false, shift: true, key: 'Enter' })
+    assert.equal(chordCtrlAltA[0]?.kind, 'raw')
+    assert.equal(chordShiftEnter[0]?.kind, 'raw')
+    const validated = validateKeybindingsList([
+      { id: 'kb-test-1', label: 'Review', steps: cmdExec.steps },
+      { id: 'kb-test-2', label: 'Ctrl+Alt+A', steps: chordCtrlAltA },
+      { id: 'kb-test-3', label: 'Shift+Enter', steps: chordShiftEnter },
+    ])
+    assert.equal(validated.length, 3)
+
+    const inferredCmd = inferMacroEditorDraft({ steps: cmdExec.steps, target: 'terminal' })
+    assert.equal(inferredCmd.mode, 'command')
+    assert.equal(inferredCmd.command.text, '/review')
+    assert.equal(inferredCmd.command.dispatch, 'execute')
+
+    const inferredChord = inferMacroEditorDraft({ steps: chordCtrlB })
+    assert.equal(inferredChord.mode, 'chord')
+    assert.deepEqual(inferredChord.chord, { ctrl: true, alt: false, shift: false, key: 'b' })
+
+    assert.equal(
+      suggestMacroLabel('command', { text: '/review\nline2', dispatch: 'execute' }, { ctrl: false, alt: false, shift: false, key: '' }, []),
+      '/review',
+    )
+
+    // 2. MobileControls auto-collapses balanced grid to 1 compact row while OS keyboard is open
+    const kbHarness = createHarness({ locale: 'zh-CN' })
+    const osKbMounted = await mountInHost(
+      React.createElement(MobileControls, {
+        terminalId: 'term-oskb',
+        osKeyboardOpen: true,
+        onSendSequence: () => {},
+      }),
+      kbHarness,
+    )
+    try {
+      const root = osKbMounted.container.querySelector('[data-testid="terminal-mobile-controls"]')!
+      assert.equal(root.getAttribute('data-expanded'), 'false')
+      assert.ok(
+        root.querySelector('[data-testid="terminal-mobile-keybar-keys"]')?.classList.contains('term-mobile-keybar-keys--scroll'),
+      )
+      assert.ok(root.querySelector('[data-testid="terminal-keybar-collapse-toggle"]') === null)
+    } finally {
+      await osKbMounted.unmount()
+    }
+
+    // 3. Unified TerminalShortcutsDrawer: Command -> Multi-Step lossless promotion, Back button, and auto-suggested label
+    const drawerHarness = createHarness({
+      locale: 'zh-CN',
+      docs: {
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PREFERENCES_DOC}`]: parsePreferencesDoc(undefined),
+      },
+    })
+    let drawerClosed = 0
+    const drawerMounted = await mountInHost(
+      React.createElement(TerminalShortcutsDrawer, {
+        open: true,
+        inline: true,
+        initialTab: 'macros',
+        onClose: () => {
+          drawerClosed += 1
+        },
+      }),
+      drawerHarness,
+    )
+    try {
+      const newBtn = drawerMounted.container.querySelector(
+        '[data-testid="terminal-kb-new-btn"]',
+      ) as HTMLButtonElement | null
+      assert.ok(newBtn !== null)
+      await act(async () => {
+        newBtn.click()
+      })
+
+      const cmdInput = drawerMounted.container.querySelector(
+        '[data-testid="terminal-kb-command-input"]',
+      ) as HTMLTextAreaElement | null
+      assert.ok(cmdInput !== null)
+      await act(async () => {
+        setNativeControlValue(cmdInput, '/review')
+      })
+
+      // Auto-suggested label reflects command automatically
+      const labelInput = drawerMounted.container.querySelector(
+        '[data-testid="terminal-kb-label-input"]',
+      ) as HTMLInputElement | null
+      assert.ok(labelInput !== null)
+      assert.equal(labelInput.value, '/review')
+
+      // Promote Command -> Multi-Step losslessly (preserves `/review` -> 40ms -> ↵)
+      const seqModeBtn = [...drawerMounted.container.querySelectorAll('button')].find(
+        (b) => (b.textContent ?? '').trim() === '多步序列',
+      ) as HTMLButtonElement | undefined
+      assert.ok(seqModeBtn !== undefined)
+      await act(async () => {
+        seqModeBtn.click()
+      })
+      const timeline = drawerMounted.container.querySelector('[data-testid="terminal-kb-timeline"]')
+      assert.ok(timeline !== null)
+      assert.equal(timeline.querySelectorAll('button.term-kb-step-chip').length, 3)
+
+      // Back button returns cleanly to macro list without closing the drawer
+      const backBtn = drawerMounted.container.querySelector(
+        '[data-testid="terminal-kb-back-btn"]',
+      ) as HTMLButtonElement | null
+      assert.ok(backBtn !== null)
+      await act(async () => {
+        backBtn.click()
+      })
+      assert.equal(drawerClosed, 0)
+      assert.ok(drawerMounted.container.querySelector('[data-testid="terminal-kb-new-btn"]') !== null)
+    } finally {
+      await drawerMounted.unmount()
     }
   })
 })

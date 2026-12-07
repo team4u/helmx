@@ -23,7 +23,13 @@ import {
 import { HelmxIcon } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import { applyCtrlModifier } from './mobile-helpers.ts'
-import { TERMINAL_INPUT_COPY } from './keybindings.ts'
+import {
+  TERMINAL_INPUT_COPY,
+  applyMobileModifiersToInput,
+  hasActiveMobileModifier,
+  type MobileModifierName,
+  type MobileModifierState,
+} from './keybindings.ts'
 
 export type VirtualKeyboardLayout = 'abc' | '123' | 'sym' | 'fn'
 export type VirtualKeyboardShiftState = 'off' | 'once' | 'locked'
@@ -31,6 +37,14 @@ export type VirtualKeyboardShiftState = 'off' | 'once' | 'locked'
 export interface MobileVirtualKeyboardProps {
   disabled?: boolean
   ctrlActive?: boolean
+  /** Optional unified 3-modifier state synced with the mobile keybar (`ctrl`/`alt`/`shift`). */
+  modifiers?: MobileModifierState
+  /** Called when tapping Shift inside the keyboard while synced to the keybar. */
+  onModifierTap?: (mod: MobileModifierName) => void
+  /** Consumes one-shot modifiers after a character key emits. */
+  onConsumeModifiers?: () => void
+  /** When true, renders embedded inside the unified Bottom Deck (no duplicate top border / FN / close). */
+  embedded?: boolean
   onInput: (sequence: string) => void
   onBackspace: () => void
   onEnter: () => void
@@ -124,6 +138,10 @@ function preventFocusEvent(
 export function MobileVirtualKeyboard({
   disabled = false,
   ctrlActive = false,
+  modifiers,
+  onModifierTap,
+  onConsumeModifiers,
+  embedded = false,
   onInput,
   onBackspace,
   onEnter,
@@ -133,10 +151,13 @@ export function MobileVirtualKeyboard({
 }: MobileVirtualKeyboardProps): ReactNode {
   const t = usePluginTranslator()
   const [layout, setLayout] = useState<VirtualKeyboardLayout>('abc')
-  const [shift, setShift] = useState<VirtualKeyboardShiftState>('off')
+  const [internalShift, setInternalShift] = useState<VirtualKeyboardShiftState>('off')
   const [pressedSlots, setPressedSlots] = useState<ReadonlySet<string>>(() => new Set())
   const [previewSlot, setPreviewSlot] = useState<string | null>(null)
   const [backspacePressed, setBackspacePressed] = useState(false)
+
+  const shift: VirtualKeyboardShiftState = modifiers ? modifiers.shift : internalShift
+  const effectiveCtrlActive = modifiers ? modifiers.ctrl !== 'off' : ctrlActive
 
   const trackersRef = useRef<Map<number, PointerTracker>>(new Map())
   const lastShiftTapAtRef = useRef(0)
@@ -181,27 +202,41 @@ export function MobileVirtualKeyboard({
   const emitChar = useCallback(
     (ch: string): void => {
       if (disabled) return
+      if (modifiers) {
+        if (hasActiveMobileModifier(modifiers)) {
+          const encoded = applyMobileModifiersToInput(ch, modifiers)
+          onInput(encoded)
+          onConsumeModifiers?.()
+          return
+        }
+        onInput(ch)
+        return
+      }
       const resolved = layout === 'abc' && shift !== 'off' ? ch.toUpperCase() : ch
-      const finalSeq = ctrlActive ? applyCtrlModifier(resolved) : resolved
+      const finalSeq = effectiveCtrlActive ? applyCtrlModifier(resolved) : resolved
       onInput(finalSeq)
-      if (ctrlActive) onConsumeCtrl?.()
-      if (shift === 'once') setShift('off')
+      if (effectiveCtrlActive) onConsumeCtrl?.()
+      if (shift === 'once') setInternalShift('off')
     },
-    [disabled, layout, shift, ctrlActive, onInput, onConsumeCtrl],
+    [disabled, modifiers, layout, shift, effectiveCtrlActive, onInput, onConsumeModifiers, onConsumeCtrl],
   )
 
   const handleShiftPress = useCallback((): void => {
     if (disabled) return
+    if (modifiers && onModifierTap) {
+      onModifierTap('shift')
+      return
+    }
     const now = Date.now()
     const elapsed = now - lastShiftTapAtRef.current
     lastShiftTapAtRef.current = now
 
-    setShift((prev) => {
+    setInternalShift((prev) => {
       if (prev === 'off') return 'once'
       if (prev === 'once') return elapsed <= SHIFT_DOUBLE_TAP_MS ? 'locked' : 'off'
       return 'off'
     })
-  }, [disabled])
+  }, [disabled, modifiers, onModifierTap])
 
   const handleKeyPointerDown = (
     e: PointerEvent<HTMLButtonElement>,
@@ -435,7 +470,7 @@ export function MobileVirtualKeyboard({
             onTouchStart={preventFocusEvent}
             onClick={handleBackspaceClickFallback}
           >
-            <HelmxIcon name="arrow-left" size={16} />
+            <HelmxIcon name="delete" size={16} />
           </button>
         </div>
       </>
@@ -444,7 +479,7 @@ export function MobileVirtualKeyboard({
 
   return (
     <div
-      className={`term-vk-root${className ? ` ${className}` : ''}`}
+      className={`term-vk-root${embedded ? ' term-vk-root--embedded' : ''}${className ? ` ${className}` : ''}`}
       role="group"
       aria-label={t(TERMINAL_INPUT_COPY.vkLabel)}
       data-testid="terminal-virtual-keyboard"
@@ -498,19 +533,21 @@ export function MobileVirtualKeyboard({
         >
           {layout === 'abc' ? '123' : 'ABC'}
         </button>
-        <button
-          type="button"
-          disabled={disabled}
-          className={`term-vk-key term-vk-key--mod term-vk-key--w11${layout === 'fn' ? ' term-vk-key--active' : ''}`}
-          aria-pressed={layout === 'fn'}
-          data-testid="vk-fn-toggle"
-          onPointerDown={preventFocusEvent}
-          onMouseDown={preventFocusEvent}
-          onTouchStart={preventFocusEvent}
-          onClick={() => setLayout((prev) => (prev === 'fn' ? 'abc' : 'fn'))}
-        >
-          FN
-        </button>
+        {!embedded ? (
+          <button
+            type="button"
+            disabled={disabled}
+            className={`term-vk-key term-vk-key--mod term-vk-key--w11${layout === 'fn' ? ' term-vk-key--active' : ''}`}
+            aria-pressed={layout === 'fn'}
+            data-testid="vk-fn-toggle"
+            onPointerDown={preventFocusEvent}
+            onMouseDown={preventFocusEvent}
+            onTouchStart={preventFocusEvent}
+            onClick={() => setLayout((prev) => (prev === 'fn' ? 'abc' : 'fn'))}
+          >
+            FN
+          </button>
+        ) : null}
         {layout === 'fn' ? (
           <div className="term-vk-arrow-group" data-testid="vk-fn-arrows">
             {FN_ARROW_KEYS.map((arrow) => (
@@ -581,10 +618,10 @@ export function MobileVirtualKeyboard({
             if (!disabled) onEnter()
           }}
         >
-          <HelmxIcon name="corner-down-right" size={14} />
+          <HelmxIcon name="corner-down-left" size={14} />
           <span className="term-vk-return-label">return</span>
         </button>
-        {onClose ? (
+        {onClose && !embedded ? (
           <button
             type="button"
             className="term-vk-key term-vk-key--mod term-vk-key--w9"

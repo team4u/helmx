@@ -238,22 +238,13 @@ export function TerminalMoreMenu({
           {t(TERMINAL_COPY.managePresets)}
         </DropdownMenuItem>
       ) : null}
-      {onOpenShortcutsManager ? (
+      {onOpenShortcutsManager ?? onOpenToolbarManager ? (
         <DropdownMenuItem
           icon="zap"
           data-testid="terminal-menu-manage-shortcuts"
-          onSelect={onOpenShortcutsManager}
+          onSelect={onOpenShortcutsManager ?? onOpenToolbarManager}
         >
-          {t(TERMINAL_INPUT_COPY.shortcutDeckManage)}
-        </DropdownMenuItem>
-      ) : null}
-      {onOpenToolbarManager ? (
-        <DropdownMenuItem
-          icon="sliders"
-          data-testid="terminal-menu-manage-toolbar"
-          onSelect={onOpenToolbarManager}
-        >
-          {t(TERMINAL_INPUT_COPY.customizeMobileToolbar)}
+          {t(TERMINAL_INPUT_COPY.unifiedManagerTitle)}
         </DropdownMenuItem>
       ) : null}
     </>
@@ -569,6 +560,7 @@ export function TextSelectionOverlay({
               variant="secondary"
               size="sm"
               icon="globe"
+              className="term-select-overlay-desktop-only"
               data-testid="terminal-select-extract-links-btn"
               onPointerDown={(e) => e.preventDefault()}
               onClick={onExtractLinks}
@@ -2626,12 +2618,13 @@ export function TerminalViewport({
         ) : null}
       </div>
 
-      {/* tern-style flex-wrap mobile keybar, shortcut deck, SendBox & virtual keyboard */}
+      {/* Quiet Surface unified mobile terminal dock (SendBox + Keybar + 3-tab Bottom Deck) */}
       <MobileControls
         disabled={controlsDisabled}
         sendDisabled={inputLocked}
         onBlockedAttempt={revealTransientStatusNow}
         visibility={keybarVisibility}
+        osKeyboardOpen={mobileKeyboardOpen}
         terminalId={terminal.id}
         activePresetId={terminal.presetId}
         modifiers={modifiers}
