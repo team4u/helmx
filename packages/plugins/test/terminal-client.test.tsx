@@ -82,9 +82,11 @@ const {
   TERMINAL_LIGHT_THEME,
   XtermManager,
   buildXtermTheme,
+  captureHydrationScrollAnchor,
   getActiveWebglLeaseOwner,
   proposeExactDimensions,
   resetWebglLeaseRegistryForTest,
+  resolveHydrationScrollAnchorLine,
   stripTerminalQueryResponses,
 } = await import('../src/terminal/client/xterm-manager.ts')
 const {
@@ -7939,6 +7941,265 @@ describe('builtin:terminal client frontend', () => {
         delete (document as unknown as Record<string, unknown>)['visibilityState']
       }
       await mounted.unmount().catch(() => {})
+    }
+  })
+
+  test('captureHydrationScrollAnchor & resolveHydrationScrollAnchorLine preserve exact scrolled-up reading line across appended output, top roll-off, repeated lines, and fallback', TIMEOUT, () => {
+    const makeBuf = (lines: string[], baseY: number, viewportY: number, type: 'normal' | 'alternate' = 'normal') => ({
+      type,
+      baseY,
+      viewportY,
+      length: lines.length,
+      getLine: (idx: number) =>
+        lines[idx] !== undefined
+          ? { translateToString: () => lines[idx]! }
+          : undefined,
+    })
+
+    // At bottom -> null anchor
+    const atBottom = captureHydrationScrollAnchor(
+      { rows: 20, buffer: { active: makeBuf(Array.from({ length: 120 }, (_, i) => `row-${i}`), 100, 100) } },
+      0,
+    )
+    assert.equal(atBottom, null, 'pinned-to-bottom buffer must not capture a history anchor')
+
+    // Alternate buffer -> null anchor
+    const alt = captureHydrationScrollAnchor(
+      { rows: 20, buffer: { active: makeBuf(Array.from({ length: 20 }, (_, i) => `row-${i}`), 0, 0, 'alternate') } },
+      0,
+    )
+    assert.equal(alt, null, 'alternate screen buffer must not capture a history anchor')
+
+    // Mid-history capture at viewportY = 40 with 200 total lines (baseY = 180)
+    const oldLines = Array.from({ length: 200 }, (_, i) => `output line #${i} hash_${i * 13}`)
+    const anchor = captureHydrationScrollAnchor(
+      { rows: 20, buffer: { active: makeBuf(oldLines, 180, 40) } },
+      3,
+    )
+    assert.ok(anchor !== null)
+    assert.equal(anchor.viewportY, 40)
+    assert.equal(anchor.baseY, 180)
+    assert.equal(anchor.previousNewLines, 3)
+
+    // 1. 60 new lines appended at bottom -> exact match still at row 40
+    const appendedLines = Array.from({ length: 260 }, (_, i) => `output line #${i} hash_${i * 13}`)
+    assert.equal(
+      resolveHydrationScrollAnchorLine(makeBuf(appendedLines, 240, 240), anchor),
+      40,
+      'appended lines at bottom must preserve exact original line index',
+    )
+
+    // 2. Oldest 30 lines rolled off the top of tmux capture window -> content anchor finds exact shifted row 10!
+    const rolledLines = Array.from({ length: 230 }, (_, i) => `output line #${i + 30} hash_${(i + 30) * 13}`)
+    assert.equal(
+      resolveHydrationScrollAnchorLine(makeBuf(rolledLines, 210, 210), anchor),
+      10,
+      'rolled-off top lines must resolve exact shifted row via content anchor',
+    )
+
+    // 3. Repeated identical lines tie-break closest to original viewportY
+    const repLines = Array.from({ length: 120 }, (_, i) =>
+      i % 20 === 0 ? '=== separator ===' : 'repeated log line',
+    )
+    const repAnchor = captureHydrationScrollAnchor(
+      { rows: 20, buffer: { active: makeBuf(repLines, 100, 60) } },
+      0,
+    )
+    assert.ok(repAnchor !== null)
+    assert.equal(
+      resolveHydrationScrollAnchorLine(makeBuf(repLines, 100, 100), repAnchor),
+      60,
+      'repeated identical blocks must tie-break to closest original viewportY',
+    )
+
+    // 4. Completely evicted content falls back to distanceFromBottom clamped to [0, baseY]
+    const unrelated = Array.from({ length: 200 }, (_, i) => `brand new output ${i}`)
+    assert.equal(
+      resolveHydrationScrollAnchorLine(makeBuf(unrelated, 180, 180), anchor),
+      40,
+      'evicted content must fall back to baseY - distanceFromBottom',
+    )
+  })
+
+  test('XtermManager preserves scrolled-up reading position across silent WS reconnect hydration (appended output, top roll-off, double reset, alternate/clear, and user cancel)', TIMEOUT, async () => {
+    const scrollbackEvents: Array<{ scrolledUp: boolean; newLines: number }> = []
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const realMgr = new XtermManager({
+      leaseId: 'term-real-reconnect-anchor',
+      fontSize: 14,
+      active: true,
+      onScrollbackStateChange: (state) => scrollbackEvents.push(state),
+    })
+
+    const makeLines = (start: number, end: number): string => {
+      let out = ''
+      for (let i = start; i <= end; i += 1) {
+        out += `entry #${i} checksum_${i * 17}\r\n`
+      }
+      return out
+    }
+    const writeAndFlush = (mgr: InstanceType<typeof XtermManager>, text: string): Promise<void> =>
+      new Promise((resolve) => {
+        mgr.instance.write(text, () => resolve())
+      })
+
+    try {
+      realMgr.mount(container)
+      realMgr.instance.resize(80, 24)
+      await writeAndFlush(realMgr, makeLines(1, 300))
+
+      // User scrolls up to read entry #81 (row 80)
+      realMgr.instance.scrollToLine(80)
+      const expectedTopLine = realMgr.instance.buffer.active.getLine(80)?.translateToString(true)
+      assert.equal(expectedTopLine, 'entry #81 checksum_1377')
+      assert.equal(realMgr.instance.buffer.active.viewportY, 80)
+      scrollbackEvents.length = 0
+
+      // 1. Phone locks & unlocks -> silent reconnect sends reset + snapshot with 60 new lines appended + status ready
+      realMgr.applyReset({
+        seq: 50,
+        cols: 80,
+        rows: 24,
+        alternateOn: false,
+        cursorX: 0,
+        cursorY: 23,
+        cursorVisible: true,
+      })
+      // Must NOT flicker scrolledUp: false during reset while restoring a saved history anchor!
+      assert.deepEqual(
+        scrollbackEvents,
+        [],
+        'applyReset must not flicker scrolledUp=false while preserving a scrolled-up history anchor',
+      )
+      realMgr.writeBinary(new TextEncoder().encode(makeLines(1, 360) + '\x1b[0m\x1b[?25h\x1b[24;1H'))
+      realMgr.completeHydration()
+      await new Promise((r) => setTimeout(r, 60))
+
+      const buf1 = realMgr.instance.buffer.active
+      assert.equal(
+        buf1.getLine(buf1.viewportY)?.translateToString(true),
+        expectedTopLine,
+        'silent reconnect with appended output must stay on exact entry #81 instead of jumping to bottom',
+      )
+      assert.equal(buf1.viewportY, 80)
+      assert.ok(buf1.baseY > 300)
+      assert.ok(
+        scrollbackEvents.some((e) => e.scrolledUp === true && e.newLines >= 60),
+        'restored scrolled-up state must report newly appended lines since before reconnect',
+      )
+
+      // 2. Second reconnect where oldest 30 lines rolled off the top AND double-reset happens before snapshot arrives!
+      scrollbackEvents.length = 0
+      realMgr.applyReset({
+        seq: 60,
+        cols: 80,
+        rows: 24,
+        alternateOn: false,
+        cursorX: 0,
+        cursorY: 23,
+        cursorVisible: true,
+      })
+      // Second back-to-back reset before first snapshot arrives must NOT wipe the captured anchor
+      realMgr.applyReset({
+        seq: 61,
+        cols: 80,
+        rows: 24,
+        alternateOn: false,
+        cursorX: 0,
+        cursorY: 23,
+        cursorVisible: true,
+      })
+      realMgr.writeBinary(new TextEncoder().encode(makeLines(31, 410) + '\x1b[0m\x1b[?25h\x1b[24;1H'))
+      realMgr.completeHydration()
+      await new Promise((r) => setTimeout(r, 60))
+
+      const buf2 = realMgr.instance.buffer.active
+      assert.equal(
+        buf2.getLine(buf2.viewportY)?.translateToString(true),
+        expectedTopLine,
+        'double reset + top roll-off must still restore exact entry #81 via content anchor',
+      )
+      assert.equal(buf2.viewportY, 50)
+
+      // 3. Reconnect after explicit `clear` (empty snapshot, baseY === 0) clears scrolledUp cleanly
+      scrollbackEvents.length = 0
+      realMgr.applyReset({
+        seq: 70,
+        cols: 80,
+        rows: 24,
+        alternateOn: false,
+        cursorX: 0,
+        cursorY: 0,
+        cursorVisible: true,
+      })
+      realMgr.writeBinary(new TextEncoder().encode('prompt$ \x1b[0m\x1b[?25h\x1b[1;9H'))
+      realMgr.completeHydration()
+      await new Promise((r) => setTimeout(r, 60))
+
+      assert.equal(realMgr.instance.buffer.active.baseY, 0)
+      assert.deepEqual(
+        scrollbackEvents[scrollbackEvents.length - 1],
+        { scrolledUp: false, newLines: 0 },
+        'empty cleared snapshot must clear scrolledUp=false',
+      )
+
+      // 4. Reconnect into alternate screen (vim/htop) clears anchor & scrolledUp cleanly
+      await writeAndFlush(realMgr, makeLines(1, 200))
+      realMgr.instance.scrollToLine(40)
+      scrollbackEvents.length = 0
+      realMgr.applyReset({
+        seq: 80,
+        cols: 80,
+        rows: 24,
+        alternateOn: true,
+        cursorX: 0,
+        cursorY: 0,
+        cursorVisible: true,
+      })
+      realMgr.completeHydration()
+      await new Promise((r) => setTimeout(r, 60))
+      assert.deepEqual(
+        scrollbackEvents[scrollbackEvents.length - 1],
+        { scrolledUp: false, newLines: 0 },
+        'alternate screen reset must clear scrolledUp=false',
+      )
+
+      // 5. User clicking scrollToBottom() during in-flight hydration cancels anchor restore immediately
+      realMgr.applyReset({
+        seq: 85,
+        cols: 80,
+        rows: 24,
+        alternateOn: false,
+        cursorX: 0,
+        cursorY: 23,
+        cursorVisible: true,
+      })
+      await writeAndFlush(realMgr, makeLines(1, 200))
+      realMgr.instance.scrollToLine(40)
+      realMgr.applyReset({
+        seq: 90,
+        cols: 80,
+        rows: 24,
+        alternateOn: false,
+        cursorX: 0,
+        cursorY: 23,
+        cursorVisible: true,
+      })
+      realMgr.scrollToBottom()
+      realMgr.writeBinary(new TextEncoder().encode(makeLines(1, 240) + '\x1b[0m\x1b[?25h\x1b[24;1H'))
+      realMgr.completeHydration()
+      await new Promise((r) => setTimeout(r, 60))
+
+      const buf5 = realMgr.instance.buffer.active
+      assert.equal(
+        buf5.viewportY,
+        buf5.baseY,
+        'explicit scrollToBottom during hydration must cancel saved anchor and stay at bottom',
+      )
+    } finally {
+      realMgr.dispose()
+      container.remove()
     }
   })
 })

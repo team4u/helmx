@@ -485,6 +485,159 @@ export interface ScrollbackStateSnapshot {
   newLines: number
 }
 
+export interface HydrationScrollAnchor {
+  viewportY: number
+  baseY: number
+  distanceFromBottom: number
+  previousNewLines: number
+  /** Offset from `viewportY` to the first line in `windowLines`. */
+  windowOffset: number
+  /** Up to 5 consecutive lines starting at the first non-empty visible line. */
+  windowLines: string[]
+  /** Offset from `viewportY` to `fallbackLine`. */
+  fallbackOffset: number
+  /** Longest non-empty visible line (>= 4 trimmed chars) used if the multi-line window misses. */
+  fallbackLine: string
+}
+
+export interface ScrollAnchorBufferLike {
+  readonly type?: 'normal' | 'alternate' | string
+  readonly baseY: number
+  readonly viewportY: number
+  readonly length: number
+  getLine?(index: number): { translateToString(trimRight?: boolean): string } | undefined
+}
+
+export interface ScrollAnchorTerminalLike {
+  readonly rows: number
+  readonly buffer?: { readonly active?: ScrollAnchorBufferLike }
+}
+
+/**
+ * Captures a content-based scroll anchor from the currently visible viewport rows before a
+ * reconnect `reset()` wipes the buffer. Returns `null` when the user is pinned to bottom
+ * (`viewportY >= baseY`) or inside an alternate screen buffer.
+ */
+export function captureHydrationScrollAnchor(
+  term: ScrollAnchorTerminalLike,
+  previousNewLines = 0,
+): HydrationScrollAnchor | null {
+  const buf = term.buffer?.active
+  if (
+    !buf ||
+    (buf.type !== undefined && buf.type !== 'normal') ||
+    buf.baseY <= 0 ||
+    buf.viewportY >= buf.baseY
+  ) {
+    return null
+  }
+  const viewportY = Math.max(0, buf.viewportY)
+  const baseY = buf.baseY
+  const rows = Math.max(1, term.rows || 1)
+  const maxVisible = Math.min(rows, Math.max(0, buf.length - viewportY))
+  let windowOffset = 0
+  const windowLines: string[] = []
+  let fallbackOffset = 0
+  let fallbackLine = ''
+  let firstNonEmpty = -1
+
+  if (typeof buf.getLine === 'function') {
+    for (let i = 0; i < maxVisible; i += 1) {
+      const text = buf.getLine(viewportY + i)?.translateToString(true) ?? ''
+      const trimmed = text.trim()
+      if (firstNonEmpty === -1 && trimmed !== '') {
+        firstNonEmpty = i
+      }
+      if (trimmed.length >= 4 && trimmed.length > fallbackLine.trim().length) {
+        fallbackOffset = i
+        fallbackLine = text
+      }
+    }
+    if (firstNonEmpty !== -1) {
+      windowOffset = firstNonEmpty
+      const count = Math.min(5, maxVisible - firstNonEmpty)
+      for (let k = 0; k < count; k += 1) {
+        windowLines.push(buf.getLine(viewportY + firstNonEmpty + k)?.translateToString(true) ?? '')
+      }
+    }
+  }
+
+  return {
+    viewportY,
+    baseY,
+    distanceFromBottom: Math.max(0, baseY - viewportY),
+    previousNewLines: Math.max(0, previousNewLines),
+    windowOffset,
+    windowLines,
+    fallbackOffset,
+    fallbackLine,
+  }
+}
+
+/**
+ * Resolves the target `viewportY` row in a freshly hydrated buffer matching a previously
+ * captured `HydrationScrollAnchor`:
+ * 1. Exact consecutive multi-line window match (tie-broken closest to prior `viewportY`);
+ * 2. Longest non-empty visible line match (tie-broken closest to prior `viewportY`);
+ * 3. Deterministic `baseY - distanceFromBottom` fallback clamped to `[0, baseY]`.
+ */
+export function resolveHydrationScrollAnchorLine(
+  buf: ScrollAnchorBufferLike,
+  anchor: HydrationScrollAnchor,
+): number | null {
+  if (!buf || (buf.type !== undefined && buf.type !== 'normal') || buf.baseY <= 0) {
+    return null
+  }
+  const expectedY = Math.min(anchor.viewportY, buf.baseY)
+  const readLine = (idx: number): string => buf.getLine?.(idx)?.translateToString(true) ?? ''
+
+  if (
+    typeof buf.getLine === 'function' &&
+    anchor.windowLines.length > 0 &&
+    buf.length >= anchor.windowLines.length
+  ) {
+    let best: number | null = null
+    let bestDist = Infinity
+    const limit = buf.length - anchor.windowLines.length
+    const first = anchor.windowLines[0]!
+    for (let row = 0; row <= limit; row += 1) {
+      if (readLine(row) !== first) continue
+      let matched = true
+      for (let k = 1; k < anchor.windowLines.length; k += 1) {
+        if (readLine(row + k) !== anchor.windowLines[k]) {
+          matched = false
+          break
+        }
+      }
+      if (!matched) continue
+      const candidate = Math.max(0, Math.min(buf.baseY, row - anchor.windowOffset))
+      const dist = Math.abs(candidate - expectedY)
+      if (dist < bestDist) {
+        bestDist = dist
+        best = candidate
+      }
+    }
+    if (best !== null) return best
+  }
+
+  if (typeof buf.getLine === 'function' && anchor.fallbackLine.trim().length >= 4) {
+    let best: number | null = null
+    let bestDist = Infinity
+    for (let row = 0; row < buf.length; row += 1) {
+      if (readLine(row) !== anchor.fallbackLine) continue
+      const candidate = Math.max(0, Math.min(buf.baseY, row - anchor.fallbackOffset))
+      const dist = Math.abs(candidate - expectedY)
+      if (dist < bestDist) {
+        bestDist = dist
+        best = candidate
+      }
+    }
+    if (best !== null) return best
+  }
+
+  return Math.max(0, Math.min(buf.baseY, buf.baseY - anchor.distanceFromBottom))
+}
+
 export interface XtermManagerOptions {
   leaseId: string
   theme?: 'light' | 'dark'
@@ -562,6 +715,8 @@ export class XtermManager {
   private suppressScrollSync = false
   private viewportNeedsScrollSync = false
   private hydrationPending = false
+  private hydrationReadyReceived = false
+  private pendingHydrationAnchor: HydrationScrollAnchor | null = null
   private pendingScrollGuard: { kind: 'bottom' } | { kind: 'line'; line: number } | null = null
   private scrollGuardRaf1: number | null = null
   private scrollGuardRaf2: number | null = null
@@ -696,19 +851,30 @@ export class XtermManager {
         this.terminal.onWriteParsed(() => {
           options.onWriteParsed?.()
           if (this.hydrationPending) {
-            this.enforceScrollGuardIfDrifted()
-            const buf = this.terminal.buffer?.active
-            if (buf && buf.baseY > 0) {
-              this.scheduleScrollGuardRelease()
+            if (this.pendingHydrationAnchor === null) {
+              this.enforceScrollGuardIfDrifted()
+              const buf = this.terminal.buffer?.active
+              if (buf && buf.baseY > 0) {
+                this.scheduleScrollGuardRelease()
+              }
+            } else if (!this.hydrationReadyReceived) {
+              const buf = this.terminal.buffer?.active
+              if (buf && buf.baseY > 0) {
+                this.scheduleScrollGuardRelease()
+              }
             }
           }
-          this.syncScrollbackState(true)
+          if (!this.hydrationPending || this.pendingHydrationAnchor === null) {
+            this.syncScrollbackState(true)
+          }
         }),
       )
     }
     if (typeof this.terminal.buffer?.onBufferChange === 'function') {
       this.disposables.push(
         this.terminal.buffer.onBufferChange(() => {
+          if (this.suppressScrollSync) return
+          if (this.hydrationPending && this.pendingHydrationAnchor !== null) return
           this.syncScrollbackState(false)
         }),
       )
@@ -1057,11 +1223,80 @@ export class XtermManager {
     this.refreshCanvas()
   }
 
-  /** Signals that server hydration has reached `status: ready` so the hydration scroll guard can settle and release. */
+  /** Signals that server hydration has reached `status: ready` so any saved scroll anchor restores and the guard releases after settle. */
   completeHydration(): void {
     if (this.disposed || !this.hydrationPending) return
+    this.hydrationReadyReceived = true
+    this.clearScrollGuardTimers()
+    const runFinish = (): void => {
+      if (this.disposed || !this.hydrationPending) return
+      this.applyPendingHydrationAnchor()
+      this.scheduleScrollGuardRelease()
+    }
+    if (typeof this.terminal.write === 'function' && this.terminal.write.length >= 2) {
+      let called = false
+      const done = (): void => {
+        if (called) return
+        called = true
+        runFinish()
+      }
+      this.terminal.write('', done)
+      return
+    }
+    runFinish()
+  }
+
+  private applyPendingHydrationAnchor(): void {
+    const anchor = this.pendingHydrationAnchor
+    if (anchor === null) {
+      this.enforceScrollGuardIfDrifted()
+      return
+    }
+    this.pendingHydrationAnchor = null
+    const buf = this.terminal.buffer?.active
+    const targetLine = buf ? resolveHydrationScrollAnchorLine(buf, anchor) : null
+    if (buf && targetLine !== null && targetLine < buf.baseY) {
+      this.armScrollGuard({ kind: 'line', line: targetLine }, false)
+      this.suppressScrollSync = true
+      try {
+        if (typeof this.terminal.scrollToLine === 'function') {
+          this.terminal.scrollToLine(targetLine)
+        } else if (typeof this.terminal.scrollLines === 'function') {
+          this.terminal.scrollLines(targetLine - buf.viewportY)
+        }
+        const vp = this.viewportEl
+        if (vp && buf.baseY > 0) {
+          const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight)
+          if (maxScroll > 0) {
+            vp.scrollTop = Math.round((targetLine / buf.baseY) * maxScroll)
+          }
+        }
+      } catch {
+        /* ignore in headless DOM */
+      } finally {
+        this.suppressScrollSync = false
+      }
+      const addedLines = Math.max(0, buf.baseY - anchor.baseY)
+      const nextNewLines = anchor.previousNewLines + addedLines
+      const changed = !this.lastScrolledUp || this.scrollbackNewLines !== nextNewLines
+      this.lastScrollBaseY = buf.baseY
+      this.lastScrolledUp = true
+      this.scrollbackNewLines = nextNewLines
+      this.emitScrollPositionIfChanged()
+      if (changed) {
+        this.onScrollbackStateChangeCb?.({ scrolledUp: true, newLines: nextNewLines })
+      }
+      return
+    }
+    this.lastScrollBaseY = buf?.baseY ?? 0
+    const changed = this.lastScrolledUp || this.scrollbackNewLines !== 0
+    this.lastScrolledUp = false
+    this.scrollbackNewLines = 0
+    this.emitScrollPositionIfChanged()
+    if (changed) {
+      this.onScrollbackStateChangeCb?.({ scrolledUp: false, newLines: 0 })
+    }
     this.enforceScrollGuardIfDrifted()
-    this.scheduleScrollGuardRelease()
   }
 
   /**
@@ -1085,7 +1320,7 @@ export class XtermManager {
     const buf = this.terminal.buffer?.active
     if (!buf || buf.baseY <= 0) return
     const target: { kind: 'bottom' } | { kind: 'line'; line: number } =
-      this.hydrationPending || !this.lastScrolledUp
+      (this.hydrationPending && this.pendingHydrationAnchor === null) || !this.lastScrolledUp
         ? { kind: 'bottom' }
         : { kind: 'line', line: buf.viewportY }
     this.armScrollGuard(target, !this.hydrationPending)
@@ -1135,6 +1370,8 @@ export class XtermManager {
     this.pendingScrollGuard = null
     if (clearHydration) {
       this.hydrationPending = false
+      this.hydrationReadyReceived = false
+      this.pendingHydrationAnchor = null
     }
   }
 
@@ -1153,9 +1390,14 @@ export class XtermManager {
     this.clearScrollGuardTimers()
     const finalize = (): void => {
       if (this.disposed) return
-      this.enforceScrollGuardIfDrifted()
+      if (this.pendingHydrationAnchor !== null) {
+        this.applyPendingHydrationAnchor()
+      } else {
+        this.enforceScrollGuardIfDrifted()
+      }
       this.pendingScrollGuard = null
       this.hydrationPending = false
+      this.hydrationReadyReceived = false
     }
     if (typeof requestAnimationFrame === 'function') {
       this.scrollGuardRaf1 = requestAnimationFrame(() => {
@@ -1299,14 +1541,31 @@ export class XtermManager {
 
   applyReset(frame: TerminalResetFrame): void {
     if (this.disposed) return
+    // Preserve scrolled-up reading position across silent reconnect hydrations (e.g. mobile
+    // screen lock/unlock) via content-based line anchoring; keep an existing pending anchor
+    // intact if a second reset arrives before the first snapshot finishes hydrating.
+    if (frame.alternateOn) {
+      this.pendingHydrationAnchor = null
+    } else if (this.pendingHydrationAnchor === null) {
+      this.pendingHydrationAnchor = captureHydrationScrollAnchor(
+        this.terminal,
+        this.scrollbackNewLines,
+      )
+    }
     // Guard against xterm.js 5.5 Viewport.reset() shrinking `.xterm-scroll-area` two frames later,
     // which clamps `scrollTop` to 0 and queues an unignored DOM `scroll` event that otherwise yanks
     // `ydisp` back to page 1 right after hydration snapshot bytes arrive.
     this.hydrationPending = true
+    this.hydrationReadyReceived = false
     this.armScrollGuard({ kind: 'bottom' }, false)
-    this.terminal.reset()
+    this.suppressScrollSync = true
+    try {
+      this.terminal.reset()
+    } finally {
+      this.suppressScrollSync = false
+    }
     this.lastScrollBaseY = 0
-    if (this.lastScrolledUp || this.scrollbackNewLines !== 0) {
+    if (this.pendingHydrationAnchor === null && (this.lastScrolledUp || this.scrollbackNewLines !== 0)) {
       this.lastScrolledUp = false
       this.scrollbackNewLines = 0
       this.onScrollbackStateChangeCb?.({ scrolledUp: false, newLines: 0 })
@@ -1465,6 +1724,10 @@ export class XtermManager {
 
   scrollToBottom(): void {
     if (this.disposed) return
+    this.pendingHydrationAnchor = null
+    if (this.pendingScrollGuard && this.pendingScrollGuard.kind === 'line') {
+      this.pendingScrollGuard = this.hydrationPending ? { kind: 'bottom' } : null
+    }
     try {
       this.terminal.scrollToBottom()
       const buf = this.terminal.buffer?.active
