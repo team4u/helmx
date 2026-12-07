@@ -461,7 +461,13 @@ export interface TerminalPipeProvider {
     nodeId: string,
     command: string,
     args: readonly string[],
-    options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
+    options?: {
+      cwd?: string
+      env?: Record<string, string>
+      timeoutMs?: number
+      /** True for fire-and-forget observation probes: the pipe leaves the plugin's liveTasks after handshake. */
+      detachable?: boolean
+    },
   ): Promise<TerminalExecResult>
   execEnv?(
     req: { command: string[]; nodeId?: string; cwd?: string; timeoutMs?: number },
@@ -2195,11 +2201,14 @@ export class TerminalActor {
     const node = this.#provider.getNodeInfo(this.#session.nodeId)
     if (!node?.online || node.platform === 'win32') return null
     try {
+      // Fire-and-forget observation probe: as a detachable pipe it leaves the plugin's liveTasks after
+      // handshake (and is closed by stop() on disable), so an in-flight `ps` on a slow host never turns
+      // `disable --force` into a spurious 409 plugin_has_live_tasks.
       const res = await this.#provider.exec(
         this.#session.nodeId,
         'ps',
         ['-eo', 'pid=,ppid=,stat='],
-        { timeoutMs: BG_PROCESS_PROBE_TIMEOUT_MS },
+        { timeoutMs: BG_PROCESS_PROBE_TIMEOUT_MS, detachable: true },
       )
       if (res.exitCode !== 0) return null
       return parseDescendantProcessPids(res.stdout, pid)
@@ -2357,11 +2366,14 @@ export class TerminalActor {
       const node = this.#provider.getNodeInfo(this.#session.nodeId)
       if (node?.online) {
         try {
+          // Fire-and-forget observation probe: as a detachable pipe it leaves the plugin's liveTasks after
+          // handshake (and is closed by stop() on disable), so an in-flight `ps` on a slow host never turns
+          // `disable --force` into a spurious 409 plugin_has_live_tasks.
           const res = await this.#provider.exec(
             this.#session.nodeId,
             'ps',
             ['-o', 'args=', '--ppid', String(pid)],
-            { timeoutMs: 3_000 },
+            { timeoutMs: 3_000, detachable: true },
           )
           if (this.#disposed || seq !== this.#runtimeProbeSeq) return
           if (this.#stateMachine.snapshot.foregroundCommand?.trim() !== expectedFg) return

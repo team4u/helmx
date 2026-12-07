@@ -391,7 +391,12 @@ function createHostTerminalPipeProvider(ctx: HelmxPluginContext): TerminalPipePr
     nodeId: string,
     command: string,
     args: readonly string[],
-    options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
+    options?: {
+      cwd?: string
+      env?: Record<string, string>
+      timeoutMs?: number
+      detachable?: boolean
+    },
   ): Promise<TerminalExecResult> => {
     const timeoutMs = Math.max(1_000, Math.min(60_000, options?.timeoutMs ?? 15_000))
     const isTmuxNewSession = command === 'tmux' && args.includes('new-session')
@@ -403,6 +408,8 @@ function createHostTerminalPipeProvider(ctx: HelmxPluginContext): TerminalPipePr
         cwd: options?.cwd ?? '/',
         ...(options?.env !== undefined ? { env: options.env } : {}),
         detached: isTmuxNewSession,
+        // Only forward an explicit opt-in so ordinary exec pipes keep their tracked (blocking) shape.
+        ...(options?.detachable === true ? { detachable: true } : {}),
         timeoutMs,
       })
     } catch (err) {

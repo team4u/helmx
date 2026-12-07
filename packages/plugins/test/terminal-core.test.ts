@@ -2493,6 +2493,9 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     let fgCmd = 'zsh'
     let screenLine = '$ '
     let pipeCmdSeq = 1
+    // Options of every `ps` runtime-agent probe: this fire-and-forget observation probe must be a
+    // detachable pipe so it never lingers in liveTasks and hard-blocks `disable --force` on a slow host.
+    const psProbeOptions: Array<Parameters<TerminalPipeProvider['exec']>[3]> = []
 
     const provider: TerminalPipeProvider = {
       getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
@@ -2512,7 +2515,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
           }
         })
       },
-      async exec(_nodeId, command, args) {
+      async exec(_nodeId, command, args, options) {
         if (command === '/bin/sh') {
           return {
             exitCode: 0,
@@ -2521,6 +2524,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
           }
         }
         if (command === 'ps' && args.includes('4242')) {
+          psProbeOptions.push(options)
           return {
             exitCode: 0,
             stderr: '',
@@ -2576,6 +2580,11 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     const blockedRes = await waitStart
     assert.equal(blockedRes.status, 'matched')
     assert.equal(blockedRes.matchedTarget, 'needs_attention')
+    assert.ok(psProbeOptions.length > 0, 'runtime-agent detection must have issued a ps probe')
+    assert.ok(
+      psProbeOptions.every((o) => o?.detachable === true),
+      'every ps runtime-agent probe must be opened as a detachable pipe',
+    )
 
     await manager.stop()
   })
@@ -3941,6 +3950,9 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     let screenText = '> Idle prompt\n? for shortcuts'
     let cmdSeq = 1
     let currentPipe: FakePipeHandle | undefined
+    // Options of every `ps` probe issued by the actor: internal fire-and-forget observation probes must be
+    // detachable pipes so they never linger in liveTasks and hard-block `disable --force` on a slow host.
+    const psProbeOptions: Array<Parameters<TerminalPipeProvider['exec']>[3]> = []
 
     const agentProvider: TerminalPipeProvider = {
       getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
@@ -3959,8 +3971,9 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
         })
         return currentPipe
       },
-      async exec(_nodeId, command) {
+      async exec(_nodeId, command, _args, options) {
         if (command === 'ps') {
+          psProbeOptions.push(options)
           return { stdout: psOutput, stderr: '', exitCode: 0 }
         }
         return { stdout: '', stderr: '', exitCode: 0 }
@@ -4063,11 +4076,17 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     } finally {
       agentActor.dispose()
     }
+    assert.ok(psProbeOptions.length > 0, 'agent background-process guard must have issued ps probes')
+    assert.ok(
+      psProbeOptions.every((o) => o?.detachable === true),
+      'every agent ps descendant probe must be opened as a detachable pipe',
+    )
 
     // --- Part B: Plain Shell terminal running `sleep 10 &` ---
     let shellPsOutput = '5000    1 Ss\n'
     let shellSeq = 1
     let shellPipe: FakePipeHandle | undefined
+    const shellPsProbeOptions: Array<Parameters<TerminalPipeProvider['exec']>[3]> = []
     const shellProvider: TerminalPipeProvider = {
       getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
       async openPipeProcess() {
@@ -4083,8 +4102,9 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
         })
         return shellPipe
       },
-      async exec(_nodeId, command) {
+      async exec(_nodeId, command, _args, options) {
         if (command === 'ps') {
+          shellPsProbeOptions.push(options)
           return { stdout: shellPsOutput, stderr: '', exitCode: 0 }
         }
         return { stdout: '', stderr: '', exitCode: 0 }
@@ -4146,6 +4166,11 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     } finally {
       shellActor.dispose()
     }
+    assert.ok(shellPsProbeOptions.length > 0, 'shell background-process guard must have issued ps probes')
+    assert.ok(
+      shellPsProbeOptions.every((o) => o?.detachable === true),
+      'every shell ps descendant probe must be opened as a detachable pipe',
+    )
   })
 
   it('validates keybinding presetIds and target, clears screen safely, and prunes exited terminals', TEST_TIMEOUT, async () => {
