@@ -191,28 +191,39 @@ test('工作流2: action() 经 PluginHost 动作总线共享 Schema 校验——
     assert.deepEqual(result, { echoed: 'wf-hello' }, 'action 结果应回传脚本')
     assert.deepEqual(env.echoCalls, ['wf-hello'], 'handler 恰好执行一次')
 
-    // 非法入参：workflow 面与 HTTP/CLI 同一校验器 —— action 节点显式 error（引擎契约：
-    // 动作失败折叠为 null 回传脚本，但节点进度与 handler 计数如实反映失败）
+    // 非法入参：workflow 面与 HTTP/CLI 同一校验器 —— action() 默认直抛错误导致 run 显式 failed
     const badScript =
       'export const meta = { name: "e2e-action-bad", description: "bad input" }\n' +
       'const a = await action("test:probe.echo", { text: "" })\n' +
       'return a'
-    // wait:true 下引擎最终态为 completed（动作失败折叠 null 回传脚本，节点如实 failed）
-    const { run: bad } = await env.runWorkflow({ script: badScript, conversationId: ROOT_CONVERSATION_ID, wait: true })
-    assert.equal(bad.result, null, '引擎契约：动作失败折叠为 null 回传脚本（不伪造结果）')
-    const badSummary = (await env.inspectRun(bad.id)).run
+    let badRunId = ''
+    await assert.rejects(
+      () => env.runWorkflow({ script: badScript, conversationId: ROOT_CONVERSATION_ID, wait: true }),
+      (err: unknown) => {
+        const he = err as { code?: string; message?: string; details?: { runId?: string } }
+        badRunId = he.details?.runId ?? ''
+        return (
+          he.code === 'workflow_failed' &&
+          /reference validation failed|minLength|must NOT have fewer/.test(he.message ?? '')
+        )
+      },
+    )
+    assert.ok(badRunId !== '', '失败详情应携带 runId')
+    const badSummary = (await env.inspectRun(badRunId)).run
     const badNode = badSummary.nodes?.find((n) => n.kind === 'action')
     assert.ok(badNode, '应含 action 节点')
     assert.equal(badNode!.status, 'failed', '非法入参动作节点应显式 failed')
     assert.ok(/reference validation failed|minLength|must NOT have fewer/.test(badNode!.error ?? ''), `action node error should identify Schema validation: ${badNode!.error}`)
     assert.deepEqual(env.echoCalls, ['wf-hello'], '非法输入不执行 handler（计数不增）')
 
-    // 未知动作全限定 ID 同样折叠 null + 节点 failed
+    // 未知动作全限定 ID 经 action.withMeta 捕获结构化错误 + 节点 failed
     const unknownScript =
       'export const meta = { name: "e2e-action-unknown", description: "unknown" }\n' +
-      'const a = await action("test:probe.nope", {})\n' +
-      'return a'
+      'return await action.withMeta("test:probe.nope", {})'
     const { run: unknown } = await env.runWorkflow({ script: unknownScript, conversationId: ROOT_CONVERSATION_ID, wait: true })
+    const unknownRes = unknown.result as { ok: boolean; output: unknown; error?: string }
+    assert.equal(unknownRes.ok, false)
+    assert.ok(/未注册的动作|unknown/.test(unknownRes.error ?? ''), `应报未知动作：${unknownRes.error}`)
     const unknownNode = (await env.inspectRun(unknown.id)).run.nodes?.find((n) => n.kind === 'action')
     assert.ok(unknownNode, '应含 action 节点')
     assert.equal(unknownNode!.status, 'failed')

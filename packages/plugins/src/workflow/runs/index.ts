@@ -13,6 +13,15 @@ export {
 export { CancellationTracker } from './cancellation.js'
 export { SAFE_NAME, WorkflowLibrary } from './library-store.js'
 export {
+  DEFAULT_NODE_SCRIPT_TIMEOUT_MS,
+  MAX_LIVE_OUTPUT_CHARS,
+  NODE_SCRIPT_BOOTSTRAP_SOURCE,
+  resolveTargetExecSpawn,
+  runTargetNodeScript,
+  type RunNodeScriptInput,
+  type RunNodeScriptOutput,
+} from './node-script-runner.js'
+export {
   evaluatePresetHealth,
   MAX_PRESET_DESCRIPTION_CHARS,
   MAX_PRESET_NAME_CHARS,

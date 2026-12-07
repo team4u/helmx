@@ -66,6 +66,35 @@ export function actionJournalKey(actionId: string, input: unknown): string {
     .slice(0, 32)
 }
 
+export function sleepJournalKey(durationMs: number): string {
+  return createHash('sha256')
+    .update(canonicalJsonStringify(['sleep', durationMs]))
+    .digest('hex')
+    .slice(0, 32)
+}
+
+export function nodeScriptJournalKey(input: {
+  name: string
+  script: string
+  args: unknown
+  nodeId?: string
+  cwd?: string
+}): string {
+  return createHash('sha256')
+    .update(
+      canonicalJsonStringify([
+        'node-script',
+        input.name,
+        input.script,
+        input.args ?? null,
+        input.nodeId ?? null,
+        input.cwd ?? null,
+      ]),
+    )
+    .digest('hex')
+    .slice(0, 32)
+}
+
 export function journalCoordKey(scope: JournalScope, attempt = 1): string {
   return JSON.stringify([scope.scopePath, scope.scopeCallIndex, attempt])
 }
@@ -145,6 +174,19 @@ function isValidJournalEntry(value: unknown): value is WorkflowJournalEntry {
       return e['idempotent'] === undefined || e['idempotent'] === true
     case 'action':
       return typeof e['ok'] === 'boolean' && (e['idempotent'] === undefined || e['idempotent'] === true)
+    case 'sleep_started':
+      return (
+        Number.isSafeInteger(e['startedAt']) &&
+        (e['startedAt'] as number) >= 0 &&
+        Number.isSafeInteger(e['durationMs']) &&
+        (e['durationMs'] as number) >= 0
+      )
+    case 'sleep':
+      return (
+        e['ok'] === true &&
+        Number.isSafeInteger(e['durationMs']) &&
+        (e['durationMs'] as number) >= 0
+      )
     default:
       return false
   }
@@ -163,19 +205,21 @@ export interface JournalReadResult {
   readFailed?: { code: string; message: string }
 }
 
-const AGENT_LINE_PREFIX = /^\s*\{\s*"type"\s*:\s*"agent(?:_started)?"/
+const IDEMPOTENT_LINE_PREFIX = /^\s*\{\s*"type"\s*:\s*"(?:agent|sleep)(?:_started)?"/
 
 function classifyLine(line: string): { kind: 'entry'; entry: WorkflowJournalEntry } | { kind: 'agentCorrupt' | 'uncertain' } {
   let parsed: unknown
   try {
     parsed = JSON.parse(line)
   } catch {
-    return AGENT_LINE_PREFIX.test(line) ? { kind: 'agentCorrupt' } : { kind: 'uncertain' }
+    return IDEMPOTENT_LINE_PREFIX.test(line) ? { kind: 'agentCorrupt' } : { kind: 'uncertain' }
   }
   if (isValidJournalEntry(parsed)) return { kind: 'entry', entry: parsed }
   if (typeof parsed === 'object' && parsed !== null) {
     const type = (parsed as { type?: unknown }).type
-    if (type === 'agent' || type === 'agent_started') return { kind: 'agentCorrupt' }
+    if (type === 'agent' || type === 'agent_started' || type === 'sleep' || type === 'sleep_started') {
+      return { kind: 'agentCorrupt' }
+    }
   }
   return { kind: 'uncertain' }
 }
@@ -404,8 +448,9 @@ export class JournalWriter {
 // Scoped Prefix Replay
 // ---------------------------------------------------------------------------
 
-type SettledEntry = Exclude<WorkflowJournalEntry, { type: 'action_started' | 'agent_started' }>
+type SettledEntry = Exclude<WorkflowJournalEntry, { type: 'action_started' | 'agent_started' | 'sleep_started' }>
 export type StartedAgentEntry = Extract<WorkflowJournalEntry, { type: 'agent_started' }>
+export type StartedSleepEntry = Extract<WorkflowJournalEntry, { type: 'sleep_started' }>
 
 export interface ReplayResult {
   hit: boolean
@@ -417,6 +462,7 @@ export class JournalReplay {
   private readonly entries: readonly WorkflowJournalEntry[]
   private readonly settled = new Map<string, SettledEntry>()
   private readonly startedAgents = new Map<string, StartedAgentEntry>()
+  private readonly startedSleeps = new Map<string, StartedSleepEntry>()
   private readonly scopes = new Set<string>()
   private readonly broken = new Set<string>()
   private readonly consumedActions = new Set<WorkflowJournalEntry>()
@@ -429,6 +475,10 @@ export class JournalReplay {
       }
       this.scopes.add(entry.scopePath)
       if (entry.type === 'action_started') continue
+      if (entry.type === 'sleep_started') {
+        this.startedSleeps.set(journalCoordKey(entry, 1), entry)
+        continue
+      }
       if (entry.type === 'agent_started') {
         this.startedAgents.set(journalCoordKey(entry, entry.attempt ?? 1), entry)
         continue
@@ -436,7 +486,7 @@ export class JournalReplay {
       const key = journalCoordKey(entry, entry.type === 'agent' ? (entry.attempt ?? 1) : 1)
       const previous = this.settled.get(key)
       if (previous !== undefined) {
-        if (previous.type === 'action' && previous.idempotent === true) {
+        if ((previous.type === 'action' && previous.idempotent === true) || previous.type === 'sleep') {
           this.settled.set(key, entry)
           continue
         }
@@ -448,6 +498,16 @@ export class JournalReplay {
 
   history(scope: JournalScope, attempt = 1): SettledEntry | undefined {
     return this.settled.get(journalCoordKey(scope, attempt))
+  }
+
+  startedSleep(scope: JournalScope, key?: string): StartedSleepEntry | undefined {
+    if (this.isBroken(scope.scopePath)) return undefined
+    const coord = journalCoordKey(scope, 1)
+    if (this.settled.has(coord)) return undefined
+    const started = this.startedSleeps.get(coord)
+    if (started === undefined) return undefined
+    if (key !== undefined && started.key !== key) return undefined
+    return started
   }
 
   startedAgent(scope: JournalScope, attempt = 1, key?: string): StartedAgentEntry | undefined {
@@ -489,7 +549,7 @@ export class JournalReplay {
   match(
     scope: JournalScope,
     key: string,
-    kind: 'agent' | 'action',
+    kind: 'agent' | 'action' | 'sleep',
     options: { attempt?: number; allowFailure?: boolean; resumed?: boolean } = {},
   ): ReplayResult {
     if (this.isBroken(scope.scopePath)) return this.miss(scope)

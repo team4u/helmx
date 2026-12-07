@@ -88,7 +88,7 @@ export function assertResumeConversationMatch(
 }
 
 export function parseDslNodeIndex(nodeId: string, fallbackIndex: number): number {
-  const match = /^(?:agent|action)-(\d+)$/.exec(nodeId)
+  const match = /^(?:agent|action|sleep|script)-(\d+)$/.exec(nodeId)
   if (match?.[1] !== undefined) {
     const parsed = Number(match[1])
     if (Number.isSafeInteger(parsed)) return parsed
@@ -197,6 +197,7 @@ export class RunCoordinatorCore {
     return {
       ...base,
       ...(run.detail.result !== undefined ? { result: run.detail.result } : {}),
+      ...(run.detail.liveOutput !== undefined ? { liveOutput: run.detail.liveOutput } : {}),
       ...(nodes !== undefined ? { nodes } : {}),
       ...(run.timeline.length > 0 ? { progress: run.timeline.slice(-this.deps.caps.timelineCap) } : {}),
     }

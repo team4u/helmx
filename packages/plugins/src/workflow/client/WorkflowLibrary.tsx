@@ -1458,7 +1458,13 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                     data-workflow-name={item.name}
                     selected={selectedName === item.name}
                     tone={item.metadataError ? 'warn' : 'default'}
-                    leading={<HelmxIcon name="workflow" size={14} className="text-muted" />}
+                    leading={
+                      <HelmxIcon
+                        name={item.runtime === 'node' ? 'terminal' : 'workflow'}
+                        size={14}
+                        className="text-muted"
+                      />
+                    }
                     title={
                       <span className="mono" title={item.path ?? item.name}>
                         {item.name}
@@ -1469,6 +1475,9 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                         <Badge tone="warn">{t(COPY.libMetadataBadge)}</Badge>
                       ) : (
                         <>
+                          {item.runtime === 'node' ? (
+                            <Badge tone="neutral">{t(COPY.runtimeNodeBadge)}</Badge>
+                          ) : null}
                           {item.phases ? (
                             <Badge tone="neutral" title={item.phases.map((p) => p.title).join(' → ')}>
                               {libPhasesSummary(item.phases.length, item.phases.map((p) => p.title).join(' / '), locale)}

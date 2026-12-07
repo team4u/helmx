@@ -12,6 +12,8 @@ export const CHANGES_PANEL_ID = 'changes' as const
 
 export type WorkflowRunStatus = 'running' | 'completed' | 'failed' | 'aborted'
 
+export type WorkflowRuntimeKind = 'workflow' | 'node'
+
 export type WorkflowNodeStatus = 'pending' | 'running' | 'done' | 'failed' | 'aborted'
 
 /** Reference to a companion workflow script inside a Skill bundle (e.g. `{ skillId: 'code-review', path: 'workflows/review.js' }`). */
@@ -97,6 +99,8 @@ export interface WorkflowNodeState {
   durationMs?: number
   startedAt?: number
   settledAt?: number
+  /** 节点实时流式日志尾部（目标节点脚本运行期持续更新，经 SecretStash 脱敏、有界截断）。 */
+  streamOutput?: string
   /** 结构化输出（Schema 校验通过后）。 */
   output?: unknown
   /** 投影/头信息瘦身时保留的单行脱敏输出摘要（≤160 字符）。 */
@@ -138,6 +142,10 @@ export interface WorkflowRunSummary {
   profileId?: string
   /** run 种类：DSL 编排工作流（缺省/'workflow'）或后台单子代理（'subagent'）。 */
   kind?: 'workflow' | 'subagent'
+  /** 脚本执行运行时：'workflow'（Hub 确定性编排，缺省）或 'node'（目标节点原生流式脚本）。 */
+  runtime?: WorkflowRuntimeKind
+  /** 目标节点脚本实时流式输出尾部（经 SecretStash 脱敏、有界保留，供 inspect 与抽屉实时滚动展示）。 */
+  liveOutput?: string
   /** 触发本次 run 的已保存工作流名（按保存定义重跑的稳定入口；内联脚本无此字段）。 */
   savedName?: string
   /** 触发本次 run 的快捷预设 ID（经 preset 启动或从预设运行重跑时保留）。 */

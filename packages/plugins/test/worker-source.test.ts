@@ -309,9 +309,9 @@ describe('single-source host option validation & withMeta/goal schema parsing', 
       script:
         META +
         'const a = await agent.withMeta("work");\n' +
-        'await action("prep-fail", {});\n' +
-        'await action("run-fail", {});\n' +
-        'return a',
+        'const b = await action.withMeta("prep-fail", {});\n' +
+        'const c = await action.withMeta("run-fail", {});\n' +
+        'return { a, b, c }',
       host,
       redact: (text) => text.replaceAll('TOP_SECRET_KEY', '[REDACTED]'),
       journal: {
@@ -322,9 +322,17 @@ describe('single-source host option validation & withMeta/goal schema parsing', 
       },
     })
     assert.equal(res.status, 'completed', res.error)
-    const metaOut = res.value as AgentWithMetaResult
-    assert.equal(metaOut.ok, false)
-    assert.equal(metaOut.error, 'agent boom [REDACTED]')
+    const out = res.value as {
+      a: AgentWithMetaResult
+      b: { ok: boolean; output: unknown; error?: string }
+      c: { ok: boolean; output: unknown; error?: string }
+    }
+    assert.equal(out.a.ok, false)
+    assert.equal(out.a.error, 'agent boom [REDACTED]')
+    assert.equal(out.b.ok, false)
+    assert.equal(out.b.error, 'prepare failed [REDACTED]')
+    assert.equal(out.c.ok, false)
+    assert.equal(out.c.error, 'invoke failed [REDACTED]')
     assert.equal(res.nodes[0]?.error, 'agent boom [REDACTED]')
     assert.equal(res.nodes[1]?.error, 'prepare failed [REDACTED]')
     assert.equal(res.nodes[2]?.error, 'invoke failed [REDACTED]')

@@ -19,6 +19,7 @@ import type {
   WorkflowProgressEntry,
   WorkflowRunStatus,
   WorkflowRunSummary,
+  WorkflowRuntimeKind,
   WorkflowSkillRef,
 } from '../../contracts.js'
 import type { JournalWriter, WorkflowPhaseMeta } from '../dsl/index.js'
@@ -129,6 +130,7 @@ export interface SubagentRunHeader extends RunHeaderBase {
 
 export interface DslWorkflowRunHeader extends RunHeaderBase {
   kind: 'workflow'
+  runtime?: WorkflowRuntimeKind
   journalPath: string
   savedName?: string
   presetId?: string
@@ -150,6 +152,7 @@ export type RunHeader = SubagentRunHeader | DslWorkflowRunHeader
 export interface RunDetail {
   id: string
   result?: unknown
+  liveOutput?: string
   script?: string
   args?: unknown
   /** True when `args` contained registered secrets replaced with `[REDACTED]` during persistence. */

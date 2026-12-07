@@ -59,6 +59,7 @@ function summaryFromSource(
       updatedAt: stats.updatedAt,
       size: stats.size,
       description: meta.description,
+      ...(meta.runtime !== undefined ? { runtime: meta.runtime } : {}),
       ...(meta.whenToUse !== undefined ? { whenToUse: meta.whenToUse } : {}),
       ...(meta.phases !== undefined ? { phases: meta.phases } : {}),
       ...(meta.inputSchema !== undefined ? { inputSchema: meta.inputSchema } : {}),

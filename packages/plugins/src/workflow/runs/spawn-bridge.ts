@@ -27,6 +27,7 @@ import type {
 } from '../dsl/index.js'
 import type { RunsProjection } from '../projection.js'
 import { invokeEngineAction, prepareEngineAction } from './action-bridge.js'
+import { runTargetNodeScript } from './node-script-runner.js'
 import type { ActiveRun, WorkflowServiceHost } from './types.js'
 
 export type { WorkflowServiceHost } from './types.js'
@@ -493,6 +494,23 @@ export function buildEngineHost(
       : {}),
     prepareAction: (actionId, input) => prepareEngineAction(deps.host, run, actionId, input),
     invokeAction: (actionId, input, context) => invokeEngineAction(deps.host, deps.redact, run, actionId, input, context),
+    runNodeScript: async (req) => {
+      const wfHeader = run.header.kind === 'workflow' ? run.header : undefined
+      const effectiveNodeId = req.nodeId ?? parent?.nodeId ?? wfHeader?.nodeId ?? 'local'
+      const effectiveCwd = req.cwd ?? parent?.cwd ?? wfHeader?.cwd
+      return runTargetNodeScript({
+        name: req.name,
+        script: req.script,
+        args: req.args,
+        nodeId: effectiveNodeId,
+        ...(effectiveCwd !== undefined ? { cwd: effectiveCwd } : {}),
+        ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+        ...(req.signal !== undefined ? { signal: req.signal } : {}),
+        host: deps.host,
+        redact: deps.redact,
+        ...(req.onOutput !== undefined ? { onOutput: req.onOutput } : {}),
+      })
+    },
     loadWorkflow: (ref) => deps.loadWorkflowRef(ref),
   }
 }

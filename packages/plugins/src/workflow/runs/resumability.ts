@@ -165,7 +165,7 @@ function inspectJournalHealth(
   return { ok: true, journal }
 }
 
-type TerminalJournalEntry = Extract<WorkflowJournalEntry, { type: 'agent' | 'action' }>
+type TerminalJournalEntry = Extract<WorkflowJournalEntry, { type: 'agent' | 'action' | 'sleep' }>
 
 function entryCoordKey(entry: WorkflowJournalEntry): string {
   const attempt = entry.type === 'agent' || entry.type === 'agent_started' ? (entry.attempt ?? 1) : 1
@@ -193,7 +193,7 @@ function mergeInheritedJournalEntries(
 ): { entries: WorkflowJournalEntry[]; inheritedEntries: ReadonlySet<WorkflowJournalEntry> } {
   const priorByCoord = new Map<string, TerminalJournalEntry>()
   for (const entry of priorEntries) {
-    if (entry.type !== 'agent' && entry.type !== 'action') continue
+    if (entry.type !== 'agent' && entry.type !== 'action' && entry.type !== 'sleep') continue
     priorByCoord.set(entryCoordKey(entry), entry)
   }
 
@@ -208,6 +208,8 @@ function mergeInheritedJournalEntries(
       diverges = true
     } else if (ce.type === 'action' || ce.type === 'action_started') {
       diverges = pe.type !== 'action' || ce.key !== pe.key || !pe.ok
+    } else if (ce.type === 'sleep' || ce.type === 'sleep_started') {
+      diverges = pe.type !== 'sleep' || ce.key !== pe.key
     } else {
       diverges =
         pe.type !== 'agent' ||
@@ -307,6 +309,14 @@ export function inspectRunResumability(
   options: InspectResumabilityOptions = {},
 ): RunResumabilityVerdict {
   const mode = options.mode ?? 'terminal'
+
+  if (header.kind === 'workflow' && header.runtime === 'node') {
+    return {
+      resumable: false,
+      code: 'missing_execution_handle',
+      reason: '目标节点原生脚本为单进程执行，不支持断点续跑，请使用重跑（rerunFromRunId）重新执行',
+    }
+  }
 
   if (mode === 'startup_in_place') {
     const projectedCrashes = header.phase === 'suspended' ? (header.crashRecoveries ?? 0) : (header.crashRecoveries ?? 0) + 1

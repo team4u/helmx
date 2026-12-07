@@ -39,6 +39,7 @@ import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import {
   atomicWriteFile,
   openDirScanner,
+  ensureNodeExecDirInPath,
   resolveHostShellConfig,
   scanDirectory,
   setEnvEntry,
@@ -310,7 +311,9 @@ export class LocalExecutionEnv {
       cwd,
       ...(resolvedShellPath === undefined ? {} : { shellPath: resolvedShellPath }),
     });
-    const env = getShellEnv(this.#shellEnv, options?.env, options?.inheritEnv);
+    const inherit = options?.inheritEnv !== false;
+    const mergedEnv = getShellEnv(this.#shellEnv, options?.env, inherit);
+    const env = inherit ? (ensureNodeExecDirInPath(mergedEnv) as Record<string, string>) : mergedEnv;
     const userOnOutput = options?.onOutput;
     const sdkOptions: SdkShellExecOptions = {
       ...(options?.timeout === undefined ? {} : { timeout: options.timeout }),

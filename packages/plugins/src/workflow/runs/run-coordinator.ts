@@ -34,6 +34,7 @@ import {
   JournalWriter,
   MAX_SCRIPT_LENGTH,
   normalizeWorkflowArgs,
+  precheckScriptSyntax,
   validateWorkflowInputArgs,
   WORKFLOW_ACTION_CAP,
   WORKFLOW_AGENT_CAP,
@@ -50,6 +51,7 @@ import {
 import { CancellationTracker } from './cancellation.js'
 import { DslRunDriver } from './dsl-driver.js'
 import { WorkflowLibrary } from './library-store.js'
+import { NodeScriptRunDriver } from './node-script-driver.js'
 import { PresetStore } from './preset-store.js'
 import { StartupRecoveryCoordinator } from './recovery.js'
 import { inspectRunResumability } from './resumability.js'
@@ -117,6 +119,7 @@ export class WorkflowService {
   private readonly cancellation: CancellationTracker
   private readonly core: RunCoordinatorCore
   private readonly dslDriver: DslRunDriver
+  private readonly nodeScriptDriver: NodeScriptRunDriver
   private readonly subagentDriver: SubagentRunDriver
   private readonly recovery: StartupRecoveryCoordinator
 
@@ -174,6 +177,7 @@ export class WorkflowService {
     // Share the exact same `active` Map between CancellationTracker and RunCoordinatorCore.
     Object.assign(this.core, { active })
     this.dslDriver = new DslRunDriver(this.core, runtimeReadyGate)
+    this.nodeScriptDriver = new NodeScriptRunDriver(this.core)
     this.subagentDriver = new SubagentRunDriver(this.core, runtimeReadyGate)
     this.recovery = new StartupRecoveryCoordinator(this.core, this.dslDriver, this.subagentDriver, {
       deferReconcile,
@@ -1180,6 +1184,38 @@ export class WorkflowService {
     }
 
     const meta = this.library.peekMeta(script)
+    const isNodeRuntime = meta?.runtime === 'node'
+    if (isNodeRuntime) {
+      if (replayHeader !== undefined) {
+        throw new HelmxError(
+          'validation_error',
+          '目标节点原生脚本（runtime: "node"）不支持 resumeFromRunId，请使用 rerunFromRunId 全新重跑',
+          400,
+          { priorRunId: replayHeader.id },
+        )
+      }
+      try {
+        precheckScriptSyntax(script)
+      } catch (error) {
+        throw new HelmxError(
+          'workflow_script_invalid',
+          `工作流脚本校验失败：${error instanceof Error ? error.message : String(error)}`,
+          400,
+        )
+      }
+      if (
+        sourceNodeId !== 'local' &&
+        this.host.isNodeOnline !== undefined &&
+        !this.host.isNodeOnline(sourceNodeId)
+      ) {
+        throw new HelmxError(
+          'node_offline',
+          `目标节点 ${sourceNodeId} 当前离线，无法执行节点脚本 "${meta.name}"`,
+          409,
+          { nodeId: sourceNodeId },
+        )
+      }
+    }
     if (meta?.inputSchema !== undefined) {
       const checked = validateWorkflowInputArgs(meta.inputSchema, args)
       if (!checked.ok) {
@@ -1204,6 +1240,7 @@ export class WorkflowService {
     const header: DslWorkflowRunHeader = {
       id: runId,
       kind: 'workflow',
+      ...(meta?.runtime !== undefined ? { runtime: meta.runtime } : {}),
       name:
         explicitLabel ??
         resolvedPreset?.name ??
@@ -1249,6 +1286,28 @@ export class WorkflowService {
       this.core.assertNotClosed()
       if (conversationId !== undefined) this.cancellation.assertNotCancelling(conversationId)
       if (carrierConversationId !== undefined) this.cancellation.assertNotCancelling(carrierConversationId)
+      if (isNodeRuntime) {
+        const run = this.core.createActiveRun(header, detail)
+        this.core.active.set(runId, run)
+        try {
+          await this.repo.saveDetail(detail)
+          this.repo.saveHeader(header)
+          await this.repo.flush()
+        } catch (error) {
+          this.core.active.delete(runId)
+          this.core.resolveActiveDone(run)
+          throw error
+        }
+        this.nodeScriptDriver.driveNodeScriptRun(run, parent, {
+          script,
+          args,
+          nodeId: sourceNodeId,
+          ...(sourceCwd !== undefined ? { cwd: sourceCwd } : {}),
+          ...(meta?.timeoutMs !== undefined ? { timeoutMs: meta.timeoutMs } : {}),
+        })
+        return this.core.liveSummaryOf(run)
+      }
+
       mkdirSync(this.repo.runsDir(), { recursive: true })
       const journalFd = openSync(journalPath, 'wx')
       try {

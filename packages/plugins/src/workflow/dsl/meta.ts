@@ -11,8 +11,9 @@
  *   blocking Date.now(), Math.random(), eval/Function, functions, symbols, and class instances.
  */
 import { createContext, Script } from 'node:vm'
+import { ENV_EXEC_MAX_TIMEOUT_MS } from '@helmx/protocol'
 import { assertBoundarySafe, compileWorkflowObjectSchema } from './boundary-safe.js'
-import type { MetaExtraction, WorkflowMeta, WorkflowPhaseMeta } from './types.js'
+import type { MetaExtraction, WorkflowMeta, WorkflowPhaseMeta, WorkflowRuntimeKind } from './types.js'
 
 export class WorkflowMetaError extends Error {}
 
@@ -339,6 +340,62 @@ function assertPhases(value: unknown): WorkflowPhaseMeta[] | undefined {
   })
 }
 
+/** Returns true when `source` contains a real (non-comment, non-string, top-level) `export default` declaration. */
+export function hasDefaultExport(source: string): boolean {
+  let i = 0
+  let braceDepth = 0
+  while (i < source.length) {
+    const c = source[i]!
+    const next = source[i + 1]
+    if (c === '/' && next === '/') {
+      i += 2
+      while (i < source.length && source[i] !== '\n') i++
+      continue
+    }
+    if (c === '/' && next === '*') {
+      i += 2
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++
+      i += 2
+      continue
+    }
+    if (c === "'" || c === '"') {
+      const quote = c
+      i++
+      while (i < source.length && source[i] !== quote && source[i] !== '\n') {
+        i += source[i] === '\\' ? 2 : 1
+      }
+      i++
+      continue
+    }
+    if (c === '`') {
+      i++
+      while (i < source.length && source[i] !== '`') {
+        i += source[i] === '\\' ? 2 : 1
+      }
+      i++
+      continue
+    }
+    if (c === '{') {
+      braceDepth++
+      i++
+      continue
+    }
+    if (c === '}') {
+      if (braceDepth > 0) braceDepth--
+      i++
+      continue
+    }
+    if (braceDepth === 0 && c === 'e' && source.startsWith('export', i) && !isIdentChar(source[i - 1]) && !isIdentChar(source[i + 6])) {
+      const afterExport = skipWhitespaceAndComments(source, i + 6)
+      if (source.startsWith('default', afterExport) && !isIdentChar(source[afterExport + 7])) {
+        return true
+      }
+    }
+    i++
+  }
+  return false
+}
+
 export function extractMeta(source: string): MetaExtraction {
   const decl = findMetaDeclaration(source)
   if (!decl) {
@@ -385,6 +442,38 @@ export function extractMeta(source: string): MetaExtraction {
   if (raw['whenToUse'] !== undefined && typeof raw['whenToUse'] !== 'string') {
     fail('`meta.whenToUse` must be a string.')
   }
+  let runtime: WorkflowRuntimeKind | undefined
+  if (raw['runtime'] !== undefined) {
+    if (raw['runtime'] !== 'workflow' && raw['runtime'] !== 'node') {
+      fail('`meta.runtime` must be "workflow" or "node".')
+    }
+    runtime = raw['runtime']
+  }
+  let idempotent: boolean | undefined
+  if (raw['idempotent'] !== undefined) {
+    if (typeof raw['idempotent'] !== 'boolean') {
+      fail('`meta.idempotent` must be a boolean.')
+    }
+    if (runtime !== 'node') {
+      fail('`meta.idempotent` is only supported when `meta.runtime` is "node".')
+    }
+    idempotent = raw['idempotent']
+  }
+  let timeoutMs: number | undefined
+  if (raw['timeoutMs'] !== undefined) {
+    if (
+      typeof raw['timeoutMs'] !== 'number' ||
+      !Number.isInteger(raw['timeoutMs']) ||
+      raw['timeoutMs'] < 1_000 ||
+      raw['timeoutMs'] > ENV_EXEC_MAX_TIMEOUT_MS
+    ) {
+      fail(`\`meta.timeoutMs\` must be an integer between 1000 and ${ENV_EXEC_MAX_TIMEOUT_MS}.`)
+    }
+    if (runtime !== 'node') {
+      fail('`meta.timeoutMs` is only supported when `meta.runtime` is "node".')
+    }
+    timeoutMs = raw['timeoutMs']
+  }
   const phases = assertPhases(raw['phases'])
   let inputSchema: Record<string, unknown> | undefined
   if (raw['inputSchema'] !== undefined) {
@@ -396,6 +485,9 @@ export function extractMeta(source: string): MetaExtraction {
   const meta: WorkflowMeta = {
     name: raw['name'],
     description: raw['description'],
+    ...(runtime !== undefined ? { runtime } : {}),
+    ...(idempotent !== undefined ? { idempotent } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(raw['whenToUse'] !== undefined ? { whenToUse: raw['whenToUse'] } : {}),
     ...(phases !== undefined ? { phases } : {}),
     ...(inputSchema !== undefined ? { inputSchema } : {}),

@@ -956,19 +956,35 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.equal(getCount(), 1)
   })
 
-  it('action failure collapses to null (pipeline absorbs)', timeout, async () => {
+  it('action failure throws by default (parallel/pipeline still absorb) and action.withMeta returns structured error', timeout, async () => {
     const host = makeFakeHost({
       actionHandler: () => {
         throw new Error('boom')
       },
     })
-    const result = await runWorkflow({
+    const direct = await runWorkflow({
       script: META('a6') + 'const v = await action("p.bad", {})\nreturn v',
       host,
       journal: { append: () => {} },
     })
-    assert.equal(result.status, 'completed')
-    assert.equal(result.value, null)
+    assert.equal(direct.status, 'failed')
+    assert.match(direct.error ?? '', /boom/)
+
+    const viaMeta = await runWorkflow({
+      script: META('a6-meta') + 'return await action.withMeta("p.bad", {})',
+      host,
+      journal: { append: () => {} },
+    })
+    assert.equal(viaMeta.status, 'completed')
+    assert.deepEqual(viaMeta.value, { ok: false, output: null, error: 'boom' })
+
+    const viaParallel = await runWorkflow({
+      script: META('a6-par') + 'return await parallel([() => action("p.bad", {})])',
+      host,
+      journal: { append: () => {} },
+    })
+    assert.equal(viaParallel.status, 'completed')
+    assert.deepEqual(viaParallel.value, [null])
   })
 
   it('agent and action share one ordered index space and obey concurrency semaphore', timeout, async () => {
@@ -1087,12 +1103,11 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
       journal: { append },
     })
 
-    assert.equal(result.status, 'completed')
+    assert.equal(result.status, 'failed')
     // handler 绝对未执行
     assert.equal(getCount(), 0)
     assert.equal(prepareCalls, 1)
-    // 失败折叠为 null
-    assert.equal(result.value, null)
+    assert.match(result.error ?? '', /Pre-flight rejection for p\.bad/)
 
     // 绝无 action_started，只有一条 ok:false 且带有 idempotent:true 的 action 终态行
     assert.equal(appends.some((e) => e.type === 'action_started'), false)
@@ -1642,9 +1657,9 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
       conversationId: 1,
       script: META('svc2') + 'const v = await action("update.memory", {})\nreturn v',
     })
-    const badResult = await service.wait(bad.id)
-    assert.equal(badResult, null)
+    await service.wait(bad.id)
     const badSummary = service.getRun(bad.id)
+    assert.equal(badSummary.status, 'failed')
     const nodes = badSummary.nodes ?? []
     const actionNode = nodes.find((n) => n.kind === 'action')
     assert.ok(actionNode !== undefined, 'action node present')
@@ -2245,9 +2260,9 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
       conversationId: 1,
       script: META('env-exec-3') + 'const res = await action("env.exec", { command: ["fail-cmd"] })\nreturn res',
     })
-    const res3 = await service.wait(summary3.id)
-    assert.equal(res3, null)
+    await service.wait(summary3.id)
     const run3 = service.getRun(summary3.id)
+    assert.equal(run3.status, 'failed')
     const node3 = run3.nodes?.find((n) => n.id === 'action-0')
     assert.equal(node3?.status, 'failed')
     assert.match(node3?.error ?? '', /命令执行失败.*exitCode=1/)
@@ -2265,9 +2280,9 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
       conversationId: 1,
       script: META('env-exec-5') + 'const res = await action("env.exec", { command: "", badField: 123 })\nreturn res',
     })
-    const res5 = await service.wait(summary5.id)
-    assert.equal(res5, null)
+    await service.wait(summary5.id)
     const run5 = service.getRun(summary5.id)
+    assert.equal(run5.status, 'failed')
     const node5 = run5.nodes?.find((n) => n.id === 'action-0')
     assert.equal(node5?.status, 'failed')
     assert.match(node5?.error ?? '', /env\.exec/)
@@ -2287,9 +2302,9 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
       conversationId: 1,
       script: META('env-exec-unsupported') + 'const res = await action("env.exec", { command: "date" })\nreturn res',
     })
-    const res = await service.wait(summary.id)
-    assert.equal(res, null)
+    await service.wait(summary.id)
     const run = service.getRun(summary.id)
+    assert.equal(run.status, 'failed')
     const node = run.nodes?.find((n) => n.id === 'action-0')
     assert.equal(node?.status, 'failed')
     assert.match(node?.error ?? '', /当前工作流宿主未配置 env\.exec 命令执行端口/)
@@ -2398,9 +2413,9 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
       conversationId: 1,
       script: META('preflight-rel-cwd') + 'const res = await action("env.exec", { command: "ls", cwd: "relative/path" })\nreturn res',
     })
-    const resRel = await service.wait(sumRel.id)
-    assert.equal(resRel, null)
+    await service.wait(sumRel.id)
     const runRel = service.getRun(sumRel.id)
+    assert.equal(runRel.status, 'failed')
     const nodeRel = runRel.nodes?.find((n) => n.id === 'action-0')
     assert.equal(nodeRel?.status, 'failed')
     assert.match(nodeRel?.error ?? '', /cwd 必须为跨平台绝对路径/)
@@ -2414,9 +2429,9 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
       conversationId: 1,
       script: META('preflight-bad-node') + 'const res = await action("env.exec", { command: "ls", nodeId: "_bad:node!*" })\nreturn res',
     })
-    const resNode = await service.wait(sumNode.id)
-    assert.equal(resNode, null)
+    await service.wait(sumNode.id)
     const runNode = service.getRun(sumNode.id)
+    assert.equal(runNode.status, 'failed')
     const nodeNode = runNode.nodes?.find((n) => n.id === 'action-0')
     assert.equal(nodeNode?.status, 'failed')
     assert.match(nodeNode?.error ?? '', /nodeId 需匹配/)
@@ -2430,9 +2445,9 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
       conversationId: 1,
       script: META('preflight-bad-timeout') + 'const res = await action("env.exec", { command: "ls", timeoutMs: 1_800_001 })\nreturn res',
     })
-    const resTimeout = await service.wait(sumTimeout.id)
-    assert.equal(resTimeout, null)
+    await service.wait(sumTimeout.id)
     const runTimeout = service.getRun(sumTimeout.id)
+    assert.equal(runTimeout.status, 'failed')
     const nodeTimeout = runTimeout.nodes?.find((n) => n.id === 'action-0')
     assert.equal(nodeTimeout?.status, 'failed')
     assert.match(nodeTimeout?.error ?? '', /timeoutMs 必须是 1 到 1800000 之间的整数/)

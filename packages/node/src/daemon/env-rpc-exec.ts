@@ -3,6 +3,7 @@
  * UTF-16 surrogate-safe output chunking, abort/timeout stdio drain grace, and managed env stripping.
  */
 
+import { ensureNodeExecDirInPath } from '@helmx/env-io';
 import type { EnvExecInput, EnvExecOk, EnvExecOutputEvent, RpcResult } from '@helmx/protocol';
 import { invalidInput, rpcFail } from './env-rpc-shared.js';
 import { getShellEnv, type LocalExecutionEnv } from './local-env.js';
@@ -30,10 +31,12 @@ const safeChunkEnd = (text: string, offset: number, limit: number): number => {
 const buildExecEnv = (
   input: { env?: Record<string, string>; inheritEnv?: boolean },
   shellEnv: Record<string, string | undefined> | undefined,
-): { env: Record<string, string>; inheritEnv: false } => ({
-  env: getShellEnv(shellEnv, input.env, input.inheritEnv !== false),
-  inheritEnv: false,
-});
+): { env: Record<string, string>; inheritEnv: false } => {
+  const inherit = input.inheritEnv !== false;
+  const merged = getShellEnv(shellEnv, input.env, inherit);
+  const env = inherit ? (ensureNodeExecDirInPath(merged) as Record<string, string>) : merged;
+  return { env, inheritEnv: false };
+};
 
 export interface EnvLease {
   env: LocalExecutionEnv;

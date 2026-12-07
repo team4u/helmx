@@ -158,7 +158,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
   } = props
 
   const convId = node.conversationId
-  const isAction = node.kind === 'action'
+  const isAction = node.kind !== 'agent'
   const conv = useConversation(convId, { includeDetail: false })
   const summary = conv.summary
   const pendingAsk = conv.pendingAsks[0]
@@ -288,6 +288,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
     effectiveNode.gateCommand !== undefined ||
     effectiveNode.gate !== undefined ||
     effectiveNode.prompt !== undefined ||
+    effectiveNode.streamOutput !== undefined ||
     outputPretty !== undefined ||
     effectiveNode.error !== undefined ||
     nonResumableCode !== undefined ||
@@ -402,6 +403,14 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
                   className="wf-result-markdown wf-node-md-box"
                   breaks
                 />
+              </div>
+            ) : null}
+            {effectiveNode.streamOutput !== undefined && effectiveNode.streamOutput !== '' ? (
+              <div className="wf-detail-block">
+                <div className="trace-section-label">{t(COPY.runLiveOutputSection)}</div>
+                <pre className="code-block-pre wf-pre wf-live-output-pre">
+                  <code>{effectiveNode.streamOutput}</code>
+                </pre>
               </div>
             ) : null}
             {outputPretty !== undefined || (hasSlimmedOutput && (effectiveInspectLoading || effectiveInspectError !== undefined)) ? (

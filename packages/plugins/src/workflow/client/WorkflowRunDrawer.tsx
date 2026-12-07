@@ -387,6 +387,9 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
       titleExtra={
         displayRun !== undefined ? (
           <>
+            {displayRun.runtime === 'node' ? (
+              <Badge tone="neutral">{t(COPY.runtimeNodeBadge)}</Badge>
+            ) : null}
             <Badge tone={displayRun.conversationId === undefined ? 'neutral' : 'ok'}>
               {modeLabel}
             </Badge>

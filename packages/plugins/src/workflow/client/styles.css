@@ -546,3 +546,16 @@
   gap: 8px;
 }
 
+.wf-live-output-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wf-live-output-pre {
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+

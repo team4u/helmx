@@ -138,23 +138,27 @@ test('env.exec1: 插件边界真实 shell——会话 (nodeId,cwd) 传递、失�
     assert.ok(existsSync(sentinel), '哨兵文件必须写入（命令真实执行）')
     assert.equal(readFileSync(sentinel, 'utf-8'), env.convCwd, '命令必须在会话绑定 cwd 内执行')
 
-    // 2) 失败命令默认 env_exec_failed：节点 failed、result 折叠 null（不伪造成功）。
+    // 2) 失败命令默认 env_exec_failed：action() 直接抛错使 run 显式 failed（不吞错伪造成功）。
     const failCmd = JSON.stringify(['node', '-e', "process.stderr.write('boom'); process.exit(3)"])
-    const { run: bad } = await env.runWorkflow({
-      script:
-        META('env-act-fail') +
-        `const res = await action("env.exec", { command: JSON.parse(${JSON.stringify(failCmd)}) })\n` +
-        'return res',
-      conversationId: env.convId,
-      wait: true,
-    })
-    assert.equal(bad.status, 'completed', '引擎契约：动作失败折叠 null 回传脚本，run 终态仍 completed')
-    assert.equal(bad.result, null)
-    const badNode = bad.nodes?.find((n) => n.kind === 'action')
-    assert.ok(badNode, '应含 action 节点')
-    assert.equal(badNode!.status, 'failed')
-    assert.match(badNode!.error ?? '', /命令执行失败.*exitCode=3/)
-    assert.match(badNode!.error ?? '', /boom/)
+    await assert.rejects(
+      () =>
+        env.runWorkflow({
+          script:
+            META('env-act-fail') +
+            `const res = await action("env.exec", { command: JSON.parse(${JSON.stringify(failCmd)}) })\n` +
+            'return res',
+          conversationId: env.convId,
+          wait: true,
+        }),
+      (err: unknown) => {
+        const he = err as { code?: string; message?: string }
+        return (
+          he.code === 'workflow_failed' &&
+          /命令执行失败.*exitCode=3/.test(he.message ?? '') &&
+          /boom/.test(he.message ?? '')
+        )
+      },
+    )
 
     // 3) allowFailure: true 显式放行：拿到真实失败结果对象。
     const exitCmd = JSON.stringify(['node', '-e', 'process.exit(7)'])

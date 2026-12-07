@@ -137,7 +137,7 @@ export function slimNodeForHeader(
   node: WorkflowNodeState,
   redact?: (text: string) => string,
 ): WorkflowNodeState {
-  const { schema: _s, output, ...rest } = node
+  const { schema: _s, output, streamOutput: _so, ...rest } = node
   const clean: WorkflowNodeState = redact
     ? (redactJsonValue(rest, redact) as WorkflowNodeState)
     : {
@@ -503,6 +503,7 @@ export class RunRepository {
     const sanitized: RunDetail = {
       id: detail.id,
       ...(detail.result !== undefined ? { result: redactJsonValue(detail.result, this.redact) } : {}),
+      ...(detail.liveOutput !== undefined ? { liveOutput: this.redact(detail.liveOutput) } : {}),
       ...(detail.script !== undefined ? { script: this.redact(detail.script) } : {}),
       ...(redactedArgs !== undefined ? { args: redactedArgs } : {}),
       ...(argsRedacted ? { argsRedacted: true } : {}),
@@ -716,6 +717,7 @@ export class RunRepository {
       name: header.name,
       ...(header.conversationId !== undefined ? { conversationId: header.conversationId } : {}),
       kind: header.kind,
+      ...(header.kind === 'workflow' && header.runtime !== undefined ? { runtime: header.runtime } : {}),
       ...(header.kind === 'workflow' && header.savedName !== undefined ? { savedName: header.savedName } : {}),
       ...(header.kind === 'workflow' && header.presetId !== undefined ? { presetId: header.presetId } : {}),
       ...(header.kind === 'workflow' && header.presetName !== undefined ? { presetName: header.presetName } : {}),
@@ -757,6 +759,7 @@ export class RunRepository {
     return {
       ...base,
       ...(detail.result !== undefined ? { result: detail.result } : {}),
+      ...(detail.liveOutput !== undefined ? { liveOutput: detail.liveOutput } : {}),
       ...(detail.args !== undefined ? { args: detail.args } : {}),
       ...(argsRedacted ? { argsRedacted: true } : {}),
       ...(detail.nodes !== undefined && detail.nodes.length > 0 ? { nodes: detail.nodes } : {}),

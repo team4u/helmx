@@ -25,7 +25,44 @@ const reports = await pipeline(
 return { reports: reports.filter(report => report !== null) }
 ```
 
-`meta` must be a pure object literal. Variables, function calls, spreads, and template interpolation are rejected. Required fields are `name` and `description`; optional fields are `whenToUse`, `phases` (`title`, `detail`, and display-only `model`), and `inputSchema` (a `type: "object"` JSON Schema <= 64 KiB enforced at save time, workflow entry, and nested `workflow()`, including validation of declared `default` values).
+`meta` must be a pure object literal. Variables, function calls, spreads, and template interpolation are rejected. Required fields are `name` and `description`; optional fields are `runtime` (`"workflow"` default deterministic Hub orchestrator, or `"node"` cross-platform target-native Node.js script), `idempotent` (boolean, `"node"` only), `timeoutMs` (`1000..1800000`, `"node"` only), `whenToUse`, `phases` (`title`, `detail`, and display-only `model`), and `inputSchema` (a `type: "object"` JSON Schema <= 64 KiB enforced at save time, workflow entry, and nested `workflow()`, including validation of declared `default` values).
+
+## Target-native Node scripts (`runtime: "node"`)
+
+Use `runtime: "node"` for single-node ops, deployment, build, or cross-platform (Linux / macOS / Windows) scripts that do not need multi-agent orchestration:
+
+```js
+import fs from "node:fs/promises"
+import path from "node:path"
+
+export const meta = {
+  name: "service-deploy",
+  runtime: "node",
+  description: "Cross-platform deploy & health check on target node",
+  inputSchema: {
+    type: "object",
+    properties: {
+      healthUrl: { type: "string", default: "http://127.0.0.1:3013/health" },
+    },
+  },
+}
+
+export default async function ({ args, cwd, platform, signal, log, exec, sh, poll }) {
+  await fs.access(path.join(cwd, "docker-compose.yml"))
+  await exec(["docker", "compose", "up", "-d", "--build"], { timeoutMs: 900_000 })
+  await poll(async () => {
+    const res = await fetch(args.healthUrl, { signal: AbortSignal.timeout(3000) }).catch(() => null)
+    return res?.ok === true
+  }, { intervalMs: 2000, timeoutMs: 120_000 })
+  log("Deploy healthy on " + platform)
+  return { status: "deployed" }
+}
+```
+
+- Runs as a real Node.js 22+ ES Module directly on `(nodeId, cwd)` (staged in `os.tmpdir()` so target Git worktrees stay clean).
+- Injects `{ args, cwd, platform, signal, log, exec, sh, poll }`: `exec(argv, opts?)` runs cross-platform with `shell: false` (bridging Windows `.cmd`/`.bat` safely), streams `stdout`/`stderr` live to the Run Drawer, and throws on non-zero exit unless `allowFailure: true`; `sh(cmd, opts?)` uses the host shell; `poll(fn, opts?)` loops in-process without journal bloat.
+- The returned JSON value becomes `run.result` cleanly separated from `stdout` logs. Single-process `runtime: "node"` runs use fresh `[Re-run]` (`rerunFromRunId`) rather than mid-process `resumeFromRunId`.
+- Orchestrators (`runtime: "workflow"`) can invoke any `runtime: "node"` script as one atomic journaled step via `await workflow(ref, args, { nodeId?, cwd?, timeoutMs?, idempotent?, label?, phase? })`.
 
 The runtime input is available as `args`. It may be an object, array, scalar, or `undefined`. When `meta.inputSchema` is declared, omitted `args` coerces to `{}`, missing properties with `default` are filled recursively (only into provided objects or object properties that themselves declare `default`, never fabricating omitted optional sub-objects; skipped on `inPlaceResume` replay so journaled `args` stay deterministic), and the result is validated before entering the VM. Tool-side JSON strings representing objects or arrays are normalized before entering the VM. When authoring `meta.inputSchema`, Workflow Library also renders rich controls for `enum` (select), `type: "array"` with string `items.enum` (multi-select) or `items: { type: "string" }` (multiline list), `number`/`integer` bounds, and `type: "string"` with `format: "model" | "node" | "profile" | "directory" | "file"` (directory/file fields browse the active target run node).
 
@@ -84,9 +121,16 @@ const results = await parallel([
 
 Runs every item through the stages in order. Stages for different items can run concurrently; stages for one item stay serial. A failed item becomes `null` without failing unrelated items.
 
-### `action(actionId, input?, options?)`
+### `action(actionId, input?, options?)` and `action.withMeta(actionId, input?, options?)`
 
 Calls the host action bus with schema validation and produces a deterministic ledger node. Use a fully qualified ID such as `builtin:workflow.list` or an unambiguous short ID. Options include `idempotent`, `label`, and `phase`.
+
+- `action(...)` **throws on failure** (with the real error message / exit diagnostics); `parallel()` and `pipeline()` absorb non-fatal branch errors into `null`.
+- `action.withMeta(...)` never throws on business failure and returns `{ ok: boolean, output: T | null, error?: string }` (symmetric with `agent.withMeta`).
+
+### `sleep(ms, options?)`
+
+Durable timer for Hub orchestrators (`ms`: integer `0..3_600_000`; `options`: `{ label?, phase? }`). Returns `undefined` (no wall-clock leak), wakes immediately on abort/suspend, resumes remaining time on Hub restart (`inPlaceResume`), and skips in 0ms when replaying settled runs (`resumeFromRunId`).
 
 The built-in cross-node command action is:
 
@@ -101,7 +145,7 @@ const check = await action("env.exec", {
 
 Use the host action catalog or `run_action({ actionId, describe: true })` to inspect an action's full schema before calling it.
 
-### `workflow(ref, args?)`
+### `workflow(ref, args?, options?)`
 
 Runs a nested workflow from exactly one mutually exclusive source:
 - Saved workflow name: `workflow("saved-name", args)` or `workflow({ name: "saved-name" }, args)`
@@ -109,7 +153,7 @@ Runs a nested workflow from exactly one mutually exclusive source:
 - Target-node script file: `workflow({ scriptPath: "/path/to/sub.js" }, args)` (relative paths resolve against the parent run's `(nodeId, cwd)` and read cross-node via EnvFabric; offline remote nodes fail with `node_offline` and never fall back to local disk)
 - Skill companion script: `workflow({ skill: { skillId: "my-skill", path: "workflows/sub.js" } }, args)` (enforces `Profile.skills` whitelist, active plugin ownership, and `Hub > ~/.agents/skills > node/workspace` priority)
 
-Nested workflows validate `args` against their own `meta.inputSchema`, share the root ledger, and are checkpoint-replayable. The engine enforces a maximum nesting depth of 2 (`MAX_WORKFLOW_NESTING_DEPTH = 2`, root is depth 0) and a total nested-call cap of 256 (`WORKFLOW_NESTED_CAP = 256`).
+When the target script declares `runtime: "node"`, `options` supports `{ nodeId?, cwd?, timeoutMs?, idempotent?, label?, phase? }` and executes it on the target node as a single atomic journaled step (streaming live output into that step node). Nested orchestrator workflows validate `args` against their own `meta.inputSchema`, share the root ledger, and are checkpoint-replayable. The engine enforces a maximum nesting depth of 2 (`MAX_WORKFLOW_NESTING_DEPTH = 2`, root is depth 0) and a total nested-call cap of 256 (`WORKFLOW_NESTED_CAP = 256`).
 
 ### `phase(title)` and `log(message)`
 

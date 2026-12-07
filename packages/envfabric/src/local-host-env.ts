@@ -35,6 +35,9 @@ import {
 import { NodeExecutionEnv, type NodeWatchOptions } from '@earendil-works/pi-durable/env/node'
 import {
   atomicWriteFile,
+  ensureNodeExecDirInPath,
+  findEnvKey,
+  getEnvEntry,
   openDirScanner,
   resolveHostShellConfig,
   scanDirectory,
@@ -118,6 +121,41 @@ const wrapDirScanner = (scanner: DirScanner): DirReader => ({
   close: () => scanner.close(),
 })
 
+/**
+ * Append `dirname(process.execPath)` to child `PATH` only when missing and inheritance is enabled,
+ * so `['node', ...]` works even under minimal service PATHs (launchd/systemd/Windows services)
+ * without mutating explicit `inheritEnv: false` environments or duplicating PATH keys.
+ */
+function ensureExecOptionsNodePath(
+  baseEnv: NodeJS.ProcessEnv | undefined,
+  options: ShellExecOptions | undefined,
+): ShellExecOptions | undefined {
+  if (options?.inheritEnv === false) return options
+  const platform = process.platform
+  const existingPath =
+    (options?.env !== undefined ? getEnvEntry(options.env, 'PATH', platform) : undefined) ??
+    (baseEnv !== undefined ? getEnvEntry(baseEnv, 'PATH', platform) : undefined) ??
+    getEnvEntry(process.env, 'PATH', platform) ??
+    ''
+  const probed = ensureNodeExecDirInPath({ PATH: existingPath }, { platform })
+  const nextPath = probed['PATH'] ?? ''
+  if (nextPath === existingPath) return options
+  const pathKey =
+    platform === 'win32'
+      ? ((options?.env !== undefined ? findEnvKey(options.env, 'PATH', 'win32') : undefined) ??
+          (baseEnv !== undefined ? findEnvKey(baseEnv, 'PATH', 'win32') : undefined) ??
+          findEnvKey(process.env, 'PATH', 'win32') ??
+          'PATH')
+      : 'PATH'
+  return {
+    ...(options ?? {}),
+    env: {
+      ...(options?.env ?? {}),
+      [pathKey]: nextPath,
+    },
+  }
+}
+
 export class LocalHostExecutionEnv extends NodeExecutionEnv implements ExecutionEnv {
   readonly #explicitShellPath?: string
   readonly #shellEnv?: NodeJS.ProcessEnv
@@ -182,14 +220,15 @@ export class LocalHostExecutionEnv extends NodeExecutionEnv implements Execution
     options: ShellExecOptions | undefined,
     context: Context,
   ): Promise<Result<ShellExecResult, ExecutionError>> {
+    const execOptions = ensureExecOptionsNodePath(this.#shellEnv, options)
     // argv array executes the binary directly without shell resolution.
     if (typeof command !== 'string') {
-      return super.exec(command, options, context)
+      return super.exec(command, execOptions, context)
     }
     const platform = this.#shellProbeIo?.platform ?? process.platform
     // On POSIX hosts without a custom shellPath or injected probe, behavior matches SDK defaults with zero extra probing.
     if (platform !== 'win32' && this.#explicitShellPath === undefined && this.#shellProbeIo === undefined) {
-      return super.exec(command, options, context)
+      return super.exec(command, execOptions, context)
     }
     if (context.abortSignal?.aborted) {
       return err(new ExecutionError('aborted', 'aborted'))
@@ -209,7 +248,7 @@ export class LocalHostExecutionEnv extends NodeExecutionEnv implements Execution
     })
     this.#activeShellEnvs.add(runner)
     try {
-      return await runner.exec(command, options, context)
+      return await runner.exec(command, execOptions, context)
     } finally {
       this.#activeShellEnvs.delete(runner)
     }

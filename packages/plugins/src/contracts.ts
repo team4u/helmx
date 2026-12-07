@@ -39,6 +39,7 @@ import type {
 } from './contracts-types.js'
 
 export * from './git-diff/git-diff-types.js'
+import type { WorkflowRuntimeKind } from './contracts-types.js'
 export {
   CHANGES_PANEL_ID,
   CHANGES_PLUGIN_ID,
@@ -58,6 +59,7 @@ export {
   type WorkflowRunStatus,
   type WorkflowRunSummary,
   type WorkflowRunsSignalDocState,
+  type WorkflowRuntimeKind,
   type WorkflowSkillRef,
   type WorktreeExecutionDescriptor,
 } from './contracts-types.js'
@@ -77,6 +79,7 @@ export interface SavedWorkflowSummary {
   /** 元数据校验失败时保留目录条目，并显式返回诊断。 */
   metadataError?: string
   description?: string
+  runtime?: WorkflowRuntimeKind
   whenToUse?: string
   phases?: Array<{ title: string; detail?: string; model?: string }>
   inputSchema?: JsonSchema

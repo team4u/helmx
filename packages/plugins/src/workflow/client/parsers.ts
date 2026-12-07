@@ -403,6 +403,7 @@ export function subagentSteerPreview(view: SubagentSteerView, maxChars = 120): s
 export interface SavedWorkflowView {
   name: string
   path?: string
+  runtime?: 'workflow' | 'node'
   updatedAt: number
   size: number
   metadataError?: string
@@ -440,6 +441,7 @@ function parseSavedWorkflowEntry(item: unknown): SavedWorkflowView | undefined {
     if (list.length > 0) phases = list
   }
   const path = inspectString(rec, 'path')
+  const runtime = rec['runtime'] === 'workflow' || rec['runtime'] === 'node' ? rec['runtime'] : undefined
   const metadataError = inspectString(rec, 'metadataError')
   const description = inspectString(rec, 'description')
   const whenToUse = inspectString(rec, 'whenToUse')
@@ -449,6 +451,7 @@ function parseSavedWorkflowEntry(item: unknown): SavedWorkflowView | undefined {
     updatedAt: rec['updatedAt'],
     size: rec['size'],
     ...(path !== undefined ? { path } : {}),
+    ...(runtime !== undefined ? { runtime } : {}),
     ...(metadataError !== undefined ? { metadataError } : {}),
     ...(description !== undefined ? { description } : {}),
     ...(whenToUse !== undefined ? { whenToUse } : {}),

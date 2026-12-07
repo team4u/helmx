@@ -5,9 +5,12 @@ import type { AgentExecutionInfo, AgentGateResult } from '@helmx/protocol'
 import type {
   WorkflowNodeState,
   WorkflowProgressEntry,
+  WorkflowRuntimeKind,
   WorkflowSkillRef,
   WorktreeExecutionDescriptor,
 } from '../../contracts.js'
+
+export type { WorkflowRuntimeKind }
 
 export interface WorkflowPhaseMeta {
   title: string
@@ -18,6 +21,9 @@ export interface WorkflowPhaseMeta {
 export interface WorkflowMeta {
   name: string
   description: string
+  runtime?: WorkflowRuntimeKind
+  idempotent?: boolean
+  timeoutMs?: number
   whenToUse?: string
   phases?: WorkflowPhaseMeta[]
   inputSchema?: Record<string, unknown>
@@ -104,6 +110,22 @@ export type JournalWriteInput = JournalScope & (
       seq?: number
       idempotent?: true
     }
+  | {
+      type: 'sleep_started'
+      index: number
+      key: string
+      startedAt: number
+      durationMs: number
+      seq?: number
+    }
+  | {
+      type: 'sleep'
+      index: number
+      key: string
+      ok: true
+      durationMs: number
+      seq?: number
+    }
 )
 
 export type WorkflowJournalEntry = JournalScope & (
@@ -152,6 +174,24 @@ export type WorkflowJournalEntry = JournalScope & (
       result?: unknown
       error?: string
       idempotent?: true
+    }
+  | {
+      type: 'sleep_started'
+      v: 1
+      seq: number
+      index: number
+      key: string
+      startedAt: number
+      durationMs: number
+    }
+  | {
+      type: 'sleep'
+      v: 1
+      seq: number
+      index: number
+      key: string
+      ok: true
+      durationMs: number
     }
 )
 
@@ -224,6 +264,17 @@ export type WorkflowScriptSource =
   | { ok: true; script: string; path?: string }
   | { ok: false; message: string }
 
+export interface WorkflowNodeScriptCallRequest {
+  name: string
+  script: string
+  args: unknown
+  nodeId?: string
+  cwd?: string
+  timeoutMs?: number
+  signal?: AbortSignal
+  onOutput?: (snapshot: string) => void
+}
+
 export interface WorkflowHost {
   spawnAgent(request: WorkflowSpawnRequest): Promise<WorkflowSpawnResult>
   resumeAgent?(agentId: string, prompt: string, options?: ResumeAgentOptions): Promise<WorkflowSpawnResult>
@@ -242,6 +293,9 @@ export interface WorkflowHost {
     input: unknown,
     context: { index: number; signal?: AbortSignal },
   ): Promise<{ pluginId: string; actionId: string; result: unknown }>
+  runNodeScript?(
+    request: WorkflowNodeScriptCallRequest,
+  ): Promise<{ result: unknown; output?: string; nodeId?: string; effectiveCwd?: string }>
   loadWorkflow?(ref: WorkflowScriptRef): Promise<WorkflowScriptSource> | WorkflowScriptSource
 }
 
@@ -310,20 +364,38 @@ export interface WorkerActionCallPayload {
   actionId: unknown
   input: unknown
   opts: unknown
+  withMeta?: boolean
+  ambientPhaseIndex?: number
+  ambientPhaseTitle?: string
+  scopePrefix?: string
+}
+
+export interface WorkerSleepCallPayload {
+  scopePath: string
+  scopeCallIndex: number
+  ms: unknown
+  opts: unknown
   ambientPhaseIndex?: number
   ambientPhaseTitle?: string
   scopePrefix?: string
 }
 
 export interface WorkerWorkflowCallPayload {
+  scopePath?: string
+  scopeCallIndex?: number
   ref: WorkflowScriptRef
   args?: unknown
+  opts?: unknown
+  ambientPhaseIndex?: number
+  ambientPhaseTitle?: string
+  scopePrefix?: string
 }
 
 export type WorkerMessage =
   | { type: 'progress'; entries: Array<{ type: 'workflow_phase'; index: number; title: string } | { type: 'workflow_log'; message: string }> }
   | { type: 'call'; callId: number; method: 'agent'; payload: WorkerAgentCallPayload }
   | { type: 'call'; callId: number; method: 'action'; payload: WorkerActionCallPayload }
+  | { type: 'call'; callId: number; method: 'sleep'; payload: WorkerSleepCallPayload }
   | { type: 'call'; callId: number; method: 'workflow'; payload: WorkerWorkflowCallPayload }
   | { type: 'complete'; resultJson?: string }
   | { type: 'error'; message: string; stack?: string }

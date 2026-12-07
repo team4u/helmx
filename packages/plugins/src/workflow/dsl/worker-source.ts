@@ -226,11 +226,11 @@ function makeScope(name, depth, rootPath) {
   };
   scope.log = log;
   scope.console = { log: writeConsole, info: writeConsole, warn: writeConsole, error: writeConsole, debug: writeConsole };
-  scope.action = async (actionId, input, opts) => {
+  async function invokeAction(actionId, input, opts, withMeta) {
     if (input !== undefined && typeof input === "object" && input !== null && !Array.isArray(input)) {
       checkBoundary(input, "action('" + String(actionId) + "') input", false);
     }
-    checkCallOptionsBoundary(opts, "action() opts", true);
+    checkCallOptionsBoundary(opts, withMeta ? "action.withMeta() opts" : "action() opts", true);
     const st = activeState();
     const explicitPhase = opts && typeof opts === "object" && !Array.isArray(opts) ? opts.phase : undefined;
     const ph = resolvePhase(explicitPhase);
@@ -240,13 +240,32 @@ function makeScope(name, depth, rootPath) {
       actionId,
       input,
       opts,
+      ...(withMeta ? { withMeta: true } : {}),
       ambientPhaseIndex: ph.phaseIndex,
       ambientPhaseTitle: ph.phaseTitle,
       scopePrefix: scope.prefix,
     });
     return toRealmValue(value);
+  }
+  scope.action = (actionId, input, opts) => invokeAction(actionId, input, opts, false);
+  scope.action.withMeta = (actionId, input, opts) => invokeAction(actionId, input, opts, true);
+  scope.sleep = async (ms, opts) => {
+    checkCallOptionsBoundary(opts, "sleep() opts", true);
+    const st = activeState();
+    const explicitPhase = opts && typeof opts === "object" && !Array.isArray(opts) ? opts.phase : undefined;
+    const ph = resolvePhase(explicitPhase);
+    await callHost("sleep", {
+      scopePath: st.path,
+      scopeCallIndex: st.nextJournalCallIndex++,
+      ms,
+      opts,
+      ambientPhaseIndex: ph.phaseIndex,
+      ambientPhaseTitle: ph.phaseTitle,
+      scopePrefix: scope.prefix,
+    });
+    return undefined;
   };
-  scope.workflow = async (nameOrRef, args) => {
+  scope.workflow = async (nameOrRef, args, opts) => {
     if (scope.depth >= MAX_NESTING) {
       throw new Error("workflow() cannot be nested more than " + MAX_NESTING + " levels deep — you are already inside the workflow '" + scope.name + "'. Call the agents inline instead.");
     }
@@ -326,6 +345,7 @@ function makeScope(name, depth, rootPath) {
       throw new Error("workflow(nameOrRef) expects a saved workflow name or { name | script | scriptPath | skill }.");
     }
     if (args !== undefined) checkBoundary(args, 'workflow("' + label + '") args', true);
+    checkCallOptionsBoundary(opts, 'workflow("' + label + '") opts', true);
     if (nestedCount >= workerData.nestedCap) {
       const err = new Error("Workflow exceeded its cap of " + workerData.nestedCap + " nested workflow() calls.");
       err.workflowFatal = true;
@@ -334,12 +354,26 @@ function makeScope(name, depth, rootPath) {
     nestedCount++;
     const parentState = activeState();
     const childPath = parentState.path + "/" + parentState.nextChildIndex++;
+    const explicitPhase = opts && typeof opts === "object" && !Array.isArray(opts) ? opts.phase : undefined;
+    const ph = resolvePhase(explicitPhase);
     let loaded;
     try {
-      loaded = await callHost("workflow", { ref, ...(args !== undefined ? { args } : {}) });
+      loaded = await callHost("workflow", {
+        scopePath: childPath,
+        scopeCallIndex: 0,
+        ref,
+        ...(args !== undefined ? { args } : {}),
+        ...(opts !== undefined ? { opts } : {}),
+        ambientPhaseIndex: ph.phaseIndex,
+        ambientPhaseTitle: ph.phaseTitle,
+        scopePrefix: scope.prefix,
+      });
     } catch (error) {
       if (isFatal(error)) throw error;
       throw new Error('workflow("' + label + '"): ' + describe(error));
+    }
+    if (loaded && loaded.kind === "node") {
+      return toRealmValue(loaded.result);
     }
     const child = makeScope(loaded.name, scope.depth + 1, childPath);
     child.ambientPhaseIndex = nextPhaseIndex++;
@@ -348,7 +382,7 @@ function makeScope(name, depth, rootPath) {
 
     let fn;
     try {
-      fn = new vm.Script("(async (agent, phase, log, workflow, action, console, args, goal) => {\\n" + loaded.body + "\\n})", {
+      fn = new vm.Script("(async (agent, phase, log, workflow, action, console, args, goal, sleep) => {\\n" + loaded.body + "\\n})", {
         filename: "workflow:" + loaded.name + ".js",
         lineOffset: -1,
       }).runInContext(realmContext);
@@ -357,7 +391,7 @@ function makeScope(name, depth, rootPath) {
     }
     const effectiveArgs = loaded.hasArgs ? toRealmValue(loaded.args) : toRealmValue(args);
     const value = await journalCtx.run({ rootPath: child.rootPath, state: child }, () =>
-      fn(child.agent, child.phase, child.log, child.workflow, child.action, child.console, effectiveArgs, child.goal)
+      fn(child.agent, child.phase, child.log, child.workflow, child.action, child.console, effectiveArgs, child.goal, child.sleep)
     );
     checkBoundary(value, 'the result of workflow("' + label + '")', true);
     return value;
@@ -414,6 +448,7 @@ async function main() {
     log: root.log,
     workflow: root.workflow,
     action: root.action,
+    sleep: root.sleep,
     console: root.console,
   };
   realmContext = vm.createContext(sandbox, { name: "workflow", codeGeneration: { strings: false, wasm: false } });

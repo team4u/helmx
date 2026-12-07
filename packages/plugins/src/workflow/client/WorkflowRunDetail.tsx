@@ -534,49 +534,71 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
         </div>
       ) : null}
 
-      <div className="wf-detail-block">
-        {showPhasesHeading ? <div className="trace-section-label">{t(COPY.runDrawerPhases)}</div> : null}
-        {sections.every((s) => s.nodes.length === 0) ? (
-          <div className="wf-muted-note">{t(COPY.runNoNodes)}</div>
-        ) : (
-          <div className="wf-phases">
-            {sections.map((section) => (
-              <div key={section.key} className="wf-phase-section">
-                {section.title !== '' ? (
-                  <div className="wf-phase-head">
-                    <span className="wf-phase-title">{section.title}</span>
-                    {section.totalCount > 0 ? (
-                      <Badge tone="neutral" className="tabular-nums">{`${section.doneCount}/${section.totalCount}`}</Badge>
-                    ) : null}
-                    <StatusLight
-                      size="sm"
-                      className="wf-phase-status"
-                      status={executionLightStatus(section.status)}
-                      label={statusLabel(section.status, locale)}
-                    />
-                  </div>
-                ) : null}
-                <div className="wf-phase-nodes">
-                  {section.nodes.map((node: WorkflowNodeState) => (
-                    <ExecutionNodeRow
-                      key={node.id}
-                      node={node}
-                      run={run}
-                      parentConversationId={ownerConvId}
-                      childrenNodes={childrenByNodeId.get(node.id)}
-                      inspectedNode={inspectedNodeById?.get(node.id)}
-                      inspectLoading={inspectLoading}
-                      inspectError={inspectError}
-                      onRequestInspect={onRequestInspect}
-                      onRetryInspect={onRetryInspect}
-                    />
-                  ))}
-                </div>
-              </div>
-            ))}
+      {run.runtime === 'node' || (run.liveOutput !== undefined && run.liveOutput !== '') ? (
+        <div className="wf-detail-block wf-live-output-box">
+          <div className="wf-result-header">
+            <span className="trace-section-label">{t(COPY.runLiveOutputSection)}</span>
+            <div className="wf-result-actions">
+              {run.liveOutput !== undefined && run.liveOutput !== '' ? (
+                <CopyButton text={run.liveOutput} label={t(COPY.runCopyOutput)} />
+              ) : null}
+            </div>
           </div>
-        )}
-      </div>
+          {run.liveOutput !== undefined && run.liveOutput !== '' ? (
+            <pre className="code-block-pre wf-pre wf-live-output-pre selectable">
+              <code>{run.liveOutput}</code>
+            </pre>
+          ) : (
+            <div className="wf-muted-note">{t(COPY.runLiveOutputEmpty)}</div>
+          )}
+        </div>
+      ) : null}
+
+      {!(run.runtime === 'node' && sections.length <= 1 && (run.nodes?.length ?? 0) <= 1) ? (
+        <div className="wf-detail-block">
+          {showPhasesHeading ? <div className="trace-section-label">{t(COPY.runDrawerPhases)}</div> : null}
+          {sections.every((s) => s.nodes.length === 0) ? (
+            <div className="wf-muted-note">{t(COPY.runNoNodes)}</div>
+          ) : (
+            <div className="wf-phases">
+              {sections.map((section) => (
+                <div key={section.key} className="wf-phase-section">
+                  {section.title !== '' ? (
+                    <div className="wf-phase-head">
+                      <span className="wf-phase-title">{section.title}</span>
+                      {section.totalCount > 0 ? (
+                        <Badge tone="neutral" className="tabular-nums">{`${section.doneCount}/${section.totalCount}`}</Badge>
+                      ) : null}
+                      <StatusLight
+                        size="sm"
+                        className="wf-phase-status"
+                        status={executionLightStatus(section.status)}
+                        label={statusLabel(section.status, locale)}
+                      />
+                    </div>
+                  ) : null}
+                  <div className="wf-phase-nodes">
+                    {section.nodes.map((node: WorkflowNodeState) => (
+                      <ExecutionNodeRow
+                        key={node.id}
+                        node={node}
+                        run={run}
+                        parentConversationId={ownerConvId}
+                        childrenNodes={childrenByNodeId.get(node.id)}
+                        inspectedNode={inspectedNodeById?.get(node.id)}
+                        inspectLoading={inspectLoading}
+                        inspectError={inspectError}
+                        onRequestInspect={onRequestInspect}
+                        onRetryInspect={onRetryInspect}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : null}
 
       {logs.length > 0 ? (
         <div className="wf-detail-block">

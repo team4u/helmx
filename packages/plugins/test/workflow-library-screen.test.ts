@@ -1692,21 +1692,23 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
 })
 
 test('WorkflowRunDrawer 展示运行参数、支持全新重跑（rerunFromRunId）与存为预设，并对已脱敏参数禁用直接重跑', { timeout: 60_000 }, async () => {
-  const normalRun: WorkflowRunSummary = {
-    id: 'wf_hist_1',
-    name: 'Deploy Staging',
-    savedName: 'release',
-    presetId: 'preset_stage',
-    presetName: 'Deploy Staging',
-    nodeId: 'gpu-1',
-    cwd: '/srv/staging',
-    status: 'completed',
-    createdAt: 1000,
-    updatedAt: 1500,
-    hasResult: true,
-    result: { ok: true },
-    args: { env: 'staging', tag: 'v1.2.3' },
-  }
+    const normalRun: WorkflowRunSummary = {
+      id: 'wf_hist_1',
+      name: 'Deploy Staging',
+      runtime: 'node',
+      savedName: 'release',
+      presetId: 'preset_stage',
+      presetName: 'Deploy Staging',
+      nodeId: 'gpu-1',
+      cwd: '/srv/staging',
+      status: 'completed',
+      createdAt: 1000,
+      updatedAt: 1500,
+      hasResult: true,
+      result: { ok: true },
+      liveOutput: 'Pulling image...\nHealthy after 2 checks',
+      args: { env: 'staging', tag: 'v1.2.3' },
+    }
   const freshRerunResult: WorkflowRunSummary = {
     ...normalRun,
     id: 'wf_fresh_2',
@@ -1752,6 +1754,9 @@ test('WorkflowRunDrawer 展示运行参数、支持全新重跑（rerunFromRunId
 
     const runDrawer = ui.container.querySelector('.wf-run-drawer')!
     const drawerText = runDrawer.textContent ?? ''
+    assert.match(drawerText, /Node script/)
+    assert.match(drawerText, /Output log/)
+    assert.match(drawerText, /Pulling image\.\.\./)
     assert.match(drawerText, /Arguments/)
     assert.match(drawerText, /v1\.2\.3/)
     assert.match(drawerText, /Preset/)

@@ -17,7 +17,7 @@ import {
   WorkflowRuntimeError,
   type SchemaCompilation,
 } from './boundary-safe.js'
-import { extractMeta } from './meta.js'
+import { extractMeta, hasDefaultExport } from './meta.js'
 import type {
   CompiledSchema,
   JournalAgentExecution,
@@ -44,6 +44,7 @@ export const WORKFLOW_TIMELINE_CAP = 1000
 export const WORKFLOW_ITEM_CAP = 4096
 export const WORKFLOW_NESTED_CAP = 256
 export const MAX_AGENT_ATTEMPTS = 10
+export const MAX_WORKFLOW_SLEEP_MS = 3_600_000
 const PREVIEW_LENGTH = 200
 
 /** Shared effort levels across subagent tool, DSL agent(), and kernel THINKING_LEVELS. */
@@ -70,6 +71,15 @@ const AGENT_OPTION_KEYS: ReadonlySet<string> = new Set([
 ])
 
 const ACTION_OPTION_KEYS: ReadonlySet<string> = new Set(['idempotent', 'label', 'phase'])
+const SLEEP_OPTION_KEYS: ReadonlySet<string> = new Set(['label', 'phase'])
+const NODE_WORKFLOW_OPTION_KEYS: ReadonlySet<string> = new Set([
+  'nodeId',
+  'cwd',
+  'timeoutMs',
+  'idempotent',
+  'label',
+  'phase',
+])
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/
 
@@ -488,6 +498,104 @@ export function validateActionCallOptions(
   }
 }
 
+export interface ValidatedSleepCall {
+  ms: number
+  label?: string
+  phase?: string
+}
+
+export function validateSleepCallOptions(rawMs: unknown, rawOpts: unknown): ValidatedSleepCall {
+  if (typeof rawMs !== 'number' || !Number.isInteger(rawMs) || rawMs < 0 || rawMs > MAX_WORKFLOW_SLEEP_MS) {
+    throw new ScriptCallOptionError(`sleep(ms) requires an integer between 0 and ${MAX_WORKFLOW_SLEEP_MS}.`)
+  }
+  let label: string | undefined
+  let phase: string | undefined
+  if (rawOpts !== undefined) {
+    if (typeof rawOpts !== 'object' || rawOpts === null || Array.isArray(rawOpts)) {
+      throw new ScriptCallOptionError('sleep() opts must be an object.')
+    }
+    const opts = rawOpts as Record<string, unknown>
+    for (const key of Object.keys(opts)) {
+      if (!SLEEP_OPTION_KEYS.has(key)) {
+        throw new ScriptCallOptionError(`sleep() opts contains unknown key '${key}' (allowed: label, phase).`)
+      }
+    }
+    if (opts['label'] !== undefined) label = requireOptionText(opts['label'], 'sleep() opts.label')
+    if (opts['phase'] !== undefined) phase = requireOptionText(opts['phase'], 'sleep() opts.phase')
+  }
+  return {
+    ms: rawMs,
+    ...(label !== undefined ? { label } : {}),
+    ...(phase !== undefined ? { phase } : {}),
+  }
+}
+
+export interface ValidatedNodeWorkflowCallOptions {
+  nodeId?: string
+  cwd?: string
+  timeoutMs?: number
+  idempotent?: boolean
+  label?: string
+  phase?: string
+}
+
+export function validateNodeWorkflowCallOptions(rawOpts: unknown): ValidatedNodeWorkflowCallOptions {
+  if (rawOpts === undefined) return {}
+  if (typeof rawOpts !== 'object' || rawOpts === null || Array.isArray(rawOpts)) {
+    throw new ScriptCallOptionError('workflow() opts must be an object.')
+  }
+  const opts = rawOpts as Record<string, unknown>
+  for (const key of Object.keys(opts)) {
+    if (!NODE_WORKFLOW_OPTION_KEYS.has(key)) {
+      throw new ScriptCallOptionError(
+        `workflow() opts contains unknown key '${key}' (allowed: nodeId, cwd, timeoutMs, idempotent, label, phase).`,
+      )
+    }
+  }
+  let nodeId: string | undefined
+  if (opts['nodeId'] !== undefined) {
+    if (typeof opts['nodeId'] !== 'string' || !isValidNodeId(opts['nodeId'])) {
+      throw new ScriptCallOptionError(`workflow() opts.nodeId must match ${NODE_ID_PATTERN}.`)
+    }
+    nodeId = opts['nodeId']
+  }
+  let cwd: string | undefined
+  if (opts['cwd'] !== undefined) cwd = requireOptionText(opts['cwd'], 'workflow() opts.cwd')
+  let timeoutMs: number | undefined
+  if (opts['timeoutMs'] !== undefined) {
+    if (
+      typeof opts['timeoutMs'] !== 'number' ||
+      !Number.isInteger(opts['timeoutMs']) ||
+      opts['timeoutMs'] < 1_000 ||
+      opts['timeoutMs'] > ENV_EXEC_MAX_TIMEOUT_MS
+    ) {
+      throw new ScriptCallOptionError(
+        `workflow() opts.timeoutMs must be an integer between 1000 and ${ENV_EXEC_MAX_TIMEOUT_MS}.`,
+      )
+    }
+    timeoutMs = opts['timeoutMs']
+  }
+  let idempotent: boolean | undefined
+  if (opts['idempotent'] !== undefined) {
+    if (typeof opts['idempotent'] !== 'boolean') {
+      throw new ScriptCallOptionError('workflow() opts.idempotent must be a boolean.')
+    }
+    idempotent = opts['idempotent']
+  }
+  let label: string | undefined
+  if (opts['label'] !== undefined) label = requireOptionText(opts['label'], 'workflow() opts.label')
+  let phase: string | undefined
+  if (opts['phase'] !== undefined) phase = requireOptionText(opts['phase'], 'workflow() opts.phase')
+  return {
+    ...(nodeId !== undefined ? { nodeId } : {}),
+    ...(cwd !== undefined ? { cwd } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(idempotent !== undefined ? { idempotent } : {}),
+    ...(label !== undefined ? { label } : {}),
+    ...(phase !== undefined ? { phase } : {}),
+  }
+}
+
 export function executionSnapshotOf(node: {
   nodeId?: string
   conversationId?: number
@@ -529,6 +637,14 @@ export function validateScript(script: string): { meta: WorkflowMeta; body: stri
 
 export function precheckScriptSyntax(script: string): { meta: WorkflowMeta; body: string } {
   const { meta, body } = validateScript(script)
+  if (meta.runtime === 'node') {
+    if (!hasDefaultExport(script)) {
+      throw new WorkflowRuntimeError(
+        'Node runtime scripts (`meta.runtime: "node"`) must export a default async function: `export default async function ({ args, exec, sh, poll }) { ... }`.',
+      )
+    }
+    return { meta, body }
+  }
   try {
     new Script(`(async () => {\n${body}\n})()`, {
       filename: 'workflow-syntax-precheck.js',

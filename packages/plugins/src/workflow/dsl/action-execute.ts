@@ -20,6 +20,7 @@ export interface ActionCallParams {
   scope: JournalScope
   key: string
   opts: ValidatedActionCall
+  withMeta?: boolean
   node: WorkflowNodeState
   recordAction: (entry: ActionJournalPayload) => Promise<void> | void
 }
@@ -121,7 +122,11 @@ async function failActionPreflight(ctx: RuntimeSharedContext, params: ActionCall
   node.durationMs = 0
   node.error = errMsg
   ctx.emitNode(index, node)
-  ctx.respond(callId, true, null)
+  if (params.withMeta === true) {
+    ctx.respond(callId, true, { ok: false, output: null, error: errMsg })
+  } else {
+    ctx.respond(callId, false, undefined, errMsg, false)
+  }
 }
 
 async function runActionToTerminal(ctx: RuntimeSharedContext, params: ActionCallParams, start: ActionStart): Promise<void> {
@@ -198,7 +203,19 @@ async function invokeAndJournalAction(ctx: RuntimeSharedContext, params: ActionC
   if (outcome.ok) node.output = outcome.result
   else node.error = outcome.error
   ctx.emitNode(index, node)
-  ctx.respond(callId, true, outcome.ok ? outcome.result : null)
+  if (params.withMeta === true) {
+    ctx.respond(
+      callId,
+      true,
+      outcome.ok
+        ? { ok: true, output: outcome.result ?? null }
+        : { ok: false, output: null, error: outcome.error },
+    )
+  } else if (outcome.ok) {
+    ctx.respond(callId, true, outcome.result ?? null)
+  } else {
+    ctx.respond(callId, false, undefined, outcome.error, false)
+  }
 }
 
 /** Runs the handler (boundary-checked); a thrown handler becomes a failed outcome, never an exception. */

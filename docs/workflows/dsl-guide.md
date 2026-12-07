@@ -44,6 +44,9 @@ return { summary, aOk: a?.ok ?? false, bOk: b?.ok ?? false }
 3. **支持字段**（对应 `WorkflowMeta`）：
    - `name`（必填，非空字符串）：工作流定义标识；通过 `workflows.save` 保存为跨会话资产时默认以此命名。
    - `description`（必填，非空字符串）：用途说明。
+   - `runtime`（可选，`'workflow' | 'node'`，缺省 `'workflow'`）：`'workflow'` 运行于 Hub 确定性 `node:vm` 编排沙盒；`'node'` 下发至目标节点 `(nodeId, cwd)` 由真实 Node.js 22+ 进程作为标准 ES Module（`export default async function ({ args, cwd, platform, signal, log, exec, sh, poll })`）跨平台原生执行，支持实时流式日志输出与结构化 JSON 返回值分离。
+   - `idempotent`（可选，布尔值，仅 `runtime: 'node'`）：声明该节点脚本是否为只读幂等探测，供父编排器调用时决定账本恢复语义。
+   - `timeoutMs`（可选，整数 `1_000 .. 1_800_000`，仅 `runtime: 'node'`）：目标节点脚本超时上限（缺省 `600_000` ms）。
    - `whenToUse`（可选，字符串）：面向模型与操作者的选用指引。
    - `phases`（可选，`Array<{ title: string; detail?: string; model?: string }>`）：声明预期阶段列表，驱动时间线进度面板渲染。
    - `inputSchema`（可选，纯字面量 JSON Schema 对象）：须声明 `type: 'object'` 且序列化体积不超过 `64 KiB`（保存与运行前预编译校验，同时校验各属性 `default` 自身合法性）。声明后，`workflows.run` 入口及嵌套 `workflow()` 会对传入的 `args` 执行统一默认值补全与严格校验：若省略 `args` 则按 `{}` 处理；对象中缺失或为 `undefined` 的属性按声明的 `default` 深拷贝补全（仅对调用方已传入或自身声明 `default` 的嵌套对象递归，绝不凭空实例化可选子对象；进程重启 `inPlaceResume` 保留已入账 `args` 不二次覆盖）。工作流库抽屉会据此渲染结构化表单：`boolean`（开关）、`enum`（单选下拉）、`array(items: string + enum)`（多选下拉）、`array(items: string)`（多行列表）、`number`/`integer`（带 `minimum`/`maximum`）、以及 `string` + `format: 'model' | 'node' | 'profile' | 'directory' | 'file'`（宿主模型 / 节点 / Profile / 按当前目标节点浏览目录或文件的选择器）。
@@ -69,8 +72,9 @@ return { summary, aOk: a?.ok ?? false, bOk: b?.ok ?? false }
 | `parallel(thunks)` | 并发执行多个无参函数 `() => Promise<T>` | 等待全部 settled；单分支普通失败返回 `null`，致命错误直接上抛 |
 | `pipeline(items, ...stages)` | 多元素并发按阶段串行处理 | 每个 `stage(val, item, index)` 顺序推进；单条分支普通失败返回 `null` |
 | `phase(title)` | 切换当前作用域的环境阶段标题 | 向事件流与详情页发送 `workflow_phase` 进度更新 |
-| `workflow(nameOrRef, args?)` | 调用已保存工作流、内联脚本、跨节点文件或 Skill 伴生脚本 | 四源互斥（`name` / `script` / `scriptPath` / `skill`），最大嵌套深度 `2` 层，拥有独立 `workflowRootPath` 与账本作用域 |
-| `action(actionId, input?, opts?)` | 调用 Helmx 插件或核心受控动作 | 默认视为非幂等（需 `{ idempotent: true }` 显式标注幂等动作） |
+| `workflow(nameOrRef, args?, opts?)` | 调用已保存工作流、内联脚本、跨节点文件或 Skill 伴生脚本 | 四源互斥（`name` / `script` / `scriptPath` / `skill`），最大嵌套深度 `2` 层；若目标脚本为 `runtime: 'node'`，以单条原子账本步骤派发至目标节点并支持 `opts: { nodeId?, cwd?, timeoutMs?, idempotent?, label?, phase? }` |
+| `action(actionId, input?, opts?)` | 调用 Helmx 插件或核心受控动作 | 失败默认抛错（`parallel`/`pipeline` 自动吸收为 `null`）；`action.withMeta()` 不抛错并返回 `{ ok, output, error }`；默认非幂等（需 `{ idempotent: true }` 显式标注） |
+| `sleep(ms, opts?)` | 确定性持久化计时器（`0 .. 3_600_000` ms） | 返回 `undefined`（零墙钟泄漏）；Hub 重启 `inPlaceResume` 按剩余时间续等，断点重放 `resumeFromRunId` 已完成行 `0ms` 跳过，中止立即唤醒 |
 | `log(msg)` / `console` | 写入运行实时日志 | 支持 `console.log` / `info` / `warn` / `error` / `debug`（带层级作用域前缀） |
 
 ### 1. `agent(prompt, opts?)` 与 `agent.withMeta(prompt, opts?)`
