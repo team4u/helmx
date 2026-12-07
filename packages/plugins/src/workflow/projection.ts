@@ -5,11 +5,19 @@
  *   始终保留全部 running，剩余槽位按 createdAt 倒序取最新终态，剥离原始 result 仅保留 hasResult + resultPreview；
  * - `run-badges`（ctx.doc，durable: false）：全局紧凑角标，仅统计本会话直接发起的 run（一级口径），
  *   带 `{ en, 'zh-CN' }` 本地化 `footerText` 与全局容量上限保护；
+ * - `runs-signal`（ctx.doc，durable: false）：全局轻量信号 `{ rev, runningCount, standaloneRunningCount, tone, updatedAt }`，
+ *   驱动工作流库实时刷新；`tone` 是工作流库入口的语义色（等待审批 warn > 运行中 accent > 静息 neutral），
+ *   由 `sidebar.item` badge 的 `toneField` 读取（宿主对无语义色的计数徽标缺省按 warn 解释）；
  * - `upsertRun(run)` 增量 O(depth) 更新：仅重算 `run.conversationId` 及其祖先链的 runs 分片与单条角标，
  *   零全局排序与全站 JSON 重序列化，值相等跳过不发多余 SSE 事件。
  */
 import { createHash } from 'node:crypto'
-import type { LocalizedText, PluginDocHandle, PluginSessionDocHandle } from '@helmx/protocol'
+import type {
+  ConversationSummary,
+  LocalizedText,
+  PluginDocHandle,
+  PluginSessionDocHandle,
+} from '@helmx/protocol'
 import {
   type WorkflowRunSessionDocState,
   type WorkflowRunSummary,
@@ -49,6 +57,8 @@ export interface RunsProjection {
   upsertRun(run: WorkflowRunSummary): void
   beginStopping(): void
   isStopping(): boolean
+  /** AskDoc 创建/结算后按语义键幂等刷新 runs-signal（计数不变、仅等待审批状态变化时同样推进 rev）。 */
+  refreshRunsSignal(): void
   reprojectOnConversationTreeChange(): void
   reprojectOnConversationDeleted(deletedConversationId?: number, purgedRunIds?: readonly string[]): void
 }
@@ -183,12 +193,48 @@ function computeBadge(directRuns: WorkflowRunSummary[]): WorkflowLocalizedBadgeE
   }
 }
 
+/** runs-signal 等待审批判定读取的会话字段（内核中 `status === 'blocked'` 当且仅当 `pendingAskCount > 0`）。 */
+type RunsSignalConversationSource = Pick<
+  ConversationSummary,
+  'id' | 'parentConversationId' | 'status' | 'pendingAskCount'
+>
+
+interface RunsSignalCounts {
+  runningCount: number
+  standaloneRunningCount: number
+  /** 载体会话或节点会话挂起 AskDoc（等待人工审批）的独立运行数。 */
+  standaloneBlockedCount: number
+}
+
+/** 独立运行归属的会话 ID：载体会话 + 节点会话（与运行列表 `resolveRunDisplayStatus` 同判据）。 */
+function standaloneRunConversationIds(
+  run: Pick<WorkflowRunSummary, 'carrierConversationId' | 'nodes'>,
+): number[] {
+  const ids: number[] = []
+  if (run.carrierConversationId !== undefined) ids.push(run.carrierConversationId)
+  for (const node of run.nodes ?? []) {
+    if (node.conversationId !== undefined) ids.push(node.conversationId)
+  }
+  return ids
+}
+
+function runsSignalKey(counts: RunsSignalCounts): string {
+  return `${counts.runningCount}:${counts.standaloneRunningCount}:${counts.standaloneBlockedCount}`
+}
+
+/** 工作流库入口语义色：等待审批 > 运行中 > 静息（宿主 SidebarBadgeTone 子集）。 */
+function runsSignalTone(counts: RunsSignalCounts): WorkflowRunsSignalDocState['tone'] {
+  if (counts.standaloneBlockedCount > 0) return 'warn'
+  if (counts.standaloneRunningCount > 0) return 'accent'
+  return 'neutral'
+}
+
 export function createRunsProjection(deps: {
   runsDoc: PluginSessionDocHandle<WorkflowRunSessionDocState>
   badgesDoc: PluginDocHandle<WorkflowLocalizedBadgesDocState>
   runsSignalDoc?: PluginDocHandle<WorkflowRunsSignalDocState>
   listRuns: () => WorkflowRunSummary[]
-  listConversations: () => Array<{ id: number; parentConversationId?: number }>
+  listConversations: () => RunsSignalConversationSource[]
 }): RunsProjection {
   const { runsDoc, badgesDoc, runsSignalDoc } = deps
 
@@ -202,7 +248,7 @@ export function createRunsProjection(deps: {
   const childrenByConv = new Map<number, Set<number>>()
   let conversationTreeFingerprint = ''
 
-  // 轻量全局信号文档状态（恒定 < 120 字节，仅用于驱动工作流库实时刷新）。
+  // 轻量全局信号文档状态（恒定 < 120 字节，驱动工作流库实时刷新与入口语义色）。
   let signalRev = 0
   let lastSignalCountsKey = ''
   let lastSignalAt = 0
@@ -215,55 +261,76 @@ export function createRunsProjection(deps: {
     }
   }
 
-  function currentRunningCounts(): { runningCount: number; standaloneRunningCount: number } {
-    let runningCount = 0
-    let standaloneRunningCount = 0
+  function currentRunningCounts(): RunsSignalCounts {
+    const counts: RunsSignalCounts = { runningCount: 0, standaloneRunningCount: 0, standaloneBlockedCount: 0 }
+    const standaloneRuns: WorkflowRunSummary[] = []
     for (const run of runsById.values()) {
       if (run.status !== 'running') continue
-      runningCount++
-      if (run.conversationId === undefined) standaloneRunningCount++
+      counts.runningCount++
+      if (run.conversationId === undefined) standaloneRuns.push(run)
     }
-    return { runningCount, standaloneRunningCount }
+    counts.standaloneRunningCount = standaloneRuns.length
+    if (standaloneRuns.length === 0) return counts
+
+    // 仅在存在独立运行时读取一次会话快照：归属会话有待处理 AskDoc 即等待审批。
+    const ownerIds = new Set(standaloneRuns.flatMap(standaloneRunConversationIds))
+    const awaitingConversationIds = new Set<number>()
+    for (const conversation of deps.listConversations()) {
+      if (ownerIds.has(conversation.id) && (conversation.pendingAskCount > 0 || conversation.status === 'blocked')) {
+        awaitingConversationIds.add(conversation.id)
+      }
+    }
+    for (const run of standaloneRuns) {
+      if (standaloneRunConversationIds(run).some((id) => awaitingConversationIds.has(id))) {
+        counts.standaloneBlockedCount++
+      }
+    }
+    return counts
   }
 
-  function writeSignalDoc(runningCount: number, standaloneRunningCount: number): void {
+  function writeSignalDoc(counts: RunsSignalCounts): void {
     clearSignalTimer()
     if (stopping || runsSignalDoc === undefined) return
     const now = Date.now()
     signalRev += 1
-    lastSignalCountsKey = `${runningCount}:${standaloneRunningCount}`
+    lastSignalCountsKey = runsSignalKey(counts)
     lastSignalAt = now
     runsSignalDoc.set({
       rev: signalRev,
-      runningCount,
-      standaloneRunningCount,
+      runningCount: counts.runningCount,
+      standaloneRunningCount: counts.standaloneRunningCount,
+      tone: runsSignalTone(counts),
       updatedAt: now,
     })
   }
 
   function publishRunsSignal(immediate: boolean): void {
     if (stopping || runsSignalDoc === undefined) return
-    const { runningCount, standaloneRunningCount } = currentRunningCounts()
-    const key = `${runningCount}:${standaloneRunningCount}`
-    if (immediate || key !== lastSignalCountsKey) {
-      writeSignalDoc(runningCount, standaloneRunningCount)
+    const counts = currentRunningCounts()
+    if (immediate || runsSignalKey(counts) !== lastSignalCountsKey) {
+      writeSignalDoc(counts)
       return
     }
-    if (runningCount === 0) return
+    if (counts.runningCount === 0) return
     const elapsed = Date.now() - lastSignalAt
     if (elapsed >= RUNS_SIGNAL_THROTTLE_MS) {
-      writeSignalDoc(runningCount, standaloneRunningCount)
+      writeSignalDoc(counts)
       return
     }
     if (signalTimer === undefined) {
       signalTimer = setTimeout(() => {
         signalTimer = undefined
         if (stopping) return
-        const latest = currentRunningCounts()
-        writeSignalDoc(latest.runningCount, latest.standaloneRunningCount)
+        writeSignalDoc(currentRunningCounts())
       }, RUNS_SIGNAL_THROTTLE_MS - elapsed)
       signalTimer.unref?.()
     }
+  }
+
+  function refreshRunsSignal(): void {
+    if (stopping || runsSignalDoc === undefined) return
+    const counts = currentRunningCounts()
+    if (runsSignalKey(counts) !== lastSignalCountsKey) writeSignalDoc(counts)
   }
 
   // 幂等写缓存：每会话 runs SHA-256 摘要、每会话 badge 与最近活跃时间戳。
@@ -606,6 +673,7 @@ export function createRunsProjection(deps: {
       clearSignalTimer()
     },
     isStopping: () => stopping,
+    refreshRunsSignal,
     reprojectOnConversationTreeChange,
     reprojectOnConversationDeleted,
   }

@@ -608,7 +608,7 @@ test('Standalone 全链路：表单填参 -> 提交运行 -> 切入 RunDrawer ->
     profiles,
     locale: 'en',
     pluginDocs: {
-      'builtin:workflow/runs-signal': { rev: 1, runningCount: 1, standaloneRunningCount: 1, updatedAt: 1100 },
+      'builtin:workflow/runs-signal': { rev: 1, runningCount: 1, standaloneRunningCount: 1, tone: 'accent', updatedAt: 1100 },
     },
     onAction: (pluginId, actionId, input) => {
       if (pluginId === 'builtin:workflow' && actionId === 'list') {
@@ -674,7 +674,13 @@ test('Standalone 全链路：表单填参 -> 提交运行 -> 切入 RunDrawer ->
     assert.deepEqual(h.log.drawers, [42], '点击审批跳转子会话 42 抽屉')
 
     // 推送 runs-signal 新 rev -> RunDrawer 自动再拉 inspect 并展示终态结果 + “带结果进对话”
-    h.setPluginDoc('builtin:workflow/runs-signal', { rev: 2, runningCount: 0, standaloneRunningCount: 0, updatedAt: 2000 })
+    h.setPluginDoc('builtin:workflow/runs-signal', {
+      rev: 2,
+      runningCount: 0,
+      standaloneRunningCount: 0,
+      tone: 'neutral',
+      updatedAt: 2000,
+    })
     await act(async () => {})
     assert.match(runDrawer.textContent!, /Audit finished cleanly/)
 

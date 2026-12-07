@@ -88,7 +88,7 @@ export function createWorkflowPlugin(): PluginDefinition {
       )
       const runsSignalDoc = ctx.doc<WorkflowRunsSignalDocState>(
         WORKFLOW_RUNS_SIGNAL_DOC,
-        { rev: 0, runningCount: 0, standaloneRunningCount: 0, updatedAt: 0 },
+        { rev: 0, runningCount: 0, standaloneRunningCount: 0, tone: 'neutral', updatedAt: 0 },
         { public: true, durable: false },
       )
 

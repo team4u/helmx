@@ -6,7 +6,8 @@
  * - `workflows.run({ preset })` 靶点/参数继承与浅合并覆盖、离线远端节点 409 node_offline、会话冲突 400；
  * - `workflows.run({ rerunFromRunId })` 全新重跑（空账本、可无限次重跑、重读最新保存脚本、继承 presetId）；
  * - SecretStash 脱敏防线：`inspect` 暴露已脱敏 `args` + `argsRedacted`，未覆盖脱敏参数时 rerun 与 fromRunId 存预设均 409；
- * - 插件边界契约：3 个新动作 public + exposeToPrompt:false + CLI 路径、侧栏 standaloneRunningCount 角标与 helmx.search 预设优先推荐。
+ * - 插件边界契约：3 个新动作 public + exposeToPrompt:false + CLI 路径、侧栏 standaloneRunningCount 角标（显式 toneField，
+ *   不落入宿主计数徽标缺省 warn）与 helmx.search 预设优先推荐。
  */
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
@@ -447,13 +448,16 @@ test('插件边界契约：preset_* 动作五端元数据、侧栏 standaloneRun
     }
     assert.equal(byId.get('preset_list')!.idempotent, true)
 
-    // Sidebar item badge points to standaloneRunningCount (not chat subagents)
+    // Sidebar item badge points to standaloneRunningCount (not chat subagents) and reads the plugin-owned
+    // semantic tone: without toneField the host defaults a count badge to 'warn' (solid yellow "blocked")
+    // for every in-flight standalone run.
     const sidebarItems = host.listUi().filter((u) => u.pluginId === WORKFLOW_PLUGIN_ID && u.surface === 'sidebar.item')
     const libItem = sidebarItems.find((u) => (u.spec as { id?: string }).id === 'workflow-library')
     assert.ok(libItem !== undefined)
     assert.deepEqual((libItem.spec as { badge?: unknown }).badge, {
       doc: 'runs-signal',
       countField: 'standaloneRunningCount',
+      toneField: 'tone',
     })
 
     // Create a saved workflow & preset through real action pipeline

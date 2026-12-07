@@ -4,7 +4,8 @@
  * - before_turn：达到子树上限的受管子代理回合剥离派工能力清单内的全部派工工具（含自家）与 steer 工具，
  *   helmx 自动化会话静态剥离 steer 工具；
  * - turn_settled（outcome=aborted）：级联取消该会话子树内属于它的 run；
- * - 宿主事件：conversation.upsert / conversation.deleted 触发 runs 重投影与深度登记回收。
+ * - 宿主事件：conversation.upsert / conversation.deleted 触发 runs 重投影与深度登记回收，
+ *   ask.upsert / ask.resolved 刷新 runs-signal 入口语义色（独立运行等待审批才亮黄灯）。
  */
 import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
 import {
@@ -137,6 +138,14 @@ export function registerWorkflowHooks(ctx: HelmxPluginContext, deps: WorkflowHoo
       )
       projection.sync()
     })
+  })
+
+  // ---- AskDoc 创建/结算 → 刷新 runs-signal 语义色（内核先更新会话 pendingAskCount 再派发这两类事件）----
+  ctx.host.onEvent('ask.upsert', () => {
+    projection.refreshRunsSignal()
+  })
+  ctx.host.onEvent('ask.resolved', () => {
+    projection.refreshRunsSignal()
   })
 
   // ---- 会话树事实变化 → 重投影 runs 分片与深度回收 ----

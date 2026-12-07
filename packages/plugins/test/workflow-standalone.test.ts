@@ -5,7 +5,8 @@
  * - 参数校验与互斥：conversationId 与 nodeId/cwd/profileId 互斥、非法靶点/未知 profileId 400、跨模式 resume 400；
  * - standalone resumeFromRunId 重放（含 0-agent 与载体恢复）及重启恢复（无父会话亦完整恢复）；
  * - runs 多维度筛选（standalone / savedName / status / limit / 互斥）与 resume_failed({ standalone: true })；
- * - runs-signal 轻量瞬态文档（durable:false, public:true）驱动 rev/runningCount/standaloneRunningCount 且绝不污染会话分片/角标；
+ * - runs-signal 轻量瞬态文档（durable:false, public:true）驱动 rev/runningCount/standaloneRunningCount 与入口语义色 tone
+ *   （等待审批 warn > 运行中 accent > 静息 neutral；ask.upsert / ask.resolved 触发幂等刷新）且绝不污染会话分片/角标；
  * - meta.inputSchema 在入口 workflows.run 与嵌套 workflow() 强制校验并将省略 args 补为 {}。
  */
 import test, { beforeEach, afterEach } from 'node:test'
@@ -31,7 +32,14 @@ import {
 } from '../src/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { extractMeta, runWorkflow, type WorkflowHost } from '../src/workflow/dsl/index.js'
-import { MemoryDocStore, MemoryKvStore, MemorySessionDocStore, deferred, makeConversationSummary } from './helpers/plugin-test-env.js'
+import {
+  MemoryDocStore,
+  MemoryKvStore,
+  MemorySessionDocStore,
+  deferred,
+  makeConversationSummary,
+  waitFor,
+} from './helpers/plugin-test-env.js'
 
 const timeout = { timeout: 60_000 } as const
 const META = (name: string) => `export const meta = { name: ${JSON.stringify(name)}, description: "standalone test" }\n`
@@ -174,6 +182,10 @@ class StandaloneFakeBackend implements PluginHostBackend {
     }
   }
   emitEvent(): void {}
+  /** 测试夹具：按内核时序模拟宿主事件派发（内核先更新会话 pendingAskCount，再派发 ask.* 事件）。 */
+  dispatchHostEvent(type: string, payload: unknown): void {
+    for (const listener of this.listeners.get(type) ?? []) listener(payload)
+  }
 }
 
 let dataDir: string
@@ -242,6 +254,7 @@ test('纯 env.exec 独立运行创建 0 个会话，继承 nodeId/cwd，并按 r
     assert.ok(signal.rev >= 1)
     assert.equal(signal.runningCount, 0)
     assert.equal(signal.standaloneRunningCount, 0)
+    assert.equal(signal.tone, 'neutral', '无独立运行 = 静息 neutral（入口不亮灯）')
     assert.equal(docs.writes.includes(`builtin:workflow:${WORKFLOW_RUNS_SIGNAL_DOC}`), false, 'runs-signal 瞬态文档不得落盘')
   } finally {
     await host.dispose()
@@ -286,10 +299,11 @@ test('并行 agent() 触发 single-flight 懒创建唯一 ownedBy:helmx 载体�
     const carrierId = backend.spawns[0]!.parentConversationId
     assert.equal(backend.spawns[1]!.parentConversationId, carrierId)
 
-    // 运行期 runs-signal 必须实时反映 runningCount=1 与 standaloneRunningCount=1
+    // 运行期 runs-signal 必须实时反映 runningCount=1 与 standaloneRunningCount=1；纯运行中 = accent（宿主映射 working 蓝灯）
     const midSignal = host.getPublicDoc('builtin:workflow', WORKFLOW_RUNS_SIGNAL_DOC).value as WorkflowRunsSignalDocState
     assert.equal(midSignal.runningCount, 1)
     assert.equal(midSignal.standaloneRunningCount, 1)
+    assert.equal(midSignal.tone, 'accent')
 
     gate.resolve()
     const deadlineDone = Date.now() + 5000
@@ -305,6 +319,88 @@ test('并行 agent() 触发 single-flight 懒创建唯一 ownedBy:helmx 载体�
     assert.deepEqual(inspected?.result, ['done:task-a', 'done:task-b'])
     assert.equal(sessionDocs.get('builtin:workflow', 'runs', 1), undefined)
   } finally {
+    await host.dispose()
+  }
+})
+
+test('独立运行等待审批：runs-signal 语义色 accent → warn → accent，计数不变仅语义变化仍推进 rev，结束回 neutral', timeout, async () => {
+  const host = await makeStartedHost()
+  const gate = deferred<void>()
+  try {
+    const readSignal = (): WorkflowRunsSignalDocState =>
+      host.getPublicDoc('builtin:workflow', WORKFLOW_RUNS_SIGNAL_DOC).value as WorkflowRunsSignalDocState
+    assert.equal(readSignal().tone, 'neutral', '初始静息')
+
+    await host.invokeAction('builtin:workflow', 'save', {
+      script: `${META('ask-wait-std')}return await agent('needs-approval')`,
+    })
+    backend.spawnHandler = async (req) => {
+      await gate.promise
+      return `done:${req.prompt}`
+    }
+    const started = (await host.invokeAction('builtin:workflow', 'run', {
+      name: 'ask-wait-std',
+      nodeId: 'gpu-1',
+      cwd: '/srv/work',
+      profileId: 'ops',
+    })) as { run: WorkflowRunSummary }
+
+    // 等 agent 节点绑定会话（载体会话 + 节点会话已写入运行头并同步进投影）
+    let inspected: WorkflowRunSummary | undefined
+    await waitFor(
+      async () => {
+        inspected = ((await host.invokeAction('builtin:workflow', 'inspect', { runId: started.run.id })) as { run: WorkflowRunSummary }).run
+        return inspected.nodes?.some((n) => n.conversationId !== undefined) === true
+      },
+      { message: 'agent 节点未绑定会话' },
+    )
+    const nodeConversationId = inspected!.nodes!.find((n) => n.conversationId !== undefined)!.conversationId!
+    const carrierConversationId = inspected!.carrierConversationId
+    assert.ok(carrierConversationId !== undefined, '独立运行应已创建载体会话')
+
+    const running = readSignal()
+    assert.equal(running.standaloneRunningCount, 1)
+    assert.equal(running.tone, 'accent', '纯运行中 = accent（宿主映射 working 蓝灯）')
+
+    // 节点会话挂起 AskDoc：内核先更新会话 pendingAskCount / blocked，再派发 ask.upsert
+    const setNodePendingAsk = (pending: boolean): void => {
+      backend.conversations.set(
+        nodeConversationId,
+        makeConversationSummary({
+          id: nodeConversationId,
+          ownedBy: 'helmx',
+          parentConversationId: carrierConversationId,
+          status: pending ? 'blocked' : 'working',
+          pendingAskCount: pending ? 1 : 0,
+        }),
+      )
+    }
+    setNodePendingAsk(true)
+    backend.dispatchHostEvent('ask.upsert', {
+      type: 'ask.upsert',
+      ask: { id: 'ask-1', conversationId: nodeConversationId },
+    })
+    await waitFor(() => readSignal().tone === 'warn', { message: '等待审批未点亮 warn' })
+    const awaiting = readSignal()
+    assert.equal(awaiting.standaloneRunningCount, 1, '运行计数不变')
+    assert.ok(awaiting.rev > running.rev, '计数不变、仅语义色变化也必须推进 rev')
+
+    // 无关会话的 AskDoc 事件：语义键未变化，幂等不重写
+    backend.dispatchHostEvent('ask.upsert', { type: 'ask.upsert', ask: { id: 'ask-2', conversationId: 1 } })
+    assert.equal(readSignal().rev, awaiting.rev, '语义键未变化不推进 rev')
+
+    // 审批结算：回到 accent
+    setNodePendingAsk(false)
+    backend.dispatchHostEvent('ask.resolved', { type: 'ask.resolved', askId: 'ask-1', status: 'answered' })
+    await waitFor(() => readSignal().tone === 'accent', { message: '审批结算后未回到 accent' })
+    assert.ok(readSignal().rev > awaiting.rev)
+
+    // 运行结束：回到 neutral
+    gate.resolve()
+    await waitFor(() => readSignal().standaloneRunningCount === 0, { message: '独立运行未结束' })
+    assert.equal(readSignal().tone, 'neutral')
+  } finally {
+    gate.resolve()
     await host.dispose()
   }
 })
