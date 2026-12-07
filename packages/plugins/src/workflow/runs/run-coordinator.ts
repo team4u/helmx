@@ -17,6 +17,12 @@ import {
   type SavedWorkflowSummary,
   type WorkflowDeleteResult,
   type WorkflowNodeState,
+  type WorkflowPreset,
+  type WorkflowPresetDeleteResult,
+  type WorkflowPresetLastRun,
+  type WorkflowPresetSaveRequest,
+  type WorkflowPresetSaveResult,
+  type WorkflowPresetView,
   type WorkflowRunRequest,
   type WorkflowRunSummary,
   type WorkflowSaveRequest,
@@ -44,13 +50,16 @@ import {
 import { CancellationTracker } from './cancellation.js'
 import { DslRunDriver } from './dsl-driver.js'
 import { WorkflowLibrary } from './library-store.js'
+import { PresetStore } from './preset-store.js'
 import { StartupRecoveryCoordinator } from './recovery.js'
 import { inspectRunResumability } from './resumability.js'
 import {
+  containsRedactedMarker,
   createMemoryKvStore,
   newRunId,
   RunRepository,
   type AnyWorkflowKvStore,
+  type WorkflowKvStore,
 } from './run-repository.js'
 import {
   deriveScriptPathLabel,
@@ -74,6 +83,7 @@ import type {
 export interface WorkflowServiceOptions {
   dataDir: string
   kv?: AnyWorkflowKvStore
+  presetsKv?: WorkflowKvStore<WorkflowPreset>
   host: WorkflowServiceHost
   concurrency?: number
   agentCap?: number
@@ -103,6 +113,7 @@ export class WorkflowService {
   private readonly redact: (text: string) => string
   private readonly repo: RunRepository
   private readonly library: WorkflowLibrary
+  private readonly presets: PresetStore
   private readonly cancellation: CancellationTracker
   private readonly core: RunCoordinatorCore
   private readonly dslDriver: DslRunDriver
@@ -138,6 +149,12 @@ export class WorkflowService {
       onTakeoverUpdated: options.onTakeoverUpdated,
     })
     this.library = new WorkflowLibrary(options.dataDir)
+    this.presets = new PresetStore({
+      kv: options.presetsKv ?? createMemoryKvStore<WorkflowPreset>(),
+      library: this.library,
+      redact: this.redact,
+      hasProfile: this.host.hasProfile,
+    })
     this.cancellation = new CancellationTracker({
       active,
       parentConversationOf: (id) => this.host.getConversation(id).parentConversationId,
@@ -285,6 +302,115 @@ export class WorkflowService {
   }
 
   // -------------------------------------------------------------------------
+  // Preset facade (server-side persisted launch configurations)
+  // -------------------------------------------------------------------------
+
+  private latestRunMapByPresetId(): Map<string, WorkflowPresetLastRun> {
+    const latest = this.repo.latestRunByPresetId()
+    for (const active of this.core.active.values()) {
+      const header = active.header
+      if (header.kind !== 'workflow' || header.presetId === undefined) continue
+      const existing = latest.get(header.presetId)
+      if (existing === undefined || header.createdAt >= existing.createdAt) {
+        latest.set(header.presetId, {
+          id: header.id,
+          status: header.status,
+          createdAt: header.createdAt,
+          updatedAt: header.updatedAt,
+          ...(header.settledAt !== undefined ? { settledAt: header.settledAt } : {}),
+          ...(header.error !== undefined ? { error: header.error } : {}),
+        })
+      }
+    }
+    return latest
+  }
+
+  listPresets(): WorkflowPresetView[] {
+    return this.presets.list(this.latestRunMapByPresetId())
+  }
+
+  getPreset(id: string): WorkflowPresetView {
+    return this.presets.get(id, this.latestRunMapByPresetId())
+  }
+
+  async savePreset(request: WorkflowPresetSaveRequest): Promise<WorkflowPresetSaveResult> {
+    let workflowName = request.workflowName
+    let nodeId = request.nodeId
+    let cwd = request.cwd
+    let profileId = request.profileId
+    let args = request.args
+
+    if (request.fromRunId !== undefined) {
+      const { header, detail } = this.loadRunHeaderAndDetail(request.fromRunId)
+      if (header.kind !== 'workflow') {
+        throw new HelmxError('validation_error', '仅多步骤工作流运行支持克隆为快捷预设（单子代理运行不支持）', 400, {
+          runId: request.fromRunId,
+        })
+      }
+      if (header.savedName === undefined && workflowName === undefined) {
+        throw new HelmxError(
+          'validation_error',
+          `运行 ${header.id} 未关联已保存工作流定义，无法直接克隆为预设（请先保存脚本定义或显式指定 workflowName）`,
+          400,
+          { runId: header.id },
+        )
+      }
+      if (workflowName !== undefined && header.savedName !== undefined && workflowName !== header.savedName) {
+        throw new HelmxError(
+          'validation_error',
+          `workflowName (${workflowName}) 与源运行关联定义 (${header.savedName}) 不一致`,
+          400,
+          { runId: header.id, workflowName, savedName: header.savedName },
+        )
+      }
+      workflowName = workflowName ?? header.savedName
+      if (nodeId === undefined && header.nodeId !== undefined) nodeId = header.nodeId
+      if (cwd === undefined && header.cwd !== undefined) cwd = header.cwd
+      if (profileId === undefined && header.profileId !== undefined) profileId = header.profileId
+
+      if (args === undefined && detail.args !== undefined) {
+        if (detail.argsRedacted === true || containsRedactedMarker(detail.args)) {
+          throw new HelmxError(
+            'redacted_args_cannot_replay',
+            `运行 ${header.id} 的参数包含已脱敏的敏感字段，无法直接克隆为预设；请手动传入非敏感参数覆盖`,
+            409,
+            { runId: header.id },
+          )
+        }
+        if (detail.args === null || typeof detail.args !== 'object' || Array.isArray(detail.args)) {
+          throw new HelmxError(
+            'validation_error',
+            `运行 ${header.id} 的参数不是 JSON 对象，无法直接存为预设`,
+            400,
+            { runId: header.id },
+          )
+        }
+        args = detail.args as Record<string, unknown>
+      }
+    }
+
+    return this.presets.save(
+      {
+        ...(request.id !== undefined ? { id: request.id } : {}),
+        name: request.name,
+        ...(request.description !== undefined ? { description: request.description } : {}),
+        workflowName: workflowName ?? '',
+        ...(nodeId !== undefined ? { nodeId } : {}),
+        ...(cwd !== undefined ? { cwd } : {}),
+        ...(profileId !== undefined ? { profileId } : {}),
+        ...(args !== undefined ? { args } : {}),
+        ...(request.confirmBeforeRun !== undefined ? { confirmBeforeRun: request.confirmBeforeRun } : {}),
+        ...(request.overwrite !== undefined ? { overwrite: request.overwrite } : {}),
+      },
+      this.latestRunMapByPresetId(),
+    )
+  }
+
+  async deletePreset(id: string): Promise<WorkflowPresetDeleteResult> {
+    return this.presets.delete(id)
+  }
+
+  // -------------------------------------------------------------------------
   // Query facade (zero-IO listRuns, lazy-detail getRun)
   // -------------------------------------------------------------------------
 
@@ -358,7 +484,15 @@ export class WorkflowService {
   /** Full inspect summary: active memory first, otherwise RunHeader + lazy RunDetail. */
   getRun(runId: string): WorkflowRunSummary {
     const active = this.core.active.get(runId)
-    if (active !== undefined) return this.core.liveSummaryOf(active)
+    if (active !== undefined) {
+      const summary = this.core.liveSummaryOf(active)
+      const argsRedacted = active.detail.argsRedacted === true || containsRedactedMarker(active.detail.args)
+      return {
+        ...summary,
+        ...(active.detail.args !== undefined ? { args: active.detail.args } : {}),
+        ...(argsRedacted ? { argsRedacted: true } : {}),
+      }
+    }
     const header = this.repo.getHeader(runId)
     return this.repo.fullSummaryOf(header)
   }
@@ -598,18 +732,21 @@ export class WorkflowService {
 
   async suspend(): Promise<void> {
     await this.core.drainActiveRuns('suspend')
+    await this.presets.flush()
   }
 
   async close(): Promise<void> {
     await this.core.drainActiveRuns('close')
+    await this.presets.flush()
   }
 
   prepareRecovery(): Promise<void> {
     return this.recovery.prepareRecovery()
   }
 
-  init(): Promise<void> {
-    return this.recovery.init()
+  async init(): Promise<void> {
+    await this.recovery.init()
+    this.presets.init()
   }
 
   reconcile(): Promise<void> {
@@ -681,16 +818,74 @@ export class WorkflowService {
       }
     }
 
-    const sources = [request.name, request.script, request.scriptPath, request.skill].filter((v) => v !== undefined)
-    if (sources.length > 1) {
+    const explicitSources = [request.name, request.script, request.scriptPath, request.skill].filter((v) => v !== undefined)
+    const specialModes = [
+      request.resumeFromRunId !== undefined ? 'resumeFromRunId' : undefined,
+      request.rerunFromRunId !== undefined ? 'rerunFromRunId' : undefined,
+      request.preset !== undefined ? 'preset' : undefined,
+    ].filter((v): v is string => v !== undefined)
+
+    if (specialModes.length > 1) {
+      throw new HelmxError(
+        'validation_error',
+        `preset、rerunFromRunId 与 resumeFromRunId 互斥（同时提供了 ${specialModes.join(' / ')}）`,
+        400,
+        { modes: specialModes },
+      )
+    }
+    if (explicitSources.length > 1) {
       throw new HelmxError(
         'validation_error',
         'exactly one of name, script, scriptPath, or skill must be provided (or omit all to reuse the old script with resumeFromRunId)',
         400,
-        { provided: sources.length },
+        { provided: explicitSources.length },
+      )
+    }
+    if ((request.preset !== undefined || request.rerunFromRunId !== undefined) && explicitSources.length > 0) {
+      throw new HelmxError(
+        'validation_error',
+        `${request.preset !== undefined ? 'preset' : 'rerunFromRunId'} 不能与 name/script/scriptPath/skill 同时指定`,
+        400,
       )
     }
 
+    let resolvedPreset: WorkflowPreset | undefined
+    if (request.preset !== undefined) {
+      if (typeof request.preset !== 'string' || request.preset.trim() === '') {
+        throw new HelmxError('validation_error', 'preset 必须为非空字符串', 400)
+      }
+      resolvedPreset = this.presets.getRaw(request.preset.trim())
+    }
+
+    let rerunHeader: DslWorkflowRunHeader | undefined
+    let rerunDetail: RunDetail | undefined
+    if (request.rerunFromRunId !== undefined) {
+      const loaded = this.loadRunHeaderAndDetail(request.rerunFromRunId)
+      if (loaded.header.kind !== 'workflow') {
+        throw new HelmxError(
+          'validation_error',
+          `单子代理运行 ${loaded.header.id} 不支持 rerunFromRunId，请重新派工或对失败任务使用 resumeFromRunId`,
+          400,
+          { runId: loaded.header.id },
+        )
+      }
+      assertResumeConversationMatch(loaded.header, request.conversationId)
+      if (
+        request.args === undefined &&
+        (loaded.detail.argsRedacted === true || containsRedactedMarker(loaded.detail.args))
+      ) {
+        throw new HelmxError(
+          'redacted_args_cannot_replay',
+          `运行 ${loaded.header.id} 的参数包含已脱敏的敏感字段，无法直接全新重跑；请显式传入 args 覆盖`,
+          409,
+          { runId: loaded.header.id },
+        )
+      }
+      rerunHeader = loaded.header
+      rerunDetail = loaded.detail
+    }
+
+    const sources = explicitSources
     let replayHeader: RunHeader | undefined
     let replayDetail: RunDetail | undefined
     if (request.resumeFromRunId !== undefined) {
@@ -729,7 +924,7 @@ export class WorkflowService {
       }
     }
 
-    const conversationId = request.conversationId ?? replayHeader?.conversationId
+    const conversationId = request.conversationId ?? replayHeader?.conversationId ?? rerunHeader?.conversationId
     const hasStandaloneTarget =
       request.nodeId !== undefined || normalizedCwd !== undefined || normalizedProfileId !== undefined
     if (conversationId !== undefined && hasStandaloneTarget) {
@@ -740,12 +935,57 @@ export class WorkflowService {
         { conversationId, nodeId: request.nodeId, cwd: normalizedCwd, profileId: normalizedProfileId },
       )
     }
+    if (
+      conversationId !== undefined &&
+      resolvedPreset !== undefined &&
+      (resolvedPreset.nodeId !== undefined || resolvedPreset.cwd !== undefined || resolvedPreset.profileId !== undefined)
+    ) {
+      throw new HelmxError(
+        'validation_error',
+        `预设 "${resolvedPreset.id}" 绑定了独立运行靶点（nodeId/cwd/profileId），不能在指定会话下静默忽略；请省略 conversationId 以独立模式运行`,
+        400,
+        { presetId: resolvedPreset.id, conversationId },
+      )
+    }
 
     let effectiveNodeId = request.nodeId
     let effectiveCwd = normalizedCwd
     let effectiveProfileId = normalizedProfileId
     let carrierConversationId: number | undefined
-    if (replayHeader !== undefined && replayHeader.kind === 'workflow' && replayHeader.conversationId === undefined) {
+    if (resolvedPreset !== undefined && conversationId === undefined) {
+      effectiveNodeId = effectiveNodeId ?? resolvedPreset.nodeId
+      effectiveCwd = effectiveCwd ?? resolvedPreset.cwd
+      effectiveProfileId = effectiveProfileId ?? resolvedPreset.profileId
+      if (effectiveProfileId !== undefined && this.host.hasProfile !== undefined && !(await this.host.hasProfile(effectiveProfileId))) {
+        throw new HelmxError('validation_error', `预设关联的 profileId 不存在：${effectiveProfileId}`, 400, {
+          presetId: resolvedPreset.id,
+          profileId: effectiveProfileId,
+        })
+      }
+      if (
+        effectiveNodeId !== undefined &&
+        effectiveNodeId !== 'local' &&
+        this.host.isNodeOnline !== undefined &&
+        !this.host.isNodeOnline(effectiveNodeId)
+      ) {
+        throw new HelmxError(
+          'node_offline',
+          `目标节点 ${effectiveNodeId} 当前离线，无法运行预设 "${resolvedPreset.name}"`,
+          409,
+          { nodeId: effectiveNodeId, presetId: resolvedPreset.id },
+        )
+      }
+    } else if (rerunHeader !== undefined && conversationId === undefined) {
+      effectiveNodeId = effectiveNodeId ?? rerunHeader.nodeId
+      effectiveCwd = effectiveCwd ?? rerunHeader.cwd
+      effectiveProfileId = effectiveProfileId ?? rerunHeader.profileId
+      if (effectiveProfileId !== undefined && this.host.hasProfile !== undefined && !(await this.host.hasProfile(effectiveProfileId))) {
+        throw new HelmxError('validation_error', `源运行关联的 profileId 不存在：${effectiveProfileId}`, 400, {
+          runId: rerunHeader.id,
+          profileId: effectiveProfileId,
+        })
+      }
+    } else if (replayHeader !== undefined && replayHeader.kind === 'workflow' && replayHeader.conversationId === undefined) {
       if (effectiveNodeId !== undefined && effectiveNodeId !== replayHeader.nodeId) {
         throw new HelmxError(
           'validation_error',
@@ -803,7 +1043,50 @@ export class WorkflowService {
     const sourceCwd = parent !== undefined ? parent.cwd : effectiveCwd
     const sourceProfileId = parent === undefined ? effectiveProfileId : undefined
 
-    if (request.script !== undefined) {
+    if (resolvedPreset !== undefined) {
+      savedName = resolvedPreset.workflowName
+      scriptPath = this.library.resolveSavedName(resolvedPreset.workflowName)
+      try {
+        script = this.library.readScriptFile(scriptPath)
+      } catch (error) {
+        if (error instanceof HelmxError && error.code === 'not_found') {
+          throw new HelmxError(
+            'not_found',
+            `预设 "${resolvedPreset.name}" 关联的工作流 "${resolvedPreset.workflowName}" 不存在或已被删除`,
+            404,
+            { presetId: resolvedPreset.id, workflowName: resolvedPreset.workflowName },
+          )
+        }
+        throw error
+      }
+    } else if (rerunHeader !== undefined && rerunDetail !== undefined) {
+      if (rerunHeader.savedName !== undefined) {
+        savedName = rerunHeader.savedName
+        scriptPath = this.library.resolveSavedName(rerunHeader.savedName)
+        script = this.library.readScriptFile(scriptPath)
+      } else if (rerunHeader.skillSource !== undefined) {
+        const loaded = await readSkillScript({
+          rawSkill: rerunHeader.skillSource,
+          ...(conversationId !== undefined ? { conversationId } : {}),
+          nodeId: sourceNodeId,
+          ...(sourceCwd !== undefined ? { cwd: sourceCwd } : {}),
+          ...(sourceProfileId !== undefined ? { profileId: sourceProfileId } : {}),
+          host: this.host,
+        })
+        script = loaded.script
+        skillSource = loaded.skillSource
+      } else if (rerunDetail.script !== undefined) {
+        script = rerunDetail.script
+        scriptPath = rerunHeader.scriptPath
+      } else {
+        throw new HelmxError(
+          'workflow_script_missing',
+          `运行 ${rerunHeader.id} 缺少可重跑的脚本定义快照`,
+          409,
+          { runId: rerunHeader.id },
+        )
+      }
+    } else if (request.script !== undefined) {
       if (typeof request.script !== 'string') {
         throw new HelmxError('validation_error', 'script 必须为字符串', 400)
       }
@@ -838,7 +1121,7 @@ export class WorkflowService {
       script = loaded.script
       skillSource = loaded.skillSource
     } else if (replayHeader === undefined) {
-      throw new HelmxError('validation_error', '必须提供 name、script、scriptPath 或 skill 之一', 400)
+      throw new HelmxError('validation_error', '必须提供 name、script、scriptPath、skill、preset 或 rerunFromRunId 之一', 400)
     }
 
     if (replayHeader !== undefined && replayDetail !== undefined) {
@@ -871,12 +1154,30 @@ export class WorkflowService {
       throw new HelmxError('validation_error', `工作流脚本 ${script.length} 字符，超过上限 ${MAX_SCRIPT_LENGTH}`, 400)
     }
 
-    let args =
-      request.args !== undefined
-        ? normalizeWorkflowArgs(request.args)
-        : replayDetail?.args !== undefined
-          ? replayDetail.args
-          : undefined
+    let args: unknown
+    if (resolvedPreset !== undefined) {
+      if (request.args !== undefined) {
+        const overrideArgs = normalizeWorkflowArgs(request.args)
+        if (
+          resolvedPreset.args !== undefined &&
+          overrideArgs !== null &&
+          typeof overrideArgs === 'object' &&
+          !Array.isArray(overrideArgs)
+        ) {
+          args = { ...resolvedPreset.args, ...(overrideArgs as Record<string, unknown>) }
+        } else {
+          args = overrideArgs
+        }
+      } else {
+        args = resolvedPreset.args
+      }
+    } else if (request.args !== undefined) {
+      args = normalizeWorkflowArgs(request.args)
+    } else if (rerunDetail?.args !== undefined) {
+      args = rerunDetail.args
+    } else if (replayDetail?.args !== undefined) {
+      args = replayDetail.args
+    }
 
     const meta = this.library.peekMeta(script)
     if (meta?.inputSchema !== undefined) {
@@ -897,10 +1198,20 @@ export class WorkflowService {
       (context?.notifyParentOnSettle === true ||
         (context?.notifyParentOnSettle === undefined && replayHeader?.notifyParentOnSettle === true))
 
+    const effectivePresetId = resolvedPreset?.id ?? rerunHeader?.presetId
+    const effectivePresetName = resolvedPreset?.name ?? rerunHeader?.presetName
+
     const header: DslWorkflowRunHeader = {
       id: runId,
       kind: 'workflow',
-      name: explicitLabel ?? meta?.name ?? replayHeader?.name ?? skillDisplayName ?? (scriptBase || runId),
+      name:
+        explicitLabel ??
+        resolvedPreset?.name ??
+        rerunHeader?.name ??
+        meta?.name ??
+        replayHeader?.name ??
+        skillDisplayName ??
+        (scriptBase || runId),
       ...(conversationId !== undefined ? { conversationId } : {}),
       ...(carrierConversationId !== undefined ? { carrierConversationId } : {}),
       ...(effectiveNodeId !== undefined ? { nodeId: effectiveNodeId } : {}),
@@ -919,13 +1230,18 @@ export class WorkflowService {
         : {}),
       ...(scriptPath !== undefined ? { scriptPath } : {}),
       ...(savedName !== undefined ? { savedName } : {}),
+      ...(effectivePresetId !== undefined ? { presetId: effectivePresetId } : {}),
+      ...(effectivePresetName !== undefined ? { presetName: effectivePresetName } : {}),
       ...(skillSource !== undefined ? { skillSource } : {}),
       ...(replayHeader !== undefined ? { replayedFrom: replayHeader.id } : {}),
     }
+    const redactedArgs = args !== undefined ? redactJsonValue(args, this.redact) : undefined
+    const argsRedacted = args !== undefined && JSON.stringify(redactedArgs) !== JSON.stringify(args)
     const detail: RunDetail = {
       id: runId,
       ...(savedName === undefined ? { script } : {}),
-      ...(args !== undefined ? { args: redactJsonValue(args, this.redact) } : {}),
+      ...(redactedArgs !== undefined ? { args: redactedArgs } : {}),
+      ...(argsRedacted ? { argsRedacted: true } : {}),
     }
 
     if (replayHeader !== undefined) this.core.resumingLocks.add(replayHeader.id)

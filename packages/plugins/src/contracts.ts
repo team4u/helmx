@@ -31,6 +31,7 @@ import type {
   GitDiffCommitEntry,
   GitDiffFileEntry,
   GitDiffSummary,
+  WorkflowPresetView,
   WorkflowRunSummary,
   WorkflowSkillRef,
   WorktreeDiffScope,
@@ -48,6 +49,11 @@ export {
   type WorkflowNodeState,
   type WorkflowNodeStatus,
   type WorkflowNonResumableCode,
+  type WorkflowPreset,
+  type WorkflowPresetHealth,
+  type WorkflowPresetHealthStatus,
+  type WorkflowPresetLastRun,
+  type WorkflowPresetView,
   type WorkflowProgressEntry,
   type WorkflowRunStatus,
   type WorkflowRunSummary,
@@ -116,14 +122,18 @@ export interface WorkflowDeleteResult {
 
 /** 工作流引擎运行请求（经 builtin:workflow 动作或内核编排调用）。 */
 export interface WorkflowRunRequest {
-  /** 已保存工作流的名称。name、script、scriptPath、skill 必须恰好提供一个（或均省略并配合 resumeFromRunId）。 */
+  /** 已保存工作流的名称。name、script、scriptPath、skill、preset、rerunFromRunId 与 resumeFromRunId 互斥。 */
   name?: string
   script?: string
   scriptPath?: string
   skill?: WorkflowSkillRef
-  /** 可选展示名（显式覆盖脚本 meta.name / scriptPath 基名）。 */
+  /** 已保存快捷预设 ID（自动加载关联工作流、靶点与预填参数，并盖章 presetId）。 */
+  preset?: string
+  /** 基于历史 DSL 运行发起全新重跑（复制源脚本/定义、靶点与未脱敏参数，不复用旧账本）。 */
+  rerunFromRunId?: string
+  /** 可选展示名（显式覆盖脚本 meta.name / preset.name / scriptPath 基名）。 */
   label?: string
-  /** 原样传给脚本 args，不限于对象。 */
+  /** 原样传给脚本 args，不限于对象（配合 preset 使用时与预设对象参数浅合并覆盖）。 */
   args?: unknown
   resumeFromRunId?: string
   /** 目标会话；省略时作为无会话独立运行（standalone），与 nodeId/cwd/profileId 互斥。 */
@@ -134,6 +144,32 @@ export interface WorkflowRunRequest {
   cwd?: string
   /** 独立运行目标 Profile ID。 */
   profileId?: string
+}
+
+/** builtin:workflow/preset_save 动作入参。 */
+export interface WorkflowPresetSaveRequest {
+  id?: string
+  name: string
+  description?: string
+  workflowName?: string
+  nodeId?: string
+  cwd?: string
+  profileId?: string
+  args?: Record<string, unknown>
+  confirmBeforeRun?: boolean
+  overwrite?: boolean
+  /** 可选：从指定历史独立运行克隆 workflowName / nodeId / cwd / profileId / args（拦截已脱敏参数）。 */
+  fromRunId?: string
+}
+
+export interface WorkflowPresetSaveResult {
+  created: boolean
+  preset: WorkflowPresetView
+}
+
+export interface WorkflowPresetDeleteResult {
+  deleted: true
+  id: string
 }
 
 /**

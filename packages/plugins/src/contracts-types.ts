@@ -140,8 +140,16 @@ export interface WorkflowRunSummary {
   kind?: 'workflow' | 'subagent'
   /** 触发本次 run 的已保存工作流名（按保存定义重跑的稳定入口；内联脚本无此字段）。 */
   savedName?: string
+  /** 触发本次 run 的快捷预设 ID（经 preset 启动或从预设运行重跑时保留）。 */
+  presetId?: string
+  /** 触发本次 run 的快捷预设展示名快照。 */
+  presetName?: string
   /** 触发本次 run 的技能包伴生脚本来源（从 `skill: { skillId, path }` 启动时保留）。 */
   skillSource?: WorkflowSkillRef
+  /** 经 inspect 返回的已脱敏运行参数（列表投影与高频 sessionDoc 不携带）。 */
+  args?: unknown
+  /** 运行参数落盘时是否触发过 SecretStash 脱敏（true 时禁止直接用于自动重跑或免填克隆预设）。 */
+  argsRedacted?: boolean
   /** 脚本 meta.description 描述。 */
   description?: string
   /** 脚本 meta.phases 声明的阶段蓝图。 */
@@ -180,4 +188,43 @@ export interface WorkflowRunSummary {
    * HTTP/CLI/Web 仅透传展示，不据其做任何重放决策。
    */
   journalIoErrors?: string[]
+}
+
+/** 快捷预设健康状态（显式反映关联定义缺失、元数据异常或 schema 变更导致的参数失效）。 */
+export type WorkflowPresetHealthStatus = 'ok' | 'missing_workflow' | 'metadata_error' | 'invalid_args'
+
+export interface WorkflowPresetHealth {
+  status: WorkflowPresetHealthStatus
+  message?: string
+}
+
+/** 预设最近一次按 presetId 严格隔离的运行摘要（由后端内存索引 O(1) 投影）。 */
+export interface WorkflowPresetLastRun {
+  id: string
+  status: WorkflowRunStatus
+  createdAt: number
+  updatedAt: number
+  settledAt?: number
+  error?: string
+}
+
+/** 服务端持久化的工作流运行预设（存在 `ctx.kv('presets')`，桌面与手机双端同步）。 */
+export interface WorkflowPreset {
+  id: string
+  name: string
+  description?: string
+  workflowName: string
+  nodeId?: string
+  cwd?: string
+  profileId?: string
+  args?: Record<string, unknown>
+  confirmBeforeRun?: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+/** 预设列表/保存接口返回的完整视图（含 O(1) 聚合的 health 与 lastRun）。 */
+export interface WorkflowPresetView extends WorkflowPreset {
+  health: WorkflowPresetHealth
+  lastRun?: WorkflowPresetLastRun
 }

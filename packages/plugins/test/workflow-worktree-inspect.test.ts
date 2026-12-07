@@ -217,7 +217,7 @@ test('工作流节点卡 WorktreeInspectSlot 工作台切签看改动 + 展开�
     assert.equal(ui.container.querySelectorAll('.chg-compact-slot-btn').length, 1, '展开节点详情不得重复渲染检视按钮')
 
     // 2. Replay Popover：卡片头部为 iconOnly 图标按钮（aria-label="Replay"），空白 args 提交沿用原会话
-    await act(async () => { buttonByText(ui.container, 'Replay').click() })
+    await act(async () => { buttonByText(ui.container, 'Checkpoint replay').click() })
     const popoverScope = document.body.querySelector('.wf-replay-popover') ?? document.body
     assert.match(popoverScope.textContent!, /Replay release \(wf_done\) in conversation #1/)
     await act(async () => { buttonByText(popoverScope, 'Start replay').click() })
@@ -245,7 +245,7 @@ test('Replay Popover：显式 JSON args 覆盖、非法 JSON 阻断提交、在�
   })
   const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: parent }))
   try {
-    await act(async () => { buttonByText(ui.container, 'Replay').click() })
+    await act(async () => { buttonByText(ui.container, 'Checkpoint replay').click() })
     const pop = document.body.querySelector('.wf-replay-popover') ?? document.body
     const argsInput = pop.querySelector('.wf-replay-input') as HTMLInputElement
     assert.ok(argsInput !== null)

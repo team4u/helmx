@@ -28,11 +28,38 @@ import {
 import {
   isWorkflowNonResumableCode,
   type WorkflowNodeState,
+  type WorkflowPresetLastRun,
   type WorkflowProgressEntry,
   type WorkflowRunStatus,
   type WorkflowRunSummary,
 } from '../../contracts.js'
 import type { RunDetail, RunHeader, RunPhase } from './types.js'
+
+export const REDACTED_VALUE_MARKER = '[REDACTED]'
+
+/** Recursively check whether a JSON value contains SecretStash's `[REDACTED]` marker. */
+export function containsRedactedMarker(value: unknown): boolean {
+  if (typeof value === 'string') return value.includes(REDACTED_VALUE_MARKER)
+  if (value === null || typeof value !== 'object') return false
+  const visited = new WeakSet<object>()
+  const visit = (current: unknown): boolean => {
+    if (typeof current === 'string') return current.includes(REDACTED_VALUE_MARKER)
+    if (current === null || typeof current !== 'object') return false
+    if (visited.has(current)) return false
+    visited.add(current)
+    if (Array.isArray(current)) {
+      for (const item of current) {
+        if (visit(item)) return true
+      }
+      return false
+    }
+    for (const v of Object.values(current as Record<string, unknown>)) {
+      if (visit(v)) return true
+    }
+    return false
+  }
+  return visit(value)
+}
 
 const VALID_STATUSES: ReadonlySet<string> = new Set<WorkflowRunStatus>(['running', 'completed', 'failed', 'aborted'])
 const VALID_PHASES: ReadonlySet<string> = new Set<RunPhase>(['running', 'suspended', 'cleanup_pending', 'settled'])
@@ -249,6 +276,12 @@ function validateHeader(key: string, value: unknown): RunHeader {
   if (r['profileId'] !== undefined && (typeof r['profileId'] !== 'string' || r['profileId'].trim() === '')) {
     throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header profileId invalid`, 500, { runId: key })
   }
+  if (r['presetId'] !== undefined && (typeof r['presetId'] !== 'string' || r['presetId'].trim() === '')) {
+    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header presetId invalid`, 500, { runId: key })
+  }
+  if (r['presetName'] !== undefined && (typeof r['presetName'] !== 'string' || r['presetName'].trim() === '')) {
+    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header presetName invalid`, 500, { runId: key })
+  }
   if (typeof r['status'] !== 'string' || !VALID_STATUSES.has(r['status'])) {
     throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header status invalid`, 500, { runId: key })
   }
@@ -463,11 +496,16 @@ export class RunRepository {
   saveDetail(detail: RunDetail): Promise<void> {
     const dir = this.runsDir()
     const target = this.detailPathFor(detail.id)
+    const redactedArgs = detail.args !== undefined ? redactJsonValue(detail.args, this.redact) : undefined
+    const argsRedacted =
+      detail.argsRedacted === true ||
+      (detail.args !== undefined && JSON.stringify(redactedArgs) !== JSON.stringify(detail.args))
     const sanitized: RunDetail = {
       id: detail.id,
       ...(detail.result !== undefined ? { result: redactJsonValue(detail.result, this.redact) } : {}),
       ...(detail.script !== undefined ? { script: this.redact(detail.script) } : {}),
-      ...(detail.args !== undefined ? { args: redactJsonValue(detail.args, this.redact) } : {}),
+      ...(redactedArgs !== undefined ? { args: redactedArgs } : {}),
+      ...(argsRedacted ? { argsRedacted: true } : {}),
       ...(detail.nodes !== undefined ? { nodes: detail.nodes.map((n) => redactNodeForDetail(n, this.redact)) } : {}),
       ...(detail.progress !== undefined
         ? { progress: detail.progress.map((entry) => redactProgressEntry(entry, this.redact)) }
@@ -641,6 +679,27 @@ export class RunRepository {
     await this.kv.flush()
   }
 
+  /** Zero-IO O(N) aggregation of latest run per presetId from in-memory headers. */
+  latestRunByPresetId(): Map<string, WorkflowPresetLastRun> {
+    this.ensureHydrated()
+    const latest = new Map<string, WorkflowPresetLastRun>()
+    for (const header of this.headers.values()) {
+      if (header.kind !== 'workflow' || header.presetId === undefined) continue
+      const existing = latest.get(header.presetId)
+      if (existing === undefined || header.createdAt > existing.createdAt) {
+        latest.set(header.presetId, {
+          id: header.id,
+          status: header.status,
+          createdAt: header.createdAt,
+          updatedAt: header.updatedAt,
+          ...(header.settledAt !== undefined ? { settledAt: header.settledAt } : {}),
+          ...(header.error !== undefined ? { error: header.error } : {}),
+        })
+      }
+    }
+    return latest
+  }
+
   /** Zero-IO compact summary derived purely from RunHeader + reverse takeover index. */
   summaryOfHeader(header: RunHeader): WorkflowRunSummary {
     const resumedByRunId = this.takenOverBy.get(header.id)
@@ -658,6 +717,8 @@ export class RunRepository {
       ...(header.conversationId !== undefined ? { conversationId: header.conversationId } : {}),
       kind: header.kind,
       ...(header.kind === 'workflow' && header.savedName !== undefined ? { savedName: header.savedName } : {}),
+      ...(header.kind === 'workflow' && header.presetId !== undefined ? { presetId: header.presetId } : {}),
+      ...(header.kind === 'workflow' && header.presetName !== undefined ? { presetName: header.presetName } : {}),
       ...(header.kind === 'workflow' && header.skillSource !== undefined ? { skillSource: header.skillSource } : {}),
       ...(header.kind === 'workflow' && header.description !== undefined ? { description: header.description } : {}),
       ...(header.kind === 'workflow' && header.phases !== undefined ? { phases: header.phases } : {}),
@@ -688,13 +749,16 @@ export class RunRepository {
     }
   }
 
-  /** Full inspect summary combining RunHeader with lazy-loaded RunDetail (full result, nodes, timeline). */
+  /** Full inspect summary combining RunHeader with lazy-loaded RunDetail (full result, args, nodes, timeline). */
   fullSummaryOf(header: RunHeader, detailOverride?: RunDetail): WorkflowRunSummary {
     const base = this.summaryOfHeader(header)
     const detail = detailOverride ?? this.loadDetail(header)
+    const argsRedacted = detail.argsRedacted === true || containsRedactedMarker(detail.args)
     return {
       ...base,
       ...(detail.result !== undefined ? { result: detail.result } : {}),
+      ...(detail.args !== undefined ? { args: detail.args } : {}),
+      ...(argsRedacted ? { argsRedacted: true } : {}),
       ...(detail.nodes !== undefined && detail.nodes.length > 0 ? { nodes: detail.nodes } : {}),
       ...(detail.progress !== undefined && detail.progress.length > 0 ? { progress: detail.progress } : {}),
     }

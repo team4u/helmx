@@ -131,6 +131,8 @@ export interface DslWorkflowRunHeader extends RunHeaderBase {
   kind: 'workflow'
   journalPath: string
   savedName?: string
+  presetId?: string
+  presetName?: string
   skillSource?: WorkflowSkillRef
   description?: string
   phases?: WorkflowPhaseMeta[]
@@ -150,6 +152,8 @@ export interface RunDetail {
   result?: unknown
   script?: string
   args?: unknown
+  /** True when `args` contained registered secrets replaced with `[REDACTED]` during persistence. */
+  argsRedacted?: boolean
   nodes?: WorkflowNodeState[]
   progress?: WorkflowProgressEntry[]
   subagentSpec?: PersistedSubagentSpec

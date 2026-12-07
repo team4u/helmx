@@ -15,6 +15,7 @@ import {
 } from '@helmx/plugin-client'
 import {
   type WorkflowNodeState,
+  type WorkflowPresetView,
   type WorkflowRunStatus,
   type WorkflowRunSummary,
   type WorkflowRunsSignalDocState,
@@ -23,6 +24,7 @@ import { COPY, libListInvalid } from './copy.js'
 import {
   asPlainRecord,
   parseSavedWorkflowList,
+  parseWorkflowPresetList,
   parseWorkflowRunList,
   type SavedWorkflowView,
 } from './parsers.js'
@@ -207,8 +209,66 @@ export function useWorkflowRunsSignal(): WorkflowRunsSignalDocState | undefined 
   return usePluginDoc<WorkflowRunsSignalDocState>(RUNS_SIGNAL_DOC_NAME)
 }
 
+export interface WorkflowPresetsState {
+  presets: WorkflowPresetView[] | undefined
+  loading: boolean
+  error: string | undefined
+  reload: () => Promise<void>
+}
+
+export function useWorkflowPresets(refreshKey: number | string = 0): WorkflowPresetsState {
+  const ctx = usePluginContext()
+  const locale = usePluginLocale()
+  const ctxRef = useRef(ctx)
+  ctxRef.current = ctx
+  const localeRef = useRef(locale)
+  localeRef.current = locale
+
+  const [presets, setPresets] = useState<WorkflowPresetView[] | undefined>(undefined)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | undefined>(undefined)
+  const [nonce, setNonce] = useState(0)
+  const generation = useRef(0)
+  const hasLoadedOnce = useRef(false)
+
+  const reload = useCallback(async (): Promise<void> => {
+    setNonce((n) => n + 1)
+  }, [])
+
+  useEffect(() => {
+    const current = ++generation.current
+    if (!hasLoadedOnce.current) setLoading(true)
+    setError(undefined)
+    void ctxRef.current
+      .callAction('preset_list', {})
+      .then((raw) => {
+        if (generation.current !== current) return
+        const parsed = parseWorkflowPresetList(raw)
+        if (parsed === undefined) {
+          setError(localeRef.current === 'zh-CN' ? COPY.presetsListInvalid['zh-CN'] : COPY.presetsListInvalid.en)
+        } else {
+          hasLoadedOnce.current = true
+          setPresets(parsed)
+        }
+      })
+      .catch((err: unknown) => {
+        if (generation.current !== current) return
+        setError(err instanceof Error ? err.message : String(err))
+      })
+      .finally(() => {
+        if (generation.current === current) setLoading(false)
+      })
+    return () => {
+      generation.current += 1
+    }
+  }, [refreshKey, nonce])
+
+  return { presets, loading, error, reload }
+}
+
 export interface UseWorkflowRunsQueryOptions {
   savedName?: string
+  presetId?: string
   standalone?: boolean
   status?: WorkflowRunStatus
   limit?: number
@@ -225,7 +285,7 @@ export interface WorkflowRunsQueryState {
 }
 
 export function useWorkflowRunsQuery(options: UseWorkflowRunsQueryOptions = {}): WorkflowRunsQueryState {
-  const { savedName, standalone, status, limit = 100, enabled = true, refreshKey = 0 } = options
+  const { savedName, presetId, standalone, status, limit = 100, enabled = true, refreshKey = 0 } = options
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const ctxRef = useRef(ctx)
@@ -259,6 +319,7 @@ export function useWorkflowRunsQuery(options: UseWorkflowRunsQueryOptions = {}):
 
     const input: Record<string, unknown> = { limit }
     if (savedName !== undefined) input['savedName'] = savedName
+    if (presetId !== undefined) input['presetId'] = presetId
     if (standalone !== undefined) input['standalone'] = standalone
     if (status !== undefined) input['status'] = status
 
@@ -288,7 +349,7 @@ export function useWorkflowRunsQuery(options: UseWorkflowRunsQueryOptions = {}):
     return () => {
       generation.current += 1
     }
-  }, [enabled, savedName, standalone, status, limit, refreshKey, nonce])
+  }, [enabled, savedName, presetId, standalone, status, limit, refreshKey, nonce])
 
   return { runs, loading, refreshing, error, reload }
 }

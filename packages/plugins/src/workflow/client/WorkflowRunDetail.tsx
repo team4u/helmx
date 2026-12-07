@@ -182,6 +182,7 @@ export interface WorkflowRunDetailProps {
   showModeRow?: boolean
   showPhasesHeading?: boolean
   onOpenWorkflow?: (name: string) => void
+  onOpenPreset?: (presetId: string) => void
   onSelectRun?: (runId: string) => void
   onAbort?: () => void
   abortPending?: boolean
@@ -208,6 +209,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
     showModeRow = false,
     showPhasesHeading = false,
     onOpenWorkflow,
+    onOpenPreset,
     onSelectRun,
     onAbort,
     abortPending = false,
@@ -246,6 +248,10 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
         ? resolvedResult
         : resultPretty
       : undefined
+  const argsPretty = useMemo(
+    () => (run.args !== undefined ? stringifyPretty(run.args) : undefined),
+    [run.args],
+  )
 
   const metaKv = useMemo(() => {
     const items: Array<{ key: ReactNode; value: ReactNode }> = [
@@ -277,6 +283,20 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
       items.push({
         key: t(COPY.runKvSettledAt),
         value: <span className="tabular-nums">{formatCompactTimestamp(run.settledAt ?? run.updatedAt)}</span>,
+      })
+    }
+    if (run.presetId !== undefined || run.presetName !== undefined) {
+      const presetLabel = run.presetName ?? run.presetId!
+      items.push({
+        key: t(COPY.runKvPreset),
+        value:
+          run.presetId !== undefined && onOpenPreset !== undefined ? (
+            <Button variant="inline" size="xs" onClick={() => onOpenPreset(run.presetId!)}>
+              {presetLabel}
+            </Button>
+          ) : (
+            <span>{presetLabel}</span>
+          ),
       })
     }
     if (run.savedName !== undefined) {
@@ -369,7 +389,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
       })
     }
     return items
-  }, [run, runModelSpecs, showModeRow, locale, onOpenWorkflow, onSelectRun, ctx])
+  }, [run, runModelSpecs, showModeRow, locale, onOpenWorkflow, onOpenPreset, onSelectRun, ctx])
 
   const showExpandedResult = !collapsibleResult || resultOpen
 
@@ -399,6 +419,23 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
       ) : null}
 
       <KvGrid items={metaKv} />
+
+      {argsPretty !== undefined ? (
+        <div className="wf-result-box">
+          <div className="wf-result-header">
+            <span className="trace-section-label">{t(COPY.runArgsSection)}</span>
+            <div className="wf-result-actions">
+              {run.argsRedacted === true ? (
+                <Badge tone="warn">{t(COPY.runArgsRedactedBadge)}</Badge>
+              ) : null}
+              <CopyButton text={argsPretty} label={t(COPY.runArgsCopy)} />
+            </div>
+          </div>
+          <pre className="code-block-pre wf-pre selectable">
+            <code>{argsPretty}</code>
+          </pre>
+        </div>
+      ) : null}
 
       <div className="wf-detail-block">
         {showPhasesHeading ? <div className="trace-section-label">{t(COPY.runDrawerPhases)}</div> : null}

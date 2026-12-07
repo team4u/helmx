@@ -400,7 +400,9 @@ function exactButton(scope: ParentNode, label: string): HTMLButtonElement {
 }
 
 function submitRunButton(scope: ParentNode): HTMLButtonElement {
-  const btn = scope.querySelector('.wf-lib-run-actions button') as HTMLButtonElement | null
+  const btn =
+    (scope.querySelector('.wf-lib-run-actions button[data-action="run"]') as HTMLButtonElement | null) ??
+    (scope.querySelector('.wf-lib-run-actions button') as HTMLButtonElement | null)
   assert.ok(btn !== null, '应存在 Run 提交按钮')
   return btn
 }
@@ -1478,6 +1480,309 @@ test('WorkflowRunDetail 在 RunDrawer 中展示 skillSource 元信息与 Runs �
     assert.ok(runDrawer !== null)
     assert.match(runDrawer.textContent ?? '', /Skill script/)
     assert.match(runDrawer.textContent ?? '', /code-review\/workflows\/review\.js/)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('预设纯逻辑：parseWorkflowPresetList / filterWorkflowPresets / canQuickRunWorkflow', { timeout: 60_000 }, () => {
+  const parsed = p.parseWorkflowPresetList({
+    presets: [
+      {
+        id: 'preset_a1',
+        name: 'Deploy Staging',
+        workflowName: 'release',
+        nodeId: 'gpu-1',
+        cwd: '/srv/staging',
+        args: { env: 'staging' },
+        confirmBeforeRun: false,
+        createdAt: 1000,
+        updatedAt: 2000,
+        health: { status: 'ok' },
+        lastRun: { id: 'wf_1', status: 'completed', createdAt: 1500, updatedAt: 1900 },
+      },
+      {
+        id: 'preset_b2',
+        name: 'Prod Cleanup',
+        workflowName: 'audit',
+        createdAt: 1000,
+        updatedAt: 1800,
+        confirmBeforeRun: true,
+        health: { status: 'missing_workflow', message: 'Missing audit' },
+      },
+    ],
+  })
+  assert.ok(parsed !== undefined)
+  assert.equal(parsed.length, 2)
+  assert.equal(parsed[0]!.lastRun?.id, 'wf_1')
+  assert.equal(parsed[1]!.health.status, 'missing_workflow')
+  assert.equal(p.parseWorkflowPresetList({ presets: [{ id: '', name: 'bad' }] }), undefined)
+
+  assert.deepEqual(
+    p.filterWorkflowPresets(parsed, 'gpu-1').map((x) => x.id),
+    ['preset_a1'],
+  )
+  assert.deepEqual(
+    p.filterWorkflowPresets(parsed, 'cleanup').map((x) => x.id),
+    ['preset_b2'],
+  )
+
+  const items = p.parseSavedWorkflowList(LIST_RAW)!
+  assert.equal(p.canQuickRunWorkflow(items[0]!), false, 'release 有必填且无默认值的 env 字段')
+  assert.equal(p.canQuickRunWorkflow(items[1]!), true, 'audit 无参数，支持行内快捷运行')
+  assert.equal(p.canQuickRunWorkflow(items[2]!), false, 'metadataError 定义不可行内快捷运行')
+})
+
+test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确认）与无必填参定义行尾直跑', { timeout: 60_000 }, async () => {
+  const startedPresetRun: WorkflowRunSummary = {
+    id: 'wf_preset_run_1',
+    name: 'Deploy Staging',
+    savedName: 'release',
+    presetId: 'preset_stage',
+    presetName: 'Deploy Staging',
+    nodeId: 'gpu-1',
+    cwd: '/srv/staging',
+    status: 'running',
+    createdAt: 2000,
+    updatedAt: 2000,
+    args: { env: 'staging' },
+  }
+  const startedProdRun: WorkflowRunSummary = {
+    id: 'wf_preset_run_2',
+    name: 'Deploy Prod',
+    savedName: 'release',
+    presetId: 'preset_prod',
+    presetName: 'Deploy Prod',
+    status: 'running',
+    createdAt: 2100,
+    updatedAt: 2100,
+  }
+  const startedAuditRun: WorkflowRunSummary = {
+    id: 'wf_audit_quick_1',
+    name: 'audit',
+    savedName: 'audit',
+    status: 'running',
+    createdAt: 2200,
+    updatedAt: 2200,
+  }
+
+  const presetsPayload = {
+    presets: [
+      {
+        id: 'preset_stage',
+        name: 'Deploy Staging',
+        workflowName: 'release',
+        nodeId: 'gpu-1',
+        cwd: '/srv/staging',
+        args: { env: 'staging' },
+        createdAt: 1000,
+        updatedAt: 2000,
+        health: { status: 'ok' },
+        lastRun: { id: 'wf_old', status: 'completed', createdAt: 1500, updatedAt: 1800 },
+      },
+      {
+        id: 'preset_prod',
+        name: 'Deploy Prod',
+        workflowName: 'release',
+        confirmBeforeRun: true,
+        args: { env: 'prod' },
+        createdAt: 1000,
+        updatedAt: 1900,
+        health: { status: 'ok' },
+      },
+      {
+        id: 'preset_broken',
+        name: 'Broken Preset',
+        workflowName: 'deleted_wf',
+        createdAt: 1000,
+        updatedAt: 1800,
+        health: { status: 'missing_workflow', message: 'Workflow deleted_wf missing' },
+      },
+    ],
+  }
+
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [],
+    locale: 'en',
+    onAction: (_pluginId, actionId, input) => {
+      if (actionId === 'list') return LIST_RAW
+      if (actionId === 'preset_list') return presetsPayload
+      if (actionId === 'run') {
+        const rec = input as Record<string, unknown>
+        if (rec['preset'] === 'preset_stage') return { run: startedPresetRun }
+        if (rec['preset'] === 'preset_prod') return { run: startedProdRun }
+        if (rec['name'] === 'audit') return { run: startedAuditRun }
+      }
+      if (actionId === 'inspect') {
+        const runId = (input as Record<string, unknown>)['runId']
+        if (runId === startedPresetRun.id) return { run: startedPresetRun }
+        if (runId === startedProdRun.id) return { run: startedProdRun }
+        if (runId === startedAuditRun.id) return { run: startedAuditRun }
+      }
+      return undefined
+    },
+  })
+
+  const props = makeScreenProps()
+  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+  try {
+    await act(async () => {})
+    await act(async () => {})
+
+    const presetCards = [...ui.container.querySelectorAll('[data-preset-id]')] as HTMLElement[]
+    assert.equal(presetCards.length, 3, '渲染 3 张快捷预设卡片')
+
+    // Unhealthy preset Run button is disabled
+    const brokenCard = ui.container.querySelector('[data-preset-id="preset_broken"]')!
+    const brokenRunBtn = brokenCard.querySelector('.wf-preset-run-btn') as HTMLButtonElement
+    assert.equal(brokenRunBtn.disabled, true, '异常预设禁止点击运行')
+
+    // Definition row quick-run button exists ONLY for audit (zero required args), not release or broken
+    const releaseRow = ui.container.querySelector('.helmx-list-row[data-workflow-name="release"]')!
+    const auditRow = ui.container.querySelector('.helmx-list-row[data-workflow-name="audit"]')!
+    assert.ok(releaseRow.querySelector('.helmx-list-row-actions button') === null)
+    const auditQuickRunBtn = auditRow.querySelector('.helmx-list-row-actions button') as HTMLButtonElement | null
+    assert.ok(auditQuickRunBtn !== null, '无必填参数的 audit 应有行尾快捷运行按钮')
+
+    // 1. Direct preset run (confirmBeforeRun=false) immediately calls run({ preset }) and opens RunDrawer
+    const stageRunBtn = ui.container.querySelector('[data-preset-id="preset_stage"] .wf-preset-run-btn') as HTMLButtonElement
+    await act(async () => {
+      stageRunBtn.click()
+    })
+    assert.deepEqual(
+      h.log.actions.find((a) => a.actionId === 'run')?.input,
+      { preset: 'preset_stage' },
+    )
+    assert.equal(props.params['run'], startedPresetRun.id)
+
+    // 2. Confirm-protected preset opens ConfirmDialog first, then runs on confirm
+    const prodRunBtn = ui.container.querySelector('[data-preset-id="preset_prod"] .wf-preset-run-btn') as HTMLButtonElement
+    await act(async () => {
+      prodRunBtn.click()
+    })
+    assert.equal(h.log.actions.filter((a) => a.actionId === 'run').length, 1, '开启二次确认时未确认前不得发 run')
+    const confirmBtn = exactButton(ui.container, 'Run preset')
+    await act(async () => {
+      confirmBtn.click()
+    })
+    assert.deepEqual(
+      h.log.actions.filter((a) => a.actionId === 'run')[1]?.input,
+      { preset: 'preset_prod' },
+    )
+
+    // 3. Row quick-run on audit calls run({ name: 'audit' })
+    await act(async () => {
+      auditQuickRunBtn.click()
+    })
+    assert.deepEqual(
+      h.log.actions.filter((a) => a.actionId === 'run')[2]?.input,
+      { name: 'audit' },
+    )
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('WorkflowRunDrawer 展示运行参数、支持全新重跑（rerunFromRunId）与存为预设，并对已脱敏参数禁用直接重跑', { timeout: 60_000 }, async () => {
+  const normalRun: WorkflowRunSummary = {
+    id: 'wf_hist_1',
+    name: 'Deploy Staging',
+    savedName: 'release',
+    presetId: 'preset_stage',
+    presetName: 'Deploy Staging',
+    nodeId: 'gpu-1',
+    cwd: '/srv/staging',
+    status: 'completed',
+    createdAt: 1000,
+    updatedAt: 1500,
+    hasResult: true,
+    result: { ok: true },
+    args: { env: 'staging', tag: 'v1.2.3' },
+  }
+  const freshRerunResult: WorkflowRunSummary = {
+    ...normalRun,
+    id: 'wf_fresh_2',
+    status: 'running',
+    createdAt: 2000,
+    updatedAt: 2000,
+  }
+  const redactedRun: WorkflowRunSummary = {
+    id: 'wf_secret_1',
+    name: 'release',
+    savedName: 'release',
+    status: 'completed',
+    createdAt: 1000,
+    updatedAt: 1200,
+    args: { env: 'prod', token: '[REDACTED]' },
+    argsRedacted: true,
+  }
+
+  let currentInspect: WorkflowRunSummary = normalRun
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [],
+    locale: 'en',
+    onAction: (_pluginId, actionId, input) => {
+      if (actionId === 'list') return LIST_RAW
+      if (actionId === 'preset_list') return { presets: [] }
+      if (actionId === 'inspect') {
+        const id = (input as Record<string, unknown>)['runId']
+        if (id === redactedRun.id) return { run: redactedRun }
+        if (id === freshRerunResult.id) return { run: freshRerunResult }
+        return { run: currentInspect }
+      }
+      if (actionId === 'run') return { run: freshRerunResult }
+      return undefined
+    },
+  })
+
+  const props = makeScreenProps({ run: normalRun.id })
+  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+  try {
+    await act(async () => {})
+    await act(async () => {})
+
+    const drawerText = ui.container.querySelector('.wf-run-drawer')?.textContent ?? ''
+    assert.match(drawerText, /Arguments/)
+    assert.match(drawerText, /v1\.2\.3/)
+    assert.match(drawerText, /Preset/)
+
+    // Click Re-run -> calls run({ rerunFromRunId }) and switches to new runId
+    const rerunBtn = exactButton(ui.container, 'Re-run')
+    assert.equal(rerunBtn.disabled, false)
+    await act(async () => {
+      rerunBtn.click()
+    })
+    assert.deepEqual(h.log.actions.find((a) => a.actionId === 'run')?.input, {
+      rerunFromRunId: normalRun.id,
+    })
+    assert.equal(props.params['run'], freshRerunResult.id)
+
+    // Save as preset from completed normalRun switches atomically to ?preset=__new__ (clearing run)
+    currentInspect = normalRun
+    props.setParams({ run: normalRun.id, preset: undefined })
+    await act(async () => {
+      ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+    })
+    await act(async () => {})
+    const savePresetBtn = exactButton(ui.container, 'Save as preset')
+    await act(async () => {
+      savePresetBtn.click()
+    })
+    assert.equal(props.params['preset'], '__new__')
+    assert.equal(props.params['run'], undefined, '互斥抽屉：切到新建预设时应原子清空 run 参数')
+
+    // Redacted run disables Re-run button and displays Redacted badge
+    props.setParams({ run: redactedRun.id, preset: undefined })
+    await act(async () => {
+      ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+    })
+    await act(async () => {})
+    const redactedDrawer = ui.container.querySelector('.wf-run-drawer')!
+    assert.match(redactedDrawer.textContent ?? '', /Redacted/)
+    const disabledRerunBtn = exactButton(redactedDrawer, 'Re-run')
+    assert.equal(disabledRerunBtn.disabled, true, '含已脱敏参数的历史运行必须禁用一键全新重跑')
   } finally {
     ui.unmount()
   }

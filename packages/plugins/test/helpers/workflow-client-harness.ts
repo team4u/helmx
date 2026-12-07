@@ -433,8 +433,12 @@ export function createWorkflowHostHarness(init: {
     invokePluginAction: async (pluginId, actionId, input) => {
       log.actions.push({ pluginId, actionId, input })
       if (init.onAction !== undefined) {
-        return await init.onAction(pluginId, actionId, input)
+        const result = await init.onAction(pluginId, actionId, input)
+        if (result !== undefined) return result
+        if (actionId === 'preset_list') return { presets: [] }
+        return undefined
       }
+      if (actionId === 'preset_list') return { presets: [] }
       return { ok: true }
     },
     submitConversationInput: async () => undefined,

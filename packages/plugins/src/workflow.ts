@@ -36,6 +36,7 @@ import {
   type ConversationSpawnGuardCapability,
   type PlanningOrchestrationToolsCapability,
   type SavedWorkflowSummary,
+  type WorkflowPresetView,
   type WorkflowRunSessionDocState,
   type WorkflowRunsSignalDocState,
 } from './contracts.js'
@@ -93,6 +94,7 @@ export function createWorkflowPlugin(): PluginDefinition {
 
       // Durable per-key KV namespaces (O(1) SQLite row UPSERT, auto-redacted).
       const runsKv = ctx.kv<RunHeader>('runs')
+      const presetsKv = ctx.kv<import('./contracts.js').WorkflowPreset>('presets')
       const depthKv = ctx.kv<ManagedSubagentEntry>('depth')
 
       // Validate config at definition time (fail fast, never run sick).
@@ -131,6 +133,7 @@ export function createWorkflowPlugin(): PluginDefinition {
       const workflows = new WorkflowService({
         dataDir: ctx.dataDir,
         kv: runsKv,
+        presetsKv,
         concurrency: readMaxConcurrentAgents(ctx),
         autoRecoverOnRestart: () => isEffectiveAutoRecover(ctx),
         deferReconcile: true,
@@ -201,6 +204,7 @@ export function createWorkflowPlugin(): PluginDefinition {
             await workflows.close()
           }
           await runsKv.flush()
+          await presetsKv.flush()
           await depthKv.flush()
         },
         liveTasks() {
@@ -223,6 +227,38 @@ export function createWorkflowPlugin(): PluginDefinition {
       ctx.provide<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, {
         toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES, WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME],
       })
+
+      const toPresetSearchItem = (preset: WorkflowPresetView, score: number): PluginSearchItem => {
+        const targetParts = [preset.workflowName]
+        if (preset.nodeId !== undefined) targetParts.push(preset.nodeId)
+        if (preset.cwd !== undefined) targetParts.push(preset.cwd)
+        const subtitle =
+          preset.description !== undefined
+            ? compactOneLine(ctx.host.redact(preset.description))
+            : compactOneLine(targetParts.join(' · '))
+        const badge =
+          preset.health.status !== 'ok'
+            ? { en: 'Needs attention', 'zh-CN': '配置异常' }
+            : preset.lastRun?.status === 'running'
+              ? { en: 'Running', 'zh-CN': '运行中' }
+              : preset.lastRun?.status === 'failed'
+                ? { en: 'Last failed', 'zh-CN': '上次失败' }
+                : { en: 'Preset', 'zh-CN': '快捷预设' }
+        return {
+          id: `preset:${preset.id}`,
+          kind: 'resource',
+          title: preset.name,
+          subtitle,
+          breadcrumb: [
+            { en: 'Workflow Library', 'zh-CN': '工作流库' },
+            { en: 'Quick Presets', 'zh-CN': '快捷预设' },
+          ],
+          icon: 'zap',
+          badge,
+          target: `screen:${WORKFLOW_PLUGIN_ID}/library?preset=${encodeURIComponent(preset.id)}`,
+          score,
+        }
+      }
 
       const toWorkflowSearchItem = (wf: SavedWorkflowSummary, score: number): PluginSearchItem => {
         const description =
@@ -253,6 +289,10 @@ export function createWorkflowPlugin(): PluginDefinition {
         }
       }
 
+      type SearchCandidate =
+        | { kind: 'preset'; preset: WorkflowPresetView }
+        | { kind: 'workflow'; wf: SavedWorkflowSummary }
+
       ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
         meta: {
           label: { en: 'Workflow Library', 'zh-CN': '工作流库' },
@@ -260,13 +300,25 @@ export function createWorkflowPlugin(): PluginDefinition {
         },
         search(input, signal) {
           if (signal.aborted) return []
-          const saved = workflows.list()
-          return rankSearchCandidates<SavedWorkflowSummary, PluginSearchItem>({
+          const candidates: SearchCandidate[] = [
+            ...workflows.listPresets().map((preset) => ({ kind: 'preset' as const, preset })),
+            ...workflows.list().map((wf) => ({ kind: 'workflow' as const, wf })),
+          ]
+          return rankSearchCandidates<SearchCandidate, PluginSearchItem>({
             query: input.query,
             limit: input.limit,
             signal,
-            items: saved,
-            fields: (wf) => {
+            items: candidates,
+            fields: (item) => {
+              if (item.kind === 'preset') {
+                const p = item.preset
+                return {
+                  primary: [p.name, p.id],
+                  secondary: [p.workflowName, p.description, p.nodeId, p.cwd],
+                  keywords: ['preset', 'quick', 'shortcut', 'workflow', 'workflows', '预设', '快捷', '快捷预设', '工作流'],
+                }
+              }
+              const wf = item.wf
               const description =
                 wf.description !== undefined ? compactOneLine(ctx.host.redact(wf.description)) : undefined
               const whenToUse =
@@ -278,21 +330,26 @@ export function createWorkflowPlugin(): PluginDefinition {
                 keywords: ['workflow', 'workflows', 'library', 'template', 'subagent', '工作流', '工作流库', '模板'],
               }
             },
-            tieBreaker: (wf) => wf.name,
-            toResult: toWorkflowSearchItem,
+            tieBreaker: (item) => (item.kind === 'preset' ? `0:${item.preset.name}:${item.preset.id}` : `1:${item.wf.name}`),
+            toResult: (item, score) =>
+              item.kind === 'preset' ? toPresetSearchItem(item.preset, score) : toWorkflowSearchItem(item.wf, score),
           })
         },
         suggest(input, signal) {
           if (signal.aborted) return []
           const maxResults = normalizeSearchLimit(input.limit)
           if (maxResults === 0) return []
-          const saved = workflows.list()
+          const presets = workflows.listPresets()
+          const saved = [...workflows.list()].sort((a, b) => a.name.localeCompare(b.name))
           if (signal.aborted) return []
-          const ordered = [...saved].sort((a, b) => a.name.localeCompare(b.name))
           const results: PluginSearchItem[] = []
-          for (let i = 0; i < ordered.length && results.length < maxResults; i += 1) {
+          for (let i = 0; i < presets.length && results.length < maxResults; i += 1) {
             if (signal.aborted) return []
-            results.push(toWorkflowSearchItem(ordered[i]!, descendingSuggestScore(results.length)))
+            results.push(toPresetSearchItem(presets[i]!, descendingSuggestScore(results.length)))
+          }
+          for (let i = 0; i < saved.length && results.length < maxResults; i += 1) {
+            if (signal.aborted) return []
+            results.push(toWorkflowSearchItem(saved[i]!, descendingSuggestScore(results.length)))
           }
           return results
         },

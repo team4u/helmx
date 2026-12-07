@@ -13,6 +13,15 @@ export {
 export { CancellationTracker } from './cancellation.js'
 export { SAFE_NAME, WorkflowLibrary } from './library-store.js'
 export {
+  evaluatePresetHealth,
+  MAX_PRESET_DESCRIPTION_CHARS,
+  MAX_PRESET_NAME_CHARS,
+  PresetStore,
+  SAFE_PRESET_ID,
+  type PresetStoreOptions,
+  type SavePresetPayload,
+} from './preset-store.js'
+export {
   applyTerminalResumability,
   classifyRunFailureCode,
   inspectRunResumability,
@@ -24,11 +33,13 @@ export {
 } from './resumability.js'
 export {
   childIdsOfHeader,
+  containsRedactedMarker,
   createMemoryKvStore,
   formatResultPreview,
   MAX_HEADER_NODES,
   MAX_HEADER_PROGRESS,
   newRunId,
+  REDACTED_VALUE_MARKER,
   redactNodeForDetail,
   RunRepository,
   slimNodeForHeader,

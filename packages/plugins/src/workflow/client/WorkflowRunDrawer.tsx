@@ -34,6 +34,7 @@ import {
   actionFailedNotice,
   libRunsConvBadge,
   replayAcceptedNotice,
+  rerunAcceptedNotice,
   resumeInitiatedNotice,
   statusLabel,
 } from './copy.js'
@@ -58,6 +59,8 @@ export interface WorkflowRunDrawerProps {
   onClose: () => void
   onSelectRun?: (runId: string) => void
   onOpenWorkflow?: (name: string) => void
+  onOpenPreset?: (presetId: string) => void
+  onSaveAsPreset?: (run: WorkflowRunSummary) => void
   onMutated?: () => void
 }
 
@@ -72,7 +75,17 @@ function extractCreatedConversationId(raw: unknown): number | undefined {
 }
 
 export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
-  const { runId, initialRun, inline, onClose, onSelectRun, onOpenWorkflow, onMutated } = props
+  const {
+    runId,
+    initialRun,
+    inline,
+    onClose,
+    onSelectRun,
+    onOpenWorkflow,
+    onOpenPreset,
+    onSaveAsPreset,
+    onMutated,
+  } = props
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
@@ -236,6 +249,26 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
     )
   }
 
+  const handleFreshRerun = (): void => {
+    if (displayRun === undefined) return
+    void actionCtl.run(
+      'run',
+      {
+        rerunFromRunId: displayRun.id,
+        ...(displayRun.conversationId !== undefined ? { conversationId: displayRun.conversationId } : {}),
+      },
+      {
+        key: `rerun:${displayRun.id}`,
+        onSuccess: (raw) => {
+          const restarted = parseWorkflowRunResult(raw)
+          ctx.notify(rerunAcceptedNotice(restarted?.id, locale))
+          onMutated?.()
+          if (restarted?.id !== undefined) onSelectRun?.(restarted.id)
+        },
+      },
+    )
+  }
+
   const handleDiscussInConversation = async (): Promise<void> => {
     if (displayRun === undefined || discussPending) return
     setDiscussPending(true)
@@ -277,6 +310,15 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
 
   const canResume = displayRun !== undefined && canResumeWorkflowRun(displayRun)
   const canReplay = displayRun !== undefined && canReplayWorkflowRun(displayRun)
+  const canFreshRerun =
+    displayRun !== undefined &&
+    displayRun.kind !== 'subagent' &&
+    displayRun.status !== 'running'
+  const canSaveAsPreset =
+    displayRun !== undefined &&
+    displayRun.kind !== 'subagent' &&
+    displayRun.savedName !== undefined &&
+    onSaveAsPreset !== undefined
   const headerStatus =
     displayRun !== undefined ? resolveRunDisplayStatus(displayRun, conversationsById) : 'pending'
   const title = displayRun !== undefined ? resolveRunDisplayName(displayRun) : runId
@@ -360,6 +402,30 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
               onClick={handleResume}
             >
               {t(COPY.resume)}
+            </Button>
+          ) : null}
+          {canFreshRerun && displayRun !== undefined ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="play"
+              pending={actionCtl.pendingKey === `rerun:${displayRun.id}`}
+              disabled={actionCtl.pending || displayRun.argsRedacted === true}
+              title={displayRun.argsRedacted === true ? t(COPY.runArgsRedactedNotice) : undefined}
+              onClick={handleFreshRerun}
+            >
+              {t(COPY.rerun)}
+            </Button>
+          ) : null}
+          {canSaveAsPreset && displayRun !== undefined ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="bookmark-plus"
+              disabled={actionCtl.pending}
+              onClick={() => onSaveAsPreset(displayRun)}
+            >
+              {t(COPY.libSaveAsPreset)}
             </Button>
           ) : null}
           {canReplay && displayRun !== undefined ? (
@@ -452,6 +518,7 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
             showModeRow
             showPhasesHeading
             onOpenWorkflow={onOpenWorkflow}
+            onOpenPreset={onOpenPreset}
             onSelectRun={onSelectRun}
           />
         </div>

@@ -5,7 +5,14 @@
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
 import { formatModelShortName } from '@helmx/plugin-client'
 import type { ConversationEntry, ConversationSummary, ToolViewProps } from '@helmx/protocol/browser'
-import type { WorkflowRunSummary } from '../../contracts-types.js'
+import type {
+  WorkflowPresetHealthStatus,
+  WorkflowPresetLastRun,
+  WorkflowPresetView,
+  WorkflowRunStatus,
+  WorkflowRunSummary,
+} from '../../contracts-types.js'
+import { extractSchemaFormFields } from './args-form-model.js'
 import {
   buildWorkflowEditRequestLines,
   libArgsInvalidJson,
@@ -582,6 +589,8 @@ export function filterWorkflowRuns(runs: ReadonlyArray<WorkflowRunSummary>, quer
       run.id.toLowerCase().includes(q) ||
       run.name.toLowerCase().includes(q) ||
       (run.savedName ?? '').toLowerCase().includes(q) ||
+      (run.presetName ?? '').toLowerCase().includes(q) ||
+      (run.presetId ?? '').toLowerCase().includes(q) ||
       skillText.includes(q) ||
       (run.cwd ?? '').toLowerCase().includes(q) ||
       (run.nodeId ?? '').toLowerCase().includes(q) ||
@@ -590,6 +599,135 @@ export function filterWorkflowRuns(runs: ReadonlyArray<WorkflowRunSummary>, quer
       convText.includes(q)
     )
   })
+}
+
+const VALID_PRESET_HEALTH_STATUSES = new Set<WorkflowPresetHealthStatus>([
+  'ok',
+  'missing_workflow',
+  'metadata_error',
+  'invalid_args',
+])
+
+export function parseWorkflowPresetView(raw: unknown): WorkflowPresetView | undefined {
+  const rec = asPlainRecord(raw)
+  if (rec === undefined) return undefined
+  const id = inspectString(rec, 'id')
+  const name = inspectString(rec, 'name')
+  const workflowName = inspectString(rec, 'workflowName')
+  if (
+    id === undefined ||
+    name === undefined ||
+    workflowName === undefined ||
+    typeof rec['createdAt'] !== 'number' ||
+    typeof rec['updatedAt'] !== 'number'
+  ) {
+    return undefined
+  }
+  const healthRec = asPlainRecord(rec['health'])
+  const healthStatus =
+    healthRec !== undefined &&
+    typeof healthRec['status'] === 'string' &&
+    VALID_PRESET_HEALTH_STATUSES.has(healthRec['status'] as WorkflowPresetHealthStatus)
+      ? (healthRec['status'] as WorkflowPresetHealthStatus)
+      : 'ok'
+  const healthMessage = healthRec !== undefined ? inspectString(healthRec, 'message') : undefined
+
+  let lastRun: WorkflowPresetLastRun | undefined
+  const lastRunRec = asPlainRecord(rec['lastRun'])
+  if (
+    lastRunRec !== undefined &&
+    typeof lastRunRec['id'] === 'string' &&
+    lastRunRec['id'] !== '' &&
+    typeof lastRunRec['status'] === 'string' &&
+    VALID_RUN_STATUSES.has(lastRunRec['status']) &&
+    typeof lastRunRec['createdAt'] === 'number' &&
+    typeof lastRunRec['updatedAt'] === 'number'
+  ) {
+    lastRun = {
+      id: lastRunRec['id'],
+      status: lastRunRec['status'] as WorkflowRunStatus,
+      createdAt: lastRunRec['createdAt'],
+      updatedAt: lastRunRec['updatedAt'],
+      ...(typeof lastRunRec['settledAt'] === 'number' ? { settledAt: lastRunRec['settledAt'] } : {}),
+      ...(typeof lastRunRec['error'] === 'string' ? { error: lastRunRec['error'] } : {}),
+    }
+  }
+
+  const description = inspectString(rec, 'description')
+  const nodeId = inspectString(rec, 'nodeId')
+  const cwd = inspectString(rec, 'cwd')
+  const profileId = inspectString(rec, 'profileId')
+  const args = asPlainRecord(rec['args'])
+
+  return {
+    id,
+    name,
+    workflowName,
+    createdAt: rec['createdAt'],
+    updatedAt: rec['updatedAt'],
+    ...(description !== undefined ? { description } : {}),
+    ...(nodeId !== undefined ? { nodeId } : {}),
+    ...(cwd !== undefined ? { cwd } : {}),
+    ...(profileId !== undefined ? { profileId } : {}),
+    ...(args !== undefined ? { args } : {}),
+    ...(rec['confirmBeforeRun'] === true ? { confirmBeforeRun: true } : {}),
+    health: {
+      status: healthStatus,
+      ...(healthMessage !== undefined ? { message: healthMessage } : {}),
+    },
+    ...(lastRun !== undefined ? { lastRun } : {}),
+  }
+}
+
+export function parseWorkflowPresetList(raw: unknown): WorkflowPresetView[] | undefined {
+  const rec = asPlainRecord(raw)
+  if (rec === undefined || !Array.isArray(rec['presets'])) return undefined
+  const out: WorkflowPresetView[] = []
+  for (const item of rec['presets']) {
+    const parsed = parseWorkflowPresetView(item)
+    if (parsed === undefined) return undefined
+    out.push(parsed)
+  }
+  return out
+}
+
+export function parseWorkflowPresetSaveResult(
+  raw: unknown,
+): { created: boolean; preset: WorkflowPresetView } | undefined {
+  const rec = asPlainRecord(raw)
+  if (rec === undefined || typeof rec['created'] !== 'boolean') return undefined
+  const preset = parseWorkflowPresetView(rec['preset'])
+  if (preset === undefined) return undefined
+  return { created: rec['created'], preset }
+}
+
+export function filterWorkflowPresets(
+  presets: ReadonlyArray<WorkflowPresetView>,
+  query: string,
+): WorkflowPresetView[] {
+  const q = query.trim().toLowerCase()
+  if (q === '') return [...presets]
+  return presets.filter(
+    (p) =>
+      p.name.toLowerCase().includes(q) ||
+      p.id.toLowerCase().includes(q) ||
+      p.workflowName.toLowerCase().includes(q) ||
+      (p.description ?? '').toLowerCase().includes(q) ||
+      (p.nodeId ?? '').toLowerCase().includes(q) ||
+      (p.cwd ?? '').toLowerCase().includes(q),
+  )
+}
+
+/** True when a saved workflow definition can be quick-run with zero user-supplied arguments. */
+export function canQuickRunWorkflow(item: SavedWorkflowView): boolean {
+  if (item.metadataError !== undefined) return false
+  if (item.inputSchema === undefined) return true
+  const extracted = extractSchemaFormFields(item.inputSchema)
+  if (!extracted.supported) {
+    const req = item.inputSchema['required']
+    return !Array.isArray(req) || req.length === 0
+  }
+  return extracted.fields.every((field) => !field.required || field.defaultValue !== undefined)
 }
 
 const DISCUSS_RESULT_MAX_CHARS = 6000

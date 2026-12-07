@@ -6,7 +6,7 @@
  * 空间（定义管理不属会话 workbench）。
  */
 import { COMPOSER_DOCK_SLOT, type HelmxPluginContext } from '@helmx/protocol'
-import { WORKFLOW_PLUGIN_ID, WORKFLOW_RUN_BADGES_DOC } from '../contracts.js'
+import { WORKFLOW_PLUGIN_ID, WORKFLOW_RUNS_SIGNAL_DOC, WORKFLOW_RUN_BADGES_DOC } from '../contracts.js'
 import { BACKGROUND_REPORT_RENDERER } from './background.js'
 import { SUBAGENT_STEER_RENDERER } from './steer.js'
 import { WORKFLOW_SWITCH_MODEL_TOOL_NAME } from './actions.js'
@@ -65,6 +65,10 @@ export function registerWorkflowUi(ctx: HelmxPluginContext): void {
     icon: 'workflow',
     target: `screen:${WORKFLOW_PLUGIN_ID}/${WORKFLOW_LIBRARY_SCREEN_ID}`,
     order: 16,
+    badge: {
+      doc: WORKFLOW_RUNS_SIGNAL_DOC,
+      countField: 'standaloneRunningCount',
+    },
   })
   ctx.ui.screen({
     id: WORKFLOW_LIBRARY_SCREEN_ID,

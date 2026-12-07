@@ -47,7 +47,10 @@ export const COPY = {
   // Common actions
   abort: { en: 'Abort', 'zh-CN': '中止' },
   resume: { en: 'Resume', 'zh-CN': '续跑' },
-  replay: { en: 'Replay', 'zh-CN': '重放' },
+  replay: { en: 'Checkpoint replay', 'zh-CN': '断点重放' },
+  rerun: { en: 'Re-run', 'zh-CN': '全新重跑' },
+  save: { en: 'Save', 'zh-CN': '保存' },
+  saving: { en: 'Saving…', 'zh-CN': '保存中…' },
   refresh: { en: 'Refresh', 'zh-CN': '刷新' },
   retry: { en: 'Retry', 'zh-CN': '重试' },
   close: { en: 'Close', 'zh-CN': '关闭' },
@@ -144,7 +147,15 @@ export const COPY = {
   runKvCreatedAt: { en: 'Created', 'zh-CN': '创建时间' },
   runKvSettledAt: { en: 'Settled', 'zh-CN': '结束时间' },
   runKvSavedDef: { en: 'Definition', 'zh-CN': '定义名' },
+  runKvPreset: { en: 'Preset', 'zh-CN': '快捷预设' },
   runKvSkillSource: { en: 'Skill script', 'zh-CN': '技能脚本' },
+  runArgsSection: { en: 'Arguments', 'zh-CN': '运行参数' },
+  runArgsRedactedBadge: { en: 'Redacted', 'zh-CN': '已脱敏' },
+  runArgsCopy: { en: 'Copy args', 'zh-CN': '复制参数' },
+  runArgsRedactedNotice: {
+    en: 'Arguments contained secrets that were redacted on disk; enter values manually before re-running or saving.',
+    'zh-CN': '参数包含已脱敏的敏感字段，请手动补填后再重跑或存为预设。',
+  },
   runKvSourceRun: { en: 'Replayed from', 'zh-CN': '重放来源' },
   runKvResumedBy: { en: 'Resumed by', 'zh-CN': '已被续跑' },
   runKvResumability: { en: 'Resumability', 'zh-CN': '续跑状态' },
@@ -238,6 +249,48 @@ export const COPY = {
   libCopyEdit: { en: 'Copy request', 'zh-CN': '复制修改提示' },
   libDeleteTitle: { en: 'Delete workflow', 'zh-CN': '删除工作流' },
   libDeleteConfirmBtn: { en: 'Delete', 'zh-CN': '确认删除' },
+  libQuickRunAria: { en: 'Quick run standalone', 'zh-CN': '一键独立运行' },
+  libSaveAsPreset: { en: 'Save as preset', 'zh-CN': '存为预设' },
+
+  // Quick presets
+  presetsSectionTitle: { en: 'Quick Presets', 'zh-CN': '快捷预设' },
+  presetsNewButton: { en: 'New preset', 'zh-CN': '新建预设' },
+  presetsNewTitle: { en: 'New Preset', 'zh-CN': '新建快捷预设' },
+  presetsNeedWorkflowHint: {
+    en: 'Save or import a workflow definition before creating presets.',
+    'zh-CN': '请先导入或保存工作流定义，再创建快捷预设。',
+  },
+  presetsTabConfig: { en: 'Configuration', 'zh-CN': '预设配置' },
+  presetsTabRuns: { en: 'Runs', 'zh-CN': '运行记录' },
+  presetsFieldName: { en: 'Preset name', 'zh-CN': '预设名称' },
+  presetsFieldNamePlaceholder: { en: 'e.g. Deploy staging API', 'zh-CN': '例如：发布测试环境 API' },
+  presetsFieldDesc: { en: 'Description (optional)', 'zh-CN': '备注（可选）' },
+  presetsFieldDescPlaceholder: { en: 'Short note about what this preset runs', 'zh-CN': '简要说明该预设的用途' },
+  presetsFieldWorkflow: { en: 'Workflow', 'zh-CN': '关联工作流' },
+  presetsFieldWorkflowPlaceholder: { en: 'Select a saved workflow…', 'zh-CN': '选择已保存的工作流…' },
+  presetsFieldConfirm: { en: 'Confirm before running', 'zh-CN': '运行前二次确认' },
+  presetsFieldConfirmHint: {
+    en: 'Prompt for confirmation before launching (recommended for production or destructive scripts on mobile).',
+    'zh-CN': '点击运行前弹出确认框，防止在手机端误触高危脚本。',
+  },
+  presetsBadgeConfirm: { en: 'Confirm', 'zh-CN': '需确认' },
+  presetsBadgeUnhealthy: { en: 'Needs attention', 'zh-CN': '配置异常' },
+  presetsBadgeLocal: { en: 'local', 'zh-CN': '本机' },
+  presetsNeverRun: { en: 'Never run', 'zh-CN': '尚未运行' },
+  presetsNoRuns: { en: 'No runs launched from this preset yet.', 'zh-CN': '该预设暂无运行记录。' },
+  presetsRunNow: { en: 'Run now', 'zh-CN': '立即运行' },
+  presetsDeleteTitle: { en: 'Delete preset', 'zh-CN': '删除快捷预设' },
+  presetsDeleteConfirmBtn: { en: 'Delete preset', 'zh-CN': '确认删除' },
+  presetsRunConfirmTitle: { en: 'Run preset?', 'zh-CN': '确认运行预设？' },
+  presetsRunConfirmBtn: { en: 'Run preset', 'zh-CN': '确认运行' },
+  presetsNameRequired: { en: 'Preset name is required.', 'zh-CN': '请输入预设名称。' },
+  presetsWorkflowRequired: { en: 'Select a workflow definition first.', 'zh-CN': '请先选择关联的工作流定义。' },
+  presetsListInvalid: { en: 'Invalid workflow presets payload', 'zh-CN': '快捷预设列表返回格式无效' },
+  presetsSaveInvalid: { en: 'Invalid preset save response payload', 'zh-CN': '快捷预设保存返回格式无效' },
+  presetsArgsObjectOnly: {
+    en: 'Preset arguments must be a JSON object ({ ... }).',
+    'zh-CN': '快捷预设参数必须是 JSON 对象（{ ... }）。',
+  },
 
   // Run detail drawer
   runDrawerMode: { en: 'Mode', 'zh-CN': '模式' },
@@ -345,7 +398,49 @@ export function replayMetaText(
 }
 
 export function replayAcceptedNotice(newRunId: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
-  return zh(locale) ? `已启动重放任务 ${newRunId}` : `Replay started (${newRunId})`
+  return zh(locale) ? `已启动断点重放 ${newRunId}` : `Checkpoint replay started (${newRunId})`
+}
+
+export function rerunAcceptedNotice(newRunId: string | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  if (newRunId) return zh(locale) ? `已发起全新重跑 ${newRunId}` : `Fresh re-run started (${newRunId})`
+  return zh(locale) ? '已发起全新重跑' : 'Fresh re-run started'
+}
+
+export function presetSavedNotice(name: string, created: boolean, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  if (zh(locale)) return created ? `已创建快捷预设「${name}」` : `已更新快捷预设「${name}」`
+  return created ? `Created preset "${name}"` : `Updated preset "${name}"`
+}
+
+export function presetDeletedNotice(name: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  return zh(locale) ? `已删除快捷预设「${name}」` : `Deleted preset "${name}"`
+}
+
+export function presetDeleteConfirmDesc(name: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  return zh(locale)
+    ? `确定删除快捷预设“${name}”吗？关联的工作流脚本与历史运行记录不会受影响。`
+    : `Delete preset "${name}"? The linked workflow definition and run history will remain intact.`
+}
+
+export function presetRunConfirmDesc(
+  name: string,
+  workflowName: string,
+  nodeId: string | undefined,
+  cwd: string | undefined,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  const target = [nodeId ?? 'local', cwd].filter((v): v is string => v !== undefined && v !== '').join(' · ')
+  return zh(locale)
+    ? `确定运行快捷预设“${name}”（${workflowName}，目标：${target}）吗？`
+    : `Launch preset "${name}" (${workflowName} on ${target})?`
+}
+
+export function presetRunStartedNotice(
+  name: string,
+  runId: string | undefined,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  const suffix = runId !== undefined ? ` (${runId})` : ''
+  return zh(locale) ? `已启动预设「${name}」${suffix}` : `Started preset "${name}"${suffix}`
 }
 
 export function resumeInitiatedNotice(newRunId: string | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {

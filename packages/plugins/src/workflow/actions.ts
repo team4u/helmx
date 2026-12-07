@@ -4,7 +4,7 @@
  * - 运行观测与控制：runs / inspect / abort / run / steer / resume_failed
  */
 import { HelmxError, type HelmxPluginContext, type JsonSchema, type PluginActionCliPositionalSpec } from '@helmx/protocol'
-import type { WorkflowRunStatus, WorkflowRunSummary, WorkflowSkillRef } from '../contracts.js'
+import type { WorkflowPresetSaveRequest, WorkflowRunStatus, WorkflowRunSummary, WorkflowSkillRef } from '../contracts.js'
 import { WORKFLOW_SKILL_SOURCE_SCHEMA, type WorkflowService } from './runs/index.js'
 import { steerBackgroundSubagent } from './steer.js'
 import { switchWorkflowModel, type SwitchModelActionOutput } from './switch-model.js'
@@ -234,6 +234,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       properties: {
         conversationId: { type: 'integer', minimum: 1, description: 'Filter by conversation' },
         savedName: { type: 'string', minLength: 1, description: 'Filter by saved workflow name' },
+        presetId: { type: 'string', minLength: 1, description: 'Filter by workflow preset ID' },
         standalone: { type: 'boolean', description: 'Filter standalone runs (mutually exclusive with conversationId)' },
         status: {
           type: 'string',
@@ -252,9 +253,10 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
     cli: { command: ['workflows', 'runs'], description: 'List workflow run records' },
     async handler(input, context) {
-      const { conversationId, savedName, standalone, status, limit } = input as {
+      const { conversationId, savedName, presetId, standalone, status, limit } = input as {
         conversationId?: number
         savedName?: string
+        presetId?: string
         standalone?: boolean
         status?: WorkflowRunStatus
         limit?: number
@@ -279,6 +281,9 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       }
       if (savedName !== undefined) {
         runs = runs.filter((r) => r.savedName === savedName)
+      }
+      if (presetId !== undefined) {
+        runs = runs.filter((r) => r.presetId === presetId)
       }
       if (status !== undefined) {
         runs = runs.filter((r) => r.status === status)
@@ -335,15 +340,25 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Saved workflow name (exactly one of name / script / scriptPath / skill)' },
+        name: { type: 'string', description: 'Saved workflow name (mutually exclusive with script / scriptPath / skill / preset / rerunFromRunId / resumeFromRunId)' },
         script: { type: 'string', description: 'Orchestration script source (inline)' },
         scriptPath: {
           type: 'string',
           description: 'Script file path on target node (relative paths resolve against conversation or standalone cwd; read via EnvFabric)',
         },
         skill: WORKFLOW_SKILL_SOURCE_SCHEMA,
-        label: { type: 'string', minLength: 1, description: 'Optional display label for this run (overrides meta.name / skillId/path / scriptPath basename)' },
-        args: { description: 'Arbitrary JSON args passed to the script as-is' },
+        preset: {
+          type: 'string',
+          minLength: 1,
+          description: 'Saved workflow preset ID to launch with its stored workflow, target (nodeId/cwd/profileId), and default args',
+        },
+        rerunFromRunId: {
+          type: 'string',
+          minLength: 1,
+          description: 'Existing DSL workflow runId to launch a fresh re-run from (copies source, target, and unredacted args without reusing prior ledger)',
+        },
+        label: { type: 'string', minLength: 1, description: 'Optional display label for this run (overrides meta.name / preset.name / skillId/path / scriptPath basename)' },
+        args: { description: 'Arbitrary JSON args passed to the script (shallow-merged onto preset args when preset is specified)' },
         resumeFromRunId: { type: 'string', description: 'Existing runId to resume either a DSL workflow run from its last checkpoint or a failed/aborted background subagent run' },
         conversationId: { type: 'integer', minimum: 1, description: 'Target conversation (omit for standalone run; CLI uses --current; mutually exclusive with nodeId/cwd/profileId)' },
         nodeId: { type: 'string', description: 'Target node ID for standalone runs (defaults to local; mutually exclusive with conversationId)' },
@@ -364,7 +379,11 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       description: 'Start a workflow run (standalone by default; pass --current or --conversation-id to attach a conversation)',
       positional: [{ field: 'name', readFileInto: 'script' }],
       timeoutMs: 0,
-      defaultCwd: { field: 'cwd', nodeIdField: 'nodeId', unlessFields: ['conversationId', 'resumeFromRunId'] },
+      defaultCwd: {
+        field: 'cwd',
+        nodeIdField: 'nodeId',
+        unlessFields: ['conversationId', 'resumeFromRunId', 'rerunFromRunId', 'preset'],
+      },
       jsonFileFields: ['args'],
       resultExtract: { path: ['run', 'result'], requiresFlag: 'wait' },
     },
@@ -411,6 +430,117 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         return { run: terminal }
       }
       return { run: started }
+    },
+  })
+
+  ctx.action({
+    id: 'preset_list',
+    description: 'List saved workflow launch presets with O(1) lastRun summary and live health status',
+    exposeToPrompt: false,
+    idempotent: true,
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    outputSchema: {
+      type: 'object',
+      properties: { presets: { type: 'array', items: { type: 'object' } } },
+      required: ['presets'],
+      additionalProperties: false,
+    },
+    cli: {
+      command: ['workflows', 'presets'],
+      description: 'List saved workflow launch presets',
+    },
+    async handler() {
+      return { presets: workflows.listPresets() }
+    },
+  })
+
+  ctx.action({
+    id: 'preset_save',
+    description:
+      'Create or update a saved workflow launch preset (supports cloning target and unredacted args from an existing run via fromRunId)',
+    exposeToPrompt: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', minLength: 1, description: 'Optional stable preset ID (auto-generated when omitted)' },
+        name: { type: 'string', minLength: 1, description: 'Human-readable preset display name' },
+        description: { type: 'string', description: 'Optional short description' },
+        workflowName: { type: 'string', minLength: 1, description: 'Saved workflow definition name (inferred when fromRunId is provided)' },
+        nodeId: { type: 'string', minLength: 1, description: 'Target node ID (defaults to local)' },
+        cwd: { type: 'string', minLength: 1, description: 'Absolute working directory on target node' },
+        profileId: { type: 'string', minLength: 1, description: 'Optional profile ID for agent nodes' },
+        args: { type: 'object', description: 'Default JSON object arguments passed to the workflow' },
+        confirmBeforeRun: { type: 'boolean', description: 'Require explicit confirmation dialog before launching in Web UI' },
+        overwrite: { type: 'boolean', description: 'Allow updating an existing preset with the same ID' },
+        fromRunId: {
+          type: 'string',
+          minLength: 1,
+          description: 'Clone workflowName, target, and unredacted args from an existing workflow run',
+        },
+      },
+      required: ['name'],
+      additionalProperties: false,
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        created: { type: 'boolean' },
+        preset: { type: 'object' },
+      },
+      required: ['created', 'preset'],
+      additionalProperties: false,
+    },
+    cli: {
+      command: ['workflows', 'preset-save'],
+      description: 'Save a workflow launch preset (or clone from an existing run via --from-run-id)',
+      jsonFileFields: ['args'],
+    },
+    async handler(input) {
+      const a = input as Record<string, unknown>
+      const req: WorkflowPresetSaveRequest = {
+        name: String(a['name']),
+        ...(a['id'] !== undefined ? { id: String(a['id']) } : {}),
+        ...(a['description'] !== undefined ? { description: String(a['description']) } : {}),
+        ...(a['workflowName'] !== undefined ? { workflowName: String(a['workflowName']) } : {}),
+        ...(a['nodeId'] !== undefined ? { nodeId: String(a['nodeId']) } : {}),
+        ...(a['cwd'] !== undefined ? { cwd: String(a['cwd']) } : {}),
+        ...(a['profileId'] !== undefined ? { profileId: String(a['profileId']) } : {}),
+        ...(a['args'] !== undefined ? { args: a['args'] as Record<string, unknown> } : {}),
+        ...(a['confirmBeforeRun'] !== undefined ? { confirmBeforeRun: a['confirmBeforeRun'] === true } : {}),
+        ...(a['overwrite'] !== undefined ? { overwrite: a['overwrite'] === true } : {}),
+        ...(a['fromRunId'] !== undefined ? { fromRunId: String(a['fromRunId']) } : {}),
+      }
+      return workflows.savePreset(req)
+    },
+  })
+
+  ctx.action({
+    id: 'preset_delete',
+    description: 'Delete a saved workflow launch preset (historical run records and workflow definitions are unaffected)',
+    exposeToPrompt: false,
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string', minLength: 1, description: 'Preset ID to delete' } },
+      required: ['id'],
+      additionalProperties: false,
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        deleted: { type: 'boolean', const: true },
+        id: { type: 'string' },
+      },
+      required: ['deleted', 'id'],
+      additionalProperties: false,
+    },
+    cli: {
+      command: ['workflows', 'preset-delete'],
+      description: 'Delete a saved workflow launch preset',
+      positional: [{ field: 'id', required: true }],
+    },
+    async handler(input) {
+      const { id } = input as { id: string }
+      return workflows.deletePreset(id)
     },
   })
 
