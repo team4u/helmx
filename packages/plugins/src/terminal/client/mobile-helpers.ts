@@ -429,6 +429,8 @@ export interface TouchScrollOptions {
   onPanEnd?: () => void
   /** Optional viewport pan consumer called before wheel scroll; returns unconsumed deltaY. */
   onVerticalPanDelta?: (deltaY: number) => number
+  /** Optional mobile pan bus so explicit reset-to-cursor actions (e.g. Scroll to bottom) halt in-flight flick momentum. */
+  panBus?: MobileStagePanBus
 }
 
 export type TouchInertiaScrollOptions = TouchScrollOptions
@@ -536,6 +538,7 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     onPanStart,
     onPanEnd,
     onVerticalPanDelta,
+    panBus,
   } = options
   const copyFn = options.copyImpl ?? copyTextPreservingFocus
   let startX = 0
@@ -771,16 +774,22 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     pixelRemainder -= wholePx
     const deltaPixelMode = typeof WheelEvent.DOM_DELTA_PIXEL === 'number' ? WheelEvent.DOM_DELTA_PIXEL : 0
     runSynthetic(() => {
-      target.dispatchEvent(
-        new WheelEvent('wheel', {
-          deltaY: -wholePx,
-          deltaMode: deltaPixelMode,
-          bubbles: true,
-          cancelable: true,
-          clientX,
-          clientY,
-        }),
-      )
+      const wheelEvent = new WheelEvent('wheel', {
+        deltaY: -wholePx,
+        deltaMode: deltaPixelMode,
+        bubbles: true,
+        cancelable: true,
+        clientX,
+        clientY,
+      })
+      // @xterm/xterm@6.0's VS Code StandardWheelEvent reads legacy `wheelDeltaY` (120 units = 50px)
+      // before `deltaY` on Chromium/WebKit; synthetic `new WheelEvent` leaves `wheelDeltaY === 0`,
+      // so set `wheelDeltaY = wholePx * 2.4` for exact 1:1 finger-to-pixel scrolling on all engines.
+      Object.defineProperty(wheelEvent, 'wheelDeltaY', {
+        value: wholePx * 2.4,
+        configurable: true,
+      })
+      target.dispatchEvent(wheelEvent)
     })
   }
 
@@ -1045,7 +1054,18 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
   container.addEventListener('touchend', onTouchEnd, { passive: false })
   container.addEventListener('touchcancel', onTouchCancel, { passive: true })
 
+  const unsubPanReset = panBus
+    ? panBus.subscribeResetToCursor((mode) => {
+        if (mode === 'always') {
+          carryMomentumVelocity = 0
+          carryMomentumAt = 0
+          stopMomentum()
+        }
+      })
+    : null
+
   return () => {
+    unsubPanReset?.()
     carryMomentumVelocity = 0
     carryMomentumAt = 0
     stopMomentum()

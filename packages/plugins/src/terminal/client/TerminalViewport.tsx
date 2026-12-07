@@ -1426,6 +1426,7 @@ export function TerminalViewport({
       onPanStart: () => panController.onPanStart(),
       onPanEnd: () => panController.onPanEnd(),
       onVerticalPanDelta: (dy) => panController.consumeVerticalDelta(dy),
+      panBus: mobilePanBus,
     })
 
     let runtimeDisposed = false
