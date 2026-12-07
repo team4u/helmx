@@ -153,12 +153,25 @@ describe('omnibox-modal', () => {
     assert.ok(viewAllBtn !== null, 'truncated section should render View all button')
     assert.ok(viewAllBtn.textContent?.includes('View all 8'))
 
-    // Tab cycles All -> Pages & Settings without leaving input
+    // Tab cycles All -> Tabs -> Conversations -> Pages & Settings without leaving input
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    })
+    const tabsTab = document.querySelector<HTMLElement>('[data-omnibox-scope="tabs"][data-state="active"], [data-omnibox-scope="tabs"].is-active')
+    assert.ok(tabsTab !== null, 'first Tab should switch active scope to tabs')
+    assert.ok(document.activeElement === input, 'focus must stay on the search input after Tab')
+
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    })
+    const convTab = document.querySelector<HTMLElement>('[data-omnibox-scope="conversations"][data-state="active"], [data-omnibox-scope="conversations"].is-active')
+    assert.ok(convTab !== null, 'second Tab should switch active scope to conversations')
+
     await act(async () => {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
     })
     const activeTab = document.querySelector<HTMLElement>('[data-omnibox-scope="pages"][data-state="active"], [data-omnibox-scope="pages"].is-active')
-    assert.ok(activeTab !== null, 'Tab should switch active scope to pages')
+    assert.ok(activeTab !== null, 'third Tab should switch active scope to pages')
     assert.ok(document.activeElement === input, 'focus must stay on the search input after Tab')
     assert.equal(
       getRows().filter((row) => row.textContent?.includes('Skill Alpha')).length,
@@ -166,7 +179,13 @@ describe('omnibox-modal', () => {
       'dedicated Pages scope should display all 8 matched skills',
     )
 
-    // Shift+Tab cycles back to All
+    // Shift+Tab cycles backwards Pages -> Conversations -> Tabs -> All
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }))
+    })
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }))
+    })
     await act(async () => {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }))
     })
@@ -1302,6 +1321,134 @@ describe('omnibox-modal', () => {
       assert.equal(breadcrumbStyle.textOverflow, 'ellipsis')
     } finally {
       style.remove()
+    }
+  })
+
+  test('keyboard tabs workflow: empty-state MRU Enter bounce (even from split focus), Alt+W batch close with neighbor clamp & dirty-guard dismiss, and specific closed tab reopen', { timeout: 60_000 }, async () => {
+    const store = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      conversations: [
+        makeConversation(1, { title: 'Alpha thread' }),
+        makeConversation(2, { title: 'Beta thread' }),
+        makeConversation(3, { title: 'Gamma thread' }),
+      ],
+      profiles: [{ id: 'coder', name: 'Coder' }],
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      rightTarget: { kind: 'conversation', conversationId: 3 },
+      focusedPanel: 'split',
+    })
+    // Open c/2 and overview so we have multiple primary tabs: [c/1, c/2, overview] with active = overview, prev MRU = c/2
+    store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
+    store.actions.openTarget({ kind: 'overview' })
+    // Close c/1 then reopen? No, close c/3? Open c/3 then close c/3 and c/1? Let's open c/3, close it so it lands in recentlyClosed, keep [c/1, c/2, overview] open.
+    store.actions.openTarget({ kind: 'conversation', conversationId: 3 })
+    store.actions.closeWorkspaceTab('c/3')
+    store.actions.openTarget({ kind: 'overview' })
+    store.actions.setFocusedPanel('split')
+
+    let closeCount = 0
+    await act(async () => {
+      root.render(
+        <HostStoreProviders value={store}>
+          <OmniboxModal onClose={() => { closeCount += 1 }} searchDebounceMs={20} />
+        </HostStoreProviders>,
+      )
+    })
+    await settle()
+
+    const input = getInput()
+    // 1) In `all` empty state, row 0 is the previous MRU open tab (`c/2`), NOT current `overview`.
+    const initialRows = getRows()
+    assert.equal(initialRows[0]?.getAttribute('data-workspace-tab-key'), 'c/2')
+
+    // Pressing Enter activates primary workspace tab `c/2` directly (does NOT hijack right split pane even though focusedPanel === 'split'!)
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    assert.equal(closeCount, 1)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
+
+    // Re-open modal and switch to `tabs` scope via Tab
+    closeCount = 0
+    await act(async () => {
+      root.render(
+        <HostStoreProviders value={store}>
+          <OmniboxModal onClose={() => { closeCount += 1 }} searchDebounceMs={20} />
+        </HostStoreProviders>,
+      )
+    })
+    await settle()
+    const input2 = getInput()
+    await act(async () => {
+      input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    })
+    const tabRows = getRows()
+    // 3 open tabs + 1 recently closed tab (`c/3`)
+    assert.equal(tabRows.some((r) => r.getAttribute('data-workspace-tab-key') === 'c/3'), true)
+
+    // Move down to row 1 (`overview`) and press macOS Option+W (`key: '∑', code: 'KeyW', altKey: true`)
+    await act(async () => {
+      input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    })
+    const secondKey = getRows()[1]?.getAttribute('data-workspace-tab-key')
+    assert.ok(secondKey !== null && secondKey !== 'c/2')
+    const optionW = new KeyboardEvent('keydown', {
+      key: '∑',
+      code: 'KeyW',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    await act(async () => {
+      input2.dispatchEvent(optionW)
+    })
+    assert.equal(optionW.defaultPrevented, true, 'Option+W must preventDefault to block ∑ input injection')
+    assert.equal(closeCount, 0, 'closing a clean tab via Alt+W must keep Omnibox open')
+    assert.equal(
+      store.getWorkspaceTabs().strip.tabs.some((t) => t.key === secondKey),
+      false,
+      'clean open tab should be closed in place',
+    )
+    // Selection stays clamped at row 1 (neighbor) instead of jumping back to row 0!
+    assert.equal(getRows()[1]?.getAttribute('aria-selected'), 'true')
+
+    // Clicking a specific `Recently closed` row (`c/3`) reopens it pinned and closes Omnibox
+    const closedRow = getRows().find((r) => r.getAttribute('data-omnibox-id') === 'closed-tab:c/3')
+    assert.ok(closedRow !== undefined, 'recently closed tab row should be rendered in tabs scope')
+    await act(async () => {
+      closedRow.click()
+    })
+    assert.equal(closeCount, 1)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
+
+    // Dirty-tab close guard veto auto-dismisses Omnibox so its ConfirmDialog renders unobstructed
+    closeCount = 0
+    await act(async () => {
+      root.render(null)
+    })
+    store.actions.openTarget({ kind: 'overview' })
+    store.registerWorkspaceTabCloseGuard('c/3', async () => false)
+    store.setWorkspaceTabDynamicMeta('c/3', { dirty: true })
+    try {
+      await act(async () => {
+        root.render(
+          <HostStoreProviders value={store}>
+            <OmniboxModal onClose={() => { closeCount += 1 }} searchDebounceMs={20} />
+          </HostStoreProviders>,
+        )
+      })
+      await settle()
+      const input3 = getInput()
+      // Row 0 in `all` empty state is background MRU tab `c/3` (which has a veto close guard)
+      assert.equal(getRows()[0]?.getAttribute('data-workspace-tab-key'), 'c/3')
+      await act(async () => {
+        input3.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', altKey: true, bubbles: true }))
+      })
+      await settle(20)
+      assert.equal(closeCount, 1, 'vetoed dirty-tab close guard must auto-dismiss Omnibox')
+      assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/3')
+    } finally {
+      store.registerWorkspaceTabCloseGuard('c/3', null)
     }
   })
 })

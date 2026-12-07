@@ -134,6 +134,8 @@ interface MakeDomainCtxOptions {
   quietNotifyEnabled?: boolean
   workbenchOpen?: boolean
   rightOpen?: boolean
+  workspaceTabs?: OmniboxDomainBuildContext['workspaceTabs']
+  primaryTarget?: ResolvedTarget
 }
 
 function makeDomainCtx(opts: MakeDomainCtxOptions = {}): OmniboxDomainBuildContext {
@@ -177,6 +179,8 @@ function makeDomainCtx(opts: MakeDomainCtxOptions = {}): OmniboxDomainBuildConte
     pluginConfigCatalog: opts.pluginConfigCatalog ?? [],
     groupedUi,
     scopedPluginCommands: opts.scopedPluginCommands ?? groupedUi.commands,
+    ...(opts.workspaceTabs !== undefined ? { workspaceTabs: opts.workspaceTabs } : {}),
+    ...(opts.primaryTarget !== undefined ? { primaryTarget: opts.primaryTarget } : {}),
     locale,
     t,
     setWorkbenchOpen: () => {},
@@ -237,11 +241,13 @@ describe('omnibox-model', () => {
   })
 
   test('scope cycling and 6-layer Escape action (including clear-context-only) cover all states', { timeout: 60_000 }, () => {
-    assert.equal(resolveNextOmniboxScope('all', 1), 'pages')
+    assert.equal(resolveNextOmniboxScope('all', 1), 'tabs')
+    assert.equal(resolveNextOmniboxScope('tabs', 1), 'conversations')
+    assert.equal(resolveNextOmniboxScope('conversations', 1), 'pages')
     assert.equal(resolveNextOmniboxScope('pages', 1), 'commands')
-    assert.equal(resolveNextOmniboxScope('commands', 1), 'conversations')
-    assert.equal(resolveNextOmniboxScope('conversations', 1), 'all')
-    assert.equal(resolveNextOmniboxScope('all', -1), 'conversations')
+    assert.equal(resolveNextOmniboxScope('commands', 1), 'all')
+    assert.equal(resolveNextOmniboxScope('all', -1), 'commands')
+    assert.equal(resolveNextOmniboxScope('commands', -1), 'pages')
 
     assert.equal(
       resolveOmniboxEscapeAction({ isComposing: true, hasPreview: true, query: 'x', contextOnly: true, scope: 'pages' }),
@@ -1514,5 +1520,278 @@ describe('omnibox-model', () => {
       'en',
     )
     assert.deepEqual(filteredHits, [])
+  })
+
+  test('workspace tabs integration: empty-state MRU bounce, semantic tab groups, 0ms multi-doc dedup, bounded open-tab boost, and status filtering', { timeout: 60_000 }, () => {
+    const notesPlugin: PluginSummary = {
+      id: 'builtin:notes',
+      name: { en: 'Notes', 'zh-CN': '笔记' },
+      version: '1.0.0',
+      enabled: true,
+      hooks: [],
+      actions: [],
+      tools: [],
+    }
+    const notesScreenSpec = {
+      id: 'library',
+      label: { en: 'Notes', 'zh-CN': '笔记' },
+      icon: 'file-text',
+      workspaceTabs: {
+        keyParams: ['note'],
+        requiredKeyParams: ['note'],
+        titleParam: 'note',
+        itemIcon: 'file-text',
+      },
+    }
+    const convs = [
+      makeConv(10, { title: 'Deploy checklist' }),
+      makeConv(11, { title: 'Deploy retro' }),
+      makeConv(12, { title: 'Archived deploy', updatedAt: 999_999 }),
+    ]
+    const openKeyNoteA = 'screen:builtin:notes/library?note=docs%2Fdeploy-guide.md'
+    const openKeyNoteB = 'screen:builtin:notes/library?note=docs%2Froadmap.md'
+    const closedKeyConv12 = 'c/12'
+
+    const workspaceTabs = {
+      strip: {
+        activeKey: 'c/10',
+        mru: ['c/10', openKeyNoteA, 'c/11', openKeyNoteB, 'settings:models'],
+        tabs: [
+          { key: 'c/10', label: 'Deploy checklist', icon: 'message-square' as const, preview: false, fixed: false },
+          {
+            key: openKeyNoteA,
+            label: 'deploy-guide.md',
+            icon: 'file-text' as const,
+            preview: false,
+            fixed: false,
+            dirty: true,
+          },
+          {
+            key: 'c/11',
+            label: 'Deploy retro',
+            icon: 'message-square' as const,
+            preview: false,
+            fixed: false,
+            statusTone: 'blocked' as const,
+            statusLabel: 'Awaiting approval',
+          },
+          { key: openKeyNoteB, label: 'roadmap.md', icon: 'file-text' as const, preview: true, fixed: false },
+          { key: 'settings:models', label: 'Models', icon: 'cpu' as const, preview: true, fixed: false },
+        ],
+      },
+      targetByKey: {
+        'c/10': { kind: 'conversation' as const, conversationId: 10 },
+        [openKeyNoteA]: {
+          kind: 'screen' as const,
+          pluginId: 'builtin:notes',
+          screenId: 'library',
+          params: { note: 'docs/deploy-guide.md' },
+        },
+        'c/11': { kind: 'conversation' as const, conversationId: 11 },
+        [openKeyNoteB]: {
+          kind: 'screen' as const,
+          pluginId: 'builtin:notes',
+          screenId: 'library',
+          params: { note: 'docs/roadmap.md' },
+        },
+        'settings:models': { kind: 'models' as const },
+      },
+      persistedLabels: {},
+      conversationBaselines: {},
+      suppressedAutoPinKeys: [],
+      recentlyClosed: [
+        {
+          key: closedKeyConv12,
+          label: 'Archived deploy',
+          target: { kind: 'conversation' as const, conversationId: 12 },
+          closedAt: 1000,
+        },
+      ],
+    }
+
+    const catalog = collectOmniboxDomainCatalog(
+      makeDomainCtx({
+        activeTarget: { kind: 'conversation', conversationId: 10 },
+        primaryTarget: { kind: 'conversation', conversationId: 10 },
+        conversations: convs,
+        plugins: [notesPlugin],
+        groupedUi: { screens: [{ pluginId: 'builtin:notes', spec: notesScreenSpec }] },
+        workspaceTabs,
+      }),
+    )
+
+    // 1) All empty state: row 0 is previous MRU background tab (active c/10 excluded), capped at 4, deduped from `recent`
+    const allEmpty = buildOmniboxView({
+      query: '',
+      scope: 'all',
+      activeSurface: catalog.activeSurfaceSpec.surface,
+      activeSurfaceSpec: catalog.activeSurfaceSpec,
+      openTabItems: catalog.openTabItems,
+      closedTabItems: catalog.closedTabItems,
+      tabGroups: catalog.tabGroups,
+      contextItems: catalog.contextItems,
+      recentConversationItems: catalog.recentConversationItems,
+      pageItems: catalog.pageItems,
+      commandItems: catalog.commandItems,
+      conversationItems: catalog.conversationItems,
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+    })
+    assert.equal(allEmpty.sections[0]?.key, 'open-tabs')
+    assert.equal(allEmpty.sections[0]?.items[0]?.workspaceTabKey, openKeyNoteA)
+    assert.equal(allEmpty.sections[0]?.items.some((i) => i.workspaceTabKey === 'c/10'), false)
+    assert.equal(allEmpty.sections[0]?.viewAllScope, 'tabs')
+    assert.equal(allEmpty.scopeCounts.tabs, 5)
+    assert.equal(allEmpty.scopeCounts.all, allEmpty.rows.length)
+    // Open tab `c/11` shown in `open-tabs` must NOT repeat inside `recent`
+    const recentSection = allEmpty.sections.find((s) => s.key === 'recent')
+    assert.equal(recentSection?.items.some((i) => i.workspaceTabKey === 'c/11'), false)
+
+    // 2) Tabs empty state: 5 open tabs across 3 semantic groups -> grouped MRU sections + deduplicated subtitles + Recently closed
+    const tabsEmpty = buildOmniboxView({
+      query: '',
+      scope: 'tabs',
+      activeSurface: catalog.activeSurfaceSpec.surface,
+      activeSurfaceSpec: catalog.activeSurfaceSpec,
+      openTabItems: catalog.openTabItems,
+      closedTabItems: catalog.closedTabItems,
+      tabGroups: catalog.tabGroups,
+      contextItems: catalog.contextItems,
+      recentConversationItems: catalog.recentConversationItems,
+      pageItems: catalog.pageItems,
+      commandItems: catalog.commandItems,
+      conversationItems: catalog.conversationItems,
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+    })
+    const openSections = tabsEmpty.sections.filter((s) => s.key === 'open-tabs')
+    assert.equal(openSections.length, 3, '5 tabs across Conversations, Notes, and Settings must group into 3 sections')
+    assert.equal(openSections[0]?.sectionId, 'open-tabs:conversations')
+    const notesGroupSec = openSections.find((s) => s.sectionId === 'open-tabs:screen:builtin:notes/library')
+    assert.ok(notesGroupSec !== undefined)
+    assert.equal(notesGroupSec.directoryAction?.target.kind, 'screen')
+    // Deduplicated subtitle omits redundant "Notes · " prefix inside the Notes group
+    assert.equal(notesGroupSec.items[0]?.subtitle, 'docs')
+    const closedSec = tabsEmpty.sections.find((s) => s.key === 'closed-tabs')
+    assert.equal(closedSec?.items.length, 1)
+    assert.deepEqual(closedSec?.items[0]?.intent, {
+      type: 'reopen-closed-tab',
+      tabKey: 'c/12',
+      splitTarget: { kind: 'conversation', conversationId: 12 },
+    })
+
+    // 3) 0ms multi-doc dedup against async plugin hits (passes `screens` so sibling closed doc is NOT suppressed!)
+    const asyncNoteHits = buildAsyncPluginResourceItems(
+      [
+        {
+          id: 'notes:deploy-guide',
+          pluginId: 'builtin:notes',
+          itemId: 'docs/deploy-guide.md',
+          title: 'deploy-guide.md',
+          target: 'screen:builtin:notes/library?note=docs%2Fdeploy-guide.md',
+          score: 95,
+        },
+        {
+          id: 'notes:deploy-legacy',
+          pluginId: 'builtin:notes',
+          itemId: 'docs/deploy-legacy.md',
+          title: 'deploy-legacy.md',
+          target: 'screen:builtin:notes/library?note=docs%2Fdeploy-legacy.md',
+          score: 90,
+        },
+      ],
+      convs,
+      [notesPlugin],
+      'en',
+      [{ pluginId: 'builtin:notes', spec: notesScreenSpec }],
+    )
+    assert.equal(asyncNoteHits.length, 2)
+    assert.equal(asyncNoteHits[0]?.workspaceTabKey, openKeyNoteA)
+    assert.notEqual(asyncNoteHits[1]?.workspaceTabKey, openKeyNoteA)
+    const asyncMessages = buildAsyncMessageItems(
+      [{ conversationId: 10, entryId: 501, title: 'Deploy checklist', snippet: 'run deploy script' }],
+      convs,
+      tEn,
+      10,
+    )
+    const searchAll = buildOmniboxView({
+      query: 'deploy',
+      scope: 'all',
+      activeSurface: catalog.activeSurfaceSpec.surface,
+      activeSurfaceSpec: catalog.activeSurfaceSpec,
+      openTabItems: catalog.openTabItems,
+      closedTabItems: catalog.closedTabItems,
+      tabGroups: catalog.tabGroups,
+      contextItems: catalog.contextItems,
+      recentConversationItems: catalog.recentConversationItems,
+      pageItems: catalog.pageItems,
+      commandItems: catalog.commandItems,
+      conversationItems: catalog.conversationItems,
+      asyncPluginItems: asyncNoteHits,
+      asyncMessageItems: asyncMessages,
+    })
+    // Open note `deploy-guide.md` appears once in 0ms `open-tabs` and is deduplicated from async `resources`
+    const guideMatches = searchAll.rows.filter((r) => r.title === 'deploy-guide.md')
+    assert.equal(guideMatches.length, 1)
+    assert.equal(guideMatches[0]?.isAsync, undefined)
+    // Closed sibling note `deploy-legacy.md` is NOT falsely deduplicated and appears in `resources`
+    assert.ok(searchAll.rows.some((r) => r.title === 'deploy-legacy.md' && r.isAsync === true))
+    // FTS5 message hit inside open conversation #10 is preserved!
+    assert.ok(searchAll.rows.some((r) => r.id === 'msg:10:501'))
+    // Base Notes screen page item is NOT falsely marked Open when only child doc tabs are open
+    const baseNotesPage = catalog.pageItems.find((i) => i.id === 'view:builtin:notes/library')
+    assert.equal(baseNotesPage?.workspaceTabKey, undefined)
+
+    // 4) Status keyword filtering inside `tabs` scope (`unsaved` / `blocked`)
+    const dirtyFilter = buildOmniboxView({
+      query: 'unsaved',
+      scope: 'tabs',
+      openTabItems: catalog.openTabItems,
+      closedTabItems: catalog.closedTabItems,
+      tabGroups: catalog.tabGroups,
+      contextItems: [],
+      recentConversationItems: [],
+      pageItems: [],
+      commandItems: [],
+      conversationItems: [],
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+    })
+    assert.deepEqual(dirtyFilter.rows.map((r) => r.workspaceTabKey), [openKeyNoteA])
+
+    const blockedFilter = buildOmniboxView({
+      query: '待审批',
+      scope: 'tabs',
+      openTabItems: catalog.openTabItems,
+      closedTabItems: catalog.closedTabItems,
+      tabGroups: catalog.tabGroups,
+      contextItems: [],
+      recentConversationItems: [],
+      pageItems: [],
+      commandItems: [],
+      conversationItems: [],
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+    })
+    assert.deepEqual(blockedFilter.rows.map((r) => r.workspaceTabKey), ['c/11'])
+
+    // 5) Open-tab boost promotes open conversation over newer closed conversation of same tier
+    const convSearch = buildOmniboxView({
+      query: 'deploy',
+      scope: 'conversations',
+      openTabItems: catalog.openTabItems,
+      closedTabItems: catalog.closedTabItems,
+      contextItems: [],
+      recentConversationItems: [],
+      pageItems: [],
+      commandItems: [],
+      conversationItems: catalog.conversationItems,
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+    })
+    // Both #10 and #11 start with 'deploy' (Tier 1) and are open; closed #12 only contains 'deploy' (Tier 2).
+    assert.equal(convSearch.rows[0]?.conv?.id, 10)
+    assert.equal(convSearch.rows[1]?.conv?.id, 11)
+    assert.equal(convSearch.rows[2]?.conv?.id, 12)
   })
 })

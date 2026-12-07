@@ -32,7 +32,8 @@ import type {
   ThemePreference,
 } from '../lib/types.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
-import type { OmniboxItem, OmniboxItemAffinity, OmniboxSectionOrderKey } from './types.js'
+import type { WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
+import type { OmniboxItem, OmniboxItemAffinity, OmniboxSectionOrderKey, OmniboxTabGroupBucket } from './types.js'
 
 export type { OmniboxItemAffinity }
 
@@ -76,8 +77,10 @@ export interface OmniboxDomainBuildContext {
   pluginConfigCatalog: ReadonlyArray<PluginConfigCatalogEntry>
   groupedUi: GroupedUiSpecs
   scopedPluginCommands: ReadonlyArray<QualifiedCommand>
+  workspaceTabs?: WorkspaceTabsControllerState
   openWorkspaceTabKeys?: ReadonlySet<string>
   reopenableWorkspaceTab?: { key: string; label: string } | null
+  primaryTarget?: ResolvedTarget
   locale: HelmxLocale
   t: WebMessageTranslator
   setWorkbenchOpen: (open: boolean) => void
@@ -95,6 +98,12 @@ export interface OmniboxDomainBuildContext {
 
 export interface OmniboxDomainModule {
   readonly id: string
+  /** Synchronous 0ms open workspace tab items owned by this domain. */
+  buildOpenTabItems?: (ctx: OmniboxDomainBuildContext) => OmniboxItem[]
+  /** Synchronous 0ms recently closed workspace tab items owned by this domain. */
+  buildClosedTabItems?: (ctx: OmniboxDomainBuildContext) => OmniboxItem[]
+  /** Synchronous 0ms semantic tab groups (shared with mobile `<TabSwitcherDialog>`). */
+  buildTabGroups?: (ctx: OmniboxDomainBuildContext) => OmniboxTabGroupBucket[]
   /** Synchronous 0ms page and settings items owned by this domain. */
   buildPageItems?: (ctx: OmniboxDomainBuildContext) => OmniboxItem[]
   /** Synchronous 0ms command items owned by this domain. */

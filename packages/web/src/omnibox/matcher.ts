@@ -22,6 +22,14 @@ const MAX_FALLBACK_HIGHLIGHT_MATCHES_PER_TOKEN = 32
 /** Bounded context-affinity score bonuses applied ONLY within non-exact tiers (never overpower Tier 0 Top Hit). */
 export const OMNIBOX_PRIMARY_AFFINITY_BONUS = 60
 export const OMNIBOX_DOMAIN_AFFINITY_BONUS = 30
+/** Bounded open-tab working-set bonus applied ONLY within non-exact tiers (never overpower Tier 0 or higher match tiers). */
+export const OMNIBOX_OPEN_TAB_BONUS_MAX = 45
+export const OMNIBOX_OPEN_TAB_BONUS_MIN = 25
+
+export function computeOpenTabBonus(mruRank: number | undefined): number {
+  if (mruRank === undefined || mruRank < 0) return 0
+  return Math.max(OMNIBOX_OPEN_TAB_BONUS_MIN, OMNIBOX_OPEN_TAB_BONUS_MAX - mruRank * 2)
+}
 
 export type OmniboxAffinityLevel = OmniboxContextMatch | 'none'
 
@@ -497,6 +505,7 @@ function scoreConversationItem(
   parsed: ParsedOmniboxQuery,
   frecencyBonus: number,
   affinityBonus: number,
+  openTabBonus: number,
 ): OmniboxMatchResult | null {
   const conv = item.conv
   if (!conv) return null
@@ -514,7 +523,7 @@ function scoreConversationItem(
 
   if (parsed.tokens.length === 0) {
     return {
-      score: 500 + frecencyBonus + affinityBonus,
+      score: 500 + frecencyBonus + affinityBonus + openTabBonus,
       tier: 2,
       isExactTopHit: false,
       titleHighlights: [],
@@ -562,7 +571,7 @@ function scoreConversationItem(
   const titleSpans = findQueryTokenRanges(item.title, parsed.searchText)
   if (titleLower.startsWith(parsed.searchLower)) {
     return {
-      score: 900 + frecencyBonus + affinityBonus,
+      score: 900 + frecencyBonus + affinityBonus + openTabBonus,
       tier: 1,
       isExactTopHit: false,
       titleHighlights: titleSpans,
@@ -571,7 +580,7 @@ function scoreConversationItem(
 
   if (parsed.tokens.every((tok) => titleLower.includes(tok))) {
     return {
-      score: 760 + frecencyBonus + affinityBonus,
+      score: 760 + frecencyBonus + affinityBonus + openTabBonus,
       tier: 2,
       isExactTopHit: false,
       titleHighlights: titleSpans,
@@ -579,7 +588,7 @@ function scoreConversationItem(
   }
 
   return {
-    score: 620 + frecencyBonus + affinityBonus,
+    score: 620 + frecencyBonus + affinityBonus + openTabBonus,
     tier: 2,
     isExactTopHit: false,
     titleHighlights: titleSpans,
@@ -591,19 +600,28 @@ export function scoreOmniboxItem(
   parsed: ParsedOmniboxQuery,
   frecencyBonus = 0,
   affinityBonus = 0,
+  openTabBonus = 0,
 ): OmniboxMatchResult | null {
   if (item.kind === 'conversation' && item.conv !== undefined) {
-    return scoreConversationItem(item, parsed, frecencyBonus, affinityBonus)
+    return scoreConversationItem(item, parsed, frecencyBonus, affinityBonus, openTabBonus)
   }
 
   if (parsed.exactConversationId !== null) {
+    if (item.kind === 'tab' && item.conv?.id === parsed.exactConversationId) {
+      return {
+        score: 1000,
+        tier: 0,
+        isExactTopHit: true,
+        titleHighlights: [],
+      }
+    }
     return null
   }
 
   const { searchText, searchLower, tokens } = parsed
   if (tokens.length === 0) {
     return {
-      score: 500 + frecencyBonus + affinityBonus,
+      score: 500 + frecencyBonus + affinityBonus + openTabBonus,
       tier: 2,
       isExactTopHit: false,
       titleHighlights: [],
@@ -618,7 +636,7 @@ export function scoreOmniboxItem(
   const matchedModelName = findMatchedProviderModel(item, tokens)
 
   // Tier 0: Exact canonical token (e.g. '/plan', 'anthropic', 'coder', 'builtin:triggers') or exact primary title
-  // Intentionally omits affinityBonus so non-exact items can NEVER overpower a Tier 0 Top Hit.
+  // Intentionally omits bonuses so non-exact items can NEVER overpower a Tier 0 Top Hit.
   if (exactTokensLower.includes(searchLower)) {
     return {
       score: 1000,
@@ -642,7 +660,7 @@ export function scoreOmniboxItem(
   const displayLower = item.title.toLowerCase()
   if (displayLower.startsWith(searchLower)) {
     return {
-      score: 920 + frecencyBonus + affinityBonus,
+      score: 920 + frecencyBonus + affinityBonus + openTabBonus,
       tier: 1,
       isExactTopHit: false,
       titleHighlights: [{ start: 0, end: Math.min(item.title.length, searchText.length) }],
@@ -651,7 +669,7 @@ export function scoreOmniboxItem(
   }
   if (primaryLower.some((p) => p.startsWith(searchLower)) || exactTokensLower.some((e) => e.startsWith(searchLower))) {
     return {
-      score: 890 + frecencyBonus + affinityBonus,
+      score: 890 + frecencyBonus + affinityBonus + openTabBonus,
       tier: 1,
       isExactTopHit: false,
       titleHighlights: findQueryTokenRanges(item.title, searchText),
@@ -664,7 +682,7 @@ export function scoreOmniboxItem(
     const displayAcronym = matchWordInitialAcronym(item.title, searchLower)
     if (displayAcronym !== null) {
       return {
-        score: (displayAcronym.exact ? 875 : 845) + frecencyBonus + affinityBonus,
+        score: (displayAcronym.exact ? 875 : 845) + frecencyBonus + affinityBonus + openTabBonus,
         tier: 1,
         isExactTopHit: false,
         titleHighlights: displayAcronym.spans,
@@ -675,7 +693,7 @@ export function scoreOmniboxItem(
       const acronym = matchWordInitialAcronym(candidate, searchLower)
       if (acronym !== null) {
         return {
-          score: (acronym.exact ? 855 : 825) + frecencyBonus + affinityBonus,
+          score: (acronym.exact ? 855 : 825) + frecencyBonus + affinityBonus + openTabBonus,
           tier: 1,
           isExactTopHit: false,
           titleHighlights: findQueryTokenRanges(item.title, searchText),
@@ -713,7 +731,7 @@ export function scoreOmniboxItem(
     }
 
     return {
-      score: baseScore + frecencyBonus + affinityBonus,
+      score: baseScore + frecencyBonus + affinityBonus + openTabBonus,
       tier: 2,
       isExactTopHit: false,
       titleHighlights: findQueryTokenRanges(item.title, searchText),
@@ -726,7 +744,7 @@ export function scoreOmniboxItem(
     const displayFuzzy = matchFuzzySubsequence(item.title, searchLower)
     if (displayFuzzy !== null) {
       return {
-        score: displayFuzzy.score + frecencyBonus + affinityBonus,
+        score: displayFuzzy.score + frecencyBonus + affinityBonus + openTabBonus,
         tier: 3,
         isExactTopHit: false,
         titleHighlights: displayFuzzy.spans,
@@ -737,7 +755,7 @@ export function scoreOmniboxItem(
       const fuzzy = matchFuzzySubsequence(candidate, searchLower)
       if (fuzzy !== null) {
         return {
-          score: Math.max(400, fuzzy.score - 20) + frecencyBonus + affinityBonus,
+          score: Math.max(400, fuzzy.score - 20) + frecencyBonus + affinityBonus + openTabBonus,
           tier: 3,
           isExactTopHit: false,
           titleHighlights: [],

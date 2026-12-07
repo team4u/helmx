@@ -56,6 +56,7 @@ export function useOmniboxSelection(
     implicitAnchorId: canCaptureAnchor && rows.length > 0 ? rows[0]!.id : null,
   }))
 
+  const lastResolvedIdxRef = useRef<number>(0)
   let userSelectedId = state.key === searchKey ? state.userSelectedId : null
   let implicitAnchorId = state.key === searchKey ? state.implicitAnchorId : null
 
@@ -63,11 +64,27 @@ export function useOmniboxSelection(
     const captured = canCaptureAnchor && rows.length > 0 ? rows[0]!.id : null
     userSelectedId = null
     implicitAnchorId = captured
+    lastResolvedIdxRef.current = 0
     setState({
       key: searchKey,
       userSelectedId: null,
       implicitAnchorId: captured,
     })
+  } else if (
+    userSelectedId !== null &&
+    rows.length > 0 &&
+    !rows.some((r) => r.id === userSelectedId)
+  ) {
+    // Clamp in-place row removals (e.g. closing an open tab with Alt+W) to the nearest neighbor
+    // instead of jumping back to index 0, so consecutive Alt+W closes flow smoothly.
+    const clampedIdx = Math.min(Math.max(0, lastResolvedIdxRef.current), rows.length - 1)
+    const neighborId = rows[clampedIdx]!.id
+    userSelectedId = neighborId
+    setState((prev) => ({
+      key: searchKey,
+      userSelectedId: neighborId,
+      implicitAnchorId: prev.key === searchKey ? prev.implicitAnchorId : null,
+    }))
   } else if (
     userSelectedId === null &&
     canCaptureAnchor &&
@@ -93,6 +110,9 @@ export function useOmniboxSelection(
     () => resolveSelectedIndex(rows, effectiveSelectedId),
     [rows, effectiveSelectedId],
   )
+  if (selectedIdx >= 0) {
+    lastResolvedIdxRef.current = selectedIdx
+  }
 
   const rowIndexById = useMemo(() => {
     const map = new Map<string, number>()

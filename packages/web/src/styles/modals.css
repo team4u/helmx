@@ -177,6 +177,18 @@
   max-width: 100%;
 }
 
+.omnibox-tab-preview {
+  font-style: italic;
+}
+
+.omnibox-tab-dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
 .omnibox-breadcrumb {
   font-size: 11.5px;
   color: var(--fg-muted);
@@ -203,7 +215,8 @@
   flex-shrink: 0;
 }
 
-.omnibox-secondary-btn {
+.omnibox-secondary-btn,
+.omnibox-close-tab-btn {
   opacity: 0;
   pointer-events: none;
   flex-shrink: 0;
@@ -211,20 +224,24 @@
 }
 
 .omnibox-row.nav-item-active .omnibox-secondary-btn,
-.omnibox-row:focus-within .omnibox-secondary-btn {
+.omnibox-row:focus-within .omnibox-secondary-btn,
+.omnibox-row.nav-item-active .omnibox-close-tab-btn,
+.omnibox-row:focus-within .omnibox-close-tab-btn {
   opacity: 1;
   pointer-events: auto;
 }
 
 @media (hover: hover) {
-  .omnibox-row:hover .omnibox-secondary-btn {
+  .omnibox-row:hover .omnibox-secondary-btn,
+  .omnibox-row:hover .omnibox-close-tab-btn {
     opacity: 1;
     pointer-events: auto;
   }
 }
 
 @media (hover: none) {
-  .omnibox-secondary-btn {
+  .omnibox-secondary-btn,
+  .omnibox-close-tab-btn {
     opacity: 1;
     pointer-events: auto;
   }
@@ -262,6 +279,25 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.omnibox-section-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.omnibox-section-icon {
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
+.omnibox-section-count {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--fg-muted);
+  opacity: 0.85;
 }
 
 .omnibox-view-all-btn,

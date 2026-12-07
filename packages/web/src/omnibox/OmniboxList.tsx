@@ -1,6 +1,7 @@
 import React from 'react'
-import { Button } from '@helmx/ui'
+import { Button, HelmxIcon } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import type { ResolvedTarget } from '../lib/types.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { omniboxGroupLabelKey } from './omnibox-labels.js'
 import { OmniboxRow } from './OmniboxRow.js'
@@ -17,6 +18,8 @@ export interface OmniboxListProps {
   background: ConversationBackgroundIndex
   t: WebMessageTranslator
   onExecute: (item: OmniboxItem, options?: { forceSplit?: boolean; secondary?: boolean }) => void
+  onCloseTab?: (tabKey: string) => void
+  onOpenDirectory?: (target: ResolvedTarget) => void
   onHover: (rowId: string, clientX: number, clientY: number, fromMove: boolean) => void
   onJumpScope: (scope: DedicatedOmniboxScope) => void
   onEnableContextOnly?: () => void
@@ -33,6 +36,8 @@ export function OmniboxList({
   background,
   t,
   onExecute,
+  onCloseTab,
+  onOpenDirectory,
   onHover,
   onJumpScope,
   onEnableContextOnly,
@@ -45,16 +50,26 @@ export function OmniboxList({
         const prevZone = sectionIdx > 0 ? sections[sectionIdx - 1]?.zone : undefined
         const showAsyncDivider = section.zone === 'async' && prevZone !== undefined && prevZone !== 'async'
         const sectionHeading = section.title ?? t(omniboxGroupLabelKey(section.key))
+        const sectionReactKey = section.sectionId ?? section.key
 
         return (
-          <React.Fragment key={section.key}>
+          <React.Fragment key={sectionReactKey}>
             {showAsyncDivider && <div className="omnibox-zone-divider" role="presentation" />}
             <div
               className="palette-group-header omnibox-section-head"
               role="presentation"
               data-omnibox-section={section.key}
+              data-omnibox-section-id={section.sectionId}
             >
-              <span>{sectionHeading}</span>
+              <span className="omnibox-section-heading">
+                {section.icon !== undefined && (
+                  <HelmxIcon name={section.icon} size={12} className="omnibox-section-icon" />
+                )}
+                <span>{sectionHeading}</span>
+                {section.count !== undefined && (
+                  <span className="omnibox-section-count tabular-nums">{section.count}</span>
+                )}
+              </span>
               {section.filterToSurfaceAction !== undefined && onEnableContextOnly !== undefined && (
                 <Button
                   type="button"
@@ -65,6 +80,18 @@ export function OmniboxList({
                   onClick={onEnableContextOnly}
                 >
                   {section.filterToSurfaceAction.label}
+                </Button>
+              )}
+              {section.directoryAction !== undefined && onOpenDirectory !== undefined && (
+                <Button
+                  type="button"
+                  variant="inline"
+                  size="xs"
+                  className="omnibox-view-all-btn"
+                  data-omnibox-directory-btn="true"
+                  onClick={() => onOpenDirectory(section.directoryAction!.target)}
+                >
+                  {section.directoryAction.label}
                 </Button>
               )}
               {section.viewAllScope !== undefined && (
@@ -94,6 +121,7 @@ export function OmniboxList({
                   background={background}
                   t={t}
                   onExecute={onExecute}
+                  onCloseTab={onCloseTab}
                   onHover={onHover}
                 />
               )

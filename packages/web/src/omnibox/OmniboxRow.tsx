@@ -1,5 +1,5 @@
 import { Fragment, type MouseEvent } from 'react'
-import { Badge, Button, HelmxIcon, Kbd } from '@helmx/ui'
+import { Badge, Button, HelmxIcon, IconButton, Kbd, StatusLight } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { hasConversationStatusLight } from '../shell/background-activity-model.js'
@@ -34,6 +34,7 @@ export interface OmniboxRowProps {
   background: ConversationBackgroundIndex
   t: WebMessageTranslator
   onExecute: (item: OmniboxItem, options?: { forceSplit?: boolean; secondary?: boolean }) => void
+  onCloseTab?: (tabKey: string) => void
   onHover: (rowId: string, clientX: number, clientY: number, fromMove: boolean) => void
 }
 
@@ -47,17 +48,28 @@ export function OmniboxRow({
   background,
   t,
   onExecute,
+  onCloseTab,
   onHover,
 }: OmniboxRowProps) {
-  const isNavigable = item.intent.type === 'navigate'
+  const isNavigable =
+    item.intent.type === 'navigate' ||
+    item.intent.type === 'activate-tab' ||
+    item.intent.type === 'reopen-closed-tab'
   const hasSubtitle = item.subtitle !== undefined && item.subtitle !== ''
   const hasBreadcrumb = item.breadcrumb !== undefined && item.breadcrumb.length > 0
   const isMessage = item.kind === 'message'
-  const leadingIcon = item.conv !== undefined || isMessage ? 'message-square' : (item.icon ?? 'arrow-right')
+  const leadingIcon =
+    item.icon ?? (item.conv !== undefined || isMessage ? 'message-square' : 'arrow-right')
   const convBackground = item.conv !== undefined ? background.get(item.conv.id) : undefined
   const hasConvStatusLight =
     item.conv !== undefined &&
     hasConversationStatusLight({ conv: item.conv, background: convBackground })
+  const hasTabStatusLight = !hasConvStatusLight && item.workspaceTabStatusTone !== undefined
+  const hasTabDirtyDot = !hasConvStatusLight && !hasTabStatusLight && item.workspaceTabDirty === true
+  const canCloseTab =
+    item.workspaceTabClosable === true &&
+    item.workspaceTabKey !== undefined &&
+    onCloseTab !== undefined
 
   const rowTitle =
     isNavigable && item.secondaryAction !== undefined
@@ -86,6 +98,13 @@ export function OmniboxRow({
     onExecute(item, { forceSplit, secondary: true })
   }
 
+  const handleCloseTabClick = (e: MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation()
+    if (item.workspaceTabKey !== undefined) {
+      onCloseTab?.(item.workspaceTabKey)
+    }
+  }
+
   return (
     <div
       id={optionId}
@@ -95,6 +114,7 @@ export function OmniboxRow({
       data-idx={idx}
       data-omnibox-id={item.id}
       data-omnibox-kind={item.kind}
+      data-workspace-tab-key={item.workspaceTabKey}
       title={rowTitle}
       className={`nav-item omnibox-row${hasSubtitle ? ' palette-hit-row omnibox-row-multiline' : ''}${isSelected ? ' nav-item-active' : ''}`}
       onClick={handlePrimaryClick}
@@ -105,7 +125,10 @@ export function OmniboxRow({
         <HelmxIcon name={leadingIcon} size={14} />
         <span className="palette-hit-content">
           <span className="omnibox-row-title-line">
-            <span className="nav-item-label" title={item.title}>
+            <span
+              className={`nav-item-label${item.workspaceTabPreview === true ? ' omnibox-tab-preview' : ''}`}
+              title={item.title}
+            >
               <HighlightedText segments={titleSegments} />
             </span>
             {hasBreadcrumb && (
@@ -123,8 +146,11 @@ export function OmniboxRow({
       {(item.statusBadge !== undefined ||
         item.metaText !== undefined ||
         hasConvStatusLight ||
+        hasTabStatusLight ||
+        hasTabDirtyDot ||
         item.shortcut !== undefined ||
-        item.secondaryAction !== undefined) && (
+        item.secondaryAction !== undefined ||
+        canCloseTab) && (
         <span className="nav-item-meta omnibox-row-meta">
           {item.statusBadge !== undefined && (
             <Badge tone={item.statusBadge.tone ?? 'neutral'}>{item.statusBadge.label}</Badge>
@@ -134,6 +160,17 @@ export function OmniboxRow({
           )}
           {hasConvStatusLight && item.conv !== undefined && (
             <ConversationStatusLight conv={item.conv} background={convBackground} />
+          )}
+          {hasTabStatusLight && item.workspaceTabStatusTone !== undefined && (
+            <StatusLight
+              tone={item.workspaceTabStatusTone}
+              size="sm"
+              decorative
+              title={item.workspaceTabStatusLabel}
+            />
+          )}
+          {hasTabDirtyDot && (
+            <span className="omnibox-tab-dirty-dot" aria-hidden="true" />
           )}
           {item.shortcut !== undefined && <Kbd desktopOnly>{item.shortcut}</Kbd>}
           {item.secondaryAction !== undefined && (
@@ -153,6 +190,18 @@ export function OmniboxRow({
             >
               {item.secondaryAction.label}
             </Button>
+          )}
+          {canCloseTab && (
+            <IconButton
+              icon="x"
+              size="xs"
+              variant="ghost"
+              className="omnibox-close-tab-btn"
+              data-omnibox-close-tab={item.workspaceTabKey}
+              label={t('modals.omnibox.closeTabAria', { label: item.title })}
+              title={`${t('shell.tabs.close')} (Alt+W)`}
+              onClick={handleCloseTabClick}
+            />
           )}
         </span>
       )}

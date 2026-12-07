@@ -276,4 +276,49 @@ describe('omnibox-selection', () => {
     assert.equal(latest?.selectedId, 'sync:beta')
     assert.equal(latest?.selectedIdx, 1)
   })
+
+  test('in-place row removal clamps selection to neighbor index instead of jumping back to 0', { timeout: 60_000 }, async () => {
+    let latest: OmniboxSelection | undefined
+
+    function Harness({ rows }: { rows: OmniboxItem[] }) {
+      const sel = useOmniboxSelection(rows, { query: '', scope: 'tabs' })
+      latest = sel
+      return (
+        <div ref={sel.listRef}>
+          {rows.map((row, idx) => (
+            <div key={row.id} data-idx={idx}>
+              {row.title}
+            </div>
+          ))}
+        </div>
+      )
+    }
+
+    const initial = [makeRow('tab:1'), makeRow('tab:2'), makeRow('tab:3'), makeRow('tab:4')]
+    await act(async () => {
+      root.render(<Harness rows={initial} />)
+    })
+    await act(async () => {
+      latest?.moveSelection(1)
+    })
+    await act(async () => {
+      latest?.moveSelection(1)
+    })
+    assert.equal(latest?.selectedIdx, 2)
+    assert.equal(latest?.selectedId, 'tab:3')
+
+    // Remove row 2 (`tab:3`) -> clamps to new row 2 (`tab:4`), not row 0!
+    await act(async () => {
+      root.render(<Harness rows={[makeRow('tab:1'), makeRow('tab:2'), makeRow('tab:4')]} />)
+    })
+    assert.equal(latest?.selectedIdx, 2)
+    assert.equal(latest?.selectedId, 'tab:4')
+
+    // Remove last row 2 (`tab:4`) -> clamps to new last row 1 (`tab:2`)!
+    await act(async () => {
+      root.render(<Harness rows={[makeRow('tab:1'), makeRow('tab:2')]} />)
+    })
+    assert.equal(latest?.selectedIdx, 1)
+    assert.equal(latest?.selectedId, 'tab:2')
+  })
 })

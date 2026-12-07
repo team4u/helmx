@@ -5,11 +5,13 @@ import { formatModShortcut } from '../shell/shortcuts-model.js'
 
 export interface OmniboxFooterProps {
   secondaryActionLabel?: string
+  canCloseTab?: boolean
   onOpenShortcuts: () => void
 }
 
 export function OmniboxFooter({
   secondaryActionLabel,
+  canCloseTab = false,
   onOpenShortcuts,
 }: OmniboxFooterProps): React.JSX.Element {
   const { t } = useWebLocale()
@@ -30,6 +32,12 @@ export function OmniboxFooter({
           <Kbd size="sm">{modEnterHint}</Kbd>
           <span>{t('modals.palette.footerSplit')}</span>
         </span>
+        {canCloseTab && (
+          <span className="palette-footer-hint">
+            <Kbd size="sm">Alt+W</Kbd>
+            <span>{t('modals.omnibox.footerCloseTab')}</span>
+          </span>
+        )}
         {secondaryActionLabel !== undefined && (
           <span className="palette-footer-hint">
             <Kbd size="sm">Alt+Enter</Kbd>

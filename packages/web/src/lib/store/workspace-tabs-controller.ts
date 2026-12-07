@@ -47,7 +47,7 @@ import {
   pinWorkspaceTab,
   reconcileWorkspaceTabsCatalog,
   rekeyPreCatalogScreenTabs,
-  reopenLastClosedWorkspaceTab,
+  reopenClosedWorkspaceTab,
   resolvePrimaryNewTopicProfileId,
   resolveWorkspaceTabGroup,
   resolveWorkspaceTabTarget,
@@ -1124,12 +1124,13 @@ export class StoreWorkspaceTabsController {
     this.closeCandidatesWithGuards(candidates, opts)
   }
 
-  reopenLastClosedTab = (): void => {
+  reopenClosedTab = (key?: string): void => {
     this.deps.runInBatch(() => {
       const catalog = this.buildCatalog()
-      const { state: next, reopened } = reopenLastClosedWorkspaceTab(
+      const { state: next, reopened } = reopenClosedWorkspaceTab(
         this.state,
         catalog,
+        key,
         this.dynamicMetaByKey,
       )
       if (reopened === null) return
@@ -1150,6 +1151,10 @@ export class StoreWorkspaceTabsController {
         this.pinTab(reopened.key)
       }
     })
+  }
+
+  reopenLastClosedTab = (): void => {
+    this.reopenClosedTab()
   }
 
   resetOnLogoutStorage(): void {

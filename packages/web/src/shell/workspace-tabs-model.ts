@@ -1995,10 +1995,15 @@ export function closeWorkspaceTabSet(
   )
 }
 
-/** Reopen the most recently closed persistable workspace tab as pinned. */
-export function reopenLastClosedWorkspaceTab(
+/**
+ * Reopen a closed persistable workspace tab as pinned (either a specific `key`,
+ * or the most recently closed eligible tab when `key` is omitted).
+ * Preserves all other still-valid `recentlyClosed` entries when reopening by key.
+ */
+export function reopenClosedWorkspaceTab(
   state: WorkspaceTabsControllerState,
   catalog: WorkspaceTabsCatalog,
+  key?: string,
   dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>,
 ): { state: WorkspaceTabsControllerState; reopened: ClosedWorkspaceTabEntry | null } {
   const openKeys = new Set(state.strip.tabs.map((t) => t.key))
@@ -2006,6 +2011,7 @@ export function reopenLastClosedWorkspaceTab(
   let foundIdx = -1
   for (let i = 0; i < state.recentlyClosed.length; i++) {
     const entry = state.recentlyClosed[i]!
+    if (key !== undefined && entry.key !== key) continue
     if (openKeys.has(entry.key)) continue
     if (isWorkspaceTabKeyPruned(entry.key, catalog)) continue
     reopened = entry
@@ -2015,14 +2021,16 @@ export function reopenLastClosedWorkspaceTab(
   if (reopened === null) {
     return { state, reopened: null }
   }
-  const remainingClosed = state.recentlyClosed
-    .slice(foundIdx + 1)
-    .filter(
-      (entry) =>
-        !openKeys.has(entry.key) &&
-        entry.key !== reopened!.key &&
-        !isWorkspaceTabKeyPruned(entry.key, catalog),
-    )
+  const sourceRemaining =
+    key !== undefined
+      ? state.recentlyClosed.filter((_, idx) => idx !== foundIdx)
+      : state.recentlyClosed.slice(foundIdx + 1)
+  const remainingClosed = sourceRemaining.filter(
+    (entry) =>
+      !openKeys.has(entry.key) &&
+      entry.key !== reopened!.key &&
+      !isWorkspaceTabKeyPruned(entry.key, catalog),
+  )
   const baseState: WorkspaceTabsControllerState = {
     ...state,
     persistedLabels:
@@ -2036,6 +2044,15 @@ export function reopenLastClosedWorkspaceTab(
     dynamicMetaByKey,
   })
   return { state: nextState, reopened }
+}
+
+/** Reopen the most recently closed persistable workspace tab as pinned. */
+export function reopenLastClosedWorkspaceTab(
+  state: WorkspaceTabsControllerState,
+  catalog: WorkspaceTabsCatalog,
+  dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>,
+): { state: WorkspaceTabsControllerState; reopened: ClosedWorkspaceTabEntry | null } {
+  return reopenClosedWorkspaceTab(state, catalog, undefined, dynamicMetaByKey)
 }
 
 /**

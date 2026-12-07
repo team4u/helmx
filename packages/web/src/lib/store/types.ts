@@ -161,6 +161,7 @@ export type HelmxStoreActions = Pick<
   | 'closeWorkspaceTabsToRight'
   | 'closeAllWorkspaceTabs'
   | 'closeWorkspaceTabGroup'
+  | 'reopenClosedWorkspaceTab'
   | 'reopenLastClosedWorkspaceTab'
   | 'setSidebarWorkingSet'
   | 'setFocusedPanel'

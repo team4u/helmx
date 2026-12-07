@@ -42,6 +42,7 @@ import {
   pinWorkspaceTab,
   reconcileWorkspaceTabsCatalog,
   rekeyPreCatalogScreenTabs,
+  reopenClosedWorkspaceTab,
   reopenLastClosedWorkspaceTab,
   replaceWorkspaceTab,
   resolveConversationTabStatus,
@@ -1647,6 +1648,13 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       screenId: 'library',
       params: { note: 'saved.md' },
     })
+
+    // Reopening a specific non-head closed tab preserves other valid `recentlyClosed` entries
+    const reopenedOlder = reopenClosedWorkspaceTab(state, catalog, 'c/10')
+    assert.equal(reopenedOlder.reopened?.key, 'c/10')
+    assert.equal(reopenedOlder.state.strip.activeKey, 'c/10')
+    assert.equal(reopenedOlder.state.recentlyClosed.some((entry) => entry.key === 'c/12'), true)
+    assert.equal(reopenedOlder.state.recentlyClosed.some((entry) => entry.key === 'c/10'), false)
 
     // Deleting c/12 or disabling builtin:notes prunes closed entries too
     const prunedCatalog = makeCatalog({

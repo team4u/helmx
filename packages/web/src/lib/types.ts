@@ -530,6 +530,7 @@ export interface HelmxStoreValue {
   closeWorkspaceTabsToRight(pivotKey: string, opts?: { force?: boolean }): void
   closeAllWorkspaceTabs(opts?: { force?: boolean }): void
   closeWorkspaceTabGroup(groupId: string, opts?: { force?: boolean }): void
+  reopenClosedWorkspaceTab(key: string): void
   reopenLastClosedWorkspaceTab(): void
   /** Publishes the sidebar working-set display order (root conversation ids) consumed by Alt+ArrowUp / ArrowDown. */
   setSidebarWorkingSet(ids: readonly number[]): void

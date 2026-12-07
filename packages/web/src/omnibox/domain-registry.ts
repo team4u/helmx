@@ -13,13 +13,15 @@ import { pluginsOmniboxModule } from '../plugins/omnibox-contributor.js'
 import { profilesOmniboxModule } from '../profiles/omnibox-contributor.js'
 import { shellOmniboxModule } from '../shell/omnibox-contributor.js'
 import { skillsOmniboxModule } from '../skills/omnibox-contributor.js'
+import type { ScreenSpec } from '@helmx/protocol/browser'
+import type { QualifiedUiSpec } from '../lib/types.js'
 import { targetToWorkspaceTabKey } from '../shell/workspace-tabs-model.js'
 import type {
   OmniboxActiveSurfaceSpec,
   OmniboxDomainBuildContext,
   OmniboxDomainModule,
 } from './domain-module.js'
-import type { OmniboxItem } from './types.js'
+import type { OmniboxItem, OmniboxTabGroupBucket } from './types.js'
 
 export const OMNIBOX_DOMAIN_MODULES: ReadonlyArray<OmniboxDomainModule> = [
   conversationOmniboxModule,
@@ -34,6 +36,9 @@ export const OMNIBOX_DOMAIN_MODULES: ReadonlyArray<OmniboxDomainModule> = [
 
 export interface CollectedOmniboxDomainCatalog {
   activeSurfaceSpec: OmniboxActiveSurfaceSpec
+  openTabItems: OmniboxItem[]
+  closedTabItems: OmniboxItem[]
+  tabGroups: OmniboxTabGroupBucket[]
   contextItems: OmniboxItem[]
   recentConversationItems: OmniboxItem[]
   pageItems: OmniboxItem[]
@@ -76,19 +81,54 @@ export function isDirectWorkspaceTabItem(item: OmniboxItem): boolean {
 
 function annotateOpenWorkspaceTabBadge(
   items: OmniboxItem[],
+  openTabByKey: ReadonlyMap<string, OmniboxItem>,
   openKeys: ReadonlySet<string> | undefined,
+  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
   openLabel: string,
+  currentLabel: string,
 ): OmniboxItem[] {
-  if (openKeys === undefined || openKeys.size === 0) return items
+  if (openTabByKey.size === 0 && (openKeys === undefined || openKeys.size === 0)) return items
   let changed = false
   const out = items.map((item) => {
-    if (item.statusBadge !== undefined || !isDirectWorkspaceTabItem(item)) return item
+    if (!isDirectWorkspaceTabItem(item)) return item
     if (item.intent.type !== 'navigate') return item
-    if (!openKeys.has(targetToWorkspaceTabKey(item.intent.target))) return item
+    const tabKey = targetToWorkspaceTabKey(item.intent.target, screens)
+    const openTab = openTabByKey.get(tabKey)
+    if (openTab !== undefined) {
+      changed = true
+      const statusBadge =
+        item.statusBadge ??
+        ({
+          label: openTab.workspaceTabActive === true ? currentLabel : openLabel,
+          tone: openTab.workspaceTabActive === true ? ('accent' as const) : ('neutral' as const),
+        })
+      return {
+        ...item,
+        statusBadge,
+        workspaceTabKey: tabKey,
+        ...(openTab.workspaceTabActive === true ? { workspaceTabActive: true } : {}),
+        ...(openTab.workspaceTabClosable === true ? { workspaceTabClosable: true } : {}),
+        ...(openTab.workspaceTabPreview === true ? { workspaceTabPreview: true } : {}),
+        ...(openTab.workspaceTabDirty === true ? { workspaceTabDirty: true } : {}),
+        ...(openTab.workspaceTabStatusTone !== undefined
+          ? { workspaceTabStatusTone: openTab.workspaceTabStatusTone }
+          : {}),
+        ...(openTab.workspaceTabStatusLabel !== undefined
+          ? { workspaceTabStatusLabel: openTab.workspaceTabStatusLabel }
+          : {}),
+        ...(openTab.workspaceTabMruRank !== undefined
+          ? { workspaceTabMruRank: openTab.workspaceTabMruRank }
+          : {}),
+      }
+    }
+    if (openKeys === undefined || !openKeys.has(tabKey)) return item
     changed = true
     return {
       ...item,
-      statusBadge: { label: openLabel, tone: 'neutral' as const },
+      workspaceTabKey: tabKey,
+      ...(item.statusBadge === undefined
+        ? { statusBadge: { label: openLabel, tone: 'neutral' as const } }
+        : {}),
     }
   })
   return changed ? out : items
@@ -102,6 +142,9 @@ export function collectOmniboxDomainCatalog(
   ctx: OmniboxDomainBuildContext,
   modules: ReadonlyArray<OmniboxDomainModule> = OMNIBOX_DOMAIN_MODULES,
 ): CollectedOmniboxDomainCatalog {
+  const openTabItems: OmniboxItem[] = []
+  const closedTabItems: OmniboxItem[] = []
+  const tabGroups: OmniboxTabGroupBucket[] = []
   const contextItems: OmniboxItem[] = []
   const recentConversationItems: OmniboxItem[] = []
   const pageItems: OmniboxItem[] = []
@@ -110,6 +153,15 @@ export function collectOmniboxDomainCatalog(
   let activeSurfaceSpec: OmniboxActiveSurfaceSpec | null = null
 
   for (const mod of modules) {
+    if (mod.buildOpenTabItems !== undefined) {
+      openTabItems.push(...mod.buildOpenTabItems(ctx))
+    }
+    if (mod.buildClosedTabItems !== undefined) {
+      closedTabItems.push(...mod.buildClosedTabItems(ctx))
+    }
+    if (mod.buildTabGroups !== undefined) {
+      tabGroups.push(...mod.buildTabGroups(ctx))
+    }
     if (mod.buildContextCommands !== undefined) {
       contextItems.push(...mod.buildContextCommands(ctx))
     }
@@ -130,18 +182,51 @@ export function collectOmniboxDomainCatalog(
     }
   }
 
+  const openTabByKey = new Map<string, OmniboxItem>()
+  for (const tabItem of openTabItems) {
+    if (tabItem.workspaceTabKey !== undefined && !openTabByKey.has(tabItem.workspaceTabKey)) {
+      openTabByKey.set(tabItem.workspaceTabKey, tabItem)
+    }
+  }
+
   const openLabel = ctx.t('modals.omnibox.status.open')
+  const currentLabel = ctx.t('modals.omnibox.status.current')
   const openKeys = ctx.openWorkspaceTabKeys
+  const screens = ctx.groupedUi.screens
 
   return {
     activeSurfaceSpec: activeSurfaceSpec ?? {
       surface: ctx.activeSurface,
       label: ctx.activeSurface.kind,
     },
+    openTabItems,
+    closedTabItems,
+    tabGroups,
     contextItems,
-    recentConversationItems: annotateOpenWorkspaceTabBadge(recentConversationItems, openKeys, openLabel),
-    pageItems: annotateOpenWorkspaceTabBadge(pageItems, openKeys, openLabel),
+    recentConversationItems: annotateOpenWorkspaceTabBadge(
+      recentConversationItems,
+      openTabByKey,
+      openKeys,
+      screens,
+      openLabel,
+      currentLabel,
+    ),
+    pageItems: annotateOpenWorkspaceTabBadge(
+      pageItems,
+      openTabByKey,
+      openKeys,
+      screens,
+      openLabel,
+      currentLabel,
+    ),
     commandItems,
-    conversationItems: annotateOpenWorkspaceTabBadge(conversationItems, openKeys, openLabel),
+    conversationItems: annotateOpenWorkspaceTabBadge(
+      conversationItems,
+      openTabByKey,
+      openKeys,
+      screens,
+      openLabel,
+      currentLabel,
+    ),
   }
 }

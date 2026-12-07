@@ -4,6 +4,7 @@
  * OmniboxItem model carrying weighted search terms, context affinity metadata,
  * typed intents, optional secondary actions, and sync/async zone metadata.
  */
+import type { StatusLightTone } from '@helmx/ui'
 import type {
   CommandSpec,
   ConversationSummary,
@@ -12,11 +13,12 @@ import type {
 } from '@helmx/protocol/browser'
 import type { FocusedPanel, ResolvedTarget } from '../lib/types.js'
 
-export const OMNIBOX_SCOPES = ['all', 'pages', 'commands', 'conversations'] as const
+export const OMNIBOX_SCOPES = ['all', 'tabs', 'conversations', 'pages', 'commands'] as const
 export type OmniboxScope = (typeof OMNIBOX_SCOPES)[number]
 export type DedicatedOmniboxScope = Exclude<OmniboxScope, 'all'>
 
 export type OmniboxKind =
+  | 'tab'
   | 'page'
   | 'setting'
   | 'command'
@@ -26,6 +28,8 @@ export type OmniboxKind =
 
 export type OmniboxGroupKey =
   | 'top-hit'
+  | 'open-tabs'
+  | 'closed-tabs'
   | 'surface-context'
   | 'context'
   | 'recent'
@@ -63,6 +67,18 @@ export interface OmniboxItemAffinity {
 }
 
 export type OmniboxIntent =
+  | {
+      type: 'activate-tab'
+      tabKey: string
+      /** Optional target used ONLY when the user explicitly requests split (`Mod+Enter`). */
+      splitTarget?: ResolvedTarget
+    }
+  | {
+      type: 'reopen-closed-tab'
+      tabKey: string
+      /** Optional target used ONLY when the user explicitly requests split (`Mod+Enter`). */
+      splitTarget?: ResolvedTarget
+    }
   | {
       type: 'navigate'
       target: ResolvedTarget
@@ -172,10 +188,43 @@ export interface OmniboxItem {
   providerModels?: ReadonlyArray<OmniboxProviderModelHint>
   /** Optional primary/secondary swap under Pages scope or setting/config intent. */
   settingIntentSwap?: OmniboxSettingIntentSwap
+  /** Canonical workspace tab key when this item maps to an open/closed workspace tab. */
+  workspaceTabKey?: string
+  /** True when this item is the currently active primary workspace tab. */
+  workspaceTabActive?: boolean
+  /** True when this item corresponds to a currently open, non-fixed closable workspace tab (`Alt+W`). */
+  workspaceTabClosable?: boolean
+  /** True when the open workspace tab is in unpinned preview state. */
+  workspaceTabPreview?: boolean
+  /** True when the open workspace tab has unsaved local edits / draft. */
+  workspaceTabDirty?: boolean
+  /** Live status tone on non-conversation open workspace tabs (e.g. multi-doc `itemStatus`). */
+  workspaceTabStatusTone?: StatusLightTone
+  /** Accessible status label paired with `workspaceTabStatusTone`. */
+  workspaceTabStatusLabel?: string
+  /** MRU position across open workspace tabs (`0` = active, `1` = previous active, ...). */
+  workspaceTabMruRank?: number
+  /** Deduplicated subtitle used inside grouped `tabs` sections (omits redundant app prefix). */
+  groupedSubtitle?: string
+}
+
+export interface OmniboxTabGroupBucket {
+  id: string
+  label: string
+  icon?: string
+  itemKeys: ReadonlyArray<string>
+  directoryLabel?: string
+  directoryTarget?: ResolvedTarget
 }
 
 export interface OmniboxSection {
   key: OmniboxGroupKey
+  /** Optional unique React key override when multiple sections share the same `key` (e.g. grouped `tabs`). */
+  sectionId?: string
+  /** Optional Lucide icon shown before the section heading. */
+  icon?: string
+  /** Optional count rendered beside the section heading (e.g. semantic tab groups). */
+  count?: number
   zone: OmniboxZone
   items: OmniboxItem[]
   /** Full number of matched items before Top-K truncation in `all` scope. */
@@ -187,6 +236,11 @@ export interface OmniboxSection {
   /** Optional inline toggle button on the `surface-context` section header to activate Context Pill filtering. */
   filterToSurfaceAction?: {
     label: string
+  }
+  /** Optional trailing directory shortcut on multi-doc tab group headers. */
+  directoryAction?: {
+    label: string
+    target: ResolvedTarget
   }
 }
 
@@ -235,6 +289,15 @@ export function resolveIntentNavigation(
   activePanel: FocusedPanel,
   forceSplit: boolean,
 ): OmniboxNavigationDispatch | null {
+  if (intent.type === 'activate-tab' || intent.type === 'reopen-closed-tab') {
+    if (forceSplit && intent.splitTarget !== undefined) {
+      return {
+        target: intent.splitTarget,
+        split: true,
+      }
+    }
+    return null
+  }
   if (intent.type !== 'navigate') return null
   return {
     target: intent.target,

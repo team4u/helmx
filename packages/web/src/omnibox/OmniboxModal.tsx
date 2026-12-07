@@ -13,7 +13,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
 import { useConversations, useLocationTargets, usePlugins } from '../lib/store-context.js'
-import { formatModShortcut } from '../shell/shortcuts-model.js'
+import { formatModShortcut, isAltCloseTabKey } from '../shell/shortcuts-model.js'
 import { resolveNextOmniboxScope, resolveOmniboxEscapeAction } from './matcher.js'
 import { stripOmniboxPrefix } from './omnibox-labels.js'
 import { OmniboxFooter } from './OmniboxFooter.js'
@@ -35,11 +35,11 @@ export interface OmniboxModalProps {
 
 /**
  * Context-aware Global Omnibox ("Search Everywhere") modal:
- * - 4 static scope tabs (`All`, `Pages & Settings`, `Commands`, `Conversations`) cycled via `Tab` / `Shift+Tab`
+ * - 5 static scope tabs (`All`, `Tabs`, `Conversations`, `Pages & Settings`, `Commands`) cycled via `Tab` / `Shift+Tab`
  * - Removable Context Pill (`contextOnly`) to scope results to the active surface (suspended cleanly by `>` / `#`)
- * - 0ms domain-autonomous local catalog + 0ms SWR empty-state `/api/omnibox/suggest`
+ * - 0ms domain-autonomous local catalog (including all open/closed workspace tabs) + 0ms SWR empty-state `/api/omnibox/suggest`
  * - 200ms debounced `/api/omnibox/search` protected by First-Paint Anchor anti-race selection
- * - Single-entity dedup with `Alt+Enter` / trailing secondary action and `Cmd/Ctrl+Enter` split navigation
+ * - Single-entity dedup with `Alt+W` in-place tab close, `Alt+Enter` secondary action, and `Cmd/Ctrl+Enter` split navigation
  */
 export function OmniboxModal({
   onClose,
@@ -149,6 +149,7 @@ export function OmniboxModal({
 
   const remoteQuery = parsed.exactConversationId !== null ? '' : parsed.searchText
   const isSearchPending =
+    effectiveScope !== 'tabs' &&
     remoteQuery !== '' &&
     (search.isComposing || search.searching || !search.settledForCurrentSearch)
   const settledCurrentQuery = remoteQuery !== '' && search.settledForCurrentSearch
@@ -198,6 +199,15 @@ export function OmniboxModal({
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (search.composingRef.current || isImeComposing(e)) return
+    if (isAltCloseTabKey(e)) {
+      // Unconditionally suppress macOS Option+W (`∑`) character injection into the search box.
+      e.preventDefault()
+      const row = selectedIdx >= 0 ? rows[selectedIdx] : undefined
+      if (row?.workspaceTabClosable === true && row.workspaceTabKey !== undefined) {
+        catalog.closeWorkspaceTabFromOmnibox(row.workspaceTabKey)
+      }
+      return
+    }
     if (
       e.key === 'Backspace' &&
       !e.metaKey &&
@@ -304,7 +314,8 @@ export function OmniboxModal({
   const activeDescendantId =
     selectedRow !== undefined ? `${listboxId}-opt-${selectedIdx}` : undefined
   const contextSuspended = contextOnly && parsed.prefixMode !== null
-  const isBusy = search.searching || (isEmptyQuery && search.suggestLoading)
+  const isBusy =
+    effectiveScope !== 'tabs' && (search.searching || (isEmptyQuery && search.suggestLoading))
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
@@ -381,7 +392,7 @@ export function OmniboxModal({
               )}
 
               {rows.length === 0 && (
-                isSearchPending || (isEmptyQuery && search.suggestLoading) ? (
+                isSearchPending || (effectiveScope !== 'tabs' && isEmptyQuery && search.suggestLoading) ? (
                   <LoadingState
                     label={t('modals.palette.searchingHint')}
                     iconSize={13}
@@ -419,6 +430,8 @@ export function OmniboxModal({
                 background={catalog.background}
                 t={t}
                 onExecute={executeItem}
+                onCloseTab={catalog.closeWorkspaceTabFromOmnibox}
+                onOpenDirectory={catalog.openDirectoryTarget}
                 onHover={handleRowPointerHover}
                 onJumpScope={handleSelectScope}
                 onEnableContextOnly={handleEnableContextOnly}
@@ -427,6 +440,7 @@ export function OmniboxModal({
 
             <OmniboxFooter
               secondaryActionLabel={selectedRow?.secondaryAction?.label}
+              canCloseTab={selectedRow?.workspaceTabClosable === true}
               onOpenShortcuts={catalog.openShortcutsModal}
             />
           </DialogContent>

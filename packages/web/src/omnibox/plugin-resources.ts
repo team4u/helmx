@@ -9,8 +9,10 @@ import {
   type HelmxLocale,
   type OmniboxPluginHit,
   type PluginSummary,
+  type ScreenSpec,
 } from '@helmx/protocol/browser'
-import { resolveTargetString } from '../lib/types.js'
+import { resolveTargetString, type QualifiedUiSpec } from '../lib/types.js'
+import { targetToWorkspaceTabKey } from '../shell/workspace-tabs-model.js'
 import { dedupeStrings, extractLocalizedStrings, resolveOptionalLocalizedText } from './item-helpers.js'
 import type { DedicatedOmniboxScope, OmniboxItem, OmniboxKind } from './types.js'
 
@@ -19,6 +21,7 @@ export function buildAsyncPluginResourceItems(
   conversations: ReadonlyArray<ConversationSummary>,
   plugins: ReadonlyArray<PluginSummary>,
   locale: HelmxLocale,
+  screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
 ): OmniboxItem[] {
   const pluginById = new Map(plugins.map((p) => [p.id, p] as const))
   const out: OmniboxItem[] = []
@@ -48,6 +51,10 @@ export function buildAsyncPluginResourceItems(
 
     const kind: OmniboxKind = hit.kind ?? 'resource'
     const scope: DedicatedOmniboxScope = kind === 'command' ? 'commands' : 'pages'
+    const workspaceTabKey =
+      resolvedTarget.kind === 'screen' || resolvedTarget.kind === 'conversation'
+        ? targetToWorkspaceTabKey(resolvedTarget, screens)
+        : undefined
 
     out.push({
       id: `plugin-hit:${hit.id}`,
@@ -62,6 +69,7 @@ export function buildAsyncPluginResourceItems(
       isAsync: true,
       ...(typeof hit.score === 'number' && Number.isFinite(hit.score) ? { providerScore: hit.score } : {}),
       ...(hit.contextMatch !== undefined ? { contextMatch: hit.contextMatch } : {}),
+      ...(workspaceTabKey !== undefined ? { workspaceTabKey } : {}),
       affinity: {
         pluginId: hit.pluginId,
       },

@@ -201,10 +201,47 @@ export function buildAsyncMessageItems(
 }
 
 function buildWorkbenchCommandItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
-  const { activeConversation, groupedUi, plugins, locale, t } = ctx
-  if (activeConversation === undefined) return []
-
+  const { activeTarget, activePanel, activeConversation, activeSurface, groupedUi, plugins, locale, t } = ctx
   const items: OmniboxItem[] = []
+
+  // Keep `focus-composer` searchable in Commands without cluttering empty-state top rows
+  // (pressing Esc already returns focus to composer, and Mod+I focuses it directly).
+  if (activeTarget.kind === 'conversation' || activeTarget.kind === 'agent') {
+    items.push({
+      id: 'builtin:focus-composer',
+      kind: 'command',
+      scope: 'commands',
+      group: 'commands',
+      title: t('modals.palette.cmd.focusComposer'),
+      shortcut: formatModShortcut('I'),
+      icon: 'message-square',
+      emptyStateVisible: false,
+      affinity: {
+        surfaces: ['conversation', 'agent'],
+        ...(activeConversation !== undefined ? { conversationId: activeConversation.id } : {}),
+        ...(activeSurface.profileId !== undefined ? { profileId: activeSurface.profileId } : {}),
+      },
+      searchTerms: {
+        primary: dedupeStrings([t('modals.palette.cmd.focusComposer'), 'Focus message input', '聚焦对话框']),
+        aliases: ['focus', 'composer', 'input', 'chat', 'message', '聚焦', '输入', '对话框'],
+      },
+      intent: {
+        type: 'run',
+        skipCloseAutoFocus: true,
+        run: () => {
+          const detail: HelmxShortcutDetail = { action: 'focus-composer', panel: activePanel }
+          const dispatch = (): void => {
+            window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail }))
+          }
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(dispatch)
+          else setTimeout(dispatch, 0)
+        },
+      },
+    })
+  }
+
+  if (activeConversation === undefined) return items
+
   const pluginById = new Map(plugins.map((p) => [p.id, p] as const))
   const workbenchCrumb = t('modals.omnibox.crumb.workbench')
 
@@ -306,34 +343,6 @@ function buildConversationContextCommands(ctx: OmniboxDomainBuildContext): Omnib
       ...(activeConversation !== undefined ? { conversationId: activeConversation.id } : {}),
       ...(activeSurface.profileId !== undefined ? { profileId: activeSurface.profileId } : {}),
     }
-
-    list.push({
-      id: 'builtin:focus-composer',
-      kind: 'command',
-      scope: 'commands',
-      group: 'context',
-      title: t('modals.palette.cmd.focusComposer'),
-      shortcut: formatModShortcut('I'),
-      icon: 'message-square',
-      emptyStateVisible: true,
-      affinity: sharedAffinity,
-      searchTerms: {
-        primary: dedupeStrings([t('modals.palette.cmd.focusComposer'), 'Focus message input', '聚焦对话框']),
-        aliases: ['focus', 'composer', 'input', 'chat', 'message', '聚焦', '输入', '对话框'],
-      },
-      intent: {
-        type: 'run',
-        skipCloseAutoFocus: true,
-        run: () => {
-          const detail: HelmxShortcutDetail = { action: 'focus-composer', panel: activePanel }
-          const dispatch = (): void => {
-            window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail }))
-          }
-          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(dispatch)
-          else setTimeout(dispatch, 0)
-        },
-      },
-    })
 
     list.push({
       id: 'builtin:toggle-model-picker',

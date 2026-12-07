@@ -49,7 +49,7 @@ import {
   useWorkbenchState,
   useWorkspaceTabs,
 } from '../lib/store-context.js'
-import type { LocalePreference } from '../lib/types.js'
+import type { LocalePreference, ResolvedTarget } from '../lib/types.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import type { OmniboxActiveSurfaceSpec } from './domain-module.js'
 import { collectOmniboxDomainCatalog } from './domain-registry.js'
@@ -101,6 +101,8 @@ export interface OmniboxCatalog {
   setPreviewCmd: (next: OmniboxPreviewCommand | null) => void
   openShortcutsModal: () => void
   executeItem: (item: OmniboxItem, options?: ExecuteOmniboxItemOptions) => void
+  closeWorkspaceTabFromOmnibox: (tabKey: string) => void
+  openDirectoryTarget: (target: ResolvedTarget) => void
   handleCloseAutoFocus: (event: Event) => void
 }
 
@@ -138,6 +140,11 @@ export function useOmniboxCatalog({
   const [previewCmd, setPreviewCmd] = useState<OmniboxPreviewCommand | null>(null)
   const [frecencyEntries, setFrecencyEntries] = useState<FrecencyEntry[]>(() => loadFrecencyEntries())
   const skipCloseAutoFocusRef = useRef(false)
+  const pendingCloseTabKeyRef = useRef<string | null>(null)
+  const prevTabsSnapRef = useRef<{ activeKey: string; count: number }>({
+    activeKey: workspaceTabs.strip.activeKey,
+    count: workspaceTabs.strip.tabs.length,
+  })
 
   const background = backgroundSnapshot.byConversation
   useEffect(() => {
@@ -259,8 +266,10 @@ export function useOmniboxCatalog({
         pluginConfigCatalog,
         groupedUi,
         scopedPluginCommands,
+        workspaceTabs,
         openWorkspaceTabKeys,
         reopenableWorkspaceTab,
+        primaryTarget,
         locale,
         t,
         setWorkbenchOpen: actions.setWorkbenchOpen,
@@ -301,8 +310,10 @@ export function useOmniboxCatalog({
       pluginConfigCatalog,
       groupedUi,
       scopedPluginCommands,
+      workspaceTabs,
       openWorkspaceTabKeys,
       reopenableWorkspaceTab,
+      primaryTarget,
       locale,
       t,
       actions.setWorkbenchOpen,
@@ -325,13 +336,13 @@ export function useOmniboxCatalog({
   )
 
   const asyncPluginItems = useMemo(
-    () => buildAsyncPluginResourceItems(asyncPluginHits, conversations, plugins, locale),
-    [asyncPluginHits, conversations, plugins, locale],
+    () => buildAsyncPluginResourceItems(asyncPluginHits, conversations, plugins, locale, groupedUi.screens),
+    [asyncPluginHits, conversations, plugins, locale, groupedUi.screens],
   )
 
   const asyncSuggestItems = useMemo(
-    () => buildAsyncPluginResourceItems(asyncSuggestHits, conversations, plugins, locale),
-    [asyncSuggestHits, conversations, plugins, locale],
+    () => buildAsyncPluginResourceItems(asyncSuggestHits, conversations, plugins, locale, groupedUi.screens),
+    [asyncSuggestHits, conversations, plugins, locale, groupedUi.screens],
   )
 
   const formatMatchedModelSubtitle = useCallback(
@@ -360,6 +371,9 @@ export function useOmniboxCatalog({
         contextOnly,
         activeSurface,
         activeSurfaceSpec: domainCatalog.activeSurfaceSpec,
+        openTabItems: domainCatalog.openTabItems,
+        closedTabItems: domainCatalog.closedTabItems,
+        tabGroups: domainCatalog.tabGroups,
         contextItems: domainCatalog.contextItems,
         recentConversationItems: domainCatalog.recentConversationItems,
         pageItems: domainCatalog.pageItems,
@@ -448,6 +462,20 @@ export function useOmniboxCatalog({
         return
       }
 
+      if (intent.type === 'activate-tab') {
+        skipCloseAutoFocusRef.current = true
+        close()
+        actions.activateWorkspaceTab(intent.tabKey)
+        return
+      }
+
+      if (intent.type === 'reopen-closed-tab') {
+        skipCloseAutoFocusRef.current = true
+        close()
+        actions.reopenClosedWorkspaceTab(intent.tabKey)
+        return
+      }
+
       if (intent.type === 'run') {
         if (intent.skipCloseAutoFocus) {
           skipCloseAutoFocusRef.current = true
@@ -457,6 +485,55 @@ export function useOmniboxCatalog({
       }
     },
     [actions, activePanel, close],
+  )
+
+  // Dismiss Omnibox cleanly when a dirty-tab close guard vetoes and activates that tab
+  // so its `<ConfirmDialog>` renders unobstructed without two Radix Dialogs colliding.
+  useEffect(() => {
+    const activeKey = workspaceTabs.strip.activeKey
+    const tabCount = workspaceTabs.strip.tabs.length
+    const prev = prevTabsSnapRef.current
+    prevTabsSnapRef.current = { activeKey, count: tabCount }
+    const pendingKey = pendingCloseTabKeyRef.current
+    if (pendingKey === null) return
+    if (pendingKey === activeKey) {
+      pendingCloseTabKeyRef.current = null
+      close()
+      return
+    }
+    const activeTab = workspaceTabs.strip.tabs.find((tab) => tab.key === activeKey)
+    if (prev.activeKey !== activeKey && prev.count === tabCount && activeTab?.dirty === true) {
+      pendingCloseTabKeyRef.current = null
+      close()
+      return
+    }
+    if (!workspaceTabs.strip.tabs.some((tab) => tab.key === pendingKey)) {
+      pendingCloseTabKeyRef.current = null
+    }
+  }, [workspaceTabs.strip.activeKey, workspaceTabs.strip.tabs, close])
+
+  const closeWorkspaceTabFromOmnibox = useCallback(
+    (tabKey: string) => {
+      const targetTab = workspaceTabs.strip.tabs.find((tab) => tab.key === tabKey)
+      if (targetTab === undefined || targetTab.fixed === true) return
+      if (targetTab.dirty === true && tabKey === workspaceTabs.strip.activeKey) {
+        pendingCloseTabKeyRef.current = null
+        close()
+      } else {
+        pendingCloseTabKeyRef.current = tabKey
+      }
+      actions.closeWorkspaceTab(tabKey)
+    },
+    [workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey, actions.closeWorkspaceTab, close],
+  )
+
+  const openDirectoryTarget = useCallback(
+    (target: ResolvedTarget) => {
+      skipCloseAutoFocusRef.current = true
+      close()
+      actions.openTarget(target, { history: 'push' })
+    },
+    [actions.openTarget, close],
   )
 
   const handleCloseAutoFocus = useCallback((event: Event) => {
@@ -485,6 +562,8 @@ export function useOmniboxCatalog({
     setPreviewCmd,
     openShortcutsModal,
     executeItem,
+    closeWorkspaceTabFromOmnibox,
+    openDirectoryTarget,
     handleCloseAutoFocus,
   }
 }

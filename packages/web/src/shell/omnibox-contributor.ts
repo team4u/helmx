@@ -16,6 +16,11 @@ import {
   formatModShortcut,
   resolveNewTopicTarget,
 } from './shortcuts-model.js'
+import {
+  buildWorkspaceClosedTabItems,
+  buildWorkspaceOmniboxTabGroups,
+  buildWorkspaceOpenTabItems,
+} from './workspace-tabs-omnibox.js'
 
 function buildShellContextCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
   const {
@@ -306,6 +311,9 @@ function buildShellUtilityCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
 
 export const shellOmniboxModule: OmniboxDomainModule = {
   id: 'shell',
+  buildOpenTabItems: buildWorkspaceOpenTabItems,
+  buildClosedTabItems: buildWorkspaceClosedTabItems,
+  buildTabGroups: buildWorkspaceOmniboxTabGroups,
   buildContextCommands: buildShellContextCommands,
   buildCommandItems: buildShellUtilityCommands,
 }
