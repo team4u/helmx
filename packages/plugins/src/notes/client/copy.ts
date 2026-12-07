@@ -142,6 +142,11 @@ export const NOTES_COPY = {
   vaultUnlinkConfirmButton: { en: 'Unlink', 'zh-CN': '取消关联' },
   vaultRenamePlaceholder: { en: 'Vault display name', 'zh-CN': '输入笔记本名称' },
   vaultOpenAction: { en: 'Open', 'zh-CN': '切换至此' },
+  vaultAutoCommitLabel: { en: 'Auto-commit', 'zh-CN': '自动提交' },
+  vaultAutoCommitHint: {
+    en: 'Requires this folder to be its own Git repository',
+    'zh-CN': '需要该文件夹是独立 Git 仓库',
+  },
   versionHistory: { en: 'Version History', 'zh-CN': '历史版本' },
   rewriteSelection: { en: 'AI Rewrite', 'zh-CN': 'AI 改写' },
   rewriteSelectionTitle: { en: 'Rewrite selected text with AI (Cmd/Ctrl+Shift+R)', 'zh-CN': 'AI 改写所选段落 (Cmd/Ctrl+Shift+R)' },
@@ -203,6 +208,25 @@ export function notesVaultRenamedNotice(label: string, locale: HelmxLocale): str
       en: `Renamed vault to "${label}"`,
       'zh-CN': `已将笔记本重命名为「${label}」`,
     },
+    locale,
+  )
+}
+
+export function notesVaultAutoCommitNotice(
+  label: string,
+  enabled: boolean,
+  locale: HelmxLocale,
+): string {
+  return resolveLocalizedText(
+    enabled
+      ? {
+          en: `Enabled auto-commit for "${label}"`,
+          'zh-CN': `已为「${label}」开启自动提交`,
+        }
+      : {
+          en: `Disabled auto-commit for "${label}"`,
+          'zh-CN': `已为「${label}」关闭自动提交`,
+        },
     locale,
   )
 }
@@ -432,8 +456,8 @@ export function notesDoneShortcutTitle(locale: HelmxLocale): string {
   const shortcut = formatShortcutDisplay('Mod+Enter')
   return resolveLocalizedText(
     {
-      en: `Save and return to reading (${shortcut})`,
-      'zh-CN': `保存并返回阅读模式 (${shortcut})`,
+      en: `Save and return to reading (Esc / ${shortcut})`,
+      'zh-CN': `保存并返回阅读模式 (Esc / ${shortcut})`,
     },
     locale,
   )

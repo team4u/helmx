@@ -2,8 +2,8 @@
  * `builtin:notes`: personal AI-Native Knowledge Hub & Quick Captures assistant,
  * managed `notes` profile and skill bootstrap, full cross-node local & remote
  * Vaults via `ScopedNodeFs` / `scanNodeTree` / `readOnlyGitHistory`, plugin-isolated
- * SQLite FTS5 + backlinks search index with offline preservation, debounced `.md`-only
- * auto-commit on default own-repo vaults, AI-native silent `/capture` distillation,
+ * SQLite FTS5 + backlinks search index with offline preservation, per-vault debounced
+ * `.md`-only auto-commit on own-repo vaults, AI-native silent `/capture` distillation,
  * stateless transient AI selection rewrite, and `Mod+K` Omnibox note search.
  */
 import path from 'node:path'
@@ -235,15 +235,6 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
             'zh-CN': '默认本地笔记库目录的可选绝对路径覆写（留空使用 <dataDir>/notes；若 Notes 角色已配置自定义 cwd，则以角色目录为准）。',
           },
         },
-        autoCommit: {
-          type: 'boolean',
-          default: true,
-          label: { en: 'Auto-commit default Vault notes', 'zh-CN': '默认笔记库自动提交版本' },
-          description: {
-            en: 'Automatically create debounced Git snapshot commits for Markdown (.md) changes in the default Vault when it is its own Git repository (never commits assets or external vaults).',
-            'zh-CN': '当默认笔记库自身为独立 Git 仓库时，对 Markdown（.md）改动防抖自动提交版本快照（绝不提交附件或外挂笔记库）。',
-          },
-        },
       })
 
       const metaDoc = ctx.doc<NotesMetaDoc>(NOTES_META_DOC, { rev: 0 }, { public: true, durable: false })
@@ -273,8 +264,8 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
       })
       const autoCommit = createVaultAutoCommit({
         debounceMs: autoCommitDebounceMs,
-        isEnabled: () => getConfig().autoCommit !== false,
-        resolveDefaultVault: () => registry.resolveDefaultVaultCoordinates(),
+        isVaultEnabled: (vaultId) => registry.isVaultAutoCommitEnabled(vaultId),
+        resolveVault: (vaultId) => registry.resolveVaultAutoCommitTarget(vaultId),
         isNodeOnline: (nodeId) => registry.isNodeOnline(nodeId),
         host: ctx.host,
       })
@@ -495,8 +486,20 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
             },
           )
 
+          if (input.autoCommit !== undefined && typeof input.autoCommit !== 'boolean') {
+            throw new HelmxError('validation_error', 'autoCommit must be a boolean', 400, {
+              autoCommit: input.autoCommit,
+            })
+          }
+          const vaultAutoCommit = input.autoCommit === true
           const id = requestedId ?? deriveVaultIdFromPath(normalizedPath, existingIds)
-          const newSource: NotesVaultSource = { id, label, nodeId, path: canonDir }
+          const newSource: NotesVaultSource = {
+            id,
+            label,
+            nodeId,
+            path: canonDir,
+            autoCommit: vaultAutoCommit,
+          }
           sourcesDoc.update((prev) => ({
             vaults: [...readVaultSources(prev), newSource],
           }))
@@ -511,13 +514,14 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
             isDefault: false,
             exists: true,
             online: true,
+            autoCommit: vaultAutoCommit,
           }
         },
       })
 
       ctx.action<UpdateVaultInput, NotesVaultInfo>({
         id: 'update_vault',
-        description: 'Rename the display label of a mounted external Notes Vault',
+        description: 'Update the display label or auto-commit setting of a mounted external Notes Vault',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
@@ -525,30 +529,54 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         outputSchema: VAULT_INFO_SCHEMA,
         cli: {
           command: ['notes', 'update-vault'],
-          description: 'Rename the display label of a mounted external Notes Vault',
+          description: 'Update the display label or auto-commit setting of a mounted external Notes Vault',
           positional: [{ field: 'id', required: true }],
         },
         async handler(input, context) {
           const id = validateExternalVaultId(input.id)
-          const label = validateVaultLabel(input.label)
+          if (input.label === undefined && input.autoCommit === undefined) {
+            throw new HelmxError(
+              'validation_error',
+              'At least one of "label" or "autoCommit" must be provided to update a Notes Vault',
+              400,
+              { id },
+            )
+          }
+          const nextLabel =
+            input.label !== undefined ? validateVaultLabel(input.label) : undefined
+          if (input.autoCommit !== undefined && typeof input.autoCommit !== 'boolean') {
+            throw new HelmxError('validation_error', 'autoCommit must be a boolean', 400, {
+              id,
+              autoCommit: input.autoCommit,
+            })
+          }
           const existingSources = readVaultSources(sourcesDoc.get())
           const target = existingSources.find((v) => v.id === id)
           if (target === undefined) {
             throw new HelmxError('not_found', `Notes Vault '${id}' is not registered`, 404, { id })
           }
+          const finalLabel = nextLabel ?? target.label
+          const finalAutoCommit =
+            input.autoCommit !== undefined ? input.autoCommit : target.autoCommit === true
           sourcesDoc.update((prev) => ({
-            vaults: readVaultSources(prev).map((v) => (v.id === id ? { ...v, label } : v)),
+            vaults: readVaultSources(prev).map((v) =>
+              v.id === id ? { ...v, label: finalLabel, autoCommit: finalAutoCommit } : v,
+            ),
           }))
+          if (!finalAutoCommit) {
+            autoCommit.cancelVault(id)
+          }
           bumpMetaRev()
           const probe = await registry.probeVaultExistsWhenOnline(target.nodeId, target.path, context.signal)
           return {
             id,
-            label,
+            label: finalLabel,
             nodeId: target.nodeId,
             path: target.path,
             isDefault: false,
             exists: probe.exists,
             online: probe.online,
+            autoCommit: finalAutoCommit,
           }
         },
       })
@@ -572,6 +600,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           if (!existingSources.some((v) => v.id === id)) {
             throw new HelmxError('not_found', `Notes Vault '${id}' is not registered`, 404, { id })
           }
+          autoCommit.cancelVault(id)
           sourcesDoc.update((prev) => ({
             vaults: readVaultSources(prev).filter((v) => v.id !== id),
           }))
@@ -1062,9 +1091,12 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
               context.signal,
             ),
           ])
+          const gitAvailable = repoInfo.gitAvailable && repoInfo.repoRoot !== undefined
           return {
-            gitAvailable: repoInfo.gitAvailable && repoInfo.repoRoot !== undefined,
+            gitAvailable,
             canInitGit: repoInfo.canInitGit,
+            autoCommit: target.autoCommit,
+            isOwnRepo: gitAvailable && repoInfo.isVaultOwnRepo,
             entries: history.entries,
           }
         },

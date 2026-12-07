@@ -22,7 +22,13 @@ import {
   readClientVaultSources,
   type NotesVaultInfo,
 } from './models.ts'
-import { NOTES_COPY, notesVaultLinkedNotice, notesVaultRenamedNotice, notesVaultUnlinkedNotice } from './copy.ts'
+import {
+  NOTES_COPY,
+  notesVaultAutoCommitNotice,
+  notesVaultLinkedNotice,
+  notesVaultRenamedNotice,
+  notesVaultUnlinkedNotice,
+} from './copy.ts'
 import {
   ensureNotesVaults,
   getCachedVaultsSnapshot,
@@ -58,8 +64,14 @@ export interface VaultsApi {
   activeVaultNodeId: string
   activeVaultOffline: boolean
   fetchVaults: (opts?: { force?: boolean }) => Promise<void>
-  addVault: (input: { nodeId?: string; path: string; label?: string }) => Promise<NotesVaultInfo>
+  addVault: (input: {
+    nodeId?: string
+    path: string
+    label?: string
+    autoCommit?: boolean
+  }) => Promise<NotesVaultInfo>
   renameVault: (id: string, label: string) => Promise<NotesVaultInfo>
+  setVaultAutoCommit: (id: string, autoCommit: boolean) => Promise<NotesVaultInfo>
   removeVault: (id: string) => Promise<void>
 }
 
@@ -117,7 +129,8 @@ export function useVaults(input: UseVaultsInput): VaultsApi {
       return vaultsState.map((v) => {
         const nodeId = typeof v.nodeId === 'string' && v.nodeId.trim() !== '' ? v.nodeId : 'local'
         const online = resolveOnline(nodeId, v.online !== false)
-        return { ...v, nodeId, online }
+        const autoCommit = v.isDefault ? true : v.autoCommit === true
+        return { ...v, nodeId, online, autoCommit }
       })
     }
     const defaultVaultPath =
@@ -131,6 +144,7 @@ export function useVaults(input: UseVaultsInput): VaultsApi {
         isDefault: true,
         exists: true,
         online: true,
+        autoCommit: true,
       },
       ...docVaultSources.map((src) => ({
         id: src.id,
@@ -140,6 +154,7 @@ export function useVaults(input: UseVaultsInput): VaultsApi {
         isDefault: false,
         exists: true,
         online: resolveOnline(src.nodeId, true),
+        autoCommit: src.autoCommit === true,
       })),
     ]
   }, [vaultsState, docVaultSources, activeVaultId, defaultVaultDir, hostNodes])
@@ -190,7 +205,12 @@ export function useVaults(input: UseVaultsInput): VaultsApi {
   }, [vaults, vaultsLoaded, activeVaultId, clearPersistedVaultId, updateParams])
 
   const addVault = useCallback(
-    async (input: { nodeId?: string; path: string; label?: string }): Promise<NotesVaultInfo> => {
+    async (input: {
+      nodeId?: string
+      path: string
+      label?: string
+      autoCommit?: boolean
+    }): Promise<NotesVaultInfo> => {
       const cleanNodeId = input.nodeId?.trim()
       const created = (await ctx.callAction('add_vault', {
         path: input.path,
@@ -200,6 +220,7 @@ export function useVaults(input: UseVaultsInput): VaultsApi {
         ...(input.label !== undefined && input.label.trim() !== ''
           ? { label: input.label.trim() }
           : {}),
+        ...(input.autoCommit === true ? { autoCommit: true } : {}),
       })) as NotesVaultInfo
       await fetchVaults({ force: true })
       if (mountedRef.current) {
@@ -217,6 +238,18 @@ export function useVaults(input: UseVaultsInput): VaultsApi {
       await fetchVaults({ force: true })
       if (mountedRef.current) {
         ctx.notify(notesVaultRenamedNotice(updated.label, locale), 'info')
+      }
+      return updated
+    },
+    [ctx, fetchVaults, locale, mountedRef],
+  )
+
+  const setVaultAutoCommit = useCallback(
+    async (id: string, autoCommit: boolean): Promise<NotesVaultInfo> => {
+      const updated = (await ctx.callAction('update_vault', { id, autoCommit })) as NotesVaultInfo
+      await fetchVaults({ force: true })
+      if (mountedRef.current) {
+        ctx.notify(notesVaultAutoCommitNotice(updated.label, updated.autoCommit, locale), 'info')
       }
       return updated
     },
@@ -250,6 +283,7 @@ export function useVaults(input: UseVaultsInput): VaultsApi {
     fetchVaults,
     addVault,
     renameVault,
+    setVaultAutoCommit,
     removeVault,
   }
 }

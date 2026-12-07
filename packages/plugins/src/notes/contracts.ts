@@ -39,7 +39,6 @@ export const NOTES_EDIT_MAX_BATCH_EDITS = 50 as const
 
 export interface NotesPluginConfig {
   vaultDir?: string
-  autoCommit?: boolean
 }
 
 export interface NotesMetaDoc {
@@ -51,6 +50,7 @@ export interface NotesVaultSource {
   label: string
   nodeId: string
   path: string
+  autoCommit?: boolean
 }
 
 export interface NotesSourcesDoc {
@@ -65,6 +65,7 @@ export interface NotesVaultInfo {
   isDefault: boolean
   exists: boolean
   online: boolean
+  autoCommit: boolean
 }
 
 export interface NotesVaultsResult {
@@ -76,11 +77,13 @@ export interface AddVaultInput {
   nodeId?: string
   id?: string
   label?: string
+  autoCommit?: boolean
 }
 
 export interface UpdateVaultInput {
   id: string
-  label: string
+  label?: string
+  autoCommit?: boolean
 }
 
 export interface RemoveVaultInput {
@@ -349,6 +352,8 @@ export interface NoteHistoryEntryItem {
 export interface NoteHistoryResult {
   gitAvailable: boolean
   canInitGit: boolean
+  autoCommit: boolean
+  isOwnRepo: boolean
   entries: NoteHistoryEntryItem[]
 }
 
@@ -443,7 +448,7 @@ export const VAULT_ID_PARAM_SCHEMA = {
 
 export const VAULT_INFO_SCHEMA = {
   type: 'object',
-  required: ['id', 'label', 'nodeId', 'path', 'isDefault', 'exists', 'online'],
+  required: ['id', 'label', 'nodeId', 'path', 'isDefault', 'exists', 'online', 'autoCommit'],
   additionalProperties: false,
   properties: {
     id: { type: 'string', description: 'Unique Vault identifier ("default" or external vault ID)' },
@@ -453,6 +458,10 @@ export const VAULT_INFO_SCHEMA = {
     isDefault: { type: 'boolean', description: 'Whether this entry is the built-in primary Vault' },
     exists: { type: 'boolean', description: 'Whether the directory currently exists on its host node when online' },
     online: { type: 'boolean', description: 'Whether the host compute node for this Vault is currently online' },
+    autoCommit: {
+      type: 'boolean',
+      description: 'Whether debounced .md-only Git auto-commit is enabled for this Vault (always true for default Vault)',
+    },
   },
 } as const
 
@@ -502,12 +511,16 @@ export const ADD_VAULT_INPUT_SCHEMA = {
       maxLength: 80,
       description: 'Optional display name for the external Vault (defaults to folder basename)',
     },
+    autoCommit: {
+      type: 'boolean',
+      description: 'Optional toggle to enable debounced .md-only Git auto-commit when the folder is its own Git repository (defaults to false)',
+    },
   },
 } as const
 
 export const UPDATE_VAULT_INPUT_SCHEMA = {
   type: 'object',
-  required: ['id', 'label'],
+  required: ['id'],
   additionalProperties: false,
   properties: {
     id: {
@@ -519,7 +532,11 @@ export const UPDATE_VAULT_INPUT_SCHEMA = {
       type: 'string',
       minLength: 1,
       maxLength: 80,
-      description: 'New display name for the external Vault',
+      description: 'Optional new display name for the external Vault (at least one of label or autoCommit is required)',
+    },
+    autoCommit: {
+      type: 'boolean',
+      description: 'Optional toggle for debounced .md-only Git auto-commit on this external Vault (at least one of label or autoCommit is required)',
     },
   },
 } as const
@@ -1171,11 +1188,13 @@ export const HISTORY_ENTRY_SCHEMA = {
 
 export const HISTORY_OUTPUT_SCHEMA = {
   type: 'object',
-  required: ['gitAvailable', 'canInitGit', 'entries'],
+  required: ['gitAvailable', 'canInitGit', 'autoCommit', 'isOwnRepo', 'entries'],
   additionalProperties: false,
   properties: {
     gitAvailable: { type: 'boolean', description: 'Whether the Vault resides inside an accessible Git repository' },
     canInitGit: { type: 'boolean', description: 'Whether a new Git repository can safely be initialized in this Vault' },
+    autoCommit: { type: 'boolean', description: 'Whether debounced .md-only Git auto-commit is enabled for this Vault' },
+    isOwnRepo: { type: 'boolean', description: 'Whether this Vault directory itself is the root of its own Git repository' },
     entries: {
       type: 'array',
       items: HISTORY_ENTRY_SCHEMA,

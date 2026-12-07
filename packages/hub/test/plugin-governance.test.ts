@@ -589,7 +589,11 @@ test('createHelmx 全部 21 个内置插件的只读契约投影完整暴露 pre
     assert.equal(captureCommand?.acceptsArgs, true)
     assert.equal(captureCommand?.argField, 'hint')
     assert.equal(captureCommand?.actionId, 'capture_conversation')
-    assert.equal(kernel.plugins.getConfig('builtin:notes').autoCommit, true)
+    assert.deepEqual(
+      notesManifest.configFields?.map((f) => f.key),
+      ['vaultDir'],
+    )
+    assert.equal('autoCommit' in kernel.plugins.getConfig('builtin:notes'), false)
 
     const receiptManifest = kernel.plugins.getManifest('builtin:context-receipt')
     assert.equal(receiptManifest.tools.length, 0)

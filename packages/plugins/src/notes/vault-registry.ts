@@ -53,7 +53,14 @@ export interface ResolvedVaultTarget {
   nodeId: string
   vaultDir: string
   isDefault: boolean
+  autoCommit: boolean
   fs: ScopedNodeFs
+}
+
+export interface VaultAutoCommitTarget {
+  nodeId: string
+  vaultDir: string
+  autoCommit: boolean
 }
 
 export interface VaultRegistry {
@@ -63,6 +70,10 @@ export interface VaultRegistry {
   assertNodeOnline(nodeId: string): void
   /** `404` for unregistered compute nodes (when the host lists nodes), else `409 node_offline`. */
   verifyNodeRegisteredAndOnline(nodeId: string): void
+  /** Synchronous check whether a Vault currently has auto-commit enabled (`true` for default Vault). */
+  isVaultAutoCommitEnabled(vaultId: string): boolean
+  /** Non-throwing coordinates + policy lookup for background auto-commit (returns `undefined` when unlinked or unconfigured). */
+  resolveVaultAutoCommitTarget(vaultId: string): Promise<VaultAutoCommitTarget | undefined>
   /** Local fallback directory of the default Vault (config override, `<dataDir>/notes`, or profile-dir derived). */
   resolveDefaultVaultDir(): Promise<string>
   /** `(nodeId, vaultDir)` of the default Vault: the managed profile cwd when set, else the local fallback. */
@@ -214,6 +225,32 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
     )
   }
 
+  const isVaultAutoCommitEnabled = (vaultId: string): boolean => {
+    if (vaultId === NOTES_DEFAULT_VAULT_ID) return true
+    const external = readVaultSources(sourcesDoc.get()).find((v) => v.id === vaultId)
+    return external?.autoCommit === true
+  }
+
+  const resolveVaultAutoCommitTarget = async (
+    vaultId: string,
+  ): Promise<VaultAutoCommitTarget | undefined> => {
+    if (vaultId === NOTES_DEFAULT_VAULT_ID) {
+      try {
+        const { nodeId, vaultDir } = await resolveDefaultVaultCoordinates()
+        return { nodeId, vaultDir, autoCommit: true }
+      } catch {
+        return undefined
+      }
+    }
+    const external = readVaultSources(sourcesDoc.get()).find((v) => v.id === vaultId)
+    if (external === undefined) return undefined
+    return {
+      nodeId: external.nodeId,
+      vaultDir: external.path,
+      autoCommit: external.autoCommit === true,
+    }
+  }
+
   const resolveVaultTarget = async (rawVault?: string): Promise<ResolvedVaultTarget> => {
     const vaultId = normalizeVaultIdParam(rawVault)
     if (vaultId === NOTES_DEFAULT_VAULT_ID) {
@@ -225,6 +262,7 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
         nodeId,
         vaultDir,
         isDefault: true,
+        autoCommit: true,
         fs: host.scopedFs({ nodeId, rootPath: vaultDir }),
       }
     }
@@ -244,6 +282,7 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
       nodeId: external.nodeId,
       vaultDir: external.path,
       isDefault: false,
+      autoCommit: external.autoCommit === true,
       fs: host.scopedFs({ nodeId: external.nodeId, rootPath: external.path }),
     }
   }
@@ -284,6 +323,7 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
       isDefault: true,
       exists: defaultProbe.exists,
       online: defaultProbe.online,
+      autoCommit: true,
     }
 
     const externalSources = readVaultSources(sourcesDoc.get())
@@ -298,6 +338,7 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
           isDefault: false,
           exists: probe.exists,
           online: probe.online,
+          autoCommit: src.autoCommit === true,
         }
       }),
     )
@@ -309,6 +350,8 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
     isNodeOnline,
     assertNodeOnline,
     verifyNodeRegisteredAndOnline,
+    isVaultAutoCommitEnabled,
+    resolveVaultAutoCommitTarget,
     resolveDefaultVaultDir,
     resolveDefaultVaultCoordinates,
     ensureLocalVaultSubdirs,

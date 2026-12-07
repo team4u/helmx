@@ -2626,29 +2626,45 @@ test('agent parity & explicit Profile.restrictToCwd guard: unrestricted notes as
   }
 })
 
-test('default vault .md-only autoCommit: debounced commits on default vault, never commits assets/ or external vaults, idle timer does not hold liveTasks, and autoCommit=false disables', TIMEOUT, async () => {
+test('vault-level .md-only autoCommit: default always on, external opt-in/off/cancel/unlink, parent-repo guard, update_vault validation, and history metadata', TIMEOUT, async () => {
   const extVaultDir = await makeTempDir('helmx-notes-autocommit-ext-')
-  const rt = await openMinimalRuntime([createNotesPlugin({ autoCommitDebounceMs: 40 })], {
+  const extVault2Dir = await makeTempDir('helmx-notes-autocommit-ext2-')
+  const parentRepoRoot = await makeTempDir('helmx-notes-autocommit-parent-')
+  const nestedVaultDir = path.join(parentRepoRoot, 'nested-notes')
+  const rt = await openMinimalRuntime([createNotesPlugin({ autoCommitDebounceMs: 60 })], {
     prefix: 'helmx-notes-autocommit-',
   })
   const cred = rt.kernel.processTokens.createProcessToken()
   try {
     const defaultVaultDir = path.join(rt.dataDir, 'notes')
+    const manifest = rt.kernel.plugins.getManifest(NOTES_PLUGIN_ID)
+    assert.deepEqual(
+      manifest.configFields?.map((f) => f.key),
+      ['vaultDir'],
+      'plugin-level autoCommit config field must be removed',
+    )
 
-    // 1) Default vault fresh bootstrap auto-initializes Git; creating a .md note auto-commits after 40ms debounce
+    const initialVaults = (await rt.kernel.plugins.invokeAction(
+      NOTES_PLUGIN_ID,
+      'vaults',
+      {},
+    )) as { vaults: NotesVaultInfo[] }
+    assert.equal(initialVaults.vaults[0]?.id, 'default')
+    assert.equal(initialVaults.vaults[0]?.autoCommit, true)
+
+    // 1) Default vault fresh bootstrap auto-initializes Git; creating a .md note auto-commits after debounce
     const note = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
       folder: 'topics',
       title: 'Auto Commit Note',
       content: 'First version.',
     })) as NoteReadResult
 
-    // Idle debounce timer MUST NOT hold liveTasks (plugin remains disable-eligible once idle)
     await waitFor(
       async () => {
         const h = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
           path: note.path,
         })) as NoteHistoryResult
-        return h.gitAvailable && h.entries.length >= 1
+        return h.gitAvailable && h.isOwnRepo && h.autoCommit && h.entries.length >= 1
       },
       { timeoutMs: 5_000, intervalMs: 30, message: 'default vault .md write must auto-commit after debounce' },
     )
@@ -2682,7 +2698,6 @@ test('default vault .md-only autoCommit: debounced commits on default vault, nev
     )
     assert.equal(upRes.status, 201)
     const uploaded = (await upRes.json()) as WriteVaultAssetResult
-    // Trigger another .md edit to ensure even when auto-commit runs, assets/ stays untracked!
     await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
       path: note.path,
       content: `${note.content}\nSecond version referencing ![](${uploaded.path}).\n`,
@@ -2700,9 +2715,23 @@ test('default vault .md-only autoCommit: debounced commits on default vault, nev
     const trackedFiles = (await execFileAsync('git', ['ls-files'], { cwd: defaultVaultDir })).stdout
     assert.equal(trackedFiles.includes(uploaded.path), false, 'assets/ binary MUST NEVER be committed by autoCommit')
 
-    // 3) External vault NEVER auto-commits even when it has its own Git repo
+    // 3) External vault defaults to autoCommit: false; init_git does not flip it on
     await writeFile(path.join(extVaultDir, 'ext.md'), '# External\n', 'utf-8')
-    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', { path: extVaultDir, id: 'ext-git' })
+    const addedExt = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', {
+      path: extVaultDir,
+      id: 'ext-git',
+      label: 'External Git',
+    })) as NotesVaultInfo
+    assert.equal(addedExt.autoCommit, false)
+
+    const preInitHist = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
+      vault: 'ext-git',
+      path: 'ext.md',
+    })) as NoteHistoryResult
+    assert.equal(preInitHist.gitAvailable, false)
+    assert.equal(preInitHist.isOwnRepo, false)
+    assert.equal(preInitHist.autoCommit, false)
+
     await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'init_git', { vault: 'ext-git' })
     const extRead = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
       vault: 'ext-git',
@@ -2711,38 +2740,156 @@ test('default vault .md-only autoCommit: debounced commits on default vault, nev
     await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
       vault: 'ext-git',
       path: 'ext.md',
-      content: '# External Updated\n',
+      content: '# External Updated While Off\n',
       expectedSha256: extRead.sha256,
     })
     await new Promise((r) => setTimeout(r, 150))
-    const extHist = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
+    const extHistOff = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
       vault: 'ext-git',
       path: 'ext.md',
     })) as NoteHistoryResult
-    assert.equal(extHist.entries.length, 1, 'external vault must NEVER auto-commit beyond init_git baseline')
+    assert.equal(extHistOff.gitAvailable, true)
+    assert.equal(extHistOff.isOwnRepo, true)
+    assert.equal(extHistOff.autoCommit, false)
+    assert.equal(extHistOff.entries.length, 1, 'external vault with autoCommit=false must not auto-commit beyond baseline')
 
-    // 4) Setting config.autoCommit = false disables default vault auto-commit
-    await rt.kernel.plugins.setConfig(NOTES_PLUGIN_ID, { autoCommit: false })
-    const beforeDisableHist = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
-      path: note.path,
-    })) as NoteHistoryResult
-    const latestNote = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
-      path: note.path,
+    // 4) update_vault validation: missing both label & autoCommit or targeting default rejects with 400
+    await assert.rejects(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'update_vault', { id: 'ext-git' }),
+      (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'validation_error',
+    )
+    await assert.rejects(
+      () =>
+        rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'update_vault', {
+          id: 'default',
+          autoCommit: false,
+        }),
+      (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'validation_error',
+    )
+
+    // 5) Enabling autoCommit on external vault preserves label and commits subsequent Notes writes (ignoring external-editor files)
+    const enabledExt = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'update_vault', {
+      id: 'ext-git',
+      autoCommit: true,
+    })) as NotesVaultInfo
+    assert.equal(enabledExt.label, 'External Git')
+    assert.equal(enabledExt.autoCommit, true)
+
+    await writeFile(path.join(extVaultDir, 'external-editor.md'), '# Untracked External Editor File\n', 'utf-8')
+    const extRead2 = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      vault: 'ext-git',
+      path: 'ext.md',
     })) as NoteReadResult
     await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
-      path: note.path,
-      content: `${latestNote.content}\nThird version while disabled.\n`,
-      expectedSha256: latestNote.sha256,
+      vault: 'ext-git',
+      path: 'ext.md',
+      content: '# External Updated While On\n',
+      expectedSha256: extRead2.sha256,
+    })
+    await waitFor(
+      async () => {
+        const h = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
+          vault: 'ext-git',
+          path: 'ext.md',
+        })) as NoteHistoryResult
+        return h.autoCommit && h.entries.length >= 2
+      },
+      { timeoutMs: 5_000, intervalMs: 30, message: 'enabled external vault must auto-commit .md writes' },
+    )
+    const extTracked = (await execFileAsync('git', ['ls-files'], { cwd: extVaultDir })).stdout
+    assert.equal(
+      extTracked.includes('external-editor.md'),
+      false,
+      'external-editor .md files must never be committed by Notes auto-commit',
+    )
+
+    // 6) Disabling autoCommit immediately cancels pending debounced commit and stops future auto-commits
+    const extRead3 = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      vault: 'ext-git',
+      path: 'ext.md',
+    })) as NoteReadResult
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      vault: 'ext-git',
+      path: 'ext.md',
+      content: '# External Pending Then Cancelled\n',
+      expectedSha256: extRead3.sha256,
+    })
+    const disabledExt = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'update_vault', {
+      id: 'ext-git',
+      autoCommit: false,
+    })) as NotesVaultInfo
+    assert.equal(disabledExt.autoCommit, false)
+    await new Promise((r) => setTimeout(r, 150))
+    const extHistCancelled = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
+      vault: 'ext-git',
+      path: 'ext.md',
+    })) as NoteHistoryResult
+    assert.equal(extHistCancelled.entries.length, 2, 'disabling autoCommit must cancel pending debounced commit')
+
+    // 7) add_vault with autoCommit: true + remove_vault cancels pending debounced commit cleanly
+    await writeFile(path.join(extVault2Dir, 'two.md'), '# Two\n', 'utf-8')
+    const addedExt2 = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', {
+      path: extVault2Dir,
+      id: 'ext-git-2',
+      autoCommit: true,
+    })) as NotesVaultInfo
+    assert.equal(addedExt2.autoCommit, true)
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'init_git', { vault: 'ext-git-2' })
+    const ext2Read = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      vault: 'ext-git-2',
+      path: 'two.md',
+    })) as NoteReadResult
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      vault: 'ext-git-2',
+      path: 'two.md',
+      content: '# Two Pending Before Unlink\n',
+      expectedSha256: ext2Read.sha256,
+    })
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'remove_vault', { id: 'ext-git-2' })
+    await new Promise((r) => setTimeout(r, 150))
+    const ext2Log = (await execFileAsync('git', ['rev-list', '--count', 'HEAD'], { cwd: extVault2Dir })).stdout.trim()
+    assert.equal(ext2Log, '1', 'remove_vault must cancel pending debounced commit')
+
+    // 8) Vault inside a parent Git repo reports isOwnRepo: false and never auto-commits even when autoCommit: true
+    await execFileAsync('git', ['init'], { cwd: parentRepoRoot })
+    await execFileAsync('git', ['config', 'user.email', 'test@example.com'], { cwd: parentRepoRoot })
+    await execFileAsync('git', ['config', 'user.name', 'Tester'], { cwd: parentRepoRoot })
+    await mkdir(nestedVaultDir, { recursive: true })
+    await writeFile(path.join(nestedVaultDir, 'nested.md'), '# Nested\n', 'utf-8')
+    await execFileAsync('git', ['add', 'nested-notes/nested.md'], { cwd: parentRepoRoot })
+    await execFileAsync('git', ['commit', '-m', 'parent init'], { cwd: parentRepoRoot })
+
+    const addedNested = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', {
+      path: nestedVaultDir,
+      id: 'nested-git',
+      autoCommit: true,
+    })) as NotesVaultInfo
+    assert.equal(addedNested.autoCommit, true)
+    const nestedRead = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      vault: 'nested-git',
+      path: 'nested.md',
+    })) as NoteReadResult
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      vault: 'nested-git',
+      path: 'nested.md',
+      content: '# Nested Updated\n',
+      expectedSha256: nestedRead.sha256,
     })
     await new Promise((r) => setTimeout(r, 150))
-    const afterDisableHist = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
-      path: note.path,
+    const nestedHist = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
+      vault: 'nested-git',
+      path: 'nested.md',
     })) as NoteHistoryResult
-    assert.equal(afterDisableHist.entries.length, beforeDisableHist.entries.length, 'autoCommit=false must not auto-commit')
+    assert.equal(nestedHist.gitAvailable, true)
+    assert.equal(nestedHist.isOwnRepo, false)
+    assert.equal(nestedHist.autoCommit, true)
+    assert.equal(nestedHist.entries.length, 1, 'vault inside parent Git repo must never auto-commit')
   } finally {
     cred.dispose()
     await rt.close()
     await cleanupDir(extVaultDir)
+    await cleanupDir(extVault2Dir)
+    await cleanupDir(parentRepoRoot)
   }
 })
 

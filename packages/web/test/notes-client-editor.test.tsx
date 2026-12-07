@@ -1486,4 +1486,200 @@ describe('notes-client-editor', () => {
     }
   })
 
+  test('Esc layered exit-edit: inner overlays ([[ completer, link popover) close first, then AI rewrite card, then save & exit (stays on error, IME-safe, stops window propagation)', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const noteStore = structuredClone(SAMPLE_NOTES)
+    let failSave = false
+    let saveCount = 0
+
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      autoSaveDelayMs: 60_000,
+      onAction: async (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+        if (actionId === 'search') {
+          return {
+            hits: [
+              {
+                vault: 'default',
+                path: 'topics/overview.md',
+                title: 'Vault Overview',
+                tags: [],
+                excerpt: '',
+                snippet: '',
+                modifiedAt: MODIFIED_IDEA_MS,
+                score: 10,
+              },
+            ],
+          }
+        }
+        if (actionId === 'save') {
+          if (failSave) throw new Error('esc save rejected')
+          saveCount += 1
+          const p = String(input['path'] ?? '')
+          const content = String(input['content'] ?? '')
+          noteStore[p] = {
+            ...noteStore[p]!,
+            content,
+            ...noteLineMeta(content),
+            sha256: `sha-esc-${saveCount}`,
+          }
+          return { path: p, content, sha256: `sha-esc-${saveCount}`, modifiedAt: MODIFIED_IDEA_MS + saveCount * 1000, size: content.length }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'inbox/2026-04/20260412-1030-idea.md' })
+    let windowEscCount = 0
+    const onWindowEsc = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        windowEscCount += 1
+      }
+    }
+    window.addEventListener('keydown', onWindowEsc)
+    try {
+      const { stageHost } = mounted
+
+      // Enter Edit mode and verify Done button title includes Esc
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      const pm = await waitForProseMirror(stageHost)
+      const doneBtn = buttonByText(stageHost, 'Done')
+      assert.ok((doneBtn.getAttribute('title') ?? '').includes('Esc /'), 'Done tooltip must advertise Esc shortcut')
+
+      // 1) Link edit popover open with focus on Apply button (NOT input): Esc yields to popover and must NOT exit edit
+      const linkTriggerBtn = stageHost.querySelector('button[aria-label="Link"]') as HTMLButtonElement | null
+      assert.ok(linkTriggerBtn !== null)
+      await act(async () => {
+        linkTriggerBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const applyLinkBtn = stageHost.querySelector('.helmx-md-link-popover button') as HTMLButtonElement | null
+      assert.ok(applyLinkBtn !== null, 'Link popover must open')
+      await act(async () => {
+        applyLinkBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null, 'Esc while link popover is open must NOT exit editing')
+      // Close link popover cleanly if still mounted in happy-dom
+      if (stageHost.querySelector('.helmx-md-link-popover') !== null) {
+        const linkInput = stageHost.querySelector('.helmx-md-link-popover input') as HTMLInputElement
+        await act(async () => {
+          linkInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        })
+        await act(async () => {})
+      }
+
+      // 2) Switch to Source mode, open [[ link completer -> Esc closes completer ONLY and stays in edit mode
+      await switchEditorMode(stageHost, 'Source')
+      const sourceTa = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
+      await act(async () => {
+        setTextareaValue(sourceTa, '---\ntitle: "Esc Layered"\n---\n\nSee [[over')
+        sourceTa.setSelectionRange(sourceTa.value.length, sourceTa.value.length)
+        sourceTa.dispatchEvent(new Event('select', { bubbles: true }))
+      })
+      await waitForCondition(() => stageHost.querySelector('[data-notes-link-completer="true"]') !== null)
+      await act(async () => {
+        sourceTa.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(stageHost.querySelector('[data-notes-link-completer="true"]') === null, 'Esc must close [[ link completer')
+      assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null, 'closing [[ completer via Esc must keep editing')
+
+      // 3) Open AI rewrite card via Mod+Shift+R -> Esc from non-input button inside card closes card ONLY, stays in edit mode
+      await act(async () => {
+        setTextareaValue(sourceTa, '---\ntitle: "Esc Layered"\n---\n\nRewrite target sentence.')
+        const start = sourceTa.value.indexOf('Rewrite target sentence.')
+        sourceTa.setSelectionRange(start, sourceTa.value.length)
+        sourceTa.dispatchEvent(new Event('select', { bubbles: true }))
+      })
+      await act(async () => {
+        sourceTa.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'R',
+            ctrlKey: true,
+            shiftKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        )
+      })
+      await waitForCondition(() => stageHost.querySelector('[data-notes-rewrite-card="true"]') !== null)
+      const presetBtn = stageHost.querySelector('[data-notes-rewrite-card="true"] .notes-rewrite-presets button') as HTMLButtonElement
+      assert.ok(presetBtn !== null)
+      await act(async () => {
+        presetBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(stageHost.querySelector('[data-notes-rewrite-card="true"]') === null, 'Esc must close AI rewrite card')
+      assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null, 'closing rewrite card via Esc must keep editing')
+
+      // 4) IME composing Esc must NOT exit editing
+      await act(async () => {
+        sourceTa.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            isComposing: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        )
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null, 'IME composing Esc must not exit editing')
+
+      // 5) Save failure keeps user in edit mode on Esc; once save succeeds, Esc saves and returns to reading mode without leaking to window
+      failSave = true
+      await act(async () => {
+        sourceTa.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null, 'failed save on Esc must keep edit mode')
+      assert.ok((stageHost.textContent ?? '').includes('esc save rejected'))
+
+      failSave = false
+      windowEscCount = 0
+      await act(async () => {
+        sourceTa.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      await waitForCondition(() => stageHost.querySelector('h1.notes-doc-title') !== null)
+      assert.equal(saveCount, 1)
+      assert.equal(windowEscCount, 0, 'handled Esc must not leak unhandled to window global shortcuts')
+
+      // 6) Clean Esc from Title input and WYSIWYG body both return to reading mode
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      const titleInput = stageHost.querySelector('input.notes-wysiwyg-title-input') as HTMLInputElement
+      await act(async () => {
+        titleInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      await waitForCondition(() => stageHost.querySelector('h1.notes-doc-title') !== null)
+
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      const pm2 = await waitForProseMirror(stageHost)
+      await act(async () => {
+        pm2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      await waitForCondition(() => stageHost.querySelector('h1.notes-doc-title') !== null)
+      assert.equal(windowEscCount, 0, 'handled Esc from Title/WYSIWYG must not leak unhandled to window')
+    } finally {
+      window.removeEventListener('keydown', onWindowEsc)
+      mounted.unmount()
+    }
+  })
+
 })

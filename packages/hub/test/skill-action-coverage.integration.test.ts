@@ -423,6 +423,13 @@ test('parity anti-leak gate: freezes CORE_OPERATIONS action:false allowlist and 
   }
   const addVaultProps = (liveActionByQualifiedId.get('builtin:notes.add_vault')?.inputSchema?.properties ?? {}) as Record<string, unknown>
   assert.ok('nodeId' in addVaultProps, 'builtin:notes.add_vault inputSchema must expose nodeId for remote node vaults')
+  assert.ok('autoCommit' in addVaultProps, 'builtin:notes.add_vault inputSchema must expose autoCommit')
+  const updateVaultSchema = liveActionByQualifiedId.get('builtin:notes.update_vault')?.inputSchema as
+    | { required?: string[]; properties?: Record<string, unknown> }
+    | undefined
+  assert.deepEqual(updateVaultSchema?.required, ['id'])
+  assert.ok('label' in (updateVaultSchema?.properties ?? {}), 'builtin:notes.update_vault inputSchema must expose label')
+  assert.ok('autoCommit' in (updateVaultSchema?.properties ?? {}), 'builtin:notes.update_vault inputSchema must expose autoCommit')
   const captureProps = (liveActionByQualifiedId.get('builtin:notes.capture_conversation')?.inputSchema?.properties ?? {}) as Record<string, unknown>
   assert.ok('model' in captureProps, 'builtin:notes.capture_conversation inputSchema must expose model')
 })

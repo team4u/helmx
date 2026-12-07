@@ -65,7 +65,7 @@ import {
   splitNoteSegments,
   updateFrontmatterTitle,
 } from './note-segments.ts'
-import { isModEnterKey } from './shortcuts.ts'
+import { isModEnterKey, isPlainEscapeKey } from './shortcuts.ts'
 
 export type NoteEditorMode = MarkdownEditorMode
 
@@ -274,6 +274,8 @@ export function NoteWysiwygEditor({
   onRewriteSelectionRef.current = onRewriteSelection
   const linkCompleterOpenRef = useRef(linkCompleterOpen)
   linkCompleterOpenRef.current = linkCompleterOpen
+  const rewriteOpenRef = useRef(rewriteOpen)
+  rewriteOpenRef.current = rewriteOpen
   const vaultIdRef = useRef(vaultId)
   vaultIdRef.current = vaultId
   const notePathRef = useRef(notePath)
@@ -597,7 +599,63 @@ export function NoteWysiwygEditor({
       })
   }, [closeLinkCompleter])
 
+  const hasOpenInnerOverlay = useCallback((target: EventTarget | null): boolean => {
+    if (linkCompleterOpenRef.current) return true
+    const container = containerRef.current
+    if (
+      container !== null &&
+      container.querySelector('.helmx-popover-content, [data-notes-link-completer="true"]') !== null
+    ) {
+      return true
+    }
+    if (typeof Element !== 'undefined' && target instanceof Element) {
+      if (
+        target.closest(
+          '.helmx-popover-content, [role="dialog"], [role="listbox"], [role="menu"]',
+        ) !== null
+      ) {
+        return true
+      }
+    }
+    return false
+  }, [])
+
+  const handleEscapeDismissOrComplete = useCallback(
+    (event: {
+      defaultPrevented: boolean
+      key: string
+      metaKey: boolean
+      ctrlKey: boolean
+      altKey: boolean
+      shiftKey: boolean
+      repeat?: boolean
+      isComposing?: boolean
+      keyCode?: number
+      target: EventTarget | null
+      preventDefault: () => void
+      stopPropagation: () => void
+    }): boolean => {
+      if (event.defaultPrevented || !isPlainEscapeKey(event)) return false
+      if (hasOpenInnerOverlay(event.target)) return false
+      if (rewriteOpenRef.current) {
+        event.preventDefault()
+        event.stopPropagation()
+        handleDiscardRewrite()
+        return true
+      }
+      if (onCompleteEditRef.current !== undefined) {
+        event.preventDefault()
+        event.stopPropagation()
+        onCompleteEditRef.current()
+        return true
+      }
+      return false
+    },
+    [handleDiscardRewrite, hasOpenInnerOverlay],
+  )
+
   const handleEditorKeyDown = useCallback((event: KeyboardEvent): boolean | void => {
+    if (event.defaultPrevented) return
     if (
       linkCompleterOpenRef.current &&
       (event.key === 'ArrowDown' ||
@@ -625,16 +683,41 @@ export function NoteWysiwygEditor({
       onCompleteEditRef.current?.()
       return true
     }
-  }, [openRewriteForCurrentSelection])
+    if (handleEscapeDismissOrComplete(event)) {
+      return true
+    }
+  }, [handleEscapeDismissOrComplete, openRewriteForCurrentSelection])
 
   const handleTitleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+      if (event.defaultPrevented) return
       const native = event.nativeEvent
       if (native.isComposing || event.keyCode === 229) return
       if (isModEnterKey(event)) {
         event.preventDefault()
         event.stopPropagation()
         onCompleteEditRef.current?.()
+        return
+      }
+      if (
+        handleEscapeDismissOrComplete({
+          defaultPrevented: event.defaultPrevented,
+          key: event.key,
+          metaKey: event.metaKey,
+          ctrlKey: event.ctrlKey,
+          altKey: event.altKey,
+          shiftKey: event.shiftKey,
+          repeat: event.repeat,
+          isComposing: native.isComposing,
+          keyCode: event.keyCode,
+          target: event.target,
+          preventDefault: () => event.preventDefault(),
+          stopPropagation: () => {
+            event.stopPropagation()
+            native.stopPropagation()
+          },
+        })
+      ) {
         return
       }
       if (
@@ -659,19 +742,40 @@ export function NoteWysiwygEditor({
         triggerSaveShortcut()
       }
     },
-    [triggerSaveShortcut],
+    [handleEscapeDismissOrComplete, triggerSaveShortcut],
   )
 
-  const handleContainerKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    if (event.defaultPrevented) return
-    const native = event.nativeEvent
-    if (native.isComposing || event.keyCode === 229) return
-    if (isModEnterKey(event)) {
-      event.preventDefault()
-      event.stopPropagation()
-      onCompleteEditRef.current?.()
-    }
-  }, [])
+  const handleContainerKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+      if (event.defaultPrevented) return
+      const native = event.nativeEvent
+      if (native.isComposing || event.keyCode === 229) return
+      if (isModEnterKey(event)) {
+        event.preventDefault()
+        event.stopPropagation()
+        onCompleteEditRef.current?.()
+        return
+      }
+      handleEscapeDismissOrComplete({
+        defaultPrevented: event.defaultPrevented,
+        key: event.key,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        repeat: event.repeat,
+        isComposing: native.isComposing,
+        keyCode: event.keyCode,
+        target: event.target,
+        preventDefault: () => event.preventDefault(),
+        stopPropagation: () => {
+          event.stopPropagation()
+          native.stopPropagation()
+        },
+      })
+    },
+    [handleEscapeDismissOrComplete],
+  )
 
   const handleEditorLinkClick = useCallback((href: string, nativeEvent: globalThis.MouseEvent): void => {
     onLinkClickRef.current?.(href, nativeEvent as unknown as MouseEvent<HTMLAnchorElement>)

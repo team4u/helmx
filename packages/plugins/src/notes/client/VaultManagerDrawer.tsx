@@ -23,6 +23,7 @@ import {
   ListRow,
   Select,
   Stack,
+  Switch,
   type SelectOption,
 } from '@helmx/ui'
 import { DirectoryInput, useHostNodes, usePluginTranslator } from '@helmx/plugin-client'
@@ -45,8 +46,14 @@ export interface VaultManagerDrawerProps {
   onClose: () => void
   onSwitchMode: (mode: Exclude<VaultDrawerMode, null>) => void
   onSelectVault: (vaultId: string) => void
-  onAddVault: (input: { nodeId?: string; path: string; label?: string }) => Promise<NotesVaultInfo>
+  onAddVault: (input: {
+    nodeId?: string
+    path: string
+    label?: string
+    autoCommit?: boolean
+  }) => Promise<NotesVaultInfo>
   onRenameVault: (id: string, label: string) => Promise<NotesVaultInfo>
+  onToggleAutoCommit?: (id: string, autoCommit: boolean) => Promise<NotesVaultInfo>
   onRemoveVault: (id: string) => Promise<void>
 }
 
@@ -61,6 +68,7 @@ export function VaultManagerDrawer({
   onSelectVault,
   onAddVault,
   onRenameVault,
+  onToggleAutoCommit,
   onRemoveVault,
 }: VaultManagerDrawerProps): ReactNode {
   const t = usePluginTranslator()
@@ -68,6 +76,7 @@ export function VaultManagerDrawer({
   const [selectedNodeId, setSelectedNodeId] = useState('local')
   const [pathDraft, setPathDraft] = useState('')
   const [labelDraft, setLabelDraft] = useState('')
+  const [autoCommitDraft, setAutoCommitDraft] = useState(false)
   const [submittingLink, setSubmittingLink] = useState(false)
   const [linkError, setLinkError] = useState<string | undefined>(undefined)
 
@@ -102,6 +111,9 @@ export function VaultManagerDrawer({
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [renamingBusy, setRenamingBusy] = useState(false)
+  const [togglingAutoCommitIds, setTogglingAutoCommitIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
   const [manageError, setManageError] = useState<string | undefined>(undefined)
 
   const [pendingUnlink, setPendingUnlink] = useState<NotesVaultInfo | null>(null)
@@ -112,6 +124,7 @@ export function VaultManagerDrawer({
       setSelectedNodeId('local')
       setPathDraft('')
       setLabelDraft('')
+      setAutoCommitDraft(false)
       setLinkError(undefined)
     } else if (mode === 'manage') {
       setRenamingId(null)
@@ -132,6 +145,7 @@ export function VaultManagerDrawer({
         ...(selectedNodeId !== 'local' ? { nodeId: selectedNodeId } : {}),
         path: trimmedPath,
         ...(trimmedLabel !== '' ? { label: trimmedLabel } : {}),
+        ...(autoCommitDraft ? { autoCommit: true } : {}),
       })
       onClose()
     } catch (err) {
@@ -172,6 +186,27 @@ export function VaultManagerDrawer({
       setManageError(notesActionFailed(err, locale))
     } finally {
       setRenamingBusy(false)
+    }
+  }
+
+  const handleToggleAutoCommit = async (vaultId: string, nextAutoCommit: boolean): Promise<void> => {
+    if (onToggleAutoCommit === undefined || togglingAutoCommitIds.has(vaultId)) return
+    setTogglingAutoCommitIds((prev) => {
+      const next = new Set(prev)
+      next.add(vaultId)
+      return next
+    })
+    setManageError(undefined)
+    try {
+      await onToggleAutoCommit(vaultId, nextAutoCommit)
+    } catch (err) {
+      setManageError(notesActionFailed(err, locale))
+    } finally {
+      setTogglingAutoCommitIds((prev) => {
+        const next = new Set(prev)
+        next.delete(vaultId)
+        return next
+      })
     }
   }
 
@@ -271,6 +306,19 @@ export function VaultManagerDrawer({
               placeholder={t(NOTES_COPY.linkVaultNamePlaceholder)}
               disabled={submittingLink}
               maxLength={80}
+            />
+          </Field>
+
+          <Field
+            label={t(NOTES_COPY.vaultAutoCommitLabel)}
+            hint={t(NOTES_COPY.vaultAutoCommitHint)}
+            htmlFor={false}
+          >
+            <Switch
+              checked={autoCommitDraft}
+              onChange={setAutoCommitDraft}
+              disabled={submittingLink}
+              aria-label={t(NOTES_COPY.vaultAutoCommitLabel)}
             />
           </Field>
         </Stack>
@@ -393,11 +441,33 @@ export function VaultManagerDrawer({
                     </span>
                   )
                 }
-                meta={
-                  formatVaultMetaPath(vault) !== undefined ? (
-                    <span className="mono break-word">{formatVaultMetaPath(vault)}</span>
-                  ) : undefined
-                }
+                meta={(() => {
+                  const metaPath = formatVaultMetaPath(vault)
+                  const showAutoCommitControl =
+                    !vault.isDefault && !isRenaming && onToggleAutoCommit !== undefined
+                  if (metaPath === undefined && !showAutoCommitControl) return undefined
+                  const toggling = togglingAutoCommitIds.has(vault.id)
+                  return (
+                    <div className="notes-vault-row-meta">
+                      {metaPath !== undefined ? (
+                        <span className="mono break-word">{metaPath}</span>
+                      ) : null}
+                      {showAutoCommitControl ? (
+                        <div className="notes-vault-autocommit-row">
+                          <Switch
+                            checked={vault.autoCommit === true}
+                            disabled={toggling}
+                            onChange={(checked) => void handleToggleAutoCommit(vault.id, checked)}
+                            label={t(NOTES_COPY.vaultAutoCommitLabel)}
+                          />
+                          <span className="notes-vault-autocommit-hint">
+                            {t(NOTES_COPY.vaultAutoCommitHint)}
+                          </span>
+                        </div>
+                      ) : null}
+                    </div>
+                  )
+                })()}
                 trailing={
                   !isRenaming ? (
                     <div className="notes-vault-row-actions">
