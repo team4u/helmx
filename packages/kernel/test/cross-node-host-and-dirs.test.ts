@@ -13,15 +13,41 @@
 import assert from 'node:assert/strict'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type HelmxHostApi, type NodeDirectoryListing } from '@helmx/protocol'
 import { createEnvFabric } from '@helmx/envfabric'
 import { KernelRuntime } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { useTempDir } from '@helmx/test-kit/node'
+import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 import { makeFauxModels } from './helpers.js'
+
+interface KernelTempDir {
+  readonly base: string
+  /** Assign the opened runtime here so the single teardown hook closes it before deleting `base`. */
+  runtime?: KernelRuntime
+}
+
+/**
+ * Temp base dir for a kernel test with exactly ONE teardown hook, registered before the runtime exists.
+ *
+ * Why not `useTempDir` + a separate `t.after(runtime.close)`: node:test runs `after` hooks FIFO and
+ * stops at the first throw. With the directory cleanup registered first it deletes `data/` while the
+ * runtime's SQLite connections and watchers are still open; POSIX unlinks those files, but Windows fails
+ * with EPERM and then never runs `runtime.close()`, leaking watchers until the shard worker hangs.
+ */
+async function useKernelTempDir(t: TestContext, prefix: string): Promise<KernelTempDir> {
+  const holder: KernelTempDir = { base: await makeTempDir(prefix) }
+  t.after(
+    async () => {
+      await holder.runtime?.close()
+      await cleanupDir(holder.base)
+    },
+    { timeout: 60_000 },
+  )
+  return holder
+}
 
 async function createTestKernel(
   dataDir: string,
@@ -40,7 +66,8 @@ async function createTestKernel(
 }
 
 test('core:nodes.dirs: unrestricted Agent has full parity, while Profile.restrictToCwd enforces same-node & lexical/canonical cwd containment', { timeout: 60_000 }, async (t) => {
-  const base = useTempDir(t, 'helmx-core-nodes-dirs-')
+  const temp = await useKernelTempDir(t, 'helmx-core-nodes-dirs-')
+  const base = temp.base
   const dataDir = path.join(base, 'data')
   const workspace = path.join(base, 'workspace')
   const subDir = path.join(workspace, 'sub')
@@ -52,9 +79,7 @@ test('core:nodes.dirs: unrestricted Agent has full parity, while Profile.restric
   await symlink(outsideDir, path.join(workspace, 'escape-link'))
 
   const runtime = await createTestKernel(dataDir, workspace)
-  t.after(async () => {
-    await runtime.close()
-  }, { timeout: 60_000 })
+  temp.runtime = runtime
 
   // Create one restricted profile and one unrestricted profile.
   await runtime.profiles.save({
@@ -116,11 +141,12 @@ test('core:nodes.dirs: unrestricted Agent has full parity, while Profile.restric
   assert.equal(insideSub.path, subDir)
   assert.ok(insideSub.entries.some((e) => e.name === 'hello.txt' && e.kind === 'file'))
 
-  // 4. Restricted conversation: blocked on outsideDir, parent dir, '/', omitted path (home), symlink escape, and cross-node.
+  // 4. Restricted conversation: blocked on outsideDir, parent dir, filesystem root, omitted path (home), symlink escape, and cross-node.
   for (const blockedInput of [
     { id: 'local', path: outsideDir },
     { id: 'local', path: base },
-    { id: 'local', path: '/' },
+    // The workspace's own filesystem root: `/` on POSIX, the drive root on win32 (a bare `/` is invalid_path there).
+    { id: 'local', path: path.parse(workspace).root },
     { id: 'local' },
     { id: 'local', path: path.join(workspace, 'escape-link') },
     { id: 'remote-node', path: workspace },
@@ -137,16 +163,15 @@ test('core:nodes.dirs: unrestricted Agent has full parity, while Profile.restric
 })
 
 test('ctx.host cross-node FS, tree scan, target lock, and readOnlyGitHistory work end-to-end and enforce plugin epoch', { timeout: 60_000 }, async (t) => {
-  const base = useTempDir(t, 'helmx-host-cross-node-')
+  const temp = await useKernelTempDir(t, 'helmx-host-cross-node-')
+  const base = temp.base
   const dataDir = path.join(base, 'data')
   const repoDir = path.join(base, 'repo')
   await mkdir(dataDir, { recursive: true })
   await mkdir(repoDir, { recursive: true })
 
   const runtime = await createTestKernel(dataDir, repoDir)
-  t.after(async () => {
-    await runtime.close()
-  }, { timeout: 60_000 })
+  temp.runtime = runtime
 
   let capturedHost: HelmxHostApi | undefined
   await runtime.plugins.register(
@@ -201,15 +226,14 @@ test('ctx.host cross-node FS, tree scan, target lock, and readOnlyGitHistory wor
 })
 
 test('ctx.host.completeText: supports stateless completion without conversationId (explicit model, global defaultModel, and 409 when unconfigured)', { timeout: 60_000 }, async (t) => {
-  const base = useTempDir(t, 'helmx-stateless-complete-')
+  const temp = await useKernelTempDir(t, 'helmx-stateless-complete-')
+  const base = temp.base
   const dataDir = path.join(base, 'data')
   await mkdir(dataDir, { recursive: true })
 
   const { models, faux } = makeFauxModels()
   const runtime = await createTestKernel(dataDir, base, { models })
-  t.after(async () => {
-    await runtime.close()
-  }, { timeout: 60_000 })
+  temp.runtime = runtime
 
   let hostApi: HelmxHostApi | undefined
   await runtime.plugins.register(

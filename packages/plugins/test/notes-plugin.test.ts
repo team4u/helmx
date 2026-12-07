@@ -36,6 +36,7 @@ import {
 import { KernelRuntime } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { canonicalPathForCompare } from '@helmx/test-kit/node'
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import {
   COMPOSER_MENU_SLOT,
@@ -1920,10 +1921,17 @@ function createSimulatedRemoteFabricFactory(specs: SimulatedRemoteNodeSpec[]) {
       const localEnv = createLocalExecutionEnv({ cwd: translatePath(nodeId, cwd) })
       if (spec?.pathMap === undefined) return localEnv
       const toHost = (p: string): string => translatePath(nodeId, p)
+      // Why: the node side canonicalises with realpath (long names, e.g. `C:\Users\runneradmin\...`) while
+      // `os.tmpdir()` may be spelled with the Windows 8.3 short name (`C:\Users\RUNNER~1\...`), so compare
+      // both sides canonically; only a path missing on this host falls back to plain separator normalisation.
+      const comparablePath = (p: string): string => {
+        const canonical = canonicalPathForCompare(p)
+        return canonical ?? p.replace(/\\/g, '/').replace(/\/+$/, '')
+      }
       const toVirtual = (hostPath: string): string => {
-        const normHost = hostPath.replace(/\\/g, '/')
+        const normHost = comparablePath(hostPath)
         for (const m of spec.pathMap!) {
-          const normBacking = m.backingDir.replace(/\\/g, '/').replace(/\/+$/, '')
+          const normBacking = comparablePath(m.backingDir)
           if (normHost === normBacking) return m.virtualRoot
           if (normHost.startsWith(`${normBacking}/`)) {
             const rel = normHost.slice(normBacking.length + 1).replace(/\//g, '\\')

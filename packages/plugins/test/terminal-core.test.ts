@@ -420,6 +420,13 @@ function killTestTmuxServer(ownerId: string): void {
   spawnSync('tmux', ['-L', tmuxSocketName(ownerId), 'kill-server'], { stdio: 'ignore' })
 }
 
+// Real-host capability gates for the integration suite below: a CI runner may ship tmux without `agy`, or
+// neither (win32), and the suite must skip with a reason / assert honestly instead of assuming this host.
+const REAL_TMUX_AVAILABLE =
+  process.platform !== 'win32' && spawnSync('tmux', ['-V'], { stdio: 'ignore' }).status === 0
+const REAL_AGY_AVAILABLE =
+  process.platform !== 'win32' && spawnSync('sh', ['-c', 'command -v agy'], { stdio: 'ignore' }).status === 0
+
 // ===========================================================================
 // 1. Contracts & JSON Schemas
 // ===========================================================================
@@ -3008,7 +3015,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
 // 8. Real Local tmux 3.5a + agy End-to-End Tests
 // ===========================================================================
 
-describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
+describe('builtin:terminal real local tmux 3.5a & agy integration', { timeout: 60_000, skip: REAL_TMUX_AVAILABLE ? false : 'requires a POSIX host with real tmux installed' }, () => {
   it('probes real local tmux 3.5a & agy binary, runs UTF-8 roundtrip, live_tmux vs cached_tail read, hydration, Hook wait, restart CAS, owner isolation, and stop() keeping tmux alive', TEST_TIMEOUT, async (t) => {
     const ownerA = `testa${randomBytes(4).toString('hex')}`
     const ownerB = `testb${randomBytes(4).toString('hex')}`
@@ -3054,13 +3061,16 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     assert.equal(probe.capabilities.supported, true)
     assert.equal(probe.capabilities.tmuxAvailable, true)
     assert.ok(probe.capabilities.tmuxVersion?.includes('tmux'))
-    assert.equal(probe.capabilities.installedBinaries['agy'], true, 'host has agy installed')
-    assert.equal(probe.presets.find((p) => p.id === 'agy')?.available, true)
+    // The probe must be honest about this host: `agy` is only reported when it is really on PATH.
+    assert.equal(probe.capabilities.installedBinaries['agy'], REAL_AGY_AVAILABLE)
+    assert.equal(probe.presets.find((p) => p.id === 'agy')?.available, REAL_AGY_AVAILABLE)
 
     // Verify `agy --version` directly via provider.exec as a real live CLI sanity check.
-    const agyVer = await provider.exec('local', 'agy', ['--version'], { timeoutMs: 10_000 })
-    assert.equal(agyVer.exitCode, 0)
-    assert.ok(agyVer.stdout.trim().length > 0)
+    if (REAL_AGY_AVAILABLE) {
+      const agyVer = await provider.exec('local', 'agy', ['--version'], { timeoutMs: 10_000 })
+      assert.equal(agyVer.exitCode, 0)
+      assert.ok(agyVer.stdout.trim().length > 0)
+    }
 
     // 2. Create real tmux shell terminal (with persisted requestId dedup)
     const created = await managerA.create({
@@ -3284,10 +3294,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     await managerB.stop()
   })
 
-  it('classifies real newly launched idle agy inside isolated tmux as idle_hint (NOT working) and waits accurately across shell foreground commands', TEST_TIMEOUT, async (t) => {
-    const hasAgy = spawnSync('sh', ['-c', 'command -v agy'], { encoding: 'utf8' }).status === 0
-    if (!hasAgy) return
-
+  it('classifies real newly launched idle agy inside isolated tmux as idle_hint (NOT working) and waits accurately across shell foreground commands', { ...TEST_TIMEOUT, skip: REAL_AGY_AVAILABLE ? false : 'requires the real agy CLI on PATH' }, async (t) => {
     const owner = `testagy${randomBytes(4).toString('hex')}`
     t.after(
       async () => {

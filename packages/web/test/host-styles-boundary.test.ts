@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import ts from 'typescript'
@@ -28,6 +28,12 @@ function listCssFiles(dir: string): string[] {
     else if (entry.name.endsWith('.css')) out.push(full)
   }
   return out.sort()
+}
+
+// Why: `join()` yields backslash-separated paths on win32, so a literal '/client/' probe silently matches
+// nothing there (the plugin client CSS/TSX checks would then scan zero files); normalise separators first.
+function isPluginClientFile(file: string): boolean {
+  return file.split(sep).join('/').includes('/client/')
 }
 
 /**
@@ -379,9 +385,10 @@ test('样式边界：@helmx/ui、Web 宿主、SDK 与内置插件客户端内全
   const pluginsSrcDir = join(__dirname, '../../plugins/src')
   const uiCssFiles = listCssFiles(UI_SRC_DIR)
   const webCssFiles = listCssFiles(webSrcDir)
-  const pluginCssFiles = listCssFiles(pluginsSrcDir).filter((file) => file.includes('/client/'))
+  const pluginCssFiles = listCssFiles(pluginsSrcDir).filter(isPluginClientFile)
   const allCssFiles = [...uiCssFiles, ...webCssFiles, ...pluginCssFiles]
   assert.ok(uiCssFiles.length > 0 && webCssFiles.length > 0, '应能枚举 @helmx/ui 与宿主 CSS 文件')
+  assert.ok(pluginCssFiles.length > 0, '应能枚举内置插件 client/*.css（防止分隔符差异导致静默空扫）')
 
   const definedTokens = new Set<string>()
   const strippedCssByFile = new Map<string, string>()
@@ -410,7 +417,7 @@ test('样式边界：@helmx/ui、Web 宿主、SDK 与内置插件客户端内全
     ...listSourceFiles(UI_SRC_DIR),
     ...listSourceFiles(webSrcDir),
     ...listSourceFiles(SDK_SRC_DIR),
-    ...listSourceFiles(pluginsSrcDir).filter((file) => file.includes('/client/')),
+    ...listSourceFiles(pluginsSrcDir).filter(isPluginClientFile),
   ]
   for (const file of tsFiles) {
     const rel = file.slice(repoPackagesDir.length + 1)
