@@ -678,7 +678,7 @@ test('Standalone 全链路：表单填参 -> 提交运行 -> 切入 RunDrawer ->
     await act(async () => {})
     assert.match(runDrawer.textContent!, /Audit finished cleanly/)
 
-    const discussBtn = buttonByText(runDrawer, 'Open conversation with result')
+    const discussBtn = buttonByText(runDrawer, 'Discuss result')
     await act(async () => { discussBtn.click() })
     await act(async () => {})
 
@@ -1630,8 +1630,15 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
     await act(async () => {})
     await act(async () => {})
 
-    const presetCards = [...ui.container.querySelectorAll('[data-preset-id]')] as HTMLElement[]
-    assert.equal(presetCards.length, 3, '渲染 3 张快捷预设卡片')
+    const presetRows = [...ui.container.querySelectorAll('.helmx-list-row[data-preset-id]')] as HTMLElement[]
+    assert.equal(presetRows.length, 3, '快捷预设应以细线列表（ListRow）渲染 3 条')
+    assert.equal(ui.container.querySelectorAll('.helmx-select-card').length, 0, '快捷预设不得再使用高密度 SelectCard 卡片网格')
+    const topbarButtons = [...ui.container.querySelectorAll('.screen-header .stack-row button')] as HTMLButtonElement[]
+    assert.equal(topbarButtons.length, 2, '顶栏动作保持克制：仅导入脚本 + 新建预设 2 枚按钮')
+    assert.deepEqual(
+      topbarButtons.map((b) => b.textContent?.trim()),
+      ['Import script', 'New preset'],
+    )
 
     // Unhealthy preset Run button is disabled
     const brokenCard = ui.container.querySelector('[data-preset-id="preset_broken"]')!
@@ -1743,13 +1750,43 @@ test('WorkflowRunDrawer 展示运行参数、支持全新重跑（rerunFromRunId
     await act(async () => {})
     await act(async () => {})
 
-    const drawerText = ui.container.querySelector('.wf-run-drawer')?.textContent ?? ''
+    const runDrawer = ui.container.querySelector('.wf-run-drawer')!
+    const drawerText = runDrawer.textContent ?? ''
     assert.match(drawerText, /Arguments/)
     assert.match(drawerText, /v1\.2\.3/)
     assert.match(drawerText, /Preset/)
 
+    // Result is hoisted above Arguments in drawerMode
+    const resultBox = runDrawer.querySelector('.wf-result-box')!
+    const argsBox = runDrawer.querySelector('.wf-args-disclosure')!
+    assert.ok(resultBox !== null && argsBox !== null)
+    assert.ok(
+      Boolean(resultBox.compareDocumentPosition(argsBox) & 4),
+      '抽屉模式下已完成的 Result 应置顶展示于参数与步骤之前',
+    )
+
+    // Arguments starts collapsed with inline preview and expands on click
+    const argsToggle = runDrawer.querySelector<HTMLButtonElement>('.wf-args-disclosure button[aria-expanded]')!
+    assert.ok(argsToggle !== null)
+    assert.equal(argsToggle.getAttribute('aria-expanded'), 'false', '抽屉参数默认单行折叠')
+    assert.ok(runDrawer.querySelector('.wf-args-disclosure .wf-pre') === null)
+    await act(async () => {
+      argsToggle.click()
+    })
+    assert.equal(argsToggle.getAttribute('aria-expanded'), 'true')
+    assert.match(runDrawer.querySelector('.wf-args-disclosure .wf-pre')?.textContent ?? '', /"tag": "v1\.2\.3"/)
+
+    // Quiet footer: at most 3 buttons (More actions + Discuss result + Re-run), single primary
+    const footerButtons = [...runDrawer.querySelectorAll<HTMLButtonElement>('.primary-drawer-footer button')]
+    assert.equal(footerButtons.length, 3, '抽屉底部收敛至最多 3 个控件（··· / 带结果进对话 / 重跑）')
+    assert.equal(
+      runDrawer.querySelectorAll('.primary-drawer-footer .btn-primary').length,
+      1,
+      '抽屉底部最多 1 枚主按钮',
+    )
+
     // Click Re-run -> calls run({ rerunFromRunId }) and switches to new runId
-    const rerunBtn = exactButton(ui.container, 'Re-run')
+    const rerunBtn = exactButton(runDrawer, 'Re-run')
     assert.equal(rerunBtn.disabled, false)
     await act(async () => {
       rerunBtn.click()
@@ -1759,19 +1796,56 @@ test('WorkflowRunDrawer 展示运行参数、支持全新重跑（rerunFromRunId
     })
     assert.equal(props.params['run'], freshRerunResult.id)
 
-    // Save as preset from completed normalRun switches atomically to ?preset=__new__ (clearing run)
+    // Save as preset from completed normalRun via More actions menu switches atomically to ?preset=__new__ (clearing run)
     currentInspect = normalRun
     props.setParams({ run: normalRun.id, preset: undefined })
     await act(async () => {
       ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
     })
     await act(async () => {})
-    const savePresetBtn = exactButton(ui.container, 'Save as preset')
+    const refreshedDrawer = ui.container.querySelector('.wf-run-drawer')!
+    const moreBtn = refreshedDrawer.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!
+    assert.ok(moreBtn !== null, '次要操作应收入底部 ··· 菜单')
     await act(async () => {
-      savePresetBtn.click()
+      moreBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    await act(async () => {})
+    const menuItems = [...ui.container.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    const savePresetItem = menuItems.find((el) => el.textContent?.includes('Save as preset'))
+    assert.ok(savePresetItem !== undefined, '··· 菜单应包含 Save as preset')
+    assert.ok(menuItems.some((el) => el.textContent?.includes('Checkpoint replay')), '··· 菜单应包含 Checkpoint replay…')
+    await act(async () => {
+      savePresetItem.click()
     })
     assert.equal(props.params['preset'], '__new__')
     assert.equal(props.params['run'], undefined, '互斥抽屉：切到新建预设时应原子清空 run 参数')
+
+    // Checkpoint replay from ··· menu opens ModalDialog and submits resumeFromRunId with optional args
+    props.setParams({ run: normalRun.id, preset: undefined })
+    await act(async () => {
+      ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+    })
+    await act(async () => {})
+    const replayDrawer = ui.container.querySelector('.wf-run-drawer')!
+    const replayMoreBtn = replayDrawer.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!
+    await act(async () => {
+      replayMoreBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    await act(async () => {})
+    const replayMenuItem = [...ui.container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+      el.textContent?.includes('Checkpoint replay'),
+    )
+    assert.ok(replayMenuItem !== undefined)
+    await act(async () => {
+      replayMenuItem.click()
+    })
+    await act(async () => {})
+    const replayModalSubmit = exactButton(ui.container, 'Start replay')
+    await act(async () => {
+      replayModalSubmit.click()
+    })
+    const replayCall = h.log.actions.filter((a) => a.actionId === 'run').at(-1)
+    assert.deepEqual(replayCall?.input, { resumeFromRunId: normalRun.id })
 
     // Redacted run disables Re-run button and displays Redacted badge
     props.setParams({ run: redactedRun.id, preset: undefined })

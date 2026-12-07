@@ -94,13 +94,15 @@
 
 .primary-drawer-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 8px 10px;
   padding: 10px 20px;
   border-top: 1px solid var(--line-2);
   background: var(--bg-elevated);
   flex-shrink: 0;
+  min-width: 0;
 }
 
 @media (max-width: 680px) {
@@ -125,5 +127,9 @@
   .primary-drawer-header > button:last-child {
     margin-left: auto;
     flex-shrink: 0;
+  }
+  .primary-drawer-footer {
+    gap: 8px;
+    padding: 10px max(14px, env(safe-area-inset-right)) 10px max(14px, env(safe-area-inset-left));
   }
 }

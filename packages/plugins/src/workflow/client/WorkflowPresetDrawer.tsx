@@ -59,8 +59,6 @@ import {
   libRunsConvBadge,
   presetDeleteConfirmDesc,
   presetDeletedNotice,
-  presetRunConfirmDesc,
-  presetRunStartedNotice,
   presetSavedNotice,
   statusLabel,
 } from './copy.js'
@@ -77,7 +75,6 @@ import {
   firstLineOf,
   parseWorkflowArgsInput,
   parseWorkflowPresetSaveResult,
-  parseWorkflowRunResult,
   type SavedWorkflowView,
 } from './parsers.js'
 
@@ -102,7 +99,6 @@ export interface WorkflowPresetDrawerProps {
   onClose: () => void
   onSaved: (preset: WorkflowPresetView) => void
   onDeleted: () => void
-  onRunStarted: (run: WorkflowRunSummary | undefined) => void
   onOpenRun: (run: WorkflowRunSummary) => void
 }
 
@@ -169,7 +165,6 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
     onClose,
     onSaved,
     onDeleted,
-    onRunStarted,
     onOpenRun,
   } = props
   const ctx = usePluginContext()
@@ -232,7 +227,6 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
   const [argsFieldErrors, setArgsFieldErrors] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState<string | undefined>(undefined)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
-  const [runConfirmOpen, setRunConfirmOpen] = useState(false)
 
   const nodes = useHostNodes()
   const profiles = useHostProfiles()
@@ -264,7 +258,6 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
     setArgsFieldErrors({})
     setFormError(undefined)
     setDeleteConfirmOpen(false)
-    setRunConfirmOpen(false)
   }, [resetIdentity])
 
   const saveCtl = usePluginAction({
@@ -274,10 +267,6 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
   const deleteCtl = usePluginAction({
     notifyError: true,
     formatError: (err) => actionFailedNotice(t(COPY.delete), err instanceof Error ? err.message : String(err), locale),
-  })
-  const runCtl = usePluginAction({
-    notifyError: true,
-    formatError: (err) => actionFailedNotice(t(COPY.run), err instanceof Error ? err.message : String(err), locale),
   })
 
   const presetRunsQuery = useWorkflowRunsQuery({
@@ -470,30 +459,6 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
     onSaved,
   ])
 
-  const executeRunPreset = (): void => {
-    if (preset === undefined) return
-    void runCtl.run(
-      'run',
-      { preset: preset.id },
-      {
-        onSuccess: (raw) => {
-          const started = parseWorkflowRunResult(raw)
-          ctx.notify(presetRunStartedNotice(preset.name, started?.id, locale))
-          onRunStarted(started)
-        },
-      },
-    )
-  }
-
-  const handleRunClick = (): void => {
-    if (preset === undefined) return
-    if (preset.confirmBeforeRun) {
-      setRunConfirmOpen(true)
-      return
-    }
-    executeRunPreset()
-  }
-
   const handleDelete = (): void => {
     if (preset === undefined) return
     void deleteCtl.run(
@@ -653,40 +618,18 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
       closeLabel={t(COPY.close)}
       aux={
         !isCreate ? (
-          <>
-            <ConfirmDialog
-              open={deleteConfirmOpen}
-              onOpenChange={setDeleteConfirmOpen}
-              inline={inline}
-              danger
-              pending={deleteCtl.pending}
-              title={t(COPY.presetsDeleteTitle)}
-              description={presetDeleteConfirmDesc(preset.name, locale)}
-              confirmText={deleteCtl.pending ? t(COPY.deleting) : t(COPY.presetsDeleteConfirmBtn)}
-              cancelText={t(COPY.cancel)}
-              onConfirm={handleDelete}
-            />
-            <ConfirmDialog
-              open={runConfirmOpen}
-              onOpenChange={setRunConfirmOpen}
-              inline={inline}
-              pending={runCtl.pending}
-              title={t(COPY.presetsRunConfirmTitle)}
-              description={presetRunConfirmDesc(
-                preset.name,
-                preset.workflowName,
-                preset.nodeId,
-                preset.cwd,
-                locale,
-              )}
-              confirmText={t(COPY.presetsRunConfirmBtn)}
-              cancelText={t(COPY.cancel)}
-              onConfirm={() => {
-                setRunConfirmOpen(false)
-                executeRunPreset()
-              }}
-            />
-          </>
+          <ConfirmDialog
+            open={deleteConfirmOpen}
+            onOpenChange={setDeleteConfirmOpen}
+            inline={inline}
+            danger
+            pending={deleteCtl.pending}
+            title={t(COPY.presetsDeleteTitle)}
+            description={presetDeleteConfirmDesc(preset.name, locale)}
+            confirmText={deleteCtl.pending ? t(COPY.deleting) : t(COPY.presetsDeleteConfirmBtn)}
+            cancelText={t(COPY.cancel)}
+            onConfirm={handleDelete}
+          />
         ) : undefined
       }
       footer={
@@ -697,41 +640,26 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
               size="sm"
               icon="trash-2"
               pending={deleteCtl.pending}
-              disabled={saveCtl.pending || runCtl.pending}
+              disabled={saveCtl.pending}
               onClick={() => setDeleteConfirmOpen(true)}
             >
               {t(COPY.delete)}
             </Button>
           ) : null}
           <div className="flex-1" />
-          <Button variant="ghost" size="sm" onClick={onClose}>
-            {t(isCreate ? COPY.cancel : COPY.close)}
+          <Button variant="ghost" size="sm" disabled={saveCtl.pending || deleteCtl.pending} onClick={onClose}>
+            {t(COPY.cancel)}
           </Button>
-          {!isCreate ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="play"
-              pending={runCtl.pending}
-              disabled={unhealthy || saveCtl.pending || deleteCtl.pending}
-              title={unhealthy ? preset.health.message : undefined}
-              onClick={handleRunClick}
-            >
-              {t(COPY.presetsRunNow)}
-            </Button>
-          ) : null}
-          {isCreate || drawerTab === 'config' ? (
-            <Button
-              variant="primary"
-              size="sm"
-              icon="check"
-              pending={saveCtl.pending}
-              disabled={deleteCtl.pending || runCtl.pending}
-              onClick={handleSave}
-            >
-              {saveCtl.pending ? t(COPY.saving) : t(COPY.save)}
-            </Button>
-          ) : null}
+          <Button
+            variant="primary"
+            size="sm"
+            icon="check"
+            pending={saveCtl.pending}
+            disabled={deleteCtl.pending}
+            onClick={handleSave}
+          >
+            {saveCtl.pending ? t(COPY.saving) : t(COPY.save)}
+          </Button>
         </>
       }
     >

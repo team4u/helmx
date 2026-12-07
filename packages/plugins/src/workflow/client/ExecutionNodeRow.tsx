@@ -118,6 +118,25 @@ export interface ExecutionNodeRowProps {
   onToggleOpen?: () => void
 }
 
+function formatNodeOutputDisplay(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value === 'string') return value
+  const rec = asPlainRecord(value)
+  if (
+    rec !== undefined &&
+    typeof rec['output'] === 'string' &&
+    typeof rec['exitCode'] === 'number'
+  ) {
+    const out = rec['output'].trimEnd()
+    const exitCode = rec['exitCode']
+    if (exitCode !== 0) {
+      return out !== '' ? `[exit ${exitCode}]\n${out}` : `[exit ${exitCode}]`
+    }
+    return out !== '' ? out : 'exit 0'
+  }
+  return stringifyPretty(value)
+}
+
 export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
@@ -185,7 +204,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
     : inspectedNode
   const effectiveNode = hydratedNode !== undefined ? { ...node, ...hydratedNode } : node
   const resolvedOutput = effectiveNode.output ?? (standalone ? (run?.result ?? standaloneInspected.result) : undefined)
-  const outputPretty = useMemo(() => stringifyPretty(resolvedOutput), [resolvedOutput])
+  const outputPretty = useMemo(() => formatNodeOutputDisplay(resolvedOutput), [resolvedOutput])
   const hasSlimmedOutput =
     resolvedOutput === undefined && (node.outputPreview !== undefined || (standalone && run?.hasResult === true))
   const effectiveInspectLoading = standalone ? standaloneInspected.loading : (inspectLoading ?? false)
@@ -484,6 +503,8 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
       </div>
     ) : undefined
 
+  const showLiveLine = snippet !== undefined && (standalone || status !== 'done')
+
   return (
     <ExecutionCard
       tone={cardTone}
@@ -493,7 +514,6 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
       status={<StatusLight status={executionLightStatus(status)} label={statusLabel(status, locale)} />}
       title={resolvedTitle.text}
       idTag={idTag}
-      badges={isAction ? <Badge tone="neutral">{t(COPY.actionLabel)}</Badge> : undefined}
       timing={(
         <ElapsedClock
           active={isRunning}
@@ -565,14 +585,14 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
         ) : undefined
       }
       live={
-        snippet !== undefined ? (
+        showLiveLine ? (
           <span title={snippet.tag ? `${snippet.tag}: ${snippet.text}` : snippet.text}>
             {snippet.tag ? <span className="wf-node-subline-tag">{`${snippet.tag}: `}</span> : null}
             <span>{snippet.text}</span>
           </span>
         ) : undefined
       }
-      liveError={snippet?.isError === true}
+      liveError={showLiveLine && snippet?.isError === true}
     >
       {expandedBody}
     </ExecutionCard>

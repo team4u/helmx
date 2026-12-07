@@ -181,6 +181,8 @@ export interface WorkflowRunDetailProps {
   onToggleResult?: () => void
   showModeRow?: boolean
   showPhasesHeading?: boolean
+  /** Omit header-duplicated KV fields (runId/status/mode/timestamps) and hoist completed Result above steps. */
+  drawerMode?: boolean
   onOpenWorkflow?: (name: string) => void
   onOpenPreset?: (presetId: string) => void
   onSelectRun?: (runId: string) => void
@@ -208,6 +210,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
     onToggleResult,
     showModeRow = false,
     showPhasesHeading = false,
+    drawerMode = false,
     onOpenWorkflow,
     onOpenPreset,
     onSelectRun,
@@ -221,8 +224,10 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
 
   const [abortConfirmOpen, setAbortConfirmOpen] = useState(false)
+  const [argsOpen, setArgsOpen] = useState(false)
   useEffect(() => {
     setAbortConfirmOpen(false)
+    setArgsOpen(false)
   }, [run.id])
 
   const ownerConvId = run.conversationId ?? run.carrierConversationId
@@ -252,37 +257,57 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
     () => (run.args !== undefined ? stringifyPretty(run.args) : undefined),
     [run.args],
   )
+  const argsPreview = useMemo(
+    () => (run.args !== undefined ? summarizeJsonPreview(run.args, 80) : undefined),
+    [run.args],
+  )
 
   const metaKv = useMemo(() => {
-    const items: Array<{ key: ReactNode; value: ReactNode }> = [
-      { key: t(COPY.runKvRunId), value: <MonoId value={run.id} /> },
-      { key: t(COPY.runKvStatus), value: runStatusLabel(run.status, locale) },
-    ]
-    if (showModeRow) {
+    const items: Array<{ key: ReactNode; value: ReactNode }> = []
+    if (!drawerMode) {
+      items.push(
+        { key: t(COPY.runKvRunId), value: <MonoId value={run.id} /> },
+        { key: t(COPY.runKvStatus), value: runStatusLabel(run.status, locale) },
+      )
+      if (showModeRow) {
+        items.push({
+          key: t(COPY.runDrawerMode),
+          value:
+            run.conversationId !== undefined ? (
+              <Button
+                variant="inline"
+                size="xs"
+                onClick={() => ctx.openScreen(`conversation:${run.conversationId}`)}
+              >
+                {`#${run.conversationId}`}
+              </Button>
+            ) : (
+              t(COPY.libRunsStandaloneBadge)
+            ),
+        })
+      }
+      items.push({
+        key: t(COPY.runKvCreatedAt),
+        value: <span className="tabular-nums">{formatCompactTimestamp(run.createdAt)}</span>,
+      })
+      if (run.settledAt !== undefined || run.status !== 'running') {
+        items.push({
+          key: t(COPY.runKvSettledAt),
+          value: <span className="tabular-nums">{formatCompactTimestamp(run.settledAt ?? run.updatedAt)}</span>,
+        })
+      }
+    } else if (run.conversationId !== undefined) {
       items.push({
         key: t(COPY.runDrawerMode),
-        value:
-          run.conversationId !== undefined ? (
-            <Button
-              variant="inline"
-              size="xs"
-              onClick={() => ctx.openScreen(`conversation:${run.conversationId}`)}
-            >
-              {`#${run.conversationId}`}
-            </Button>
-          ) : (
-            t(COPY.libRunsStandaloneBadge)
-          ),
-      })
-    }
-    items.push({
-      key: t(COPY.runKvCreatedAt),
-      value: <span className="tabular-nums">{formatCompactTimestamp(run.createdAt)}</span>,
-    })
-    if (run.settledAt !== undefined || run.status !== 'running') {
-      items.push({
-        key: t(COPY.runKvSettledAt),
-        value: <span className="tabular-nums">{formatCompactTimestamp(run.settledAt ?? run.updatedAt)}</span>,
+        value: (
+          <Button
+            variant="inline"
+            size="xs"
+            onClick={() => ctx.openScreen(`conversation:${run.conversationId}`)}
+          >
+            {`#${run.conversationId}`}
+          </Button>
+        ),
       })
     }
     if (run.presetId !== undefined || run.presetName !== undefined) {
@@ -389,9 +414,62 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
       })
     }
     return items
-  }, [run, runModelSpecs, showModeRow, locale, onOpenWorkflow, onOpenPreset, onSelectRun, ctx])
+  }, [run, runModelSpecs, showModeRow, drawerMode, locale, onOpenWorkflow, onOpenPreset, onSelectRun, ctx])
 
   const showExpandedResult = !collapsibleResult || resultOpen
+
+  const resultSection =
+    run.status === 'completed' && hasResult ? (
+      <div className="wf-result-box">
+        <div className="wf-result-header">
+          <span className="trace-section-label">{t(COPY.runResultSection)}</span>
+          <div className="wf-result-actions">
+            {resultCopyText !== undefined ? (
+              <CopyButton text={resultCopyText} label={t(COPY.runDrawerCopyResult)} />
+            ) : null}
+            {collapsibleResult ? (
+              <Button
+                variant="ghost"
+                size="xs"
+                icon={resultOpen ? 'chevron-down' : 'chevron-right'}
+                onClick={onToggleResult}
+              >
+                {t(resultOpen ? COPY.runCollapseResult : COPY.runExpandResult)}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+
+        {!showExpandedResult ? (
+          collapsedPreview ? (
+            <div className="wf-result-preview selectable" title={collapsedPreview}>
+              {collapsedPreview}
+            </div>
+          ) : null
+        ) : inspectLoading ? (
+          <LoadingState label={t(COPY.loading)} />
+        ) : inspectError ? (
+          <Callout tone="err">
+            <div>{inspectError}</div>
+            {onRetryInspect !== undefined ? (
+              <Button size="xs" onClick={onRetryInspect}>
+                {t(COPY.retry)}
+              </Button>
+            ) : null}
+          </Callout>
+        ) : typeof resolvedResult === 'string' ? (
+          <MarkdownView
+            text={resolvedResult}
+            conversationId={ownerConvId}
+            className="wf-result-markdown selectable"
+          />
+        ) : resultPretty !== undefined ? (
+          <pre className="code-block-pre wf-pre selectable">
+            <code>{resultPretty}</code>
+          </pre>
+        ) : null}
+      </div>
+    ) : null
 
   return (
     <>
@@ -418,12 +496,29 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
         <Callout tone={run.status === 'aborted' ? 'warn' : 'err'}>{run.error}</Callout>
       ) : null}
 
-      <KvGrid items={metaKv} />
+      {drawerMode ? resultSection : null}
+
+      {metaKv.length > 0 ? <KvGrid items={metaKv} /> : null}
 
       {argsPretty !== undefined ? (
-        <div className="wf-result-box">
+        <div className="wf-args-disclosure">
           <div className="wf-result-header">
-            <span className="trace-section-label">{t(COPY.runArgsSection)}</span>
+            <Button
+              variant="ghost"
+              size="xs"
+              icon={argsOpen ? 'chevron-down' : 'chevron-right'}
+              aria-expanded={argsOpen}
+              onClick={() => setArgsOpen((open) => !open)}
+            >
+              {t(COPY.runArgsSection)}
+            </Button>
+            {!argsOpen && argsPreview ? (
+              <span className="wf-args-inline-preview mono" title={argsPreview}>
+                {argsPreview}
+              </span>
+            ) : (
+              <div className="flex-1" />
+            )}
             <div className="wf-result-actions">
               {run.argsRedacted === true ? (
                 <Badge tone="warn">{t(COPY.runArgsRedactedBadge)}</Badge>
@@ -431,9 +526,11 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
               <CopyButton text={argsPretty} label={t(COPY.runArgsCopy)} />
             </div>
           </div>
-          <pre className="code-block-pre wf-pre selectable">
-            <code>{argsPretty}</code>
-          </pre>
+          {argsOpen ? (
+            <pre className="code-block-pre wf-pre selectable">
+              <code>{argsPretty}</code>
+            </pre>
+          ) : null}
         </div>
       ) : null}
 
@@ -495,57 +592,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
         </div>
       ) : null}
 
-      {run.status === 'completed' && hasResult ? (
-        <div className="wf-result-box">
-          <div className="wf-result-header">
-            <span className="trace-section-label">{t(COPY.runResultSection)}</span>
-            <div className="wf-result-actions">
-              {resultCopyText !== undefined ? (
-                <CopyButton text={resultCopyText} label={t(COPY.runDrawerCopyResult)} />
-              ) : null}
-              {collapsibleResult ? (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  icon={resultOpen ? 'chevron-down' : 'chevron-right'}
-                  onClick={onToggleResult}
-                >
-                  {t(resultOpen ? COPY.runCollapseResult : COPY.runExpandResult)}
-                </Button>
-              ) : null}
-            </div>
-          </div>
-
-          {!showExpandedResult ? (
-            collapsedPreview ? (
-              <div className="wf-result-preview selectable" title={collapsedPreview}>
-                {collapsedPreview}
-              </div>
-            ) : null
-          ) : inspectLoading ? (
-            <LoadingState label={t(COPY.loading)} />
-          ) : inspectError ? (
-            <Callout tone="err">
-              <div>{inspectError}</div>
-              {onRetryInspect !== undefined ? (
-                <Button size="xs" onClick={onRetryInspect}>
-                  {t(COPY.retry)}
-                </Button>
-              ) : null}
-            </Callout>
-          ) : typeof resolvedResult === 'string' ? (
-            <MarkdownView
-              text={resolvedResult}
-              conversationId={ownerConvId}
-              className="wf-result-markdown selectable"
-            />
-          ) : resultPretty !== undefined ? (
-            <pre className="code-block-pre wf-pre selectable">
-              <code>{resultPretty}</code>
-            </pre>
-          ) : null}
-        </div>
-      ) : null}
+      {!drawerMode ? resultSection : null}
 
       {run.status === 'running' && onAbort !== undefined ? (
         <div className="wf-detail-danger-footer">

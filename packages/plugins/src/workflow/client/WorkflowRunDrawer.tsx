@@ -15,8 +15,16 @@ import {
   Callout,
   ConfirmDialog,
   DetailDrawer,
-  HelmxIcon,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRoot,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  Field,
+  IconButton,
+  Input,
   LoadingState,
+  ModalDialog,
   StatusLight,
   resolveLocalizedText,
 } from '@helmx/ui'
@@ -29,17 +37,17 @@ import {
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import {
   COPY,
-  SPIN_CLASS,
   abortRunConfirmDesc,
   actionFailedNotice,
   libRunsConvBadge,
   replayAcceptedNotice,
+  replayMetaText,
   rerunAcceptedNotice,
   resumeInitiatedNotice,
   statusLabel,
 } from './copy.js'
 import { WorkflowTimingClock } from './ElapsedClock.js'
-import { WorkflowReplayPopover, WorkflowRunDetail } from './WorkflowRunDetail.js'
+import { WorkflowRunDetail } from './WorkflowRunDetail.js'
 import {
   buildExecutionTree,
   canReplayWorkflowRun,
@@ -50,7 +58,7 @@ import {
   type ExecutionNode,
 } from './execution-model.js'
 import { useWorkflowRunsSignal } from './hooks.js'
-import { asPlainRecord, buildDiscussRunPrompt, parseWorkflowRunResult } from './parsers.js'
+import { asPlainRecord, buildDiscussRunPrompt, parseWorkflowArgsInput, parseWorkflowRunResult } from './parsers.js'
 
 export interface WorkflowRunDrawerProps {
   runId: string
@@ -104,6 +112,9 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
   const [discussPending, setDiscussPending] = useState(false)
   const [discussError, setDiscussError] = useState<string | undefined>(undefined)
   const [abortConfirmOpen, setAbortConfirmOpen] = useState(false)
+  const [replayModalOpen, setReplayModalOpen] = useState(false)
+  const [replayArgs, setReplayArgs] = useState('')
+  const [replayError, setReplayError] = useState<string | undefined>(undefined)
   const [refreshNonce, setRefreshNonce] = useState(0)
   const generation = useRef(0)
 
@@ -142,6 +153,9 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
     setLoadError(undefined)
     setDiscussError(undefined)
     setAbortConfirmOpen(false)
+    setReplayModalOpen(false)
+    setReplayArgs('')
+    setReplayError(undefined)
     void loadRun(false)
     return () => {
       generation.current += 1
@@ -269,6 +283,37 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
     )
   }
 
+  const handleReplaySubmit = (): void => {
+    if (displayRun === undefined) return
+    const parsed = parseWorkflowArgsInput(replayArgs, locale)
+    if (!parsed.ok) {
+      setReplayError(parsed.error)
+      return
+    }
+    setReplayError(undefined)
+    void actionCtl.run(
+      'run',
+      {
+        resumeFromRunId: displayRun.id,
+        ...(displayRun.conversationId !== undefined ? { conversationId: displayRun.conversationId } : {}),
+        ...(parsed.args !== undefined ? { args: parsed.args } : {}),
+      },
+      {
+        key: `replay:${displayRun.id}`,
+        onSuccess: (raw) => {
+          const replayed = parseWorkflowRunResult(raw)
+          if (replayed !== undefined) ctx.notify(replayAcceptedNotice(replayed.id, locale))
+          setReplayModalOpen(false)
+          setReplayArgs('')
+          setReplayError(undefined)
+          onMutated?.()
+          if (replayed?.id !== undefined) onSelectRun?.(replayed.id)
+        },
+        onError: (msg) => setReplayError(msg),
+      },
+    )
+  }
+
   const handleDiscussInConversation = async (): Promise<void> => {
     if (displayRun === undefined || discussPending) return
     setDiscussPending(true)
@@ -363,128 +408,222 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
       meta={runId}
       closeLabel={t(COPY.close)}
       footer={
-        <>
-          {displayRun?.status === 'running' ? (
-            <>
-              <Button
-                variant="danger"
-                size="sm"
-                icon="square"
-                pending={actionCtl.pendingKey === `abort:${displayRun.id}`}
-                disabled={actionCtl.pending}
-                onClick={() => setAbortConfirmOpen(true)}
-              >
-                {t(COPY.abort)}
-              </Button>
-              <ConfirmDialog
-                open={abortConfirmOpen}
-                onOpenChange={setAbortConfirmOpen}
-                onConfirm={() => {
-                  setAbortConfirmOpen(false)
-                  handleAbort()
-                }}
-                title={t(COPY.abortWorkflowTitle)}
-                description={abortRunConfirmDesc(title, locale)}
-                confirmText={t(COPY.abortWorkflowConfirm)}
-                cancelText={t(COPY.cancel)}
-                danger
-                pending={actionCtl.pendingKey === `abort:${displayRun.id}`}
-              />
-            </>
-          ) : null}
-          {canResume ? (
+        displayRun?.status === 'running' ? (
+          <>
             <Button
-              variant="secondary"
+              variant="danger"
               size="sm"
-              icon="rotate-cw"
-              pending={actionCtl.pendingKey === `resume:${displayRun.id}`}
+              icon="square"
+              pending={actionCtl.pendingKey === `abort:${displayRun.id}`}
               disabled={actionCtl.pending}
-              onClick={handleResume}
+              onClick={() => setAbortConfirmOpen(true)}
             >
-              {t(COPY.resume)}
+              {t(COPY.abort)}
             </Button>
-          ) : null}
-          {canFreshRerun && displayRun !== undefined ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="play"
-              pending={actionCtl.pendingKey === `rerun:${displayRun.id}`}
-              disabled={actionCtl.pending || displayRun.argsRedacted === true}
-              title={displayRun.argsRedacted === true ? t(COPY.runArgsRedactedNotice) : undefined}
-              onClick={handleFreshRerun}
-            >
-              {t(COPY.rerun)}
-            </Button>
-          ) : null}
-          {canSaveAsPreset && displayRun !== undefined ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="bookmark-plus"
-              disabled={actionCtl.pending}
-              onClick={() => onSaveAsPreset(displayRun)}
-            >
-              {t(COPY.libSaveAsPreset)}
-            </Button>
-          ) : null}
-          {canReplay && displayRun !== undefined ? (
-            <WorkflowReplayPopover
-              run={displayRun}
-              buttonSize="sm"
-              buttonVariant="secondary"
-              popoverAlign="start"
-              pending={actionCtl.pendingKey === `replay:${displayRun.id}`}
-              disabled={actionCtl.pending}
-              onSubmitArgs={(args, callbacks) => {
-                void actionCtl.run(
-                  'run',
-                  {
-                    resumeFromRunId: displayRun.id,
-                    ...(displayRun.conversationId !== undefined ? { conversationId: displayRun.conversationId } : {}),
-                    ...(args !== undefined ? { args } : {}),
-                  },
-                  {
-                    key: `replay:${displayRun.id}`,
-                    onSuccess: (raw) => {
-                      const replayed = parseWorkflowRunResult(raw)
-                      if (replayed !== undefined) ctx.notify(replayAcceptedNotice(replayed.id, locale))
-                      callbacks.resetAndClose()
-                      onMutated?.()
-                      if (replayed?.id !== undefined) onSelectRun?.(replayed.id)
-                    },
-                    onError: (msg) => callbacks.setError(msg),
-                  },
-                )
+            <div className="flex-1" />
+            <DropdownMenuRoot>
+              <DropdownMenuTrigger asChild>
+                <IconButton
+                  variant="secondary"
+                  size="sm"
+                  icon="more-horizontal"
+                  label={t(COPY.moreActions)}
+                  title={t(COPY.moreActions)}
+                />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent portalled inline={inline} align="end">
+                <DropdownMenuItem
+                  icon="rotate-cw"
+                  disabled={loading}
+                  onSelect={() => setRefreshNonce((n) => n + 1)}
+                >
+                  {t(COPY.refresh)}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenuRoot>
+          </>
+        ) : (
+          <>
+            <DropdownMenuRoot>
+              <DropdownMenuTrigger asChild>
+                <IconButton
+                  variant="secondary"
+                  size="sm"
+                  icon="more-horizontal"
+                  label={t(COPY.moreActions)}
+                  title={t(COPY.moreActions)}
+                />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent portalled inline={inline} align="start">
+                {canSaveAsPreset && displayRun !== undefined ? (
+                  <DropdownMenuItem
+                    icon="bookmark-plus"
+                    disabled={actionCtl.pending}
+                    onSelect={() => onSaveAsPreset(displayRun)}
+                  >
+                    {t(COPY.libSaveAsPreset)}
+                  </DropdownMenuItem>
+                ) : null}
+                {canReplay && displayRun !== undefined ? (
+                  <DropdownMenuItem
+                    icon="play"
+                    disabled={actionCtl.pending}
+                    onSelect={() => {
+                      setReplayError(undefined)
+                      setReplayModalOpen(true)
+                    }}
+                  >
+                    {t(COPY.replayMenu)}
+                  </DropdownMenuItem>
+                ) : null}
+                {canResume && displayRun !== undefined ? (
+                  <DropdownMenuItem
+                    icon="message-square"
+                    disabled={discussPending}
+                    onSelect={() => void handleDiscussInConversation()}
+                  >
+                    {t(COPY.runDrawerDiscuss)}
+                  </DropdownMenuItem>
+                ) : null}
+                {canSaveAsPreset || canReplay || canResume ? <DropdownMenuSeparator /> : null}
+                <DropdownMenuItem
+                  icon="rotate-cw"
+                  disabled={loading}
+                  onSelect={() => setRefreshNonce((n) => n + 1)}
+                >
+                  {t(COPY.refresh)}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenuRoot>
+            <div className="flex-1" />
+            {canResume && displayRun !== undefined ? (
+              <>
+                {canFreshRerun ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon="play"
+                    pending={actionCtl.pendingKey === `rerun:${displayRun.id}`}
+                    disabled={actionCtl.pending || displayRun.argsRedacted === true}
+                    title={displayRun.argsRedacted === true ? t(COPY.runArgsRedactedNotice) : undefined}
+                    onClick={handleFreshRerun}
+                  >
+                    {t(COPY.rerun)}
+                  </Button>
+                ) : null}
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon="rotate-cw"
+                  pending={actionCtl.pendingKey === `resume:${displayRun.id}`}
+                  disabled={actionCtl.pending}
+                  onClick={handleResume}
+                >
+                  {t(COPY.resume)}
+                </Button>
+              </>
+            ) : displayRun !== undefined ? (
+              <>
+                <Button
+                  variant={canFreshRerun ? 'secondary' : 'primary'}
+                  size="sm"
+                  icon="message-square"
+                  pending={discussPending}
+                  disabled={discussPending}
+                  onClick={() => void handleDiscussInConversation()}
+                >
+                  {t(COPY.runDrawerDiscuss)}
+                </Button>
+                {canFreshRerun ? (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon="play"
+                    pending={actionCtl.pendingKey === `rerun:${displayRun.id}`}
+                    disabled={actionCtl.pending || displayRun.argsRedacted === true}
+                    title={displayRun.argsRedacted === true ? t(COPY.runArgsRedactedNotice) : undefined}
+                    onClick={handleFreshRerun}
+                  >
+                    {t(COPY.rerun)}
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+          </>
+        )
+      }
+      aux={
+        displayRun !== undefined ? (
+          <>
+            <ConfirmDialog
+              open={abortConfirmOpen}
+              onOpenChange={setAbortConfirmOpen}
+              onConfirm={() => {
+                setAbortConfirmOpen(false)
+                handleAbort()
               }}
+              title={t(COPY.abortWorkflowTitle)}
+              description={abortRunConfirmDesc(title, locale)}
+              confirmText={t(COPY.abortWorkflowConfirm)}
+              cancelText={t(COPY.cancel)}
+              danger
+              pending={actionCtl.pendingKey === `abort:${displayRun.id}`}
             />
-          ) : null}
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={<HelmxIcon name="rotate-cw" size={12} className={loading ? SPIN_CLASS : undefined} />}
-            disabled={loading}
-            onClick={() => setRefreshNonce((n) => n + 1)}
-          >
-            {t(COPY.refresh)}
-          </Button>
-          <div className="flex-1" />
-          <Button variant="ghost" size="sm" onClick={onClose}>
-            {t(COPY.close)}
-          </Button>
-          {displayRun !== undefined && displayRun.status !== 'running' ? (
-            <Button
-              variant="primary"
+            <ModalDialog
+              open={replayModalOpen}
+              onClose={() => {
+                setReplayModalOpen(false)
+                setReplayError(undefined)
+              }}
               size="sm"
-              icon="message-square"
-              pending={discussPending}
-              disabled={discussPending}
-              onClick={() => void handleDiscussInConversation()}
+              inline={inline}
+              title={t(COPY.runDrawerReplayTitle)}
+              description={replayMetaText(displayRun.id, displayRun.conversationId, displayRun.savedName, locale)}
+              footer={
+                <>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setReplayModalOpen(false)
+                      setReplayError(undefined)
+                    }}
+                  >
+                    {t(COPY.cancel)}
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon="play"
+                    pending={actionCtl.pendingKey === `replay:${displayRun.id}`}
+                    disabled={actionCtl.pending}
+                    onClick={handleReplaySubmit}
+                  >
+                    {t(COPY.replaySubmit)}
+                  </Button>
+                </>
+              }
             >
-              {t(COPY.runDrawerDiscuss)}
-            </Button>
-          ) : null}
-        </>
+              <Field label={t(COPY.runArgsSection)} hint={t(COPY.replayHint)} error={replayError}>
+                <Input
+                  value={replayArgs}
+                  onChange={(e) => {
+                    setReplayArgs(e.target.value)
+                    if (replayError) setReplayError(undefined)
+                  }}
+                  placeholder={t(COPY.replayArgsPlaceholder)}
+                  className="mono"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !actionCtl.pending) {
+                      e.preventDefault()
+                      handleReplaySubmit()
+                    }
+                  }}
+                />
+              </Field>
+            </ModalDialog>
+          </>
+        ) : undefined
       }
     >
       {loading && displayRun === undefined ? <LoadingState label={t(COPY.loading)} /> : null}
@@ -515,7 +654,7 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
             hasResolvedResult={hasResolvedResult}
             resolvedResult={displayRun.result}
             collapsibleResult={false}
-            showModeRow
+            drawerMode
             showPhasesHeading
             onOpenWorkflow={onOpenWorkflow}
             onOpenPreset={onOpenPreset}

@@ -397,7 +397,7 @@ test('DOM：WorkflowToolView 与 WorkflowWorkbenchPanel 同源有效状态不假
     assert.ok(wbHtml.includes('开始调研'))
     assert.ok(wbHtml.includes('Cached'))
     assert.ok(wbHtml.includes('helmx/wf-hello'))
-    assert.ok(wbHtml.includes('Action'))
+    assert.ok(!wbHtml.includes('>Action<'), '动作步骤不渲染冗余 [Action] 标签')
     assert.ok(wbHtml.includes('docs/report.md'))
     assert.ok(!wbHtml.includes('subagent-split-btn') && !wbHtml.includes('workbench-split-btn'))
     assert.equal(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(wbHtml), false, 'UI 严禁包含 Emoji')
@@ -528,6 +528,13 @@ test('DOM：ExecutionNodeRow 的 prompt 与字符串 output 走宿主 MarkdownVi
         label: '结构化动作',
         output: { passed: 3, failed: 0 },
       }),
+      node({
+        id: 'action-2',
+        kind: 'action',
+        status: 'done',
+        label: '远程 Shell 动作',
+        output: { ok: true, exitCode: 0, output: 'magpie Pulling\nDone\n' },
+      }),
     ],
     result: '## 工作流报告\n\n- **全部完成** `report.md`',
   })
@@ -583,6 +590,15 @@ test('DOM：ExecutionNodeRow 的 prompt 与字符串 output 走宿主 MarkdownVi
     const actionCard = actionBtn.closest('.helmx-exec-card')!
     assert.equal(actionCard.querySelectorAll('.wf-node-md-box').length, 0)
     assert.match(actionCard.querySelector('pre.code-block-pre.wf-pre code')?.textContent ?? '', /"passed": 3/)
+
+    // 4. 展开 ExecutionNodeRow (action-2)：Shell { ok, exitCode, output } 直接以可读文本展示而非转义 JSON
+    const shellBtn = [...ui.container.querySelectorAll<HTMLButtonElement>('.wf-phase-nodes .helmx-exec-card-main[aria-expanded]')].find((b) =>
+      (b.textContent ?? '').includes('远程 Shell 动作'),
+    )
+    assert.ok(shellBtn !== undefined)
+    await act(async () => { shellBtn.click() })
+    const shellCard = shellBtn.closest('.helmx-exec-card')!
+    assert.equal(shellCard.querySelector('pre.code-block-pre.wf-pre code')?.textContent, 'magpie Pulling\nDone')
   } finally {
     ui.unmount()
   }
@@ -950,14 +966,13 @@ test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号
     assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 0, '仅展开工作流主卡片不得提前发起 inspect')
 
     const sublines = [...ui.container.querySelectorAll('.helmx-exec-card-live')]
-    assert.equal(sublines.length, 4, '展开工作流卡片后渲染工作流步骤(2)、独立已完成子代理(1)与实时运行子代理(1)副行')
+    assert.equal(sublines.length, 2, '已完成嵌套工作流步骤保持干净单行，仅独立子代理(1)与实时运行子代理(1)渲染副行')
     for (const subline of sublines) {
       assert.equal(subline.querySelectorAll('svg').length, 0, '副行不得再渲染回车/拐角 SVG 图标')
     }
 
     const wfStepCards = [...wfCard.querySelectorAll('.wf-phase-nodes .helmx-exec-card')]
-    assert.equal(wfStepCards[0]!.querySelector('.wf-node-subline-tag')?.textContent, 'Output: ')
-    assert.match(wfStepCards[0]!.querySelector('.helmx-exec-card-live')?.textContent ?? '', /步骤一完成摘要/)
+    assert.ok(wfStepCards[0]!.querySelector('.helmx-exec-card-live') === null, '已完成的嵌套工作流步骤不堆砌 Output 原始摘要副行')
 
     const liveCard = ui.container.querySelector('[data-run-id="wf_live_sub"]')!
     assert.equal(liveCard.querySelector('.wf-node-subline-tag')?.textContent, 'Tool: ')

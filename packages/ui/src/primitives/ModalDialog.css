@@ -229,10 +229,12 @@
   padding: 10px 16px;
   border-top: 1px solid var(--line-2);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
   flex-shrink: 0;
+  min-width: 0;
 }
 
 @media (max-width: 680px) {
@@ -241,6 +243,9 @@
   }
   .helmx-modal:not(.helmx-modal-fullscreen) {
     max-height: 94dvh;
+  }
+  .helmx-modal-footer {
+    padding: 10px 14px;
   }
   .helmx-modal-fullscreen .helmx-modal-header {
     padding-top: max(10px, env(safe-area-inset-top));

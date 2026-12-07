@@ -15,7 +15,6 @@ import {
   Badge,
   Button,
   Callout,
-  CardGrid,
   ConfirmDialog,
   CopyButton,
   DetailDrawer,
@@ -33,7 +32,7 @@ import {
   SearchBox,
   SegmentedControl,
   Select,
-  SelectCard,
+  Stack,
   StatusLight,
   TabCount,
   Tabs,
@@ -187,6 +186,16 @@ function shortPathLabel(cwd: string): string {
   if (normalized === '') return cwd
   const parts = normalized.split(/[\\/]/)
   return parts.length <= 2 ? normalized : `…/${parts.slice(-2).join('/')}`
+}
+
+function presetTargetSummary(preset: WorkflowPresetView, locale: HelmxLocale): string {
+  const parts: string[] = [preset.workflowName]
+  if (preset.nodeId !== undefined) parts.push(preset.nodeId)
+  if (preset.cwd !== undefined) parts.push(shortPathLabel(preset.cwd))
+  if (parts.length === 1 && preset.nodeId === undefined) {
+    parts.push(resolveLocalizedText(COPY.presetsBadgeLocal, locale))
+  }
+  return parts.join(' · ')
 }
 
 function runRowTrailingText(run: WorkflowRunSummary): string {
@@ -1189,8 +1198,6 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     [locale],
   )
 
-  const isRefreshing =
-    activeTab === 'runs' ? runsQuery.loading || runsQuery.refreshing : loading || presetsQuery.loading
   const hasSavedDefinitions = (items?.length ?? 0) > 0
   const activeRunInitial =
     selectedRunId !== undefined
@@ -1232,23 +1239,6 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
             <span className="pane-action-label">
               {importCtl.pending ? t(COPY.libImporting) : t(COPY.libImportScript)}
             </span>
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            icon={<HelmxIcon name="rotate-cw" size={12} className={isRefreshing ? SPIN_CLASS : undefined} />}
-            disabled={isRefreshing}
-            onClick={() => {
-              clearImportError()
-              if (activeTab === 'runs') {
-                void runsQuery.reload()
-              } else {
-                void reload()
-                void presetsQuery.reload()
-              }
-            }}
-          >
-            <span className="pane-action-label">{t(COPY.refresh)}</span>
           </Button>
           <Button
             variant="primary"
@@ -1344,21 +1334,66 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
               count={filteredPresets.length}
               className="wf-presets-section"
             >
-              <CardGrid minWidth="md">
+              <List label={t(COPY.presetsSectionTitle)}>
                 {filteredPresets.map((preset) => {
                   const unhealthy = preset.health.status !== 'ok'
                   const runningThis = quickRunCtl.pendingKey === `preset:${preset.id}`
                   const light = presetStatusLight(preset)
+                  const targetText = presetTargetSummary(preset, locale)
                   return (
-                    <SelectCard
+                    <ListRow
                       key={preset.id}
                       data-preset-id={preset.id}
-                      icon="zap"
-                      title={preset.name}
-                      subtitle={<span className="mono">{preset.workflowName}</span>}
-                      description={preset.description}
                       selected={selectedPresetId === preset.id}
-                      tone={unhealthy ? 'warn' : 'default'}
+                      tone={unhealthy ? 'warn' : preset.lastRun?.status === 'failed' ? 'danger' : 'default'}
+                      leading={<HelmxIcon name="zap" size={14} className="text-muted" />}
+                      title={preset.name}
+                      meta={
+                        <>
+                          <span className="mono text-muted" title={preset.cwd ?? targetText}>
+                            {targetText}
+                          </span>
+                          {preset.confirmBeforeRun ? (
+                            <Badge tone="neutral">{t(COPY.presetsBadgeConfirm)}</Badge>
+                          ) : null}
+                          {unhealthy ? (
+                            <Badge tone="warn" title={preset.health.message}>
+                              {t(COPY.presetsBadgeUnhealthy)}
+                            </Badge>
+                          ) : null}
+                        </>
+                      }
+                      description={
+                        unhealthy && preset.health.message ? (
+                          <span className="wf-lib-row-warn">{firstLineOf(preset.health.message, 120)}</span>
+                        ) : preset.description ? (
+                          firstLineOf(preset.description, 120)
+                        ) : undefined
+                      }
+                      trailing={
+                        <Stack direction="horizontal" align="center" gap="sm">
+                          {preset.lastRun !== undefined ? (
+                            <span className="wf-lib-row-facts tabular-nums">
+                              {presetLastRunLabel(preset, locale)}
+                            </span>
+                          ) : null}
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            icon="play"
+                            className="wf-preset-run-btn"
+                            pending={runningThis}
+                            disabled={unhealthy || quickRunCtl.pending}
+                            title={unhealthy ? preset.health.message : undefined}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              handlePresetQuickRunClick(preset)
+                            }}
+                          >
+                            {t(COPY.run)}
+                          </Button>
+                        </Stack>
+                      }
                       status={
                         <StatusLight
                           status={light}
@@ -1381,51 +1416,10 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                         />
                       }
                       onSelect={() => handleOpenPreset(preset.id)}
-                      footer={
-                        <div className="wf-preset-card-footer">
-                          <span className="wf-preset-last-run tabular-nums">
-                            {presetLastRunLabel(preset, locale)}
-                          </span>
-                          <Button
-                            variant="secondary"
-                            size="xs"
-                            icon="play"
-                            className="wf-preset-run-btn"
-                            pending={runningThis}
-                            disabled={unhealthy || quickRunCtl.pending}
-                            title={unhealthy ? preset.health.message : undefined}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              handlePresetQuickRunClick(preset)
-                            }}
-                          >
-                            {t(COPY.run)}
-                          </Button>
-                        </div>
-                      }
-                    >
-                      <div className="wf-preset-badges">
-                        <Badge tone="neutral" className="mono">
-                          {preset.nodeId ?? t(COPY.presetsBadgeLocal)}
-                        </Badge>
-                        {preset.cwd !== undefined ? (
-                          <Badge tone="neutral" className="mono wf-preset-cwd-badge" title={preset.cwd}>
-                            {shortPathLabel(preset.cwd)}
-                          </Badge>
-                        ) : null}
-                        {preset.confirmBeforeRun ? (
-                          <Badge tone="neutral">{t(COPY.presetsBadgeConfirm)}</Badge>
-                        ) : null}
-                        {unhealthy ? (
-                          <Badge tone="warn" title={preset.health.message}>
-                            {t(COPY.presetsBadgeUnhealthy)}
-                          </Badge>
-                        ) : null}
-                      </div>
-                    </SelectCard>
+                    />
                   )
                 })}
-              </CardGrid>
+              </List>
             </ScreenSection>
           ) : null}
 
@@ -1670,10 +1664,6 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
             setPresetDraftSeed(undefined)
             void presetsQuery.reload()
             presetDrawer.close()
-          }}
-          onRunStarted={(started) => {
-            void presetsQuery.reload()
-            if (started !== undefined) handleOpenRun(started)
           }}
           onOpenRun={handleOpenRun}
         />

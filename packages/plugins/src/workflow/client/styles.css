@@ -479,39 +479,6 @@
   margin-bottom: 16px;
 }
 
-.wf-preset-badges {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.wf-preset-cwd-badge {
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.wf-preset-card-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-}
-
-.wf-preset-last-run {
-  font-size: 11px;
-  color: var(--fg-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-
 .wf-preset-confirm-row {
   display: flex;
   align-items: center;
@@ -519,10 +486,31 @@
   gap: 12px;
 }
 
+.wf-args-disclosure {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  min-width: 0;
+}
+
+.wf-args-inline-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (hover: none) {
   .wf-preset-run-btn {
-    min-height: 30px;
-    padding-inline: 12px;
+    min-height: 28px;
+    padding-inline: 10px;
   }
 }
 
