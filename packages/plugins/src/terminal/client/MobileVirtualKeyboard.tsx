@@ -27,6 +27,7 @@ import {
   TERMINAL_INPUT_COPY,
   applyMobileModifiersToInput,
   hasActiveMobileModifier,
+  type MobileModifierMode,
   type MobileModifierName,
   type MobileModifierState,
 } from './keybindings.ts'
@@ -158,6 +159,17 @@ export function MobileVirtualKeyboard({
 
   const shift: VirtualKeyboardShiftState = modifiers ? modifiers.shift : internalShift
   const effectiveCtrlActive = modifiers ? modifiers.ctrl !== 'off' : ctrlActive
+
+  const getModifierAriaLabel = (label: string, mode: MobileModifierMode): string => {
+    if (mode === 'locked') {
+      if (label === 'Ctrl') return t(TERMINAL_INPUT_COPY.ctrlLocked)
+      return `${label} ${t(TERMINAL_INPUT_COPY.modifierLockedSuffix)}`
+    }
+    if (mode === 'once') {
+      return `${label} ${t(TERMINAL_INPUT_COPY.modifierOnceSuffix)}`
+    }
+    return label
+  }
 
   const trackersRef = useRef<Map<number, PointerTracker>>(new Map())
   const lastShiftTapAtRef = useRef(0)
@@ -438,7 +450,11 @@ export function MobileVirtualKeyboard({
               onClick={handleShiftPress}
             >
               <HelmxIcon name="arrow-up" size={16} />
-              {shift === 'locked' ? <span className="term-vk-caps-bar" /> : null}
+              {shift === 'once' ? (
+                <span className="term-keycap-once-dot" aria-hidden="true" />
+              ) : shift === 'locked' ? (
+                <span className="term-vk-caps-bar" aria-hidden="true" />
+              ) : null}
             </button>
           ) : (
             <button
@@ -570,17 +586,62 @@ export function MobileVirtualKeyboard({
           </div>
         ) : (
           <>
-            <button
-              type="button"
-              disabled={disabled}
-              className="term-vk-key term-vk-key--w9"
-              onPointerDown={preventFocusEvent}
-              onMouseDown={preventFocusEvent}
-              onTouchStart={preventFocusEvent}
-              onClick={() => emitChar(layout === 'abc' ? ',' : '-')}
-            >
-              {layout === 'abc' ? ',' : '-'}
-            </button>
+            {modifiers && onModifierTap ? (
+              <>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  className={`term-vk-key term-vk-key--mod term-vk-key--w12${modifiers.ctrl === 'locked' ? ' term-vk-key--shift-locked' : modifiers.ctrl === 'once' ? ' term-vk-key--shift-once' : ''}`}
+                  aria-label={getModifierAriaLabel('Ctrl', modifiers.ctrl)}
+                  aria-pressed={modifiers.ctrl !== 'off'}
+                  data-modifier-mode={modifiers.ctrl}
+                  data-testid="vk-ctrl-key"
+                  onPointerDown={preventFocusEvent}
+                  onMouseDown={preventFocusEvent}
+                  onTouchStart={preventFocusEvent}
+                  onClick={() => onModifierTap('ctrl')}
+                >
+                  <span>Ctrl</span>
+                  {modifiers.ctrl === 'once' ? (
+                    <span className="term-keycap-once-dot" aria-hidden="true" />
+                  ) : modifiers.ctrl === 'locked' ? (
+                    <span className="term-vk-caps-bar" aria-hidden="true" />
+                  ) : null}
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  className={`term-vk-key term-vk-key--mod term-vk-key--w11${modifiers.alt === 'locked' ? ' term-vk-key--shift-locked' : modifiers.alt === 'once' ? ' term-vk-key--shift-once' : ''}`}
+                  aria-label={getModifierAriaLabel('Alt', modifiers.alt)}
+                  aria-pressed={modifiers.alt !== 'off'}
+                  data-modifier-mode={modifiers.alt}
+                  data-testid="vk-alt-key"
+                  onPointerDown={preventFocusEvent}
+                  onMouseDown={preventFocusEvent}
+                  onTouchStart={preventFocusEvent}
+                  onClick={() => onModifierTap('alt')}
+                >
+                  <span>Alt</span>
+                  {modifiers.alt === 'once' ? (
+                    <span className="term-keycap-once-dot" aria-hidden="true" />
+                  ) : modifiers.alt === 'locked' ? (
+                    <span className="term-vk-caps-bar" aria-hidden="true" />
+                  ) : null}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={disabled}
+                className="term-vk-key term-vk-key--w9"
+                onPointerDown={preventFocusEvent}
+                onMouseDown={preventFocusEvent}
+                onTouchStart={preventFocusEvent}
+                onClick={() => emitChar(layout === 'abc' ? ',' : '-')}
+              >
+                {layout === 'abc' ? ',' : '-'}
+              </button>
+            )}
             <button
               type="button"
               disabled={disabled}

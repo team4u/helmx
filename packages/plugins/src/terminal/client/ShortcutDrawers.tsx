@@ -1767,7 +1767,6 @@ export function TerminalShortcutsDrawer({
                               setChordDraft((prev) => ({ ...prev, [mod]: !prev[mod] }))
                             }
                           >
-                            <HelmxIcon name={active ? 'check' : 'plus'} size={12} />
                             <span>{modLabel}</span>
                           </button>
                         )
@@ -2212,7 +2211,6 @@ export function TerminalShortcutsDrawer({
                               )
                             }
                           >
-                            <HelmxIcon name={active ? 'check' : 'plus'} size={12} />
                             <span>{p.name}</span>
                           </button>
                         )
@@ -2355,7 +2353,7 @@ export function TerminalShortcutsDrawer({
                           className={`term-toolbar-mgr-chip${active ? ' term-toolbar-mgr-chip--active' : ''}`}
                           onClick={() => toggleKeybarItem(item.id)}
                         >
-                          <HelmxIcon name={active ? 'check' : (item.icon ?? 'plus')} size={12} />
+                          {item.icon ? <HelmxIcon name={item.icon} size={12} /> : null}
                           <span>{humanLabel}</span>
                         </button>
                       )
@@ -2382,7 +2380,6 @@ export function TerminalShortcutsDrawer({
                           className={`term-toolbar-mgr-chip${active ? ' term-toolbar-mgr-chip--active' : ''}`}
                           onClick={() => toggleKeybarItem(item.id)}
                         >
-                          <HelmxIcon name={active ? 'check' : 'plus'} size={12} />
                           <span>{item.label}</span>
                         </button>
                       )
@@ -2423,7 +2420,7 @@ export function TerminalShortcutsDrawer({
                             className={`term-toolbar-mgr-chip${active ? ' term-toolbar-mgr-chip--active' : ''}`}
                             onClick={() => toggleKeybarItem(toolbarId)}
                           >
-                            <HelmxIcon name={active ? 'check' : 'plus'} size={12} />
+                            <HelmxIcon name={resolveShortcutIcon(kb.icon)} size={12} />
                             <span>{kb.label}</span>
                           </button>
                         )

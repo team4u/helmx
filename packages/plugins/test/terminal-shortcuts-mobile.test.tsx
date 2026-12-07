@@ -587,7 +587,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(shiftBtn.getAttribute('data-modifier-mode'), 'off')
       sent.length = 0
 
-      // 1. Open Unified Bottom Deck -> auto-collapses keybar to single row, hard-locks textarea
+      // 1. Open Unified Bottom Deck -> preserves user's expanded keybar preference & toggle, hard-locks textarea
       const shortcutsToggle = root.querySelector(
         '[data-testid="terminal-keybar-shortcuts-toggle"]',
       ) as HTMLButtonElement | null
@@ -596,14 +596,15 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         shortcutsToggle.click()
       })
       assert.equal(root.getAttribute('data-active-panel'), 'shortcuts')
-      assert.equal(root.getAttribute('data-expanded'), 'false')
-      assert.ok(keysWrap.classList.contains('term-mobile-keybar-keys--scroll'))
+      assert.equal(root.getAttribute('data-expanded'), 'true')
+      assert.ok(keysWrap.classList.contains('term-mobile-keybar-keys--grid'))
+      assert.ok(root.querySelector('[data-testid="terminal-keybar-collapse-toggle"]') !== null)
       assert.equal(ta.readOnly, true)
       assert.equal(ta.inputMode, 'none')
       assert.ok(termBlurred >= 1)
       assert.deepEqual(lockTransitions, [true])
 
-      // Switch inside unified deck to `功能键` (Fn & Symbols) tab and verify customize keybar action + sequences
+      // Switch inside unified deck to `功能键` (Fn & Symbols) tab and verify sticky modifiers + customize keybar + sequences
       const deckEl = mounted.container.querySelector('[data-testid="terminal-mobile-shortcut-deck"]')
       assert.ok(deckEl !== null)
       const fnTabBtn = [...deckEl.querySelectorAll('.term-deck-tabs button')].find(
@@ -614,6 +615,31 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         fnTabBtn.click()
       })
       assert.ok(deckEl.querySelector('[data-testid="terminal-deck-fn-panel"]') !== null)
+      const fnModAlt = deckEl.querySelector(
+        '[data-testid="terminal-deck-fn-mod-alt"]',
+      ) as HTMLButtonElement | null
+      const fnModCtrl = deckEl.querySelector(
+        '[data-testid="terminal-deck-fn-mod-ctrl"]',
+      ) as HTMLButtonElement | null
+      assert.ok(fnModAlt !== null && fnModCtrl !== null)
+      await act(async () => {
+        fnModAlt.click()
+      })
+      assert.equal(fnModAlt.getAttribute('data-modifier-mode'), 'once')
+      assert.equal(altBtn.getAttribute('data-modifier-mode'), 'once')
+      // Tapping a non-direct Fn key (e.g. Esc / Tab) with Alt armed sends Alt-modified sequence & consumes once
+      const fnTabKey = deckEl.querySelector(
+        '[data-testid="terminal-deck-fn-tab"]',
+      ) as HTMLButtonElement | null
+      assert.ok(fnTabKey !== null)
+      await act(async () => {
+        fnTabKey.click()
+      })
+      assert.deepEqual(sent, ['\x1b\t'])
+      assert.equal(fnModAlt.getAttribute('data-modifier-mode'), 'off')
+      assert.equal(altBtn.getAttribute('data-modifier-mode'), 'off')
+      sent.length = 0
+
       const customizeBtn = deckEl.querySelector(
         '[data-testid="terminal-deck-customize-keybar"]',
       ) as HTMLButtonElement | null
@@ -637,7 +663,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.deepEqual(sent, ['\x1a', '|'])
       sent.length = 0
 
-      // Switch inside unified deck to `裸键` (Raw ABC) tab -> renders synced MobileVirtualKeyboard
+      // Switch inside unified deck to `裸键` (Raw ABC) tab -> renders synced MobileVirtualKeyboard with Ctrl/Alt
       const rawTabBtn = [...deckEl.querySelectorAll('.term-deck-tabs button')].find(
         (b) => (b.textContent ?? '').trim() === '裸键',
       ) as HTMLButtonElement | undefined
@@ -649,11 +675,30 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.ok(mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]') !== null)
       assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox"]') === null)
 
+      // Embedded virtual keyboard exposes synced Ctrl & Alt for temporary chords (e.g. Alt+m -> \x1bm)
+      const vkSynced = mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]')!
+      const vkAltBtn = vkSynced.querySelector('[data-testid="vk-alt-key"]') as HTMLButtonElement | null
+      const vkCtrlBtn = vkSynced.querySelector('[data-testid="vk-ctrl-key"]') as HTMLButtonElement | null
+      assert.ok(vkAltBtn !== null && vkCtrlBtn !== null)
+      await act(async () => {
+        vkAltBtn.click()
+      })
+      assert.equal(vkAltBtn.getAttribute('data-modifier-mode'), 'once')
+      assert.equal(altBtn.getAttribute('data-modifier-mode'), 'once')
+      const keyM = [...vkSynced.querySelectorAll('button')].find((b) => b.textContent === 'm')
+      assert.ok(keyM !== undefined)
+      await act(async () => {
+        keyM.click()
+      })
+      assert.deepEqual(sent, ['\x1bm'])
+      assert.equal(vkAltBtn.getAttribute('data-modifier-mode'), 'off')
+      assert.equal(altBtn.getAttribute('data-modifier-mode'), 'off')
+      sent.length = 0
+
       // Unified Shift sync: tapping keybar Shift immediately turns embedded virtual keyboard uppercase!
       await act(async () => {
         shiftBtn.click()
       })
-      const vkSynced = mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]')!
       const upperA = [...vkSynced.querySelectorAll('button')].find((b) => b.textContent === 'A')
       assert.ok(upperA !== undefined, 'keybar Shift syncs embedded virtual keyboard caps')
       await act(async () => {
@@ -752,7 +797,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(ta.readOnly, true)
       assert.equal(ta.inputMode, 'none')
 
-      // 3. Switch directly from `shortcuts` to `sendbox` -> closes deck, keeps xterm hard-locked, auto-collapses keybar
+      // 3. Switch directly from `shortcuts` to `sendbox` -> closes deck, keeps xterm hard-locked & preserves expanded keybar
       const sendBoxToggle = root.querySelector(
         '[data-testid="terminal-keybar-sendbox-toggle"]',
       ) as HTMLButtonElement | null
@@ -761,7 +806,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         sendBoxToggle.click()
       })
       assert.equal(root.getAttribute('data-active-panel'), 'sendbox')
-      assert.equal(root.getAttribute('data-expanded'), 'false')
+      assert.equal(root.getAttribute('data-expanded'), 'true')
       assert.ok(mounted.container.querySelector('[data-testid="terminal-mobile-shortcut-deck"]') === null)
       assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox"]') !== null)
       assert.equal(ta.readOnly, true)
@@ -2626,7 +2671,8 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       '/review',
     )
 
-    // 2. MobileControls auto-collapses balanced grid to 1 compact row while OS keyboard is open
+    // 2. MobileControls preserves user's expanded keybar & toggle even when OS keyboard is open
+    //    so Ctrl/Alt/Shift in row 2 remain reachable for temporary chords (e.g. Alt + M).
     const kbHarness = createHarness({ locale: 'zh-CN' })
     const osKbMounted = await mountInHost(
       React.createElement(MobileControls, {
@@ -2638,11 +2684,13 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     )
     try {
       const root = osKbMounted.container.querySelector('[data-testid="terminal-mobile-controls"]')!
-      assert.equal(root.getAttribute('data-expanded'), 'false')
+      assert.equal(root.getAttribute('data-expanded'), 'true')
       assert.ok(
-        root.querySelector('[data-testid="terminal-mobile-keybar-keys"]')?.classList.contains('term-mobile-keybar-keys--scroll'),
+        root.querySelector('[data-testid="terminal-mobile-keybar-keys"]')?.classList.contains('term-mobile-keybar-keys--grid'),
       )
-      assert.ok(root.querySelector('[data-testid="terminal-keybar-collapse-toggle"]') === null)
+      assert.ok(root.querySelector('[data-testid="terminal-keybar-collapse-toggle"]') !== null)
+      assert.ok(root.querySelector('[data-testid="terminal-keybar-alt"]') !== null)
+      assert.ok(root.querySelector('[data-testid="terminal-keybar-ctrl"]') !== null)
     } finally {
       await osKbMounted.unmount()
     }
@@ -2712,6 +2760,40 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       })
       assert.equal(drawerClosed, 0)
       assert.ok(drawerMounted.container.querySelector('[data-testid="terminal-kb-new-btn"]') !== null)
+
+      // 4. Highlighted toggle chips never render redundant check/plus selection icons (Mobile Keybar tab)
+      const keybarTabBtn = drawerMounted.container.querySelector(
+        '[data-testid="terminal-shortcuts-tab-keybar"]',
+      ) as HTMLButtonElement | null
+      assert.ok(keybarTabBtn !== null)
+      await act(async () => {
+        keybarTabBtn.click()
+      })
+      const activeChips = drawerMounted.container.querySelectorAll('button.term-toolbar-mgr-chip--active')
+      assert.ok(activeChips.length > 0, 'keybar library should show highlighted active chips')
+      for (const chip of activeChips) {
+        assert.ok(
+          chip.querySelector('svg.lucide-check') === null,
+          'highlighted built-in chip must not render a redundant checkmark icon',
+        )
+        assert.ok(
+          chip.querySelector('svg.lucide-plus') === null,
+          'highlighted chip must not render a redundant plus icon',
+        )
+      }
+      // Tool chip keeps its own semantic icon even when selected; modifier & key chips render clean text only
+      const quickInputChip = [...drawerMounted.container.querySelectorAll('button.term-toolbar-mgr-chip')].find(
+        (b) => (b.textContent ?? '').trim() === '快捷输入',
+      ) as HTMLButtonElement | undefined
+      assert.ok(quickInputChip !== undefined)
+      assert.ok(quickInputChip.classList.contains('term-toolbar-mgr-chip--active'))
+      assert.ok(quickInputChip.querySelector('svg.lucide-message-square') !== null)
+      const altKeybarChip = [...drawerMounted.container.querySelectorAll('button.term-toolbar-mgr-chip')].find(
+        (b) => (b.textContent ?? '').trim() === 'Alt',
+      ) as HTMLButtonElement | undefined
+      assert.ok(altKeybarChip !== undefined)
+      assert.ok(altKeybarChip.classList.contains('term-toolbar-mgr-chip--active'))
+      assert.ok(altKeybarChip.querySelector('svg') === null)
     } finally {
       await drawerMounted.unmount()
     }

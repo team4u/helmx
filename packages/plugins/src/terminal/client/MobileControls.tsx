@@ -5,8 +5,8 @@
  * - Desktop (`> 860px` & fine pointer) hides automatically unless opted-in via `visibility="show"`;
  * - Balanced 7-column CSS Grid when expanded (zero ragged right edges) and smooth edge-faded
  *   single-row horizontal scroll when collapsed (`data-overflow-left` / `data-overflow-right`);
- * - Auto-collapses temporarily to 1 compact row whenever the OS soft keyboard, SendBox, or
- *   Bottom Deck is open so chrome never stacks above the keyboard; restores user preference on close;
+ *   preserves user expand/collapse choice even while OS keyboard, SendBox, or Bottom Deck is open
+ *   so modifier keys (`Ctrl`/`Alt`/`Shift`) stay reachable on demand;
  * - Removes permanent `[Settings Gear]` clutter from the keybar (accessible from `...` menu and
  *   Bottom Deck header), leaving only a single slim expand/collapse chevron when idle;
  * - Full 3-modifier (`Ctrl` / `Alt` / `Shift`) 3-state machine (`off` -> `once` -> double-tap
@@ -101,9 +101,25 @@ export interface MobileShortcutDeckProps {
   onTabChange?: (next: MobileDeckTab) => void
   /** Sends a key sequence from the `fn` extended keypad tab. */
   onSendDeckKey?: (sequence: string, direct?: boolean) => void
+  /** Unified 3-state modifier state synced with keybar & raw keyboard. */
+  modifiers?: MobileModifierState
+  /** Called when tapping a sticky modifier (`ctrl` / `alt` / `shift`) inside the `fn` tab. */
+  onModifierTap?: (mod: MobileModifierName) => void
   /** Renders the embedded raw `MobileVirtualKeyboard` when `activeTab === 'keyboard'`. */
   keyboardSlot?: ReactNode
 }
+
+const DECK_FN_MODIFIERS: readonly { id: MobileModifierName; label: string }[] = [
+  { id: 'ctrl', label: 'Ctrl' },
+  { id: 'alt', label: 'Alt' },
+  { id: 'shift', label: 'Shift' },
+]
+
+const DECK_FN_CORE_KEYS: readonly MobileDeckKeySpec[] = [
+  { id: 'esc', label: 'Esc', sequence: '\x1b' },
+  { id: 'tab', label: 'Tab', sequence: '\t' },
+  { id: 'enter', label: '↵', sequence: '\r' },
+]
 
 function preventFocusEvent(
   e: PointerEvent<HTMLElement> | MouseEvent<HTMLElement> | TouchEvent<HTMLElement>,
@@ -137,6 +153,8 @@ export function MobileShortcutDeck({
   activeTab = 'shortcuts',
   onTabChange,
   onSendDeckKey,
+  modifiers,
+  onModifierTap,
   keyboardSlot,
 }: MobileShortcutDeckProps): ReactNode {
   const t = usePluginTranslator()
@@ -249,6 +267,45 @@ export function MobileShortcutDeck({
         </div>
       ) : activeTab === 'fn' ? (
         <div className="term-shortcut-deck-body term-deck-fn-body" data-testid="terminal-deck-fn-panel">
+          {modifiers && onModifierTap ? (
+            <div className="term-deck-fn-row term-deck-fn-row--6">
+              {DECK_FN_MODIFIERS.map((entry) => {
+                const mode = modifiers[entry.id]
+                const ariaLabel =
+                  mode === 'locked'
+                    ? entry.id === 'ctrl'
+                      ? t(TERMINAL_INPUT_COPY.ctrlLocked)
+                      : `${entry.label} ${t(TERMINAL_INPUT_COPY.modifierLockedSuffix)}`
+                    : mode === 'once'
+                      ? `${entry.label} ${t(TERMINAL_INPUT_COPY.modifierOnceSuffix)}`
+                      : entry.label
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    disabled={disabled}
+                    aria-pressed={mode !== 'off'}
+                    aria-label={ariaLabel}
+                    data-modifier-mode={mode}
+                    data-testid={`terminal-deck-fn-mod-${entry.id}`}
+                    className={`term-deck-fn-key term-deck-fn-key--mod${mode === 'once' ? ' term-deck-fn-key--once' : mode === 'locked' ? ' term-deck-fn-key--locked' : ''}`}
+                    onPointerDown={preventFocusEvent}
+                    onMouseDown={preventFocusEvent}
+                    onTouchStart={preventFocusEvent}
+                    onClick={() => onModifierTap(entry.id)}
+                  >
+                    <span>{entry.label}</span>
+                    {mode === 'once' ? (
+                      <span className="term-keycap-once-dot" aria-hidden="true" />
+                    ) : mode === 'locked' ? (
+                      <span className="term-keycap-lock-bar" aria-hidden="true" />
+                    ) : null}
+                  </button>
+                )
+              })}
+              {DECK_FN_CORE_KEYS.map((spec) => renderFnKeyButton(spec))}
+            </div>
+          ) : null}
           <div className="term-deck-fn-row term-deck-fn-row--6">
             {MOBILE_DECK_CONTROL_KEYS.map((spec) => renderFnKeyButton(spec, 'term-deck-fn-key--ctrl'))}
           </div>
@@ -329,7 +386,7 @@ export interface MobileControlsProps {
   onBlockedAttempt?: () => void
   /** Responsive visibility override (`auto` hides on fine-pointer desktop, `show` forces visible, `hide` hides). */
   visibility?: KeybarVisibilityOverride
-  /** When true, the mobile OS soft keyboard is open so the keybar auto-collapses to a single compact row. */
+  /** Optional mobile OS soft keyboard state hint (kept for viewport callers). */
   osKeyboardOpen?: boolean
   onSendSequence: (sequence: string) => void
   onOpenSelectMode?: () => void
@@ -369,7 +426,6 @@ export function MobileControls({
   sendDisabled,
   onBlockedAttempt,
   visibility = 'auto',
-  osKeyboardOpen = false,
   onSendSequence,
   onOpenSelectMode,
   ctrlMode: ctrlModeProp,
@@ -757,10 +813,10 @@ export function MobileControls({
   const vkOpen = effectivePanel === 'virtual-keyboard'
   const shortcutsOpen = effectivePanel === 'shortcuts'
   const hasDeckOpen = vkOpen || shortcutsOpen
-  // Auto-collapse to a single compact row whenever OS keyboard, SendBox, or Bottom Deck is open.
-  const forceSingleRow = osKeyboardOpen || sendBoxOpen || hasDeckOpen
-  const isGridExpanded = toolbarExpanded && !forceSingleRow
-  const showExpandToggle = !forceSingleRow && resolvedToolbarItems.length > SINGLE_ROW_KEY_THRESHOLD
+  // Always honor the user's expanded/collapsed preference and keep the toggle accessible
+  // so 2-row keys (e.g. Ctrl/Alt/Shift) never vanish when OS keyboard, SendBox, or Deck opens.
+  const isGridExpanded = toolbarExpanded
+  const showExpandToggle = resolvedToolbarItems.length > SINGLE_ROW_KEY_THRESHOLD
 
   useEffect(() => {
     const el = keysStripRef.current
@@ -1082,6 +1138,8 @@ export function MobileControls({
           onClose={() => setActivePanel('none')}
           activeTab={effectiveDeckTab}
           onTabChange={handleDeckTabChange}
+          modifiers={effectiveModifiers}
+          onModifierTap={handleModifierTap}
           onSendDeckKey={(seq, direct) => {
             if (seq === '\x03') runnerRef.current?.cancel()
             sendModifiableSequence(seq, Boolean(direct))

@@ -703,7 +703,8 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
+  padding: 6px 8px;
 }
 
 .term-deck-fn-row {
@@ -727,7 +728,8 @@
 }
 
 .term-deck-fn-key {
-  height: 34px;
+  position: relative;
+  height: 30px;
   min-width: 0;
   padding: 0 2px;
   display: inline-flex;
@@ -743,6 +745,23 @@
   cursor: pointer;
   touch-action: manipulation;
   box-sizing: border-box;
+}
+
+.term-deck-fn-key--mod {
+  background: var(--bg-muted);
+  font-weight: 600;
+}
+
+.term-deck-fn-key--once {
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.term-deck-fn-key--locked {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--fg-on-solid);
 }
 
 .term-deck-fn-key--ctrl {
@@ -863,8 +882,13 @@
 }
 
 .term-vk-key--w13 {
-  flex: 0 0 14%;
-  width: 14%;
+  flex: 0 0 13%;
+  width: 13%;
+}
+
+.term-vk-key--w12 {
+  flex: 0 0 12%;
+  width: 12%;
 }
 
 .term-vk-key--w11 {
@@ -1376,9 +1400,10 @@
 }
 
 .term-toolbar-mgr-chip--active {
-  border-color: var(--accent-border);
+  border-color: var(--accent);
   background: var(--accent-bg);
   color: var(--accent);
+  font-weight: 500;
 }
 
 .term-toolbar-mgr-drag {
@@ -1439,8 +1464,26 @@
     background: var(--bg-hover);
   }
 
+  .term-deck-fn-key--once:hover:not(:disabled) {
+    background: var(--accent-bg);
+  }
+
+  .term-deck-fn-key--locked:hover:not(:disabled) {
+    background: var(--accent);
+    filter: brightness(1.06);
+  }
+
   .term-vk-key:hover:not(:disabled) {
     background: var(--bg-hover);
+  }
+
+  .term-vk-key--shift-once:hover:not(:disabled) {
+    background: var(--accent-bg);
+  }
+
+  .term-vk-key--shift-locked:hover:not(:disabled) {
+    background: var(--accent);
+    filter: brightness(1.06);
   }
 
   .term-vk-key--accent:hover:not(:disabled) {
@@ -1462,6 +1505,10 @@
 
   .term-toolbar-mgr-chip:hover {
     background: var(--bg-hover);
+  }
+
+  .term-toolbar-mgr-chip--active:hover {
+    background: var(--accent-bg);
   }
 
   .term-desktop-macro-chip:hover:not(:disabled) {
