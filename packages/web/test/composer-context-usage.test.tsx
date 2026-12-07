@@ -875,7 +875,7 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
     })
     await openPlusMenu(host)
     const standbyItems = menuText()
-    assert.ok(standbyItems.some((t) => t.includes('Choose attachments')))
+    assert.ok(standbyItems.some((t) => t.includes('Upload attachment')))
     assert.ok(standbyItems.some((t) => t.includes('Slot Standby Action')))
     assert.equal(
       standbyItems.some((t) => t.includes('Duplicate Menu Cmd')),

@@ -358,7 +358,7 @@ export function StandbyComposer({
       })}
       dnd={buildComposerDndGroup(fileHandlers)}
       plusMenu={buildComposerPlusMenuGroup(fileHandlers, {
-        uploadButtonLabel: t('composer.standby.chooseAttachments'),
+        uploadButtonLabel: t('composer.plusMenu.upload'),
         uploadDisabled: busy,
         disabled: busy,
         renderSlot: (closeMenu) => (

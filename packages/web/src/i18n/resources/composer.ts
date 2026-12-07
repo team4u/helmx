@@ -105,7 +105,6 @@ export const composerMessages = {
     en: 'Type a message to start a new topic; / for commands and skills, {modV} to paste attachments',
     'zh-CN': '输入消息开始新话题；/ 命令与技能，{modV} 粘贴附件',
   },
-  'composer.standby.chooseAttachments': { en: 'Choose attachments (uploaded on send)', 'zh-CN': '选择附件（发送时才上传）' },
   'composer.standby.sendTitle': { en: 'Send (Enter); the conversation is created on first send', 'zh-CN': '发送 (Enter)；会话将在首次发送时创建' },
   'composer.standby.sendingAria': { en: 'Sending', 'zh-CN': '发送中' },
 
