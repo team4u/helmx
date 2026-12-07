@@ -3,8 +3,7 @@
  * Zero Emoji; pure `.ts` module (Fast Refresh friendly).
  */
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
-import { resolveLocalizedText } from '@helmx/ui'
-import { formatModEnterShortcut } from './shortcuts.ts'
+import { formatShortcutDisplay, resolveLocalizedText } from '@helmx/ui'
 
 export const NOTES_COPY = {
   screenTitle: { en: 'Notes Library', 'zh-CN': '笔记库' },
@@ -12,7 +11,7 @@ export const NOTES_COPY = {
   openAssistant: { en: 'Assistant', 'zh-CN': '笔记助手' },
   openAssistantTitle: { en: 'Open Notes Assistant', 'zh-CN': '唤出笔记助手' },
   askAi: { en: 'Ask AI', 'zh-CN': '问 AI' },
-  askAiTitle: { en: 'Ask Notes Assistant about this note', 'zh-CN': '携带这篇笔记唤出笔记助手' },
+  askAiTitle: { en: 'Ask Notes Assistant about this note (A)', 'zh-CN': '携带这篇笔记唤出笔记助手 (A)' },
   allNotes: { en: 'All Notes', 'zh-CN': '全部笔记' },
   showNotesList: { en: 'Notes list', 'zh-CN': '返回笔记列表' },
   sectionFolders: { en: 'Folders', 'zh-CN': '目录' },
@@ -430,7 +429,7 @@ export function notesEditShortcutTitle(locale: HelmxLocale): string {
 }
 
 export function notesDoneShortcutTitle(locale: HelmxLocale): string {
-  const shortcut = formatModEnterShortcut()
+  const shortcut = formatShortcutDisplay('Mod+Enter')
   return resolveLocalizedText(
     {
       en: `Save and return to reading (${shortcut})`,

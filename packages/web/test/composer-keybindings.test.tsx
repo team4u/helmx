@@ -756,7 +756,7 @@ describe("composer-keybindings", () => {
       assert.equal(aborted, 1, 'clicking standalone Stop button aborts the active turn')
       assert.deepEqual(sent, ['steer'], 'clicking split main button sends steer')
 
-      // Open dropdown menu -> must contain only Steer (Enter) and Queue send (⌘/Ctrl+Enter), no Stop item or separator
+      // Open dropdown menu -> must contain only Steer (Enter) and Queue send (Ctrl+Enter), no Stop item or separator
       await act(async () => {
         splitTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
       })
@@ -770,7 +770,7 @@ describe("composer-keybindings", () => {
       const queueItem = menuContent.querySelector<HTMLElement>('.composer-queue-button')
       assert.ok(queueItem !== null && queueItem === menuItems[1]!)
       assert.match(queueItem.textContent ?? '', /Queue send/)
-      assert.equal(queueItem.querySelector('.helmx-kbd')?.textContent, '⌘/Ctrl+Enter')
+      assert.equal(queueItem.querySelector('.helmx-kbd')?.textContent, 'Ctrl+Enter')
 
       await act(async () => {
         queueItem.click()
@@ -1102,7 +1102,7 @@ describe("composer-keybindings", () => {
     )
     assert.equal(
       ta.placeholder,
-      '输入消息开始新话题；/ 命令与技能，⌘V 粘贴附件',
+      '输入消息开始新话题；/ 命令与技能，Ctrl+V 粘贴附件',
       'the desktop placeholder renders the zh-CN copy',
     )
     assert.ok(

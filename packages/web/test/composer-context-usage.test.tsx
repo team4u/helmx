@@ -784,7 +784,7 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
       false,
       'plugin contributing COMPOSER_MENU_SLOT must be deduped from menuCommands without hardcoding pluginId',
     )
-    assert.ok(itemsText.some((t) => t.includes('Refresh Summary') && t.includes('/summary')), 'non-slot plugin command present')
+    assert.ok(itemsText.some((t) => t.includes('Refresh Summary') && t.includes('Ctrl+.')), 'non-slot plugin command displays physical shortcut')
 
     // Execute non-slot plugin command -> invokes action AND preserves draft text including @helper
     const refreshItem = [...document.querySelectorAll<HTMLElement>('.composer-plus-menu [role="menuitem"]')].find((el) =>
@@ -882,7 +882,7 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
       false,
       'standby plusMenu must deduplicate plugins contributing COMPOSER_MENU_SLOT',
     )
-    assert.ok(standbyItems.some((t) => t.includes('Refresh Summary') && t.includes('/summary')))
+    assert.ok(standbyItems.some((t) => t.includes('Refresh Summary') && t.includes('Ctrl+.')))
 
     const standbySlotItem = document.querySelector<HTMLElement>('.menu-slot-probe-item')!
     await act(async () => {

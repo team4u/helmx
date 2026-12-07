@@ -17,7 +17,9 @@ import {
   DropdownMenuTrigger,
   HelmxIcon,
   IconButton,
+  Kbd,
   Tooltip,
+  formatShortcutDisplay,
   resolveLocalizedText,
   type BadgeTone,
 } from '@helmx/ui'
@@ -670,20 +672,34 @@ export function ComposerInputShell({
                     <div className="composer-plus-menu-group">
                       <DropdownMenuSeparator />
                       {plusMenu.renderSlot?.(closePlusMenu)}
-                      {plusMenu.commands?.map((cmd) => (
-                        <DropdownMenuItem
-                          key={`cmd:${cmd.pluginId}/${cmd.spec.id}`}
-                          icon={cmd.spec.icon ?? 'terminal'}
-                          shortcut={cmd.spec.slash !== undefined ? `/${cmd.spec.slash}` : undefined}
-                          disabled={menuCommandsDisabled}
-                          onSelect={() => {
-                            plusMenuClosedByActionRef.current = true
-                            plusMenu.onRunCommand?.(cmd)
-                          }}
-                        >
-                          {resolveLocalizedText(cmd.spec.title, locale)}
-                        </DropdownMenuItem>
-                      ))}
+                      {plusMenu.commands?.map((cmd) => {
+                        const rawShortcut =
+                          typeof cmd.spec.shortcut === 'string' ? cmd.spec.shortcut.trim() : ''
+                        const formattedShortcut =
+                          rawShortcut !== '' ? formatShortcutDisplay(rawShortcut) : undefined
+                        return (
+                          <DropdownMenuItem
+                            key={`cmd:${cmd.pluginId}/${cmd.spec.id}`}
+                            icon={cmd.spec.icon ?? 'terminal'}
+                            shortcut={
+                              formattedShortcut !== undefined ? (
+                                <Kbd size="sm" desktopOnly>
+                                  {formattedShortcut}
+                                </Kbd>
+                              ) : cmd.spec.slash !== undefined ? (
+                                `/${cmd.spec.slash}`
+                              ) : undefined
+                            }
+                            disabled={menuCommandsDisabled}
+                            onSelect={() => {
+                              plusMenuClosedByActionRef.current = true
+                              plusMenu.onRunCommand?.(cmd)
+                            }}
+                          >
+                            {resolveLocalizedText(cmd.spec.title, locale)}
+                          </DropdownMenuItem>
+                        )
+                      })}
                     </div>
                   ) : null}
                   {hasAnyTemplates ? (

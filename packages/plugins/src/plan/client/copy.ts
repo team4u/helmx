@@ -47,6 +47,7 @@ export const PLAN_COPY = {
   trayNoDraftHint: { en: 'No draft saved yet', 'zh-CN': '暂未保存计划草稿' },
   trayOpenPlan: { en: 'View plan', 'zh-CN': '查看计划' },
   trayExitPlanning: { en: 'Exit', 'zh-CN': '退出' },
+  trayExitPlanningTitle: { en: 'Exit plan mode (Ctrl+.)', 'zh-CN': '退出计划模式 (Ctrl+.)' },
   trayExpand: { en: 'Expand plan details', 'zh-CN': '展开计划详情' },
   trayCollapse: { en: 'Collapse plan details', 'zh-CN': '收起计划详情' },
 

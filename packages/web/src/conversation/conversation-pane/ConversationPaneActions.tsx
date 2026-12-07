@@ -17,6 +17,7 @@ import {
   DropdownMenuTrigger,
   HelmxIcon,
   IconButton,
+  Kbd,
   Tooltip,
   useScreenTopbarTrailing,
   type BadgeTone,
@@ -118,16 +119,15 @@ function ConversationMoreMenu({
           {canCreateThread && !isSplit && (
             <DropdownMenuItem
               className="popover-item conv-more-new-topic-item"
+              icon="plus"
+              shortcut={<Kbd size="sm" desktopOnly>{formatModShiftShortcut('O')}</Kbd>}
               disabled={actionPending !== null}
               onSelect={() => {
                 suppressCloseFocusRef.current = true
                 onNewThread()
               }}
             >
-              <span className="pane-more-item-label">
-                <HelmxIcon name="plus" size={13} />
-                {t('conv.pane.newTopic')}
-              </span>
+              {t('conv.pane.newTopic')}
             </DropdownMenuItem>
           )}
           <DropdownMenuItem

@@ -1,5 +1,6 @@
 import type { ContextReference, ConversationStatus, PromptModelScope } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { formatModShortcut } from '../shell/shortcuts-model.js'
 import type { EditRequestTarget } from '../conversation/timeline-model.js'
 import { contextReferenceKey, mergeContextReferences } from './context-references.js'
 
@@ -112,9 +113,13 @@ export function getComposerPlaceholder(working: boolean, isMobile: boolean, t: W
   if (working) {
     // Keep the mobile placeholder extremely short to avoid wrapping and
     // growing the input area on narrow screens.
-    return isMobile ? t('composer.placeholder.workingMobile') : t('composer.placeholder.working')
+    return isMobile
+      ? t('composer.placeholder.workingMobile')
+      : t('composer.placeholder.working', { modEnter: formatModShortcut('Enter') })
   }
-  return isMobile ? t('composer.placeholder.idleMobile') : t('composer.placeholder.idle')
+  return isMobile
+    ? t('composer.placeholder.idleMobile')
+    : t('composer.placeholder.idle', { modV: formatModShortcut('V') })
 }
 
 /** Default whenBusy policy for Enter while the conversation is busy (steer). */

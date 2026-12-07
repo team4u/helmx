@@ -1,5 +1,5 @@
 import { Fragment, type MouseEvent } from 'react'
-import { Badge, Button, HelmxIcon, IconButton, Kbd, StatusLight } from '@helmx/ui'
+import { Badge, Button, HelmxIcon, IconButton, Kbd, StatusLight, formatShortcutDisplay } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { hasConversationStatusLight } from '../shell/background-activity-model.js'
@@ -75,6 +75,7 @@ export function OmniboxRow({
     isNavigable && item.secondaryAction !== undefined
       ? t('modals.omnibox.navRowTitleWithSecondary', {
           modEnter: formatModShortcut('Enter'),
+          altEnter: formatShortcutDisplay('Alt+Enter'),
           secondary: item.secondaryAction.label,
         })
       : isNavigable
@@ -184,7 +185,7 @@ export function OmniboxRow({
                   <HelmxIcon name={item.secondaryAction.icon} size={12} />
                 ) : undefined
               }
-              title={`${item.secondaryAction.label} (Alt+Enter)`}
+              title={`${item.secondaryAction.label} (${formatShortcutDisplay('Alt+Enter')})`}
               aria-label={item.secondaryAction.label}
               onClick={handleSecondaryClick}
             >
@@ -199,7 +200,7 @@ export function OmniboxRow({
               className="omnibox-close-tab-btn"
               data-omnibox-close-tab={item.workspaceTabKey}
               label={t('modals.omnibox.closeTabAria', { label: item.title })}
-              title={`${t('shell.tabs.close')} (Alt+W)`}
+              title={`${t('shell.tabs.close')} (${formatShortcutDisplay('Alt+W')})`}
               onClick={handleCloseTabClick}
             />
           )}

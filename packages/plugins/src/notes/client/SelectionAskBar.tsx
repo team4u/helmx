@@ -169,6 +169,7 @@ export function SelectionAskBar({
         variant="primary"
         size="sm"
         icon="sparkles"
+        title={`${t(SELECTION_ASK_COPY.askAi)} (A)`}
         onPointerDown={preserveSelectionOnPointerDown}
         onMouseDown={preserveSelectionOnMouseDown}
         onClick={() => onAskSelection(trimmed)}

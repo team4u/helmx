@@ -26,6 +26,7 @@ import {
   KeepAliveBoundary,
   TabStrip,
   Tooltip,
+  formatShortcutDisplay,
   type ScreenTabMetaUpdate,
   type TabStripItem,
   type TabStripLabels,
@@ -48,6 +49,7 @@ import {
   useConversationDetail,
   useConversations,
   useConversationSummary,
+  useFocusedPanel,
   useGroupedUi,
   useLocationTargets,
   useRightMaximized,
@@ -101,6 +103,7 @@ function RightStageTabBar({
   inline,
   visible,
   rightMaximized,
+  closeShortcut,
   activeConversationId,
   workbenchScopeConvId,
   onActivate,
@@ -119,6 +122,7 @@ function RightStageTabBar({
   inline: boolean
   visible: boolean
   rightMaximized: boolean
+  closeShortcut?: string
   activeConversationId: number | undefined
   workbenchScopeConvId: number | undefined
   onActivate: (key: string) => void
@@ -301,15 +305,17 @@ function RightStageTabBar({
 
   const leading =
     inline && rightMaximized ? (
-      <Button
-        variant="secondary"
-        size="sm"
-        icon={<HelmxIcon name="arrow-left" size={13} />}
-        className="right-stage-exit-maximize-btn"
-        onClick={onToggleMaximize}
-      >
-        {t('conv.rightStage.exitMaximize')}
-      </Button>
+      <Tooltip content={t('conv.rightStage.exitMaximizeTitle')} side="bottom">
+        <Button
+          variant="secondary"
+          size="sm"
+          icon={<HelmxIcon name="arrow-left" size={13} />}
+          className="right-stage-exit-maximize-btn"
+          onClick={onToggleMaximize}
+        >
+          {t('conv.rightStage.exitMaximize')}
+        </Button>
+      </Tooltip>
     ) : undefined
 
   return (
@@ -332,6 +338,7 @@ function RightStageTabBar({
       leading={leading}
       trailing={trailing}
       labels={labels}
+      closeShortcut={closeShortcut}
     />
   )
 }
@@ -539,6 +546,7 @@ export function RightStageShell({
 }: RightStageShellProps): ReactNode {
   const rightStage = useRightStage()
   const { rightOpen } = useLocationTargets()
+  const focusedPanel = useFocusedPanel()
   const rightMaximized = useRightMaximized()
   const conversations = useConversations()
   const { snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
@@ -664,6 +672,7 @@ export function RightStageShell({
   if (!inline && !rightOpen) return null
 
   const isVisibleStage = rightOpen
+  const closeShortcut = !inline || focusedPanel === 'split' ? formatShortcutDisplay('Alt+W') : undefined
 
   const framesBody = (
     <div className="right-stage-body">
@@ -706,6 +715,7 @@ export function RightStageShell({
         inline={inline}
         visible={isVisibleStage}
         rightMaximized={rightMaximized}
+        closeShortcut={closeShortcut}
         activeConversationId={activeConversationId}
         workbenchScopeConvId={workbenchScopeConvId}
         onActivate={activateRightTab}

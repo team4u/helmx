@@ -27,7 +27,7 @@ export const COMPOSER_SHORTCUTS = {
   togglePlanMode: 'Ctrl+.',
   recallQueuedOrHistory: '↑',
   sendOrSteer: 'Enter',
-  followUpWhenBusy: '⌘/Ctrl+Enter',
+  followUpWhenBusy: 'Mod+Enter',
   newline: 'Shift+Enter',
   dismissOrCancelEdit: 'Esc',
 } as const

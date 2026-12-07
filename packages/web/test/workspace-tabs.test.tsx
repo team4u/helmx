@@ -2020,11 +2020,16 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         menuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
       })
       await flushMicrotasks()
-      const menuLabels = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).map((el) =>
-        el.textContent?.trim(),
+      const menuItems = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+      const menuLabels = menuItems.map((el) =>
+        (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent)?.trim(),
       )
       assert.equal(menuLabels.includes('Open in pinned tab'), false, 'row menu omits redundant Open in pinned tab')
-      assert.ok(menuLabels.includes('Open in right panel'), 'row menu retains Open in right panel')
+      const openSplitItem = menuItems.find(
+        (el) => ((el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent)?.trim()) === 'Open in right panel',
+      )
+      assert.ok(openSplitItem !== undefined, 'row menu retains Open in right panel')
+      assert.equal(openSplitItem.querySelector('.helmx-kbd')?.textContent, 'Ctrl+Enter')
       await act(async () => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
         await new Promise((resolve) => setTimeout(resolve, 0))

@@ -43,6 +43,7 @@ import {
   List,
   ListRow,
   Popover,
+  formatShortcutDisplay,
   PopoverContent,
   PopoverHeader,
   PopoverItem,
@@ -370,6 +371,7 @@ export function DesktopShortcutPopover({
           active={popoverOpen || pinned}
           aria-pressed={popoverOpen || pinned}
           label={t(TERMINAL_INPUT_COPY.desktopShortcuts)}
+          title={`${t(TERMINAL_INPUT_COPY.desktopShortcuts)} (${formatShortcutDisplay('Mod+Shift+M')})`}
           className={className}
           data-testid="terminal-desktop-shortcuts-trigger"
           onMouseDown={(e) => e.preventDefault()}

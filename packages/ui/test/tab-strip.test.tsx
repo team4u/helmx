@@ -1479,3 +1479,75 @@ test('TabStrip overflow Popover renders read-only group headers only when >= thr
     host.remove()
   }
 })
+
+test('TabStrip closeShortcut: active tab close tooltip & menu Close show shortcut, inactive tab omits shortcut and aria-label stays clean', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  const items: TabStripItem[] = [
+    { key: 'c/1', label: 'Active Chat' },
+    { key: 'c/2', label: 'Inactive Chat' },
+  ]
+
+  try {
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: 'c/1',
+          variant: 'workspace',
+          ariaLabel: 'Workspace tabs',
+          closeShortcut: 'Alt+W',
+          onActivate: () => {},
+          onClose: () => {},
+          onCloseAll: () => {},
+        }),
+      )
+    })
+
+    const activeClose = host.querySelector<HTMLButtonElement>('[data-tab-key="c/1"] .helmx-tab-strip-close')!
+    const inactiveClose = host.querySelector<HTMLButtonElement>('[data-tab-key="c/2"] .helmx-tab-strip-close')!
+    assert.ok(activeClose !== null && inactiveClose !== null)
+    // aria-label stays clean (no desktop shortcut pollution for screen readers)
+    assert.equal(activeClose.getAttribute('aria-label'), 'Close Active Chat')
+    assert.equal(inactiveClose.getAttribute('aria-label'), 'Close Inactive Chat')
+    // Native browser title is suppressed because Radix Tooltip wraps the button
+    assert.equal(activeClose.getAttribute('title'), null)
+
+    // Focus-visible opens Radix Tooltip on active tab close button with shortcut
+    await act(async () => {
+      activeClose.focus()
+    })
+    assert.equal(
+      document.body.querySelector('.helmx-tooltip-content')?.textContent,
+      'Close (Alt+W)',
+      'active tab close tooltip includes closeShortcut',
+    )
+
+    // Switching focus to inactive tab close button shows plain Close without shortcut
+    await act(async () => {
+      activeClose.blur()
+      inactiveClose.focus()
+    })
+    assert.equal(
+      document.body.querySelector('.helmx-tooltip-content')?.textContent,
+      'Close',
+      'inactive tab close tooltip must omit active-tab closeShortcut',
+    )
+
+    // Open tab actions `...` menu -> Close item renders <Kbd>Alt+W</Kbd>
+    const menuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')!
+    assert.ok(menuBtn !== null)
+    await act(async () => {
+      menuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    const menuItems = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+    const closeMenuItem = menuItems.find((el) => (el.textContent ?? '').includes('Close') && !(el.textContent ?? '').includes('All'))
+    assert.ok(closeMenuItem !== undefined, 'Close menu item renders')
+    assert.equal(closeMenuItem.querySelector('.helmx-kbd')?.textContent, 'Alt+W')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+  }
+})

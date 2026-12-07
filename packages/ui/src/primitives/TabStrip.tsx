@@ -30,6 +30,7 @@ import {
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
 import { Button, IconButton } from './Button.js'
+import { Kbd } from './Kbd.js'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -47,6 +48,7 @@ import {
 import type { TabStripItem } from './tab-strip-model.js'
 import { StatusLight } from './StatusLight.js'
 import { TabSwitcherDialog, type TabSwitcherSection } from './TabSwitcherDialog.js'
+import { Tooltip } from './Tooltip.js'
 import { useHorizontalOverflow } from './use-horizontal-overflow.js'
 
 export type { TabStripItem }
@@ -103,6 +105,8 @@ export interface TabStripProps {
   compactSections?: ReadonlyArray<TabSwitcherSection>
   /** Localized labels (defaults in English). */
   labels?: TabStripLabels
+  /** Optional formatted keyboard shortcut displayed on the active tab's close tooltip and `...` menu Close item. */
+  closeShortcut?: string
   /** When false (e.g. collapsed keep-alive container or `<Activity mode="hidden">`), dismisses portalled overlays. Defaults to `true`. */
   visible?: boolean
   className?: string
@@ -204,10 +208,12 @@ function renderBuiltInTabMenuItems(
   labels: ResolvedTabStripLabels,
   callbacks: MenuCallbacks,
   onActionDone?: () => void,
+  closeShortcut?: string,
 ): ReactNode {
   const hasPrimarySection = menu.canPin || menu.showClose
   const hasBatchSection = menu.showCloseOthers || menu.showCloseToRight || menu.showCloseAll
   const key = menu.target.key
+  const trimmedCloseShortcut = closeShortcut?.trim()
   return (
     <>
       {menu.canPin && (
@@ -224,6 +230,13 @@ function renderBuiltInTabMenuItems(
       {menu.showClose && (
         <DropdownMenuItem
           icon="x"
+          shortcut={
+            trimmedCloseShortcut ? (
+              <Kbd size="sm" desktopOnly>
+                {trimmedCloseShortcut}
+              </Kbd>
+            ) : undefined
+          }
           onSelect={() => {
             onActionDone?.()
             callbacks.onClose?.(key)
@@ -290,6 +303,7 @@ export function TabStrip({
   overflowGroupThreshold = 4,
   compactSections,
   labels,
+  closeShortcut,
   visible = true,
   className,
 }: TabStripProps): ReactNode {
@@ -768,26 +782,34 @@ export function TabStrip({
                 {!closable && renderTabIndicator(item)}
               </button>
               {closable && (
-                <button
-                  type="button"
-                  className="helmx-tab-strip-close"
-                  tabIndex={isTabStop ? 0 : -1}
-                  aria-label={`${resolvedLabels.close} ${item.label}`}
-                  title={resolvedLabels.close}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    onClose(item.key)
-                  }}
+                <Tooltip
+                  content={
+                    isActive && closeShortcut !== undefined && closeShortcut.trim() !== ''
+                      ? `${resolvedLabels.close} (${closeShortcut.trim()})`
+                      : resolvedLabels.close
+                  }
+                  side="bottom"
                 >
-                  {hasIndicator && (
-                    <span className="helmx-tab-strip-indicator" aria-hidden="true">
-                      {renderTabIndicator(item)}
+                  <button
+                    type="button"
+                    className="helmx-tab-strip-close"
+                    tabIndex={isTabStop ? 0 : -1}
+                    aria-label={`${resolvedLabels.close} ${item.label}`}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onClose(item.key)
+                    }}
+                  >
+                    {hasIndicator && (
+                      <span className="helmx-tab-strip-indicator" aria-hidden="true">
+                        {renderTabIndicator(item)}
+                      </span>
+                    )}
+                    <span className="helmx-tab-strip-close-icon" aria-hidden="true">
+                      <HelmxIcon name="x" size={closeIconSize} />
                     </span>
-                  )}
-                  <span className="helmx-tab-strip-close-icon" aria-hidden="true">
-                    <HelmxIcon name="x" size={closeIconSize} />
-                  </span>
-                </button>
+                  </button>
+                </Tooltip>
               )}
             </div>
           )
@@ -928,7 +950,13 @@ export function TabStrip({
                 {stripMenuData.hasCustom && stripMenuData.custom}
                 {stripMenuData.hasCustom && stripMenuData.builtIn !== null && <DropdownMenuSeparator />}
                 {stripMenuData.builtIn !== null &&
-                  renderBuiltInTabMenuItems(stripMenuData.builtIn, resolvedLabels, menuCallbacks, closeStripMenu)}
+                  renderBuiltInTabMenuItems(
+                    stripMenuData.builtIn,
+                    resolvedLabels,
+                    menuCallbacks,
+                    closeStripMenu,
+                    closeShortcut,
+                  )}
               </DropdownMenuContent>
             </DropdownMenu>
           )}

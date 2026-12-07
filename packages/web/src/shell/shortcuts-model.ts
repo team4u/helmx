@@ -5,6 +5,8 @@
  * HelmxStoreProvider / CommandPaletteModal / ShortcutsModal / Sidebar.
  */
 import {
+  formatShortcutDisplay,
+  isApplePlatform as isProtocolApplePlatform,
   resolveLocalizedText,
   type CommandSpec,
   type ComposerCompleterSpec,
@@ -216,22 +218,22 @@ export function isEditableShortcutTarget(target: EventTarget | null): boolean {
 }
 
 export function isApplePlatform(): boolean {
-  if (typeof navigator === 'undefined') return false
-  const nav = navigator as Navigator & { userAgentData?: { platform?: string } }
-  const platform = nav.userAgentData?.platform ?? nav.platform ?? ''
-  return /mac|iphone|ipad|ipod/i.test(platform)
+  return isProtocolApplePlatform()
 }
 
 /** The single Mod-shortcut display label (strictly one key; no multi-key aliases). */
 export function formatModShortcut(key: string): string {
-  const label = key.length === 1 ? key.toUpperCase() : key
-  return isApplePlatform() ? `⌘${label}` : `Ctrl+${label}`
+  return formatShortcutDisplay(`Mod+${key}`)
 }
 
 /** The single Mod+Shift-shortcut display label (strictly one key; no multi-key aliases). */
 export function formatModShiftShortcut(key: string): string {
-  const label = key.length === 1 ? key.toUpperCase() : key
-  return isApplePlatform() ? `⌘⇧${label}` : `Ctrl+Shift+${label}`
+  return formatShortcutDisplay(`Mod+Shift+${key}`)
+}
+
+/** The single Alt-shortcut display label (macOS `⌥<key>`, non-macOS `Alt+<key>`). */
+export function formatAltShortcut(key: string): string {
+  return formatShortcutDisplay(`Alt+${key}`)
 }
 
 export interface SymbolShortcutMatchOptions {
@@ -370,7 +372,7 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
     },
     {
       id: 'nav:adjacent-conversation',
-      keys: 'Alt+↑ / Alt+↓',
+      keys: `${formatAltShortcut('↑')} / ${formatAltShortcut('↓')}`,
       label: t('modals.shortcuts.item.adjacentConversation'),
       description: t('modals.shortcuts.item.adjacentConversationDesc'),
     },
@@ -382,9 +384,15 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
     },
     {
       id: 'nav:close-tab',
-      keys: 'Alt+W',
+      keys: formatAltShortcut('W'),
       label: t('modals.shortcuts.item.closeTab'),
       description: t('modals.shortcuts.item.closeTabDesc'),
+    },
+    {
+      id: 'nav:exit-right-panel',
+      keys: 'Esc',
+      label: t('modals.shortcuts.item.exitRightPanel'),
+      description: t('modals.shortcuts.item.exitRightPanelDesc'),
     },
     {
       id: 'nav:toggle-sidebar',
@@ -442,7 +450,7 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
         : undefined
     conversationItems.push({
       id: `plugin:${cmd.pluginId}/${cmd.spec.id}`,
-      keys: shortcut,
+      keys: formatShortcutDisplay(shortcut),
       label,
       ...(description !== undefined ? { description } : {}),
     })

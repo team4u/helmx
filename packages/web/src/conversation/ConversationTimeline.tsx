@@ -513,6 +513,7 @@ export function ConversationTimeline({
           anchorEntry={resolveAssistantAnchorEntry(item.entryIds, activeEntriesById)}
           isLatestTurn={item.key === lastAssistantKey}
           isTrailingTurn={item.key === trailingAssistantKey}
+          isLatestProcessTurn={item.key === latestProcessTurnKey}
           processShortcut={processToggle?.turnKey === item.key ? processToggle.command : undefined}
           onForkFromHere={entryActions.forkFromHere}
           onRegenerate={

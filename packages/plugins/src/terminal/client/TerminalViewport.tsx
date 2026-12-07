@@ -41,7 +41,9 @@ import {
   DropdownMenuTrigger,
   HelmxIcon,
   IconButton,
+  Kbd,
   SearchBox,
+  formatShortcutDisplay,
   useKeepAliveBoundary,
   usePersistedState,
   type KeepAliveBoundaryHandle,
@@ -213,8 +215,11 @@ export function TerminalMoreMenu({
 }: TerminalMoreMenuProps): ReactNode {
   const locale = usePluginLocale()
   const t = usePluginTranslator()
-  const searchShortcut = formatTerminalShortcut('Cmd+F', 'Ctrl+Shift+F')
-  const clearShortcut = formatTerminalShortcut('Cmd+Shift+L', 'Ctrl+Shift+L')
+  const searchShortcut = formatTerminalShortcut('⌘F', 'Ctrl+Shift+F')
+  const clearShortcut = formatShortcutDisplay('Mod+Shift+L')
+  const zoomOutShortcut = formatTerminalShortcut('⌘-', 'Ctrl+Shift+-')
+  const zoomResetShortcut = formatTerminalShortcut('⌘0', 'Ctrl+Shift+0')
+  const zoomInShortcut = formatTerminalShortcut('⌘=', 'Ctrl+Shift+=')
 
   const status = useMemo(
     () => (terminal ? resolveTerminalStatusPresentation(terminal, locale) : null),
@@ -289,7 +294,7 @@ export function TerminalMoreMenu({
             <DropdownMenuSeparator />
             <DropdownMenuItem
               icon="search"
-              shortcut={searchShortcut}
+              shortcut={<Kbd size="sm" desktopOnly>{searchShortcut}</Kbd>}
               onSelect={() => controllerRef.current?.openSearch()}
             >
               {t(TERMINAL_COPY.search)}
@@ -318,7 +323,7 @@ export function TerminalMoreMenu({
             <DropdownMenuSeparator />
             <DropdownMenuItem
               icon="eraser"
-              shortcut={clearShortcut}
+              shortcut={<Kbd size="sm" desktopOnly>{clearShortcut}</Kbd>}
               data-testid="terminal-menu-clear"
               onSelect={() => void controllerRef.current?.clearTerminal()}
             >
@@ -349,6 +354,7 @@ export function TerminalMoreMenu({
                   size="xs"
                   icon="minus"
                   label={t(TERMINAL_COPY.fontSizeDecrease)}
+                  title={`${t(TERMINAL_COPY.fontSizeDecrease)} (${zoomOutShortcut})`}
                   data-testid="terminal-menu-font-decrease"
                   disabled={viewportState.fontSize <= TERMINAL_MIN_FONT_SIZE}
                   onClick={() => controllerRef.current?.adjustFontSize(-1)}
@@ -360,7 +366,7 @@ export function TerminalMoreMenu({
                   disabled={viewportState.fontSize === viewportState.defaultFontSize}
                   title={
                     viewportState.fontSize !== viewportState.defaultFontSize
-                      ? `${t(TERMINAL_COPY.fontSizeReset)} (${viewportState.defaultFontSize}px)`
+                      ? `${t(TERMINAL_COPY.fontSizeReset)} (${viewportState.defaultFontSize}px · ${zoomResetShortcut})`
                       : `${viewportState.fontSize}px`
                   }
                   aria-label={
@@ -377,6 +383,7 @@ export function TerminalMoreMenu({
                   size="xs"
                   icon="plus"
                   label={t(TERMINAL_COPY.fontSizeIncrease)}
+                  title={`${t(TERMINAL_COPY.fontSizeIncrease)} (${zoomInShortcut})`}
                   data-testid="terminal-menu-font-increase"
                   disabled={viewportState.fontSize >= TERMINAL_MAX_FONT_SIZE}
                   onClick={() => controllerRef.current?.adjustFontSize(1)}

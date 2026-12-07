@@ -14,8 +14,9 @@ export function MaximizeRightStageButton({
 }: MaximizeRightStageButtonProps): React.JSX.Element {
   const { t } = useWebLocale()
   const label = maximized ? t('ui.split.restoreRight') : t('ui.split.maximizeRight')
+  const tooltip = maximized ? t('ui.split.restoreRightTitle') : t('ui.split.maximizeRight')
   return (
-    <Tooltip content={label} side="bottom">
+    <Tooltip content={tooltip} side="bottom">
       <IconButton
         variant={maximized ? 'primary' : 'ghost'}
         size="sm"

@@ -35,6 +35,7 @@ import {
   TabsList,
   TabsTrigger,
   TabStrip,
+  formatShortcutDisplay,
   useArrowItemNavigation,
   usePersistedState,
   useScreenSidebarHosted,
@@ -914,6 +915,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
             active={viewportState.desktopSendBoxOpen}
             aria-pressed={viewportState.desktopSendBoxOpen}
             label={t(TERMINAL_INPUT_COPY.toggleSendBox)}
+            title={`${t(TERMINAL_INPUT_COPY.toggleSendBox)} (${formatShortcutDisplay('Mod+Shift+E')})`}
             className="term-topbar-desktop-only"
             data-testid="terminal-desktop-sendbox-toggle"
             onClick={() => viewportControllerRef.current?.toggleSendBox()}
@@ -960,6 +962,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         variant="primary"
         size="sm"
         icon="plus"
+        title={`${t(TERMINAL_COPY.newTerminal)} (${formatShortcutDisplay('Mod+Alt+T')})`}
         onClick={() => handleOpenCreateDrawer()}
       >
         <span className="pane-action-label">{t(TERMINAL_COPY.newTerminal)}</span>

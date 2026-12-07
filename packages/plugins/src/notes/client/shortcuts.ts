@@ -10,17 +10,6 @@ export interface VisibilityOptions {
   checkVisibilityStyle?: boolean
 }
 
-export function isApplePlatform(): boolean {
-  if (typeof navigator === 'undefined') return false
-  const nav = navigator as Navigator & { userAgentData?: { platform?: string } }
-  const platform = nav.userAgentData?.platform ?? nav.platform ?? ''
-  return /mac|iphone|ipad|ipod/i.test(platform)
-}
-
-export function formatModEnterShortcut(): string {
-  return isApplePlatform() ? '⌘Enter' : 'Ctrl+Enter'
-}
-
 export function isEditableShortcutTarget(target: EventTarget | null): boolean {
   if (typeof Element === 'undefined' || !(target instanceof Element)) return false
   const tag = target.tagName

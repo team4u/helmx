@@ -102,8 +102,8 @@ export const composerMessages = {
   'composer.standby.firstMessageAria': { en: 'Type the first message to {name}', 'zh-CN': '向 {name} 输入首条消息' },
   'composer.standby.placeholderMobile': { en: 'Type a message to start a new topic…', 'zh-CN': '输入消息开始新话题…' },
   'composer.standby.placeholder': {
-    en: 'Type a message to start a new topic; / for commands and skills, ⌘V to paste attachments',
-    'zh-CN': '输入消息开始新话题；/ 命令与技能，⌘V 粘贴附件',
+    en: 'Type a message to start a new topic; / for commands and skills, {modV} to paste attachments',
+    'zh-CN': '输入消息开始新话题；/ 命令与技能，{modV} 粘贴附件',
   },
   'composer.standby.chooseAttachments': { en: 'Choose attachments (uploaded on send)', 'zh-CN': '选择附件（发送时才上传）' },
   'composer.standby.sendTitle': { en: 'Send (Enter); the conversation is created on first send', 'zh-CN': '发送 (Enter)；会话将在首次发送时创建' },
@@ -149,13 +149,13 @@ export const composerMessages = {
   // ---- Composer placeholder (pure model) ----
   'composer.placeholder.idleMobile': { en: 'Type a message…', 'zh-CN': '输入消息…' },
   'composer.placeholder.idle': {
-    en: 'Type a message; / for commands and skills, ⌘V to paste attachments',
-    'zh-CN': '输入消息；/ 命令与技能，⌘V 粘贴附件',
+    en: 'Type a message; / for commands and skills, {modV} to paste attachments',
+    'zh-CN': '输入消息；/ 命令与技能，{modV} 粘贴附件',
   },
   'composer.placeholder.workingMobile': { en: 'Add notes or queued instructions…', 'zh-CN': '补充说明或排队指令…' },
   'composer.placeholder.working': {
-    en: 'Add notes or type the next instruction (Enter steers · ⌘/Ctrl+Enter queues)',
-    'zh-CN': '补充说明或输入下一条指令（Enter 插话引导 · ⌘/Ctrl+Enter 排队发送）',
+    en: 'Add notes or type the next instruction (Enter steers · {modEnter} queues)',
+    'zh-CN': '补充说明或输入下一条指令（Enter 插话引导 · {modEnter} 排队发送）',
   },
 
   // ---- Send / stop controls (busy steering & queueing) ----
@@ -172,13 +172,14 @@ export const composerMessages = {
   'composer.sendControls.uploading': { en: 'Uploading ({count})', 'zh-CN': '上传中 ({count})' },
   'composer.sendControls.send': { en: 'Send', 'zh-CN': '发送' },
   'composer.sendControls.stopExecution': { en: 'Stop the current execution', 'zh-CN': '停止当前执行' },
+  'composer.sendControls.stopExecutionTitle': { en: 'Stop the current execution (Esc × 2)', 'zh-CN': '停止当前执行 (Esc × 2)' },
   'composer.sendControls.steer': { en: 'Steer', 'zh-CN': '插话引导' },
   'composer.sendControls.steerShort': { en: 'Steer', 'zh-CN': '插话' },
   'composer.sendControls.queueSend': { en: 'Queue send', 'zh-CN': '排队发送' },
   'composer.sendControls.steerHint': { en: 'Inject at the next step boundary', 'zh-CN': '下一个步骤边界注入' },
   'composer.sendControls.steerHintEnter': { en: 'Inject at the next step boundary (Enter)', 'zh-CN': '下一个步骤边界注入（Enter）' },
   'composer.sendControls.queueHint': { en: 'Handle after the current turn ends', 'zh-CN': '当前回合结束后处理' },
-  'composer.sendControls.queueHintKbd': { en: 'Handle after the current turn ends (⌘/Ctrl+Enter)', 'zh-CN': '当前回合结束后处理（⌘/Ctrl+Enter）' },
+  'composer.sendControls.queueHintKbd': { en: 'Handle after the current turn ends ({modEnter})', 'zh-CN': '当前回合结束后处理（{modEnter}）' },
   'composer.sendControls.chooseStrategy': { en: 'Choose a send strategy', 'zh-CN': '选择发送策略' },
   'composer.sendControls.chooseStrategyTitle': { en: 'Choose a send strategy (steer / queue)', 'zh-CN': '选择发送策略（插话 / 排队）' },
 

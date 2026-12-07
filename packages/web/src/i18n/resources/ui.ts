@@ -12,6 +12,7 @@ export const uiMessages = {
   // Right stage width expansion controls (`SplitControls`).
   'ui.split.maximizeRight': { en: 'Expand right panel', 'zh-CN': '最大化右侧面板' },
   'ui.split.restoreRight': { en: 'Restore split view', 'zh-CN': '还原分栏宽度' },
+  'ui.split.restoreRightTitle': { en: 'Restore split view (Esc)', 'zh-CN': '还原分栏宽度 (Esc)' },
 
   // PluginUiView load/render states (thrown loader errors stay English execution copy).
   'ui.pluginUi.loading': { en: 'Loading plugin component {pluginId}...', 'zh-CN': '正在加载插件组件 {pluginId}...' },

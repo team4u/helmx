@@ -45,6 +45,7 @@ export interface RowMenuPrependItem {
   key: string
   icon: string
   label: string
+  shortcut?: ReactNode
   onSelect: () => void
 }
 
@@ -137,16 +138,15 @@ export function ConversationRowActionsMenu({
               {prependItems!.map((item) => (
                 <DropdownMenuItem
                   key={`prepend:${item.key}`}
+                  icon={item.icon}
+                  shortcut={item.shortcut}
                   title={item.label}
                   onSelect={() => {
                     setOpen(false)
                     item.onSelect()
                   }}
                 >
-                  <span className="pane-more-item-label">
-                    <HelmxIcon name={item.icon} size={13} />
-                    {item.label}
-                  </span>
+                  {item.label}
                 </DropdownMenuItem>
               ))}
               {hasFollowingActions && <DropdownMenuSeparator className="popover-separator" />}
