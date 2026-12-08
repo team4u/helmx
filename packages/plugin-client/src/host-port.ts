@@ -67,6 +67,32 @@ export interface PluginSlotPortItem {
   spec: PluginSlotContributionSpec
 }
 
+/**
+ * UI-neutral inline display token: a literal piece of a Markdown body that an adapter wants rendered in place
+ * as something interactive instead of plain text. The host MarkdownView neither knows nor cares what the
+ * protocol behind `kind` is — the adapter supplies both the marker (see `MarkdownInlineTokenPlugin`) and
+ * the renderer (`MarkdownViewProps.renderInlineToken`).
+ */
+export interface MarkdownInlineToken {
+  /** Adapter-defined token family (e.g. `'skill-invocation'`); the renderer dispatches on it. */
+  readonly kind: string
+  /** Adapter-defined identity inside the family (e.g. a skill id). */
+  readonly id: string
+  /** Literal text as authored in the message (e.g. `/skill:<id>`). */
+  readonly raw: string
+}
+
+/** AST transformer applied after the host's own remark plugins (pure, no React). */
+export type MarkdownInlineTokenTransformer = (tree: unknown) => void
+
+/**
+ * Remark plugin an adapter passes via `MarkdownViewProps.inlineTokenPlugins` to mark inline display tokens.
+ * A marker is a mdast `link` whose `url` and text are the raw literal and whose `data.hProperties` carry
+ * `data-helmx-inline-kind` / `data-helmx-inline-id`; MarkdownView turns every marker into a
+ * `MarkdownInlineToken` for `renderInlineToken`.
+ */
+export type MarkdownInlineTokenPlugin = () => MarkdownInlineTokenTransformer
+
 /** SDK MarkdownViewProps (the props contract the host MarkdownView implementation must satisfy). */
 export interface MarkdownViewProps {
   text: string
@@ -86,6 +112,17 @@ export interface MarkdownViewProps {
     src: string,
     signal: AbortSignal,
   ) => Promise<{ url: string; mime?: string; dispose?: () => void } | null>
+  /**
+   * Adapter-supplied remark plugins that mark inline display tokens in the parsed body (appended after the
+   * host's own plugins). Keep the array reference stable across renders. Omit to render everything as plain
+   * Markdown.
+   */
+  inlineTokenPlugins?: readonly MarkdownInlineTokenPlugin[]
+  /**
+   * Renders an inline display token surfaced by an `inlineTokenPlugins` marker; the adapter owns all protocol
+   * knowledge (lookup, labels, click behaviour). Without a renderer a marker falls back to an ordinary link.
+   */
+  renderInlineToken?: (token: MarkdownInlineToken) => ReactNode
 }
 
 /** SDK CodeBlockViewProps (host syntax-highlighted code block props contract). */

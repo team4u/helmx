@@ -1,13 +1,10 @@
 /**
  * Human / queued / external-origin input pill row for ConversationTimeline.
  */
-import { memo, useEffect, useId, useState } from 'react'
-import {
-  CORE_WORKSPACE_REF_PROVIDER,
-  parseLeadingSkillInvocation,
-  resolveLocalizedText,
-  type ConversationSummary,
-} from '@helmx/protocol/browser'
+import { memo, useCallback, useEffect, useId, useState } from 'react'
+import type { ReactNode } from 'react'
+import type { MarkdownInlineToken, MarkdownInlineTokenPlugin } from '@helmx/plugin-client'
+import { CORE_WORKSPACE_REF_PROVIDER, resolveLocalizedText, type ConversationSummary } from '@helmx/protocol/browser'
 import { CopyButton, HelmxIcon, IconButton } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -22,6 +19,7 @@ import {
   contextReferenceTooltip,
   parseWorkspaceReferenceTarget,
 } from './context-references.js'
+import { SKILL_INVOCATION_TOKEN_KIND, remarkLeadingSkillInvocations } from './markdown-model.js'
 import { MarkdownView } from './MarkdownView.js'
 import { AttachmentChips } from './TimelineAttachmentChips.js'
 import { TimelineQueuedHead } from './TimelineQueuedHead.js'
@@ -40,6 +38,35 @@ function originLabel(origin: string, t: WebMessageTranslator): string {
 
 function queuedSubmissionId(entryId: string): string {
   return entryId.startsWith('queued:') ? entryId.slice('queued:'.length) : entryId
+}
+
+/**
+ * `/skill:<id>` 适配器：标记插件只识别正文开头连续段（与内核首轮内联的解析规则同一份协议解析语义），
+ * 胶囊渲染在 Markdown 原位。模块级常量保证插件数组引用稳定，不触发 MarkdownView 重解析。
+ */
+const SKILL_INVOCATION_TOKEN_PLUGINS: readonly MarkdownInlineTokenPlugin[] = [remarkLeadingSkillInvocations]
+
+/** 就地技能胶囊：自行订阅 skills 切片，MarkdownView 通用层不认识技能。 */
+function SkillInvocationChip({ skillId, conversationId }: { skillId: string; conversationId: number }): ReactNode {
+  const skills = useOptionalSkills()
+  const { setActiveModal } = useStoreActions()
+  const { t } = useWebLocale()
+  const matchedSkillName = skills?.find((s) => s.id === skillId)?.name?.trim()
+  const label =
+    matchedSkillName !== undefined && matchedSkillName !== '' && matchedSkillName !== skillId
+      ? `${matchedSkillName} (${skillId})`
+      : skillId
+  return (
+    <button
+      type="button"
+      className="msg-human-skill-chip msg-human-skill-chip-inline"
+      title={t('conv.human.viewSkill', { skillId })}
+      onClick={() => setActiveModal({ kind: 'skill-preview', skillId, conversationId })}
+    >
+      <HelmxIcon name="sparkles" size={11} />
+      <span className="msg-human-skill-chip-label">{label}</span>
+    </button>
+  )
 }
 
 export interface TimelineHumanMessageProps {
@@ -65,10 +92,9 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   onDiscardQueued,
   onPromoteQueued,
 }: TimelineHumanMessageProps) {
-  const { openFilePreview, openTarget, setActiveModal, pushNotice } = useStoreActions()
+  const { openFilePreview, openTarget, pushNotice } = useStoreActions()
   const { locale, t } = useWebLocale()
   const plugins = useOptionalPlugins()
-  const skills = useOptionalSkills()
   const [forking, setForking] = useState(false)
   const [withdrawing, setWithdrawing] = useState(false)
   const [discarding, setDiscarding] = useState(false)
@@ -97,21 +123,21 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   const humanTime = formatMessageTime(item.createdAt)
   const humanFullTime = formatFullTimestamp(item.createdAt)
   const hasHumanTime = item.createdAt !== undefined && humanTime !== ''
-  const leadingSkill = item.origin === 'human' ? parseLeadingSkillInvocation(item.text) : ({ kind: 'none' } as const)
-  const matchedSkill = leadingSkill.kind === 'match' ? skills?.find((s) => s.id === leadingSkill.skillId) : undefined
-  const matchedSkillName = matchedSkill?.name?.trim()
-  const leadingSkillLabel =
-    leadingSkill.kind === 'match'
-      ? matchedSkillName && matchedSkillName !== leadingSkill.skillId
-        ? `${matchedSkillName} (${leadingSkill.skillId})`
-        : leadingSkill.skillId
-      : undefined
-  const textAfterSkill = leadingSkill.kind === 'match' ? leadingSkill.remainder : item.text
+  const isHumanOrigin = item.origin === 'human'
+  // 技能适配器 renderer：只认自家 kind；其余 token 退化为普通链接。conversationId 随会话稳定。
+  const renderInlineToken = useCallback(
+    (token: MarkdownInlineToken): ReactNode =>
+      token.kind === SKILL_INVOCATION_TOKEN_KIND ? (
+        <SkillInvocationChip skillId={token.id} conversationId={conversation.id} />
+      ) : (
+        <a href={token.raw}>{token.raw}</a>
+      ),
+    [conversation.id],
+  )
   const references = item.references ?? []
-  const displayBodyText = textAfterSkill
-  const hasLeadingChips =
-    (leadingSkill.kind === 'match' && leadingSkillLabel !== undefined) ||
-    references.length > 0
+  // 正文原样含 /skill: token，胶囊由 MarkdownView 经适配器在原位渲染。
+  const displayBodyText = item.text
+  const hasReferenceChips = references.length > 0
   const hasBodyText = displayBodyText.trim() !== ''
   const hasText = item.text.trim() !== ''
   const hasReferences = references.length > 0
@@ -192,7 +218,15 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
     }
   }
 
-  const markdownBody = hasBodyText ? <MarkdownView text={displayBodyText} conversationId={conversation.id} breaks /> : null
+  const markdownBody = hasBodyText ? (
+    <MarkdownView
+      text={displayBodyText}
+      conversationId={conversation.id}
+      breaks
+      inlineTokenPlugins={isHumanOrigin ? SKILL_INVOCATION_TOKEN_PLUGINS : undefined}
+      renderInlineToken={isHumanOrigin ? renderInlineToken : undefined}
+    />
+  ) : null
   const bodyContent =
     markdownBody === null ? null : queuedCollapse?.collapsed === true && !longOpen ? (
       <span id={collapseBodyId} className="msg-human-collapsed-text">
@@ -244,25 +278,8 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
       ) : null}
       {showPill ? (
         <div className={`msg-human-pill selectable${item.queuedMode !== undefined ? ' msg-human-pill-queued' : ''}${queuedCollapse?.collapsed === true ? ' msg-human-pill-collapsible' : ''}${isEditing ? ' msg-human-pill-editing' : ''}`}>
-          {hasLeadingChips ? (
+          {hasReferenceChips ? (
             <div className="msg-human-leading-chips">
-              {leadingSkill.kind === 'match' && leadingSkillLabel !== undefined ? (
-                <button
-                  type="button"
-                  className="msg-human-skill-chip"
-                  title={t('conv.human.viewSkill', { skillId: leadingSkill.skillId })}
-                  onClick={() => {
-                    setActiveModal({
-                      kind: 'skill-preview',
-                      skillId: leadingSkill.skillId,
-                      conversationId: conversation.id,
-                    })
-                  }}
-                >
-                  <HelmxIcon name="sparkles" size={11} />
-                  <span className="msg-human-skill-chip-label">{leadingSkillLabel}</span>
-                </button>
-              ) : null}
               {references.map((ref, idx) => {
                 const tooltip = contextReferenceTooltip(ref)
                 const iconName = ref.icon ?? 'file-text'

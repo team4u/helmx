@@ -15,11 +15,14 @@ export const SKILL_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
 /** Leading slash invocation prefix for inline skill expansion (`"/skill:<id> ..."`). */
 export const SKILL_SLASH_COMMAND_PREFIX = '/skill:' as const
 
-/** Discriminated result of parsing a leading `/skill:<id>` invocation from human input. */
-export type LeadingSkillInvocationParseResult =
+/** Single human input may reference at most this many distinct skills (`/skill:<id> /skill:<id> ...`). */
+export const MAX_SKILL_INVOCATIONS_PER_INPUT = 5 as const
+
+/** Discriminated result of parsing the leading `/skill:<id> [/skill:<id> ...]` run from human input. */
+export type LeadingSkillInvocationsParseResult =
   | { readonly kind: 'none' }
   | { readonly kind: 'invalid'; readonly rawToken: string; readonly reason: string }
-  | { readonly kind: 'match'; readonly skillId: string; readonly remainder: string }
+  | { readonly kind: 'match'; readonly skillIds: readonly string[]; readonly remainder: string }
 
 /** Hard upper bound (256 KiB) for reading or writing a single skill file, matching the kernel's `MAX_NODE_SKILL_FILE_BYTES`. */
 export const MAX_SKILL_FILE_BYTES = 256 * 1024
@@ -58,35 +61,49 @@ export function assertSkillId(id: string): void {
 }
 
 /**
- * Parse a leading `/skill:<id> [remainder]` invocation (PI-style inline skill command).
- * Mid-sentence occurrences do not match; leading whitespace before `/skill:` is ignored.
+ * Parse the leading run of `/skill:<id>` tokens (PI-style inline skill command): one or more tokens separated
+ * only by whitespace, followed by an optional remainder. Only the contiguous run at the very start of the
+ * input counts — the first non-`/skill:` fragment ends the run so a `/skill:` mentioned later in the message
+ * body is never mistaken for a second invocation. Leading whitespace before the first `/skill:` is ignored.
+ * Duplicate ids are collapsed (first occurrence wins, order preserved) so one skill is never inlined twice;
+ * the distinct count is capped at `MAX_SKILL_INVOCATIONS_PER_INPUT` to bound how much skill text a single
+ * message can inject into the first turn.
  */
-export function parseLeadingSkillInvocation(text: string): LeadingSkillInvocationParseResult {
+export function parseLeadingSkillInvocations(text: string): LeadingSkillInvocationsParseResult {
   const trimmedStart = text.trimStart()
   if (!trimmedStart.startsWith(SKILL_SLASH_COMMAND_PREFIX)) {
     return { kind: 'none' }
   }
-  const match = /^\/skill:(\S*)([\s\S]*)$/.exec(trimmedStart)
-  const rawId = match?.[1] ?? ''
-  const rest = match?.[2] ?? ''
-  const rawToken = `${SKILL_SLASH_COMMAND_PREFIX}${rawId}`
-  if (rawId === '') {
-    return { kind: 'invalid', rawToken, reason: 'missing skill id after /skill:' }
-  }
-  try {
-    assertSkillId(rawId)
-  } catch (err) {
-    return {
-      kind: 'invalid',
-      rawToken,
-      reason: err instanceof Error ? err.message : String(err),
+  const skillIds: string[] = []
+  let cursor = trimmedStart
+  while (cursor.startsWith(SKILL_SLASH_COMMAND_PREFIX)) {
+    const rawId = /^\S*/.exec(cursor.slice(SKILL_SLASH_COMMAND_PREFIX.length))?.[0] ?? ''
+    const rawToken = `${SKILL_SLASH_COMMAND_PREFIX}${rawId}`
+    if (rawId === '') {
+      return { kind: 'invalid', rawToken, reason: 'missing skill id after /skill:' }
     }
+    try {
+      assertSkillId(rawId)
+    } catch (err) {
+      return {
+        kind: 'invalid',
+        rawToken,
+        reason: err instanceof Error ? err.message : String(err),
+      }
+    }
+    if (!skillIds.includes(rawId)) {
+      if (skillIds.length >= MAX_SKILL_INVOCATIONS_PER_INPUT) {
+        return {
+          kind: 'invalid',
+          rawToken,
+          reason: `at most ${MAX_SKILL_INVOCATIONS_PER_INPUT} skills per message`,
+        }
+      }
+      skillIds.push(rawId)
+    }
+    cursor = cursor.slice(SKILL_SLASH_COMMAND_PREFIX.length + rawId.length).trimStart()
   }
-  return {
-    kind: 'match',
-    skillId: rawId,
-    remainder: rest.trim(),
-  }
+  return { kind: 'match', skillIds, remainder: cursor.trim() }
 }
 
 /**

@@ -409,6 +409,36 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.ok(emptyArgGroup !== undefined)
       createdGroups.push({ groupId: emptyArgGroup.id, coordId: emptyArgCoord.id })
       assert.equal(emptyArgGroup.title, 'Standby Swarm Topic')
+
+      // 6) `/skill:worktree /skill:swarm <task>`: the shared leading-run parser finds swarm beside a sibling skill;
+      //    both skills inline on turn 1 and the group title/objective come from the remainder only (the sibling
+      //    `/skill:worktree` token never leaks into the task text)
+      const siblingCoord = await kernel.conversations.createConversation({ title: '', profileId: 'assistant', cwd: env.repoDir })
+      let siblingMessages = ''
+      env.faux.setResponses([
+        (ctx) => {
+          siblingMessages = JSON.stringify(ctx.messages)
+          return fauxAssistantMessage('请告诉我本次协同目标任务。')
+        },
+      ])
+      await kernel.conversations.submitInput(siblingCoord.id, '/skill:worktree /skill:swarm 补充集成测试覆盖')
+      await kernel.conversations.waitForIdle(siblingCoord.id)
+      assert.equal(kernel.conversations.getConversation(siblingCoord.id).tags.includes(COORDINATOR_TAG), true)
+      assert.match(siblingMessages, /<skill id=\\"worktree\\">/)
+      assert.match(siblingMessages, /<skill id=\\"swarm\\">/)
+      assert.match(siblingMessages, /补充集成测试覆盖/)
+      const siblingIndex = kernel.plugins.getPublicDoc(SWARM_PLUGIN_ID, 'index').value as SwarmIndexDoc
+      const siblingGroup = siblingIndex.groups.find((g) => g.coordinatorConversationId === siblingCoord.id && g.status === 'active')
+      assert.ok(siblingGroup !== undefined, 'sibling-skill invocation still creates the coordinator group')
+      assert.equal(siblingGroup.title, '补充集成测试覆盖', 'group title derives from the remainder, not the sibling /skill: token')
+      const siblingDetail = await kernel.conversations.getConversationDetail(siblingCoord.id, { limit: 10 })
+      const siblingInput = siblingDetail.entries.find((e) => e.kind === 'helmx.input')
+      assert.equal(
+        (siblingInput?.data as { text?: string } | undefined)?.text,
+        '/skill:worktree /skill:swarm 补充集成测试覆盖',
+        'helmx.input keeps the original text verbatim',
+      )
+      createdGroups.push({ groupId: siblingGroup.id, coordId: siblingCoord.id })
     } finally {
       // 收尾收敛成员 worktree：非 Linux 节点 close_group 只释放 hold 并报告 uncleanedWorktrees，
       // 需像真实用户一样显式清理，否则共享运行时残留 active worktree 污染后续断言。

@@ -29,7 +29,7 @@ import {
   MODEL_TIER_PREFIX,
   PROMPT_MODEL_SCOPES,
   formatSkillFilesIndex,
-  parseLeadingSkillInvocation,
+  parseLeadingSkillInvocations,
 } from '@helmx/protocol'
 import { FileNotFoundError } from '@helmx/env-io'
 import { contextReferencesViolation } from '../../shared/conversation-shape.js'
@@ -97,7 +97,7 @@ export interface ConversationSubmitHost {
   readonly clearStagedContinueInputs: (id: number) => void
   /** First entry ID of the latest failed run (`pi.live.runFailure.first`), if recorded. */
   readonly lastRunFailureFirst: (id: number) => number | undefined
-  /** Scoped skill loader for server-side `/skill:<id>` inline expansion on human inputs. */
+  /** Scoped skill loader for server-side `/skill:<id> [/skill:<id> ...]` inline expansion on human inputs. */
   readonly loadSkillForConversation?: (
     conversationId: number,
     input: { skillId: string; path?: string },
@@ -316,7 +316,7 @@ export class ConversationSubmit {
     let skillBlock: string | undefined
     let userBody = prepared.effectiveText
     if (prepared.finalInput.origin === 'human') {
-      const skillInvoke = parseLeadingSkillInvocation(prepared.effectiveText)
+      const skillInvoke = parseLeadingSkillInvocations(prepared.effectiveText)
       if (skillInvoke.kind === 'invalid') {
         throw new HelmxError(
           'validation_error',
@@ -331,17 +331,27 @@ export class ConversationSubmit {
             'not_implemented',
             'ScopedSkillService is not configured to resolve /skill:<id> invocations',
             501,
-            { skillId: skillInvoke.skillId },
+            { skillId: skillInvoke.skillIds[0] },
           )
         }
-        let result: { text: string; references?: readonly string[] }
-        try {
-          result = await host.loadSkillForConversation(id, { skillId: skillInvoke.skillId })
-        } catch (err) {
-          if (err instanceof FileNotFoundError) {
-            throw new HelmxError('not_found', err.message, 404, { skillId: skillInvoke.skillId })
+        // Skills load sequentially in invocation order so each block lands in the prompt in the order the human wrote them;
+        // the guards below run once after the whole run (a mid-run failure throws before any commit anyway).
+        const skillBlocks: string[] = []
+        for (const skillId of skillInvoke.skillIds) {
+          let result: { text: string; references?: readonly string[] }
+          try {
+            result = await host.loadSkillForConversation(id, { skillId })
+          } catch (err) {
+            if (err instanceof FileNotFoundError) {
+              throw new HelmxError('not_found', err.message, 404, { skillId })
+            }
+            throw err
           }
-          throw err
+          const filesSection =
+            result.references !== undefined && result.references.length > 0
+              ? `\n\n<skill_files>\n${host.redact(formatSkillFilesIndex(result.references))}\n</skill_files>`
+              : ''
+          skillBlocks.push(`<skill id="${skillId}">\n${host.redact(result.text)}${filesSection}\n</skill>`)
         }
         host.assertOpen()
         host.assertNotDeleting(id)
@@ -349,15 +359,13 @@ export class ConversationSubmit {
           host.assertMutationGuard(id, opts.mutationGuard)
         }
         opts?.assertBeforeCommit?.()
-        const filesSection =
-          result.references !== undefined && result.references.length > 0
-            ? `\n\n<skill_files>\n${host.redact(formatSkillFilesIndex(result.references))}\n</skill_files>`
-            : ''
-        skillBlock = `<skill id="${skillInvoke.skillId}">\n${host.redact(result.text)}${filesSection}\n</skill>`
+        skillBlock = skillBlocks.join('\n\n')
         userBody =
           skillInvoke.remainder !== ''
             ? skillInvoke.remainder
-            : 'Follow the instructions in the <skill> block above.'
+            : skillBlocks.length === 1
+              ? 'Follow the instructions in the <skill> block above.'
+              : 'Follow the instructions in all <skill> blocks above.'
       }
     }
 

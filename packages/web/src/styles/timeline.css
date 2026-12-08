@@ -256,6 +256,11 @@
   cursor: default;
 }
 
+/* 正文原位的技能胶囊：行内基线对齐，相邻胶囊间距 6px（Markdown 已删掉胶囊间的空白文本） */
+.msg-human-skill-chip-inline + .msg-human-skill-chip-inline {
+  margin-left: 6px;
+}
+
 @media (hover: hover) {
   .msg-human-skill-chip:hover,
   button.msg-human-file-chip:hover {

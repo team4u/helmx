@@ -11,7 +11,7 @@ import {
 } from '@helmx/protocol/browser'
 import { HelmxIcon, type HelmxIconName } from '@helmx/ui'
 import { parseArtifactUrl } from '@helmx/plugin-client'
-import type { MarkdownViewProps } from '@helmx/plugin-client'
+import type { MarkdownInlineToken, MarkdownInlineTokenPlugin, MarkdownViewProps } from '@helmx/plugin-client'
 import {
   useConversationSummary,
   useConversationTreeWorkspaces,
@@ -37,6 +37,7 @@ import {
   encodeHeadingSlugSeed,
   extractBlockHeadingStats,
   isGithubAlertType,
+  markInlineToken,
   remarkGithubAlerts,
   remarkHeadingIndices,
   remarkHeadingSlugs,
@@ -62,6 +63,22 @@ const wholeDocumentBreaksRemarkPlugins = [
   remarkHeadingIndices,
   remarkHeadingSlugs,
 ]
+/** 无适配器 token 插件时的共享空数组：保持分块路径的 remarkPlugins 与现状逐项一致且 memo 零抖动。 */
+const NO_INLINE_TOKEN_PLUGINS: readonly MarkdownInlineTokenPlugin[] = []
+
+/**
+ * 通用 inline display token 识别：带 data-helmx-inline-kind / data-helmx-inline-id 标记的链接交给适配器
+ * renderer；无 renderer 则按普通链接处理。宿主不认识任何协议名（技能查询与弹窗都在适配器里）。
+ */
+function renderMarkdownInlineToken(
+  props: Record<string, unknown>,
+  href: string | undefined,
+  renderInlineToken: ((token: MarkdownInlineToken) => ReactNode) | undefined,
+): ReactNode | undefined {
+  if (renderInlineToken === undefined) return undefined
+  const token = markInlineToken(props, href)
+  return token === null ? undefined : renderInlineToken(token)
+}
 
 const FOOTNOTE_BACKREF_ARROW_RE = /^\u21a9[\ufe0e\ufe0f]?$/
 
@@ -633,6 +650,8 @@ interface StreamingMarkdownBlockProps {
   deferMediaFetch: boolean
   /** 单换行渲染为硬换行（用户手输正文）；与整篇路径的 breaks 语义一致。 */
   breaks: boolean
+  /** 适配器的 inline token 标记插件（空数组 = 与现状逐项一致）；引用稳定，前缀块 memo 不受影响。 */
+  inlineTokenPlugins: readonly MarkdownInlineTokenPlugin[]
 }
 
 type NonArtifactNavigationTarget = Exclude<ParsedNavigationTarget, { kind: 'artifact' }>
@@ -766,14 +785,16 @@ const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
   components,
   deferMediaFetch,
   breaks,
+  inlineTokenPlugins,
 }: StreamingMarkdownBlockProps): ReactNode {
+  // token 标记插件紧跟 alerts、先于 remark-breaks：token 间的换行仍在同一 text 节点内可被识别。
   const remarkPlugins: Options['remarkPlugins'] = breaks
     ? slugSeed === ''
-      ? [remarkGfm, remarkGithubAlerts, remarkBreaks, [remarkHeadingIndices, { offset: headingOffset }], remarkHeadingSlugs]
-      : [remarkGfm, remarkGithubAlerts, remarkBreaks, [remarkHeadingIndices, { offset: headingOffset }], [remarkHeadingSlugs, { slugSeed }]]
+      ? [remarkGfm, remarkGithubAlerts, ...inlineTokenPlugins, remarkBreaks, [remarkHeadingIndices, { offset: headingOffset }], remarkHeadingSlugs]
+      : [remarkGfm, remarkGithubAlerts, ...inlineTokenPlugins, remarkBreaks, [remarkHeadingIndices, { offset: headingOffset }], [remarkHeadingSlugs, { slugSeed }]]
     : slugSeed === ''
-      ? [remarkGfm, remarkGithubAlerts, [remarkHeadingIndices, { offset: headingOffset }], remarkHeadingSlugs]
-      : [remarkGfm, remarkGithubAlerts, [remarkHeadingIndices, { offset: headingOffset }], [remarkHeadingSlugs, { slugSeed }]]
+      ? [remarkGfm, remarkGithubAlerts, ...inlineTokenPlugins, [remarkHeadingIndices, { offset: headingOffset }], remarkHeadingSlugs]
+      : [remarkGfm, remarkGithubAlerts, ...inlineTokenPlugins, [remarkHeadingIndices, { offset: headingOffset }], [remarkHeadingSlugs, { slugSeed }]]
   return (
     <DeferWorkspaceMediaContext.Provider value={deferMediaFetch}>
       <Markdown remarkPlugins={remarkPlugins} urlTransform={passthroughHandledMarkdownUrl} components={components}>
@@ -792,6 +813,8 @@ export const MarkdownView = memo(function MarkdownView({
   className,
   onLinkClick,
   resolveImage,
+  inlineTokenPlugins = NO_INLINE_TOKEN_PLUGINS,
+  renderInlineToken,
 }: MarkdownViewProps): ReactNode {
   const { openArtifactPreview, openFilePreview } = useStoreActions()
   const summary = useConversationSummary(conversationId)
@@ -803,6 +826,9 @@ export const MarkdownView = memo(function MarkdownView({
   const resolveImageRef = useRef(resolveImage)
   resolveImageRef.current = resolveImage
   const hasResolveImage = resolveImage !== undefined
+  // 与 onLinkClick 同理经 ref 读取：适配器即便传内联箭头也不会让 components 身份漂移导致代码块重挂载。
+  const renderInlineTokenRef = useRef(renderInlineToken)
+  renderInlineTokenRef.current = renderInlineToken
   const rootClass = className ? `msg-ai-body ${className}` : 'msg-ai-body'
 
   // 渲染器函数身份必须稳定，否则每次流式文本更新都会重挂载既有代码块。
@@ -855,6 +881,8 @@ export const MarkdownView = memo(function MarkdownView({
     },
     table: ({ children }) => <MarkdownTableWrap>{children}</MarkdownTableWrap>,
     a: ({ href, children, id, className, ...rest }) => {
+      const inlineTokenNode = renderMarkdownInlineToken(rest as Record<string, unknown>, href, renderInlineTokenRef.current)
+      if (inlineTokenNode !== undefined) return inlineTokenNode
       const artifactId = parseArtifactUrl(href)
       if (artifactId !== null) {
         return (
@@ -1069,6 +1097,16 @@ export const MarkdownView = memo(function MarkdownView({
     },
   }), [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, openArtifactPreview, openFilePreview, t, hasResolveImage])
 
+  // 整篇路径：无 token 插件时沿用模块级常量数组（身份恒定）；有则按分块路径同一顺序追加。
+  const wholeDocumentPlugins = useMemo<Options['remarkPlugins']>(() => {
+    if (inlineTokenPlugins.length === 0) {
+      return breaks === true ? wholeDocumentBreaksRemarkPlugins : wholeDocumentRemarkPlugins
+    }
+    return breaks === true
+      ? [remarkGfm, remarkGithubAlerts, ...inlineTokenPlugins, remarkBreaks, remarkHeadingIndices, remarkHeadingSlugs]
+      : [remarkGfm, remarkGithubAlerts, ...inlineTokenPlugins, remarkHeadingIndices, remarkHeadingSlugs]
+  }, [breaks, inlineTokenPlugins])
+
   const lastSplitTextRef = useRef<string | null>(null)
   const headingCacheRef = useRef<Map<string, BlockHeadingStats> | null>(null)
 
@@ -1086,7 +1124,7 @@ export const MarkdownView = memo(function MarkdownView({
     return (
       <div className={rootClass}>
         <Markdown
-          remarkPlugins={breaks === true ? wholeDocumentBreaksRemarkPlugins : wholeDocumentRemarkPlugins}
+          remarkPlugins={wholeDocumentPlugins}
           urlTransform={passthroughHandledMarkdownUrl}
           components={components}
         >
@@ -1149,6 +1187,7 @@ export const MarkdownView = memo(function MarkdownView({
             components={components}
             deferMediaFetch={streaming === true && index === blocks.length - 1}
             breaks={breaks === true}
+            inlineTokenPlugins={inlineTokenPlugins}
           />
         </Fragment>
       ))}

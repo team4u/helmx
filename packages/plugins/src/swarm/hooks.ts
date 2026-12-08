@@ -1,4 +1,10 @@
-import { escapeXml, isPluginSummaryActive, isSkillAvailable, type HelmxPluginContext } from '@helmx/protocol'
+import {
+  escapeXml,
+  isPluginSummaryActive,
+  isSkillAvailable,
+  parseLeadingSkillInvocations,
+  type HelmxPluginContext,
+} from '@helmx/protocol'
 import {
   COLLABORATION_TOOL_CAPABILITY_IDS,
   DISPATCH_TOOLS_CAPABILITY_ID,
@@ -21,7 +27,6 @@ import {
 import { checkCoordinatorEligibility, ensureCoordinatorGroup, getInflightGroupCreation } from './actions.js'
 import { collectMemberLastReplySummary } from './recovery.js'
 
-const SWARM_SLASH_RE = /^\/skill:swarm(?:\s+([\s\S]*))?$/
 const INELIGIBLE_SWARM_SLASH_REASON =
   '不能在子成员或后台会话中使用 /skill:swarm 发起协同，请在顶层对话输入 /skill:swarm <任务>'
 
@@ -101,8 +106,10 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
 
   ctx.hook.onInput(async (payload) => {
     if (!isActive() || (payload.input.origin !== undefined && payload.input.origin !== 'human')) return
-    const match = SWARM_SLASH_RE.exec(payload.input.text.trim())
-    if (match === null) return
+    // Shared parser: `/skill:worktree /skill:swarm <task>` counts too, and the task is only the text after the whole
+    // leading skill run (sibling `/skill:` tokens must never leak into the group title / objective).
+    const parsed = parseLeadingSkillInvocations(payload.input.text)
+    if (parsed.kind !== 'match' || !parsed.skillIds.includes(SWARM_SKILL_ID)) return
 
     const conv = readConversationOrUndefined(payload.conversationId)
     if (conv === undefined || checkCoordinatorEligibility(conv, ctx.host.getConversationOwnership(conv.id)) !== undefined) {
@@ -112,7 +119,7 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
       return { action: 'block', reason: `当前 Profile '${conv.profileId}' 未开放 '${SWARM_SKILL_ID}' 技能，无法使用 /skill:swarm` }
     }
 
-    const rawTask = (match[1] ?? '').trim()
+    const rawTask = parsed.remainder
     if (groups.findActiveGroupByCoordinator(conv.id) === undefined) {
       const firstLine = rawTask.split(/\r?\n/, 1)[0]?.trim() ?? ''
       const title = (firstLine || conv.title.trim() || 'Swarm 协同任务').slice(0, 80)

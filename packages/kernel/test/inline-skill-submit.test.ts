@@ -169,6 +169,75 @@ describe('server-side /skill:<id> inline expansion in submitInput', () => {
     assert.ok(observedPrompts[2]!.endsWith('\n</skill>\n\nedited follow-up'))
   })
 
+  it('inlines every skill of a multi-skill leading run in order with one <skill> block each, plural fallback, and no partial turn on failure', async (t) => {
+    const { kernel, core, dataDir } = await openFixture(t)
+    writeSkill(dataDir, 'skill-a', '---\nname: Skill A\ndescription: A\n---\n\n# A\n\nBody A.\n', { 'references/a.md': '# A ref\n' })
+    writeSkill(dataDir, 'skill-b', '---\nname: Skill B\ndescription: B\n---\n\n# B\n\nBody B.\n')
+
+    const observedPrompts: string[] = []
+    core.setResponses([
+      (ctx) => {
+        observedPrompts.push(...extractUserPromptTexts([{ messages: ctx.messages as never }]))
+        return fauxAssistantMessage('two skills applied')
+      },
+      (ctx) => {
+        observedPrompts.push(...extractUserPromptTexts([{ messages: ctx.messages as never }]))
+        return fauxAssistantMessage('two skills bare')
+      },
+      (ctx) => {
+        observedPrompts.push(...extractUserPromptTexts([{ messages: ctx.messages as never }]))
+        return fauxAssistantMessage('duplicate collapsed')
+      },
+    ])
+
+    const conv = await kernel.conversations.createConversation({})
+
+    // Two skills + task: blocks in invocation order, each with its own <skill_files>, then the clean remainder
+    await kernel.conversations.submitInput(conv.id, '/skill:skill-a /skill:skill-b 请审查')
+    await kernel.conversations.waitForIdle(conv.id)
+    assert.equal(observedPrompts.length, 1)
+    assert.ok(observedPrompts[0]!.startsWith('<skill id="skill-a">\n'))
+    assert.ok(observedPrompts[0]!.includes('Body A.'))
+    assert.ok(observedPrompts[0]!.includes('\n\n<skill_files>\nreferences/a.md\n</skill_files>\n</skill>'))
+    assert.ok(observedPrompts[0]!.includes('\n</skill>\n\n<skill id="skill-b">\n'))
+    assert.ok(observedPrompts[0]!.includes('Body B.'))
+    assert.equal(observedPrompts[0]!.split('<skill id=').length - 1, 2, 'exactly one <skill> block per skill')
+    assert.ok(observedPrompts[0]!.endsWith('\n</skill>\n\n请审查'))
+    const detail = await kernel.conversations.getConversationDetail(conv.id)
+    const inputEntries = detail.entries.filter((entry) => entry.kind === 'helmx.input')
+    assert.equal((inputEntries[0]!.data as { text: string }).text, '/skill:skill-a /skill:skill-b 请审查')
+
+    // Two skills, no task: plural fallback instruction
+    await kernel.conversations.submitInput(conv.id, '/skill:skill-a  /skill:skill-b')
+    await kernel.conversations.waitForIdle(conv.id)
+    assert.equal(observedPrompts.length, 2)
+    assert.ok(observedPrompts[1]!.endsWith('\n</skill>\n\nFollow the instructions in all <skill> blocks above.'))
+
+    // Duplicate id: deduped, a single block
+    await kernel.conversations.submitInput(conv.id, '/skill:skill-a /skill:skill-a 再次')
+    await kernel.conversations.waitForIdle(conv.id)
+    assert.equal(observedPrompts.length, 3)
+    assert.equal(observedPrompts[2]!.split('<skill id="skill-a">').length - 1, 1, 'duplicate skill id inlines once')
+    assert.ok(observedPrompts[2]!.endsWith('\n</skill>\n\n再次'))
+
+    // One missing skill in the run: 404 before any model turn (no partial inline)
+    await assert.rejects(
+      () => kernel.conversations.submitInput(conv.id, '/skill:skill-a /skill:does-not-exist go'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+    )
+    assert.equal(observedPrompts.length, 3, 'no model turn for a failed multi-skill run')
+
+    // Six distinct skills: 400 validation_error
+    const six = Array.from({ length: 6 }, (_, i) => `/skill:s${i + 1}`).join(' ')
+    await assert.rejects(
+      () => kernel.conversations.submitInput(conv.id, `${six} go`),
+      (err: unknown) =>
+        err instanceof HelmxError && err.code === 'validation_error' && err.status === 400 &&
+        err.message.includes("'/skill:s6'") && err.message.includes('at most 5 skills per message'),
+    )
+    assert.equal(observedPrompts.length, 3)
+  })
+
   it('rejects disallowed (403), nonexistent (404), and invalid syntax (400) invocations without silent fallback', async (t) => {
     const { kernel, dataDir } = await openFixture(t)
     writeSkill(dataDir, 'blocked-skill', '---\nname: Blocked\ndescription: Disallowed\n---\n\nBody.\n')
