@@ -37,6 +37,8 @@ export * from './dir-scan.js'
 export * from './tree-scan.js'
 export * from './keyed-mutex.js'
 export * from './binary-mime.js'
+export * from './path-containment.js'
+export * from './pipe-framing.js'
 export * from './update/index.js'
 // NOTE: `hub-payload.ts` (tarball unpacking + payload staging + update-ready state, tar-dependent)
 // is exported ONLY via the './hub-payload' subpath so the node daemon bundle keeps `tar` out of its

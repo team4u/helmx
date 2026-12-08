@@ -177,3 +177,76 @@ export async function scanLocalDirectoryTree(
 
   return { ok: true, value: { entries, truncated } }
 }
+
+export interface ValidatedScanTreeOptions {
+  readonly rootPath: string
+  readonly ignoreDirs?: string[]
+  readonly ignoreHidden: boolean
+  readonly extensions?: string[]
+  readonly maxEntries: number
+}
+
+const ALLOWED_SCAN_TREE_KEYS = new Set(['path', 'ignoreDirs', 'ignoreHidden', 'extensions', 'maxEntries'])
+
+export function validateScanTreeOptions(
+  rootPath: unknown,
+  opts: EnvScanTreeOptions | Record<string, unknown> | undefined,
+  config: { label?: string; rootFieldName?: string; rejectUnknownKeys?: boolean } = {},
+): { ok: true; value: ValidatedScanTreeOptions } | { ok: false; message: string } {
+  const prefix = config.label ? `${config.label} ` : ''
+  const rootField = config.rootFieldName ?? 'rootPath'
+  const record: Record<string, unknown> | undefined =
+    opts === undefined ? undefined : (opts as Record<string, unknown>)
+  if (config.rejectUnknownKeys && record !== undefined) {
+    const unknown = Object.keys(record).filter((k) => !ALLOWED_SCAN_TREE_KEYS.has(k))
+    if (unknown.length > 0) {
+      return { ok: false, message: `${prefix}rejects unknown field(s): ${unknown.join(', ')}` }
+    }
+  }
+  if (typeof rootPath !== 'string' || rootPath.trim() === '' || rootPath.length > 4096 || rootPath.includes('\u0000')) {
+    return { ok: false, message: `${prefix}${rootField} must be a non-empty string without NUL bytes (at most 4096 chars)` }
+  }
+  const rawIgnoreHidden = record?.['ignoreHidden']
+  if (rawIgnoreHidden !== undefined && typeof rawIgnoreHidden !== 'boolean') {
+    return { ok: false, message: `${prefix}ignoreHidden must be a boolean` }
+  }
+  const ignoreHidden = rawIgnoreHidden !== false
+  let ignoreDirs: string[] | undefined
+  const rawIgnoreDirs = record?.['ignoreDirs']
+  if (rawIgnoreDirs !== undefined) {
+    if (
+      !Array.isArray(rawIgnoreDirs) ||
+      rawIgnoreDirs.length > 256 ||
+      rawIgnoreDirs.some((d) => typeof d !== 'string' || d.length === 0 || d.length > 256)
+    ) {
+      return { ok: false, message: `${prefix}ignoreDirs must be an array of at most 256 non-empty strings` }
+    }
+    ignoreDirs = [...(rawIgnoreDirs as string[])]
+  }
+  let extensions: string[] | undefined
+  const rawExtensions = record?.['extensions']
+  if (rawExtensions !== undefined) {
+    if (
+      !Array.isArray(rawExtensions) ||
+      rawExtensions.length > 256 ||
+      rawExtensions.some((e) => typeof e !== 'string' || e.length === 0 || e.length > 64)
+    ) {
+      return { ok: false, message: `${prefix}extensions must be an array of at most 256 non-empty strings` }
+    }
+    extensions = [...(rawExtensions as string[])]
+  }
+  const rawMax = record?.['maxEntries'] ?? DEFAULT_TREE_SCAN_MAX_ENTRIES
+  if (typeof rawMax !== 'number' || !Number.isSafeInteger(rawMax) || rawMax < 1 || rawMax > MAX_TREE_SCAN_ENTRIES) {
+    return { ok: false, message: `${prefix}maxEntries must be a safe integer between 1 and ${MAX_TREE_SCAN_ENTRIES}` }
+  }
+  return {
+    ok: true,
+    value: {
+      rootPath,
+      ...(ignoreDirs === undefined ? {} : { ignoreDirs }),
+      ignoreHidden,
+      ...(extensions === undefined ? {} : { extensions }),
+      maxEntries: rawMax,
+    },
+  }
+}
