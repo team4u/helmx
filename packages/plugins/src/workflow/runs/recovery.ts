@@ -529,9 +529,9 @@ export class StartupRecoveryCoordinator {
     if (this.initPromise !== undefined) return this.initPromise
     this.initPromise = (async () => {
       const { repo, redact } = this.core.deps
-      const maybeQueueOutbox = (header: RunHeader, detail: RunDetail): void => {
+      const maybeQueueOutbox = (header: RunHeader, loadDetail: () => RunDetail): void => {
         if (header.conversationId !== undefined && header.notifyParentOnSettle === true && header.notifiedAt === undefined) {
-          this.queueOutboxNotify(header, detail)
+          this.queueOutboxNotify(header, loadDetail())
         }
       }
       try {
@@ -540,7 +540,7 @@ export class StartupRecoveryCoordinator {
         let changed = false
 
         for (const header of repo.listHeaders()) {
-          if (header.phase === 'settled') maybeQueueOutbox(header, repo.loadDetail(header))
+          if (header.phase === 'settled') maybeQueueOutbox(header, () => repo.loadDetail(header))
         }
 
         for (const item of this.plannedItems) {
@@ -549,7 +549,7 @@ export class StartupRecoveryCoordinator {
             item.header.phase = 'settled'
             item.header.updatedAt = Date.now()
             repo.saveHeader(item.header)
-            maybeQueueOutbox(item.header, repo.loadDetail(item.header))
+            maybeQueueOutbox(item.header, () => repo.loadDetail(item.header))
             changed = true
             continue
           }
@@ -574,7 +574,7 @@ export class StartupRecoveryCoordinator {
             await repo.saveDetail(item.detail)
             repo.saveHeader(item.header)
             changed = true
-            maybeQueueOutbox(item.header, item.detail)
+            maybeQueueOutbox(item.header, () => item.detail)
             this.core.emitEventSafe('workflow.updated', { run: repo.summaryOfHeader(item.header) })
             continue
           }
