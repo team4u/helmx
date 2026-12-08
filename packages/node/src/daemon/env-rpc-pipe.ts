@@ -15,28 +15,18 @@
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { Duplex } from 'node:stream';
+import { normalizePipeProcessInput } from '@helmx/env-io';
 import {
   NODE_PIPE_FRAME,
   type NodePipeExitPayload,
   type RpcResult,
 } from '@helmx/protocol';
-import { drainingRejection, invalidInput, isRecord, rpcFail } from './env-rpc-shared.js';
+import { drainingRejection, invalidInput, rpcFail } from './env-rpc-shared.js';
 import { getShellEnv } from './local-env.js';
 import { bridgeChildProcessToPipeStream, encodeNodePipeFrame } from './pipe-client.js';
 
 const PIPE_OPEN_DEFAULT_MS = 15_000;
 const DETACHABLE_TEARDOWN_GRACE_MS = 2_000;
-const MAX_STRING_ARG_CHARS = 4096;
-const ALLOWED_PIPE_OPEN_KEYS = new Set([
-  'pipeId',
-  'command',
-  'args',
-  'cwd',
-  'env',
-  'detached',
-  'detachable',
-  'timeoutMs',
-]);
 
 interface ActivePipe {
   pipeId: string;
@@ -70,119 +60,14 @@ export interface PipeHandler {
   getPipeWaiters(): Set<Promise<void>>;
 }
 
-interface ValidatedPipeOpen {
-  pipeId: string;
-  command: string;
-  args: string[];
-  cwd: string;
-  env: Record<string, string> | undefined;
-  detached: boolean;
-  detachable: boolean;
-  timeoutMs: number;
-}
-
-function validatePipeOpenInput(raw: unknown): { ok: true; value: ValidatedPipeOpen } | { ok: false; error: RpcResult<null> } {
-  if (!isRecord(raw) || Array.isArray(raw)) {
-    return { ok: false, error: invalidInput('nodePipeOpen input must be a plain object') };
-  }
-  const unknownFields = Object.keys(raw).filter((k) => !ALLOWED_PIPE_OPEN_KEYS.has(k));
-  if (unknownFields.length > 0) {
-    return {
-      ok: false,
-      error: invalidInput(`nodePipeOpen rejects unknown field(s): ${unknownFields.join(', ')}`),
-    };
-  }
-  const pipeId = raw['pipeId'];
-  if (typeof pipeId !== 'string' || pipeId.length === 0 || pipeId.length > 128) {
-    return { ok: false, error: invalidInput('nodePipeOpen pipeId must be a string of 1..128 characters') };
-  }
-  const command = raw['command'];
-  if (
-    typeof command !== 'string' ||
-    command.length === 0 ||
-    command.length > MAX_STRING_ARG_CHARS ||
-    command.includes('\u0000')
-  ) {
-    return {
-      ok: false,
-      error: invalidInput('nodePipeOpen command must be a non-empty string without NUL bytes'),
-    };
-  }
-  const rawArgs = raw['args'];
-  let args: string[] = [];
-  if (rawArgs !== undefined) {
-    if (!Array.isArray(rawArgs)) {
-      return { ok: false, error: invalidInput('nodePipeOpen args must be an array of strings') };
-    }
-    args = [];
-    for (let i = 0; i < rawArgs.length; i++) {
-      const item = rawArgs[i];
-      if (typeof item !== 'string' || item.includes('\u0000')) {
-        return { ok: false, error: invalidInput(`nodePipeOpen args[${i}] must be a string without NUL bytes`) };
-      }
-      args.push(item);
+function destroyChildStreams(child: ChildProcessWithoutNullStreams): void {
+  for (const stream of [child.stdin, child.stdout, child.stderr]) {
+    try {
+      stream.destroy();
+    } catch {
+      // Ignore.
     }
   }
-  const cwd = raw['cwd'];
-  if (
-    typeof cwd !== 'string' ||
-    cwd.length === 0 ||
-    cwd.length > MAX_STRING_ARG_CHARS ||
-    cwd.includes('\u0000')
-  ) {
-    return {
-      ok: false,
-      error: invalidInput('nodePipeOpen cwd must be a non-empty string without NUL bytes'),
-    };
-  }
-  const rawEnv = raw['env'];
-  let env: Record<string, string> | undefined;
-  if (rawEnv !== undefined) {
-    if (!isRecord(rawEnv) || Array.isArray(rawEnv)) {
-      return { ok: false, error: invalidInput('nodePipeOpen env must be a string map') };
-    }
-    env = {};
-    for (const [k, v] of Object.entries(rawEnv)) {
-      if (k.length === 0 || k.includes('=') || k.includes('\u0000')) {
-        return { ok: false, error: invalidInput(`nodePipeOpen env has invalid key ${JSON.stringify(k)}`) };
-      }
-      if (typeof v !== 'string' || v.includes('\u0000')) {
-        return {
-          ok: false,
-          error: invalidInput(`nodePipeOpen env[${JSON.stringify(k)}] must be a string without NUL bytes`),
-        };
-      }
-      env[k] = v;
-    }
-  }
-  const detached = raw['detached'];
-  if (detached !== undefined && typeof detached !== 'boolean') {
-    return { ok: false, error: invalidInput('nodePipeOpen detached must be a boolean') };
-  }
-  const detachable = raw['detachable'];
-  if (detachable !== undefined && typeof detachable !== 'boolean') {
-    return { ok: false, error: invalidInput('nodePipeOpen detachable must be a boolean') };
-  }
-  const rawTimeout = raw['timeoutMs'];
-  if (
-    rawTimeout !== undefined &&
-    (typeof rawTimeout !== 'number' || !Number.isFinite(rawTimeout) || rawTimeout <= 0)
-  ) {
-    return { ok: false, error: invalidInput('nodePipeOpen timeoutMs must be a positive finite number') };
-  }
-  return {
-    ok: true,
-    value: {
-      pipeId,
-      command,
-      args,
-      cwd,
-      env,
-      detached: detached === true,
-      detachable: detachable === true,
-      timeoutMs: rawTimeout !== undefined ? Math.floor(rawTimeout) : PIPE_OPEN_DEFAULT_MS,
-    },
-  };
 }
 
 export function createPipeHandler(options: PipeHandlerOptions): PipeHandler {
@@ -234,23 +119,7 @@ export function createPipeHandler(options: PipeHandlerOptions): PipeHandler {
         // Already exited.
       }
     }
-    if (pipe.child !== undefined) {
-      try {
-        pipe.child.stdin.destroy();
-      } catch {
-        // Ignore.
-      }
-      try {
-        pipe.child.stdout.destroy();
-      } catch {
-        // Ignore.
-      }
-      try {
-        pipe.child.stderr.destroy();
-      } catch {
-        // Ignore.
-      }
-    }
+    if (pipe.child !== undefined) destroyChildStreams(pipe.child);
     if (destroyDuplex && pipe.duplex !== undefined && !pipe.duplex.destroyed) {
       pipe.duplex.once('error', () => undefined);
       try {
@@ -264,9 +133,15 @@ export function createPipeHandler(options: PipeHandlerOptions): PipeHandler {
   };
 
   const nodePipeOpen = async (raw: unknown): Promise<RpcResult<null>> => {
-    const validated = validatePipeOpenInput(raw);
-    if (!validated.ok) return validated.error;
+    const validated = normalizePipeProcessInput(raw, {
+      label: 'nodePipeOpen',
+      requirePipeId: true,
+      defaultTimeoutMs: PIPE_OPEN_DEFAULT_MS,
+    });
+    if (!validated.ok) return invalidInput(validated.message);
     const input = validated.value;
+    const pipeId = input.pipeId;
+    if (pipeId === undefined) return invalidInput('nodePipeOpen pipeId is required');
 
     if (typeof openPipeStream !== 'function') {
       return {
@@ -277,8 +152,8 @@ export function createPipeHandler(options: PipeHandlerOptions): PipeHandler {
         },
       };
     }
-    if (activePipes.has(input.pipeId)) {
-      return invalidInput(`nodePipeOpen pipeId is already active: ${JSON.stringify(input.pipeId)}`);
+    if (activePipes.has(pipeId)) {
+      return invalidInput(`nodePipeOpen pipeId is already active: ${JSON.stringify(pipeId)}`);
     }
     if (isDisposed()) {
       return { ok: false, error: { code: 'aborted', message: 'server disposed' } };
@@ -287,7 +162,7 @@ export function createPipeHandler(options: PipeHandlerOptions): PipeHandler {
       return { ok: false, error: drainingRejection('pipe processes') };
     }
 
-    const pipe = newPipe(input.pipeId, input.detachable);
+    const pipe = newPipe(pipeId, input.detachable);
     let settled = false;
     let settleResult: (result: RpcResult<null>) => void = () => undefined;
     const rpcResult = new Promise<RpcResult<null>>((resolve) => {
@@ -314,10 +189,10 @@ export function createPipeHandler(options: PipeHandlerOptions): PipeHandler {
 
     // Step 1: dial `/ws/node-pipe` and wait for Hub `{ type: 'ok' }` BEFORE spawning any child process.
     let handshakeDone = false;
-    const streamPromise = Promise.resolve(openPipeStream(input.pipeId, pipe.controller.signal));
+    const streamPromise = Promise.resolve(openPipeStream(pipeId, pipe.controller.signal));
     void streamPromise.then(
       (late) => {
-        if (handshakeDone || activePipes.get(input.pipeId) !== pipe) late.destroy();
+        if (handshakeDone || activePipes.get(pipeId) !== pipe) late.destroy();
       },
       () => undefined,
     );
@@ -348,7 +223,7 @@ export function createPipeHandler(options: PipeHandlerOptions): PipeHandler {
       }
     }
 
-    if (settled || activePipes.get(input.pipeId) !== pipe || isDisposed()) {
+    if (settled || activePipes.get(pipeId) !== pipe || isDisposed()) {
       handshakeDone = true;
       duplex.destroy();
       teardownPipe(pipe);
@@ -367,7 +242,7 @@ export function createPipeHandler(options: PipeHandlerOptions): PipeHandler {
     pipe.duplex = duplex;
 
     // Step 2: Hub confirmed `{ type: 'ok' }` — now spawn child process.
-    const childEnv = getShellEnv(shellEnv, input.env, true);
+    const childEnv = getShellEnv(shellEnv, input.env === undefined ? undefined : { ...input.env }, true);
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(input.command, input.args, {
@@ -429,7 +304,7 @@ export function createPipeHandler(options: PipeHandlerOptions): PipeHandler {
       return await rpcResult;
     }
 
-    if (settled || activePipes.get(input.pipeId) !== pipe) {
+    if (settled || activePipes.get(pipeId) !== pipe) {
       teardownPipe(pipe);
       return await rpcResult;
     }

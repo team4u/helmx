@@ -5,15 +5,17 @@
  */
 
 import process from 'node:process';
-import type {
-  NodeInstallMode,
-  NodeUpgradeCheckInput,
-  NodeUpgradeCheckResult,
-  NodeUpgradeCommit,
-  NodeUpgradeResult,
-  NodeUpgradeRpcInput,
-  RpcEnvError,
-  RpcResult,
+import {
+  compileValidator,
+  s,
+  type NodeInstallMode,
+  type NodeUpgradeCheckInput,
+  type NodeUpgradeCheckResult,
+  type NodeUpgradeCommit,
+  type NodeUpgradeResult,
+  type NodeUpgradeRpcInput,
+  type RpcEnvError,
+  type RpcResult,
 } from '@helmx/protocol';
 import { SOURCE_MODE_UPGRADE_MESSAGE } from '../service-entry.js';
 import {
@@ -31,74 +33,52 @@ function invalidError(message: string): Error {
   return Object.assign(new Error(message), { code: 'invalid' });
 }
 
-function assertKnownObjectFields(
+const ATTEMPT_ID_SCHEMA = s.string({ minLength: 1, maxLength: 128 });
+const UPGRADE_CHECK_VALIDATOR = compileValidator<NodeUpgradeCheckInput>(
+  s.object({ registryUrl: s.optional(s.string()) }),
+);
+const UPGRADE_RPC_VALIDATOR = compileValidator<NodeUpgradeRpcInput>(
+  s.object({
+    targetVersion: s.optional(s.string()),
+    registryUrl: s.optional(s.string()),
+    force: s.optional(s.boolean()),
+    attemptId: s.optional(ATTEMPT_ID_SCHEMA),
+  }),
+);
+const UPGRADE_COMMIT_VALIDATOR = compileValidator<NodeUpgradeCommit>(
+  s.object({
+    attemptId: ATTEMPT_ID_SCHEMA,
+    version: s.string({ minLength: 1, maxLength: 128 }),
+    previousVersion: s.string({ minLength: 1, maxLength: 128 }),
+    pid: s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+  }),
+);
+
+function parseUpgradeOrThrow<T>(
+  validator: ReturnType<typeof compileValidator<T>>,
   input: unknown,
   label: string,
-  knownFields: readonly string[],
-): Record<string, unknown> {
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
-    throw invalidError(`${label} must be an object`);
+): T {
+  if (!validator.check(input)) {
+    const first = validator.errors(input)[0];
+    const where = first?.instancePath ? `${label}${first.instancePath}` : label;
+    throw invalidError(`${where}: ${first?.message ?? 'invalid value'}`);
   }
-  const record = input as Record<string, unknown>;
-  const known = new Set(knownFields);
-  for (const key of Object.keys(record)) {
-    if (!known.has(key)) throw invalidError(`unknown field: ${key}`);
-  }
-  return record;
-}
-
-function parseUpgradeAttemptId(value: unknown): string | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== 'string' || value === '' || value.length > 128) {
-    throw invalidError(`invalid upgradeAttemptId: ${JSON.stringify(value)}`);
-  }
-  return value;
+  return input;
 }
 
 export function assertUpgradeCheckInput(input: unknown): NodeUpgradeCheckInput | undefined {
   if (input === undefined || input === null) return undefined;
-  const record = assertKnownObjectFields(input, 'input', ['registryUrl']);
-  if (record['registryUrl'] !== undefined && typeof record['registryUrl'] !== 'string') {
-    throw invalidError('registryUrl must be a string');
-  }
-  return record as NodeUpgradeCheckInput;
+  return parseUpgradeOrThrow(UPGRADE_CHECK_VALIDATOR, input, 'upgradeCheck');
 }
 
 export function assertUpgradeRpcInput(input: unknown): NodeUpgradeRpcInput | undefined {
   if (input === undefined || input === null) return undefined;
-  const record = assertKnownObjectFields(input, 'input', ['targetVersion', 'registryUrl', 'force', 'attemptId']);
-  if (record['targetVersion'] !== undefined && typeof record['targetVersion'] !== 'string') {
-    throw invalidError('targetVersion must be a string');
-  }
-  if (record['registryUrl'] !== undefined && typeof record['registryUrl'] !== 'string') {
-    throw invalidError('registryUrl must be a string');
-  }
-  if (record['force'] !== undefined && typeof record['force'] !== 'boolean') {
-    throw invalidError('force must be a boolean');
-  }
-  if (record['attemptId'] !== undefined) parseUpgradeAttemptId(record['attemptId']);
-  return record as NodeUpgradeRpcInput;
+  return parseUpgradeOrThrow(UPGRADE_RPC_VALIDATOR, input, 'upgrade');
 }
 
 export function assertUpgradeCommit(input: unknown): NodeUpgradeCommit {
-  const record = assertKnownObjectFields(input, 'commit', ['attemptId', 'version', 'previousVersion', 'pid']);
-  const attemptId = parseUpgradeAttemptId(record['attemptId']);
-  if (attemptId === undefined) throw invalidError('attemptId is missing or invalid');
-  for (const key of ['version', 'previousVersion'] as const) {
-    const value = record[key];
-    if (typeof value !== 'string' || value === '' || value.length > 128) {
-      throw invalidError(`${key} must be a non-empty string`);
-    }
-  }
-  if (typeof record['pid'] !== 'number' || !Number.isSafeInteger(record['pid']) || record['pid'] <= 0) {
-    throw invalidError('pid must be a positive integer');
-  }
-  return {
-    attemptId,
-    version: record['version'] as string,
-    previousVersion: record['previousVersion'] as string,
-    pid: record['pid'],
-  };
+  return parseUpgradeOrThrow(UPGRADE_COMMIT_VALIDATOR, input, 'upgradeCommit');
 }
 
 function rpcErrorOf(error: unknown): RpcEnvError {

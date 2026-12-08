@@ -2,7 +2,7 @@
  * Filesystem, streaming reader, and `/proc` path-usage RPC handlers for `NodeEnvRpcServer`.
  */
 
-import { createNodePathUsageIo, MAX_TREE_SCAN_ENTRIES, scanLocalDirectoryTree, scanPathUsage } from '@helmx/env-io';
+import { createNodePathUsageIo, scanLocalDirectoryTree, scanPathUsage, validateScanTreeOptions } from '@helmx/env-io';
 import type {
   EnvScanTreeResult,
   NodeEnvRpcFunctions,
@@ -214,49 +214,20 @@ export function createFileRpcMethods(deps: FileRpcDeps): FileAndReaderRpcMethods
       if (!isRecord(raw) || Array.isArray(raw)) {
         return invalidInput('envScanTree input must be a plain object');
       }
-      const allowedKeys = new Set(['path', 'ignoreDirs', 'ignoreHidden', 'extensions', 'maxEntries']);
-      const unknownFields = Object.keys(raw).filter((key) => !allowedKeys.has(key));
-      if (unknownFields.length > 0) {
-        return invalidInput(`envScanTree rejects unknown field(s): ${unknownFields.join(', ')}`);
-      }
-      const target = raw['path'];
-      if (typeof target !== 'string' || target.trim().length === 0 || target.length > 4096 || target.includes('\u0000')) {
-        return invalidInput('envScanTree path must be a non-empty string without NUL, at most 4096 chars');
-      }
-      const rawIgnoreDirs = raw['ignoreDirs'];
-      let ignoreDirs: string[] | undefined;
-      if (rawIgnoreDirs !== undefined) {
-        if (!Array.isArray(rawIgnoreDirs) || rawIgnoreDirs.length > 256 || rawIgnoreDirs.some((d) => typeof d !== 'string' || d.length === 0 || d.length > 256)) {
-          return invalidInput('envScanTree ignoreDirs must be an array of at most 256 non-empty strings');
-        }
-        ignoreDirs = rawIgnoreDirs as string[];
-      }
-      const rawIgnoreHidden = raw['ignoreHidden'];
-      if (rawIgnoreHidden !== undefined && typeof rawIgnoreHidden !== 'boolean') {
-        return invalidInput('envScanTree ignoreHidden must be a boolean');
-      }
-      const rawExtensions = raw['extensions'];
-      let extensions: string[] | undefined;
-      if (rawExtensions !== undefined) {
-        if (!Array.isArray(rawExtensions) || rawExtensions.length > 256 || rawExtensions.some((e) => typeof e !== 'string' || e.length === 0 || e.length > 64)) {
-          return invalidInput('envScanTree extensions must be an array of at most 256 non-empty strings');
-        }
-        extensions = rawExtensions as string[];
-      }
-      const rawMaxEntries = raw['maxEntries'];
-      if (
-        rawMaxEntries !== undefined &&
-        (typeof rawMaxEntries !== 'number' || !Number.isSafeInteger(rawMaxEntries) || rawMaxEntries < 1 || rawMaxEntries > MAX_TREE_SCAN_ENTRIES)
-      ) {
-        return invalidInput(`envScanTree maxEntries must be a safe integer between 1 and ${MAX_TREE_SCAN_ENTRIES}`);
-      }
-      const resolved = await envFor().absolutePath(target);
+      const validated = validateScanTreeOptions(raw['path'], raw, {
+        label: 'envScanTree',
+        rootFieldName: 'path',
+        rejectUnknownKeys: true,
+      });
+      if (!validated.ok) return invalidInput(validated.message);
+      const { rootPath, ignoreDirs, ignoreHidden, extensions, maxEntries } = validated.value;
+      const resolved = await envFor().absolutePath(rootPath);
       if (!resolved.ok) return rpcFail(resolved.error);
       const scanned = await scanLocalDirectoryTree(resolved.value, {
         ...(ignoreDirs === undefined ? {} : { ignoreDirs }),
-        ...(rawIgnoreHidden === undefined ? {} : { ignoreHidden: rawIgnoreHidden }),
+        ignoreHidden,
         ...(extensions === undefined ? {} : { extensions }),
-        ...(rawMaxEntries === undefined ? {} : { maxEntries: rawMaxEntries }),
+        maxEntries,
       });
       if (scanned.ok) return { ok: true, value: scanned.value };
       return { ok: false, error: { code: scanned.error.code, message: scanned.error.message } };
