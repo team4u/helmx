@@ -18,7 +18,7 @@
  * - Fails explicitly (`501 unsupported_backend_ts_build`) when no transpiler is injected.
  */
 import { registerHooks, type ModuleHooks, type ResolveFnOutput, type ResolveHookContext } from 'node:module';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HelmxError, type PluginBuildProvider } from '@helmx/protocol';
@@ -41,10 +41,16 @@ export const PUBLIC_BACKEND_HELMX_PACKAGES: ReadonlySet<string> = new Set([
 /** Supported TypeScript source extensions (`.cts` output is still loaded as ESM for a uniform module model). */
 const TS_SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts']);
 
-/** Registered plugin root directory (`realpath`): reference count and root-specific transpiler injected via the build port. */
+/** Registered plugin root (keyed by native real path): reference count, root-specific transpiler injected via the build port, and the JS-realpath spellings callers registered with. */
 interface TsRootEntry {
   count: number;
   transform?: BackendTsTransformFn;
+  /**
+   * JS `realpathSync` spellings of the root callers registered with. Node's ESM loader spells module URLs with the
+   * JS realpath of the importer's path (keeping Windows 8.3 short names such as `%TEMP%`), so those URLs only
+   * lexically fall inside one of these spellings, never inside the native key.
+   */
+  spellings: Set<string>;
 }
 
 const rootRefCounts = new Map<string, TsRootEntry>();
@@ -106,23 +112,31 @@ function isInsideRoot(root: string, target: string): boolean {
   return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel));
 }
 
-/** Returns the most specific registered root containing `path`, or `undefined` if outside all roots. */
+/** Whether `path` lexically lies inside any JS-realpath spelling callers registered the root with. */
+function hasRegisteredSpellingInside(entry: TsRootEntry, path: string): boolean {
+  for (const spelling of entry.spellings) {
+    if (isInsideRoot(spelling, path)) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns the most specific registered root lexically containing `path` (native key or a registered JS-realpath
+ * spelling), or `undefined` if outside all roots. Never resolves symlinks: direct `file:` symlink imports must keep
+ * their lexical owning root so the escape check can reject them.
+ */
 function mostSpecificRoot(path: string): string | undefined {
   let best: string | undefined;
-  for (const root of rootRefCounts.keys()) {
-    if (isInsideRoot(root, path) && (best === undefined || root.length > best.length)) {
+  for (const [root, entry] of rootRefCounts) {
+    if (!isInsideRoot(root, path) && !hasRegisteredSpellingInside(entry, path)) continue;
+    if (best === undefined || root.length > best.length) {
       best = root;
     }
   }
   return best;
 }
 
-/**
- * Returns the most specific registered root containing `url`, or `undefined` if outside all roots.
- * A lexical miss is retried against the native real path: callers of `registerPluginTsRoot` may import
- * through a `file:` URL spelled with a Windows 8.3 short name, and Node keeps that spelling as the
- * `parentURL` although it is the same file on disk.
- */
+/** Returns the most specific registered root containing `url`, or `undefined` if outside all roots. */
 function rootOfUrl(url: string): string | undefined {
   if (rootRefCounts.size === 0 || !url.startsWith('file:')) return undefined;
   let path: string;
@@ -131,10 +145,7 @@ function rootOfUrl(url: string): string | undefined {
   } catch {
     return undefined;
   }
-  const lexical = mostSpecificRoot(path);
-  if (lexical !== undefined) return lexical;
-  const real = realpathIfPresent(path);
-  return real === undefined ? undefined : mostSpecificRoot(real);
+  return mostSpecificRoot(path);
 }
 
 function fileExtension(path: string): string {
@@ -462,16 +473,18 @@ export function registerPluginTsRoot(
   rootDir: string,
   options: { transform?: BackendTsTransformFn } = {},
 ): () => void {
-  // Node's ESM loader canonicalizes module URLs with the JS realpath (keeping Windows 8.3 short-name
-  // spelling), while `@helmx/plugin-build` produces entry paths in native realpath spelling; the root
-  // must share that spelling or parentURLs from a short `%TEMP%` never lexically fall inside it.
+  // `@helmx/plugin-build` hands over native-realpath entry paths while Node keeps the importer's JS-realpath
+  // spelling for module URLs (Windows 8.3 short names): key by the native path so every spelling shares one
+  // ref-count, and match the caller's spelling too so both URL forms fall inside the root.
   const root = nativeRealpathSync(rootDir);
+  const spelling = realpathSync(rootDir);
   const entry = rootRefCounts.get(root);
   if (entry === undefined) {
-    rootRefCounts.set(root, { count: 1, transform: options.transform });
+    rootRefCounts.set(root, { count: 1, transform: options.transform, spellings: new Set([spelling]) });
     ensureHooks();
   } else {
     entry.count += 1;
+    entry.spellings.add(spelling);
     if (options.transform !== undefined) entry.transform = options.transform;
   }
   let released = false;
