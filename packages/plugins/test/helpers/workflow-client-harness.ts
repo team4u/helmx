@@ -24,7 +24,7 @@ import type {
   NodeInfo,
   Profile,
 } from '@helmx/protocol'
-import type { WorkflowRunSummary } from '../../src/contracts.js'
+import type { WorkflowNodeState, WorkflowRunSummary } from '../../src/contracts.js'
 
 ensureHappyDom()
 
@@ -263,6 +263,39 @@ export function makeConvSummary(
     updatedAt: 0,
     ...overrides,
   }
+}
+
+export function makeWorkflowNode(
+  partial: Partial<WorkflowNodeState> & { id: string },
+): WorkflowNodeState {
+  return { kind: 'agent', status: 'done', ...partial }
+}
+
+export function makeWorkflowRunSummary(
+  partial: Partial<WorkflowRunSummary> = {},
+): WorkflowRunSummary {
+  return {
+    id: 'wf_test',
+    name: '测试工作流',
+    conversationId: 1,
+    status: 'running',
+    createdAt: 1_000,
+    updatedAt: 61_000,
+    ...partial,
+  }
+}
+
+export function findButtonByText(scope: ParentNode, text: string): HTMLButtonElement {
+  const buttons = [...scope.querySelectorAll('button')] as HTMLButtonElement[]
+  const found = buttons.find(
+    (b) => (b.textContent ?? '').includes(text) || (b.getAttribute('aria-label') ?? '').includes(text),
+  )
+  if (found === undefined) {
+    throw new Error(
+      `应存在含「${text}」的按钮（实得：${buttons.map((b) => b.textContent || b.getAttribute('aria-label') || '').join(' | ')}）`,
+    )
+  }
+  return found
 }
 
 export interface WorkflowHostLog {
