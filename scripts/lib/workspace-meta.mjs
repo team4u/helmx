@@ -29,6 +29,7 @@ export const FULL_TIER_TRIGGERS = new Set([
   'tsconfig.dev.json',
   'tsconfig.scripts.json',
   '.oxlintrc.json',
+  'vitest.config.ts',
   'scripts/run-tests.mjs',
   'scripts/test-suites.mjs',
 ]);

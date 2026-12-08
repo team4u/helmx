@@ -1,24 +1,24 @@
 /**
- * Subprocess tests for scripts/test-suites.mjs (the cross-package suite runner).
+ * Unit and subprocess tests for scripts/test-suites.mjs and scripts/run-tests.mjs.
  *
- * Covers non-zero exit when a test calls process.exit(0) early across the IPC, static
- * shard-worker and isolated-direct scheduling paths, the pass-through extraArgs fallback to
- * native tsx --test, the --package routing contract of every workspace package, malformed
- * test-pool directive refusal (exit 2), and --force-process-isolation wiring in package.json + CI.
- *
- * Split out of build-runner.test.ts so the suite scheduler can run these subprocess tests in
- * parallel with the in-process scripts/lib unit tests.
- *
- * Runner: node:test; every test sets an explicit timeout: 60_000.
+ * Covers the unit/integration/all partition invariant, resolveSuiteSelection CLI parsing
+ * (--package, --files, --force-process-isolation, passthrough flags, out-of-repo rejection),
+ * workspace package "test" script routing, CI wiring, and real end-to-end Vitest exit codes.
  */
-import test, { describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { test } from 'vitest'
+import {
+  assertSuitePartitionInvariant,
+  resolveSuiteSelection,
+} from '../../../../scripts/test-suites.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..')
+const testSuitesScript = path.join(repoRoot, 'scripts', 'test-suites.mjs')
+const runTestsScript = path.join(repoRoot, 'scripts', 'run-tests.mjs')
 
 function runChildAsync(
   command: string,
@@ -50,104 +50,48 @@ function runChildAsync(
   })
 }
 
-test('test-suites: any pass-through extraArgs falls back to native tsx --test instead of silently dropping flags in shard-worker', { timeout: 60_000 }, () => {
-  const env = { ...process.env }
-  delete env.NODE_TEST_CONTEXT
-  const res = spawnSync(
-    process.execPath,
-    [path.join(repoRoot, 'scripts', 'test-suites.mjs'), 'unit', '--bogus-unknown-runner-flag'],
-    { cwd: repoRoot, env, encoding: 'utf8', timeout: 60_000 },
-  )
-  assert.notEqual(res.status, 0, 'invalid pass-through CLI flag must fail instead of being dropped')
-  assert.ok(
-    !res.stderr.includes('concurrent shards'),
-    `expected native single-runner fallback when extraArgs is non-empty; stderr=${res.stderr}`,
-  )
-})
-
-describe('test-suites subprocesses', { concurrency: 3, timeout: 60_000 }, () => {
-test('test-suites: fails non-zero when a test calls process.exit(0) early across IPC, static shard-worker, and isolated-direct paths', { timeout: 60_000 }, async () => {
-  // Lives at repo root (not node_modules/, which Node's `--test` ignores) and cleaned up in finally.
-  const fixtureDir = path.join(repoRoot, `.helmx-runner-fixtures-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
-  mkdirSync(fixtureDir, { recursive: true })
-  const rel = (name: string) => path.relative(repoRoot, path.join(fixtureDir, name))
-  try {
-    // Use indirect Reflect.get(process, 'exit') so AST sharding classifies the file into the shared
-    // IPC / static shard-worker pool (modeling a third-party dep calling process.exit(0) mid-test).
-    const indirectExitBody = `const exitFn = Reflect.get(process, 'exit') as (code: number) => never; exitFn(0)`
-    writeFileSync(
-      path.join(fixtureDir, 'ipc-early-exit.test.ts'),
-      `import test from 'node:test'\ntest('early exit', { timeout: 60_000 }, () => { ${indirectExitBody} })\n`,
-    )
-    writeFileSync(
-      path.join(fixtureDir, 'ipc-sibling.test.ts'),
-      `import test from 'node:test'\nimport assert from 'node:assert/strict'\ntest('sibling ok', { timeout: 60_000 }, () => { assert.ok(true) })\n`,
-    )
-    writeFileSync(
-      path.join(fixtureDir, 'static-early-exit.test.ts'),
-      `import test from 'node:test'\ntest('static early exit', { timeout: 60_000 }, () => { ${indirectExitBody} })\n`,
-    )
-    writeFileSync(
-      path.join(fixtureDir, 'iso-ok.test.ts'),
-      `// @test-isolation: process\nimport test from 'node:test'\nimport assert from 'node:assert/strict'\ntest('iso ok', { timeout: 60_000 }, () => { assert.ok(true) })\n`,
-    )
-    writeFileSync(
-      path.join(fixtureDir, 'iso-early-exit.test.ts'),
-      `import test from 'node:test'\ntest('iso early exit', { timeout: 60_000 }, (t) => { t.mock.timers.enable(); ${indirectExitBody} })\n`,
-    )
-
-    const env: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
-    delete env.NODE_TEST_CONTEXT
-    const testSuitesScript = path.join(repoRoot, 'scripts', 'test-suites.mjs')
-
-    const [ipcRes, staticRes, isoRes, okRes] = await Promise.all([
-      // 1. IPC dynamic worker path (1 active shared pool, budget=1 >= minRequired=1 -> ipcDynamicScale=true)
-      runChildAsync(
-        process.execPath,
-        [testSuitesScript, '--files', rel('ipc-early-exit.test.ts'), rel('ipc-sibling.test.ts')],
-        { cwd: repoRoot, env },
-      ),
-      // 2. Static shard-worker path (shared pool + isolated pool => minRequired=2 > budget=1 -> static shards)
-      runChildAsync(
-        process.execPath,
-        [testSuitesScript, '--files', rel('static-early-exit.test.ts'), rel('iso-ok.test.ts')],
-        { cwd: repoRoot, env },
-      ),
-      // 3. Isolated-direct path (--test-isolation=none via mock.timers)
-      runChildAsync(
-        process.execPath,
-        [testSuitesScript, '--files', rel('iso-early-exit.test.ts')],
-        { cwd: repoRoot, env },
-      ),
-      // 4. Positive control: passing files complete cleanly with exit 0
-      runChildAsync(
-        process.execPath,
-        [testSuitesScript, '--files', rel('ipc-sibling.test.ts'), rel('iso-ok.test.ts')],
-        { cwd: repoRoot, env },
-      ),
-    ])
-
-    assert.notEqual(ipcRes.status, 0, `IPC early process.exit(0) must fail non-zero:\n${ipcRes.stderr}`)
-    assert.match(ipcRes.stderr, /node-shared=2\([^)]*w=1\)/, `expected IPC worker schedule:\n${ipcRes.stderr}`)
-    assert.match(ipcRes.stderr, /premature worker exit/, `missing premature worker exit diagnostic:\n${ipcRes.stderr}`)
-    assert.match(ipcRes.stderr, /incomplete (IPC pool|suite run)/, `missing incomplete IPC diagnostic:\n${ipcRes.stderr}`)
-
-    assert.notEqual(staticRes.status, 0, `static shard-worker early process.exit(0) must fail non-zero:\n${staticRes.stderr}`)
-    assert.match(staticRes.stderr, /incomplete static shard/, `missing incomplete static shard diagnostic:\n${staticRes.stderr}`)
-    assert.match(staticRes.stderr, /incomplete suite run/, `missing incomplete suite run diagnostic:\n${staticRes.stderr}`)
-
-    assert.notEqual(isoRes.status, 0, `isolated-direct early process.exit(0) must fail non-zero:\n${isoRes.stderr}`)
-    assert.match(isoRes.stderr, /incomplete isolated shard/, `missing incomplete isolated shard diagnostic:\n${isoRes.stderr}`)
-    assert.match(isoRes.stderr, /incomplete suite run/, `missing incomplete suite run diagnostic:\n${isoRes.stderr}`)
-
-    assert.equal(okRes.status, 0, `positive control must pass:\n${okRes.stderr}\n${okRes.stdout}`)
-    assert.doesNotMatch(okRes.stderr, /incomplete|premature/)
-  } finally {
-    rmSync(fixtureDir, { recursive: true, force: true })
+test('test-suites: assertSuitePartitionInvariant and resolveSuiteSelection enforce disjoint complete coverage and option validation', () => {
+  const { unitFiles, integrationFiles, allFiles } = assertSuitePartitionInvariant(repoRoot)
+  assert.ok(unitFiles.length > 0, 'unit suite must not be empty')
+  assert.ok(integrationFiles.length > 0, 'integration suite must not be empty')
+  assert.equal(unitFiles.length + integrationFiles.length, allFiles.length)
+  const unitSet = new Set(unitFiles)
+  for (const file of integrationFiles) {
+    assert.equal(unitSet.has(file), false, `overlap between unit and integration: ${file}`)
   }
+
+  const unitSel = resolveSuiteSelection(['unit'], repoRoot)
+  assert.deepEqual(unitSel.files, unitFiles)
+  assert.equal(unitSel.forceIsolate, false)
+  assert.deepEqual(unitSel.passthrough, [])
+
+  const integrationSel = resolveSuiteSelection(['integration', '--force-process-isolation'], repoRoot)
+  assert.deepEqual(integrationSel.files, integrationFiles)
+  assert.equal(integrationSel.forceIsolate, true)
+
+  const allSel = resolveSuiteSelection(['--', 'all', '--', '--bail=1'], repoRoot)
+  assert.deepEqual(allSel.files, allFiles)
+  assert.deepEqual(allSel.passthrough, ['--bail=1'])
+
+  const pkgSel = resolveSuiteSelection(['--package', 'test-kit'], repoRoot)
+  assert.deepEqual(pkgSel.files, ['packages/test-kit/test/test-kit.test.ts'])
+
+  const filesSel = resolveSuiteSelection(
+    ['--files', 'packages/test-kit/test/test-kit.test.ts', 'packages/test-kit/test/test-kit.test.ts', '--force-process-isolation'],
+    repoRoot,
+  )
+  assert.deepEqual(filesSel.files, ['packages/test-kit/test/test-kit.test.ts'])
+  assert.equal(filesSel.forceIsolate, true)
+
+  assert.throws(() => resolveSuiteSelection(['--package', 'does-not-exist'], repoRoot), /unknown workspace package/)
+  assert.throws(() => resolveSuiteSelection(['--package', '../scripts'], repoRoot), /invalid --package/)
+  assert.throws(() => resolveSuiteSelection(['--files'], repoRoot), /usage:/)
+  assert.throws(() => resolveSuiteSelection(['--files', '../outside.test.ts'], repoRoot), /missing or outside repo/)
+  assert.throws(() => resolveSuiteSelection(['--files', 'packages/test-kit/test/no-such-file.test.ts'], repoRoot), /missing or outside repo/)
+  assert.throws(() => resolveSuiteSelection(['bogus-mode'], repoRoot), /usage:/)
 })
 
-test('test-suites --package: every workspace package with test/ uses unified runner script and --package protocol passes', { timeout: 60_000 }, async () => {
+test('test-suites: package routing, CI wiring, exit-2 argument rejection, and invalid Vitest flag propagation', () => {
   const packagesDir = path.join(repoRoot, 'packages')
   const dirsWithTests = readdirSync(packagesDir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && existsSync(path.join(packagesDir, entry.name, 'test')))
@@ -166,49 +110,6 @@ test('test-suites --package: every workspace package with test/ uses unified run
     )
   }
 
-  const testSuitesScript = path.join(repoRoot, 'scripts', 'test-suites.mjs')
-  const env: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '2' }
-  delete env.NODE_TEST_CONTEXT
-
-  const [badPkg, traversalPkg, protocolRes] = await Promise.all([
-    runChildAsync(process.execPath, [testSuitesScript, '--package', 'does-not-exist'], { cwd: repoRoot, env }),
-    runChildAsync(process.execPath, [testSuitesScript, '--package', '../scripts'], { cwd: repoRoot, env }),
-    runChildAsync(process.execPath, [testSuitesScript, '--package', 'protocol'], { cwd: repoRoot, env }),
-  ])
-  assert.equal(badPkg.status, 2, `unknown --package must exit 2: ${badPkg.stderr}`)
-  assert.equal(traversalPkg.status, 2, `path traversal --package must exit 2: ${traversalPkg.stderr}`)
-  assert.equal(protocolRes.status, 0, `--package protocol failed:\n${protocolRes.stderr}\n${protocolRes.stdout}`)
-  assert.match(protocolRes.stderr, /\[test-suites\] suite package\(protocol\):/)
-})
-
-test('test-suites: a malformed @test-pool directive refuses to schedule with exit 2 instead of guessing a pool', { timeout: 60_000 }, async () => {
-  const fixtureDir = path.join(repoRoot, `.helmx-pool-directive-fixtures-${process.pid}-${Date.now()}`)
-  mkdirSync(fixtureDir, { recursive: true })
-  const env: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
-  delete env.NODE_TEST_CONTEXT
-  try {
-    writeFileSync(
-      path.join(fixtureDir, 'bad.test.ts'),
-      `// @test-pool: pure\nimport test from 'node:test'\ntest('x', { timeout: 60_000 }, () => {})\n`,
-    )
-    const res = await runChildAsync(
-      process.execPath,
-      [path.join(repoRoot, 'scripts', 'test-suites.mjs'), '--files', path.relative(repoRoot, path.join(fixtureDir, 'bad.test.ts'))],
-      { cwd: repoRoot, env },
-    )
-    assert.equal(res.status, 2, `malformed @test-pool must exit 2:\n${res.stderr}\n${res.stdout}`)
-    assert.match(
-      res.stderr,
-      /\[test-suites\] \[test-sharding\] .*bad\.test\.ts: @test-pool only adds a signal; expected dom-shared \| node-shared \| isolated, got "pure"/,
-      `missing directive diagnostic:\n${res.stderr}`,
-    )
-  } finally {
-    rmSync(fixtureDir, { recursive: true, force: true })
-  }
-})
-
-test('test-suites --force-process-isolation: runs every file as --test-isolation=process without DOM preload, isolates globals, propagates failures, and is wired in package.json + CI', { timeout: 60_000 }, async () => {
-  // Verify package.json script and scheduled/dispatch CI job wiring
   const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
     scripts?: Record<string, string>
   }
@@ -220,74 +121,66 @@ test('test-suites --force-process-isolation: runs every file as --test-isolation
   assert.ok(ciYml.includes('pnpm build && pnpm test:isolated'), 'ci.yml must run pnpm build && pnpm test:isolated')
   assert.ok(ciYml.includes("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"))
 
-  const testSuitesScript = path.join(repoRoot, 'scripts', 'test-suites.mjs')
-  const env2: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '2' }
-  delete env2.NODE_TEST_CONTEXT
-  const env1: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
-  delete env1.NODE_TEST_CONTEXT
+  const env: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
+  for (const badArgs of [
+    ['--package', 'does-not-exist'],
+    ['--package', '../scripts'],
+    ['--files', '../outside.test.ts'],
+    ['--files'],
+  ]) {
+    const res = spawnSync(process.execPath, [testSuitesScript, ...badArgs], {
+      cwd: repoRoot,
+      env,
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    assert.equal(res.status, 2, `expected exit 2 for ${badArgs.join(' ')}, got ${res.status}: ${res.stderr}`)
+  }
 
-  // Fixture dir at repo root (not node_modules/) to verify isolation, zero DOM preload, and failure propagation
-  const fixtureDir = path.join(repoRoot, `.helmx-iso-mode-fixtures-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
-  mkdirSync(fixtureDir, { recursive: true })
-  const rel = (name: string) => path.relative(repoRoot, path.join(fixtureDir, name))
+  const bogusFlag = spawnSync(process.execPath, [testSuitesScript, 'unit', '--bogus-unknown-runner-flag'], {
+    cwd: repoRoot,
+    env,
+    encoding: 'utf8',
+    timeout: 30_000,
+  })
+  assert.notEqual(bogusFlag.status, 0, 'invalid pass-through Vitest flag must fail non-zero')
+})
+
+test('run-tests.mjs & test-suites.mjs: end-to-end Vitest pass, --force-process-isolation, and failure exit codes', async () => {
+  const env: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
+  const scratchDir = path.join(repoRoot, '.helmx', 'test-scratch', `runner-e2e-${process.pid}-${Date.now()}`)
+  mkdirSync(scratchDir, { recursive: true })
+  const failingFixture = path.join(scratchDir, 'failing.test.ts')
+  writeFileSync(
+    failingFixture,
+    `import assert from 'node:assert/strict'\nimport { test } from 'vitest'\ntest('fails cleanly', () => { assert.equal(1, 2) })\n`,
+    'utf8',
+  )
+
   try {
-    writeFileSync(
-      path.join(fixtureDir, 'leaker.test.ts'),
-      `import test from 'node:test'
-import assert from 'node:assert/strict'
-test('leaks global and checks no dom preload', { timeout: 60_000 }, () => {
-  assert.equal(typeof (globalThis as Record<string, unknown>).document, 'undefined')
-  ;(globalThis as Record<string, unknown>).__HELMX_FORCE_ISO_LEAK__ = 'leaked'
-})
-`,
-    )
-    writeFileSync(
-      path.join(fixtureDir, 'observer.test.ts'),
-      `import test from 'node:test'
-import assert from 'node:assert/strict'
-test('observes fresh isolated process without prior global leak or dom preload', { timeout: 60_000 }, () => {
-  assert.equal(typeof (globalThis as Record<string, unknown>).document, 'undefined')
-  assert.equal((globalThis as Record<string, unknown>).__HELMX_FORCE_ISO_LEAK__, undefined)
-})
-`,
-    )
-    writeFileSync(
-      path.join(fixtureDir, 'failing.test.ts'),
-      `import test from 'node:test'
-import assert from 'node:assert/strict'
-test('fails cleanly', { timeout: 60_000 }, () => { assert.equal(1, 2) })
-`,
-    )
-
-    const [pkgIsoRes, isoPairRes, failRes] = await Promise.all([
+    const [directRes, isoPkgRes, failRes] = await Promise.all([
+      runChildAsync(
+        process.execPath,
+        [runTestsScript, 'packages/test-kit/test/test-kit.test.ts'],
+        { cwd: repoRoot, env },
+      ),
       runChildAsync(
         process.execPath,
         [testSuitesScript, '--package', 'test-kit', '--force-process-isolation'],
-        { cwd: repoRoot, env: env1 },
+        { cwd: repoRoot, env },
       ),
       runChildAsync(
         process.execPath,
-        [testSuitesScript, '--files', rel('leaker.test.ts'), rel('observer.test.ts'), '--force-process-isolation'],
-        { cwd: repoRoot, env: env1 },
-      ),
-      runChildAsync(
-        process.execPath,
-        [testSuitesScript, '--files', rel('observer.test.ts'), rel('failing.test.ts'), '--force-process-isolation'],
-        { cwd: repoRoot, env: env2 },
+        [testSuitesScript, '--files', path.relative(repoRoot, failingFixture), '--force-process-isolation'],
+        { cwd: repoRoot, env },
       ),
     ])
 
-    assert.equal(pkgIsoRes.status, 0, `--package test-kit --force-process-isolation failed:\n${pkgIsoRes.stderr}\n${pkgIsoRes.stdout}`)
-    assert.match(pkgIsoRes.stderr, /\[test-suites\] schedule \(force-process-isolation,/, `missing force-process-isolation schedule log:\n${pkgIsoRes.stderr}`)
-    assert.match(pkgIsoRes.stderr, /isolated=1\(--test-isolation=process\)/, `missing process-isolation shard count:\n${pkgIsoRes.stderr}`)
-    assert.doesNotMatch(pkgIsoRes.stderr, /astCache=|dom-shared=|node-shared=/, `force-process-isolation must bypass AST pooling:\n${pkgIsoRes.stderr}`)
-
-    assert.equal(isoPairRes.status, 0, `isolated pair must pass cleanly:\n${isoPairRes.stderr}\n${isoPairRes.stdout}`)
-    assert.match(isoPairRes.stderr, /isolated=2\(--test-isolation=process\)/)
-
-    assert.notEqual(failRes.status, 0, `failing test must exit non-zero under --force-process-isolation:\n${failRes.stderr}`)
+    assert.equal(directRes.status, 0, `run-tests.mjs failed:\n${directRes.stderr}\n${directRes.stdout}`)
+    assert.equal(isoPkgRes.status, 0, `test-suites.mjs --package test-kit --force-process-isolation failed:\n${isoPkgRes.stderr}\n${isoPkgRes.stdout}`)
+    assert.match(isoPkgRes.stderr, /\[test-suites\] suite package\(test-kit\): 1 file\(s\) \[force-process-isolation\]/)
+    assert.notEqual(failRes.status, 0, `failing test must exit non-zero:\n${failRes.stderr}\n${failRes.stdout}`)
   } finally {
-    rmSync(fixtureDir, { recursive: true, force: true })
+    rmSync(scratchDir, { recursive: true, force: true })
   }
-})
 })

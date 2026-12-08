@@ -5,16 +5,14 @@
  * edits / adds / errors, honor --force) exercised against a throwaway tsc project.
  *
  * Split out of build-runner.test.ts so the slow fingerprint test runs in its own worker.
- *
- * Runner: node:test; every test sets an explicit timeout: 60_000.
  */
-import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { test } from 'vitest'
 import {
   BuildArgError,
   buildUsageText,
@@ -38,7 +36,7 @@ import { FULL_TIER_TRIGGERS } from '../../../../scripts/lib/workspace-meta.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..')
 
-test('scripts/build.mjs: parseBuildArgs & planBuildStages cover full, --skip-payload, --for-typecheck, --unit-deps, --force, and CLI exit 2', { timeout: 60_000 }, () => {
+test('scripts/build.mjs: parseBuildArgs & planBuildStages cover full, --skip-payload, --for-typecheck, --unit-deps, --force, and CLI exit 2', () => {
   assert.deepEqual(parseBuildArgs([], {}), { mode: 'full', force: false, quiet: false })
   assert.deepEqual(parseBuildArgs(['--', '--skip-payload', '-f', '-q'], {}), {
     mode: 'skip-payload',
@@ -86,7 +84,7 @@ test('scripts/build.mjs: parseBuildArgs & planBuildStages cover full, --skip-pay
   assert.ok(buildUsageText().includes('--for-typecheck'))
 })
 
-test('scripts/typecheck.mjs & scripts/verify.mjs: TYPECHECK_TARGETS, parseVerifyArgs, planVerifyStages, and CLI exit 2', { timeout: 60_000 }, () => {
+test('scripts/typecheck.mjs & scripts/verify.mjs: TYPECHECK_TARGETS, parseVerifyArgs, planVerifyStages, and CLI exit 2', () => {
   assert.deepEqual(
     TYPECHECK_TARGETS.map((t) => t.project),
     [
@@ -101,6 +99,7 @@ test('scripts/typecheck.mjs & scripts/verify.mjs: TYPECHECK_TARGETS, parseVerify
     ],
   )
   assert.ok(FULL_TIER_TRIGGERS.has('tsconfig.scripts.json'), 'tsconfig.scripts.json must trigger full-tier checks')
+  assert.ok(FULL_TIER_TRIGGERS.has('vitest.config.ts'), 'vitest.config.ts must trigger full-tier checks')
   const scriptsTsconfig = JSON.parse(readFileSync(path.join(repoRoot, 'tsconfig.scripts.json'), 'utf8')) as {
     compilerOptions?: { allowJs?: boolean; checkJs?: boolean; noEmit?: boolean }
     include?: string[]
@@ -147,7 +146,7 @@ test('scripts/typecheck.mjs & scripts/verify.mjs: TYPECHECK_TARGETS, parseVerify
   assert.ok(verifyUsageText().includes('--skip-tests'))
 })
 
-test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean reruns, invalidates on edits/adds/errors, and honors force', { timeout: 60_000 }, async () => {
+test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean reruns, invalidates on edits/adds/errors, and honors force', async () => {
   assert.deepEqual(parseTypecheckArgs([]), { force: false })
   assert.deepEqual(parseTypecheckArgs(['--', '--force']), { force: true })
   assert.deepEqual(parseTypecheckArgs(['-f']), { force: true })
