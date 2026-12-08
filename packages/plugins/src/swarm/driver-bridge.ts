@@ -56,6 +56,12 @@ export async function synthesizeExternalAllowActions(
   profile: Profile,
 ): Promise<string[]> {
   const allowed = new Set<string>(SWARM_EXTERNAL_WORKER_BASE_ACTIONS)
+  // Least-privilege opt-in: only expand beyond the 4 core Swarm board actions when the Profile
+  // explicitly declares a `skills` allowlist (default `skills: undefined` keeps the narrow 4-tool
+  // flat MCP projection so external workers directly see `swarm_board_post` without leaking 90+ actions).
+  if (!Array.isArray(profile.skills) || profile.skills.length === 0) {
+    return [...SWARM_EXTERNAL_WORKER_BASE_ACTIONS]
+  }
   const allSkills = await ctx.host.skills.list()
   const activePluginIds = new Set(ctx.host.listPlugins().filter(isPluginSummaryActive).map((p) => p.id))
   const skillPluginIds = new Set<string>()

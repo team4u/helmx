@@ -9,11 +9,28 @@ import {
   DEFAULT_NODE_ID,
   HelmxError,
   errorMessageOf,
-  type ConversationStatus,
   type HelmxPluginContext,
   type PluginKvHandle,
+  type ProcessTokenScope,
+  type ScopedProcessTokenHandle,
   type TurnOutcome,
 } from '@helmx/protocol'
+import {
+  SWARM_MEMBER_DRIVER_CAPABILITY_ID,
+  type SwarmMemberDriverAbortOptions,
+  type SwarmMemberDriverCapability,
+  type SwarmMemberDriverDeliverOptions,
+  type SwarmMemberDriverInspectResult,
+  type SwarmMemberDriverLiveSnapshot,
+  type SwarmMemberDriverSettledEvent,
+  type SwarmMemberDriverSpawnRequest,
+  type SwarmMemberDriverSpawnResult,
+  type SwarmMemberDriverStatus,
+  type SwarmMemberDriverSwitchModelResult,
+  type SwarmMemberDriverSwitchModelSpec,
+  type SwarmMemberDriverToolCallEntry,
+  type SwarmMemberDriverUsageSummary,
+} from '../contracts.js'
 import { createKeyedQueue, getConversationOrUndefined, listAllKvEntries } from '../shared-helpers.js'
 import {
   ACP_EXECUTION_TTL_MS,
@@ -24,151 +41,21 @@ import {
 } from './contracts.js'
 import type { AcpMcpServerHttpSpec, AcpProcessPool, AcpSessionSlot } from './pool.js'
 
-// ---------------------------------------------------------------------------
-// Structural-compatible SwarmMemberDriverCapability & ScopedProcessToken types
-// (aligned character-for-character with @swarm-driver #7 and @kernel-mcp #9)
-// ---------------------------------------------------------------------------
-
-export const SWARM_MEMBER_DRIVER_CAPABILITY_ID = 'helmx.swarm-member-driver' as const
-
-export type SwarmMemberDriverStatus = ConversationStatus
-
-export interface SwarmMemberDriverSpawnRequest {
-  groupId: string
-  memberName: string
-  agentType: string
-  parentConversationId: number
-  nodeId: string
-  cwd: string
-  model?: string
-  effort?: string
-  principal: string
-  allowActions: readonly string[]
-  systemSection?: string
-  signal?: AbortSignal
-}
-
-export interface SwarmMemberDriverSpawnResult {
-  executionId: string
-  nodeId: string
-  cwd: string
-  model?: string
-  thinkingLevel?: string
-}
-
-export interface SwarmMemberDriverLiveSnapshot {
-  executionId: string
-  status: SwarmMemberDriverStatus
-  stateChangeSeq: number
-  completionSeq: number
-  model?: string
-  thinkingLevel?: string
-  doing?: string | null
-  lastError?: string
-  runDurationMs?: number
-  runStartedAt?: number
-  pendingAskSince?: number
-}
-
-export interface SwarmMemberDriverDeliverOptions {
-  requestId: string
-  expectedStateSeq?: number
-  parentConversationId?: number
-  principal?: string
-  allowActions?: readonly string[]
-  signal?: AbortSignal
-}
-
-export interface SwarmMemberDriverAbortOptions {
-  expectedStateSeq?: number
-  signal?: AbortSignal
-}
-
-export interface SwarmMemberDriverSwitchModelSpec {
-  model: string
-  effort?: string
-}
-
-export interface SwarmMemberDriverSwitchModelResult {
-  model: string
-  thinkingLevel?: string
-}
-
-export interface SwarmMemberDriverToolCallEntry {
-  id: string
-  name: string
-  status: 'running' | 'completed' | 'failed'
-  title?: string
-  detail?: string
-}
-
-export interface SwarmMemberDriverUsageSummary {
-  inputTokens?: number
-  outputTokens?: number
-  cacheReadTokens?: number
-  cacheWriteTokens?: number
-  totalTokens?: number
-}
-
-export interface SwarmMemberDriverInspectResult {
-  executionId: string
-  agentType: string
-  nodeId: string
-  cwd: string
-  model?: string
-  thinkingLevel?: string
-  status: SwarmMemberDriverStatus
-  doing?: string | null
-  completionSeq: number
-  stateChangeSeq: number
-  toolCalls: SwarmMemberDriverToolCallEntry[]
-  thoughtSummary?: string
-  outputPreview: string
-  usage?: SwarmMemberDriverUsageSummary
-  lastError?: string
-  updatedAt: number
-}
-
-export interface SwarmMemberDriverSettledEvent {
-  executionId: string
-  groupId: string
-  memberName: string
-  completionSeq: number
-  stateChangeSeq: number
-  outcome: TurnOutcome
-  error?: string
-  lastReplySummary: string
-}
-
-export interface SwarmMemberDriverCapability {
-  supportsAgentType(agentType: string): boolean
-  resolveDefaultNodeId?(agentType: string): string | undefined
-  spawn(request: SwarmMemberDriverSpawnRequest): Promise<SwarmMemberDriverSpawnResult>
-  getLiveSnapshot(executionId: string): SwarmMemberDriverLiveSnapshot | undefined
-  deliverInput(executionId: string, envelope: string, opts: SwarmMemberDriverDeliverOptions): Promise<void>
-  abort(executionId: string, opts?: SwarmMemberDriverAbortOptions): Promise<void>
-  switchModel(executionId: string, spec: SwarmMemberDriverSwitchModelSpec): Promise<SwarmMemberDriverSwitchModelResult>
-  dispose(executionId: string): Promise<void>
-  inspect(executionId: string): Promise<SwarmMemberDriverInspectResult>
-  onSettled(listener: (event: SwarmMemberDriverSettledEvent) => void): () => void
-  onSnapshotChange?(listener: (snapshot: SwarmMemberDriverLiveSnapshot) => void): () => void
-}
-
-interface ScopedProcessTokenScope {
-  readonly nodeId: string
-  readonly conversationId?: number
-  readonly principal?: string
-  readonly allowActions?: readonly string[]
-}
-
-interface ScopedProcessTokenHandle {
-  readonly token: string
-  readonly principal: string
-  dispose(): void
-}
-
-interface HostWithScopedProcessToken {
-  issueScopedProcessToken?(scope: ScopedProcessTokenScope): ScopedProcessTokenHandle
+export {
+  SWARM_MEMBER_DRIVER_CAPABILITY_ID,
+  type SwarmMemberDriverAbortOptions,
+  type SwarmMemberDriverCapability,
+  type SwarmMemberDriverDeliverOptions,
+  type SwarmMemberDriverInspectResult,
+  type SwarmMemberDriverLiveSnapshot,
+  type SwarmMemberDriverSettledEvent,
+  type SwarmMemberDriverSpawnRequest,
+  type SwarmMemberDriverSpawnResult,
+  type SwarmMemberDriverStatus,
+  type SwarmMemberDriverSwitchModelResult,
+  type SwarmMemberDriverSwitchModelSpec,
+  type SwarmMemberDriverToolCallEntry,
+  type SwarmMemberDriverUsageSummary,
 }
 
 // ---------------------------------------------------------------------------
@@ -816,16 +703,8 @@ export class AcpSwarmMemberDriver {
     return `http://127.0.0.1:${port}`
   }
 
-  private issueScopedToken(scope: ScopedProcessTokenScope): ScopedProcessTokenHandle {
-    const hostWithToken = this.ctx.host as unknown as HostWithScopedProcessToken
-    if (typeof hostWithToken.issueScopedProcessToken !== 'function') {
-      throw new HelmxError(
-        'not_supported',
-        'Host does not support issueScopedProcessToken; cannot spawn authenticated external Swarm member',
-        501,
-      )
-    }
-    return hostWithToken.issueScopedProcessToken(scope)
+  private issueScopedToken(scope: ProcessTokenScope): ScopedProcessTokenHandle {
+    return this.ctx.host.issueScopedProcessToken(scope)
   }
 
   private getOrHydrateMember(executionId: string): LiveSwarmMemberState | undefined {

@@ -1,5 +1,5 @@
 /**
- * @helmx/plugins 聚合出口：二十一个内置插件的生产者侧工厂与公开契约。
+ * @helmx/plugins 聚合出口：二十二个内置插件的生产者侧工厂与公开契约。
  *
  * 消费方向（包拓扑铁律）：本包只依赖 @helmx/protocol 与外部 SDK，绝不依赖
  * @helmx/kernel 实现；产品组合（注册顺序与缺省启停）由 @helmx/hub 负责。
@@ -293,3 +293,37 @@ export {
   type TerminalWaitStatus,
   type TerminalWaitTarget,
 } from './terminal.js';
+export {
+  createAcpPlugin,
+  ACP_AGENTS_DOC,
+  ACP_CATALOG_SECTION_ID,
+  ACP_EXECUTIONS_KV,
+  ACP_PLUGIN_ID,
+  ACP_SCREEN_ID,
+  ACP_SKILL_ID,
+  ACP_STATUS_DOC,
+  SWARM_MEMBER_DRIVER_CAPABILITY_ID,
+  type AcpAgentConfig,
+  type AcpAgentSummary,
+  type AcpAgentsDoc,
+  type AcpApprovalMode,
+  type AcpDialect,
+  type AcpExecutionRecord,
+  type AcpInspectInput,
+  type AcpInspectOutput,
+  type AcpListOutput,
+  type AcpModelOption,
+  type AcpParkInput,
+  type AcpParkOutput,
+  type AcpProbeInput,
+  type AcpProbeOutput,
+  type AcpRemoveInput,
+  type AcpRemoveOutput,
+  type AcpSaveInput,
+  type AcpSaveOutput,
+  type AcpStatusDoc,
+  type AcpToolCallRecord,
+  type AcpUsage,
+  type CreateAcpPluginOptions,
+  type SwarmMemberDriverCapability,
+} from './acp.js';

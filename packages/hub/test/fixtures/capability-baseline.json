@@ -1159,6 +1159,7 @@
     }
   ],
   "enabledPluginIds": [
+    "builtin:acp",
     "builtin:btw",
     "builtin:changes",
     "builtin:context-receipt",
@@ -1182,6 +1183,67 @@
     "builtin:worktree"
   ],
   "actions": [
+    {
+      "qualifiedId": "builtin:acp:inspect",
+      "visibility": "public",
+      "inputFields": [
+        "executionId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:acp:list",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:acp:park",
+      "visibility": "public",
+      "inputFields": [
+        "agentId",
+        "nodeId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:acp:probe",
+      "visibility": "public",
+      "inputFields": [
+        "args",
+        "command",
+        "dialect",
+        "env",
+        "id",
+        "nodeId",
+        "secretEnv"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:acp:remove",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:acp:save",
+      "visibility": "public",
+      "inputFields": [
+        "approvalMode",
+        "args",
+        "command",
+        "defaultModelId",
+        "defaultNodeId",
+        "defaultThinkingLevel",
+        "dialect",
+        "enabled",
+        "env",
+        "id",
+        "idleTimeoutSec",
+        "maxConcurrentSessions",
+        "name",
+        "secretEnv",
+        "selectedModels"
+      ]
+    },
     {
       "qualifiedId": "builtin:btw:ask",
       "visibility": "public",
@@ -1797,6 +1859,7 @@
       "visibility": "public",
       "inputFields": [
         "access",
+        "agentType",
         "cwd",
         "effort",
         "forkEntryId",
@@ -2330,6 +2393,7 @@
       "visibility": "internal",
       "inputFields": [
         "conversationId",
+        "executionId",
         "fork",
         "hold",
         "parentConversationId",
@@ -3000,6 +3064,10 @@
     "write"
   ],
   "uiContributions": [
+    "builtin:acp:commandPalette:acp-create",
+    "builtin:acp:screen:acp",
+    "builtin:acp:settings.panel:acp-settings",
+    "builtin:acp:sidebar.item:acp-agents",
     "builtin:btw:commandPalette:btw",
     "builtin:btw:plugin.slot:btw-dock",
     "builtin:changes:plugin.slot:swarm-worktree-actions",

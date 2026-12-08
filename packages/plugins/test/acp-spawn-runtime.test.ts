@@ -31,11 +31,13 @@ import {
   type PipeProcessHandle,
 } from '@helmx/protocol'
 import {
-  ACP_PLUGIN_ID,
   SWARM_MEMBER_DRIVER_CAPABILITY_ID,
-  createAcpPlugin,
   type SwarmMemberDriverCapability,
   type SwarmMemberDriverSettledEvent,
+} from '../src/contracts.js'
+import {
+  ACP_PLUGIN_ID,
+  createAcpPlugin,
 } from '../src/acp.js'
 import {
   MemoryConfigStore,

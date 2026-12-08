@@ -701,7 +701,7 @@ process.kill(process.pid, 'SIGKILL')
 // 用例 5：原生 isolation:'worktree' SIGKILL 崩溃租约在 runtime.started 后自动收敛
 // ---------------------------------------------------------------------------
 
-test('原生 isolation:worktree SIGKILL 崩溃租约在重启 runtime.started 后自动回收并放行 cleanup_worktree；外部 executionId 租约保持 fail-closed', async (t) => {
+test('原生 isolation:worktree SIGKILL 崩溃租约与非活跃外部 executionId 孤儿租约在重启 runtime.started 后均自动回收并放行 cleanup_worktree', async (t) => {
   const baseDir = mkdtempSync(join(tmpdir(), 'helmx-wt-sigkill-'))
   const repoDir = gitTemplate.cloneTo(join(baseDir, 'repo'))
   const dataDir = join(baseDir, 'data')
@@ -867,7 +867,7 @@ process.kill(process.pid, 'SIGKILL')
       postDb.close()
     }
     assert.equal(postLeases[nativeLeaseKeys[0]!], undefined, '已停止原生租约必须被 reconcile 自动回收')
-    assert.ok(postLeases['ext-lease-seed'], '外部 executionId 租约必须继续保留 fail-closed')
+    assert.equal(postLeases['ext-lease-seed'], undefined, '重启后已不在活跃派工集合中的外部 executionId 孤儿租约也必须被 reconcile 回收')
 
     // 确认 cleanup_worktree 不再被 worktree_execution_unknown 阻塞
     try {

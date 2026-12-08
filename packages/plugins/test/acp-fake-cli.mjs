@@ -393,6 +393,77 @@ async function handleRequest(id, method, params) {
         return
       }
 
+      if (env['FAKE_ACP_MCP_SWARM'] === '1') {
+        const sess = activeSessions.get(params.sessionId)
+        const httpServer = (sess?.mcpServers ?? []).find((s) => s && s.type === 'http')
+        if (!httpServer || !httpServer.url) {
+          throw new Error('Missing HTTP mcpServer in session/new or session/resume')
+        }
+        const headers = { 'content-type': 'application/json' }
+        for (const h of httpServer.headers ?? []) {
+          if (h && typeof h.name === 'string' && typeof h.value === 'string') {
+            headers[h.name] = h.value
+          }
+        }
+        const mcpCall = async (rpcId, rpcMethod, rpcParams) => {
+          const res = await fetch(httpServer.url, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              ...(rpcId !== undefined ? { id: rpcId } : {}),
+              method: rpcMethod,
+              ...(rpcParams !== undefined ? { params: rpcParams } : {}),
+            }),
+          })
+          const text = await res.text()
+          return { status: res.status, json: text ? JSON.parse(text) : null }
+        }
+
+        const initRes = await mcpCall(1, 'initialize', {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'fake-acp-cli', version: '1.2.3' },
+        })
+        await mcpCall(undefined, 'notifications/initialized', {})
+        const listRes = await mcpCall(2, 'tools/list', {})
+        const tools = listRes.json?.result?.tools ?? []
+        const groupMatch = textPrompt.match(/group="([^"]+)"/) ?? textPrompt.match(/id="([^"]+)"/)
+        const groupId = groupMatch ? groupMatch[1] : undefined
+        const callRes = await mcpCall(3, 'tools/call', {
+          name: 'swarm_board_post',
+          arguments: {
+            ...(groupId ? { groupId } : {}),
+            kind: 'done',
+            to: ['coordinator'],
+            body: `ACP MCP turn ${turnCount} complete in ${sess?.cwd ?? ''}`,
+          },
+        })
+        recordEvent({
+          event: 'mcp_swarm_flow',
+          sessionId: params.sessionId,
+          turnCount,
+          url: httpServer.url,
+          authHeader: headers['Authorization'] ?? headers['authorization'] ?? '',
+          initStatus: initRes.status,
+          listStatus: listRes.status,
+          toolNames: tools.map((t) => t.name),
+          callStatus: callRes.status,
+          callResult: callRes.json,
+        })
+        const summaryText = `mcp_ok tools=${tools.length} postStatus=${callRes.status}`
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: summaryText } },
+        })
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: { stopReason: 'end_turn', usage: { inputTokens: 40, outputTokens: 20 } },
+        })
+        return
+      }
+
       if (env['FAKE_ACP_DELAY_MS']) {
         const ms = Number(env['FAKE_ACP_DELAY_MS'])
         await new Promise((r) => setTimeout(r, ms))

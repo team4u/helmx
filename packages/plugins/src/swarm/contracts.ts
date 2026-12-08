@@ -160,7 +160,7 @@ export function parseSwarmMemberPrincipal(
 }
 
 export function readCallerPrincipal(context: PluginActionContext): string | undefined {
-  const principal = (context as PluginActionContext & { readonly callerPrincipal?: string }).callerPrincipal
+  const principal = context.callerPrincipal
   return typeof principal === 'string' && principal.trim() !== '' ? principal.trim() : undefined
 }
 

@@ -1,0 +1,481 @@
+/**
+ * Cross-track end-to-end integration test for `builtin:acp` Phase 1 + Phase 2:
+ *
+ * Runs a REAL Hub (`createHelmx` + `@helmx/hub-http` `startHub` on `127.0.0.1:0`) with:
+ * - REAL `builtin:acp`, `builtin:swarm`, `builtin:workflow`, `builtin:worktree`
+ * - REAL `hxr~` scoped process tokens (`ProcessTokenAuthority`)
+ * - REAL Streamable HTTP `/api/mcp` endpoint (`POST /api/mcp`, `GET /api/mcp` 405, `Origin` 403)
+ * - Deterministic Fake ACP CLI (`acp-fake-cli.mjs`) that receives `session/new.mcpServers`
+ *   and actually `fetch`es `POST /api/mcp` (`initialize`, `notifications/initialized`,
+ *   `tools/list`, `tools/call` `swarm_board_post`).
+ *
+ * Verifies:
+ * 1. Phase 1 E2E: `builtin:acp.probe` + `builtin:acp.save` -> `subagent({ agentType: 'acp:...', isolation: 'worktree' })`
+ *    -> real git worktree + `executionId` binding -> warm `resume` -> `park` -> cold `session/resume`
+ *    preserving the same worktree and re-applying model/effort.
+ * 2. Phase 2 E2E: Swarm `dispatch_worker({ agentType: 'acp:...', isolation: 'worktree' })` ->
+ *    real `hxr~` token injected in `session/new.mcpServers` -> Fake ACP CLI calls real `/api/mcp` ->
+ *    narrow flat tool list excludes `core:asks.answer` / `credentials.*` / `ui` actions ->
+ *    `tools/call swarm_board_post` stamps unforgeable `callerPrincipal` -> board post lands ->
+ *    coordinator automatically wakes with `<swarm_board_report>` -> `swarm_inspect_worker` reads ACP trajectory ->
+ *    `swarm_archive_worker` disposes session and revokes the `hxr~` token (`401` on replay).
+ */
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { test } from 'vitest'
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { createHelmx } from '../../hub/src/app.js'
+import { startHub } from '@helmx/hub-http'
+import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { makeFauxProvider } from './helpers/plugin-test-env.js'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const FAKE_ACP_CLI = join(HERE, 'acp-fake-cli.mjs')
+
+function initGitRepo(repoDir: string): void {
+  mkdirSync(repoDir, { recursive: true })
+  writeFileSync(join(repoDir, 'README.md'), '# ACP Swarm MCP Integration Repo\n', 'utf8')
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.email', 'test@helmx.local'], { cwd: repoDir, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.name', 'Helmx Test'], { cwd: repoDir, stdio: 'ignore' })
+  execFileSync('git', ['add', 'README.md'], { cwd: repoDir, stdio: 'ignore' })
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' })
+}
+
+async function waitFor<T>(
+  check: () => T | Promise<T>,
+  opts: { timeoutMs?: number; intervalMs?: number; label?: string } = {},
+): Promise<NonNullable<T>> {
+  const timeoutMs = opts.timeoutMs ?? 20_000
+  const intervalMs = opts.intervalMs ?? 50
+  const deadline = Date.now() + timeoutMs
+  let lastErr: unknown
+  while (Date.now() < deadline) {
+    try {
+      const value = await check()
+      if (value !== undefined && value !== null && value !== false) {
+        return value as NonNullable<T>
+      }
+    } catch (err) {
+      lastErr = err
+    }
+    await new Promise((r) => setTimeout(r, intervalMs))
+  }
+  throw new Error(
+    `waitFor(${opts.label ?? 'condition'}) timed out after ${timeoutMs}ms${lastErr ? `: ${String(lastErr)}` : ''}`,
+  )
+}
+
+function readStateEvents(stateFile: string): Array<Record<string, unknown>> {
+  if (!existsSync(stateFile)) return []
+  try {
+    return JSON.parse(readFileSync(stateFile, 'utf8')) as Array<Record<string, unknown>>
+  } catch {
+    return []
+  }
+}
+
+async function openRealHubStack(prefix: string) {
+  const rootDir = mkdtempSync(join(tmpdir(), prefix))
+  const dataDir = join(rootDir, 'data')
+  const repoDir = join(rootDir, 'repo')
+  mkdirSync(dataDir, { recursive: true })
+  initGitRepo(repoDir)
+
+  const faux = makeFauxProvider()
+  const app = await createHelmx({
+    buildProvider: createPluginBuildProvider(),
+    dataDir,
+    cwd: repoDir,
+    model: 'faux/faux-1',
+    providers: [faux.provider],
+    externalSkillRoots: [],
+  })
+  // Disable auto-title so background title generation does not steal scripted faux responses.
+  await app.kernel.plugins.disable('builtin:title')
+  const hub = await startHub({ kernel: app.kernel as never, port: 0 })
+
+  const setupRes = await fetch(`${hub.url}/api/auth/setup`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ password: 'integration-test-password-123' }),
+  })
+  assert.equal(setupRes.status, 200, 'Hub /api/auth/setup should succeed')
+  const userToken = (JSON.parse(await setupRes.text()) as { token: string }).token
+
+  const rootConv = app.kernel.conversations
+    .listConversations()
+    .find((c) => c.profileId === 'assistant' && c.parentConversationId === undefined)
+  assert.ok(rootConv !== undefined, 'Expected default top-level assistant conversation')
+
+  return {
+    rootDir,
+    dataDir,
+    repoDir,
+    faux,
+    app,
+    kernel: app.kernel,
+    hub,
+    userToken,
+    rootConvId: rootConv.id,
+    async close() {
+      await hub.close().catch(() => {})
+      await app.close().catch(() => {})
+      rmSync(rootDir, { recursive: true, force: true })
+    },
+  }
+}
+
+test('Phase 1 E2E: real Hub probe/save + subagent(acp:fake) + real worktree + warm resume + park + cold session/resume', async () => {
+  const stack = await openRealHubStack('helmx-acp-p1-e2e-')
+  const stateFile = join(stack.rootDir, 'p1-state.json')
+  try {
+    const { kernel, faux, rootConvId } = stack
+
+    // 1. Probe Fake ACP CLI through real builtin:acp.probe
+    const probed = (await kernel.plugins.invokeAction('builtin:acp', 'probe', {
+      nodeId: 'local',
+      dialect: 'generic',
+      command: process.execPath,
+      args: [FAKE_ACP_CLI],
+      env: { FAKE_ACP_STATE_FILE: stateFile },
+    })) as { ok: boolean; resumable: boolean; supportsMcpHttp?: boolean; availableModels: Array<{ id: string }> }
+    assert.equal(probed.ok, true)
+    assert.equal(probed.resumable, true)
+    assert.equal(probed.supportsMcpHttp, true)
+    assert.ok(probed.availableModels.some((m) => m.id === 'fake-model-1'))
+
+    // 2. Save configured agent with whitelisted models
+    await kernel.plugins.invokeAction('builtin:acp', 'save', {
+      id: 'fake-p1',
+      name: 'Fake ACP Phase 1',
+      dialect: 'generic',
+      enabled: true,
+      defaultNodeId: 'local',
+      command: process.execPath,
+      args: [FAKE_ACP_CLI],
+      env: { FAKE_ACP_STATE_FILE: stateFile },
+      approvalMode: 'auto',
+      selectedModels: probed.availableModels,
+      defaultModelId: 'fake-model-1',
+    })
+
+    // 3. Initial subagent dispatch with isolation: 'worktree'
+    const capturedUserTexts: string[] = []
+    const capturedToolResults: string[] = []
+    faux.setResponses([
+      () =>
+        fauxAssistantMessage(
+          [
+            fauxToolCall('subagent', {
+              agentType: 'acp:fake-p1',
+              model: 'fake-model-1',
+              effort: 'high',
+              isolation: 'worktree',
+              prompt: 'phase1-initial-worktree-task',
+            }),
+          ],
+          { stopReason: 'toolUse' },
+        ),
+      (ctx) => {
+        const lastTool = [...ctx.messages].reverse().find((m) => m.role === 'toolResult')
+        capturedToolResults.push(typeof lastTool?.content === 'string' ? lastTool.content : JSON.stringify(lastTool?.content))
+        return fauxAssistantMessage('Dispatched ACP worktree subagent in background.')
+      },
+      (ctx) => {
+        const lastUser = [...ctx.messages].reverse().find((m) => m.role === 'user')
+        capturedUserTexts.push(typeof lastUser?.content === 'string' ? lastUser.content : JSON.stringify(lastUser?.content))
+        return fauxAssistantMessage('Received initial ACP subagent completion.')
+      },
+    ])
+
+    await kernel.conversations.submitInput(rootConvId, 'Run phase 1 ACP worktree task')
+    await waitFor(() => capturedUserTexts.length >= 1, { timeoutMs: 20_000, label: 'phase1 initial wakeup' })
+    await kernel.conversations.waitForIdle(rootConvId)
+
+    const initialWakeText = capturedUserTexts[0]!
+    assert.ok(initialWakeText.includes('phase1-initial-worktree-task'), `wakeup should include echo: ${initialWakeText}`)
+    const execMatch = initialWakeText.match(/acp_[A-Za-z0-9]+/)
+    assert.ok(execMatch !== null, `wakeup should expose executionId: ${initialWakeText}`)
+    const executionId = execMatch[0]
+
+    // Verify worktree was actually created and bound to executionId
+    const wtList = (await kernel.plugins.invokeAction('builtin:worktree', 'list_worktrees', {})) as {
+      worktrees: Array<{ id: string; path: string; branch: string }>
+    }
+    assert.equal(wtList.worktrees.length, 1, 'Expected 1 managed worktree created for ACP subagent')
+    const worktreePath = wtList.worktrees[0]!.path
+    assert.ok(existsSync(worktreePath), 'Managed worktree directory should exist on disk')
+
+    const eventsAfterInit = readStateEvents(stateFile)
+    const sessionNewEvents = eventsAfterInit.filter((e) => e['event'] === 'session/new')
+    const sessionNewEv = sessionNewEvents[sessionNewEvents.length - 1]
+    assert.equal(sessionNewEv?.['cwd'], worktreePath, 'ACP session/new cwd must match the allocated worktree path')
+    const initPid = Number(sessionNewEv?.['pid'])
+    assert.ok(initPid > 0)
+
+    // Inspect execution via builtin:acp.inspect
+    const inspected = (await kernel.plugins.invokeAction('builtin:acp', 'inspect', {
+      executionId,
+    })) as { executionId: string; cwd: string; status: string; toolCalls: unknown[]; usage?: { inputTokens?: number } }
+    assert.equal(inspected.executionId, executionId)
+    assert.equal(inspected.cwd, worktreePath)
+    assert.equal(inspected.status, 'idle')
+    assert.ok(inspected.toolCalls.length >= 1)
+    assert.equal(inspected.usage?.inputTokens, 100)
+
+    // 4. Warm resume on the same executionId (reuses hot process + same worktree)
+    faux.setResponses([
+      () =>
+        fauxAssistantMessage(
+          [
+            fauxToolCall('subagent', {
+              agentType: 'acp:fake-p1',
+              resume: executionId,
+              prompt: 'phase1-warm-resume-task',
+            }),
+          ],
+          { stopReason: 'toolUse' },
+        ),
+      () => fauxAssistantMessage('Warm resume dispatched.'),
+      (ctx) => {
+        const lastUser = [...ctx.messages].reverse().find((m) => m.role === 'user')
+        capturedUserTexts.push(typeof lastUser?.content === 'string' ? lastUser.content : JSON.stringify(lastUser?.content))
+        return fauxAssistantMessage('Warm resume finished.')
+      },
+    ])
+    await kernel.conversations.submitInput(rootConvId, 'Follow up warm')
+    await waitFor(() => capturedUserTexts.length >= 2, { label: 'phase1 warm resume wakeup' })
+    await kernel.conversations.waitForIdle(rootConvId)
+    assert.ok(capturedUserTexts[1]!.includes(`pid=${initPid}`), `warm resume should reuse process pid=${initPid}`)
+    assert.ok(capturedUserTexts[1]!.includes('phase1-warm-resume-task'))
+
+    // 5. Park idle processes, then cold resume via session/resume keeping same worktree
+    const parked = (await kernel.plugins.invokeAction('builtin:acp', 'park', {
+      agentId: 'fake-p1',
+    })) as { parkedProcesses: number; busySkipped: number }
+    assert.equal(parked.parkedProcesses, 1)
+    assert.equal(parked.busySkipped, 0)
+
+    faux.setResponses([
+      () =>
+        fauxAssistantMessage(
+          [
+            fauxToolCall('subagent', {
+              agentType: 'acp:fake-p1',
+              resume: executionId,
+              model: 'fake-model-2',
+              effort: 'low',
+              prompt: 'phase1-cold-resume-task',
+            }),
+          ],
+          { stopReason: 'toolUse' },
+        ),
+      () => fauxAssistantMessage('Cold resume dispatched.'),
+      (ctx) => {
+        const lastUser = [...ctx.messages].reverse().find((m) => m.role === 'user')
+        capturedUserTexts.push(typeof lastUser?.content === 'string' ? lastUser.content : JSON.stringify(lastUser?.content))
+        return fauxAssistantMessage('Cold resume finished.')
+      },
+    ])
+    await kernel.conversations.submitInput(rootConvId, 'Follow up cold after park')
+    await waitFor(() => capturedUserTexts.length >= 3, { label: 'phase1 cold resume wakeup' })
+    await kernel.conversations.waitForIdle(rootConvId)
+
+    const coldWakeText = capturedUserTexts[2]!
+    assert.ok(coldWakeText.includes('phase1-cold-resume-task'))
+    assert.ok(coldWakeText.includes('model=fake-model-2'), `cold resume must re-apply model: ${coldWakeText}`)
+    assert.ok(coldWakeText.includes('thinking=low'), `cold resume must re-apply thinking level: ${coldWakeText}`)
+    assert.ok(!coldWakeText.includes(`pid=${initPid}`), 'cold resume after park should spawn a fresh process')
+
+    const eventsAfterCold = readStateEvents(stateFile)
+    const resumeEv = eventsAfterCold.find((e) => e['event'] === 'session/resume')
+    assert.ok(resumeEv !== undefined, 'Expected cold resume to call ACP session/resume')
+    assert.equal(resumeEv?.['cwd'], worktreePath, 'Cold resume must keep the original worktree cwd')
+  } finally {
+    await stack.close()
+  }
+})
+
+test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP member -> board_post -> coordinator wakeup + archive revocation', async () => {
+  const stack = await openRealHubStack('helmx-acp-p2-e2e-')
+  const stateFile = join(stack.rootDir, 'p2-state.json')
+  try {
+    const { kernel, hub, userToken, faux, rootConvId } = stack
+
+    // 1. Verify /api/mcp transport guards directly on real Hub
+    const getMcpRes = await fetch(`${hub.url}/api/mcp`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${userToken}` },
+    })
+    assert.equal(getMcpRes.status, 405, 'GET /api/mcp must return 405 Method Not Allowed')
+
+    const crossOriginRes = await fetch(`${hub.url}/api/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${userToken}`,
+        'content-type': 'application/json',
+        origin: 'https://evil.example',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    })
+    assert.equal(crossOriginRes.status, 403, 'Cross-origin POST /api/mcp must return 403')
+
+    // 2. Configure ACP agent with FAKE_ACP_MCP_SWARM=1 so it exercises real POST /api/mcp
+    await kernel.plugins.invokeAction('builtin:acp', 'save', {
+      id: 'fake-swarm',
+      name: 'Fake ACP Swarm Worker',
+      dialect: 'generic',
+      enabled: true,
+      defaultNodeId: 'local',
+      command: process.execPath,
+      args: [FAKE_ACP_CLI],
+      env: {
+        FAKE_ACP_STATE_FILE: stateFile,
+        FAKE_ACP_MCP_SWARM: '1',
+      },
+      approvalMode: 'auto',
+      selectedModels: [{ id: 'fake-model-1', displayName: 'Fake Model 1' }],
+      defaultModelId: 'fake-model-1',
+    })
+
+    // 3. Coordinator creates a Swarm group and dispatches an external ACP member with worktree isolation
+    const coordinatorReportEnvelopes: string[] = []
+    faux.setResponses([
+      () =>
+        fauxAssistantMessage(
+          [
+            fauxToolCall('swarm_create_group', {
+              title: 'ACP MCP Integration Swarm',
+              objective: 'Verify external ACP worker posts back through real /api/mcp',
+            }),
+          ],
+          { stopReason: 'toolUse' },
+        ),
+      () =>
+        fauxAssistantMessage(
+          [
+            fauxToolCall('swarm_dispatch_worker', {
+              name: 'acp-coder',
+              agentType: 'acp:fake-swarm',
+              model: 'fake-model-1',
+              isolation: 'worktree',
+              prompt: 'Complete your slice and publish done to coordinator via swarm_board_post.',
+            }),
+          ],
+          { stopReason: 'toolUse' },
+        ),
+      () => fauxAssistantMessage('Dispatched external ACP Swarm member @acp-coder.'),
+      (ctx) => {
+        const lastUser = [...ctx.messages].reverse().find((m) => m.role === 'user')
+        const text = typeof lastUser?.content === 'string' ? lastUser.content : JSON.stringify(lastUser?.content)
+        coordinatorReportEnvelopes.push(text)
+        return fauxAssistantMessage('Coordinator received @acp-coder board report.')
+      },
+    ])
+
+    await kernel.conversations.submitInput(rootConvId, 'Start Swarm with external ACP coder')
+
+    // Wait for coordinator to automatically wake up from @acp-coder's /api/mcp swarm_board_post
+    await waitFor(() => coordinatorReportEnvelopes.length >= 1, {
+      timeoutMs: 25_000,
+      label: 'coordinator wakeup from ACP MCP board_post',
+    })
+    await kernel.conversations.waitForIdle(rootConvId)
+
+    // 4. Verify the Fake ACP CLI actually spoke to real /api/mcp with a real hxr~ scoped token
+    const events = readStateEvents(stateFile)
+    const mcpFlow = events.find((e) => e['event'] === 'mcp_swarm_flow')
+    assert.ok(mcpFlow !== undefined, `Expected mcp_swarm_flow event in ${JSON.stringify(events)}`)
+    assert.equal(mcpFlow['url'], `${hub.url}/api/mcp`)
+    assert.equal(mcpFlow['initStatus'], 200, 'MCP initialize must succeed (200)')
+    assert.equal(mcpFlow['listStatus'], 200, 'MCP tools/list must succeed (200)')
+    assert.equal(mcpFlow['callStatus'], 200, 'MCP tools/call swarm_board_post must succeed (200)')
+
+    const authHeader = String(mcpFlow['authHeader'] ?? '')
+    assert.ok(authHeader.startsWith('Bearer hxr~'), `Expected Bearer hxr~ scoped token, got: ${authHeader.slice(0, 20)}`)
+
+    const toolNames = (mcpFlow['toolNames'] ?? []) as string[]
+    assert.ok(toolNames.includes('swarm_board_post'), `tools/list must include swarm_board_post: ${toolNames.join(',')}`)
+    assert.ok(toolNames.includes('swarm_board_read'), `tools/list must include swarm_board_read: ${toolNames.join(',')}`)
+    assert.ok(toolNames.includes('swarm_board_status'), `tools/list must include swarm_board_status: ${toolNames.join(',')}`)
+    assert.ok(toolNames.includes('swarm_inspect_worker'), `tools/list must include swarm_inspect_worker: ${toolNames.join(',')}`)
+    // Security hard blacklist: never expose asks.answer/cancel, credentials.*, or ui-only actions
+    assert.equal(toolNames.some((n) => n.includes('asks_answer') || n.includes('asks.answer')), false)
+    assert.equal(toolNames.some((n) => n.includes('credentials')), false)
+    assert.equal(toolNames.some((n) => n.includes('complete_board_members')), false)
+
+    // 5. Verify coordinator report envelope contains @acp-coder's real board post
+    const reportText = coordinatorReportEnvelopes[0]!
+    assert.ok(reportText.includes('<swarm_board_report'), `Expected <swarm_board_report>, got: ${reportText}`)
+    assert.ok(reportText.includes('@acp-coder'), `Report should identify @acp-coder: ${reportText}`)
+    assert.ok(reportText.includes('ACP MCP turn 1 complete'), `Report should carry MCP post body: ${reportText}`)
+
+    // 6. Verify board_status & inspect_worker on the real Swarm group
+    const status = (await kernel.plugins.invokeAction(
+      'builtin:swarm',
+      'board_status',
+      {},
+      { conversationId: rootConvId },
+    )) as {
+      group: { id: string }
+      members: Array<{ name: string; driver?: string; agentType?: string; executionId?: string; worktreeId?: string }>
+      posts: Array<{ from: string; kind: string; body: string }>
+    }
+    const coderMember = status.members.find((m) => m.name === 'acp-coder')
+    assert.ok(coderMember !== undefined)
+    assert.equal(coderMember.driver, 'external')
+    assert.equal(coderMember.agentType, 'acp:fake-swarm')
+    assert.ok(coderMember.executionId?.startsWith('acp_'))
+    assert.ok(coderMember.worktreeId !== undefined, 'External Swarm member should have an acquired worktree')
+    assert.ok(
+      status.posts.some((p) => p.from === 'acp-coder' && p.kind === 'done' && p.body.includes('ACP MCP turn 1 complete')),
+      'Board must contain done post attributed to @acp-coder via unforgeable callerPrincipal',
+    )
+
+    const inspected = (await kernel.plugins.invokeAction(
+      'builtin:swarm',
+      'inspect_worker',
+      { groupId: status.group.id, name: 'acp-coder' },
+      { conversationId: rootConvId },
+    )) as { driver?: string; agentType?: string; executionId?: string; recentEntries: Array<{ text: string }> }
+    assert.equal(inspected.driver, 'external')
+    assert.equal(inspected.agentType, 'acp:fake-swarm')
+    assert.equal(inspected.executionId, coderMember.executionId)
+
+    // Verify captured hxr~ token works BEFORE archive (sanity check)
+    const preArchivePing = await fetch(`${hub.url}/api/mcp`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: authHeader,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping' }),
+    })
+    assert.equal(preArchivePing.status, 200, 'hxr~ token should still be valid while member is active')
+
+    // 7. Archive external member -> disposes ACP session and revokes hxr~ token immediately
+    await kernel.plugins.invokeAction(
+      'builtin:swarm',
+      'archive_worker',
+      { groupId: status.group.id, name: 'acp-coder' },
+      { conversationId: rootConvId },
+    )
+
+    const postArchivePing = await fetch(`${hub.url}/api/mcp`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: authHeader,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'ping' }),
+    })
+    assert.equal(postArchivePing.status, 401, 'Revoked hxr~ token must be rejected with 401 after archive/dispose')
+  } finally {
+    await stack.close()
+  }
+})

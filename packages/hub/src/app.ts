@@ -25,6 +25,7 @@ import { createNotesPlugin } from '@helmx/plugins/notes';
 import { createSkillKitsPlugin } from '@helmx/plugins/skill-kits';
 import { createBtwPlugin } from '@helmx/plugins/btw';
 import { createTerminalPlugin } from '@helmx/plugins/terminal';
+import { createAcpPlugin } from '@helmx/plugins/acp';
 import {
   NodeAutoUpgradeCoordinator,
   resolveAutoUpgradeNodesEnabled,
@@ -146,7 +147,7 @@ export async function createHelmx(options: HelmxOptions = {}) {
   };
   offClose = kernel.onClose(disposeAutoUpgrade);
   try {
-    // Default-enabled (21): mentions, workflow, worktree, changes, swarm, memory, json-render, mermaid, triggers, magpie, token-speed, context-receipt, tiers, title, plan, steps, port-forward, notes, skill-kits, btw, terminal.
+    // Default-enabled (22): mentions, workflow, worktree, changes, swarm, memory, json-render, mermaid, triggers, magpie, token-speed, context-receipt, tiers, title, plan, steps, port-forward, notes, skill-kits, btw, terminal, acp.
     // Post-startup recovery ordering (workflow child-session convergence before worktree crashed-lease
     // reclamation) is enforced by PluginHost.reconcile() topological order via service.reconcileAfter,
     // independent of plugin registration order here.
@@ -171,6 +172,7 @@ export async function createHelmx(options: HelmxOptions = {}) {
     await kernel.plugins.register(createSkillKitsPlugin());
     await kernel.plugins.register(createBtwPlugin());
     await kernel.plugins.register(createTerminalPlugin());
+    await kernel.plugins.register(createAcpPlugin());
     // Discover external plugins under `<dataDir>/installed-plugins` AFTER built-ins so an id collision
     // becomes a `failed` placeholder instead of displacing a built-in; all discoveries start disabled.
     const pluginManagement = kernel.pluginManagement;

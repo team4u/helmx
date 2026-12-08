@@ -477,7 +477,27 @@ export class AcpProcessPool {
 
   async deleteExecution(executionId: string): Promise<void> {
     const slot = this.slots.get(executionId)
-    if (slot) this.destroySlot(slot)
+    if (slot) {
+      const exited = slot.transport.pipeHandle.exited
+      this.destroySlot(slot)
+      // Wait briefly for the child process to fully exit so immediate callers (such as
+      // Swarm archive_worker -> cleanup_worktree) do not observe the terminating process
+      // still holding the worktree cwd in /proc.
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 3_000)
+        timer.unref?.()
+        void exited.then(
+          () => {
+            clearTimeout(timer)
+            resolve()
+          },
+          () => {
+            clearTimeout(timer)
+            resolve()
+          },
+        )
+      })
+    }
     if (this.executionsKv.delete(executionId)) {
       await this.executionsKv.flush()
     }

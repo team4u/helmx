@@ -4084,10 +4084,12 @@ test('swarm-unit26: standby dispatch (wake=false) guards stall/catchup, exposes 
       readIndex: () => ({ workers: [], groups: [] }),
       writeIndex: (x: unknown) => x as never,
       readConversationOrUndefined: () => undefined,
+      readMemberRuntime: () => undefined,
       reportError() {},
       enqueueDispatch: <T>(_k: string, fn: () => Promise<T>): Promise<T> => fn(),
       track: async <T>(_l: string, fn: () => T | Promise<T>): Promise<T> => await fn(),
       groups: {} as never,
+      drivers: {} as never,
       settlingWorkers: new Map(),
     },
   )

@@ -3,7 +3,7 @@
  *
  * Locks:
  * 1. Every CoreOperationSpec (`key`, HTTP `method + path + queryParams`, CLI `command + positional`, sorted `inputSchema` properties) and `CORE_CLI_COMMAND_PATHS`;
- * 2. All 21 default built-in plugins (`id`), every registered public/UI action (`pluginId`, `id`, `visibility`, sorted `inputSchema` properties), every plugin HTTP route, every active prompt tool name, and every UI contribution (`pluginId`, `surface`, `id`);
+ * 2. All 22 default built-in plugins (`id`), every registered public/UI action (`pluginId`, `id`, `visibility`, sorted `inputSchema` properties), every plugin HTTP route, every active prompt tool name, and every UI contribution (`pluginId`, `surface`, `id`);
  * 3. `EventHub.openStream` wire-frame protocol: initial `snapshot` handshake (`bootId`/`seq`), live `event` frames after `goLive()`, matching `bootId` + `afterSeq` `resumed` handshake with ordered ring `replay`, and cross-epoch `bootId` mismatch / future-seq full `snapshot` resync fallback.
  *
  * Any accidental removal or wire-contract drift in SP-2..SP-6 fails this test immediately.

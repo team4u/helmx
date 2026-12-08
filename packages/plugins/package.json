@@ -145,6 +145,14 @@
     "./terminal/contracts": {
       "types": "./dist/terminal/contracts.d.ts",
       "import": "./dist/terminal/contracts.js"
+    },
+    "./acp": {
+      "types": "./dist/acp.d.ts",
+      "import": "./dist/acp.js"
+    },
+    "./acp/contracts": {
+      "types": "./dist/acp/contracts.d.ts",
+      "import": "./dist/acp/contracts.js"
     }
   },
   "scripts": {

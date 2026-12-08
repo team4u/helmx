@@ -6,7 +6,7 @@ managedByPlugin: builtin:acp
 
 # External ACP Coding Agents (`builtin:acp`)
 
-`builtin:acp` integrates standard ACP (Agent Client Protocol) coding CLIs (`agy`, `grok`, `generic`) directly into Helmx's existing `subagent`, `SubagentWorkflow`, `isolation: 'worktree'`, `gate`, `schema`, and `builtin:swarm` pipelines.
+`builtin:acp` integrates standard ACP (Agent Client Protocol) coding CLIs (`agy`, `grok`, `generic`) directly into Helmx's existing `subagent`, `SubagentWorkflow`, `isolation: 'worktree'`, `gate`, `schema`, and Swarm collaboration pipelines.
 
 ## Dispatching External ACP Agents
 
@@ -15,7 +15,7 @@ Do NOT look for separate `acp.run` or `acp.send` actions — always dispatch thr
 - **Single delegation**: call `subagent({ agentType: "acp:<id>", model: "<whitelisted-model-id>", effort?, isolation?: "worktree", gate?, schema?, prompt })`.
 - **Follow-up / cold resume**: call `subagent({ resume: "<executionId>", agentType: "acp:<id>", prompt })`. Do not change `nodeId` or `cwd` on resume (`409 resume_cwd_conflict`).
 - **Model selection**: pass an exact model ID listed in `<available_acp_agents>`. Never pass Helmx `tier/*` references to ACP agents (`400 acp_model_not_allowed`).
-- **Heterogeneous Swarm workers**: pass `agentType: "acp:<id>"` to `builtin:swarm.dispatch_worker` when the target ACP agent supports HTTP MCP (`mcpCapabilities.http: true`).
+- **Heterogeneous Swarm workers**: pass `agentType: "acp:<id>"` when recruiting an external worker into a Swarm collaboration group (requires the target ACP agent to advertise HTTP MCP `mcpCapabilities.http: true`).
 
 ## Public Actions (`run_action`, Action-First)
 

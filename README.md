@@ -54,6 +54,7 @@ Press `Ctrl+.` or type `/plan` to switch a top-level conversation into read-only
 | Make an isolated code change right in this conversation (no subagent) | `worktree_attach_current` ([Managed worktrees](docs/plugins/worktree.md)) |
 | Delegate one bounded task to an isolated assistant | `subagent` ([Workflow manual](docs/plugins/workflow.md)) |
 | Coordinate peers with back-and-forth review & handoffs | Swarm (`/skill:swarm`) |
+| Delegate to external ACP coding CLIs (`agy`, `grok`, custom) in worktrees or Swarm | `agentType: "acp:<id>"` ([External ACP Agents](docs/plugins/acp.md)) |
 | Run a repeatable pipeline with test gates & resume | JS Workflow (`helmx workflows run`) |
 | Trigger work on a schedule or inbound HTTP event | Cron & Webhooks ([Triggers](docs/plugins/triggers.md)) |
 
@@ -79,7 +80,7 @@ Nodes open outbound connections to the Hub—no inbound SSH required. Bind conve
 
 ## Interactive cards, micro-apps, triggers, and chat channels
 
-- **Rich chat UI & micro-apps**: Agents emit declarative ` ```ui ` JSON cards (21 safe primitives) and `Mermaid` diagrams inline. Build custom backend routes, workbench panels, or full-stack micro-apps using the self-contained `plugin-dev` skill and manage all 21 modular built-in plugins (plus external packages) in **Plugin Center**.
+- **Rich chat UI & micro-apps**: Agents emit declarative ` ```ui ` JSON cards (21 safe primitives) and `Mermaid` diagrams inline. Build custom backend routes, workbench panels, or full-stack micro-apps using the self-contained `plugin-dev` skill and manage all 22 modular built-in plugins (plus external packages) in **Plugin Center**.
 - **Cron & Webhooks**: Run scheduled jobs and anti-replay signed webhooks (`x-helmx-timestamp` + `x-helmx-delivery-id`) in isolated or dedicated automated conversations.
 - **External chat channels (`ctx.humanChannel`)**: Connect WeChat, Feishu, Telegram, or Discord plugins as first-class human channels—messages enter your human-owned sessions with provenance badges and support `/new`, `/clear`, `/compact`, `/retry`, `/stop`, `/fork`, and `ask_user` replies.
 

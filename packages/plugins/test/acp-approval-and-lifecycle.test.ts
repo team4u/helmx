@@ -276,7 +276,7 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
 
   test('approvalMode auto approves tool permissions, NEVER auto-approves interaction_* or elicitation; approvalMode ask uses AskDoc', async () => {
     const env = await setup({
-      onAsk: async (spec) => {
+      onAsk: async (spec): Promise<AskResult> => {
         if (spec.kind === 'question' && spec.fields[0]?.name === 'decision') {
           return { id: 'ask-q', status: 'answered', answers: { decision: 'postgres' } }
         }

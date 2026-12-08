@@ -54,6 +54,7 @@ helmx start
 | 在当前对话里直接改代码，但改动要落在隔离工作树（不派子代理） | `worktree_attach_current`（[受管工作树](docs/plugins/worktree.md)） |
 | 把单个边界清晰的子任务交给独立助手 | `subagent`（[工作流手册](docs/plugins/workflow.md)） |
 | 多成员动态分工、互相审查与往返修改 | Swarm（`/skill:swarm`） |
+| 委派外部 ACP 编码代理（`agy` / `grok` / 自定义 CLI）进入工作树或 Swarm 协作 | `agentType: "acp:<id>"`（[外部 ACP 代理](docs/plugins/acp.md)） |
 | 固化可重复流水线、测试门禁与断点续跑 | JavaScript 工作流（`helmx workflows run`） |
 | 按定时计划或外部 HTTP 事件自动触发 | Cron 与 Webhook（[触发器手册](docs/plugins/triggers.md)） |
 
@@ -79,7 +80,7 @@ helmx-node service install --hub 'https://hub.example.com' --token '<nodeId>:<se
 
 ## 交互卡片、全栈微应用、触发器与聊天渠道
 
-- **对话卡片与全栈微应用**：助手可在回复中输出 ` ```ui ` 安全声明式交互卡片（21 种原语）与 `Mermaid` 图表；结合自包含的 `plugin-dev` 技能，可开发带后端路由、工作台或独立页面的全栈微应用，并在「扩展插件中心」统一管理 21 个模块化内置插件与外部插件包。
+- **对话卡片与全栈微应用**：助手可在回复中输出 ` ```ui ` 安全声明式交互卡片（21 种原语）与 `Mermaid` 图表；结合自包含的 `plugin-dev` 技能，可开发带后端路由、工作台或独立页面的全栈微应用，并在「扩展插件中心」统一管理 22 个模块化内置插件与外部插件包。
 - **定时任务与 Webhook**：支持按 Cron 计划或防重放签名 Webhook（`x-helmx-timestamp` + `x-helmx-delivery-id`）在隔离或专属自动化会话中触发执行。
 - **外部聊天渠道（`ctx.humanChannel`）**：可将微信、飞书、Telegram、Discord 等插件接入为「人类交互渠道」，消息以人类身份进入会话并标出来源，直接在聊天软件里使用 `/new`、`/clear`、`/compact`、`/retry`、`/stop`、`/fork` 与问答回复。
 

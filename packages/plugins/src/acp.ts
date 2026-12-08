@@ -74,10 +74,12 @@ import {
 import { isAgentConfigDirtyForPool } from './acp/dialects.js'
 import { AcpProcessPool } from './acp/pool.js'
 import {
-  AcpSwarmMemberDriver,
   SWARM_MEMBER_DRIVER_CAPABILITY_ID,
-  type PersistedSwarmMemberState,
   type SwarmMemberDriverCapability,
+} from './contracts.js'
+import {
+  AcpSwarmMemberDriver,
+  type PersistedSwarmMemberState,
 } from './acp/swarm-driver.js'
 
 export {
@@ -337,7 +339,8 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
 
       ctx.action<Infer<typeof SCHEMA_PRIMITIVES.emptyObject>, AcpListOutput>({
         id: 'list',
-        description: 'List configured external ACP agents (redacted, without secret values) and process pool counts',
+        description: 'List configured ACP agents and pool counts',
+        exposeToPrompt: false,
         idempotent: true,
         inputSchema: SCHEMA_PRIMITIVES.emptyObject,
         outputSchema: ACP_LIST_OUTPUT_SCHEMA,
@@ -354,7 +357,8 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
 
       ctx.action<AcpProbeInput, AcpProbeOutput>({
         id: 'probe',
-        description: 'Probe an external ACP CLI on a target node to discover version, capabilities, and available models',
+        description: 'Probe an ACP CLI on a node for version, capabilities, and models',
+        exposeToPrompt: false,
         idempotent: true,
         inputSchema: ACP_PROBE_INPUT_SCHEMA,
         outputSchema: ACP_PROBE_OUTPUT_SCHEMA,
@@ -395,7 +399,8 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
 
       ctx.action<AcpSaveInput, AcpSaveOutput>({
         id: 'save',
-        description: 'Create or update an external ACP agent configuration, selected model whitelist, and optional secretEnv',
+        description: 'Create or update an ACP agent config and model whitelist',
+        exposeToPrompt: false,
         idempotent: false,
         inputSchema: ACP_SAVE_INPUT_SCHEMA,
         outputSchema: ACP_SAVE_OUTPUT_SCHEMA,
@@ -534,7 +539,8 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
 
       ctx.action<AcpRemoveInput, AcpRemoveOutput>({
         id: 'remove',
-        description: 'Remove an external ACP agent configuration, park its idle processes, and delete stored secrets',
+        description: 'Remove an ACP agent config, park idle processes, and delete secrets',
+        exposeToPrompt: false,
         idempotent: false,
         inputSchema: ACP_REMOVE_INPUT_SCHEMA,
         outputSchema: ACP_REMOVE_OUTPUT_SCHEMA,
@@ -576,7 +582,8 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
 
       ctx.action<AcpParkInput, AcpParkOutput>({
         id: 'park',
-        description: 'Gracefully close warm idle ACP processes (optionally filtered by agentId and/or nodeId)',
+        description: 'Close warm idle ACP processes (optional agentId/nodeId filter)',
+        exposeToPrompt: false,
         idempotent: false,
         inputSchema: ACP_PARK_INPUT_SCHEMA,
         outputSchema: ACP_PARK_OUTPUT_SCHEMA,
@@ -585,7 +592,8 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
 
       ctx.action<AcpInspectInput, AcpInspectOutput>({
         id: 'inspect',
-        description: 'Inspect an ACP execution trajectory, tool calls, thought summary, output preview, and usage',
+        description: 'Inspect an ACP execution trajectory, tool calls, output, and usage',
+        exposeToPrompt: false,
         idempotent: true,
         inputSchema: ACP_INSPECT_INPUT_SCHEMA,
         outputSchema: ACP_INSPECT_OUTPUT_SCHEMA,
