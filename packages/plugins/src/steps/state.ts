@@ -6,7 +6,6 @@ import {
   HelmxError,
   isJsonObject,
   type HelmxPluginContext,
-  type PluginKvHandle,
   type PluginSessionDocHandle,
 } from '@helmx/protocol'
 import {
@@ -14,7 +13,6 @@ import {
   getConversationOrUndefined,
   ignoreConversationNotFound,
   isConversationNotFoundError,
-  listAllKvEntries,
 } from '../shared-helpers.js'
 import {
   STEPS_TOOL_UPDATE,
@@ -56,12 +54,6 @@ export interface StepsStateManager {
   handleConversationDeleted(conversationId: number): Promise<void>
 }
 
-function parsePositiveIntKey(raw: string): number | undefined {
-  if (!/^[1-9]\d*$/.test(raw)) return undefined
-  const num = Number(raw)
-  return Number.isSafeInteger(num) && num >= 1 ? num : undefined
-}
-
 function extractStepsMetaFromEntry(entry: { kind: string; model?: unknown[] }): StepsToolPresentationMeta | undefined {
   if (entry.kind !== 'pi.tool-result' || !Array.isArray(entry.model)) return undefined
   for (let i = entry.model.length - 1; i >= 0; i--) {
@@ -78,11 +70,11 @@ function extractStepsMetaFromEntry(entry: { kind: string; model?: unknown[] }): 
 
 export function createStepsStateManager(deps: {
   ctx: HelmxPluginContext
-  kv: PluginKvHandle<StepsConversationRecord>
+  recordDoc: PluginSessionDocHandle<StepsConversationRecord | null>
   stepsDoc: PluginSessionDocHandle<StepsSessionView | null>
   now: () => number
 }): StepsStateManager {
-  const { ctx, kv, stepsDoc, now } = deps
+  const { ctx, recordDoc, stepsDoc, now } = deps
   const queue = createKeyedQueue<number>()
   const records = new Map<number, StepsConversationRecord>()
   let stopping = false
@@ -100,24 +92,23 @@ export function createStepsStateManager(deps: {
     nextRecord: StepsConversationRecord | undefined,
   ): Promise<void> => {
     const prevRecord = records.get(conversationId)
-    const key = String(conversationId)
     if (nextRecord === undefined || nextRecord.steps.length === 0) {
       records.delete(conversationId)
-      kv.delete(key)
+      ignoreConversationNotFound(() => recordDoc.delete(conversationId))
     } else {
       records.set(conversationId, nextRecord)
-      kv.set(key, nextRecord)
+      recordDoc.set(conversationId, nextRecord)
     }
     try {
-      await kv.flush()
+      await recordDoc.flush()
     } catch (err) {
-      // Revert synchronous in-memory/KV mirror on flush failure so memory stays aligned with SQLite.
+      // Revert synchronous in-memory/sessionDoc mirror on flush failure so memory stays aligned with SQLite.
       if (prevRecord !== undefined) {
         records.set(conversationId, prevRecord)
-        kv.set(key, prevRecord)
+        ignoreConversationNotFound(() => recordDoc.set(conversationId, prevRecord))
       } else {
         records.delete(conversationId)
-        kv.delete(key)
+        ignoreConversationNotFound(() => recordDoc.delete(conversationId))
       }
       throw err
     }
@@ -196,16 +187,16 @@ export function createStepsStateManager(deps: {
 
     hydrate() {
       records.clear()
-      for (const entry of listAllKvEntries(kv)) {
-        const convId = parsePositiveIntKey(entry.key)
-        const parsed = parseStepsConversationRecord(entry.value)
-        if (convId === undefined || parsed === undefined) {
-          kv.delete(entry.key)
-          continue
-        }
+      for (const convId of recordDoc.listConversationIds()) {
+        let raw: StepsConversationRecord | null | undefined
+        ignoreConversationNotFound(() => {
+          raw = recordDoc.get(convId)
+        })
+        if (raw == null) continue
+        const parsed = parseStepsConversationRecord(raw)
         const conv = getConversationOrUndefined(ctx.host, convId)
-        if (conv === undefined || !isStepsConversationEligible(conv)) {
-          kv.delete(entry.key)
+        if (parsed === undefined || conv === undefined || !isStepsConversationEligible(conv)) {
+          ignoreConversationNotFound(() => recordDoc.delete(convId))
           continue
         }
         records.set(convId, parsed)
@@ -340,13 +331,13 @@ export function createStepsStateManager(deps: {
 
     handleConversationDeleted(conversationId) {
       if (!records.has(conversationId)) {
-        kv.delete(String(conversationId))
+        ignoreConversationNotFound(() => recordDoc.delete(conversationId))
         return Promise.resolve()
       }
       return queue.enqueue(conversationId, async () => {
         records.delete(conversationId)
-        kv.delete(String(conversationId))
-        await kv.flush().catch(() => {})
+        ignoreConversationNotFound(() => recordDoc.delete(conversationId))
+        await recordDoc.flush().catch(() => {})
         ignoreConversationNotFound(() => stepsDoc.delete(conversationId))
       })
     },

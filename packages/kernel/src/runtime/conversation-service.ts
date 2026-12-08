@@ -70,7 +70,7 @@ import type { TrustedNodePlatformSource } from './target-cwd.js'
 
 interface ConversationServiceOptions {
   readonly harness: Harness
-  readonly storage: Pick<Storage, 'scanConversations'>
+  readonly storage: Pick<Storage, 'scanConversations' | 'scanTasks'>
   readonly store: HelmxStore
   readonly tracker: ConversationTracker
   readonly events: EventHub
@@ -1075,7 +1075,7 @@ export class ConversationService {
       parentConversationId: number | undefined,
       parentAt?: number,
     ) => Promise<void>,
-  ): Promise<{ deferredTierAlignment: boolean }> {
+  ): Promise<{ deferredTierAlignment: boolean; tombstonesWithLiveTasks: number[] }> {
     return recoverConversations(
       {
         storage: this.o.storage,

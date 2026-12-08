@@ -60,11 +60,11 @@ function readRegistryRaw(dataDir: string): Record<string, unknown> {
   const db = new DatabaseSync(join(dataDir, 'state.sqlite'), { readOnly: true })
   try {
     const rows = db
-      .prepare("SELECT key, value_json FROM helmx_plugin_kv WHERE plugin_id = 'builtin:workflow' AND namespace = 'depth'")
-      .all() as Array<{ key: string; value_json: string }>
+      .prepare("SELECT conversation_id, value FROM helmx_plugin_session_docs WHERE plugin_id = 'builtin:workflow' AND name = 'depth'")
+      .all() as Array<{ conversation_id: number; value: string }>
     const out: Record<string, unknown> = {}
     for (const row of rows) {
-      out[row.key] = JSON.parse(row.value_json)
+      out[String(row.conversation_id)] = JSON.parse(row.value)
     }
     return out
   } finally {
@@ -72,14 +72,14 @@ function readRegistryRaw(dataDir: string): Record<string, unknown> {
   }
 }
 
-/** Writes plugin private depth KV entry directly (for testing corrupt records after closing app). */
-function writeDepthKvRaw(dataDir: string, key: string, value: unknown): void {
+/** Writes plugin private depth sessionDoc entry directly (for testing corrupt records after closing app). */
+function writeDepthSessionDocRaw(dataDir: string, conversationId: number, value: unknown): void {
   const db = new DatabaseSync(join(dataDir, 'state.sqlite'))
   try {
     db.prepare(
-      `INSERT INTO helmx_plugin_kv (plugin_id, namespace, key, value_json, updated_at) VALUES ('builtin:workflow', 'depth', ?, ?, ?)
-       ON CONFLICT(plugin_id, namespace, key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at`,
-    ).run(key, JSON.stringify(value), Date.now())
+      `INSERT INTO helmx_plugin_session_docs (plugin_id, name, conversation_id, value, updated_at) VALUES ('builtin:workflow', 'depth', ?, ?, ?)
+       ON CONFLICT(plugin_id, name, conversation_id) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+    ).run(conversationId, JSON.stringify(value), Date.now())
   } finally {
     db.close()
   }
@@ -88,7 +88,7 @@ function writeDepthKvRaw(dataDir: string, key: string, value: unknown): void {
 /** Helper to read and assert a registry entry (`depth` / `parentConversationId` / `maxSubagentDepth`). */
 function registryEntry(dataDir: string, conversationId: number): Record<string, unknown> {
   const raw = readRegistryRaw(dataDir)[String(conversationId)]
-  assert.ok(raw !== undefined && typeof raw === 'object', `conversation ${conversationId} should be registered in depth KV`)
+  assert.ok(raw !== undefined && typeof raw === 'object', `conversation ${conversationId} should be registered in depth sessionDoc`)
   return raw as Record<string, unknown>
 }
 
@@ -575,19 +575,19 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', () => {
         })
         assert.ok(spawnedId !== undefined)
         childId = spawnedId
-        await kernel.kvStore.flush()
+        await kernel.sessionDocStore.flush()
       } finally {
         await kernel.close()
       }
     }
     const existing = registryEntry(dir, childId)
-    writeDepthKvRaw(dir, String(childId), { ...existing, forked: 'yes' })
+    writeDepthSessionDocRaw(dir, childId, { ...existing, forked: 'yes' })
     await assert.rejects(
       () => openMinimalDepthRuntime(dir, makeFauxProvider().provider),
       (err: unknown) => err instanceof HelmxError && err.code === 'subagent_record_invalid',
     )
 
-    writeDepthKvRaw(dir, String(childId), {
+    writeDepthSessionDocRaw(dir, childId, {
       ...(typeof existing['agentType'] === 'string' ? { agentType: existing['agentType'] } : {}),
       createdAt: existing['createdAt'] ?? Date.now(),
     })

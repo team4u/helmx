@@ -18,6 +18,10 @@ import type { ConversationTracker } from './conversations.js'
 import type { EventHub } from './events.js'
 import type { ConversationOwnership } from './runtime-ownership.js'
 import { requireConv } from './conversation-require.js'
+import {
+  collectReachableConversationIds,
+  collectReclaimableTombstonedIds,
+} from './conversation-reachability.js'
 import { assertGuardedMutationTarget } from './conversation-service/guarded-mutations.js'
 import {
   THINKING_LEVELS,
@@ -793,25 +797,14 @@ export class ConversationLifecycleService {
   }
 
   private collectRetainedArtifactConversationIds(excludingId?: number): Set<number> {
-    const retained = new Set<number>()
-    const queue: Array<{ id: number; depth: number }> = []
+    const roots: number[] = []
     for (const meta of this.host.store.listConvs()) {
-      if (meta.id === excludingId || retained.has(meta.id)) continue
-      retained.add(meta.id)
-      queue.push({ id: meta.id, depth: 0 })
+      if (meta.id !== excludingId) roots.push(meta.id)
     }
-    for (let i = 0; i < queue.length; i += 1) {
-      const { id, depth } = queue[i]!
-      if (depth >= 32) continue
-      const parentId = this.host.store.getConv(id)?.parentConversationId
-      const forkSourceId = this.host.forkSourceOf?.(id)
-      for (const next of [parentId, forkSourceId]) {
-        if (next === undefined || retained.has(next)) continue
-        retained.add(next)
-        queue.push({ id: next, depth: depth + 1 })
-      }
-    }
-    return retained
+    return collectReachableConversationIds(roots, (id) => [
+      this.host.store.getConv(id)?.parentConversationId,
+      this.host.forkSourceOf?.(id),
+    ])
   }
 
   private collectReclaimableTombstonedAncestors(
@@ -819,27 +812,13 @@ export class ConversationLifecycleService {
     retained: ReadonlySet<number>,
     initialDirectParentId?: number,
   ): number[] {
-    const visited = new Set<number>([startId])
-    const queue: Array<{ id: number; depth: number }> = []
-    const reclaimable: number[] = []
-    for (const seed of [initialDirectParentId, this.host.forkSourceOf?.(startId)]) {
-      if (seed === undefined || visited.has(seed)) continue
-      visited.add(seed)
-      queue.push({ id: seed, depth: 1 })
-    }
-    for (let i = 0; i < queue.length; i += 1) {
-      const { id, depth } = queue[i]!
-      if (this.host.store.isDeleted(id) && !retained.has(id)) {
-        reclaimable.push(id)
-      }
-      if (depth >= 32) continue
-      const forkSourceId = this.host.forkSourceOf?.(id)
-      if (forkSourceId !== undefined && !visited.has(forkSourceId)) {
-        visited.add(forkSourceId)
-        queue.push({ id: forkSourceId, depth: depth + 1 })
-      }
-    }
-    return reclaimable
+    return collectReclaimableTombstonedIds(
+      startId,
+      [initialDirectParentId, this.host.forkSourceOf?.(startId)],
+      (id) => [this.host.forkSourceOf?.(id)],
+      (id) => this.host.store.isDeleted(id),
+      retained,
+    )
   }
 
   private async deleteOneConversation(id: number, assertGuarded?: () => void): Promise<void> {

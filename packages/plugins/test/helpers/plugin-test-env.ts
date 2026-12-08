@@ -136,9 +136,20 @@ function compareCodeUnit(a: string, b: string): number {
 export class MemorySessionDocStore implements PluginSessionDocStore {
   readonly store = new Map<string, string>()
   readonly writes: string[] = []
+  private readonly onFlush?: () => void | Promise<void>
+  flushCount = 0
+
+  constructor(options: { onFlush?: () => void | Promise<void> } = {}) {
+    this.onFlush = options.onFlush
+  }
 
   get(pluginId: string, name: string, conversationId: number): string | undefined {
     return this.store.get(`${pluginId}\0${name}\0${conversationId}`)
+  }
+
+  getParsed<T = unknown>(pluginId: string, name: string, conversationId: number): T | undefined {
+    const raw = this.get(pluginId, name, conversationId)
+    return raw === undefined ? undefined : (JSON.parse(raw) as T)
   }
 
   put(pluginId: string, name: string, conversationId: number, valueJson: string): void {
@@ -146,8 +157,19 @@ export class MemorySessionDocStore implements PluginSessionDocStore {
     this.writes.push(`${pluginId}:${name}:${conversationId}`)
   }
 
+  setParsed<T>(pluginId: string, name: string, conversationId: number, value: T): void {
+    this.put(pluginId, name, conversationId, JSON.stringify(value))
+  }
+
   delete(pluginId: string, name: string, conversationId: number): void {
     this.store.delete(`${pluginId}\0${name}\0${conversationId}`)
+  }
+
+  deleteConversation(conversationId: number): void {
+    const suffix = `\0${conversationId}`
+    for (const key of [...this.store.keys()]) {
+      if (key.endsWith(suffix)) this.store.delete(key)
+    }
   }
 
   deletePlugin(pluginId: string): void {
@@ -167,7 +189,10 @@ export class MemorySessionDocStore implements PluginSessionDocStore {
     return out.sort((a, b) => a - b)
   }
 
-  async flush(): Promise<void> {}
+  async flush(): Promise<void> {
+    this.flushCount += 1
+    if (this.onFlush) await this.onFlush()
+  }
 }
 
 /**

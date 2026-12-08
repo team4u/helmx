@@ -12,7 +12,7 @@ import {
 import type { PluginDefinition } from '@helmx/protocol'
 
 export const STEPS_PLUGIN_ID = 'builtin:steps' as const
-export const STEPS_KV_NAMESPACE = 'steps' as const
+export const STEPS_RECORD_DOC = 'steps-record' as const
 export const STEPS_SESSION_DOC = 'steps' as const
 export const STEPS_TOOL_UPDATE = 'update_steps' as const
 

@@ -12,7 +12,14 @@
 
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { Models, ModelsStore, Provider } from '@earendil-works/pi-ai'
-import { Harness, createRegistry, type EnvTarget as HarnessEnvTarget, type Registry, type SessionEnd } from '@earendil-works/pi-durable'
+import {
+  Harness,
+  ROOT_CONVERSATION_ID,
+  createRegistry,
+  type EnvTarget as HarnessEnvTarget,
+  type Registry,
+  type SessionEnd,
+} from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import {
   DEFAULT_PROFILE_ID,
@@ -37,6 +44,7 @@ import { openHelmxDatabase, type HelmxDatabase } from './sqlite.js'
 import type { ResolvedModelRef } from './model-registry.js'
 import { asSdkThinkingLevel, getSdkConversation, scanSdkEntries, scanSdkEntriesSince } from './sdk-ids.js'
 import { HelmxStore } from './store.js'
+import { purgeUnreferencedTombstones } from './store/pi-gc.js'
 import type { ConversationTracker } from './conversations.js'
 
 /**
@@ -242,6 +250,13 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
   let store: HelmxStore | undefined
   let harness: Harness | undefined
   try {
+    // Boot-time physical GC of unreferenced tombstoned conversations MUST run before `store.load()` and
+    // `Harness.open()` so pi-durable has zero in-memory caches/tasks and `store` mirrors load the pruned state.
+    await purgeUnreferencedTombstones({
+      db: database.db,
+      dataDir,
+      emitDiagnostic,
+    })
     store = new HelmxStore(database, {
       onError: (error) => dispatchFatalStorage('store', error),
       onDiagnostic: options.onDiagnostic,
@@ -460,6 +475,7 @@ export async function ensureInitialConversation(deps: {
   hasProvider?: (provider: string) => boolean
   cwd: string
 }): Promise<boolean> {
+  if (deps.store.isDeleted(ROOT_CONVERSATION_ID as number)) return false
   let deferredTierAlignment = false
   let resolved: ResolvedModelRef | undefined
   try {
@@ -522,12 +538,12 @@ export async function recoverExistingConversations(deps: {
   conversations: {
     recover(
       syncConv: (id: number, parentConversationId?: number, parentAt?: number) => Promise<void>,
-    ): Promise<{ deferredTierAlignment: boolean } | void>
+    ): Promise<{ deferredTierAlignment: boolean; tombstonesWithLiveTasks?: number[] } | void>
   }
   harness: Harness
   store: HelmxStore
   defaultCwd: string
-}): Promise<{ recoveredCount: number; deferredTierAlignment: boolean }> {
+}): Promise<{ recoveredCount: number; deferredTierAlignment: boolean; tombstonesWithLiveTasks: number[] }> {
   const recoveredCount = 0
   const result = await deps.conversations.recover(async (id, _parentConversationId, parentAt) => {
     const conversation = await getSdkConversation(deps.harness, id, BACKGROUND_CONTEXT)
@@ -555,6 +571,7 @@ export async function recoverExistingConversations(deps: {
   return {
     recoveredCount,
     deferredTierAlignment: result?.deferredTierAlignment === true,
+    tombstonesWithLiveTasks: result?.tombstonesWithLiveTasks ?? [],
   }
 }
 

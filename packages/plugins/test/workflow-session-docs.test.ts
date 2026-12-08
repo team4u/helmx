@@ -599,7 +599,7 @@ test('run-badges 上限裁剪：超限优先保留 running/failed 活跃会话�
 
 test('conversation.deleted 同时清理受管子代理登记表与已移除 worktree 绑定元数据（保留 active worktree；worktree 绑定归 builtin:worktree 裁剪）', async () => {
   backend.conversations.set(21, makeConversation(21, 1))
-  kv.setParsed('builtin:workflow', 'depth', '21', {
+  sessionDocs.setParsed('builtin:workflow', 'depth', 21, {
     depth: 1,
     parentConversationId: 1,
     maxSubagentDepth: 2,
@@ -635,13 +635,14 @@ test('conversation.deleted 同时清理受管子代理登记表与已移除 work
   const host = makeHost()
   await host.register(createWorkflowPlugin())
   await host.register(createWorktreePlugin())
-  assert.ok(kv.get('builtin:workflow', 'depth', '21') !== undefined, '派生子会话 21 已存在于 depth KV')
+  assert.ok(sessionDocs.get('builtin:workflow', 'depth', 21) !== undefined, '派生子会话 21 已存在于 depth sessionDoc')
 
   backend.conversations.delete(21)
+  sessionDocs.deleteConversation(21)
   backend.emit('conversation.deleted', { type: 'conversation.deleted', conversationId: 21 })
   await tick()
 
-  assert.equal(kv.get('builtin:workflow', 'depth', '21'), undefined, '会话删除后必须回收 depth KV 中的孤儿条目')
+  assert.equal(sessionDocs.get('builtin:workflow', 'depth', 21), undefined, '会话删除后必须回收 depth sessionDoc 中的孤儿条目')
   assert.equal(kv.getParsed('builtin:worktree', 'agent-bindings', 'agent-21'), undefined, '会话删除后必须回收 agent-bindings 中指向 21 的绑定')
   assert.notEqual(kv.getParsed('builtin:worktree', 'agent-bindings', 'agent-keep'), undefined, '无关会话绑定保持不变')
   const recordsAfter = kv.listParsed<{ id: string }>('builtin:worktree', 'worktrees').map((e) => e.value)

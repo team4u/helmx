@@ -83,6 +83,7 @@ import {
 import { registerCoreActions } from './core-actions/index.js'
 import { bootstrapCoreSkills } from './core-skills/index.js'
 import { clearRegistryToolAbortFallbacks } from './tool-registry.js'
+import { getSdkConversation } from './sdk-ids.js'
 import { invalidPathText, normalizePathForTarget, targetPlatformForNode } from './target-platform.js'
 import { ASK_USER_OWNER_ID } from './tools.js'
 
@@ -121,6 +122,7 @@ export class KernelRuntime {
   private needsStartupAlignment = true
   private bootAlignModelEpoch = -1
   private bootAlignProfileEpoch = -1
+  private pendingTombstoneAborts: number[] = []
   private deferPluginSkillReconcile = false
   private closed = false
   private closePromise: Promise<void> | undefined
@@ -146,6 +148,7 @@ export class KernelRuntime {
     flush(): Promise<void>
   }
   readonly kvStore: ReturnType<typeof createPluginKvStore>
+  readonly sessionDocStore: ReturnType<typeof createPluginSessionDocStore>
 
   static async open(options: KernelRuntimeOptions): Promise<KernelRuntime> {
     if (options.models !== undefined && options.providers !== undefined) {
@@ -200,6 +203,7 @@ export class KernelRuntime {
     this.hubUrlValue = init.hubUrl ?? `http://127.0.0.1:${process.env['HELMX_PORT'] ?? '3202'}`
     this.documentStore = createGlobalDocumentStore(this.store)
     this.kvStore = createPluginKvStore(this.store)
+    this.sessionDocStore = createPluginSessionDocStore(this.store)
 
     // Assemble and wire all internal kernel services
     this.svc = assembleRuntimeServices(this, init, {
@@ -284,6 +288,9 @@ export class KernelRuntime {
     }))
     this.init.setEnvResolver((target) => {
       const conversationId = target.conversationId as number
+      if (this.store.isDeleted(conversationId)) {
+        throw new HelmxError('not_found', `conversation not found: ${conversationId}`, 404, { conversationId })
+      }
       const conv = this.store.getConv(conversationId)
       const nodeId = conv?.nodeId ?? 'local'
       if (nodeId !== 'local' && !this.envFabric.isOnline(nodeId)) {
@@ -334,7 +341,7 @@ export class KernelRuntime {
       },
       host: createPluginHostBackend(this, this.svc.pluginSecrets),
       docs: this.documentStore,
-      sessionDocs: createPluginSessionDocStore(this.store),
+      sessionDocs: this.sessionDocStore,
       kv: this.kvStore,
       config: this.svc.pluginConfig,
       buildProvider: this.init.buildProvider,
@@ -380,6 +387,7 @@ export class KernelRuntime {
     })
     this.bootAlignModelEpoch = this.models.alignmentEpoch
     this.bootAlignProfileEpoch = this.svc.profilesSvc.mutationEpoch
+    this.pendingTombstoneAborts = recovered.tombstonesWithLiveTasks
     this.needsStartupAlignment =
       initialDeferred ||
       recovered.deferredTierAlignment ||
@@ -647,6 +655,23 @@ export class KernelRuntime {
         this.bootAlignProfileEpoch = this.svc.profilesSvc.mutationEpoch
       }
       this.harness.resume()
+      if (this.pendingTombstoneAborts.length > 0) {
+        const toAbort = this.pendingTombstoneAborts
+        this.pendingTombstoneAborts = []
+        for (const id of toAbort) {
+          try {
+            const conv = await getSdkConversation(this.harness, id, BACKGROUND_CONTEXT)
+            if (conv !== undefined) await conv.abort(BACKGROUND_CONTEXT)
+          } catch (error) {
+            this.emitDiagnostic({
+              level: 'warn',
+              source: 'runtime.start',
+              message: `Failed to abort residual live tasks for retained tombstoned conversation #${id}`,
+              error,
+            })
+          }
+        }
+      }
       if (this.pluginHost) await this.pluginHost.reconcile()
       // Flip only after `harness.resume()` and `pluginHost.reconcile()` both succeed: a failed reconcile
       // leaves `#started === false` so retrying `start()` re-runs reconcile and the HTTP `503 hub_starting`

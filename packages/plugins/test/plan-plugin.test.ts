@@ -37,12 +37,12 @@ import {
   PLAN_COMMAND_SLASH,
   PLAN_HANDOFF_MAX_BYTES,
   PLAN_INPUT_META_KEY,
-  PLAN_KV_NAMESPACE,
   PLAN_MARKDOWN_MAX_BYTES,
   PLAN_MODE_SECTION_ID,
   PLAN_MODE_TOOL_WHITELIST,
   PLAN_PANEL_ID,
   PLAN_PLUGIN_ID,
+  PLAN_RECORD_DOC,
   PLAN_SESSION_DOC,
   PLAN_SUMMARY_MAX_CHARS,
   PLAN_TITLE_MAX_CHARS,
@@ -64,6 +64,7 @@ import {
   MemoryConfigStore,
   MemoryDocStore,
   MemoryKvStore,
+  MemorySessionDocStore,
   assertRejectsCode,
   cleanupDir,
   deferred,
@@ -95,6 +96,7 @@ interface PendingAskEntry {
 interface PlanHarness {
   host: PluginHost
   kvStore: MemoryKvStore
+  sessionDocStore: MemorySessionDocStore
   docStore: MemoryDocStore
   configStore: MemoryConfigStore
   conversations: Map<number, ConversationSummary>
@@ -126,6 +128,7 @@ async function openPlanHarness(
     initialConfig?: Record<string, unknown>
     deferServices?: boolean
     kvStore?: MemoryKvStore
+    sessionDocStore?: MemorySessionDocStore
     skipClientRoot?: boolean
     seedConversations?: ConversationSummary[]
   } = {},
@@ -143,6 +146,7 @@ async function openPlanHarness(
   }
 
   const kvStore = options.kvStore ?? new MemoryKvStore()
+  const sessionDocStore = options.sessionDocStore ?? new MemorySessionDocStore()
   const docStore = new MemoryDocStore()
   const configStore = new MemoryConfigStore(options.initialConfig ?? {})
   const conversations = new Map<number, ConversationSummary>()
@@ -262,6 +266,7 @@ async function openPlanHarness(
     dataDir,
     host: backend,
     docs: docStore,
+    sessionDocs: sessionDocStore,
     kv: kvStore,
     config: configStore,
     buildProvider: createPluginBuildProvider(),
@@ -288,7 +293,7 @@ async function openPlanHarness(
   }
 
   return {
-    host, kvStore, docStore, configStore, conversations,
+    host, kvStore, sessionDocStore, docStore, configStore, conversations,
     createdAsks, cancelledAsks, createdArtifacts, updateCalls, runtimeModelCalls, emittedEvents, pendingAsks,
     setRuntimeModelHandler: (fn) => { customRuntimeModel = fn },
     setCreateArtifactHandler: (fn) => { customCreateArtifact = fn },
@@ -456,9 +461,9 @@ test('actions: toggle, set_mode, get enforce scope guard, flush KV, update proje
   assert.deepEqual(await h.act('get', { conversationId: 2 }), { mode: 'normal', awaitingApproval: false })
   assert.deepEqual(await h.act('get', {}, { conversationId: 1 }), { mode: 'normal', awaitingApproval: false })
 
-  const flushesBefore = h.kvStore.flushCount
+  const flushesBefore = h.sessionDocStore.flushCount
   assert.deepEqual(await h.act('toggle', {}, { conversationId: 1 }), { mode: 'planning', awaitingApproval: false })
-  assert.ok(h.kvStore.flushCount > flushesBefore)
+  assert.ok(h.sessionDocStore.flushCount > flushesBefore)
   assert.deepEqual(h.readSessionDoc(1), { mode: 'planning', awaitingApproval: false })
   assert.equal(h.readBadgesDoc().byConversation['1']?.tone, 'accent')
 
@@ -478,8 +483,8 @@ test('actions: toggle, set_mode, get enforce scope guard, flush KV, update proje
 
   // set_mode('normal') ignores 404/409 from cancelAsk
   await h.act('set_mode', { conversationId: 1, mode: 'planning' })
-  const savedRecord = h.kvStore.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, '1')!
-  h.kvStore.setParsed(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, '1', { ...savedRecord, pendingAskId: 'already-gone-ask' })
+  const savedRecord = h.sessionDocStore.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 1)!
+  h.sessionDocStore.setParsed(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 1, { ...savedRecord, pendingAskId: 'already-gone-ask' })
   const settledNormal = await h.act('set_mode', { conversationId: 1, mode: 'normal' })
   assert.deepEqual({ mode: settledNormal.mode, awaitingApproval: settledNormal.awaitingApproval }, { mode: 'normal', awaitingApproval: false })
 })
@@ -505,10 +510,10 @@ test('hooks: onInput handles bare /plan and transforms /plan <task>, while ignor
   if (helmxSlash.action === 'transform') assert.equal(helmxSlash.value.input.text, 'task')
   assert.equal(h.readSessionDoc(3).mode, 'planning')
 
-  const flushesBefore = h.kvStore.flushCount
+  const flushesBefore = h.sessionDocStore.flushCount
   const bareRes = await h.host.runHook('input', { conversationId: 1, input: { id: 'i5', text: '  /plan  ', origin: 'human', createdAt: 5 } })
   assert.equal(bareRes.action, 'handled')
-  assert.ok(h.kvStore.flushCount > flushesBefore)
+  assert.ok(h.sessionDocStore.flushCount > flushesBefore)
   assert.equal(h.readSessionDoc(1).mode, 'planning')
   assert.equal(h.readBadgesDoc().byConversation['1']?.tone, 'accent')
 
@@ -709,7 +714,7 @@ test('previousDraft & lastProposedVersion: anchored baseline across proposals, i
 
   const p1 = h.propose('First proposal at v2')
   await waitFor(() => h.createdAsks.length === 1)
-  assert.equal(h.kvStore.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, '1')?.lastProposedVersion, 2)
+  assert.equal(h.sessionDocStore.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 1)?.lastProposedVersion, 2)
   const viewDuringAsk = h.readSessionDoc(1) as PlanSessionView & Record<string, unknown>
   assert.equal(viewDuringAsk.previousDraft?.version, 1)
   assert.equal('lastProposedVersion' in viewDuringAsk, false)
@@ -730,7 +735,7 @@ test('previousDraft & lastProposedVersion: anchored baseline across proposals, i
 
   const p2 = h.propose('Second proposal at v4')
   await waitFor(() => h.createdAsks.length === 2)
-  assert.equal(h.kvStore.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, '1')?.lastProposedVersion, 4)
+  assert.equal(h.sessionDocStore.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 1)?.lastProposedVersion, 4)
   assert.equal(h.readSessionDoc(1).previousDraft?.version, 2)
   h.answerAsk(h.createdAsks[1]!.id!, { decision: 'revise', feedback: 'Tweak again' })
   await p2
@@ -917,18 +922,18 @@ test('plan_propose: approve and approve_handoff with executionModel selection (s
 // ---------------------------------------------------------------------------
 
 test('lifecycle: start hydrates badges, reconcile supersedes orphaned asks, inUse guards disable, conversation.deleted cleans up, stop awaits waiters', async (t) => {
-  const preseededKv = new MemoryKvStore()
-  preseededKv.setParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, '1', {
+  const preseededSessionDocs = new MemorySessionDocStore()
+  preseededSessionDocs.setParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 1, {
     conversationId: 1, mode: 'planning', pendingAskId: 'orphan-ask-1',
     draft: { title: 'Restart Plan', markdown: '# Steps', version: 1, updatedAt: 100 },
   })
-  preseededKv.setParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, '2', {
+  preseededSessionDocs.setParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 2, {
     conversationId: 2, mode: 'normal',
     approved: { title: 'Old Plan', version: 1, artifactId: 'art-old', artifactName: 'plan-v1.md', approvedAt: 90, handoffUsed: false },
   })
   const h = await openPlanHarness(t, {
     deferServices: true,
-    kvStore: preseededKv,
+    sessionDocStore: preseededSessionDocs,
     seedConversations: [makeConversationSummary({ id: 1 }), makeConversationSummary({ id: 2 })],
   })
   h.pendingAsks.set('orphan-ask-1', {
@@ -946,7 +951,7 @@ test('lifecycle: start hydrates badges, reconcile supersedes orphaned asks, inUs
   assert.deepEqual({ awaiting: h.readSessionDoc(1).awaitingApproval, mode: h.readSessionDoc(1).mode, tone: h.readBadgesDoc().byConversation['1']?.tone }, {
     awaiting: false, mode: 'planning', tone: 'accent',
   })
-  assert.equal(preseededKv.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, '1')?.pendingAskId, undefined)
+  assert.equal(preseededSessionDocs.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 1)?.pendingAskId, undefined)
 
   await assertRejectsCode(() => h.host.disable(PLAN_PLUGIN_ID), 'plugin_in_use')
   await h.host.enable(PLAN_PLUGIN_ID).catch(() => {})
@@ -956,10 +961,11 @@ test('lifecycle: start hydrates badges, reconcile supersedes orphaned asks, inUs
   await waitFor(() => h.createdAsks.length === 1)
   const liveAskId = h.createdAsks[0]!.id!
   h.conversations.delete(1)
+  preseededSessionDocs.deleteConversation(1)
   await h.dispatchEvent('conversation.deleted', { type: 'conversation.deleted', conversationId: 1 })
   await pLive
   assert.ok(h.cancelledAsks.some((c) => c.askId === liveAskId && c.reason === 'cancelled'))
-  assert.equal(preseededKv.getParsed(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, '1'), undefined)
+  assert.equal(preseededSessionDocs.getParsed(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 1), undefined)
   assert.equal(h.readBadgesDoc().byConversation['1'], undefined)
 
   await h.act('set_mode', { conversationId: 2, mode: 'planning' })
@@ -971,19 +977,19 @@ test('lifecycle: start hydrates badges, reconcile supersedes orphaned asks, inUs
   const stopRes = await pStop
   assert.ok(h.cancelledAsks.some((c) => c.askId === stopAskId && c.reason === 'cancelled'))
   assert.equal((stopRes.presentationMeta as { outcome?: string }).outcome, 'cancelled')
-  assert.equal(preseededKv.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, '2')?.pendingAskId, undefined)
+  assert.equal(preseededSessionDocs.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 2)?.pendingAskId, undefined)
 })
 
 test('lifecycle: reconcile ignores 404/409 cancelAsk errors and force disable clears active planning inUse gate', async (t) => {
-  const preseededKv = new MemoryKvStore()
-  preseededKv.setParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, '1', {
+  const preseededSessionDocs = new MemorySessionDocStore()
+  preseededSessionDocs.setParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 1, {
     conversationId: 1, mode: 'planning', pendingAskId: 'missing-ask-404',
     draft: { title: 'Orphan', markdown: '# Steps', version: 1, updatedAt: 100 },
   })
-  const h = await openPlanHarness(t, { deferServices: true, kvStore: preseededKv, seedConversations: [makeConversationSummary({ id: 1 })] })
+  const h = await openPlanHarness(t, { deferServices: true, sessionDocStore: preseededSessionDocs, seedConversations: [makeConversationSummary({ id: 1 })] })
   await h.host.start()
   await h.host.reconcile()
-  assert.equal(preseededKv.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, '1')?.pendingAskId, undefined)
+  assert.equal(preseededSessionDocs.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 1)?.pendingAskId, undefined)
   assert.equal(h.readSessionDoc(1).awaitingApproval, false)
 
   await assertRejectsCode(() => h.host.disable(PLAN_PLUGIN_ID), 'plugin_in_use')
@@ -1038,7 +1044,7 @@ test('conversation.entry handles manual pi.reset, handoff pi.reset exemption, tu
   assert.equal(h.readSessionDoc(1).approved?.title, 'Reset Test Plan')
 
   await emitEntry('pi.reset')
-  assert.equal(h.kvStore.get(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, '1'), undefined)
+  assert.equal(h.sessionDocStore.get(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 1), undefined)
   assert.deepEqual(h.readSessionDoc(1), { mode: 'normal', awaitingApproval: false })
   const afterClear = await h.act('get', { conversationId: 1 })
   assert.deepEqual({ mode: afterClear.mode, draft: afterClear.draft, approved: afterClear.approved }, { mode: 'normal', draft: undefined, approved: undefined })
@@ -1056,60 +1062,72 @@ test('conversation.entry handles manual pi.reset, handoff pi.reset exemption, tu
   await h.host.runHook('turn_settled', { conversation: h.conversations.get(1)!, inputs: [], outcome: 'completed', settledAt: Date.now() })
 })
 
-test('listAllRecords guards against stuck/cyclic cursors and bounds plan-badges while preserving active entries', () => {
-  const kvMap = new Map<string, PlanConversationRecord>([
-    ['1', { conversationId: 1, mode: 'planning', pendingAskId: 'ask-1', draft: { title: 'Active Plan', markdown: '# A', version: 1, updatedAt: 10 } }],
+test('hydrateProjections bounds plan-badges while preserving active entries and pruning dead conversations', () => {
+  const docMap = new Map<number, PlanConversationRecord>([
+    [1, { conversationId: 1, mode: 'planning', pendingAskId: 'ask-1', draft: { title: 'Active Plan', markdown: '# A', version: 1, updatedAt: 10 } }],
   ])
   for (let id = 2; id <= MAX_PLAN_BADGE_ENTRIES + 15; id += 1) {
-    kvMap.set(String(id), {
+    docMap.set(id, {
       conversationId: id, mode: 'normal',
       approved: { title: `Approved ${id}`, version: 1, artifactId: `art-${id}`, artifactName: 'plan-v1.md', approvedAt: id, handoffUsed: false },
     })
   }
-  let listCalls = 0
+  docMap.set(99_999, {
+    conversationId: 99_999, mode: 'planning',
+    draft: { title: 'Dead Conv Plan', markdown: '# Dead', version: 1, updatedAt: 999 },
+  })
   let badgeState: PlanBadgesDoc = { byConversation: {} }
   const state = createPlanStateManager({
-    ctx: { host: { getConversation: (id: number) => makeConversationSummary({ id }), cancelAsk: async () => {} } } as unknown as Parameters<typeof createPlanStateManager>[0]['ctx'],
-    kv: {
-      get: (k: string) => kvMap.get(k),
-      set: (k: string, v: PlanConversationRecord) => { kvMap.set(k, v) },
-      delete: (k: string) => { kvMap.delete(k) },
-      list: () => {
-        listCalls += 1
-        return { items: [...kvMap.entries()].map(([key, value]) => ({ key, value, updatedAt: 0 })), nextCursor: 'stuck-cursor' }
+    ctx: {
+      host: {
+        getConversation: (id: number) => {
+          if (id === 99_999) throw new HelmxError('not_found', `Conversation ${id} not found`, 404)
+          return makeConversationSummary({ id })
+        },
+        cancelAsk: async () => {},
       },
+    } as unknown as Parameters<typeof createPlanStateManager>[0]['ctx'],
+    recordDoc: {
+      get: (cid: number) => docMap.get(cid) ?? null,
+      set: (cid: number, v: PlanConversationRecord | null) => {
+        if (v === null) docMap.delete(cid)
+        else docMap.set(cid, v)
+      },
+      delete: (cid: number) => { docMap.delete(cid) },
+      listConversationIds: () => [...docMap.keys()],
       flush: async () => {},
-    } as unknown as Parameters<typeof createPlanStateManager>[0]['kv'],
+    } as unknown as Parameters<typeof createPlanStateManager>[0]['recordDoc'],
     planDoc: { set: () => {}, delete: () => {}, get: () => undefined } as unknown as Parameters<typeof createPlanStateManager>[0]['planDoc'],
     badgesDoc: { set: (doc: PlanBadgesDoc) => { badgeState = doc }, get: () => badgeState } as unknown as Parameters<typeof createPlanStateManager>[0]['badgesDoc'],
   })
-  assert.equal(state.listAllRecords().length, MAX_PLAN_BADGE_ENTRIES + 15)
-  assert.equal(listCalls, 2)
   state.hydrateProjections()
+  assert.equal(state.listAllRecords().length, MAX_PLAN_BADGE_ENTRIES + 15)
+  assert.equal(docMap.has(99_999), false)
+  assert.equal(badgeState.byConversation['99999'], undefined)
   assert.equal(Object.keys(badgeState.byConversation).length, MAX_PLAN_BADGE_ENTRIES)
   assert.equal(badgeState.byConversation['1']?.tone, 'warn')
   assert.equal(badgeState.byConversation['2'], undefined)
   assert.equal(badgeState.byConversation[String(MAX_PLAN_BADGE_ENTRIES + 15)]?.tone, 'neutral')
 })
 
-test('plan_propose rolls back in-memory KV record if flushKv() throws during approval persistence', async (t) => {
-  const kvStore = new MemoryKvStore()
-  const h = await openPlanHarness(t, { kvStore, seedConversations: [makeConversationSummary({ id: 1, stateChangeSeq: 4 })] })
+test('plan_propose rolls back in-memory sessionDoc record if flushStorage() throws during approval persistence', async (t) => {
+  let failFlush = false
+  const sessionDocStore = new MemorySessionDocStore({
+    onFlush: () => {
+      if (failFlush) throw new Error('simulated disk full')
+    },
+  })
+  const h = await openPlanHarness(t, { sessionDocStore, seedConversations: [makeConversationSummary({ id: 1, stateChangeSeq: 4 })] })
   await h.act('set_mode', { conversationId: 1, mode: 'planning' })
   await h.save('Rollback Plan', '# Safe')
   const pPropose = h.propose('Rollback flush check')
   await waitFor(() => h.createdAsks.length === 1)
 
-  let failFlush = true
-  const origFlush = kvStore.flush.bind(kvStore)
-  kvStore.flush = async () => {
-    if (failFlush) throw new Error('simulated disk full')
-    return origFlush()
-  }
+  failFlush = true
   h.answerAsk(h.createdAsks[0]!.id!, { decision: 'approve' })
   await assert.rejects(() => pPropose, /simulated disk full/)
   failFlush = false
-  const rolledBack = kvStore.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, '1')
+  const rolledBack = sessionDocStore.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 1)
   assert.equal(rolledBack?.mode, 'planning')
   assert.equal(rolledBack?.approved, undefined)
   assert.equal(typeof rolledBack?.pendingAskId, 'string')

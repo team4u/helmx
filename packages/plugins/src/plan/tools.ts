@@ -76,7 +76,7 @@ async function persistRecordOrRollback(
 ): Promise<void> {
   state.writeRecord(conversationId, nextRecord)
   try {
-    await state.flushKv()
+    await state.flushStorage()
   } catch (err) {
     if (prevRecord !== undefined) state.writeRecord(conversationId, prevRecord)
     else state.deleteRecord(conversationId)

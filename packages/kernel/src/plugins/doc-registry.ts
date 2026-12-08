@@ -711,7 +711,7 @@ export class PluginDocRegistry {
     return false;
   }
 
-  /** Evicts in-memory transient `sessionDoc` entries for a deleted conversation across all plugins. */
+  /** Evicts in-memory transient `sessionDoc` entries (and any stale durable entries) for a deleted conversation. */
   deleteConversation(conversationId: number): void {
     for (const [pluginId, byName] of this.transientSessionDocs) {
       for (const [name, byConv] of byName) {
@@ -719,6 +719,14 @@ export class PluginDocRegistry {
         if (byConv.size === 0) byName.delete(name);
       }
       if (byName.size === 0) this.transientSessionDocs.delete(pluginId);
+    }
+    const sessionStore = this.options.sessionStore;
+    if (sessionStore !== undefined) {
+      for (const [pluginId, docs] of this.sessionDocs) {
+        for (const [name, entry] of docs) {
+          if (entry.durable) sessionStore.delete(pluginId, name, conversationId);
+        }
+      }
     }
   }
 

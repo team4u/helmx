@@ -7,10 +7,9 @@ import {
   type HelmxPluginContext,
   type PluginDocHandle,
   type PluginInUseItem,
-  type PluginKvHandle,
   type PluginSessionDocHandle,
 } from '@helmx/protocol'
-import { createKeyedQueue, ignoreConversationNotFound, listAllKvEntries } from '../shared-helpers.js'
+import { createKeyedQueue, getConversationOrUndefined, ignoreConversationNotFound } from '../shared-helpers.js'
 import {
   isPlanConversationEligible,
   validateAndRedactPlanDraft,
@@ -36,8 +35,9 @@ export interface PlanStateManager {
   writeRecord(conversationId: number, record: PlanConversationRecord): void
   deleteRecord(conversationId: number): void
   listAllRecords(): PlanConversationRecord[]
-  flushKv(): Promise<void>
+  flushStorage(): Promise<void>
   syncProjections(conversationId: number, record: PlanConversationRecord | undefined): void
+  hydrateRecords(): void
   hydrateProjections(): void
   cancelAskSafe(askId: string, reason: 'cancelled' | 'superseded'): Promise<void>
   trackInFlightAsk(askId: string, conversationId: number, promise: Promise<unknown>): void
@@ -166,14 +166,15 @@ function prunePlanBadgesMap(
 
 export function createPlanStateManager(deps: {
   ctx: HelmxPluginContext
-  kv: PluginKvHandle<PlanConversationRecord>
+  recordDoc: PluginSessionDocHandle<PlanConversationRecord | null>
   planDoc: PluginSessionDocHandle<PlanSessionView>
   badgesDoc: PluginDocHandle<PlanBadgesDoc>
 }): PlanStateManager {
-  const { ctx, kv, planDoc, badgesDoc } = deps
+  const { ctx, recordDoc, planDoc, badgesDoc } = deps
 
   let stopping = false
   const convQueue = createKeyedQueue<number>()
+  const records = new Map<number, PlanConversationRecord>()
   const inFlightAsks = new Map<string, PlanInFlightAsk>()
   const expectedHandoffResets = new Map<number, number>()
   const writtenBadgeJsonByConv = new Map<string, string>()
@@ -184,28 +185,47 @@ export function createPlanStateManager(deps: {
 
   const enqueueConversation = <T>(conversationId: number, op: () => Promise<T>): Promise<T> =>
     convQueue.enqueue(conversationId, op)
-  const kvKey = (conversationId: number): string => String(conversationId)
-  const getRecord = (conversationId: number): PlanConversationRecord | undefined => kv.get(kvKey(conversationId))
+  const badgeKey = (conversationId: number): string => String(conversationId)
+  const getRecord = (conversationId: number): PlanConversationRecord | undefined => records.get(conversationId)
   const writeRecord = (conversationId: number, record: PlanConversationRecord): void => {
-    if (shouldPersistPlanRecord(record)) kv.set(kvKey(conversationId), record)
-    else kv.delete(kvKey(conversationId))
+    if (shouldPersistPlanRecord(record)) {
+      records.set(conversationId, record)
+      recordDoc.set(conversationId, record)
+    } else {
+      records.delete(conversationId)
+      ignoreConversationNotFound(() => recordDoc.delete(conversationId))
+    }
   }
   const deleteRecord = (conversationId: number): void => {
-    kv.delete(kvKey(conversationId))
+    records.delete(conversationId)
+    ignoreConversationNotFound(() => recordDoc.delete(conversationId))
   }
-  const listAllRecords = (): PlanConversationRecord[] => {
-    const byKey = new Map<string, PlanConversationRecord>()
-    for (const item of listAllKvEntries(kv)) byKey.set(item.key, item.value)
-    return [...byKey.values()]
+  const listAllRecords = (): PlanConversationRecord[] => [...records.values()]
+  const flushStorage = (): Promise<void> => recordDoc.flush()
+
+  const hydrateRecords = (): void => {
+    records.clear()
+    for (const cid of recordDoc.listConversationIds()) {
+      let stored: PlanConversationRecord | null | undefined
+      ignoreConversationNotFound(() => {
+        stored = recordDoc.get(cid)
+      })
+      if (stored == null) continue
+      const conv = getConversationOrUndefined(ctx.host, cid)
+      if (conv === undefined || !isPlanConversationEligible(conv) || !shouldPersistPlanRecord(stored)) {
+        ignoreConversationNotFound(() => recordDoc.delete(cid))
+        continue
+      }
+      records.set(cid, stored)
+    }
   }
-  const flushKv = (): Promise<void> => kv.flush()
 
   const applyBadgeEntry = (
     conversationId: number,
     entry: PlanBadgeEntry | undefined,
     recencyMs: number,
   ): boolean => {
-    const key = kvKey(conversationId)
+    const key = badgeKey(conversationId)
     const nextJson = entry ? JSON.stringify(entry) : ''
     if (entry) {
       badgeSequence += 1
@@ -224,6 +244,7 @@ export function createPlanStateManager(deps: {
   }
 
   const hydrateProjections = (): void => {
+    hydrateRecords()
     badgesByConv = {}
     writtenBadgeJsonByConv.clear()
     badgeRecencyByConv.clear()
@@ -258,11 +279,16 @@ export function createPlanStateManager(deps: {
   ): Promise<void> => {
     writeRecord(conversationId, next)
     try {
-      await flushKv()
+      await flushStorage()
     } catch (err) {
-      // Revert synchronous KV mirror on flush failure so memory never diverges from SQLite.
-      if (prev !== undefined) kv.set(kvKey(conversationId), prev)
-      else kv.delete(kvKey(conversationId))
+      // Revert synchronous sessionDoc/memory mirror on flush failure so memory never diverges from SQLite.
+      if (prev !== undefined) {
+        records.set(conversationId, prev)
+        ignoreConversationNotFound(() => recordDoc.set(conversationId, prev))
+      } else {
+        records.delete(conversationId)
+        ignoreConversationNotFound(() => recordDoc.delete(conversationId))
+      }
       throw err
     }
     syncProjections(conversationId, shouldPersistPlanRecord(next) ? next : undefined)
@@ -336,7 +362,7 @@ export function createPlanStateManager(deps: {
     if (skipIfStopping && !existing) return
     if (existing?.pendingAskId !== undefined) await cancelAskSafe(existing.pendingAskId, cancelReason)
     deleteRecord(conversationId)
-    await flushKv()
+    await flushStorage()
     syncProjections(conversationId, undefined)
   }
 
@@ -350,8 +376,9 @@ export function createPlanStateManager(deps: {
     writeRecord,
     deleteRecord,
     listAllRecords,
-    flushKv,
+    flushStorage,
     syncProjections,
+    hydrateRecords,
     hydrateProjections,
     cancelAskSafe,
     trackInFlightAsk: (askId, conversationId, promise) => {
@@ -478,7 +505,7 @@ export function createPlanStateManager(deps: {
         })
       }
       if (changed) {
-        await flushKv()
+        await flushStorage()
         hydrateProjections()
       }
     },
@@ -488,7 +515,8 @@ export function createPlanStateManager(deps: {
       const active = [...inFlightAsks.values()]
       for (const task of active) void cancelAskSafe(task.askId, 'cancelled').catch(() => {})
       if (active.length > 0) await Promise.allSettled(active.map((task) => task.promise))
-      await flushKv()
+      records.clear()
+      await flushStorage()
     },
   }
 }

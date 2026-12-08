@@ -5,7 +5,7 @@
  * only `commitMetaLocked` rejections are pre-commit (WAL rollback), `afterMetaCommit` never throws.
  */
 import { randomUUID } from 'node:crypto'
-import { mkdir, readdir } from 'node:fs/promises'
+import { mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { redactJsonValue, type HelmxPluginContext, type MaybePromise } from '@helmx/protocol'
 import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
@@ -19,6 +19,7 @@ import {
 } from './contracts.js'
 import { shouldFlushCoordinatorReport, synthesizeBoardView } from './board-router.js'
 import { reconcileOrphanConversations, reconcileOrphanWorktreeHolds } from './recovery.js'
+import { isIgnorableWorktreeError, releaseWorktreeHold } from './worktree-bridge.js'
 import { createWakeDispatcher } from './wake-dispatcher.js'
 import { createBoardProjections } from './projections.js'
 import { createMemberHealing } from './member-healing.js'
@@ -402,6 +403,55 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
     projections.reset()
   }
 
+  const isGroupOrphaned = (group: CollabGroupRecord): boolean => {
+    const coord = getCoordinator()
+    if (coord.readConversationOrUndefined(group.coordinatorConversationId) !== undefined) return false
+    return group.members.every((m) => coord.readConversationOrUndefined(m.conversationId) === undefined)
+  }
+
+  const purgeOrphanGroupIfEligible = async (groupId: string): Promise<boolean> => {
+    if (stopping) return false
+    let purgedCoordinatorId: number | undefined
+    const purged = await groupQueue.enqueue(groupId, async () => {
+      if (stopping) return false
+      const current = groupsById.get(groupId)
+      if (!current || !isGroupOrphaned(current)) return false
+      if (current.members.some((m) => dispatcher.hasInflightWakeup(groupId, m.name))) return false
+
+      // Release external worktree holds before deleting the group directory; log retained unmerged branch hints.
+      if (current.status === 'active') {
+        for (const m of current.members) {
+          workerHolds.releaseManagedWorker(m.conversationId)
+          if (m.worktreeId === undefined) continue
+          try {
+            await releaseWorktreeHold(ctx, current.id, m.name, m.worktreeId)
+          } catch (err) {
+            if (!isIgnorableWorktreeError(err)) {
+              logDiagnostic(`回收孤儿协作组 '${current.id}' 时释放成员 @${m.name} worktree 持有锁失败：${errorMessageOf(err)}`)
+            }
+          }
+        }
+      }
+      if (current.retainedWorktrees && current.retainedWorktrees.length > 0) {
+        const hints = current.retainedWorktrees.map((w) => `@${w.memberName}:${w.branch}(${w.path})`).join(', ')
+        logDiagnostic(`清理全员已删孤儿协作组 '${current.id}'（含未合并保留 worktree 线索：${hints}）`)
+      }
+
+      groupsById.delete(groupId)
+      postsByGroup.delete(groupId)
+      dispatcher.forgetGroupReportState(groupId)
+      purgedCoordinatorId = current.coordinatorConversationId
+      // Delete directory inside per-group serial queue (outside `withFileLock(metaPath)`) so no lockfile/mkdir race revives it.
+      await rm(groupDirOf(groupId), { recursive: true, force: true })
+      return true
+    })
+    if (purged && purgedCoordinatorId !== undefined) {
+      projections.syncIndex()
+      projections.forgetCoordinator(purgedCoordinatorId)
+    }
+    return purged
+  }
+
   return {
     async loadAllFromDisk() {
       stopping = false
@@ -444,6 +494,10 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       for (const g of [...groupsById.values()]) {
         if (!isAlive()) return
         if (g.status === 'active') await healing.reconcileSingleRecoveredGroup(g.id)
+      }
+      for (const g of [...groupsById.values()]) {
+        if (!isAlive()) return
+        if (isGroupOrphaned(g)) await purgeOrphanGroupIfEligible(g.id)
       }
       projections.syncProjections()
     },
@@ -499,13 +553,25 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
     async onConversationDeleted(id: number) {
       if (stopping) return
       workerHolds.releaseManagedWorker(id)
+      const affectedGroupIds = new Set<string>()
       for (const g of [...groupsById.values()]) {
-        if (g.coordinatorConversationId === id && !g.coordinatorDetached) {
-          await updateGroupMeta(g.id, (d) => { d.coordinatorDetached = true; d.updatedAt = Date.now() })
+        if (g.coordinatorConversationId === id) {
+          affectedGroupIds.add(g.id)
+          if (!g.coordinatorDetached) {
+            await updateGroupMeta(g.id, (d) => { d.coordinatorDetached = true; d.updatedAt = Date.now() })
+          }
         } else if (g.status === 'active' && g.members.some((m) => m.conversationId === id && m.lifecycle === 'active')) {
+          affectedGroupIds.add(g.id)
           await healing.reconcileDeletedWorker(g.id, id)
         } else if (g.members.some((m) => m.conversationId === id)) {
+          affectedGroupIds.add(g.id)
           syncCoordinatorProjectionSafely(g.coordinatorConversationId)
+        }
+      }
+      for (const groupId of affectedGroupIds) {
+        const latest = groupsById.get(groupId)
+        if (latest && isGroupOrphaned(latest)) {
+          await purgeOrphanGroupIfEligible(groupId)
         }
       }
       projections.forgetCoordinator(id)

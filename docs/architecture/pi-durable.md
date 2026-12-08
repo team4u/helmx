@@ -5,7 +5,7 @@
 > - **解决的问题**：保证多轮推理、并发插话、失败原地续跑、分叉血缘、人机审批与 Hub 重启后的会话状态始终一致且可追溯，并在人机全平权协作下守住来源诚实、防自毁自批与 CAS 并发边界。
 > - **核心速览**：
 >   - **单写者状态机 + 双水位**：每个会话由串行互斥锁保护，`appendWatermark` 与 `dispatchWatermark` 分离落盘真相与队列调度，支持 `steer | followUp | reject` 与失败回合原地 `continue`。
->   - **可重建整数索引**：`JSONL` 为事实真源，`state.sqlite`（`FTS_SCHEMA_VERSION = 4`）提供正整数 `entryId` 的 FTS5 搜索与单条直查，并支持 `view=compact` 紧凑审计视图。
+>   - **单连接双层持久化 + 增量缩容**：`state.sqlite` 以单连接 WAL 承载 `pi-durable` 持久真相表（`pi_*`）与 Helmx 镜像/FTS5 派生索引（`helmx_*`，`FTS_SCHEMA_VERSION = 4`，新库默认启用 `auto_vacuum = INCREMENTAL`），并支持 `view=compact` 紧凑审计视图与启动安全点无引用墓碑物理回收。
 >   - **全平权协作与诚实边界**：`ownedBy`（`human` / `helmx`）负责 Web 前后台降噪分类与内部后台 GC `*Guarded` 核验，而非人机写权限墙；Agent、`process` Token 与插件全平权协作，内核强制来源诚实（`origin: 'agent'` / `ctx.humanChannel`）、防自毁自批（`409 self_mutation_forbidden`）、Plan Mode 只读守卫与只读 `forkedFrom` 血缘。
 
 ---
@@ -16,8 +16,8 @@ Pi Durable 引擎以"确定性持久化优先"为目标，将单个会话拆分�
 
 | 层级 | 载体 | 定位与恢复保证 |
 | :--- | :--- | :--- |
-| **真相层** | `JSONL` 会话日志文件 | 追加写为唯一事实源，包含用户输入、模型推理、工具调用/结果与 Rewind 分段记录。 |
-| **派生索引层** | `state.sqlite`（含 `helmx_conversations`、`helmx_fts`、`helmx_fts_map`） | **纯可重建派生索引**，删除后可从 `JSONL` 与元数据全量重建；不承载任何私有专有表语义。 |
+| **真相层** | `state.sqlite` 中的 `pi_*` 持久表（`pi-durable` `SqliteStorage`） | 单连接 WAL 持久真相，记录会话分叉血缘、条目、任务、提交与文档修订；仅允许单点 `pi-gc.ts` 在启动前物理回收无引用墓碑整会话行。 |
+| **镜像与派生索引层** | `state.sqlite` 中的 `helmx_*` 表（含 `helmx_conversations`、`helmx_tombstones`、`helmx_plugin_session_docs`、`helmx_fts*`） | 承载会话元数据、永久墓碑、单会话级联插件持久态与可重建 FTS5 全文索引；新库自动固化 `auto_vacuum = INCREMENTAL`。 |
 | **内存运行层** | `ConversationLiveState`、`AskDoc`、`EventHub` 环形缓冲 | 承载 `bootId`、当前运行状态、双水位、`runFailure`、待审批 `AskDoc` 与实时 SSE 增量切片。 |
 
 ---
@@ -130,10 +130,13 @@ flowchart LR
 - **只读正交血缘 `forkedFrom`**：`ConversationSummary` 提供只读可选字段 **`forkedFrom?: ConversationForkSource`**（`{ conversationId: number; entryId?: number }`），与 `parentConversationId` 严格正交。无论是常规 `forkConversation`、带 `fork: true` 的 `spawnAgent` 派生，还是冷重启后的 `recoverExistingConversations` 恢复（校验正整数 `entryId` 后投影），均在运行态与持久化恢复路径上保持一致输出。
 - **多跳分叉墓碑边保留**：内核 `ConversationService.forkSources` 维护 `Map<number, ConversationForkSource>`，删除中间分叉会话时不清除 `forkSources` 中的边记录，保证 `collectReclaimableTombstonedAncestors` 在多跳分叉链上的产物垃圾回收能正确追踪存活后代、绝不误删被引用的祖先产物。
 
-### 5.5 `#1` Tombstone、失败封闭恢复与级联删树屏障
+### 5.5 `#1` Tombstone、两阶段物理回收、失败封闭恢复与级联删树屏障
 
-- **`#1` Tombstone 与镜像一致性**：会话创建在 `upsertConv` 后立即调用 `flushPublic()` 同步镜像，缩减崩溃窗口；`#1` 主会话删除后写入持久化 tombstone，重启不会复活。启动恢复（`recoverExistingConversations`）若发现 SDK 会话缺失 `helmx_conversations` 镜像：若自身零自有条目，直接记录警告并写入 tombstone，若包含自有历史条目，显式报 **`store_data_corrupted` 失败封闭**，绝不伪造回退成 `'human'` / `'local'` / 默认 Profile。
-- **受管保护与级联删树互斥屏障**：插件通过 `ctx.host.manageConversation` 声明托管的会话未解除托管前拒绝删除（`409 conversation_managed_by_plugin`）。级联删除父子会话时，内核在零 `await` 排序互斥门内原子预留整棵子树并登记 `deletingConversations` 屏障再执行异步中止与清理，防止删除期间向子会话并发投递产生不可见僵尸回合，同时避免跨 `abort()` 持有锁导致与派生信号桥死锁。
+- **两阶段删除与启动安全点物理 GC（`store/pi-gc.ts`）**：
+  - **在线阶段**：删除会话在同一事务内写入永久 `helmx_tombstones` 行并清除 `helmx_conversations`、`helmx_asks`、`helmx_fts*` 与所有 `helmx_plugin_session_docs`（即使插件处于停用状态亦零残留）；若无存活后代引用则同步删除 `helmx_artifacts` 与磁盘产物（运行期与启动期共用无深度截断的可达闭包纯函数 `conversation-reachability.ts`）。运行期绝不绕过 `Harness` 直删 `pi_*` 热表。
+  - **启动安全点回收**：在 `store.load()` 与 `Harness.open()` 之前，`purgeUnreferencedTombstones` 通过 `EXISTS` 筛出仍有残留的墓碑，校验 `pi_durable_schema` 版本与 9 张 `pi_%` 表白名单（不匹配即 fail-safe 跳过并告警），以 `pi_conversations \ helmx_tombstones` ∪ `helmx_conversations \ helmx_tombstones` 为存活根（兼容崩溃未镜像分叉窗口）计算无截断可达保护集；对所有无引用墓碑**先幂等删磁盘 `artifacts/<id>`，再按叶子到根顺序分批事务清除 7 张 `pi_*` 表与 `helmx_artifacts`**（保留 `helmx_tombstones` 单调不变式与 `pi_durable_metadata.next_id`），随后执行有界 `PRAGMA incremental_vacuum` 归还空闲页。
+- **`#1` 短路、墓碑环境隔离与残留活任务收敛**：`ensureInitialConversation` 入口先判 `store.isDeleted(1)` 短路返回，确保 `#1` 物理回收后永不重建或主键冲突；`setEnvResolver` 拦截所有 `store.isDeleted(conversationId)` 请求（抛 `404 not_found`，绝不静默回退 `'local'`）；对因分叉引用而暂时保留在 `pi_*` 中的墓碑会话，若启动恢复检测到残留非终态任务，在 `harness.resume()` 后立即通过 SDK `conversation.abort()` 收敛。
+- **失败封闭恢复与级联删树屏障**：启动恢复（`recoverExistingConversations`）若发现 SDK 会话缺失 `helmx_conversations` 镜像：若自身零自有条目，直接记录警告并写入 tombstone；若包含自有历史条目，显式报 **`store_data_corrupted` 失败封闭**，绝不伪造回退成 `'human'` / `'local'` / 默认 Profile。插件通过 `ctx.host.manageConversation` 声明托管的会话未解除托管前拒绝删除（`409 conversation_managed_by_plugin`）。级联删除父子会话时，内核在零 `await` 排序互斥门内原子预留整棵子树并登记 `deletingConversations` 屏障再执行异步中止与清理，防止删除期间向子会话并发投递产生不可见僵尸回合。
 
 ---
 

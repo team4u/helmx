@@ -748,4 +748,37 @@ export class WorktreeStore {
       }
     }
   }
+
+  /**
+   * Boot/re-enable reconciliation: prune stale agent bindings and already-removed worktree records
+   * referencing conversations deleted while `builtin:worktree` was disabled or offline.
+   * Never removes `active`, held, or leased worktrees.
+   */
+  async reconcileDeletedConversations(isConversationAlive: (id: number) => boolean): Promise<number> {
+    let pruned = 0
+    for (const entry of listAllKv(this.kv.agentBindings)) {
+      if (!isConversationAlive(entry.value.childId) || !isConversationAlive(entry.value.parentConversationId)) {
+        if (this.kv.agentBindings.delete(entry.key)) pruned += 1
+      }
+    }
+
+    this.ensureHydrated()
+    if (this.recordsById.size > 0) {
+      const leasedIds = new Set(Array.from(this.listLeases().values(), (l) => l.worktreeId))
+      for (const [kvKey, r] of [...this.recordsById.entries()]) {
+        if (r.status !== 'removed' || r.hold !== undefined || leasedIds.has(r.id)) continue
+        const convIds = [r.conversationId, r.parentConversationId].filter(
+          (cid): cid is number => cid !== undefined,
+        )
+        if (convIds.length === 0) continue
+        if (convIds.every((cid) => !isConversationAlive(cid))) {
+          if (this.kv.worktrees.delete(kvKey)) pruned += 1
+          this.deleteCachedRecord(kvKey)
+        }
+      }
+    }
+
+    if (pruned > 0) await this.flush()
+    return pruned
+  }
 }

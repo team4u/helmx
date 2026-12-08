@@ -28,11 +28,11 @@ import {
   PLAN_BADGES_DOC,
   PLAN_COMMAND_SLASH,
   PLAN_INPUT_META_KEY,
-  PLAN_KV_NAMESPACE,
   PLAN_MODE_SECTION_ID,
   PLAN_MODE_TOOL_WHITELIST,
   PLAN_PANEL_ID,
   PLAN_PLUGIN_ID,
+  PLAN_RECORD_DOC,
   PLAN_SESSION_DOC,
   PLAN_SKILL_ID,
   PLAN_TOOL_PROPOSE,
@@ -845,15 +845,15 @@ test('T7: pending ask abort, set_mode/toggle cancellation, disable 409 gates, re
     void orphanWaiter.catch(() => {})
     await waitFor(() => k1.asks.listAsks('pending').length === 1 && k1.conversations.getConversation(cid).status === 'blocked')
     const existingRecord = JSON.parse(
-      k1.kvStore.get(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, String(cid))!.valueJson,
+      k1.sessionDocStore.get(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, cid)!,
     ) as PlanConversationRecord
-    k1.kvStore.put(
+    k1.sessionDocStore.put(
       PLAN_PLUGIN_ID,
-      PLAN_KV_NAMESPACE,
-      String(cid),
+      PLAN_RECORD_DOC,
+      cid,
       JSON.stringify({ ...existingRecord, pendingAskId: orphanAskId }),
     )
-    await k1.kvStore.flush()
+    await k1.sessionDocStore.flush()
 
     await rt1.close()
     activeRuntime = undefined
@@ -984,13 +984,13 @@ test('T8: spawned subagent reads approved plan artifact via read_artifact and de
     assert.match(childReadText, /Run verification/)
     assert.equal(await kernel.conversations.getLastAssistantText(pid), 'Subagent finished reading the plan.')
     assert.ok(readPlanBadges(kernel).byConversation[String(pid)] !== undefined)
-    assert.ok(kernel.kvStore.get(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, String(pid)) !== undefined)
+    assert.ok(kernel.sessionDocStore.get(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, pid) !== undefined)
 
-    // Deleting parent cleans KV, sessionDoc, and badges
+    // Deleting parent cleans private sessionDoc, public sessionDoc, and badges
     await kernel.conversations.deleteConversation(pid)
     await waitFor(
       () =>
-        kernel.kvStore.get(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, String(pid)) === undefined &&
+        kernel.sessionDocStore.get(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, pid) === undefined &&
         readPlanBadges(kernel).byConversation[String(pid)] === undefined,
     )
     assert.throws(
@@ -1164,7 +1164,7 @@ test('T9: native bash & read-only run_action work in plan mode, ask_user clarifi
     await kernel.conversations.resetConversation(cid)
     await waitFor(
       () =>
-        kernel.kvStore.get(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, String(cid)) === undefined &&
+        kernel.sessionDocStore.get(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, cid) === undefined &&
         readPlanBadges(kernel).byConversation[String(cid)] === undefined,
     )
     assert.deepEqual(readPlanSession(kernel, cid), { mode: 'normal', awaitingApproval: false })

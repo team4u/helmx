@@ -20,11 +20,11 @@ import {
   PLAN_COMMAND_ID,
   PLAN_COMMAND_SLASH,
   PLAN_ELIGIBLE_SCOPE,
-  PLAN_KV_NAMESPACE,
   PLAN_MARKDOWN_MAX_BYTES,
   PLAN_MODES,
   PLAN_PANEL_ID,
   PLAN_PLUGIN_ID,
+  PLAN_RECORD_DOC,
   PLAN_SESSION_DOC,
   PLAN_SESSION_VIEW_SCHEMA,
   PLAN_TITLE_MAX_CHARS,
@@ -50,7 +50,7 @@ export {
   PLAN_ELIGIBLE_SCOPE,
   PLAN_TOOL_SAVE,
   PLAN_TOOL_PROPOSE,
-  PLAN_KV_NAMESPACE,
+  PLAN_RECORD_DOC,
   PLAN_MODE_SECTION_ID,
   PLAN_INPUT_META_KEY,
   PLAN_TITLE_MAX_CHARS,
@@ -121,18 +121,21 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         },
       })
 
-      const kv = ctx.kv<PlanConversationRecord>(PLAN_KV_NAMESPACE)
+      const recordDoc = ctx.sessionDoc<PlanConversationRecord | null>(PLAN_RECORD_DOC, null, { public: false, durable: true })
       const planDoc = ctx.sessionDoc<PlanSessionView>(PLAN_SESSION_DOC, createEmptyPlanSessionView(), { public: true, durable: false })
       const badgesDoc = ctx.doc<PlanBadgesDoc>(PLAN_BADGES_DOC, { byConversation: {} }, { public: true, durable: false })
       const getExecutionModel = (): string | undefined => {
         const raw = (ctx.getConfig() as PlanPluginConfig).executionModel
         return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined
       }
-      const state = createPlanStateManager({ ctx, kv, planDoc, badgesDoc })
+      const state = createPlanStateManager({ ctx, recordDoc, planDoc, badgesDoc })
 
       ctx.service({
         id: 'plan-runtime',
-        prepare() { state.setStopping(false) },
+        prepare() {
+          state.setStopping(false)
+          state.hydrateRecords()
+        },
         async start() {
           state.setStopping(false)
           await ctx.host.skills.ensureSkill(readPlanSkillAsset())

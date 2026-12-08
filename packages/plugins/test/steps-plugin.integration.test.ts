@@ -17,8 +17,8 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createHelmx } from '../../hub/src/app.js'
 import { PLAN_PLUGIN_ID } from '../src/plan.js'
 import {
-  STEPS_KV_NAMESPACE,
   STEPS_PLUGIN_ID,
+  STEPS_RECORD_DOC,
   STEPS_SESSION_DOC,
   STEPS_TOOL_UPDATE,
   type StepsSessionView,
@@ -176,7 +176,7 @@ test('end-to-end update_steps persistence, disable cleanup, and rewind recovery'
     const detail2 = await kernel.conversations.getConversationDetail(1, { limit: 50 })
     const turn2Input = detail2.entries.filter((e) => e.kind === 'helmx.input')[1]!
     // Cleanly completed checklists auto-clear immediately when the turn settles
-    await waitFor(() => readStepsDoc(kernel, 1) === null && kernel.kvStore.get(STEPS_PLUGIN_ID, STEPS_KV_NAMESPACE, '1') === undefined)
+    await waitFor(() => readStepsDoc(kernel, 1) === null && kernel.sessionDocStore.get(STEPS_PLUGIN_ID, STEPS_RECORD_DOC, 1) === undefined)
 
     // Rewind back to before Turn 2 -> restores Turn 1 incomplete checklist (`Inspect done, Edit in_progress`)
     env.faux.setResponses([
@@ -198,7 +198,7 @@ test('end-to-end update_steps persistence, disable cleanup, and rewind recovery'
     })
     await kernel.conversations.waitForIdle(1)
     await waitFor(() => readStepsDoc(kernel, 1) === null)
-    assert.equal(kernel.kvStore.get(STEPS_PLUGIN_ID, STEPS_KV_NAMESPACE, '1'), undefined)
+    assert.equal(kernel.sessionDocStore.get(STEPS_PLUGIN_ID, STEPS_RECORD_DOC, 1), undefined)
 
     // Disabling builtin:steps removes update_steps immediately from model tools
     await kernel.plugins.disable(STEPS_PLUGIN_ID)

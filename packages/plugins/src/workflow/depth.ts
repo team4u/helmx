@@ -1,11 +1,13 @@
 /**
- * builtin:workflow 深度守卫与受管子代理登记（KV 持久化 + O(1) 内存缓存）。
+ * builtin:workflow 深度守卫与受管子代理登记（私有持久 `ctx.sessionDoc` + O(1) 内存缓存）。
  *
- * - 使用 `ctx.kv<ManagedSubagentEntry>('depth')` 按会话单键读写，彻底消除整表 doc 写放大；
- * - 启动时分页遍历全量校验持久条目（坏记录在插件定义阶段显式失败，不带病运行）；
+ * - 使用私有持久 `ctx.sessionDoc<ManagedSubagentEntry | null>('depth', null, { public: false, durable: true })`
+ *   按会话单行落盘，内核删除会话时在同一 SQLite 事务内自动级联清理（即使插件停用也零残留）；
+ * - `hydrate()` 在服务 `prepare()` 阶段全量加载并校验持久登记（坏记录显式失败，不带病运行）；
  * - `depthFactsOf` 纯 O(1) 内存查询（零 structuredClone 开销），与 before_turn / tool / agent_spawn 三道防线共用。
  */
-import { HelmxError, type PluginKvHandle, type ProvidedCapability } from '@helmx/protocol'
+import { HelmxError, type PluginSessionDocHandle, type ProvidedCapability } from '@helmx/protocol'
+import { ignoreConversationNotFound } from '../shared-helpers.js'
 import {
   HARD_MAX_SUBAGENT_DEPTH,
   type ConversationDepthCapability,
@@ -40,6 +42,7 @@ export function depthExceededError(depth: number, maxSubagentDepth: number, conv
 
 /** 受管子代理登记与深度守卫（深度事实的单一读写入口）。 */
 export interface ManagedSubagentRegistry {
+  hydrate(): void
   depthFactsOf(conversationId: number): { managed: boolean; depth: number; maxSubagentDepth: number; forked: boolean }
   registerManagedSubagent(
     conversationId: number,
@@ -104,32 +107,24 @@ function validateExternalDepthFact(
 }
 
 export function createManagedSubagentRegistry(deps: {
-  kv: PluginKvHandle<ManagedSubagentEntry>
+  depthDoc: PluginSessionDocHandle<ManagedSubagentEntry | null>
   configuredMaxSubagentDepth: () => number
   externalDepthSources?: () => ReadonlyArray<ProvidedCapability<ConversationDepthCapability>>
   externalSpawnGuards?: () => ReadonlyArray<ProvidedCapability<ConversationSpawnGuardCapability>>
 }): ManagedSubagentRegistry {
-  const { kv } = deps
+  const { depthDoc } = deps
   const entries = new Map<number, ManagedSubagentEntry>()
 
-  // 启动即分页全量加载并校验持久登记（坏记录在插件定义阶段显式失败，不带病运行）。
-  let cursor: string | undefined
-  for (;;) {
-    const page = kv.list({ limit: 1000, ...(cursor !== undefined ? { cursor } : {}) })
-    if (!Array.isArray(page?.items)) break
-    for (const item of page.items) {
-      const id = Number(item.key)
-      entries.set(id, validateEntry(id, item.value))
+  function hydrate(): void {
+    entries.clear()
+    for (const id of depthDoc.listConversationIds()) {
+      let stored: ManagedSubagentEntry | null | undefined
+      ignoreConversationNotFound(() => {
+        stored = depthDoc.get(id)
+      })
+      if (stored == null) continue
+      entries.set(id, validateEntry(id, stored))
     }
-    if (
-      typeof page.nextCursor !== 'string' ||
-      page.nextCursor === '' ||
-      page.nextCursor === cursor ||
-      page.items.length === 0
-    ) {
-      break
-    }
-    cursor = page.nextCursor
   }
 
   function depthFactsOf(conversationId: number): { managed: boolean; depth: number; maxSubagentDepth: number; forked: boolean } {
@@ -188,8 +183,8 @@ export function createManagedSubagentRegistry(deps: {
     }
     validateEntry(conversationId, next)
     entries.set(conversationId, next)
-    kv.set(String(conversationId), next)
-    void kv.flush().catch((error: unknown) => {
+    depthDoc.set(conversationId, next)
+    void depthDoc.flush().catch((error: unknown) => {
       process.stderr.write(
         `builtin:workflow: 受管子代理会话 ${conversationId} 登记落盘失败：${
           error instanceof Error ? error.message : String(error)
@@ -211,8 +206,8 @@ export function createManagedSubagentRegistry(deps: {
 
   function pruneConversation(conversationId: number): void {
     if (!entries.delete(conversationId)) return
-    kv.delete(String(conversationId))
-    void kv.flush().catch((error: unknown) => {
+    ignoreConversationNotFound(() => depthDoc.delete(conversationId))
+    void depthDoc.flush().catch((error: unknown) => {
       process.stderr.write(
         `builtin:workflow: 受管子代理会话 ${conversationId} 登记清理落盘失败：${
           error instanceof Error ? error.message : String(error)
@@ -221,5 +216,5 @@ export function createManagedSubagentRegistry(deps: {
     })
   }
 
-  return { depthFactsOf, registerManagedSubagent, assertCanSpawn, pruneConversation }
+  return { hydrate, depthFactsOf, registerManagedSubagent, assertCanSpawn, pruneConversation }
 }

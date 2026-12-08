@@ -165,7 +165,10 @@ export function createWorkflowPlugin(): PluginDefinition {
 
       const runsKv = ctx.kv<RunHeader>('runs')
       const presetsKv = ctx.kv<WorkflowPreset>('presets')
-      const depthKv = ctx.kv<ManagedSubagentEntry>('depth')
+      const depthDoc = ctx.sessionDoc<ManagedSubagentEntry | null>('depth', null, {
+        public: false,
+        durable: true,
+      })
 
       const readMaxConcurrentAgents = () =>
         readIntConfig(ctx, 'maxConcurrentAgents', 1, 128, Math.max(2, Math.min(32, availableParallelism() * 2)))
@@ -178,7 +181,7 @@ export function createWorkflowPlugin(): PluginDefinition {
       readAutoRecoverOnRestart(ctx)
 
       const registry = createManagedSubagentRegistry({
-        kv: depthKv,
+        depthDoc,
         configuredMaxSubagentDepth: readMaxSubagentDepth,
         externalDepthSources: () => ctx.consume<ConversationDepthCapability>(CONVERSATION_DEPTH_CAPABILITY_ID),
         externalSpawnGuards: () => ctx.consume<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID),
@@ -259,6 +262,7 @@ export function createWorkflowPlugin(): PluginDefinition {
       ctx.service({
         id: 'workflow-engine',
         async prepare() {
+          registry.hydrate()
           await workflows.prepareRecovery()
         },
         async start() {
@@ -268,6 +272,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         },
         async reconcile() {
           await workflows.reconcile()
+          if (!projection.isStopping()) projection.sync()
         },
         async stop() {
           projection.beginStopping()
@@ -275,7 +280,7 @@ export function createWorkflowPlugin(): PluginDefinition {
           else await workflows.close()
           await runsKv.flush()
           await presetsKv.flush()
-          await depthKv.flush()
+          await depthDoc.flush()
         },
         liveTasks() {
           return workflows

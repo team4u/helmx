@@ -40,7 +40,7 @@ export const PLAN_ELIGIBLE_SCOPE: ConversationScope = {
 export const PLAN_TOOL_SAVE = 'plan_save' as const
 export const PLAN_TOOL_PROPOSE = 'plan_propose' as const
 
-export const PLAN_KV_NAMESPACE = 'plans' as const
+export const PLAN_RECORD_DOC = 'plan-record' as const
 export const PLAN_MODE_SECTION_ID = 'plan.mode' as const
 export const PLAN_INPUT_META_KEY = PLAN_PLUGIN_ID
 

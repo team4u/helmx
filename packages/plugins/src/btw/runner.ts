@@ -895,6 +895,7 @@ export class BtwRunner {
     } while (cursor !== undefined)
 
     for (const record of records) {
+      if (this.stopping || this.managedByChild.has(record.btwConversationId)) continue
       await this.deleteBtwRecordAndSession(record.btwConversationId)
     }
   }

@@ -622,11 +622,24 @@ export class StartupRecoveryCoordinator {
     return this.initPromise
   }
 
-  /** Phase 3 (service.reconcile, after harness.resume): release live DSL gate, settle aborted children, flush outbox. */
+  /** Phase 3 (service.reconcile, after harness.resume): release live DSL gate, settle aborted children, flush outbox, and purge orphaned terminal runs. */
   async reconcile(): Promise<void> {
     this.options.releaseRuntimeReady()
     await this.awaitPreparedChildrenSettled()
     await this.flushOutboxNotifies()
+    if (this.core.closed) return
+    const { host, repo } = this.core.deps
+    const isConversationAlive = (id: number): boolean => {
+      try {
+        host.getConversation(id)
+        return true
+      } catch (err) {
+        if (err instanceof HelmxError && (err.status === 404 || err.code === 'not_found')) return false
+        return true
+      }
+    }
+    const excludeIds = new Set<string>([...this.core.active.keys(), ...this.core.settling.keys()])
+    await repo.purgeOrphanedTerminalRuns(isConversationAlive, excludeIds)
   }
 
   async awaitPreparedChildrenSettled(): Promise<void> {

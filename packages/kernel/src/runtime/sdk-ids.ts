@@ -164,6 +164,22 @@ export function scanSdkConversations(
   return storage.scanConversations({}, limit, asSdkCursor(cursor), context)
 }
 
+const LIVE_SDK_TASK_STATUSES = ['pending', 'running', 'waiting', 'sleeping', 'completing'] as const
+
+/** True when a conversation still has at least one non-terminal task in durable storage. */
+export async function hasSdkLiveTasks(
+  storage: Pick<Storage, 'scanTasks'>,
+  conversationId: number,
+  context: Context = BACKGROUND_CONTEXT,
+): Promise<boolean> {
+  const sdkConvId = asConversationId(conversationId)
+  for (const status of LIVE_SDK_TASK_STATUSES) {
+    const page = await storage.scanTasks({ conversationId: sdkConvId, status }, 1, undefined, context)
+    if (page.items.length > 0) return true
+  }
+  return false
+}
+
 export function isSdkInputSubmissionFor(
   record: SubmissionRecord,
   conversationId: number,

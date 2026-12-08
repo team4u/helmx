@@ -22,10 +22,10 @@ import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
-  STEPS_KV_NAMESPACE,
   STEPS_MAX_ITEMS,
   STEPS_PLUGIN_ID,
   STEPS_PRESENTATION_META_SCHEMA,
+  STEPS_RECORD_DOC,
   STEPS_SESSION_DOC,
   STEPS_TITLE_MAX_CHARS,
   STEPS_TOOL_UPDATE,
@@ -46,6 +46,7 @@ import {
   MemoryConfigStore,
   MemoryDocStore,
   MemoryKvStore,
+  MemorySessionDocStore,
   assertRejectsCode,
   cleanupDir,
   makeConversationSummary,
@@ -58,6 +59,7 @@ const HAN_RE = /[\u4e00-\u9fff]/
 interface StepsHarness {
   host: PluginHost
   kvStore: MemoryKvStore
+  sessionDocStore: MemorySessionDocStore
   conversations: Map<number, ConversationSummary>
   emittedEvents: Array<{ type: string; payload: unknown }>
   detailPages: Map<number, ConversationEntry[][]>
@@ -69,6 +71,7 @@ interface StepsHarness {
 async function openStepsHarness(options: {
   pluginOptions?: StepsPluginOptions
   kvStore?: MemoryKvStore
+  sessionDocStore?: MemorySessionDocStore
   deferServices?: boolean
   skipClientRoot?: boolean
   seedConversations?: ConversationSummary[]
@@ -81,6 +84,7 @@ async function openStepsHarness(options: {
   }
 
   const kvStore = options.kvStore ?? new MemoryKvStore()
+  const sessionDocStore = options.sessionDocStore ?? new MemorySessionDocStore()
   const conversations = new Map<number, ConversationSummary>()
   for (const conv of options.seedConversations ?? [makeConversationSummary({ id: 1, stateChangeSeq: 1 })]) {
     conversations.set(conv.id, conv)
@@ -126,6 +130,7 @@ async function openStepsHarness(options: {
     dataDir,
     host: backend,
     docs: new MemoryDocStore(),
+    sessionDocs: sessionDocStore,
     kv: kvStore,
     config: new MemoryConfigStore(),
     buildProvider: createPluginBuildProvider(),
@@ -136,6 +141,7 @@ async function openStepsHarness(options: {
   return {
     host,
     kvStore,
+    sessionDocStore,
     conversations,
     emittedEvents,
     detailPages,
@@ -285,11 +291,11 @@ test('update_steps tool, actions (get/clear/dismiss), redaction, and ineligible 
     assert.equal(doc2.dismissed, false)
     assert.equal(doc2.allTerminal, true)
 
-    // empty array clears KV and sessionDoc
+    // empty array clears durable sessionDoc and public sessionDoc
     const resClear = await updateSteps(h, [])
     assert.equal(resClear.output, 'Cleared steps.')
     assert.equal(parseStepsToolPresentationMeta(resClear.presentationMeta)?.cleared, true)
-    assert.equal(h.kvStore.get(STEPS_PLUGIN_ID, STEPS_KV_NAMESPACE, '1'), undefined)
+    assert.equal(h.sessionDocStore.get(STEPS_PLUGIN_ID, STEPS_RECORD_DOC, 1), undefined)
     assert.equal(h.readSessionDoc(1), null)
 
     // clear action
@@ -309,8 +315,8 @@ test('update_steps tool, actions (get/clear/dismiss), redaction, and ineligible 
 })
 
 test('lifecycle convergence: turn_settled, human input auto-clear, pi.reset, multi-page rewind recovery, delete & hydrate', async () => {
-  const sharedKv = new MemoryKvStore()
-  const h = await openStepsHarness({ kvStore: sharedKv })
+  const sharedSessionDocs = new MemorySessionDocStore()
+  const h = await openStepsHarness({ sessionDocStore: sharedSessionDocs })
   try {
     // 1. Aborted turn preserves incomplete steps + sets settledOutcome
     await updateSteps(h, [{ title: 'Prepare files', status: 'done' }, { title: 'Edit handler', status: 'in_progress' }, { title: 'Verify', status: 'pending' }])
@@ -328,7 +334,7 @@ test('lifecycle convergence: turn_settled, human input auto-clear, pi.reset, mul
     assert.equal(h.readSessionDoc(1)?.allTerminal, true)
     await settleTurn(h, 'completed')
     assert.equal(h.readSessionDoc(1), null)
-    assert.equal(h.kvStore.get(STEPS_PLUGIN_ID, STEPS_KV_NAMESPACE, '1'), undefined)
+    assert.equal(h.sessionDocStore.get(STEPS_PLUGIN_ID, STEPS_RECORD_DOC, 1), undefined)
 
     // 3b. Failed terminal checklist survives turn_settled & non-human/reject inputs; clears on next regular human input
     await updateSteps(h, [{ title: 'Prepare files', status: 'done' }, { title: 'Run verify', status: 'failed' }])
@@ -370,25 +376,26 @@ test('lifecycle convergence: turn_settled, human input auto-clear, pi.reset, mul
     await h.close()
   }
 
-  const h2 = await openStepsHarness({ kvStore: sharedKv })
+  const h2 = await openStepsHarness({ sessionDocStore: sharedSessionDocs })
   try {
     assert.equal(h2.readSessionDoc(1)?.steps[0]?.title, 'Survive restart')
     h2.conversations.delete(1)
+    sharedSessionDocs.deleteConversation(1)
     await h2.dispatchEvent('conversation.deleted', { type: 'conversation.deleted', conversationId: 1 })
-    assert.equal(sharedKv.get(STEPS_PLUGIN_ID, STEPS_KV_NAMESPACE, '1'), undefined)
+    assert.equal(sharedSessionDocs.get(STEPS_PLUGIN_ID, STEPS_RECORD_DOC, 1), undefined)
   } finally {
     await h2.close()
   }
 })
 
-test('KV hydrate ignores corrupt records/missing conversations; helmx.rewind scans past 5 pages and terminates on cyclic cursors', async () => {
-  const sharedKv = new MemoryKvStore()
-  sharedKv.setParsed(STEPS_PLUGIN_ID, STEPS_KV_NAMESPACE, 'not-a-number', { steps: [{ title: 'x', status: 'done' }] })
-  sharedKv.setParsed<StepsConversationRecord>(STEPS_PLUGIN_ID, STEPS_KV_NAMESPACE, '999', { steps: [{ title: 'Dead conv', status: 'pending' }], version: 1, updatedAt: 1000 })
-  const h = await openStepsHarness({ kvStore: sharedKv })
+test('sessionDoc hydrate ignores corrupt records/missing conversations; helmx.rewind scans past 5 pages and terminates on cyclic cursors', async () => {
+  const sharedSessionDocs = new MemorySessionDocStore()
+  sharedSessionDocs.setParsed(STEPS_PLUGIN_ID, STEPS_RECORD_DOC, 1, { steps: [{ title: '', status: 'bogus' }] })
+  sharedSessionDocs.setParsed<StepsConversationRecord>(STEPS_PLUGIN_ID, STEPS_RECORD_DOC, 999, { steps: [{ title: 'Dead conv', status: 'pending' }], version: 1, updatedAt: 1000 })
+  const h = await openStepsHarness({ sessionDocStore: sharedSessionDocs })
   try {
-    assert.equal(sharedKv.get(STEPS_PLUGIN_ID, STEPS_KV_NAMESPACE, 'not-a-number'), undefined)
-    assert.equal(sharedKv.get(STEPS_PLUGIN_ID, STEPS_KV_NAMESPACE, '999'), undefined)
+    assert.equal(sharedSessionDocs.get(STEPS_PLUGIN_ID, STEPS_RECORD_DOC, 1), undefined)
+    assert.equal(sharedSessionDocs.get(STEPS_PLUGIN_ID, STEPS_RECORD_DOC, 999), undefined)
     assert.equal(h.readSessionDoc(1), null)
 
     await updateSteps(h, [{ title: 'Stale newer step', status: 'in_progress' }])

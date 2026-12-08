@@ -11,10 +11,10 @@ import {
 } from './shared-helpers.js'
 import {
   STEPS_ELIGIBLE_SCOPE,
-  STEPS_KV_NAMESPACE,
   STEPS_MAX_ITEMS,
   STEPS_PLUGIN_ID,
   STEPS_PRESENTATION_META_SCHEMA,
+  STEPS_RECORD_DOC,
   STEPS_SESSION_DOC,
   STEPS_SESSION_VIEW_SCHEMA,
   STEPS_TOOL_UPDATE,
@@ -29,7 +29,7 @@ import { createStepsStateManager } from './steps/state.js'
 
 export {
   STEPS_PLUGIN_ID,
-  STEPS_KV_NAMESPACE,
+  STEPS_RECORD_DOC,
   STEPS_SESSION_DOC,
   STEPS_TOOL_UPDATE,
   STEPS_MAX_ITEMS,
@@ -89,13 +89,17 @@ export function createStepsPlugin(options: StepsPluginOptions = {}): PluginDefin
     version: '0.1.0',
     ...clientAssets,
     definePlugin(ctx) {
-      const kv = ctx.kv<StepsConversationRecord>(STEPS_KV_NAMESPACE)
+      const recordDoc = ctx.sessionDoc<StepsConversationRecord | null>(
+        STEPS_RECORD_DOC,
+        null,
+        { public: false, durable: true },
+      )
       const stepsDoc = ctx.sessionDoc<StepsSessionView | null>(
         STEPS_SESSION_DOC,
         null,
         { public: true, durable: false },
       )
-      const state = createStepsStateManager({ ctx, kv, stepsDoc, now })
+      const state = createStepsStateManager({ ctx, recordDoc, stepsDoc, now })
 
       ctx.service({
         id: 'steps-runtime',

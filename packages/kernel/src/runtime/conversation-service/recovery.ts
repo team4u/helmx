@@ -12,10 +12,10 @@ import type { Storage } from '@earendil-works/pi-durable'
 import { HelmxError, type Profile } from '@helmx/protocol'
 import type { ConversationTracker } from '../conversations.js'
 import type { HelmxStore } from '../store.js'
-import { scanSdkConversations } from '../sdk-ids.js'
+import { hasSdkLiveTasks, scanSdkConversations } from '../sdk-ids.js'
 
 export interface ConversationRecoveryHost {
-  readonly storage: Pick<Storage, 'scanConversations'>
+  readonly storage: Pick<Storage, 'scanConversations' | 'scanTasks'>
   readonly store: HelmxStore
   readonly alignConversationModel: (
     id: number,
@@ -30,8 +30,9 @@ export interface ConversationRecoveryHost {
 export async function recoverConversations(
   host: ConversationRecoveryHost,
   onMissingMirror: (id: number, parentConversationId: number | undefined, parentAt?: number) => Promise<void>,
-): Promise<{ deferredTierAlignment: boolean }> {
+): Promise<{ deferredTierAlignment: boolean; tombstonesWithLiveTasks: number[] }> {
   const batchProfiles = new Map<string, Promise<Profile | undefined>>()
+  const tombstonesWithLiveTasks: number[] = []
   let deferredTierAlignment = false
   let cursor: unknown = undefined
   for (;;) {
@@ -47,7 +48,12 @@ export async function recoverConversations(
           host.onForkSource?.(id, sourceConversationId, entryId)
         }
       }
-      if (host.store.isDeleted(id)) continue
+      if (host.store.isDeleted(id)) {
+        if (await hasSdkLiveTasks(host.storage, id, BACKGROUND_CONTEXT)) {
+          tombstonesWithLiveTasks.push(id)
+        }
+        continue
+      }
       if (!host.store.getConv(id)) {
         await onMissingMirror(
           id,
@@ -72,5 +78,5 @@ export async function recoverConversations(
     if (!page.next) break
     cursor = page.next
   }
-  return { deferredTierAlignment }
+  return { deferredTierAlignment, tombstonesWithLiveTasks }
 }

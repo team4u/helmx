@@ -631,18 +631,7 @@ export class RunRepository {
   }
 
   /** Cascade-remove settled terminal runs belonging to a deleted conversation (KV + memory indexes + detail/journal files). */
-  async purgeConversationTerminalRuns(conversationId: number, excludeRunIds: ReadonlySet<string>): Promise<string[]> {
-    this.ensureHydrated()
-    const victims: RunHeader[] = []
-    for (const header of this.headers.values()) {
-      const owns =
-        header.conversationId === conversationId ||
-        (header.kind === 'workflow' && header.carrierConversationId === conversationId)
-      if (!owns) continue
-      if (excludeRunIds.has(header.id)) continue
-      if (header.status === 'running' || header.phase !== 'settled') continue
-      victims.push(header)
-    }
+  private async purgeTerminalVictims(victims: readonly RunHeader[]): Promise<string[]> {
     if (victims.length === 0) return []
 
     const purgedIds: string[] = []
@@ -671,6 +660,47 @@ export class RunRepository {
 
     await Promise.all([this.kv.flush(), ...unlinkTasks])
     return purgedIds
+  }
+
+  async purgeConversationTerminalRuns(conversationId: number, excludeRunIds: ReadonlySet<string>): Promise<string[]> {
+    this.ensureHydrated()
+    const victims: RunHeader[] = []
+    for (const header of this.headers.values()) {
+      const owns =
+        header.conversationId === conversationId ||
+        (header.kind === 'workflow' && header.carrierConversationId === conversationId)
+      if (!owns) continue
+      if (excludeRunIds.has(header.id)) continue
+      if (header.status === 'running' || header.phase !== 'settled') continue
+      victims.push(header)
+    }
+    return this.purgeTerminalVictims(victims)
+  }
+
+  /**
+   * Reconcile orphaned terminal runs whose bound conversations were deleted while `builtin:workflow`
+   * was disabled or offline. Never touches standalone runs with no bound conversation IDs.
+   */
+  async purgeOrphanedTerminalRuns(
+    isConversationAlive: (id: number) => boolean,
+    excludeRunIds: ReadonlySet<string>,
+  ): Promise<string[]> {
+    this.ensureHydrated()
+    const victims: RunHeader[] = []
+    for (const header of this.headers.values()) {
+      if (excludeRunIds.has(header.id)) continue
+      if (header.status === 'running' || header.phase !== 'settled') continue
+      const boundConvIds: number[] = []
+      if (header.conversationId !== undefined) boundConvIds.push(header.conversationId)
+      if (header.kind === 'workflow' && header.carrierConversationId !== undefined) {
+        boundConvIds.push(header.carrierConversationId)
+      }
+      if (boundConvIds.length === 0) continue
+      if (boundConvIds.every((cid) => !isConversationAlive(cid))) {
+        victims.push(header)
+      }
+    }
+    return this.purgeTerminalVictims(victims)
   }
 
   async flush(): Promise<void> {

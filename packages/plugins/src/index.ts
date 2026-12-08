@@ -74,6 +74,7 @@ export {
   PLAN_COMMAND_SLASH,
   PLAN_TOOL_SAVE,
   PLAN_TOOL_PROPOSE,
+  PLAN_RECORD_DOC,
   PLAN_INPUT_META_KEY,
   hasPlanModeInputMeta,
   type PlanMode,
@@ -89,7 +90,7 @@ export {
 export {
   createStepsPlugin,
   STEPS_PLUGIN_ID,
-  STEPS_KV_NAMESPACE,
+  STEPS_RECORD_DOC,
   STEPS_SESSION_DOC,
   STEPS_TOOL_UPDATE,
   STEPS_MAX_ITEMS,

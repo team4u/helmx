@@ -19,7 +19,7 @@ import {
 } from '@helmx/protocol'
 import { loadManagedSkillAsset } from './asset-paths.js'
 import { WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID } from './contracts.js'
-import { asDeletedConversationId } from './shared-helpers.js'
+import { asDeletedConversationId, getConversationOrUndefined } from './shared-helpers.js'
 import { WorktreeIsolation } from './worktree/isolation.js'
 import { registerWorktreeActions } from './worktree/actions.js'
 import { resolveWorktreeContextSection, WORKTREE_CONTEXT_SECTION_ID } from './worktree/worktree-context.js'
@@ -125,6 +125,7 @@ export function createWorktreePlugin(): PluginDefinition {
         },
         async reconcile() {
           await isolation.reconcileStoppedNativeLeases()
+          await isolation.reconcileDeletedConversations((id) => getConversationOrUndefined(ctx.host, id) !== undefined)
         },
         async stop() {
           await isolation.flush()

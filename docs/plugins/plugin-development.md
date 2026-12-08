@@ -200,8 +200,9 @@ export default {
 | 场景需求 | 选用接口 | 关键注意 |
 | :--- | :--- | :--- |
 | 全局配置视图、应用列表（< 2 MiB，需自动推到前端） | `ctx.doc(name, initial, { public: true })` | 写后如需向用户确认已持久化，必须 `await doc.flush()`；非持久化缓存传 `durable: false` |
-| 按会话隔离的面板数据、实时进度 | `ctx.sessionDoc(name, initial, { public: true })` | 不进全局首帧，仅按 `(pluginId, name, conversationId)` 走专用 SSE；会话删除自动清理；禁与 `ctx.doc` 重名 |
-| 聊天频道绑定、增量游标、大条目索引或高频局部读写 | `ctx.kv<T>(namespace)` | 落盘 `helmx_plugin_kv`；单条上限 256 KiB UTF-8 JSON（`413 plugin_kv_too_large`）；支持 `list({ prefix, limit, cursor })`（`limit <= 1000`）；写入自动过 `SecretStash` 脱敏；停用保留、卸载清除 |
+| 单会话私有持久状态（1:1 绑定 `conversationId`，不推前端） | `ctx.sessionDoc(name, initial, { public: false, durable: true })` | **首选方案**：落盘 `helmx_plugin_session_docs`，内核删会话同事务原子级联清零（**即使插件停用也零残留**），写入时自动校验会话存在；禁止把单会话态塞入 `ctx.kv` / `ctx.doc` |
+| 按会话隔离的面板数据、实时进度 | `ctx.sessionDoc(name, initial, { public: true, durable: false })` | 不进全局首帧，仅按 `(pluginId, name, conversationId)` 走专用 SSE；会话删除自动清理；禁与 `ctx.doc` 重名 |
+| 跨会话聚合索引、聊天频道绑定、增量游标或全局大条目读写 | `ctx.kv<T>(namespace)` | 落盘 `helmx_plugin_kv`；单条上限 256 KiB UTF-8 JSON（`413 plugin_kv_too_large`）；支持 `list({ prefix, limit, cursor })`（`limit <= 1000`）；写入自动过 `SecretStash` 脱敏；停用保留、卸载清除；**若条目关联多个会话或落盘目录，必须同时实现 `conversation.deleted` 增量回收与 `service.reconcile()`（锁内二次复核）兜底对账** |
 
 ### 跨插件解耦协作
 

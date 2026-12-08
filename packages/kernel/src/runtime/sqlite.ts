@@ -244,6 +244,18 @@ export async function openHelmxDatabase(dataDir: string): Promise<HelmxDatabase>
   }
   let storage: SqliteStorageT
   try {
+    // Enable incremental auto_vacuum for brand-new databases before creating tables.
+    // `openNodeSqliteDatabase` already executes `PRAGMA journal_mode = WAL`, which writes page 1
+    // with the default `auto_vacuum = 0 (NONE)`, so an empty DB needs one sub-millisecond `VACUUM`
+    // to persist `auto_vacuum = 2 (INCREMENTAL)` into the header.
+    const autoVacuumRow = await db.get<{ auto_vacuum: number }>('PRAGMA auto_vacuum')
+    if (autoVacuumRow?.auto_vacuum !== 2) {
+      const existingTable = await db.get<{ present: number }>('SELECT 1 AS present FROM sqlite_master LIMIT 1')
+      if (existingTable === undefined) {
+        await db.exec('PRAGMA auto_vacuum = INCREMENTAL')
+        await db.exec('VACUUM')
+      }
+    }
     storage = await SqliteStorage.open(storageDb, { prefix: 'pi_' })
     // Run helmx table DDL through the adapter queue as well to avoid racing pi initialization. Use latest schema directly during dev.
     await db.exec(HELMX_SCHEMA)

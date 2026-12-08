@@ -198,6 +198,10 @@ export class WorktreeIsolation {
     return this.store.reconcileStoppedNativeLeases()
   }
 
+  reconcileDeletedConversations(isConversationAlive: (id: number) => boolean): Promise<number> {
+    return this.store.reconcileDeletedConversations(isConversationAlive)
+  }
+
   assertNoUnknownExecution(nodeId: string, path: string): void {
     this.store.assertNoUnknownExecution(nodeId, path)
   }
