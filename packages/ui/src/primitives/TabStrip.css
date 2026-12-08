@@ -1,5 +1,5 @@
 /* ==========================================================================
- * TabStrip 通用动态多页签条原语（Quiet Surface：workspace 40px / panel 36px）
+ * TabStrip 通用动态多页签条原语（Quiet Surface：workspace 38px / panel 36px）
  * ========================================================================== */
 
 .helmx-tab-strip {
@@ -15,10 +15,10 @@
 }
 
 .helmx-tab-strip-workspace {
-  --tab-strip-h: 40px;
+  --tab-strip-h: 38px;
   --tab-strip-bg: var(--tab-rail-bg);
   height: var(--tab-strip-h);
-  padding: 6px 8px 0;
+  padding: 4px 8px 0;
   border-bottom: none;
   /* 底部 1px 分割线绘在底轨最底端，让溢出滚动区内的贴底激活页签自然覆盖其正下方而无裁剪 */
   background: linear-gradient(to top, var(--border) 1px, transparent 1px), var(--tab-strip-bg);
