@@ -75,6 +75,8 @@ const {
   TerminalWsClient,
 } = await import('../src/terminal/client/ws-client.ts')
 const {
+  DEFAULT_DESKTOP_MAX_WEBGL_LEASES,
+  DEFAULT_MOBILE_MAX_WEBGL_LEASES,
   LIGHT_MODE_MINIMUM_CONTRAST_RATIO,
   MOBILE_HEIGHT_SETTLE_MS,
   REMOTE_REPORT_DEBOUNCE_MS,
@@ -84,6 +86,7 @@ const {
   buildXtermTheme,
   captureHydrationScrollAnchor,
   getActiveWebglLeaseOwner,
+  getMaxWebglLeases,
   getWebglLeaseOwners,
   proposeExactDimensions,
   resetWebglLeaseRegistryForTest,
@@ -3267,7 +3270,7 @@ describe('builtin:terminal client frontend', () => {
       } finally {
         peerMgr.dispose()
         peerEl.remove()
-        setMaxWebglLeasesForTest(4)
+        setMaxWebglLeasesForTest(null)
       }
 
       // 5. Public getMobilePanMetrics() detects attached dropdown rows with ZERO `_core` access
@@ -8287,7 +8290,12 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('Switching continuously across 3 terminals keeps warm WebGL leases with preserveDrawingBuffer=true and zero rebuilds/atlas clears', TIMEOUT, async () => {
+  test('Switching continuously across terminals keeps adaptive warm WebGL leases (desktop 12 / mobile 6) with preserveDrawingBuffer=true and zero rebuilds/atlas clears', TIMEOUT, async () => {
+    assert.equal(DEFAULT_DESKTOP_MAX_WEBGL_LEASES, 12)
+    assert.equal(DEFAULT_MOBILE_MAX_WEBGL_LEASES, 6)
+    assert.equal(getMaxWebglLeases(false), 12)
+    assert.equal(getMaxWebglLeases(true), 6)
+
     const { ctors, tracker } = createFakeXtermCtors()
     const makeEl = (): HTMLDivElement => {
       const el = document.createElement('div')
@@ -8296,29 +8304,26 @@ describe('builtin:terminal client frontend', () => {
         ({ width: 800, height: 480, top: 0, left: 0, right: 800, bottom: 480, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
       return el
     }
-    const els = [makeEl(), makeEl(), makeEl(), makeEl(), makeEl()]
-    const mgrs = ['term-1', 'term-2', 'term-3', 'term-4', 'term-5'].map(
-      (leaseId) =>
+
+    // 1. Desktop cap = 12: all 12 terminals stay warm across rapid switching; 13th evicts oldest inactive (term-1)
+    const desktopEls = Array.from({ length: 13 }, () => makeEl())
+    const desktopMgrs = desktopEls.map(
+      (_, idx) =>
         new XtermManager({
-          leaseId,
+          leaseId: `term-${idx + 1}`,
           fontSize: 13,
           active: false,
+          isMobile: () => false,
           ctors,
         }),
     )
 
     try {
-      // Mount 3 terminals and activate each in turn
-      mgrs[0]!.mount(els[0]!)
-      mgrs[0]!.setActive(true)
-      mgrs[0]!.setActive(false)
-
-      mgrs[1]!.mount(els[1]!)
-      mgrs[1]!.setActive(true)
-      mgrs[1]!.setActive(false)
-
-      mgrs[2]!.mount(els[2]!)
-      mgrs[2]!.setActive(true)
+      for (let i = 0; i < 3; i += 1) {
+        desktopMgrs[i]!.mount(desktopEls[i]!)
+        desktopMgrs[i]!.setActive(true)
+        if (i < 2) desktopMgrs[i]!.setActive(false)
+      }
 
       assert.equal(tracker.webglCreations, 3)
       assert.equal(tracker.webglDisposals, 0, '3 terminals must all stay warm without preemption')
@@ -8335,39 +8340,77 @@ describe('builtin:terminal client frontend', () => {
 
       // Rapidly cycle across the 3 terminals multiple times -> ZERO disposals, ZERO recreations
       for (let round = 0; round < 3; round += 1) {
-        mgrs[2]!.setActive(false)
-        mgrs[0]!.setActive(true)
-        mgrs[0]!.setActive(false)
-        mgrs[1]!.setActive(true)
-        mgrs[1]!.setActive(false)
-        mgrs[2]!.setActive(true)
+        desktopMgrs[2]!.setActive(false)
+        desktopMgrs[0]!.setActive(true)
+        desktopMgrs[0]!.setActive(false)
+        desktopMgrs[1]!.setActive(true)
+        desktopMgrs[1]!.setActive(false)
+        desktopMgrs[2]!.setActive(true)
       }
       assert.equal(tracker.webglCreations, 3, 'rapid 3-terminal switching must never recreate WebGL')
       assert.equal(tracker.webglDisposals, 0, 'rapid 3-terminal switching must never dispose WebGL')
-      assert.equal(mgrs[0]!.hasWebgl, true)
-      assert.equal(mgrs[1]!.hasWebgl, true)
-      assert.equal(mgrs[2]!.hasWebgl, true)
+      assert.equal(desktopMgrs[0]!.hasWebgl, true)
+      assert.equal(desktopMgrs[1]!.hasWebgl, true)
+      assert.equal(desktopMgrs[2]!.hasWebgl, true)
       assert.equal(getActiveWebglLeaseOwner(), 'term-3')
 
-      // 4th terminal still fits in pool (cap = 4); 5th terminal evicts oldest inactive (term-1)
-      mgrs[2]!.setActive(false)
-      mgrs[3]!.mount(els[3]!)
-      mgrs[3]!.setActive(true)
-      assert.equal(tracker.webglDisposals, 0)
-      assert.equal(tracker.webglCreations, 4)
+      // Mount up to 12 desktop terminals -> ZERO evictions
+      desktopMgrs[2]!.setActive(false)
+      for (let i = 3; i < 12; i += 1) {
+        desktopMgrs[i]!.mount(desktopEls[i]!)
+        desktopMgrs[i]!.setActive(true)
+        desktopMgrs[i]!.setActive(false)
+      }
+      assert.equal(tracker.webglCreations, 12)
+      assert.equal(tracker.webglDisposals, 0, '12 desktop terminals must all fit inside desktop WebGL cap')
 
-      mgrs[3]!.setActive(false)
-      mgrs[4]!.mount(els[4]!)
-      mgrs[4]!.setActive(true)
-      assert.equal(tracker.webglDisposals, 1, '5th terminal must evict oldest inactive WebGL lease')
-      assert.equal(mgrs[0]!.hasWebgl, false, 'oldest inactive term-1 evicted first')
-      assert.equal(mgrs[1]!.hasWebgl, true)
-      assert.equal(mgrs[2]!.hasWebgl, true)
-      assert.equal(mgrs[3]!.hasWebgl, true)
-      assert.equal(mgrs[4]!.hasWebgl, true)
+      // 13th desktop terminal evicts oldest inactive (term-1)
+      desktopMgrs[12]!.mount(desktopEls[12]!)
+      desktopMgrs[12]!.setActive(true)
+      assert.equal(tracker.webglDisposals, 1, '13th desktop terminal must evict oldest inactive WebGL lease')
+      assert.equal(desktopMgrs[0]!.hasWebgl, false, 'oldest inactive term-1 evicted first')
+      for (let i = 1; i < 13; i += 1) {
+        assert.equal(desktopMgrs[i]!.hasWebgl, true)
+      }
     } finally {
-      for (const m of mgrs) m.dispose()
-      for (const e of els) e.remove()
+      for (const m of desktopMgrs) m.dispose()
+      for (const e of desktopEls) e.remove()
+      resetWebglLeaseRegistryForTest()
+    }
+
+    // 2. Mobile cap = 6: all 6 terminals stay warm; 7th evicts oldest inactive (mob-1)
+    const { ctors: mobileCtors, tracker: mobileTracker } = createFakeXtermCtors()
+    const mobileEls = Array.from({ length: 7 }, () => makeEl())
+    const mobileMgrs = mobileEls.map(
+      (_, idx) =>
+        new XtermManager({
+          leaseId: `mob-${idx + 1}`,
+          fontSize: 13,
+          active: false,
+          isMobile: () => true,
+          ctors: mobileCtors,
+        }),
+    )
+
+    try {
+      for (let i = 0; i < 6; i += 1) {
+        mobileMgrs[i]!.mount(mobileEls[i]!)
+        mobileMgrs[i]!.setActive(true)
+        mobileMgrs[i]!.setActive(false)
+      }
+      assert.equal(mobileTracker.webglCreations, 6)
+      assert.equal(mobileTracker.webglDisposals, 0, '6 mobile terminals must all stay warm without eviction')
+
+      mobileMgrs[6]!.mount(mobileEls[6]!)
+      mobileMgrs[6]!.setActive(true)
+      assert.equal(mobileTracker.webglDisposals, 1, '7th mobile terminal must evict oldest inactive WebGL lease')
+      assert.equal(mobileMgrs[0]!.hasWebgl, false, 'oldest inactive mob-1 evicted first')
+      for (let i = 1; i < 7; i += 1) {
+        assert.equal(mobileMgrs[i]!.hasWebgl, true)
+      }
+    } finally {
+      for (const m of mobileMgrs) m.dispose()
+      for (const e of mobileEls) e.remove()
       resetWebglLeaseRegistryForTest()
     }
   })

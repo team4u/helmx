@@ -1,9 +1,10 @@
 /**
  * xterm.js lifecycle manager for `builtin:terminal`:
- * - Module-scoped bounded LRU WebGL lease pool (default cap `DEFAULT_MAX_WEBGL_LEASES = 4`)
- *   with `preserveDrawingBuffer: true`: switching continuously across 3–4 terminals or non-terminal
- *   views keeps every WebGL context and its backbuffer warm with ZERO rebuild or blank-frame flicker;
- *   overflow beyond the cap evicts the least-recently-used inactive terminal cleanly;
+ * - Module-scoped bounded LRU WebGL lease pool (adaptive max safe caps: `DEFAULT_DESKTOP_MAX_WEBGL_LEASES = 12`
+ *   on desktop, `DEFAULT_MOBILE_MAX_WEBGL_LEASES = 6` on mobile) with `preserveDrawingBuffer: true`:
+ *   switching continuously across terminals or non-terminal views keeps WebGL contexts and their
+ *   backbuffers warm with ZERO rebuild or blank-frame flicker; overflow beyond the cap evicts the
+ *   least-recently-used inactive terminal cleanly;
  * - Dual curated terminal themes (`TERMINAL_LIGHT_THEME` Helmx Quiet Paper on `#f4f4f6` aligned with
  *   Markdown/code OKHSL desaturated inks and gentle `minimumContrastRatio: 2.5`, and `TERMINAL_DARK_THEME`
  *   Dracula-family on `#1e1e1e` with `1`) with deterministic ANSI micro-offsets and public
@@ -84,12 +85,13 @@ export function stripTerminalQueryResponses(data: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Bounded LRU WebGL lease pool (keeps up to 4 concurrent terminals warm in
-// WebGL to prevent blank-frame rebuild flicker when switching across tabs
-// while staying safely below browser WebGL context limits on mobile & desktop)
+// Bounded LRU WebGL lease pool (adaptive max safe caps: 12 on desktop vs 6 on
+// mobile, keeping concurrent terminals warm in WebGL to eliminate tab-switch
+// rebuild flicker while staying safely below Chromium/Safari 16 & iOS 8 limits)
 // ---------------------------------------------------------------------------
 
-export const DEFAULT_MAX_WEBGL_LEASES = 4
+export const DEFAULT_DESKTOP_MAX_WEBGL_LEASES = 12
+export const DEFAULT_MOBILE_MAX_WEBGL_LEASES = 6
 
 interface WebglLeaseEntry {
   ownerId: string
@@ -97,15 +99,20 @@ interface WebglLeaseEntry {
   isActive: () => boolean
 }
 
-let maxWebglLeases = DEFAULT_MAX_WEBGL_LEASES
+let maxWebglLeasesOverride: number | null = null
 const webglLeases = new Map<string, WebglLeaseEntry>()
 
-export function getMaxWebglLeases(): number {
-  return maxWebglLeases
+export function resolveMaxWebglLeases(isMobile = isMobileViewport()): number {
+  return isMobile ? DEFAULT_MOBILE_MAX_WEBGL_LEASES : DEFAULT_DESKTOP_MAX_WEBGL_LEASES
 }
 
-export function setMaxWebglLeasesForTest(limit: number): void {
-  maxWebglLeases = Math.max(1, Math.floor(limit))
+export function getMaxWebglLeases(isMobile?: boolean): number {
+  if (maxWebglLeasesOverride !== null) return maxWebglLeasesOverride
+  return resolveMaxWebglLeases(isMobile)
+}
+
+export function setMaxWebglLeasesForTest(limit: number | null): void {
+  maxWebglLeasesOverride = limit === null ? null : Math.max(1, Math.floor(limit))
 }
 
 export function getWebglLeaseOwners(): string[] {
@@ -124,7 +131,9 @@ export function acquireWebglLease(
   ownerId: string,
   releaseSelf: () => void,
   isActive: () => boolean = () => true,
+  maxLeases: number = getMaxWebglLeases(),
 ): void {
+  const cap = Math.max(1, Math.floor(maxLeases))
   const existing = webglLeases.get(ownerId)
   if (existing !== undefined) {
     // Refresh recency in O(1) without disposing or recreating WebGL.
@@ -132,7 +141,7 @@ export function acquireWebglLease(
     webglLeases.set(ownerId, { ownerId, releaseSelf, isActive })
     return
   }
-  while (webglLeases.size >= maxWebglLeases) {
+  while (webglLeases.size >= cap) {
     // Prefer evicting the oldest inactive terminal; fall back to oldest overall if all are active.
     let victim: WebglLeaseEntry | undefined
     for (const entry of webglLeases.values()) {
@@ -161,7 +170,7 @@ export function resetWebglLeaseRegistryForTest(): void {
     entry.releaseSelf()
   }
   webglLeases.clear()
-  maxWebglLeases = DEFAULT_MAX_WEBGL_LEASES
+  maxWebglLeasesOverride = null
 }
 
 // ---------------------------------------------------------------------------
@@ -1842,6 +1851,7 @@ export class XtermManager {
   private tryAttachWebgl(): void {
     if (this.disposed || !this.active || !this.container) return
     const isActiveLease = (): boolean => this.active && !this.disposed
+    const maxLeases = getMaxWebglLeases(this.isMobileFn())
     if (this.webglAddon !== null) {
       acquireWebglLease(
         this.leaseId,
@@ -1849,6 +1859,7 @@ export class XtermManager {
           this.detachWebglInternal()
         },
         isActiveLease,
+        maxLeases,
       )
       return
     }
@@ -1858,6 +1869,7 @@ export class XtermManager {
         this.detachWebglInternal()
       },
       isActiveLease,
+      maxLeases,
     )
     try {
       // Enable `preserveDrawingBuffer` so WebGL canvases retain their last rendered frame across
