@@ -3,38 +3,22 @@ import type { WorktreeInspectResult } from '../contracts.js'
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG,
   assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, isStateSeqConflictError, normalizeThinkingLevel, setConversationTags, snapshotMemberTiming, swarmError,
-  type BoardViewDoc, type CollabGroupRecord, type CollabGroupStatus, type GroupMemberState, type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo,
+  type BoardViewDoc, type CollabGroupRecord, type GroupMemberState, type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo,
 } from './contracts.js'
+import type {
+  CloseGroupInput,
+  CreateGroupInput,
+  DispatchWorkerResult,
+  ListGroupSummary,
+  ListGroupsInput,
+  UpdateGroupInput,
+} from './action-schemas.js'
 import {
   checkMemberWorktree, inspectManagedWorktree, isIgnorableWorktreeError, settleMemberWorktree, toRetainedWorktreeInfo,
   type CheckedMemberWorktree,
 } from './worktree-bridge.js'
 
-export interface DispatchWorkerResult {
-  workerConversationId: number
-  groupId: string
-  name: string
-  worktreeId?: string
-  postSeq: number
-  activeWorkerCount: number
-  maxWorkersPerGroup: number
-  remainingWorkerSlots: number
-}
-
-export interface ListGroupSummary {
-  groupId: string
-  title: string
-  objective?: string
-  status: CollabGroupStatus
-  coordinatorConversationId: number
-  headSeq: number
-  memberCount: number
-  activeMemberCount: number
-  activeWorkingMembers: string[]
-  retainedWorktreeCount: number
-  createdAt: number
-  closedAt?: number
-}
+export type { DispatchWorkerResult, ListGroupSummary }
 
 export interface SwarmDispatchGuard {
   isClosing(groupId: string): boolean
@@ -576,7 +560,7 @@ export function createGroupHandlers(
   const { enqueueDispatch, groups } = coordinator
 
   const createGroup = async (
-    input: { title: string; objective?: string; conversationId?: number },
+    input: CreateGroupInput,
     contextConvId: number | undefined,
     idempotencyKey?: string,
   ): Promise<{ groupId: string; group: BoardViewDoc['group']; maxWorkersPerGroup: number }> => {
@@ -594,7 +578,7 @@ export function createGroupHandlers(
   }
 
   const updateGroup = async (
-    input: { groupId?: string; title?: string; objective?: string },
+    input: UpdateGroupInput,
     conversationId: number | undefined,
   ): Promise<{ groupId: string; group: BoardViewDoc['group']; maxWorkersPerGroup: number }> => {
     const group = resolveCoordinatorGroup(groups, input.groupId, conversationId, true)
@@ -616,7 +600,7 @@ export function createGroupHandlers(
   }
 
   const closeGroup = async (
-    input: { groupId?: string; keepWorktree?: boolean; abortRunning?: boolean; force?: boolean; allowUnverifiedUsage?: boolean; summary?: string },
+    input: CloseGroupInput,
     conversationId: number | undefined,
     signal?: AbortSignal,
   ): Promise<{ closed: true; groupId: string; retainedWorktrees: RetainedWorktreeInfo[]; uncleanedWorktrees?: UncleanedWorktreeInfo[] }> => {
@@ -665,7 +649,7 @@ export function createGroupHandlers(
   }
 
   const listGroups = (
-    input: { status?: CollabGroupStatus; coordinatorConversationId?: number } = {},
+    input: ListGroupsInput = {},
   ): { groups: ListGroupSummary[] } => {
     if (input.status !== undefined && input.status !== 'active' && input.status !== 'closed') {
       throw new HelmxError('validation_error', `status 必须是 'active' 或 'closed'（收到：${String(input.status)}）`, 400, {

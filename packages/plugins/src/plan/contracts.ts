@@ -3,10 +3,11 @@
  */
 import {
   isJsonObject,
+  s,
   type ConversationScope,
   type ConversationSummary,
-  type JsonSchema,
-} from '@helmx/protocol'
+  type Infer,
+} from '@helmx/protocol/browser'
 import type { PluginClientAssets } from '../asset-paths.js'
 import {
   asConversationEntryEvent,
@@ -59,32 +60,68 @@ export const PLAN_MODE_TOOL_WHITELIST: ReadonlySet<string> = new Set([
   PLAN_TOOL_PROPOSE,
 ])
 
-export type PlanMode = 'normal' | 'planning'
+export const PLAN_MODES = ['normal', 'planning'] as const
+export type PlanMode = (typeof PLAN_MODES)[number]
 
-export interface PlanDraftSummary {
-  title: string
-  markdown: string
-  version: number
-  updatedAt: number
-}
+export const PLAN_PROPOSE_OUTCOMES = [
+  'approved',
+  'approved_handoff',
+  'revised',
+  'cancelled',
+  'superseded',
+  'error',
+] as const
+export type PlanProposeOutcome = (typeof PLAN_PROPOSE_OUTCOMES)[number]
 
-export interface PlanApprovedInfo {
-  title: string
-  version: number
-  artifactId: string
-  artifactName: string
-  approvedAt: number
-  handoffUsed: boolean
-  executionModel?: string
-}
+export const PLAN_SAVE_META_SCHEMA = s.object({
+  kind: s.enum(['save'] as const),
+  title: s.string({ minLength: 1, maxLength: PLAN_TITLE_MAX_CHARS }),
+  version: s.integer({ minimum: 1 }),
+  lineCount: s.integer({ minimum: 0 }),
+  charCount: s.integer({ minimum: 0 }),
+})
 
-export interface PlanSessionView {
-  mode: PlanMode
-  awaitingApproval: boolean
-  draft?: PlanDraftSummary
-  previousDraft?: PlanDraftSummary
-  approved?: PlanApprovedInfo
-}
+export const PLAN_PROPOSE_META_SCHEMA = s.object({
+  kind: s.enum(['propose'] as const),
+  title: s.string({ minLength: 1, maxLength: PLAN_TITLE_MAX_CHARS }),
+  version: s.integer({ minimum: 1 }),
+  outcome: s.enum(PLAN_PROPOSE_OUTCOMES),
+  artifactId: s.optional(s.string({ minLength: 1 })),
+  artifactName: s.optional(s.string({ minLength: 1 })),
+  executionModel: s.optional(s.string({ minLength: 1 })),
+})
+
+export const PLAN_TOOL_META_SCHEMA = s.union([PLAN_SAVE_META_SCHEMA, PLAN_PROPOSE_META_SCHEMA] as const)
+
+const PLAN_DRAFT_SCHEMA = s.object({
+  title: s.string(),
+  markdown: s.string(),
+  version: s.integer({ minimum: 1 }),
+  updatedAt: s.number(),
+})
+
+const PLAN_APPROVED_SCHEMA = s.object({
+  title: s.string(),
+  version: s.integer({ minimum: 1 }),
+  artifactId: s.string(),
+  artifactName: s.string(),
+  approvedAt: s.number(),
+  handoffUsed: s.boolean(),
+  executionModel: s.optional(s.string()),
+})
+
+export const PLAN_SESSION_VIEW_SCHEMA = s.object({
+  mode: s.enum(PLAN_MODES),
+  awaitingApproval: s.boolean(),
+  draft: s.optional(PLAN_DRAFT_SCHEMA),
+  previousDraft: s.optional(PLAN_DRAFT_SCHEMA),
+  approved: s.optional(PLAN_APPROVED_SCHEMA),
+})
+
+export type PlanDraftSummary = Infer<typeof PLAN_DRAFT_SCHEMA>
+export type PlanApprovedInfo = Infer<typeof PLAN_APPROVED_SCHEMA>
+export type PlanSessionView = Infer<typeof PLAN_SESSION_VIEW_SCHEMA>
+export type PlanToolPresentationMeta = Infer<typeof PLAN_TOOL_META_SCHEMA>
 
 export interface PlanBadgeEntry {
   count: number
@@ -95,26 +132,6 @@ export interface PlanBadgeEntry {
 export interface PlanBadgesDoc {
   byConversation: Record<string, PlanBadgeEntry>
 }
-
-export type PlanProposeOutcome =
-  | 'approved'
-  | 'approved_handoff'
-  | 'revised'
-  | 'cancelled'
-  | 'superseded'
-  | 'error'
-
-export type PlanToolPresentationMeta =
-  | { kind: 'save'; title: string; version: number; lineCount: number; charCount: number }
-  | {
-      kind: 'propose'
-      title: string
-      version: number
-      outcome: PlanProposeOutcome
-      artifactId?: string
-      artifactName?: string
-      executionModel?: string
-    }
 
 export interface PlanPluginConfig {
   executionModel?: string
@@ -132,81 +149,6 @@ export interface PlanConversationRecord {
   previousDraft?: PlanDraftSummary
   lastProposedVersion?: number
   approved?: PlanApprovedInfo
-}
-
-export const PLAN_SAVE_META_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    kind: { type: 'string', enum: ['save'] },
-    title: { type: 'string', minLength: 1, maxLength: PLAN_TITLE_MAX_CHARS },
-    version: { type: 'integer', minimum: 1 },
-    lineCount: { type: 'integer', minimum: 0 },
-    charCount: { type: 'integer', minimum: 0 },
-  },
-  required: ['kind', 'title', 'version', 'lineCount', 'charCount'],
-  additionalProperties: false,
-}
-
-export const PLAN_PROPOSE_META_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    kind: { type: 'string', enum: ['propose'] },
-    title: { type: 'string', minLength: 1, maxLength: PLAN_TITLE_MAX_CHARS },
-    version: { type: 'integer', minimum: 1 },
-    outcome: {
-      type: 'string',
-      enum: ['approved', 'approved_handoff', 'revised', 'cancelled', 'superseded', 'error'],
-    },
-    artifactId: { type: 'string', minLength: 1 },
-    artifactName: { type: 'string', minLength: 1 },
-    executionModel: { type: 'string', minLength: 1 },
-  },
-  required: ['kind', 'title', 'version', 'outcome'],
-  additionalProperties: false,
-}
-
-export const PLAN_TOOL_META_SCHEMA: JsonSchema = {
-  anyOf: [PLAN_SAVE_META_SCHEMA, PLAN_PROPOSE_META_SCHEMA],
-}
-
-const PLAN_DRAFT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    title: { type: 'string' },
-    markdown: { type: 'string' },
-    version: { type: 'integer', minimum: 1 },
-    updatedAt: { type: 'number' },
-  },
-  required: ['title', 'markdown', 'version', 'updatedAt'],
-  additionalProperties: false,
-}
-
-const PLAN_APPROVED_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    title: { type: 'string' },
-    version: { type: 'integer', minimum: 1 },
-    artifactId: { type: 'string' },
-    artifactName: { type: 'string' },
-    approvedAt: { type: 'number' },
-    handoffUsed: { type: 'boolean' },
-    executionModel: { type: 'string' },
-  },
-  required: ['title', 'version', 'artifactId', 'artifactName', 'approvedAt', 'handoffUsed'],
-  additionalProperties: false,
-}
-
-export const PLAN_SESSION_VIEW_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    mode: { type: 'string', enum: ['normal', 'planning'] },
-    awaitingApproval: { type: 'boolean' },
-    draft: PLAN_DRAFT_SCHEMA,
-    previousDraft: PLAN_DRAFT_SCHEMA,
-    approved: PLAN_APPROVED_SCHEMA,
-  },
-  required: ['mode', 'awaitingApproval'],
-  additionalProperties: false,
 }
 
 const PLAN_SLASH_RE = /^\/plan(?:\s+([\s\S]*))?$/

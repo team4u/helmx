@@ -211,7 +211,7 @@ export function parseReceiptRecord(raw: unknown): ContextReceiptRecord | null {
     baselineStatus: baselineStatus as ContextReceiptBaselineStatus,
     prefixChanged: raw['prefixChanged'],
     ...(resetReason !== undefined ? { resetReason } : {}),
-    changedReasons: raw['changedReasons'] as ReadonlyArray<ContextReceiptChangeReason>,
+    changedReasons: raw['changedReasons'] as ContextReceiptChangeReason[],
     removedSectionIds: raw['removedSectionIds'],
     addedToolNames: raw['addedToolNames'],
     removedToolNames: raw['removedToolNames'],
