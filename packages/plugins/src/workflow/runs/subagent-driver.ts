@@ -22,12 +22,12 @@ import {
   type WorkflowRunRequest,
   type WorkflowRunSummary,
 } from '../../contracts.js'
+import { applyTerminalResumability, classifyRunFailureCode, inspectRunResumability } from './recovery.js'
 import {
   assertResumeConversationMatch,
   writeRedactedStderr,
   type RunCoordinatorCore,
-} from './active-runs.js'
-import { applyTerminalResumability, classifyRunFailureCode, inspectRunResumability } from './resumability.js'
+} from './run-coordinator.js'
 import { childIdsOfHeader, formatResultPreview, newRunId } from './run-repository.js'
 import {
   abortChildConversation,

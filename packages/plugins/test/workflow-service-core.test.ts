@@ -1836,3 +1836,33 @@ test('Plugins P1：createWorkflowEngineHost abortConversationGuarded 在 state_s
   )
   assert.equal(alwaysConflictCalls, 2)
 })
+
+test('SP-6b: consolidated workflow dsl/runs barrels preserve every public export and dispatch-guidelines linkage', async () => {
+  const dsl = await import('../src/workflow/dsl/index.js')
+  const runs = await import('../src/workflow/runs/index.js')
+  const { DIRECT_WORK_GUIDELINE, BACKGROUND_DELEGATION_GUIDELINE } = await import('../src/dispatch-guidelines.js')
+  for (const sym of [
+    'runWorkflow',
+    'Semaphore',
+    'settleInflightNodes',
+    'JournalWriter',
+    'JournalReplay',
+    'readJournal',
+    'extractMeta',
+    'buildWorkerSource',
+    'assertBoundarySafe',
+  ] as const) {
+    assert.ok(sym in dsl, `workflow/dsl/index.ts missing export: ${sym}`)
+  }
+  for (const sym of [
+    'WorkflowService',
+    'RunRepository',
+    'createWorkflowEngineHost',
+    'resolveWorkflowScriptSource',
+    'abortChildConversation',
+  ] as const) {
+    assert.ok(sym in runs, `workflow/runs/index.ts missing export: ${sym}`)
+  }
+  assert.ok(DIRECT_WORK_GUIDELINE.includes('Work directly in the current turn by default.'))
+  assert.ok(BACKGROUND_DELEGATION_GUIDELINE.includes('ownedBy="human"'))
+})

@@ -6,17 +6,17 @@ import { availableParallelism } from 'node:os'
 import { Script } from 'node:vm'
 import {
   agentTypeSyntaxError,
+  assertJsonSafe,
+  assertSchemaCompilable,
+  definePlainJsonProperty,
   ENV_EXEC_MAX_TIMEOUT_MS,
+  isPlainObject,
   isValidNodeId,
   NODE_ID_PATTERN,
+  validateOrThrow,
+  type JsonSchema,
 } from '@helmx/protocol'
 import { HARD_MAX_SUBAGENT_DEPTH } from '../../contracts.js'
-import {
-  assertBoundarySafe,
-  compileWorkflowObjectSchema,
-  WorkflowRuntimeError,
-  type SchemaCompilation,
-} from './boundary-safe.js'
 import { extractMeta, hasDefaultExport } from './meta.js'
 import type {
   CompiledSchema,
@@ -28,15 +28,7 @@ import type {
   WorkflowSpawnResult,
 } from './types.js'
 
-export {
-  assertBoundarySafe,
-  compileWorkflowObjectSchema,
-  validateWorkflowInputArgs,
-  WorkflowRuntimeError,
-  type SchemaCompilation,
-  type ValidateWorkflowInputArgsOptions,
-} from './boundary-safe.js'
-
+export const MAX_SCHEMA_BYTES = 64 * 1024
 export const MAX_SCRIPT_LENGTH = 524_288
 export const WORKFLOW_AGENT_CAP = 1000
 export const WORKFLOW_ACTION_CAP = 4096
@@ -69,7 +61,6 @@ const AGENT_OPTION_KEYS: ReadonlySet<string> = new Set([
   'gateTimeoutMs',
   'maxAttempts',
 ])
-
 const ACTION_OPTION_KEYS: ReadonlySet<string> = new Set(['idempotent', 'label', 'phase'])
 const SLEEP_OPTION_KEYS: ReadonlySet<string> = new Set(['label', 'phase'])
 const NODE_WORKFLOW_OPTION_KEYS: ReadonlySet<string> = new Set([
@@ -83,8 +74,218 @@ const NODE_WORKFLOW_OPTION_KEYS: ReadonlySet<string> = new Set([
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/
 
+export class WorkflowRuntimeError extends Error {}
+
 /** Non-fatal option error returned to the script so try/catch & parallel/pipeline can handle it. */
 export class ScriptCallOptionError extends Error {}
+
+export type SchemaCompilation =
+  | { ok: true; compiled: CompiledSchema }
+  | { ok: false; message: string }
+
+export interface ValidateWorkflowInputArgsOptions {
+  /** Whether to fill missing properties from schema `default` declarations (default: true). */
+  applyDefaults?: boolean
+}
+
+function applyObjectSchemaDefaults(
+  schemaNode: Record<string, unknown>,
+  value: Record<string, unknown>,
+  visited = new Set<object>(),
+): Record<string, unknown> {
+  const properties = schemaNode['properties']
+  if (!isPlainObject(properties) || visited.has(schemaNode)) return { ...value }
+  visited.add(schemaNode)
+  try {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value)) definePlainJsonProperty(out, k, v)
+    for (const [key, rawProp] of Object.entries(properties)) {
+      if (!isPlainObject(rawProp)) continue
+      const hasProvided = Object.hasOwn(out, key) && out[key] !== undefined
+      if (!hasProvided) {
+        if (!Object.hasOwn(rawProp, 'default') || rawProp['default'] === undefined) continue
+        const defaulted = assertJsonSafe(rawProp['default'], { path: 'default' })
+        const resolved =
+          isPlainObject(defaulted) && isPlainObject(rawProp['properties'])
+            ? applyObjectSchemaDefaults(rawProp, defaulted, visited)
+            : defaulted
+        definePlainJsonProperty(out, key, resolved)
+        continue
+      }
+      const existing = out[key]
+      if (isPlainObject(existing) && isPlainObject(rawProp['properties'])) {
+        definePlainJsonProperty(out, key, applyObjectSchemaDefaults(rawProp, existing, visited))
+      }
+    }
+    return out
+  } finally {
+    visited.delete(schemaNode)
+  }
+}
+
+function validateSchemaPropertyDefaults(
+  root: Record<string, unknown>,
+  schemaNode: Record<string, unknown>,
+  path: string,
+  visited = new Set<object>(),
+): string | undefined {
+  const properties = schemaNode['properties']
+  if (!isPlainObject(properties) || visited.has(schemaNode)) return undefined
+  visited.add(schemaNode)
+  try {
+    const rootDefs = isPlainObject(root['$defs']) ? root['$defs'] : undefined
+    const rootDefinitions = isPlainObject(root['definitions']) ? root['definitions'] : undefined
+    for (const [key, rawProp] of Object.entries(properties)) {
+      if (!isPlainObject(rawProp)) continue
+      const propPath = `${path}.properties.${key}`
+      if (isPlainObject(rawProp['properties'])) {
+        const nestedError = validateSchemaPropertyDefaults(root, rawProp, propPath, visited)
+        if (nestedError !== undefined) return nestedError
+      }
+      if (!Object.hasOwn(rawProp, 'default') || rawProp['default'] === undefined) continue
+      let defaultCandidate: unknown
+      try {
+        defaultCandidate = assertJsonSafe(rawProp['default'], { path: `${propPath}.default` })
+      } catch (error) {
+        return `${propPath}.default is not JSON-safe: ${error instanceof Error ? error.message : String(error)}`
+      }
+      if (isPlainObject(defaultCandidate) && isPlainObject(rawProp['properties'])) {
+        defaultCandidate = applyObjectSchemaDefaults(rawProp, defaultCandidate)
+      }
+      const subSchema: Record<string, unknown> = { ...rawProp }
+      if (rootDefs !== undefined && !Object.hasOwn(subSchema, '$defs')) subSchema['$defs'] = rootDefs
+      if (rootDefinitions !== undefined && !Object.hasOwn(subSchema, 'definitions')) {
+        subSchema['definitions'] = rootDefinitions
+      }
+      try {
+        validateOrThrow(subSchema as JsonSchema, defaultCandidate, 'invalid default')
+      } catch (error) {
+        const detail = error instanceof Error ? error.message.replace(/^invalid default:\s*/, '') : String(error)
+        return `${propPath}.default is invalid: ${detail}`
+      }
+    }
+    return undefined
+  } finally {
+    visited.delete(schemaNode)
+  }
+}
+
+export function compileWorkflowObjectSchema(schema: unknown, label = 'schema'): SchemaCompilation {
+  if (typeof schema !== 'object' || schema === null || Array.isArray(schema)) {
+    return { ok: false, message: `${label} must be a JSON Schema object.` }
+  }
+  const root = schema as Record<string, unknown>
+  if (root['type'] !== 'object') {
+    return {
+      ok: false,
+      message:
+        label === 'agent() opts.schema'
+          ? 'agent() opts.schema must have `type: "object"` at its root — it becomes the structured-output contract, ' +
+            'and a non-object root is not something a model can be asked to fill.'
+          : `${label} must have \`type: "object"\` at its root.`,
+    }
+  }
+  let serialized: string
+  try {
+    serialized = JSON.stringify(root)
+  } catch {
+    return { ok: false, message: `${label} must be JSON-serializable.` }
+  }
+  if (serialized.length > MAX_SCHEMA_BYTES) {
+    return {
+      ok: false,
+      message: `${label} is too large (${serialized.length} bytes; the limit is ${MAX_SCHEMA_BYTES}).`,
+    }
+  }
+  try {
+    assertSchemaCompilable(root as JsonSchema)
+  } catch (error) {
+    return {
+      ok: false,
+      message: `${label} is not a schema this runtime can validate: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    }
+  }
+  const defaultError = validateSchemaPropertyDefaults(root, root, label)
+  if (defaultError !== undefined) return { ok: false, message: defaultError }
+  return {
+    ok: true,
+    compiled: {
+      schema: root,
+      check(value: unknown): true | string {
+        try {
+          validateOrThrow(root as JsonSchema, value, 'schema mismatch')
+          return true
+        } catch (error) {
+          return error instanceof Error ? error.message.replace(/^schema mismatch:\s*/, '') : String(error)
+        }
+      },
+    },
+  }
+}
+
+export function validateWorkflowInputArgs(
+  schema: Record<string, unknown>,
+  args: unknown,
+  options?: ValidateWorkflowInputArgsOptions,
+): { ok: true; args: unknown } | { ok: false; message: string } {
+  const compiled = compileWorkflowObjectSchema(schema, 'meta.inputSchema')
+  if (!compiled.ok) return compiled
+  const rawCandidate = args === undefined ? {} : args
+  const candidate =
+    options?.applyDefaults !== false && isPlainObject(rawCandidate)
+      ? applyObjectSchemaDefaults(schema, rawCandidate)
+      : rawCandidate
+  const verdict = compiled.compiled.check(candidate)
+  if (verdict !== true) return { ok: false, message: `workflow args do not match meta.inputSchema: ${verdict}` }
+  return { ok: true, args: candidate }
+}
+
+function boundaryError(what: string, path: string): WorkflowRuntimeError {
+  return new WorkflowRuntimeError(`Cannot pass ${what} across the workflow VM boundary (at ${path}).`)
+}
+
+function walkBoundary(value: unknown, path: string, seen: Set<object>, allowRootUndefined: boolean): void {
+  if (value === null) return
+  const kind = typeof value
+  if (kind === 'string' || kind === 'boolean') return
+  if (kind === 'number') {
+    if (!Number.isFinite(value)) throw boundaryError('a non-finite number', path)
+    return
+  }
+  if (kind === 'undefined') {
+    if (allowRootUndefined) return
+    throw boundaryError('undefined', path)
+  }
+  if (kind === 'bigint') throw boundaryError('a BigInt', path)
+  if (kind === 'symbol') throw boundaryError('a symbol', path)
+  if (kind === 'function') throw boundaryError('a function', path)
+  if (kind !== 'object') throw boundaryError(`a ${kind}`, path)
+
+  const object = value as object
+  if (seen.has(object)) throw boundaryError('a circular structure', path)
+  seen.add(object)
+  if (Object.getOwnPropertySymbols(object).length > 0) throw boundaryError('an object with symbol keys', path)
+
+  if (Array.isArray(object)) {
+    for (let i = 0; i < object.length; i++) {
+      if (!Object.hasOwn(object, i)) throw boundaryError('a sparse array', `${path}[${i}]`)
+      walkBoundary(object[i], `${path}[${i}]`, seen, false)
+    }
+    seen.delete(object)
+    return
+  }
+
+  const prototype = Object.getPrototypeOf(object)
+  if (prototype !== null && prototype !== Object.prototype) throw boundaryError('a non-plain object', path)
+  for (const [key, entry] of Object.entries(object)) walkBoundary(entry, `${path}.${key}`, seen, false)
+  seen.delete(object)
+}
+
+export function assertBoundarySafe(value: unknown, path: string, allowRootUndefined = path === 'args'): void {
+  walkBoundary(value, path, new Set(), allowRootUndefined)
+}
 
 export function defaultWorkflowConcurrency(cpuCount = availableParallelism()): number {
   return Math.max(2, Math.min(32, cpuCount * 2))
@@ -97,12 +298,10 @@ export function canonicalJsonStringify(value: unknown): string {
     return `[${value.map((item) => (item === undefined ? 'null' : canonicalJsonStringify(item))).join(',')}]`
   }
   const obj = value as Record<string, unknown>
-  const keys = Object.keys(obj).sort()
   const parts: string[] = []
-  for (const key of keys) {
+  for (const key of Object.keys(obj).sort()) {
     const item = obj[key]
-    if (item === undefined) continue
-    parts.push(`${JSON.stringify(key)}:${canonicalJsonStringify(item)}`)
+    if (item !== undefined) parts.push(`${JSON.stringify(key)}:${canonicalJsonStringify(item)}`)
   }
   return `{${parts.join(',')}}`
 }
@@ -127,17 +326,14 @@ export function normalizeWorkflowArgs(raw: unknown): unknown {
   let current = raw
   for (let i = 0; i < 2 && typeof current === 'string'; i++) {
     const trimmed = current.trim()
-    if (
+    const looksJson =
       (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
       (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
       (trimmed.startsWith('"') && trimmed.endsWith('"'))
-    ) {
-      try {
-        current = JSON.parse(trimmed)
-      } catch {
-        break
-      }
-    } else {
+    if (!looksJson) break
+    try {
+      current = JSON.parse(trimmed)
+    } catch {
       break
     }
   }
@@ -191,19 +387,12 @@ export function applySchema(result: WorkflowSpawnResult, compiled: CompiledSchem
   try {
     parsed = JSON.parse(result.text ?? '')
   } catch {
-    return {
-      ...result,
-      ok: false,
-      error: 'The agent did not return structured output: its answer was not JSON.',
-    }
+    return { ...result, ok: false, error: 'The agent did not return structured output: its answer was not JSON.' }
   }
   const verdict = compiled.check(parsed)
-  if (verdict === true) return result
-  return {
-    ...result,
-    ok: false,
-    error: `The agent's answer did not match the requested schema: ${verdict}`,
-  }
+  return verdict === true
+    ? result
+    : { ...result, ok: false, error: `The agent's answer did not match the requested schema: ${verdict}` }
 }
 
 export interface ApplyGateInput {
@@ -225,9 +414,7 @@ export async function applyGate(input: ApplyGateInput): Promise<WorkflowSpawnRes
   const { result, command, agentId, runGate, reported, gateTimeoutMs, effectiveCwd } = input
   let outcome = reported ?? result.gate
   if (outcome === undefined) {
-    if (runGate === undefined) {
-      throw new WorkflowRuntimeError('This workflow host cannot run gate commands.')
-    }
+    if (runGate === undefined) throw new WorkflowRuntimeError('This workflow host cannot run gate commands.')
     outcome = await runGate(command, {
       agentId,
       ...(effectiveCwd !== undefined ? { cwd: effectiveCwd } : {}),
@@ -276,8 +463,28 @@ function requireOptionText(value: unknown, what: string): string {
 }
 
 function optionalOptionText(value: unknown, what: string): string | undefined {
-  if (value === undefined || value === null) return undefined
-  return requireOptionText(value, what)
+  return value === undefined || value === null ? undefined : requireOptionText(value, what)
+}
+
+function optionalIntInRange(value: unknown, min: number, max: number, message: string): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    throw new ScriptCallOptionError(message)
+  }
+  return value
+}
+
+function optionalBoolOption(value: unknown, message: string): boolean | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'boolean') throw new ScriptCallOptionError(message)
+  return value
+}
+
+function assertObjectRecord(value: unknown, message: string): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new ScriptCallOptionError(message)
+  }
+  return value as Record<string, unknown>
 }
 
 /** Single-source option validation for `agent()`, `agent.withMeta()`, and `goal()`. */
@@ -286,13 +493,10 @@ export function validateAgentCallOptions(
   rawOpts: unknown,
   goalMode = false,
 ): ValidatedAgentCall {
-  let promptSource: unknown = rawPrompt
+  let promptSource: string
   let optsObj: Record<string, unknown>
   if (goalMode) {
-    if (rawOpts === undefined || rawOpts === null || typeof rawOpts !== 'object' || Array.isArray(rawOpts)) {
-      throw new ScriptCallOptionError('goal(spec) expects an options object.')
-    }
-    const spec = rawOpts as Record<string, unknown>
+    const spec = assertObjectRecord(rawOpts, 'goal(spec) expects an options object.')
     for (const key of Object.keys(spec)) {
       if (key === 'objective' || AGENT_OPTION_KEYS.has(key)) continue
       throw new ScriptCallOptionError(
@@ -307,13 +511,10 @@ export function validateAgentCallOptions(
     if (optsObj['maxAttempts'] === undefined) optsObj['maxAttempts'] = 3
   } else {
     promptSource = requireOptionText(rawPrompt, 'agent(prompt)')
-    if (rawOpts === undefined || rawOpts === null) {
-      optsObj = {}
-    } else if (typeof rawOpts !== 'object' || Array.isArray(rawOpts)) {
-      throw new ScriptCallOptionError('agent(prompt, opts) expects opts to be an object.')
-    } else {
-      optsObj = rawOpts as Record<string, unknown>
-    }
+    optsObj =
+      rawOpts === undefined || rawOpts === null
+        ? {}
+        : assertObjectRecord(rawOpts, 'agent(prompt, opts) expects opts to be an object.')
     for (const key of Object.keys(optsObj)) {
       if (!AGENT_OPTION_KEYS.has(key)) {
         throw new ScriptCallOptionError(
@@ -329,9 +530,7 @@ export function validateAgentCallOptions(
   const agentType = optionalOptionText(optsObj['agentType'], 'agent() opts.agentType')
   if (agentType !== undefined) {
     const agentTypeErr = agentTypeSyntaxError(agentType)
-    if (agentTypeErr !== undefined) {
-      throw new ScriptCallOptionError(`agent() opts.agentType: ${agentTypeErr}`)
-    }
+    if (agentTypeErr !== undefined) throw new ScriptCallOptionError(`agent() opts.agentType: ${agentTypeErr}`)
   }
   const isolationRaw = optionalOptionText(optsObj['isolation'], 'agent() opts.isolation')
   if (isolationRaw !== undefined && isolationRaw !== 'worktree') {
@@ -347,11 +546,8 @@ export function validateAgentCallOptions(
 
   let schema: Record<string, unknown> | undefined
   if (optsObj['schema'] !== undefined) {
-    if (typeof optsObj['schema'] !== 'object' || optsObj['schema'] === null || Array.isArray(optsObj['schema'])) {
-      throw new ScriptCallOptionError('agent() opts.schema must be a JSON Schema object.')
-    }
-    assertBoundarySafe(optsObj['schema'], 'agent() opts.schema')
-    schema = optsObj['schema'] as Record<string, unknown>
+    schema = assertObjectRecord(optsObj['schema'], 'agent() opts.schema must be a JSON Schema object.')
+    assertBoundarySafe(schema, 'agent() opts.schema')
   }
 
   let attachments: string[] | undefined
@@ -362,55 +558,43 @@ export function validateAgentCallOptions(
     attachments = optsObj['attachments']
   }
 
-  const maxSubagentDepth = optsObj['maxSubagentDepth']
-  if (
-    maxSubagentDepth !== undefined &&
-    (typeof maxSubagentDepth !== 'number' ||
-      !Number.isInteger(maxSubagentDepth) ||
-      maxSubagentDepth < 1 ||
-      maxSubagentDepth > HARD_MAX_SUBAGENT_DEPTH)
-  ) {
-    throw new ScriptCallOptionError(`agent() opts.maxSubagentDepth must be an integer between 1 and ${HARD_MAX_SUBAGENT_DEPTH}.`)
-  }
-
+  const maxSubagentDepth = optionalIntInRange(
+    optsObj['maxSubagentDepth'],
+    1,
+    HARD_MAX_SUBAGENT_DEPTH,
+    `agent() opts.maxSubagentDepth must be an integer between 1 and ${HARD_MAX_SUBAGENT_DEPTH}.`,
+  )
   const nodeId = optionalOptionText(optsObj['nodeId'], 'agent() opts.nodeId')
   if (nodeId !== undefined && !isValidNodeId(nodeId)) {
     throw new ScriptCallOptionError(`agent() opts.nodeId must match ${NODE_ID_PATTERN}.`)
   }
   const cwd = optionalOptionText(optsObj['cwd'], 'agent() opts.cwd')
-
-  const timeoutMs = optsObj['timeoutMs']
-  if (
-    timeoutMs !== undefined &&
-    (typeof timeoutMs !== 'number' || !Number.isInteger(timeoutMs) || timeoutMs < 1_000 || timeoutMs > 3_600_000)
-  ) {
-    throw new ScriptCallOptionError('agent() opts.timeoutMs must be an integer between 1000 and 3600000 (milliseconds).')
-  }
-  const gateTimeoutMs = optsObj['gateTimeoutMs']
-  if (
-    gateTimeoutMs !== undefined &&
-    (typeof gateTimeoutMs !== 'number' ||
-      !Number.isInteger(gateTimeoutMs) ||
-      gateTimeoutMs < 1_000 ||
-      gateTimeoutMs > ENV_EXEC_MAX_TIMEOUT_MS)
-  ) {
+  const timeoutMs = optionalIntInRange(
+    optsObj['timeoutMs'],
+    1_000,
+    3_600_000,
+    'agent() opts.timeoutMs must be an integer between 1000 and 3600000 (milliseconds).',
+  )
+  const gateTimeoutMs = optionalIntInRange(
+    optsObj['gateTimeoutMs'],
+    1_000,
+    ENV_EXEC_MAX_TIMEOUT_MS,
+    `agent() opts.gateTimeoutMs must be an integer between 1000 and ${ENV_EXEC_MAX_TIMEOUT_MS} (milliseconds).`,
+  )
+  if (gateTimeoutMs !== undefined && gate === undefined) {
     throw new ScriptCallOptionError(
-      `agent() opts.gateTimeoutMs must be an integer between 1000 and ${ENV_EXEC_MAX_TIMEOUT_MS} (milliseconds).`,
+      'agent() opts.gateTimeoutMs requires opts.gate: it bounds how long the gate command may run.',
     )
   }
-  if (gateTimeoutMs !== undefined && gate === undefined) {
-    throw new ScriptCallOptionError('agent() opts.gateTimeoutMs requires opts.gate: it bounds how long the gate command may run.')
-  }
-  const maxAttempts = optsObj['maxAttempts']
-  if (
-    maxAttempts !== undefined &&
-    (typeof maxAttempts !== 'number' || !Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > MAX_AGENT_ATTEMPTS)
-  ) {
-    throw new ScriptCallOptionError(`agent() opts.maxAttempts must be an integer between 1 and ${MAX_AGENT_ATTEMPTS}.`)
-  }
+  const maxAttempts = optionalIntInRange(
+    optsObj['maxAttempts'],
+    1,
+    MAX_AGENT_ATTEMPTS,
+    `agent() opts.maxAttempts must be an integer between 1 and ${MAX_AGENT_ATTEMPTS}.`,
+  )
 
   if (resume !== undefined) {
-    const conflicts: Array<[string, unknown, string]> = [
+    const conflicts: ReadonlyArray<readonly [string, unknown, string]> = [
       ['agentType', agentType, 'a resumed agent keeps the agent type it was started with.'],
       ['model', model, 'a resumed agent keeps the model it was started with.'],
       ['isolation', isolation, 'a resumed agent keeps the working tree it was started in.'],
@@ -426,7 +610,7 @@ export function validateAgentCallOptions(
   }
 
   return {
-    prompt: promptSource as string,
+    prompt: promptSource,
     ...(label !== undefined ? { label } : {}),
     ...(phase !== undefined ? { phase } : {}),
     ...(model !== undefined ? { model } : {}),
@@ -460,38 +644,32 @@ export function validateActionCallOptions(
   rawOpts: unknown,
 ): ValidatedActionCall {
   const actionId = requireOptionText(rawActionId, 'action(actionId, input, opts)')
-  const input = rawInput === undefined ? {} : rawInput
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
-    throw new ScriptCallOptionError('action(actionId, input, opts) expects input to be a JSON object.')
-  }
+  const input = assertObjectRecord(
+    rawInput === undefined ? {} : rawInput,
+    'action(actionId, input, opts) expects input to be a JSON object.',
+  )
   assertBoundarySafe(input, `action('${actionId}') input`)
 
   let idempotent: boolean | undefined
   let label: string | undefined
   let phase: string | undefined
   if (rawOpts !== undefined) {
-    if (typeof rawOpts !== 'object' || rawOpts === null || Array.isArray(rawOpts)) {
-      throw new ScriptCallOptionError('action(actionId, input, opts) expects opts to be an object.')
-    }
-    const opts = rawOpts as Record<string, unknown>
+    const opts = assertObjectRecord(rawOpts, 'action(actionId, input, opts) expects opts to be an object.')
     for (const k of Object.keys(opts)) {
       if (!ACTION_OPTION_KEYS.has(k)) {
-        throw new ScriptCallOptionError(`action() unknown option '${k}'. Allowed: ${[...ACTION_OPTION_KEYS].join(', ')}.`)
+        throw new ScriptCallOptionError(
+          `action() unknown option '${k}'. Allowed: ${[...ACTION_OPTION_KEYS].join(', ')}.`,
+        )
       }
     }
-    if (opts['idempotent'] !== undefined) {
-      if (typeof opts['idempotent'] !== 'boolean') {
-        throw new ScriptCallOptionError('action() opts.idempotent must be a boolean.')
-      }
-      idempotent = opts['idempotent']
-    }
+    idempotent = optionalBoolOption(opts['idempotent'], 'action() opts.idempotent must be a boolean.')
     if (opts['label'] !== undefined) label = requireOptionText(opts['label'], 'action() opts.label')
     if (opts['phase'] !== undefined) phase = requireOptionText(opts['phase'], 'action() opts.phase')
   }
 
   return {
     actionId,
-    input: input as Record<string, unknown>,
+    input,
     ...(idempotent !== undefined ? { idempotent } : {}),
     ...(label !== undefined ? { label } : {}),
     ...(phase !== undefined ? { phase } : {}),
@@ -505,16 +683,19 @@ export interface ValidatedSleepCall {
 }
 
 export function validateSleepCallOptions(rawMs: unknown, rawOpts: unknown): ValidatedSleepCall {
-  if (typeof rawMs !== 'number' || !Number.isInteger(rawMs) || rawMs < 0 || rawMs > MAX_WORKFLOW_SLEEP_MS) {
+  const ms = optionalIntInRange(
+    rawMs,
+    0,
+    MAX_WORKFLOW_SLEEP_MS,
+    `sleep(ms) requires an integer between 0 and ${MAX_WORKFLOW_SLEEP_MS}.`,
+  )
+  if (ms === undefined) {
     throw new ScriptCallOptionError(`sleep(ms) requires an integer between 0 and ${MAX_WORKFLOW_SLEEP_MS}.`)
   }
   let label: string | undefined
   let phase: string | undefined
   if (rawOpts !== undefined) {
-    if (typeof rawOpts !== 'object' || rawOpts === null || Array.isArray(rawOpts)) {
-      throw new ScriptCallOptionError('sleep() opts must be an object.')
-    }
-    const opts = rawOpts as Record<string, unknown>
+    const opts = assertObjectRecord(rawOpts, 'sleep() opts must be an object.')
     for (const key of Object.keys(opts)) {
       if (!SLEEP_OPTION_KEYS.has(key)) {
         throw new ScriptCallOptionError(`sleep() opts contains unknown key '${key}' (allowed: label, phase).`)
@@ -523,11 +704,7 @@ export function validateSleepCallOptions(rawMs: unknown, rawOpts: unknown): Vali
     if (opts['label'] !== undefined) label = requireOptionText(opts['label'], 'sleep() opts.label')
     if (opts['phase'] !== undefined) phase = requireOptionText(opts['phase'], 'sleep() opts.phase')
   }
-  return {
-    ms: rawMs,
-    ...(label !== undefined ? { label } : {}),
-    ...(phase !== undefined ? { phase } : {}),
-  }
+  return { ms, ...(label !== undefined ? { label } : {}), ...(phase !== undefined ? { phase } : {}) }
 }
 
 export interface ValidatedNodeWorkflowCallOptions {
@@ -541,10 +718,7 @@ export interface ValidatedNodeWorkflowCallOptions {
 
 export function validateNodeWorkflowCallOptions(rawOpts: unknown): ValidatedNodeWorkflowCallOptions {
   if (rawOpts === undefined) return {}
-  if (typeof rawOpts !== 'object' || rawOpts === null || Array.isArray(rawOpts)) {
-    throw new ScriptCallOptionError('workflow() opts must be an object.')
-  }
-  const opts = rawOpts as Record<string, unknown>
+  const opts = assertObjectRecord(rawOpts, 'workflow() opts must be an object.')
   for (const key of Object.keys(opts)) {
     if (!NODE_WORKFLOW_OPTION_KEYS.has(key)) {
       throw new ScriptCallOptionError(
@@ -559,33 +733,16 @@ export function validateNodeWorkflowCallOptions(rawOpts: unknown): ValidatedNode
     }
     nodeId = opts['nodeId']
   }
-  let cwd: string | undefined
-  if (opts['cwd'] !== undefined) cwd = requireOptionText(opts['cwd'], 'workflow() opts.cwd')
-  let timeoutMs: number | undefined
-  if (opts['timeoutMs'] !== undefined) {
-    if (
-      typeof opts['timeoutMs'] !== 'number' ||
-      !Number.isInteger(opts['timeoutMs']) ||
-      opts['timeoutMs'] < 1_000 ||
-      opts['timeoutMs'] > ENV_EXEC_MAX_TIMEOUT_MS
-    ) {
-      throw new ScriptCallOptionError(
-        `workflow() opts.timeoutMs must be an integer between 1000 and ${ENV_EXEC_MAX_TIMEOUT_MS}.`,
-      )
-    }
-    timeoutMs = opts['timeoutMs']
-  }
-  let idempotent: boolean | undefined
-  if (opts['idempotent'] !== undefined) {
-    if (typeof opts['idempotent'] !== 'boolean') {
-      throw new ScriptCallOptionError('workflow() opts.idempotent must be a boolean.')
-    }
-    idempotent = opts['idempotent']
-  }
-  let label: string | undefined
-  if (opts['label'] !== undefined) label = requireOptionText(opts['label'], 'workflow() opts.label')
-  let phase: string | undefined
-  if (opts['phase'] !== undefined) phase = requireOptionText(opts['phase'], 'workflow() opts.phase')
+  const cwd = opts['cwd'] !== undefined ? requireOptionText(opts['cwd'], 'workflow() opts.cwd') : undefined
+  const timeoutMs = optionalIntInRange(
+    opts['timeoutMs'],
+    1_000,
+    ENV_EXEC_MAX_TIMEOUT_MS,
+    `workflow() opts.timeoutMs must be an integer between 1000 and ${ENV_EXEC_MAX_TIMEOUT_MS}.`,
+  )
+  const idempotent = optionalBoolOption(opts['idempotent'], 'workflow() opts.idempotent must be a boolean.')
+  const label = opts['label'] !== undefined ? requireOptionText(opts['label'], 'workflow() opts.label') : undefined
+  const phase = opts['phase'] !== undefined ? requireOptionText(opts['phase'], 'workflow() opts.phase') : undefined
   return {
     ...(nodeId !== undefined ? { nodeId } : {}),
     ...(cwd !== undefined ? { cwd } : {}),

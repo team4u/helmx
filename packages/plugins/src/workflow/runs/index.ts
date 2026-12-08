@@ -2,16 +2,16 @@
  * runs/index.ts — Public exports for the workflow run lifecycle & storage layer.
  */
 export {
-  BUILTIN_ENV_EXEC_ACTION,
-  BUILTIN_ENV_EXEC_PLUGIN,
-  invokeEngineAction,
-  prepareEngineAction,
-  resolveActionId,
-  validateEnvExecInput,
-  type ValidatedEnvExecInput,
-} from './action-bridge.js'
-export { CancellationTracker } from './cancellation.js'
-export { SAFE_NAME, WorkflowLibrary } from './library-store.js'
+  evaluatePresetHealth,
+  MAX_PRESET_DESCRIPTION_CHARS,
+  MAX_PRESET_NAME_CHARS,
+  PresetStore,
+  SAFE_NAME,
+  SAFE_PRESET_ID,
+  WorkflowLibrary,
+  type PresetStoreOptions,
+  type SavePresetPayload,
+} from './library-store.js'
 export {
   DEFAULT_NODE_SCRIPT_TIMEOUT_MS,
   MAX_LIVE_OUTPUT_CHARS,
@@ -22,15 +22,6 @@ export {
   type RunNodeScriptOutput,
 } from './node-script-runner.js'
 export {
-  evaluatePresetHealth,
-  MAX_PRESET_DESCRIPTION_CHARS,
-  MAX_PRESET_NAME_CHARS,
-  PresetStore,
-  SAFE_PRESET_ID,
-  type PresetStoreOptions,
-  type SavePresetPayload,
-} from './preset-store.js'
-export {
   applyTerminalResumability,
   classifyRunFailureCode,
   inspectRunResumability,
@@ -39,7 +30,13 @@ export {
   type InspectResumabilityOptions,
   type ResumabilityContext,
   type RunResumabilityVerdict,
-} from './resumability.js'
+} from './recovery.js'
+export {
+  CancellationTracker,
+  isAutoRecoverEnvDisabled,
+  WorkflowService,
+  type WorkflowServiceOptions,
+} from './run-coordinator.js'
 export {
   childIdsOfHeader,
   containsRedactedMarker,
@@ -56,7 +53,6 @@ export {
   type RunRepositoryOptions,
   type WorkflowKvStore,
 } from './run-repository.js'
-export { WorkflowService, type WorkflowServiceOptions } from './run-coordinator.js'
 export {
   WORKFLOW_SKILL_SOURCE_SCHEMA,
   deriveScriptPathLabel,
@@ -71,12 +67,19 @@ export {
 export {
   abortChildConversation,
   buildEngineHost,
+  BUILTIN_ENV_EXEC_ACTION,
+  BUILTIN_ENV_EXEC_PLUGIN,
   createWorkflowEngineHost,
   deriveSubagentNameFromPrompt,
+  invokeEngineAction,
   normalizeWorkflowThinkingLevel,
+  prepareEngineAction,
   readConversationModel,
   readConversationModelSpec,
+  resolveActionId,
+  validateEnvExecInput,
   type EngineHostBridgeDeps,
+  type ValidatedEnvExecInput,
   type WorkflowServiceHost,
 } from './spawn-bridge.js'
 export type {
