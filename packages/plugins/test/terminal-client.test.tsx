@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url'
 import * as React from 'react'
 import { act } from 'react'
 import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
+import { waitFor } from '@helmx/test-kit'
 import { buildPluginClientBundleDir } from '@helmx/plugin-build'
 import type { ConversationSummary, NodeInfo, PluginSummary } from '@helmx/protocol/browser'
 import { KeepAliveBoundary, type ScreenTabMetaUpdate } from '@helmx/ui'
@@ -2485,6 +2486,13 @@ describe('builtin:terminal client frontend', () => {
         )
         await act(async () => {
           item.click()
+        })
+        // Radix FocusScope hands focus back to the trigger from a deferred `setTimeout(0)` that
+        // `act` never flushes. If that `focusin` lands inside the *next* act, the freshly re-opened
+        // menu treats it as focus-outside and dismisses itself, so the next item lookup finds
+        // nothing. Settle the focus hand-back (an a11y invariant of the dropdown) before re-opening.
+        await waitFor(() => document.activeElement === trigger, {
+          message: '... menu must return focus to its trigger after an item closes it',
         })
       }
 
