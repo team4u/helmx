@@ -139,6 +139,25 @@ export function printTableColumns<T>(io: Io, rows: readonly T[], columns: readon
   )
 }
 
+/**
+ * Declarative human-mode table renderer compatible with `CoreCliFormatHuman`.
+ * Falls back to `printValue` when the result (or unwrapped array) is not an array.
+ */
+export function formatTableHuman<T>(
+  columns: readonly TableColumn<T>[] | ((rows: readonly T[]) => readonly TableColumn<T>[]),
+  unwrap?: (result: unknown) => readonly T[] | undefined,
+): (ctx: { io: Io; json: boolean }, result: unknown) => void {
+  return (ctx, result) => {
+    const rows = unwrap ? unwrap(result) : Array.isArray(result) ? (result as readonly T[]) : undefined
+    if (rows === undefined || !Array.isArray(rows)) {
+      printValue(ctx.io, result, ctx.json)
+      return
+    }
+    const cols = typeof columns === 'function' ? columns(rows) : columns
+    printTableColumns(ctx.io, rows, cols)
+  }
+}
+
 /** Raw text output (for skills read / text artifacts), ensuring a trailing newline. */
 export function printText(io: Io, text: string): void {
   io.out(text.endsWith('\n') ? text : `${text}\n`)

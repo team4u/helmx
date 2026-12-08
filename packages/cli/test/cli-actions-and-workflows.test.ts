@@ -471,8 +471,8 @@ test('conversations list: --profile maps to profileId and --status validates aga
   const bad = await runCliCaptured(['conversations', 'list', '--status', 'bogus', '--json'], env)
   assert.equal(bad.code, 1)
   assert.equal(parseCliError(bad).code, 'invalid_flag_value')
-  // The enum comes from protocol CONVERSATION_STATUSES; the user-facing wording stays locked.
-  assert.equal(parseCliError(bad).message, '--status must be working|blocked|done|idle|error, got "bogus"')
+  // The enum comes from protocol CONVERSATION_STATUSES; the user-facing wording follows core-input-rules.
+  assert.equal(parseCliError(bad).message, '--status must be one of working|blocked|done|idle|error, got "bogus"')
 })
 
 test('send --meta: passes JSON object as body.meta; rejects non-object JSON at CLI boundary', async (t) => {
