@@ -4,7 +4,7 @@
  * `ring-buffer`, `state-machine`, `presets`, `actor`).
  */
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -12,6 +12,15 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, it } from 'vitest'
 import { HelmxError, validateOrThrow, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
+import {
+  FakeChannelClient,
+  FakePipeHandle,
+  createLocalPosixProvider,
+  createMemoryDoc,
+  createTestTerminalManager,
+  killTestTmuxServer,
+  waitForCondition,
+} from './helpers/terminal-test-harness.js'
 import {
   TerminalPasteImageStore,
   generatePasteImageFilename,
@@ -188,252 +197,6 @@ import {
 
 const utf8Encoder = new TextEncoder()
 const utf8Decoder = new TextDecoder('utf-8')
-
-function createMemoryDoc<T>(initial: T): TerminalDocStore<T> & { flushCount: number; setCount: number } {
-  let value = structuredClone(initial)
-  return {
-    flushCount: 0,
-    setCount: 0,
-    get() {
-      return value
-    },
-    set(next: T) {
-      value = structuredClone(next)
-      this.setCount += 1
-    },
-    async flush() {
-      this.flushCount += 1
-    },
-  }
-}
-
-class FakeChannelClient implements TerminalChannelClient {
-  readonly jsonMessages: TerminalServerControlMessage[] = []
-  readonly binaryChunks: Uint8Array[] = []
-  closedCode: number | undefined
-  closedReason: string | undefined
-  closed = false
-  mockBufferedAmount = 0
-  #onMsg: ((data: string | Uint8Array) => void) | undefined
-  #onClose: ((code?: number, reason?: string) => void) | undefined
-
-  send(data: string | Uint8Array): void {
-    if (this.closed) return
-    if (typeof data === 'string') {
-      this.jsonMessages.push(JSON.parse(data) as TerminalServerControlMessage)
-    } else {
-      const copy = new Uint8Array(data.length)
-      copy.set(data)
-      this.binaryChunks.push(copy)
-    }
-  }
-
-  onMessage(fn: (data: string | Uint8Array) => void): void {
-    this.#onMsg = fn
-  }
-
-  onClose(fn: (code?: number, reason?: string) => void): void {
-    this.#onClose = fn
-  }
-
-  emitClientMessage(msg: unknown): void {
-    this.#onMsg?.(typeof msg === 'string' || msg instanceof Uint8Array ? msg : JSON.stringify(msg))
-  }
-
-  close(code?: number, reason?: string): void {
-    if (this.closed) return
-    this.closed = true
-    this.closedCode = code
-    this.closedReason = reason
-    this.#onClose?.(code, reason)
-  }
-
-  bufferedAmount(): number {
-    return this.mockBufferedAmount
-  }
-
-  concatBinaryUtf8(): string {
-    const total = this.binaryChunks.reduce((acc, c) => acc + c.length, 0)
-    const merged = new Uint8Array(total)
-    let off = 0
-    for (const c of this.binaryChunks) {
-      merged.set(c, off)
-      off += c.length
-    }
-    return utf8Decoder.decode(merged)
-  }
-}
-
-class FakePipeHandle implements TerminalPipeHandle {
-  readonly pipeId = `fake-pipe-${randomBytes(4).toString('hex')}`
-  readonly stdin = new PassThrough()
-  readonly stdout = new PassThrough()
-  readonly stderr = new PassThrough()
-  readonly exited: Promise<{ exitCode: number | null; signal: string | null }>
-  readonly writtenCommands: string[] = []
-  closed = false
-  killedSignals: Array<NodeJS.Signals | undefined> = []
-  #resolveExited!: (res: { exitCode: number | null; signal: string | null }) => void
-  #rejectExited!: (err: Error) => void
-  #settled = false
-  #stdinBuf = ''
-
-  constructor(onCommand?: (cmdLine: string, pipe: FakePipeHandle) => void) {
-    this.exited = new Promise((resolve, reject) => {
-      this.#resolveExited = resolve
-      this.#rejectExited = reject
-    })
-    this.stdin.on('data', (chunk: Buffer) => {
-      this.#stdinBuf += chunk.toString('utf8')
-      let nl = this.#stdinBuf.indexOf('\n')
-      while (nl !== -1) {
-        const line = this.#stdinBuf.slice(0, nl)
-        this.#stdinBuf = this.#stdinBuf.slice(nl + 1)
-        this.writtenCommands.push(line)
-        onCommand?.(line, this)
-        nl = this.#stdinBuf.indexOf('\n')
-      }
-    })
-  }
-
-  pushStdout(textOrBytes: string | Uint8Array): void {
-    this.stdout.write(typeof textOrBytes === 'string' ? Buffer.from(textOrBytes, 'utf8') : Buffer.from(textOrBytes))
-  }
-
-  emitExited(exitCode: number | null = 0, signal: string | null = null): void {
-    if (this.#settled) return
-    this.#settled = true
-    this.stdout.end()
-    this.stderr.end()
-    this.#resolveExited({ exitCode, signal })
-  }
-
-  emitTransportDrop(): void {
-    if (this.#settled) return
-    this.#settled = true
-    this.#rejectExited(new HelmxError('node_pipe_closed', 'Simulated pipe disconnect', 503))
-  }
-
-  kill(signal?: NodeJS.Signals): void {
-    this.killedSignals.push(signal)
-  }
-
-  close(): void {
-    this.closed = true
-    this.emitExited(0, 'SIGTERM')
-  }
-}
-
-async function waitForCondition(
-  predicate: () => boolean | Promise<boolean>,
-  timeoutMs = 5_000,
-  intervalMs = 20,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await predicate()) return
-    await new Promise<void>((r) => setTimeout(r, intervalMs))
-  }
-  throw new Error(`Condition not satisfied within ${timeoutMs}ms`)
-}
-
-/** Real local POSIX provider using `child_process.spawn` (for real local tmux 3.5a tests). */
-function createLocalPosixProvider(nodeState: { online: boolean; platform?: string }): TerminalPipeProvider {
-  const spawnedPids = new Set<number>()
-  return {
-    getNodeInfo(nodeId: string): TerminalNodeDescriptor | undefined {
-      if (nodeId !== 'local') return undefined
-      return { id: 'local', online: nodeState.online, platform: nodeState.platform ?? process.platform }
-    },
-    async openPipeProcess(nodeId: string, input: TerminalPipeOpenInput): Promise<TerminalPipeHandle> {
-      if (nodeId !== 'local' || !nodeState.online) {
-        throw new HelmxError('node_offline', `Node '${nodeId}' is offline`, 409)
-      }
-      const child = spawn(input.command, [...(input.args ?? [])], {
-        cwd: input.cwd,
-        env: { ...process.env, ...(input.env ?? {}) },
-        stdio: ['pipe', 'pipe', 'pipe'],
-        detached: input.detached === true,
-      })
-      if (child.pid !== undefined) spawnedPids.add(child.pid)
-      const exited = new Promise<{ exitCode: number | null; signal: string | null }>((resolve, reject) => {
-        child.once('error', (err) => reject(err))
-        child.once('exit', (exitCode, signal) => {
-          if (child.pid !== undefined) spawnedPids.delete(child.pid)
-          resolve({ exitCode, signal })
-        })
-      })
-      return {
-        pipeId: `local-${child.pid ?? randomBytes(4).toString('hex')}`,
-        stdin: child.stdin!,
-        stdout: child.stdout!,
-        stderr: child.stderr!,
-        exited,
-        kill(signal?: NodeJS.Signals) {
-          try {
-            child.kill(signal)
-          } catch {
-            // ignore
-          }
-        },
-        close() {
-          try {
-            child.stdin?.end()
-            child.kill('SIGTERM')
-          } catch {
-            // ignore
-          }
-        },
-      }
-    },
-    async exec(
-      nodeId: string,
-      command: string,
-      args: readonly string[],
-      options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
-    ): Promise<TerminalExecResult> {
-      if (nodeId !== 'local' || !nodeState.online) {
-        throw new HelmxError('node_offline', `Node '${nodeId}' is offline`, 409)
-      }
-      return new Promise<TerminalExecResult>((resolve, reject) => {
-        const child = spawn(command, [...args], {
-          cwd: options?.cwd,
-          env: { ...process.env, ...(options?.env ?? {}) },
-          stdio: ['ignore', 'pipe', 'pipe'],
-        })
-        const outChunks: Buffer[] = []
-        const errChunks: Buffer[] = []
-        child.stdout.on('data', (c: Buffer) => outChunks.push(c))
-        child.stderr.on('data', (c: Buffer) => errChunks.push(c))
-        const timer = setTimeout(() => {
-          try {
-            child.kill('SIGTERM')
-          } catch {
-            // ignore
-          }
-          reject(new Error(`exec timeout: ${command}`))
-        }, options?.timeoutMs ?? 15_000)
-        timer.unref?.()
-        child.once('error', (err) => {
-          clearTimeout(timer)
-          reject(err)
-        })
-        child.once('close', (exitCode) => {
-          clearTimeout(timer)
-          resolve({
-            stdout: Buffer.concat(outChunks).toString('utf8'),
-            stderr: Buffer.concat(errChunks).toString('utf8'),
-            exitCode,
-          })
-        })
-      })
-    },
-  }
-}
-
-function killTestTmuxServer(ownerId: string): void {
-  spawnSync('tmux', ['-L', tmuxSocketName(ownerId), 'kill-server'], { stdio: 'ignore' })
-}
 
 // Real-host capability gates for the integration suite below: a CI runner may ship tmux without `agy`, or
 // neither (win32), and the suite must skip with a reason / assert honestly instead of assuming this host.
@@ -1857,19 +1620,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       },
     }
 
-    const manager = new TerminalManager({
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
-      provider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '', createdAt: 0 }),
-      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-        attentionCount: 0,
-        attentionTone: 'neutral',
-        hasWorking: false,
-        terminals: [],
-      }),
-    })
+    const { manager } = createTestTerminalManager(provider, { ownerId: '' })
     await manager.start()
 
     const winProbe = await manager.probeNode({ nodeId: 'win-box' })
@@ -1933,19 +1684,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       },
     }
 
-    const manager = new TerminalManager({
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
-      provider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '', createdAt: 0 }),
-      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-        attentionCount: 0,
-        attentionTone: 'neutral',
-        hasWorking: false,
-        terminals: [],
-      }),
-    })
+    const { manager } = createTestTerminalManager(provider, { ownerId: '' })
     await manager.start()
 
     try {
@@ -2312,9 +2051,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       terminals: [],
     })
 
-    const manager = new TerminalManager({
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
-      provider,
+    const { manager } = createTestTerminalManager(provider, {
       identityDoc,
       sessionsDoc,
       presetsDoc,
@@ -2457,18 +2194,8 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       },
     }
 
-    const manager = new TerminalManager({
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
-      provider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: 'abcdef012345', createdAt: 1 }),
-      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-        attentionCount: 0,
-        attentionTone: 'neutral',
-        hasWorking: false,
-        terminals: [],
-      }),
+    const { manager } = createTestTerminalManager(provider, {
+      ownerId: 'abcdef012345',
       resizeDebounceMs: 10,
     })
     await manager.start()
@@ -2648,19 +2375,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       },
     }
 
-    const manager = new TerminalManager({
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
-      provider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
-      sessionsDoc,
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-        attentionCount: 0,
-        attentionTone: 'neutral',
-        hasWorking: false,
-        terminals: [],
-      }),
-    })
+    const { manager } = createTestTerminalManager(provider, { sessionsDoc })
     await manager.start()
 
     const t1 = await manager.create({ nodeId: 'node-1', cwd: '/work', title: 'T1' })
@@ -2802,18 +2517,10 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
 
     const modelLaunchDoc = createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} })
     const modelSessionsDoc = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
-    const manager = new TerminalManager({
+    const { manager } = createTestTerminalManager(provider, {
+      ownerId: 'aabbccddeeff',
       launchDoc: modelLaunchDoc,
-      provider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: 'aabbccddeeff', createdAt: 1 }),
       sessionsDoc: modelSessionsDoc,
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-        attentionCount: 0,
-        attentionTone: 'neutral',
-        hasWorking: false,
-        terminals: [],
-      }),
       timers: { now: () => nowMs },
     })
     await manager.start()
@@ -2973,18 +2680,8 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       },
     }
 
-    const manager = new TerminalManager({
-      provider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: 'hot01', createdAt: 1 }),
-      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
-      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-        attentionCount: 0,
-        attentionTone: 'neutral',
-        hasWorking: false,
-        terminals: [],
-      }),
+    const { manager } = createTestTerminalManager(provider, {
+      ownerId: 'hot01',
       debounceMs: 0,
       pendingIdleMs: 0,
       sendGraceMs: 0,
@@ -3102,18 +2799,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       },
     }
 
-    const manager = new TerminalManager({
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
-      provider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
-      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-        attentionCount: 0,
-        attentionTone: 'neutral',
-        hasWorking: false,
-        terminals: [],
-      }),
+    const { manager } = createTestTerminalManager(provider, {
       debounceMs: 10,
       pendingIdleMs: 50,
       sendGraceMs: 400,
@@ -3198,19 +2884,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       },
     }
 
-    const manager = new TerminalManager({
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
-      provider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
-      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-        attentionCount: 0,
-        attentionTone: 'neutral',
-        hasWorking: false,
-        terminals: [],
-      }),
-    })
+    const { manager } = createTestTerminalManager(provider)
     await manager.start()
 
     const created = await manager.create({ nodeId: 'local', cwd: '/work', presetId: 'shell' })
@@ -3361,19 +3035,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       },
     }
 
-    const manager = new TerminalManager({
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
-      provider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
-      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-        attentionCount: 0,
-        attentionTone: 'neutral',
-        hasWorking: false,
-        terminals: [],
-      }),
-    })
+    const { manager } = createTestTerminalManager(provider)
     await manager.start()
 
     const shellTerm = (await manager.create({ nodeId: 'local', cwd: '/work', presetId: 'shell' })).item
@@ -3523,20 +3185,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       },
     }
 
-    const manager = new TerminalManager({
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
-      provider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
-      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-        attentionCount: 0,
-        attentionTone: 'neutral',
-        hasWorking: false,
-        terminals: [],
-      }),
-      debounceMs: 10,
-    })
+    const { manager } = createTestTerminalManager(provider, { debounceMs: 10 })
     await manager.start()
 
     const term = (await manager.create({ nodeId: 'local', cwd: '/work', presetId: 'shell' })).item
@@ -3602,9 +3251,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     })
 
     let revokeCalled = 0
-    const managerA = new TerminalManager({
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
-      provider,
+    const { manager: managerA } = createTestTerminalManager(provider, {
       identityDoc: identityDocA,
       sessionsDoc: sessionsDocA,
       presetsDoc: presetsDocA,
@@ -3745,19 +3392,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
       ownerB,
     ])
 
-    const managerB = new TerminalManager({
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
-      provider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: ownerB, createdAt: Date.now() }),
-      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-        attentionCount: 0,
-        attentionTone: 'neutral',
-        hasWorking: false,
-        terminals: [],
-      }),
-    })
+    const { manager: managerB } = createTestTerminalManager(provider, { ownerId: ownerB })
     await managerB.start()
     const createdB = await managerB.create({
       nodeId: 'local',
@@ -3835,9 +3470,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     assert.ok(afterStopLs.stdout.includes(tmuxName), 'stop() must NEVER kill node tmux server/sessions')
 
     // Fresh manager booting with persisted identity & sessions seamlessly re-attaches via reconcile()!
-    const managerAReboot = new TerminalManager({
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
-      provider,
+    const { manager: managerAReboot } = createTestTerminalManager(provider, {
       identityDoc: identityDocA,
       sessionsDoc: sessionsDocA,
       presetsDoc: presetsDocA,
@@ -3867,20 +3500,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
 
     const nodeState = { online: true, platform: process.platform }
     const provider = createLocalPosixProvider(nodeState)
-    const manager = new TerminalManager({
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
-      provider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: owner, createdAt: Date.now() }),
-      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-        attentionCount: 0,
-        attentionTone: 'neutral',
-        hasWorking: false,
-        terminals: [],
-      }),
-      debounceMs: 50,
-    })
+    const { manager } = createTestTerminalManager(provider, { ownerId: owner, debounceMs: 50 })
     await manager.start()
 
     // 1. Launch real `agy` in the trusted repo directory (read-only: zero prompts sent) and verify
@@ -3947,20 +3567,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
 
     const nodeState = { online: true, platform: process.platform }
     const provider = createLocalPosixProvider(nodeState)
-    const manager = new TerminalManager({
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
-      provider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: owner, createdAt: Date.now() }),
-      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-        attentionCount: 0,
-        attentionTone: 'neutral',
-        hasWorking: false,
-        terminals: [],
-      }),
-      debounceMs: 30,
-    })
+    const { manager } = createTestTerminalManager(provider, { ownerId: owner, debounceMs: 30 })
     await manager.start()
 
     const created = await manager.create({
@@ -4970,15 +4577,9 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
       hasWorking: false,
       terminals: [],
     })
-    const pruneManager = new TerminalManager({
-      provider: pruneProvider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({
-        ownerId: ownerHex,
-        createdAt: nowTs,
-      }),
+    const { manager: pruneManager } = createTestTerminalManager(pruneProvider, {
+      ownerId: ownerHex,
       sessionsDoc,
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
       summaryDoc,
     })
     await pruneManager.start()
@@ -5123,18 +4724,10 @@ function createLifecycleManager(
   const docs = makeLaunchDocs()
   const sessionsDoc = extra?.sessionsDoc ?? docs.sessionsDoc
   const launchDoc = extra?.launchDoc ?? docs.launchDoc
-  const manager = new TerminalManager({
+  const { manager } = createTestTerminalManager(provider, {
+    ownerId: 'aabbccddeeff',
     launchDoc,
-    provider,
-    identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: 'aabbccddeeff', createdAt: 1 }),
     sessionsDoc,
-    presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-    summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-      attentionCount: 0,
-      attentionTone: 'neutral',
-      hasWorking: false,
-      terminals: [],
-    }),
     debounceMs: 10,
     silenceMs: 60_000,
   })
@@ -5648,18 +5241,10 @@ describe('builtin:terminal review regression hardening', () => {
     }
     const provider = createLifecycleProvider(hooks)
     const docs = makeLaunchDocs()
-    const manager = new TerminalManager({
+    const { manager } = createTestTerminalManager(provider, {
+      ownerId: 'aabbccddeeff',
       launchDoc: docs.launchDoc,
-      provider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: 'aabbccddeeff', createdAt: 1 }),
       sessionsDoc: docs.sessionsDoc,
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-        attentionCount: 0,
-        attentionTone: 'neutral',
-        hasWorking: false,
-        terminals: [],
-      }),
       redact: (text) => text.replaceAll(SECRET, '[REDACTED]'),
       debounceMs: 10,
       silenceMs: 60_000,
@@ -5941,18 +5526,7 @@ describe('builtin:terminal review regression hardening', () => {
       },
     }
 
-    const manager = new TerminalManager({
-      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
-      provider,
-      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
-      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
-      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
-      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
-        attentionCount: 0,
-        attentionTone: 'neutral',
-        hasWorking: false,
-        terminals: [],
-      }),
+    const { manager } = createTestTerminalManager(provider, {
       debounceMs: 10,
       silenceMs: 60_000,
     })

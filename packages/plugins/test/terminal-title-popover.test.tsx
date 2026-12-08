@@ -11,17 +11,10 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import { registerHooks } from 'node:module'
 import * as React from 'react'
 import { act, useCallback, useMemo, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
-import type {
-  NodeInfo,
-  PluginClientContext as PluginClientContextType,
-  PluginSummary,
-  Profile,
-} from '@helmx/protocol/browser'
 import {
   ScreenFrame,
   ScreenHostContext,
@@ -29,25 +22,16 @@ import {
   UiScope,
   UiStateProvider,
   UiStateScope,
-  UiStateStore,
-  resolveLocalizedText,
-  type HelmxLocale,
   type ScreenHostState,
 } from '@helmx/ui'
+import { PluginClientContext, PluginClientHostContext } from '@helmx/plugin-client'
 import {
-  PluginClientContext,
-  PluginClientHostContext,
-  type PluginClientHostPort,
-} from '@helmx/plugin-client'
+  createFakeXtermAddonConstructors,
+  createTerminalHostPort as createHarness,
+  registerTerminalCssStub,
+} from './helpers/terminal-test-harness.js'
 
-registerHooks({
-  load(url, context, nextLoad) {
-    if (url.endsWith('.css')) {
-      return { format: 'module', shortCircuit: true, source: 'export default ""' }
-    }
-    return nextLoad(url, context)
-  },
-})
+registerTerminalCssStub()
 
 const {
   BUILTIN_DEFAULT_PRESETS,
@@ -61,206 +45,8 @@ const {
 const { TerminalTitlePopover } = await import('../src/terminal/client/TerminalTitlePopover.tsx')
 const { TerminalWorkspaceScreen } = await import('../src/terminal/client/screen.tsx')
 import type { TerminalListItem } from '../src/terminal/client/types.ts'
-import type { XtermAddonConstructors } from '../src/terminal/client/xterm-manager.ts'
 
-function createMinimalXtermCtors(): XtermAddonConstructors {
-  class MinimalTerminal {
-    cols = 80
-    rows = 24
-    options: Record<string, unknown> = {}
-    buffer = {
-      active: {
-        type: 'normal' as const,
-        cursorY: 0,
-        baseY: 0,
-        viewportY: 0,
-        length: 0,
-        getLine: () => undefined,
-      },
-    }
-    loadAddon(): void {}
-    open(container: HTMLElement): void {
-      const screen = document.createElement('div')
-      screen.className = 'xterm-screen'
-      container.appendChild(screen)
-    }
-    write(): void {}
-    reset(): void {}
-    resize(cols: number, rows: number): void {
-      this.cols = cols
-      this.rows = rows
-    }
-    refresh(): void {}
-    clearTextureAtlas(): void {}
-    hasSelection(): boolean {
-      return false
-    }
-    getSelection(): string {
-      return ''
-    }
-    clearSelection(): void {}
-    paste(): void {}
-    attachCustomKeyEventHandler(): void {}
-    registerLinkProvider(): { dispose(): void } {
-      return { dispose: () => {} }
-    }
-    focus(): void {}
-    blur(): void {}
-    scrollToBottom(): void {}
-    onData(): { dispose(): void } {
-      return { dispose: () => {} }
-    }
-    onBell(): { dispose(): void } {
-      return { dispose: () => {} }
-    }
-    onTitleChange(): { dispose(): void } {
-      return { dispose: () => {} }
-    }
-    onSelectionChange(): { dispose(): void } {
-      return { dispose: () => {} }
-    }
-    onScroll(): { dispose(): void } {
-      return { dispose: () => {} }
-    }
-    onWriteParsed(): { dispose(): void } {
-      return { dispose: () => {} }
-    }
-    parser = {
-      registerOscHandler: () => ({ dispose: () => {} }),
-    }
-    dispose(): void {}
-  }
-  class MinimalAddon {
-    activate(): void {}
-    fit(): void {}
-    proposeDimensions() {
-      return { cols: 80, rows: 24 }
-    }
-    findNext(): boolean {
-      return false
-    }
-    findPrevious(): boolean {
-      return false
-    }
-    clearDecorations(): void {}
-    onResultsChanged(): { dispose(): void } {
-      return { dispose: () => {} }
-    }
-    onContextLoss(): { dispose(): void } {
-      return { dispose: () => {} }
-    }
-    dispose(): void {}
-  }
-  return {
-    TerminalCtor: MinimalTerminal as unknown as XtermAddonConstructors['TerminalCtor'],
-    FitAddonCtor: MinimalAddon as unknown as XtermAddonConstructors['FitAddonCtor'],
-    SearchAddonCtor: MinimalAddon as unknown as XtermAddonConstructors['SearchAddonCtor'],
-    WebLinksAddonCtor: MinimalAddon as unknown as XtermAddonConstructors['WebLinksAddonCtor'],
-    WebglAddonCtor: MinimalAddon as unknown as XtermAddonConstructors['WebglAddonCtor'],
-  }
-}
-
-interface HarnessOptions {
-  locale?: HelmxLocale
-  docs?: Record<string, unknown>
-  nodes?: NodeInfo[]
-  onAction?: (actionId: string, input: unknown) => unknown | Promise<unknown>
-}
-
-function createHarness(options?: HarnessOptions) {
-  const locale: HelmxLocale = options?.locale ?? 'zh-CN'
-  const docs = new Map<string, unknown>(Object.entries(options?.docs ?? {}))
-  const nodes: NodeInfo[] = options?.nodes ?? [
-    { id: 'local', kind: 'local', online: true, hostname: 'dev-host', platform: 'linux' },
-    { id: 'gpu-1', kind: 'byom', online: true, hostname: 'gpu-box', platform: 'linux' },
-  ]
-  const profiles: Profile[] = [{ id: 'assistant', name: 'Assistant' } as Profile]
-  const pluginsSnapshot = {
-    plugins: [{ id: 'builtin:changes', enabled: true, status: 'active' } as PluginSummary],
-    screens: [],
-  }
-  const actionCalls: Array<{ actionId: string; input: unknown }> = []
-
-  const invokeAction = async (actionId: string, input: unknown): Promise<unknown> => {
-    actionCalls.push({ actionId, input })
-    if (options?.onAction) return await options.onAction(actionId, input)
-    return { items: [] }
-  }
-
-  const ctx: PluginClientContextType = {
-    pluginId: TERMINAL_PLUGIN_ID,
-    callAction: (actionId, input) => invokeAction(actionId, input),
-    fetchRoute: async () => new Response('{}', { status: 200 }),
-    submitInput: async () => {},
-    openScreen: () => {},
-    closeScreen: () => {},
-    openSplitScreen: () => {},
-    openAgentStandby: () => {},
-    openConversationDrawer: () => {},
-    openArtifact: () => {},
-    openWorkbench: () => {},
-    closeWorkbench: () => {},
-    notify: () => {},
-    getPluginDoc: async (docName) => docs.get(`${TERMINAL_PLUGIN_ID}/${docName}`),
-    getPluginSessionDoc: async () => undefined,
-    theme: 'dark',
-    locale,
-    translate: (text) => resolveLocalizedText(text, locale),
-  }
-
-  const hostPort = {
-    getAuthenticated: () => true,
-    subscribeAuthenticated: () => () => {},
-    getTheme: () => 'dark' as const,
-    getLocale: () => locale,
-    getTranslate: () => ctx.translate,
-    subscribePrefs: () => () => {},
-    getLoadError: () => undefined,
-    subscribeLoadError: () => () => {},
-    getConversations: () => [],
-    subscribeConversations: () => () => {},
-    getConversationSummary: () => undefined,
-    subscribeConversationSummary: () => () => {},
-    getConversationDetail: () => undefined,
-    subscribeConversationDetail: () => () => {},
-    getConversationLive: () => undefined,
-    subscribeConversationLive: () => () => {},
-    getConversationPendingAsks: () => [],
-    subscribeConversationPendingAsks: () => () => {},
-    loadConversationDetail: () => undefined,
-    getPluginsSnapshot: () => pluginsSnapshot,
-    subscribePlugins: () => () => {},
-    getNodes: () => nodes,
-    subscribeNodes: () => () => {},
-    listNodeDirs: async () => ({ path: '/workspace', entries: [] }),
-    getProfiles: () => profiles,
-    subscribeProfiles: () => () => {},
-    getPluginDocValue: (docKey: string) => docs.get(docKey),
-    hasPluginDoc: (docKey: string) => docs.has(docKey),
-    subscribePluginDoc: () => () => {},
-    ensurePluginDoc: async (pid: string, name: string) => docs.get(`${pid}/${name}`),
-    getPluginSessionDoc: async () => undefined,
-    subscribeSessionDoc: () => () => {},
-    getSessionDocState: () => ({ hasValue: false, deleted: false, connected: true }),
-    invokePluginAction: (_pid: string, actionId: string, input: unknown) =>
-      invokeAction(actionId, input),
-    submitConversationInput: async () => {},
-    openTarget: () => {},
-    closeTarget: () => {},
-    openAgentStandby: () => {},
-    openConversationDrawer: () => {},
-    openArtifactPreview: () => {},
-    setWorkbenchOpen: () => {},
-    setWorkbenchTab: () => {},
-    notify: () => {},
-    slots: { collectItems: () => [], renderItem: () => null },
-    markdown: { render: () => null },
-    artifacts: { getUrl: () => '' },
-  } as unknown as PluginClientHostPort
-
-  const uiStore = new UiStateStore()
-  return { ctx, hostPort, uiStore, locale, actionCalls }
-}
+const createMinimalXtermCtors = () => createFakeXtermAddonConstructors().ctors
 
 /** Minimal hosted ScreenFrame shell mirroring `ScreenHost` title/actions/toolbar slots. */
 function HostedScreenShell({
