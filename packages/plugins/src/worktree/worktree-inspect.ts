@@ -98,44 +98,21 @@ export async function inspectWorktree(
   const fallbackDiffBase: WorktreeInspectResult['diffBase'] =
     commit !== undefined ? 'commit' : record.baseCommit !== '' && scope !== 'uncommitted' ? 'baseCommit' : 'HEAD'
 
-  const emptySummary = {
-    totalFiles: 0,
-    additions: 0,
-    deletions: 0,
-    untrackedCount: 0,
-    dirtyFileCount: 0,
-  }
-
-  if (record.status === 'removed') {
-    return {
-      record,
-      exists: false,
-      unavailableReason: 'removed',
-      diffBase: fallbackDiffBase,
-      scope,
-      ...(commit !== undefined ? { selectedCommit: commit } : {}),
-      commits: [],
-      commitsTruncated: false,
-      summary: emptySummary,
-      files: [],
-      filesTruncated: false,
-    }
-  }
-  if (!(await dirExistsOnNode(ports, record.nodeId, record.path))) {
-    return {
-      record,
-      exists: false,
-      unavailableReason: 'directory_missing',
-      diffBase: fallbackDiffBase,
-      scope,
-      ...(commit !== undefined ? { selectedCommit: commit } : {}),
-      commits: [],
-      commitsTruncated: false,
-      summary: emptySummary,
-      files: [],
-      filesTruncated: false,
-    }
-  }
+  const unavailable = (unavailableReason: 'removed' | 'directory_missing'): WorktreeInspectResult => ({
+    record,
+    exists: false,
+    unavailableReason,
+    diffBase: fallbackDiffBase,
+    scope,
+    ...(commit !== undefined ? { selectedCommit: commit } : {}),
+    commits: [],
+    commitsTruncated: false,
+    summary: { totalFiles: 0, additions: 0, deletions: 0, untrackedCount: 0, dirtyFileCount: 0 },
+    files: [],
+    filesTruncated: false,
+  })
+  if (record.status === 'removed') return unavailable('removed')
+  if (!(await dirExistsOnNode(ports, record.nodeId, record.path))) return unavailable('directory_missing')
 
   const repoProbeDir = record.repoRoot !== '' ? record.repoRoot : record.path
   const diffPorts = toGitDiffPorts(ports, redact)
@@ -209,18 +186,11 @@ export async function inspectWorktreeFile(
   const scope = normalizeWorktreeScope(input.scope)
   const commit = input.commit !== undefined ? validateGitCommitSha(input.commit, 'commit') : undefined
   const record = store.resolveRecord(input, 'inspect')
-  if (record.status === 'removed') {
+  if (record.status === 'removed' || !(await dirExistsOnNode(ports, record.nodeId, record.path))) {
+    const reason = record.status === 'removed' ? '已被清理' : '目录不存在'
     throw new HelmxError(
       'worktree_missing',
-      `受管 worktree '${record.path}'（节点 ${record.nodeId}）已被清理，无法检视文件差异`,
-      409,
-      { worktreeId: record.id, path: record.path, nodeId: record.nodeId },
-    )
-  }
-  if (!(await dirExistsOnNode(ports, record.nodeId, record.path))) {
-    throw new HelmxError(
-      'worktree_missing',
-      `受管 worktree '${record.path}'（节点 ${record.nodeId}）目录不存在，无法检视文件差异`,
+      `受管 worktree '${record.path}'（节点 ${record.nodeId}）${reason}，无法检视文件差异`,
       409,
       { worktreeId: record.id, path: record.path, nodeId: record.nodeId },
     )

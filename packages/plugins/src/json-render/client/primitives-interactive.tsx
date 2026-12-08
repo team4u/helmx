@@ -34,13 +34,23 @@ import { formatSpecText, normalizeSpec, type NormalizedSpecNode } from './spec-n
 import { asPlainObject, bool, evalIn, ownProp, setsEqual, str, strictEquals, tr, type SpecRenderContext } from './primitive-context.ts'
 import { useRemoteSyncedState } from './use-remote-synced-state.ts'
 
-export function TextInputImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
+interface PrimitiveProps {
+  node: NormalizedSpecNode
+  ctx: SpecRenderContext
+}
+
+function parseSpecOptions(rawOptions: unknown): Array<{ label: string; value: string }> {
+  return Array.isArray(rawOptions)
+    ? (rawOptions as Array<Record<string, unknown>>).map((o) => ({ label: str(o['label']), value: str(o['value']) }))
+    : []
+}
+
+export function TextInputImpl({ node, ctx }: PrimitiveProps) {
   const label = str(evalIn(node.props['label'], ctx.scope))
   const placeholder = str(evalIn(node.props['placeholder'], ctx.scope))
   const secret = bool(evalIn(node.props['secret'], ctx.scope))
   const evaluatedValue = evalIn<unknown>(node.props['value'], ctx.scope)
-  const remote = typeof evaluatedValue === 'string' ? evaluatedValue : ''
-  const [text, setText] = useRemoteSyncedState(remote, strictEquals)
+  const [text, setText] = useRemoteSyncedState(typeof evaluatedValue === 'string' ? evaluatedValue : '', strictEquals)
   const pendingKey = useId()
   const pending = ctx.isPending(pendingKey)
   const succeeded = ctx.isSucceeded?.(pendingKey) === true
@@ -56,7 +66,7 @@ export function TextInputImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: Sp
       <Stack direction="horizontal" gap="xs" align="center">
         <Input
           size="sm"
-          className="jr-input-grow"
+          className="flex-1"
           type={secret ? 'password' : 'text'}
           value={text}
           placeholder={placeholder}
@@ -71,11 +81,7 @@ export function TextInputImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: Sp
             icon={succeeded ? 'check' : undefined}
             onClick={() => ctx.runAction(node.props['action'], { ...ctx.scope, $value: text }, pendingKey)}
           >
-            {pending
-              ? tr(ctx, JSON_RENDER_INPUT_SUBMITTING)
-              : succeeded
-                ? tr(ctx, JSON_RENDER_INPUT_SUBMITTED)
-                : tr(ctx, JSON_RENDER_INPUT_SUBMIT)}
+            {tr(ctx, pending ? JSON_RENDER_INPUT_SUBMITTING : succeeded ? JSON_RENDER_INPUT_SUBMITTED : JSON_RENDER_INPUT_SUBMIT)}
           </Button>
         )}
       </Stack>
@@ -83,21 +89,15 @@ export function TextInputImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: Sp
   )
 }
 
-export function SelectImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
+export function SelectImpl({ node, ctx }: PrimitiveProps) {
   const label = str(evalIn(node.props['label'], ctx.scope))
   const evaluatedValue = evalIn<unknown>(node.props['value'], ctx.scope)
   const remote = typeof evaluatedValue === 'string' ? evaluatedValue : formatSpecText(evaluatedValue)
   const [selected, setSelected] = useRemoteSyncedState(remote, strictEquals)
   const pendingKey = useId()
-  const rawOptions = evalIn<unknown>(node.props['options'], ctx.scope)
-  const options = Array.isArray(rawOptions)
-    ? (rawOptions as Array<Record<string, unknown>>).map((o) => ({
-        label: str(o['label']),
-        value: str(o['value']),
-      }))
-    : []
+  const options = parseSpecOptions(evalIn<unknown>(node.props['options'], ctx.scope))
   return (
-    <Field label={label !== '' ? label : undefined}>
+    <Field label={label || undefined}>
       <Select
         size="sm"
         value={selected}
@@ -113,15 +113,12 @@ export function SelectImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecR
   )
 }
 
-export function SwitchImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
+export function SwitchImpl({ node, ctx }: PrimitiveProps) {
   const label = str(evalIn(node.props['label'], ctx.scope))
   const evaluated = evalIn<unknown>(node.props['value'], ctx.scope)
   const checked = typeof evaluated === 'boolean' ? evaluated : bool(evaluated)
   const pendingKey = useId()
   const pending = ctx.isPending(pendingKey)
-  const toggle = () => {
-    ctx.runAction(node.props['action'], { ...ctx.scope, $value: !checked }, pendingKey)
-  }
   const labelContent =
     pending || label !== '' ? (
       <Stack direction="horizontal" gap="xs" align="center" inline>
@@ -133,22 +130,16 @@ export function SwitchImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecR
     <Switch
       checked={checked}
       disabled={pending || node.props['action'] === undefined}
-      onChange={() => toggle()}
+      onChange={() => ctx.runAction(node.props['action'], { ...ctx.scope, $value: !checked }, pendingKey)}
       label={labelContent}
-      aria-label={label !== '' ? label : 'Toggle'}
+      aria-label={label || 'Toggle'}
     />
   )
 }
 
-export function CheckboxGroupImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
+export function CheckboxGroupImpl({ node, ctx }: PrimitiveProps) {
   const label = str(evalIn(node.props['label'], ctx.scope))
-  const rawOptions = evalIn<unknown>(node.props['options'], ctx.scope)
-  const options = Array.isArray(rawOptions)
-    ? (rawOptions as Array<Record<string, unknown>>).map((o) => ({
-        label: str(o['label']),
-        value: str(o['value']),
-      }))
-    : []
+  const options = parseSpecOptions(evalIn<unknown>(node.props['options'], ctx.scope))
   const evaluatedValue = evalIn<unknown>(node.props['value'], ctx.scope)
   const remoteKey = Array.isArray(evaluatedValue)
     ? JSON.stringify([...new Set((evaluatedValue as unknown[]).map((v) => String(v)))].sort())
@@ -158,7 +149,7 @@ export function CheckboxGroupImpl({ node, ctx }: { node: NormalizedSpecNode; ctx
   const pendingKey = useId()
   const pending = ctx.isPending(pendingKey)
   return (
-    <Field label={label !== '' ? label : undefined} htmlFor={false}>
+    <Field label={label || undefined} htmlFor={false}>
       <Stack gap="xs">
         {options.map((o) => (
           <Checkbox
@@ -178,7 +169,7 @@ export function CheckboxGroupImpl({ node, ctx }: { node: NormalizedSpecNode; ctx
         ))}
       </Stack>
       {pending && (
-        <span className="jr-submitting-hint">
+        <span className="flex-row-sm text-xs text-muted">
           <HelmxIcon name="loader" size={11} className="spin-slow" />
           {tr(ctx, JSON_RENDER_SUBMITTING_HINT)}
         </span>
@@ -194,24 +185,18 @@ const VALID_BUTTON_VARIANTS: Readonly<Record<string, ButtonVariant>> = {
   ghost: 'ghost',
 }
 
-export function ButtonImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
-  const label = str(
-    evalIn(node.props['label'] ?? node.props['text'], ctx.scope),
-    tr(ctx, JSON_RENDER_BUTTON_LABEL_FALLBACK),
-  )
+export function ButtonImpl({ node, ctx }: PrimitiveProps) {
+  const label = str(evalIn(node.props['label'] ?? node.props['text'], ctx.scope), tr(ctx, JSON_RENDER_BUTTON_LABEL_FALLBACK))
   const icon = str(evalIn(node.props['icon'], ctx.scope))
-  const variant = str(evalIn(node.props['variant'], ctx.scope))
   const pendingKey = useId()
-  const pending = ctx.isPending(pendingKey)
   const succeeded = ctx.isSucceeded?.(pendingKey) === true
-  const resolvedVariant: ButtonVariant = ownProp(VALID_BUTTON_VARIANTS, variant) ?? 'secondary'
   return (
     <Button
-      variant={resolvedVariant}
+      variant={ownProp(VALID_BUTTON_VARIANTS, str(evalIn(node.props['variant'], ctx.scope))) ?? 'secondary'}
       size="sm"
-      pending={pending}
+      pending={ctx.isPending(pendingKey)}
       disabled={node.props['action'] === undefined}
-      icon={succeeded ? 'check' : icon !== '' ? icon : undefined}
+      icon={succeeded ? 'check' : icon || undefined}
       onClick={() => ctx.runAction(node.props['action'], ctx.scope, pendingKey)}
     >
       {label}
@@ -219,46 +204,40 @@ export function ButtonImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecR
   )
 }
 
-export function ActionBarImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
-  // Keep inline action descriptors raw so `a['action']` resolves lazily via `resolveSpecAction`.
+export function ActionBarImpl({ node, ctx }: PrimitiveProps) {
   const actionsProp = node.props['actions']
   const rawActions = typeof actionsProp === 'string' ? evalIn<unknown>(actionsProp, ctx.scope) : actionsProp
   const actionBarId = useId()
   const actions = Array.isArray(rawActions)
     ? rawActions.map(asPlainObject).filter((a): a is Record<string, unknown> => a !== null)
     : []
-  if (actions.length > 0) {
-    return (
-      <Stack direction="horizontal" gap="xs" wrap align="center">
-        {actions.map((a, i) => {
-          const label = str(evalIn(a['label'], ctx.scope), tr(ctx, JSON_RENDER_ACTION_LABEL_FALLBACK))
-          const icon = str(evalIn(a['icon'], ctx.scope))
-          const variant = str(evalIn(a['variant'], ctx.scope))
-          const pendingKey = `${actionBarId}-${i}`
-          const pending = ctx.isPending(pendingKey)
-          const succeeded = ctx.isSucceeded?.(pendingKey) === true
-          const resolvedVariant: ButtonVariant = ownProp(VALID_BUTTON_VARIANTS, variant) ?? 'secondary'
-          return (
-            <Button
-              key={i}
-              variant={resolvedVariant}
-              size="sm"
-              pending={pending}
-              icon={succeeded ? 'check' : icon !== '' ? icon : undefined}
-              onClick={() => ctx.runAction(a['action'], ctx.scope, pendingKey)}
-            >
-              {label}
-            </Button>
-          )
-        })}
-      </Stack>
-    )
+  if (actions.length === 0) {
+    return <Stack direction="horizontal" gap="xs" wrap align="center">{ctx.renderChildren(node.children)}</Stack>
   }
-  return <Stack direction="horizontal" gap="xs" wrap align="center">{ctx.renderChildren(node.children)}</Stack>
+  return (
+    <Stack direction="horizontal" gap="xs" wrap align="center">
+      {actions.map((a, i) => {
+        const icon = str(evalIn(a['icon'], ctx.scope))
+        const key = `${actionBarId}-${i}`
+        const succeeded = ctx.isSucceeded?.(key) === true
+        return (
+          <Button
+            key={i}
+            variant={ownProp(VALID_BUTTON_VARIANTS, str(evalIn(a['variant'], ctx.scope))) ?? 'secondary'}
+            size="sm"
+            pending={ctx.isPending(key)}
+            icon={succeeded ? 'check' : icon || undefined}
+            onClick={() => ctx.runAction(a['action'], ctx.scope, key)}
+          >
+            {str(evalIn(a['label'], ctx.scope), tr(ctx, JSON_RENDER_ACTION_LABEL_FALLBACK))}
+          </Button>
+        )
+      })}
+    </Stack>
+  )
 }
 
-export function TabsImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
-  // Keep inline tab entries raw until each tab renders so `$row`/`$value` templates remain intact.
+export function TabsImpl({ node, ctx }: PrimitiveProps) {
   const tabsProp = node.props['tabs']
   const rawTabs = typeof tabsProp === 'string' ? evalIn<unknown>(tabsProp, ctx.scope) : tabsProp
   const tabs = Array.isArray(rawTabs)
@@ -277,7 +256,7 @@ export function TabsImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRen
   const [activeId, setActiveId] = useState(tabs[0]?.id)
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0]
   return (
-    <Tabs value={active?.id} onValueChange={(val) => setActiveId(val)} variant="underline" size="sm" className="jr-tabs">
+    <Tabs value={active?.id} onValueChange={setActiveId} variant="underline" size="sm" className="flex-col">
       <TabsList scrollable>
         {tabs.map((t) => (
           <TabsTrigger key={t.id} value={t.id}>
@@ -299,34 +278,19 @@ function TabChildren({ childrenRaw, ctx }: { childrenRaw: unknown; ctx: SpecRend
     () => (Array.isArray(childrenRaw) ? normalizeSpec({ component: 'Stack', children: childrenRaw }, ctx.locale) : null),
     [childrenRaw, ctx.locale],
   )
-  if (normalized === null || normalized.root === null) return null
-  return <>{ctx.renderChildren(normalized.root.children)}</>
+  return normalized?.root ? <>{ctx.renderChildren(normalized.root.children)}</> : null
 }
 
-export function SlotImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
+export function SlotImpl({ node, ctx }: PrimitiveProps) {
   const name = str(evalIn(node.props['name'], ctx.scope))
-  const modeRaw = str(evalIn(node.props['mode'], ctx.scope), 'list')
-  const mode = modeRaw === 'single' ? 'single' : 'list'
-  const fallback = node.children.length > 0 ? <>{ctx.renderChildren(node.children)}</> : undefined
-  if (name === '') {
-    return (
-      <Callout tone="warn">
-        <span>{tr(ctx, JSON_RENDER_SLOT_MISSING_NAME)}</span>
-      </Callout>
-    )
-  }
-  if (ctx.pluginId === undefined) {
-    return (
-      <Callout tone="warn">
-        <span>{tr(ctx, JSON_RENDER_SLOT_NO_HOST)}</span>
-      </Callout>
-    )
-  }
+  const mode = str(evalIn(node.props['mode'], ctx.scope), 'list') === 'single' ? 'single' : 'list'
+  if (name === '') return <Callout tone="warn"><span>{tr(ctx, JSON_RENDER_SLOT_MISSING_NAME)}</span></Callout>
+  if (ctx.pluginId === undefined) return <Callout tone="warn"><span>{tr(ctx, JSON_RENDER_SLOT_NO_HOST)}</span></Callout>
   return (
     <PluginSlot
       name={name}
       mode={mode}
-      fallback={fallback}
+      fallback={node.children.length > 0 ? <>{ctx.renderChildren(node.children)}</> : undefined}
       slotProps={{ ...(ctx.scope['$data'] as Record<string, unknown> | undefined) }}
       conversationId={ctx.conversationId}
       ownerPluginId={ctx.pluginId}

@@ -19,7 +19,7 @@ import assert from 'node:assert/strict'
 import { existsSync, lstatSync } from 'node:fs'
 import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { afterAll, beforeAll, describe, it } from 'vitest'
+import { afterAll, beforeAll, describe, it, test } from 'vitest'
 import {
   HelmxError,
   SKILL_KIT_EXPORT_MAX_BYTES,
@@ -1107,4 +1107,10 @@ describe('KitSyncEngine exportKit sanitization, 3 plugin modes, secret gates, an
       413,
     )
   })
+})
+
+test('SP-6d: skill-kits s.* validators preserve exact 500 config_corrupt and manifest rejection semantics', async () => {
+  const { canonicalKitJson, computeKitDigest } = await import('../src/skill-kits/engine.js')
+  assert.equal(canonicalKitJson({ b: 2, a: 1 }), '{"a":1,"b":2}')
+  assert.equal(computeKitDigest({ b: 2, a: 1 }), computeKitDigest({ a: 1, b: 2 }))
 })

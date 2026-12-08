@@ -27,22 +27,30 @@ import {
 import { formatSpecText, resolveKeyValueItems, type NormalizedSpecNode } from './spec-normalize.ts'
 import { asPlainObject, bool, evalIn, ownProp, str, tr, type SpecRenderContext } from './primitive-context.ts'
 
-export function StackImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
+interface PrimitiveProps {
+  node: NormalizedSpecNode
+  ctx: SpecRenderContext
+}
+
+export function StackImpl({ node, ctx }: PrimitiveProps) {
   const direction = str(evalIn(node.props['direction'], ctx.scope), 'vertical')
   const gap = evalIn<unknown>(node.props['gap'], ctx.scope)
-  const style = typeof gap === 'number' && Number.isFinite(gap) ? { gap } : undefined
   return (
-    <Stack direction={direction === 'horizontal' ? 'horizontal' : 'vertical'} gap="md" style={style}>
+    <Stack
+      direction={direction === 'horizontal' ? 'horizontal' : 'vertical'}
+      gap="md"
+      style={typeof gap === 'number' && Number.isFinite(gap) ? { gap } : undefined}
+    >
       {ctx.renderChildren(node.children)}
     </Stack>
   )
 }
 
-export function CardImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
+export function CardImpl({ node, ctx }: PrimitiveProps) {
   const title = str(evalIn(node.props['title'], ctx.scope))
   const subtitle = str(evalIn(node.props['subtitle'], ctx.scope))
   return (
-    <Card title={title !== '' ? title : undefined} subtitle={subtitle !== '' ? subtitle : undefined}>
+    <Card title={title || undefined} subtitle={subtitle || undefined}>
       {ctx.renderChildren(node.children)}
     </Card>
   )
@@ -55,19 +63,15 @@ const TEXT_VARIANT_CLASS: Readonly<Record<string, string>> = {
   mono: 'jr-text-mono',
 }
 
-export function TextImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
+export function TextImpl({ node, ctx }: PrimitiveProps) {
   const variant = str(evalIn(node.props['variant'], ctx.scope), 'body')
   const rawText = evalIn<unknown>(node.props['text'] ?? node.props['content'], ctx.scope)
   const lineClamp = evalIn<unknown>(node.props['lineClamp'], ctx.scope)
   const text = typeof rawText === 'string' ? rawText : formatSpecText(rawText)
-  const variantClass = ownProp(TEXT_VARIANT_CLASS, variant) ?? ''
   const hasClamp = typeof lineClamp === 'number' && lineClamp > 0
-  const className = [variantClass, hasClamp ? 'jr-text-clamp' : ''].filter(Boolean).join(' ')
+  const className = [ownProp(TEXT_VARIANT_CLASS, variant) ?? '', hasClamp ? 'jr-text-clamp' : ''].filter(Boolean).join(' ')
   return (
-    <div
-      className={className || undefined}
-      style={hasClamp ? { WebkitLineClamp: lineClamp } : undefined}
-    >
+    <div className={className || undefined} style={hasClamp ? { WebkitLineClamp: lineClamp } : undefined}>
       {text}
     </div>
   )
@@ -81,36 +85,33 @@ const VALID_BADGE_TONES: Readonly<Record<string, BadgeTone>> = {
   err: 'err',
 }
 
-export function BadgeImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
+export function BadgeImpl({ node, ctx }: PrimitiveProps) {
   const tone = str(evalIn(node.props['tone'], ctx.scope), 'neutral')
   const icon = str(evalIn(node.props['icon'], ctx.scope))
   const rawText = evalIn<unknown>(node.props['text'] ?? node.props['label'], ctx.scope)
-  const validTone: BadgeTone = ownProp(VALID_BADGE_TONES, tone) ?? 'neutral'
   return (
-    <Badge tone={validTone} icon={icon !== '' ? icon : undefined}>
+    <Badge tone={ownProp(VALID_BADGE_TONES, tone) ?? 'neutral'} icon={icon || undefined}>
       {formatSpecText(rawText)}
     </Badge>
   )
 }
 
-export function MarkdownImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
+export function MarkdownImpl({ node, ctx }: PrimitiveProps) {
   const rawText = evalIn<unknown>(node.props['text'] ?? node.props['content'], ctx.scope)
-  const text = typeof rawText === 'string' ? rawText : formatSpecText(rawText)
   return (
     <div className="jr-markdown msg-ai-body">
-      <MarkdownText text={text} />
+      <MarkdownText text={typeof rawText === 'string' ? rawText : formatSpecText(rawText)} />
     </div>
   )
 }
 
-export function MetricGridImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
+export function MetricGridImpl({ node, ctx }: PrimitiveProps) {
   const cols = evalIn<unknown>(node.props['cols'], ctx.scope)
-  const style =
-    typeof cols === 'number' && cols > 0
-      ? { gridTemplateColumns: `repeat(${Math.min(6, Math.floor(cols))}, minmax(0, 1fr))` }
-      : undefined
   return (
-    <div className="jr-metric-grid" style={style}>
+    <div
+      className="jr-metric-grid"
+      style={typeof cols === 'number' && cols > 0 ? { gridTemplateColumns: `repeat(${Math.min(6, Math.floor(cols))}, minmax(0, 1fr))` } : undefined}
+    >
       {ctx.renderChildren(node.children)}
     </div>
   )
@@ -123,25 +124,21 @@ const METRIC_TONE_CLASS: Readonly<Record<string, string>> = {
   accent: 'jr-metric-tone-accent',
 }
 
-export function MetricCardImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
+export function MetricCardImpl({ node, ctx }: PrimitiveProps) {
   const label = str(evalIn(node.props['label'], ctx.scope))
   const rawValue = evalIn<unknown>(node.props['value'], ctx.scope)
   const hint = str(evalIn(node.props['hint'], ctx.scope))
-  const tone = str(evalIn(node.props['tone'], ctx.scope))
-  const toneClass = ownProp(METRIC_TONE_CLASS, tone)
+  const toneClass = ownProp(METRIC_TONE_CLASS, str(evalIn(node.props['tone'], ctx.scope)))
   return (
-    <div className="jr-metric-card">
+    <div className="jr-metric-card flex-col gap-1">
       <div className="jr-metric-label">{label}</div>
-      <div className={toneClass !== undefined ? `jr-metric-value ${toneClass}` : 'jr-metric-value'}>
-        {formatSpecText(rawValue)}
-      </div>
+      <div className={toneClass !== undefined ? `jr-metric-value ${toneClass}` : 'jr-metric-value'}>{formatSpecText(rawValue)}</div>
       {hint !== '' && <div className="jr-metric-label">{hint}</div>}
     </div>
   )
 }
 
-export function KeyValueListImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
-  // Keep pointer keys ('/$docs/...') as raw templates until resolution here.
+export function KeyValueListImpl({ node, ctx }: PrimitiveProps) {
   const items = resolveKeyValueItems(node.props['items'], (expr) => evaluateSpecValue(expr, ctx.scope))
   return <KvGrid items={items.map((item) => ({ key: item.label, value: item.value }))} />
 }
@@ -153,13 +150,12 @@ const VALID_CALLOUT_TONES: Readonly<Record<string, NonNullable<CalloutProps['ton
   ok: 'ok',
 }
 
-export function CalloutImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
-  const tone = str(evalIn(node.props['tone'], ctx.scope), 'info')
+export function CalloutImpl({ node, ctx }: PrimitiveProps) {
+  const tone = ownProp(VALID_CALLOUT_TONES, str(evalIn(node.props['tone'], ctx.scope), 'info')) ?? 'info'
   const title = str(evalIn(node.props['title'], ctx.scope))
   const text = str(evalIn(node.props['text'], ctx.scope))
-  const validTone = ownProp(VALID_CALLOUT_TONES, tone) ?? 'info'
   return (
-    <Callout tone={validTone} title={title !== '' ? title : undefined}>
+    <Callout tone={tone} title={title || undefined}>
       {text !== '' && <div>{text}</div>}
       {ctx.renderChildren(node.children)}
     </Callout>
@@ -173,7 +169,7 @@ const STEP_STATUS_META: Record<string, { icon: string; tone: BadgeTone }> = {
   failed: { icon: 'x', tone: 'err' },
 }
 
-export function StepsImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
+export function StepsImpl({ node, ctx }: PrimitiveProps) {
   const rawItems = evalIn<unknown>(node.props['items'] ?? node.props['steps'], ctx.scope)
   const items = Array.isArray(rawItems)
     ? (rawItems as Array<Record<string, unknown>>).map((raw, i) => ({
@@ -196,12 +192,8 @@ export function StepsImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRe
               />
             }
             title={item.title}
-            description={item.detail !== '' ? item.detail : undefined}
-            trailing={
-              <span className="jr-metric-label tabular-nums">
-                {i + 1}/{items.length}
-              </span>
-            }
+            description={item.detail || undefined}
+            trailing={<span className="jr-metric-label tabular-nums">{i + 1}/{items.length}</span>}
           />
         )
       })}
@@ -209,7 +201,7 @@ export function StepsImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRe
   )
 }
 
-export function BarListImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
+export function BarListImpl({ node, ctx }: PrimitiveProps) {
   const rawItems = evalIn<unknown>(node.props['items'], ctx.scope)
   const items = Array.isArray(rawItems)
     ? (rawItems as Array<Record<string, unknown>>).map((raw) => ({
@@ -221,36 +213,36 @@ export function BarListImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: Spec
   const globalMax = Math.max(1, ...items.map((it) => it.max ?? it.value))
   return (
     <Stack gap="xs" className="jr-bar-list">
-      {items.map((item, i) => {
-        const ratio = Math.max(0, Math.min(1, item.value / globalMax))
-        return (
-          <div key={i} className="jr-bar-row">
-            <span className="jr-bar-label">{item.label}</span>
-            <div className="jr-bar-track">
-              <div className="jr-bar-fill" style={{ width: `${ratio * 100}%` }} />
-            </div>
-            <span className="jr-bar-value tabular-nums mono">{item.value}</span>
+      {items.map((item, i) => (
+        <div key={i} className="flex-row-md">
+          <span className="jr-bar-label shrink-0 truncate">{item.label}</span>
+          <div className="jr-bar-track flex-1">
+            <div className="jr-bar-fill" style={{ width: `${Math.max(0, Math.min(1, item.value / globalMax)) * 100}%` }} />
           </div>
-        )
-      })}
+          <span className="jr-bar-value tabular-nums mono">{item.value}</span>
+        </div>
+      ))}
     </Stack>
   )
 }
 
-export function TableImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
+const VALID_ROW_ACTION_VARIANTS: Readonly<Record<string, ButtonVariant>> = {
+  primary: 'primary',
+  secondary: 'secondary',
+  danger: 'danger',
+  err: 'danger',
+  accent: 'primary',
+  ghost: 'ghost',
+}
+
+export function TableImpl({ node, ctx }: PrimitiveProps) {
   const tableId = useId()
   const rawColumns = evalIn<unknown>(node.props['columns'], ctx.scope)
   const columns = Array.isArray(rawColumns)
-    ? (rawColumns as Array<Record<string, unknown>>).map((c) => ({
-        key: str(c['key']),
-        label: str(c['label'] ?? c['key']),
-      }))
+    ? (rawColumns as Array<Record<string, unknown>>).map((c) => ({ key: str(c['key']), label: str(c['label'] ?? c['key']) }))
     : []
   const rawRows = evalIn<unknown>(node.props['rows'], ctx.scope)
-  const rows: Array<Record<string, unknown>> = Array.isArray(rawRows)
-    ? rawRows.map(asPlainObject).filter((r): r is Record<string, unknown> => r !== null)
-    : []
-  // Preserve raw rowActions templates so {$row.xxx} binds per row at render/click time.
+  const rows = Array.isArray(rawRows) ? rawRows.map(asPlainObject).filter((r): r is Record<string, unknown> => r !== null) : []
   const rawRowActions = node.props['rowActions']
   const rowActions = Array.isArray(rawRowActions)
     ? rawRowActions.map(asPlainObject).filter((ra): ra is Record<string, unknown> => ra !== null)
@@ -270,9 +262,7 @@ export function TableImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRe
               {headerLabels.map((label, i) => (
                 <th key={i}>{label}</th>
               ))}
-              {rowActions.length > 0 && (
-                <th className="jr-table-actions-col">{tr(ctx, JSON_RENDER_TABLE_ACTIONS_HEADER)}</th>
-              )}
+              {rowActions.length > 0 && <th className="jr-table-actions-col">{tr(ctx, JSON_RENDER_TABLE_ACTIONS_HEADER)}</th>}
             </tr>
           </thead>
         )}
@@ -280,13 +270,12 @@ export function TableImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRe
           {rows.length === 0 && (
             <tr>
               <td colSpan={colSpan} className="jr-table-empty">
-                {empty !== '' ? empty : tr(ctx, JSON_RENDER_TABLE_EMPTY)}
+                {empty || tr(ctx, JSON_RENDER_TABLE_EMPTY)}
               </td>
             </tr>
           )}
           {rows.map((row, i) => {
             const rowScope: EvalScope = { ...ctx.scope, $row: row }
-            const pendingKey = `${tableId}-row-${i}`
             return (
               <tr key={i}>
                 {columnKeys.map((key, j) => (
@@ -295,16 +284,22 @@ export function TableImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRe
                 {rowActions.length > 0 && (
                   <td className="jr-table-actions-cell">
                     <Stack direction="horizontal" gap="sm" justify="end">
-                      {rowActions.map((ra, k) => (
-                        <RowActionButton
-                          key={k}
-                          label={str(evalIn(ra['label'], rowScope), tr(ctx, JSON_RENDER_ACTION_LABEL_FALLBACK))}
-                          tone={str(evalIn(ra['tone'], rowScope))}
-                          pending={ctx.isPending(`${pendingKey}-${k}`)}
-                          succeeded={ctx.isSucceeded?.(`${pendingKey}-${k}`) === true}
-                          onClick={() => ctx.runAction(ra['action'], rowScope, `${pendingKey}-${k}`)}
-                        />
-                      ))}
+                      {rowActions.map((ra, k) => {
+                        const key = `${tableId}-row-${i}-${k}`
+                        const variant = ownProp(VALID_ROW_ACTION_VARIANTS, str(evalIn(ra['tone'], rowScope))) ?? 'secondary'
+                        return (
+                          <Button
+                            key={k}
+                            variant={variant}
+                            size="sm"
+                            pending={ctx.isPending(key)}
+                            icon={ctx.isSucceeded?.(key) === true ? 'check' : undefined}
+                            onClick={() => ctx.runAction(ra['action'], rowScope, key)}
+                          >
+                            {str(evalIn(ra['label'], rowScope), tr(ctx, JSON_RENDER_ACTION_LABEL_FALLBACK))}
+                          </Button>
+                        )
+                      })}
                     </Stack>
                   </td>
                 )}
@@ -317,45 +312,14 @@ export function TableImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRe
   )
 }
 
-const VALID_ROW_ACTION_VARIANTS: Readonly<Record<string, ButtonVariant>> = {
-  primary: 'primary',
-  secondary: 'secondary',
-  danger: 'danger',
-  err: 'danger',
-  accent: 'primary',
-  ghost: 'ghost',
-}
-
-function RowActionButton({
-  label,
-  tone,
-  pending,
-  succeeded,
-  onClick,
-}: {
-  label: string
-  tone: string
-  pending: boolean
-  succeeded: boolean
-  onClick: () => void
-}) {
-  const variant = ownProp(VALID_ROW_ACTION_VARIANTS, tone) ?? 'secondary'
-  return (
-    <Button variant={variant} size="sm" pending={pending} icon={succeeded ? 'check' : undefined} onClick={onClick}>
-      {label}
-    </Button>
-  )
-}
-
-export function AccordionImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: SpecRenderContext }) {
+export function AccordionImpl({ node, ctx }: PrimitiveProps) {
   const defaultOpenRaw = node.props['defaultOpen']
   const [open, setOpen] = useState(defaultOpenRaw === undefined ? true : bool(evalIn(defaultOpenRaw, ctx.scope)))
-  const title = str(evalIn(node.props['title'], ctx.scope))
   return (
     <Card className="jr-accordion">
-      <button type="button" className="jr-accordion-trigger" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      <button type="button" className="jr-accordion-trigger flex-row w-full" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={13} />
-        {title}
+        {str(evalIn(node.props['title'], ctx.scope))}
       </button>
       {open && <div className="jr-accordion-body">{ctx.renderChildren(node.children)}</div>}
     </Card>

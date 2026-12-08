@@ -14,19 +14,10 @@ export const CONTEXT_RECEIPT_COPY = {
   compactingStatus: { en: 'Compacting…', 'zh-CN': '精简中…' },
   windowHeading: { en: 'Current window', 'zh-CN': '当前窗口' },
   windowCompactingHint: { en: 'Compacting context in progress…', 'zh-CN': '正在精简上下文…' },
-  windowUnknownAfterCompaction: {
-    en: 'No new reply since last compaction; usage pending.',
-    'zh-CN': '最近一次精简后尚无新回复，用量待统计。',
-  },
-  windowUnknownNoWindow: {
-    en: 'Model context window unknown.',
-    'zh-CN': '模型上下文窗口未知。',
-  },
+  windowUnknownAfterCompaction: { en: 'No new reply since last compaction; usage pending.', 'zh-CN': '最近一次精简后尚无新回复，用量待统计。' },
+  windowUnknownNoWindow: { en: 'Model context window unknown.', 'zh-CN': '模型上下文窗口未知。' },
   noReceiptTitle: { en: 'No request receipt yet', 'zh-CN': '暂无本轮请求回执' },
-  noReceiptDescription: {
-    en: 'Send a message to record context breakdown and cache hit metrics.',
-    'zh-CN': '新发一轮请求后记录上下文构成与缓存命中回执。',
-  },
+  noReceiptDescription: { en: 'Send a message to record context breakdown and cache hit metrics.', 'zh-CN': '新发一轮请求后记录上下文构成与缓存命中回执。' },
   statusStable: { en: 'Cache prefix stable', 'zh-CN': '前缀稳定' },
   statusDrifted: { en: 'Cache prefix drifted', 'zh-CN': '前缀变化' },
   statusReset: { en: 'Baseline reset', 'zh-CN': '基线重置' },
@@ -65,18 +56,9 @@ export const OUTCOME_COPY: Readonly<
 }
 
 export const RESET_REASON_COPY: Readonly<Record<ContextReceiptResetReason, LocalizedText>> = {
-  initial: {
-    en: 'First observed request in this conversation.',
-    'zh-CN': '当前会话首次记录的模型请求。',
-  },
-  model_changed: {
-    en: 'Baseline reset due to model change.',
-    'zh-CN': '因切换模型重置对比基线。',
-  },
-  context_boundary: {
-    en: 'Baseline reset after reset, compaction, or rewind.',
-    'zh-CN': '因新起对话、压缩或回溯重置对比基线。',
-  },
+  initial: { en: 'First observed request in this conversation.', 'zh-CN': '当前会话首次记录的模型请求。' },
+  model_changed: { en: 'Baseline reset due to model change.', 'zh-CN': '因切换模型重置对比基线。' },
+  context_boundary: { en: 'Baseline reset after reset, compaction, or rewind.', 'zh-CN': '因新起对话、压缩或回溯重置对比基线。' },
 }
 
 export const CHANGE_REASON_COPY: Readonly<Record<ContextReceiptChangeReason, LocalizedText>> = {
@@ -105,12 +87,7 @@ export interface ContextPillAriaParams {
 }
 
 export function contextPillAriaLabel(params: ContextPillAriaParams): LocalizedText {
-  if (params.isCompacting) {
-    return {
-      en: 'Context: compacting…',
-      'zh-CN': '上下文：正在精简…',
-    }
-  }
+  if (params.isCompacting) return { en: 'Context: compacting…', 'zh-CN': '上下文：正在精简…' }
   const enParts = [`Context ${params.displayText}`]
   const zhParts = [`上下文 ${params.displayText}`]
   if (params.seq !== undefined) {
@@ -133,67 +110,32 @@ export function contextPillAriaLabel(params: ContextPillAriaParams): LocalizedTe
     enParts.push(OUTCOME_COPY[params.outcome].en.toLowerCase())
     zhParts.push(OUTCOME_COPY[params.outcome]['zh-CN'])
   }
-  return {
-    en: enParts.join(', '),
-    'zh-CN': zhParts.join('，'),
-  }
+  return { en: enParts.join(', '), 'zh-CN': zhParts.join('，') }
 }
 
-export function contextReceiptSubtitle(
-  model: string,
-  seq: number,
-  attempt: number,
-  durationMs?: number,
-): string {
+export function contextReceiptSubtitle(model: string, seq: number, attempt: number, durationMs?: number): string {
   const attemptSuffix = attempt > 1 ? ` · try ${attempt}` : ''
   const durationSuffix = durationMs !== undefined ? ` · ${formatReceiptDurationMs(durationMs)}` : ''
   return `${model} · #${seq}${attemptSuffix}${durationSuffix}`
 }
 
-export function requestLabel(seq: number): LocalizedText {
-  return {
-    en: `Request #${seq}`,
-    'zh-CN': `请求 #${seq}`,
-  }
-}
+export const requestLabel = (seq: number): LocalizedText => ({ en: `Request #${seq}`, 'zh-CN': `请求 #${seq}` })
 
-export function measuredBreakdownMeta(
-  readTokens: number,
-  writeTokens: number,
-  uncachedTokens: number,
-): LocalizedText {
+export function measuredBreakdownMeta(readTokens: number, writeTokens: number, uncachedTokens: number): LocalizedText {
   const read = formatCompactTokens(readTokens)
   const write = formatCompactTokens(writeTokens)
   const uncached = formatCompactTokens(uncachedTokens)
-  return {
-    en: `read ${read} / write ${write} / new ${uncached}`,
-    'zh-CN': `读 ${read} / 写 ${write} / 新输入 ${uncached}`,
-  }
+  return { en: `read ${read} / write ${write} / new ${uncached}`, 'zh-CN': `读 ${read} / 写 ${write} / 新输入 ${uncached}` }
 }
 
 export function detailsToggleLabel(sectionCount: number, toolCount: number, expanded: boolean): LocalizedText {
-  if (expanded) {
-    return {
-      en: 'Hide details',
-      'zh-CN': '收起明细',
-    }
-  }
-  return {
-    en: `Show details (${sectionCount} sections · ${toolCount} tools)`,
-    'zh-CN': `查看明细（${sectionCount} 个分段 · ${toolCount} 个工具）`,
-  }
+  return expanded
+    ? { en: 'Hide details', 'zh-CN': '收起明细' }
+    : {
+        en: `Show details (${sectionCount} sections · ${toolCount} tools)`,
+        'zh-CN': `查看明细（${sectionCount} 个分段 · ${toolCount} 个工具）`,
+      }
 }
 
-export function historyMessagesMeta(count: number): LocalizedText {
-  return {
-    en: `${count} msgs`,
-    'zh-CN': `${count} 条`,
-  }
-}
-
-export function warnSectionCountBadge(count: number): LocalizedText {
-  return {
-    en: `${count} warn`,
-    'zh-CN': `${count} 项告警`,
-  }
-}
+export const historyMessagesMeta = (count: number): LocalizedText => ({ en: `${count} msgs`, 'zh-CN': `${count} 条` })
+export const warnSectionCountBadge = (count: number): LocalizedText => ({ en: `${count} warn`, 'zh-CN': `${count} 项告警` })

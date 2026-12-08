@@ -47,9 +47,9 @@ function LazyMermaidPreviewModal({ code, svg, onClose }: { code: string; svg: st
   if (loadError !== null) {
     return (
       <Callout tone="err" title={t(C.renderFailed)}>
-        <div className="mermaid-error-body">
+        <div className="mermaid-error-body flex-col gap-2">
           <span className="selectable">{loadError}</span>
-          <div className="mermaid-error-actions">
+          <div className="flex-row-md">
             <Button variant="secondary" size="sm" icon="refresh-cw" onClick={() => setAttempt((n) => n + 1)}>
               {t(C.retry)}
             </Button>
@@ -119,9 +119,9 @@ export function MermaidCodeBlock({ code, chrome = 'standalone' }: MarkdownCodeBl
         <div className="mermaid-svg-host" dangerouslySetInnerHTML={{ __html: svg }} />
       ) : error !== null ? (
         <Callout tone="err" title={t(C.renderFailed)}>
-          <div className="mermaid-error-body">
+          <div className="mermaid-error-body flex-col gap-2">
             <span className="selectable">{error}</span>
-            <div className="mermaid-error-actions">
+            <div className="flex-row-md">
               <Button variant="secondary" size="sm" icon="refresh-cw" onClick={() => { setError(null); setSvg(null); setRetryCount((n) => n + 1) }}>
                 {t(C.retry)}
               </Button>

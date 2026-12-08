@@ -7,6 +7,7 @@ import type {
   ContextReceiptMeasuredUsage,
   ContextReceiptOutcome,
   ContextReceiptRecord,
+  ContextReceiptResetReason,
   ContextReceiptSection,
   ContextReceiptSectionDiff,
   ContextReceiptSessionDoc,
@@ -14,156 +15,112 @@ import type {
 
 export const RECEIPT_DOC_NAME = 'receipt'
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
+const SECTION_DIFFS = new Set<string>(['unchanged', 'added', 'changed', 'reordered'])
+const OUTCOMES = new Set<string>(['pending', 'ok', 'error', 'aborted', 'deferred'])
+const BASELINE_STATUSES = new Set<string>(['reset', 'stable', 'drifted'])
+const RESET_REASONS = new Set<string>(['initial', 'model_changed', 'context_boundary'])
 
-function isNonNegNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-}
+const isPlainRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+const isNonNeg = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+const isSignedInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v)
+const isStrArr = (v: unknown): v is string[] => Array.isArray(v) && v.every((item) => typeof item === 'string')
 
-function isSignedSafeInt(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value)
-}
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string')
-}
-
-function isSectionDiff(value: unknown): value is ContextReceiptSectionDiff {
-  return value === 'unchanged' || value === 'added' || value === 'changed' || value === 'reordered'
-}
-
-function isOutcome(value: unknown): value is ContextReceiptOutcome {
-  return (
-    value === 'pending' ||
-    value === 'ok' ||
-    value === 'error' ||
-    value === 'aborted' ||
-    value === 'deferred'
-  )
-}
+const reqNum = (r: Record<string, unknown>, k: string, min = 0): number | null =>
+  isNonNeg(r[k]) && r[k] >= min ? r[k] : null
+const reqStr = (r: Record<string, unknown>, k: string): string | null => (typeof r[k] === 'string' ? r[k] : null)
 
 export function parseMeasuredUsage(raw: unknown): ContextReceiptMeasuredUsage | null {
   if (!isPlainRecord(raw)) return null
+  const inputTokens = reqNum(raw, 'inputTokens')
+  const cacheReadTokens = reqNum(raw, 'cacheReadTokens')
+  const cacheWriteTokens = reqNum(raw, 'cacheWriteTokens')
+  const promptTokens = reqNum(raw, 'promptTokens', 1)
+  const outputTokens = reqNum(raw, 'outputTokens')
+  const cacheHitRate = raw['cacheHitRate']
   if (
-    !isNonNegNumber(raw['inputTokens']) ||
-    !isNonNegNumber(raw['cacheReadTokens']) ||
-    !isNonNegNumber(raw['cacheWriteTokens']) ||
-    !isNonNegNumber(raw['promptTokens']) ||
-    raw['promptTokens'] < 1 ||
-    !isNonNegNumber(raw['outputTokens']) ||
-    typeof raw['cacheHitRate'] !== 'number' ||
-    !Number.isFinite(raw['cacheHitRate']) ||
-    raw['cacheHitRate'] < 0 ||
-    raw['cacheHitRate'] > 1
+    inputTokens === null ||
+    cacheReadTokens === null ||
+    cacheWriteTokens === null ||
+    promptTokens === null ||
+    outputTokens === null ||
+    typeof cacheHitRate !== 'number' ||
+    !Number.isFinite(cacheHitRate) ||
+    cacheHitRate < 0 ||
+    cacheHitRate > 1
   ) {
     return null
   }
-  return {
-    inputTokens: raw['inputTokens'],
-    cacheReadTokens: raw['cacheReadTokens'],
-    cacheWriteTokens: raw['cacheWriteTokens'],
-    promptTokens: raw['promptTokens'],
-    outputTokens: raw['outputTokens'],
-    cacheHitRate: raw['cacheHitRate'],
-  }
+  return { inputTokens, cacheReadTokens, cacheWriteTokens, promptTokens, outputTokens, cacheHitRate }
 }
 
 export function parseReceiptSection(raw: unknown): ContextReceiptSection | null {
   if (!isPlainRecord(raw)) return null
-  if (
-    typeof raw['id'] !== 'string' ||
-    !isNonNegNumber(raw['chars']) ||
-    !isNonNegNumber(raw['estimatedTokens']) ||
-    typeof raw['sha256'] !== 'string' ||
-    !isSectionDiff(raw['diff'])
-  ) {
+  const id = reqStr(raw, 'id')
+  const chars = reqNum(raw, 'chars')
+  const estimatedTokens = reqNum(raw, 'estimatedTokens')
+  const sha256 = reqStr(raw, 'sha256')
+  const diff = raw['diff']
+  if (id === null || chars === null || estimatedTokens === null || sha256 === null || typeof diff !== 'string' || !SECTION_DIFFS.has(diff)) {
     return null
   }
-  const tone = raw['tone'] === 'warn' ? ('warn' as const) : undefined
   return {
-    id: raw['id'],
-    chars: raw['chars'],
-    estimatedTokens: raw['estimatedTokens'],
-    sha256: raw['sha256'],
-    diff: raw['diff'],
-    ...(tone !== undefined ? { tone } : {}),
+    id,
+    chars,
+    estimatedTokens,
+    sha256,
+    diff: diff as ContextReceiptSectionDiff,
+    ...(raw['tone'] === 'warn' ? { tone: 'warn' as const } : {}),
   }
 }
 
 export function parseReceiptRecord(raw: unknown): ContextReceiptRecord | null {
   if (!isPlainRecord(raw)) return null
   const baselineStatus = raw['baselineStatus']
-  if (baselineStatus !== 'reset' && baselineStatus !== 'stable' && baselineStatus !== 'drifted') {
-    return null
-  }
   const outcome = raw['outcome']
-  if (!isOutcome(outcome)) return null
   if (
-    !isNonNegNumber(raw['seq']) ||
-    raw['seq'] < 1 ||
-    !isNonNegNumber(raw['conversationId']) ||
-    raw['conversationId'] < 1 ||
-    !isNonNegNumber(raw['taskId']) ||
-    raw['taskId'] < 1 ||
-    !isNonNegNumber(raw['attempt']) ||
-    raw['attempt'] < 1 ||
-    typeof raw['model'] !== 'string' ||
-    !isNonNegNumber(raw['boundaryEpoch']) ||
-    !isNonNegNumber(raw['at']) ||
-    !isNonNegNumber(raw['baseSystemChars']) ||
-    !isNonNegNumber(raw['baseSystemEstimatedTokens']) ||
-    typeof raw['baseSystemSha256'] !== 'string' ||
-    !Array.isArray(raw['sections']) ||
-    !isNonNegNumber(raw['sectionsChars']) ||
-    !isNonNegNumber(raw['sectionsEstimatedTokens']) ||
-    typeof raw['sectionsSha256'] !== 'string' ||
-    !isNonNegNumber(raw['toolCount']) ||
-    !isStringArray(raw['toolNames']) ||
-    !isNonNegNumber(raw['toolsChars']) ||
-    !isNonNegNumber(raw['toolsEstimatedTokens']) ||
-    typeof raw['toolsSha256'] !== 'string' ||
-    typeof raw['prefixSha256'] !== 'string' ||
-    !isNonNegNumber(raw['historyMessageCount']) ||
-    !isNonNegNumber(raw['historyChars']) ||
-    !isNonNegNumber(raw['historyEstimatedTokens']) ||
-    !isNonNegNumber(raw['totalEstimatedTokens']) ||
-    typeof raw['prefixChanged'] !== 'boolean' ||
-    !isStringArray(raw['changedReasons']) ||
-    !isStringArray(raw['removedSectionIds']) ||
-    !isStringArray(raw['addedToolNames']) ||
-    !isStringArray(raw['removedToolNames']) ||
-    !isNonNegNumber(raw['warnCount'])
+    typeof baselineStatus !== 'string' ||
+    !BASELINE_STATUSES.has(baselineStatus) ||
+    typeof outcome !== 'string' ||
+    !OUTCOMES.has(outcome)
   ) {
     return null
   }
-  let durationMs: number | undefined
-  if (raw['durationMs'] !== undefined) {
-    if (!isNonNegNumber(raw['durationMs'])) return null
-    durationMs = raw['durationMs']
+  const reqPos = ['seq', 'conversationId', 'taskId', 'attempt'] as const
+  const reqNonNeg = [
+    'boundaryEpoch',
+    'at',
+    'baseSystemChars',
+    'baseSystemEstimatedTokens',
+    'sectionsChars',
+    'sectionsEstimatedTokens',
+    'toolCount',
+    'toolsChars',
+    'toolsEstimatedTokens',
+    'historyMessageCount',
+    'historyChars',
+    'historyEstimatedTokens',
+    'totalEstimatedTokens',
+    'warnCount',
+  ] as const
+  const reqStrs = ['model', 'baseSystemSha256', 'sectionsSha256', 'toolsSha256', 'prefixSha256'] as const
+  const reqStrArrs = ['toolNames', 'changedReasons', 'removedSectionIds', 'addedToolNames', 'removedToolNames'] as const
+  if (
+    reqPos.some((k) => reqNum(raw, k, 1) === null) ||
+    reqNonNeg.some((k) => reqNum(raw, k) === null) ||
+    reqStrs.some((k) => reqStr(raw, k) === null) ||
+    reqStrArrs.some((k) => !isStrArr(raw[k])) ||
+    typeof raw['prefixChanged'] !== 'boolean' ||
+    !Array.isArray(raw['sections'])
+  ) {
+    return null
   }
-  let measuredUsage: ContextReceiptMeasuredUsage | undefined
-  if (raw['measuredUsage'] !== undefined) {
-    const parsedUsage = parseMeasuredUsage(raw['measuredUsage'])
-    if (!parsedUsage) return null
-    measuredUsage = parsedUsage
-  }
-  let estimatedTokensDelta: number | undefined
-  if (raw['estimatedTokensDelta'] !== undefined) {
-    if (!isSignedSafeInt(raw['estimatedTokensDelta'])) return null
-    estimatedTokensDelta = raw['estimatedTokensDelta']
-  }
-  let promptTokensDelta: number | undefined
-  if (raw['promptTokensDelta'] !== undefined) {
-    if (!isSignedSafeInt(raw['promptTokensDelta'])) return null
-    promptTokensDelta = raw['promptTokensDelta']
-  }
-  let errorMessage: string | undefined
-  if (raw['errorMessage'] !== undefined) {
-    if (typeof raw['errorMessage'] !== 'string') return null
-    if (raw['errorMessage'].length > 0) errorMessage = raw['errorMessage']
-  }
+
+  if (raw['durationMs'] !== undefined && !isNonNeg(raw['durationMs'])) return null
+  const measuredUsage = raw['measuredUsage'] !== undefined ? parseMeasuredUsage(raw['measuredUsage']) : undefined
+  if (raw['measuredUsage'] !== undefined && measuredUsage === null) return null
+  if (raw['estimatedTokensDelta'] !== undefined && !isSignedInt(raw['estimatedTokensDelta'])) return null
+  if (raw['promptTokensDelta'] !== undefined && !isSignedInt(raw['promptTokensDelta'])) return null
+  if (raw['errorMessage'] !== undefined && typeof raw['errorMessage'] !== 'string') return null
 
   const sections: ContextReceiptSection[] = []
   for (const item of raw['sections']) {
@@ -171,71 +128,65 @@ export function parseReceiptRecord(raw: unknown): ContextReceiptRecord | null {
     if (!parsed) return null
     sections.push(parsed)
   }
+
   const resetReason =
-    raw['resetReason'] === 'initial' ||
-    raw['resetReason'] === 'model_changed' ||
-    raw['resetReason'] === 'context_boundary'
-      ? raw['resetReason']
+    typeof raw['resetReason'] === 'string' && RESET_REASONS.has(raw['resetReason'])
+      ? (raw['resetReason'] as ContextReceiptResetReason)
       : undefined
+  const errorMessage =
+    typeof raw['errorMessage'] === 'string' && raw['errorMessage'].length > 0 ? raw['errorMessage'] : undefined
+
   return {
-    seq: raw['seq'],
-    conversationId: raw['conversationId'],
-    taskId: raw['taskId'],
-    attempt: raw['attempt'],
-    model: raw['model'],
-    boundaryEpoch: raw['boundaryEpoch'],
-    at: raw['at'],
-    outcome,
-    ...(durationMs !== undefined ? { durationMs } : {}),
-    baseSystemChars: raw['baseSystemChars'],
-    baseSystemEstimatedTokens: raw['baseSystemEstimatedTokens'],
-    baseSystemSha256: raw['baseSystemSha256'],
+    seq: raw['seq'] as number,
+    conversationId: raw['conversationId'] as number,
+    taskId: raw['taskId'] as number,
+    attempt: raw['attempt'] as number,
+    model: raw['model'] as string,
+    boundaryEpoch: raw['boundaryEpoch'] as number,
+    at: raw['at'] as number,
+    outcome: outcome as ContextReceiptOutcome,
+    ...(raw['durationMs'] !== undefined ? { durationMs: raw['durationMs'] as number } : {}),
+    baseSystemChars: raw['baseSystemChars'] as number,
+    baseSystemEstimatedTokens: raw['baseSystemEstimatedTokens'] as number,
+    baseSystemSha256: raw['baseSystemSha256'] as string,
     sections,
-    sectionsChars: raw['sectionsChars'],
-    sectionsEstimatedTokens: raw['sectionsEstimatedTokens'],
-    sectionsSha256: raw['sectionsSha256'],
-    toolCount: raw['toolCount'],
-    toolNames: raw['toolNames'],
-    toolsChars: raw['toolsChars'],
-    toolsEstimatedTokens: raw['toolsEstimatedTokens'],
-    toolsSha256: raw['toolsSha256'],
-    prefixSha256: raw['prefixSha256'],
-    historyMessageCount: raw['historyMessageCount'],
-    historyChars: raw['historyChars'],
-    historyEstimatedTokens: raw['historyEstimatedTokens'],
-    totalEstimatedTokens: raw['totalEstimatedTokens'],
-    ...(estimatedTokensDelta !== undefined ? { estimatedTokensDelta } : {}),
-    ...(measuredUsage !== undefined ? { measuredUsage } : {}),
-    ...(promptTokensDelta !== undefined ? { promptTokensDelta } : {}),
+    sectionsChars: raw['sectionsChars'] as number,
+    sectionsEstimatedTokens: raw['sectionsEstimatedTokens'] as number,
+    sectionsSha256: raw['sectionsSha256'] as string,
+    toolCount: raw['toolCount'] as number,
+    toolNames: raw['toolNames'] as string[],
+    toolsChars: raw['toolsChars'] as number,
+    toolsEstimatedTokens: raw['toolsEstimatedTokens'] as number,
+    toolsSha256: raw['toolsSha256'] as string,
+    prefixSha256: raw['prefixSha256'] as string,
+    historyMessageCount: raw['historyMessageCount'] as number,
+    historyChars: raw['historyChars'] as number,
+    historyEstimatedTokens: raw['historyEstimatedTokens'] as number,
+    totalEstimatedTokens: raw['totalEstimatedTokens'] as number,
+    ...(raw['estimatedTokensDelta'] !== undefined ? { estimatedTokensDelta: raw['estimatedTokensDelta'] as number } : {}),
+    ...(measuredUsage !== undefined && measuredUsage !== null ? { measuredUsage } : {}),
+    ...(raw['promptTokensDelta'] !== undefined ? { promptTokensDelta: raw['promptTokensDelta'] as number } : {}),
     ...(errorMessage !== undefined ? { errorMessage } : {}),
     baselineStatus: baselineStatus as ContextReceiptBaselineStatus,
-    prefixChanged: raw['prefixChanged'],
+    prefixChanged: raw['prefixChanged'] as boolean,
     ...(resetReason !== undefined ? { resetReason } : {}),
     changedReasons: raw['changedReasons'] as ContextReceiptChangeReason[],
-    removedSectionIds: raw['removedSectionIds'],
-    addedToolNames: raw['addedToolNames'],
-    removedToolNames: raw['removedToolNames'],
-    warnCount: raw['warnCount'],
+    removedSectionIds: raw['removedSectionIds'] as string[],
+    addedToolNames: raw['addedToolNames'] as string[],
+    removedToolNames: raw['removedToolNames'] as string[],
+    warnCount: raw['warnCount'] as number,
   }
 }
 
 export function parseReceiptSessionDoc(raw: unknown): ContextReceiptSessionDoc | null {
   if (!isPlainRecord(raw)) return null
   const latest = parseReceiptRecord(raw['latest'])
-  if (!latest || !isNonNegNumber(raw['historyCount'])) return null
-  return {
-    latest,
-    historyCount: raw['historyCount'],
-  }
+  if (!latest || !isNonNeg(raw['historyCount'])) return null
+  return { latest, historyCount: raw['historyCount'] }
 }
 
 export function parseReceiptHistoryResult(raw: unknown): ContextReceiptHistoryResult | null {
-  if (!isPlainRecord(raw)) return null
-  if (
-    !isNonNegNumber(raw['conversationId']) ||
-    !Array.isArray(raw['receipts']) ||
-    !isNonNegNumber(raw['totalStored'])
-  ) {
+  if (!isPlainRecord(raw) || !isNonNeg(raw['conversationId']) || !Array.isArray(raw['receipts']) || !isNonNeg(raw['totalStored'])) {
     return null
   }
   const receipts: ContextReceiptRecord[] = []
@@ -244,30 +195,17 @@ export function parseReceiptHistoryResult(raw: unknown): ContextReceiptHistoryRe
     if (!parsed) return null
     receipts.push(parsed)
   }
-  return {
-    conversationId: raw['conversationId'],
-    receipts,
-    totalStored: raw['totalStored'],
-  }
+  return { conversationId: raw['conversationId'], receipts, totalStored: raw['totalStored'] }
 }
 
-export function formatCompactTokens(tokens: number): string {
-  if (!Number.isFinite(tokens) || tokens <= 0) return '0'
-  if (tokens < 1000) return String(Math.round(tokens))
-  if (tokens < 100_000) {
-    return `${(tokens / 1000).toFixed(1).replace(/\.0$/, '')}k`
-  }
-  return `${Math.round(tokens / 1000)}k`
+export function formatCompactTokens(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0'
+  if (value < 1000) return String(Math.round(value))
+  if (value < 100_000) return `${(value / 1000).toFixed(1).replace(/\.0$/, '')}k`
+  return `${Math.round(value / 1000)}k`
 }
 
-export function formatChars(chars: number): string {
-  if (!Number.isFinite(chars) || chars <= 0) return '0'
-  if (chars < 1000) return String(Math.round(chars))
-  if (chars < 100_000) {
-    return `${(chars / 1000).toFixed(1).replace(/\.0$/, '')}k`
-  }
-  return `${Math.round(chars / 1000)}k`
-}
+export const formatChars = formatCompactTokens
 
 export function formatCacheHitPercent(rate: number): string {
   if (!Number.isFinite(rate) || rate <= 0) return '0%'
@@ -278,16 +216,13 @@ export function formatCacheHitPercent(rate: number): string {
 
 export function hasObservedCacheActivity(receipts: ReadonlyArray<ContextReceiptRecord>): boolean {
   return receipts.some(
-    (record) =>
-      record.measuredUsage !== undefined &&
-      (record.measuredUsage.cacheReadTokens > 0 || record.measuredUsage.cacheWriteTokens > 0),
+    (r) => r.measuredUsage !== undefined && (r.measuredUsage.cacheReadTokens > 0 || r.measuredUsage.cacheWriteTokens > 0),
   )
 }
 
 export function formatSignedTokenDelta(delta: number): string {
   if (!Number.isFinite(delta) || delta === 0) return '0'
-  const sign = delta > 0 ? '+' : '\u2212'
-  return `${sign}${formatCompactTokens(Math.abs(delta))}`
+  return `${delta > 0 ? '+' : '\u2212'}${formatCompactTokens(Math.abs(delta))}`
 }
 
 export function formatReceiptDurationMs(ms: number): string {
@@ -304,15 +239,9 @@ export function shortHash(sha256: string): string {
   return sha256.slice(0, 8)
 }
 
-function sectionSortPriority(section: ContextReceiptSection): number {
-  if (section.tone === 'warn') return 0
-  if (section.diff !== 'unchanged') return 1
-  return 2
-}
+const sectionSortPriority = (s: ContextReceiptSection): number => (s.tone === 'warn' ? 0 : s.diff !== 'unchanged' ? 1 : 2)
 
-export function sortSectionsForDisplay(
-  sections: ReadonlyArray<ContextReceiptSection>,
-): ContextReceiptSection[] {
+export function sortSectionsForDisplay(sections: ReadonlyArray<ContextReceiptSection>): ContextReceiptSection[] {
   return [...sections].sort((a, b) => {
     const prioDiff = sectionSortPriority(a) - sectionSortPriority(b)
     if (prioDiff !== 0) return prioDiff
@@ -321,9 +250,7 @@ export function sortSectionsForDisplay(
   })
 }
 
-export function errorTextOf(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
-}
+export const errorTextOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
 export type ContextUsageTone = 'default' | 'warn' | 'high'
 
@@ -354,10 +281,28 @@ export function formatContextTokens(count: number): string {
   return `${Math.round(count / 1_000_000)}M`
 }
 
-function toneForPercent(percent: number): ContextUsageTone {
-  if (percent > 90) return 'high'
-  if (percent > 70) return 'warn'
-  return 'default'
+const toneForPercent = (percent: number): ContextUsageTone => (percent > 90 ? 'high' : percent > 70 ? 'warn' : 'default')
+
+function buildTokenDisplay(
+  tokens: number,
+  knownWindow: number | undefined,
+  windowLabel: string | undefined,
+  opts: { prefix: string; isEstimatedFallback: boolean; allowTone: boolean },
+): ContextUsageDisplay {
+  const usedLabel = `${opts.prefix}${formatContextTokens(tokens)}`
+  if (knownWindow !== undefined && windowLabel !== undefined) {
+    const percent = (tokens / knownWindow) * 100
+    return {
+      text: `${opts.prefix}${percent.toFixed(1)}%/${windowLabel}`,
+      tone: opts.allowTone ? toneForPercent(percent) : 'default',
+      isCompacting: false,
+      isEstimatedFallback: opts.isEstimatedFallback,
+      percent,
+      usedLabel,
+      windowLabel,
+    }
+  }
+  return { text: usedLabel, tone: 'default', isCompacting: false, isEstimatedFallback: opts.isEstimatedFallback, usedLabel }
 }
 
 /**
@@ -371,83 +316,31 @@ export function resolveContextUsageDisplay(
   compactingText: string,
 ): ContextUsageDisplay | null {
   const knownWindow =
-    usage?.contextWindow !== undefined &&
-    Number.isFinite(usage.contextWindow) &&
-    usage.contextWindow > 0
+    usage?.contextWindow !== undefined && Number.isFinite(usage.contextWindow) && usage.contextWindow > 0
       ? usage.contextWindow
       : undefined
   const windowLabel = knownWindow !== undefined ? formatContextTokens(knownWindow) : undefined
+  const withWindow = windowLabel !== undefined ? { windowLabel } : {}
 
   if (usage?.compacting === true) {
-    return {
-      text: compactingText,
-      tone: 'default',
-      isCompacting: true,
-      isEstimatedFallback: false,
-      ...(windowLabel !== undefined ? { windowLabel } : {}),
-    }
+    return { text: compactingText, tone: 'default', isCompacting: true, isEstimatedFallback: false, ...withWindow }
   }
-
   if (usage?.tokens === null) {
-    return {
-      text: windowLabel !== undefined ? `?/${windowLabel}` : '?',
-      tone: 'default',
-      isCompacting: false,
-      isEstimatedFallback: false,
-      ...(windowLabel !== undefined ? { windowLabel } : {}),
-    }
+    return { text: windowLabel !== undefined ? `?/${windowLabel}` : '?', tone: 'default', isCompacting: false, isEstimatedFallback: false, ...withWindow }
   }
-
   if (usage !== undefined && typeof usage.tokens === 'number' && Number.isFinite(usage.tokens) && usage.tokens > 0) {
-    const usedLabel = formatContextTokens(usage.tokens)
-    if (knownWindow !== undefined && windowLabel !== undefined) {
-      const percent = (usage.tokens / knownWindow) * 100
-      return {
-        text: `${percent.toFixed(1)}%/${windowLabel}`,
-        tone: toneForPercent(percent),
-        isCompacting: false,
-        isEstimatedFallback: false,
-        percent,
-        usedLabel,
-        windowLabel,
-      }
-    }
-    return {
-      text: usedLabel,
-      tone: 'default',
-      isCompacting: false,
-      isEstimatedFallback: false,
-      usedLabel,
-    }
+    return buildTokenDisplay(usage.tokens, knownWindow, windowLabel, { prefix: '', isEstimatedFallback: false, allowTone: true })
   }
-
   // First-turn in-flight fallback before the kernel publishes a positive contextUsage count
   if (latest !== null) {
     const isMeasured = latest.measuredUsage !== undefined
     const tokens = isMeasured ? latest.measuredUsage!.promptTokens : latest.totalEstimatedTokens
-    const prefix = isMeasured ? '' : '~'
-    const formattedUsed = `${prefix}${formatContextTokens(tokens)}`
-    if (knownWindow !== undefined && windowLabel !== undefined) {
-      const percent = (tokens / knownWindow) * 100
-      return {
-        text: `${prefix}${percent.toFixed(1)}%/${windowLabel}`,
-        tone: isMeasured ? toneForPercent(percent) : 'default',
-        isCompacting: false,
-        isEstimatedFallback: !isMeasured,
-        percent,
-        usedLabel: formattedUsed,
-        windowLabel,
-      }
-    }
-    return {
-      text: formattedUsed,
-      tone: 'default',
-      isCompacting: false,
+    return buildTokenDisplay(tokens, knownWindow, windowLabel, {
+      prefix: isMeasured ? '' : '~',
       isEstimatedFallback: !isMeasured,
-      usedLabel: formattedUsed,
-    }
+      allowTone: isMeasured,
+    })
   }
-
   return null
 }
 
@@ -460,22 +353,15 @@ export function computeBucketShares(record: ContextReceiptRecord): ContextBucket
     Math.max(0, record.historyEstimatedTokens),
   ] as const
   const sum = parts[0] + parts[1] + parts[2] + parts[3]
-  if (!Number.isFinite(sum) || sum <= 0) {
-    return { baseSystem: 0, sections: 0, tools: 0, history: 0 }
-  }
+  if (!Number.isFinite(sum) || sum <= 0) return { baseSystem: 0, sections: 0, tools: 0, history: 0 }
   const exact = parts.map((v) => (v / sum) * 100)
   const floors = exact.map((v) => Math.floor(v))
   let remainder = 100 - (floors[0]! + floors[1]! + floors[2]! + floors[3]!)
-  const order = [0, 1, 2, 3].sort((a, b) => (exact[b]! - floors[b]!) - (exact[a]! - floors[a]!))
+  const order = [0, 1, 2, 3].sort((a, b) => exact[b]! - floors[b]! - (exact[a]! - floors[a]!))
   for (let i = 0; i < order.length && remainder > 0; i++) {
     const idx = order[i]!
     floors[idx] = (floors[idx] ?? 0) + 1
     remainder -= 1
   }
-  return {
-    baseSystem: floors[0]!,
-    sections: floors[1]!,
-    tools: floors[2]!,
-    history: floors[3]!,
-  }
+  return { baseSystem: floors[0]!, sections: floors[1]!, tools: floors[2]!, history: floors[3]! }
 }

@@ -260,49 +260,22 @@ export type WorkspaceTreeScanner = (
   signal?: AbortSignal,
 ) => Promise<EnvScanTreeResult>
 
-function mapScanTreeError(
-  error: unknown,
-  nodeId: string,
-  cwd: string,
-  redact: (text: string) => string,
-): HelmxError {
+function mapScanTreeError(error: unknown, nodeId: string, cwd: string, redact: (text: string) => string): HelmxError {
+  const safeCwd = redact(cwd)
   if (error instanceof HelmxError) {
-    if (error.code === 'aborted') {
-      return new HelmxError('aborted', 'workspace file listing cancelled', 499, { nodeId })
-    }
-    if (error.code === 'node_offline' || error.code === 'cwd_not_found') {
-      return error
-    }
-    const safeCwd = redact(cwd)
+    if (error.code === 'aborted') return new HelmxError('aborted', 'workspace file listing cancelled', 499, { nodeId })
+    if (error.code === 'node_offline' || error.code === 'cwd_not_found') return error
     const safeMsg = redact(error.message ?? '')
     if (error.code === 'not_found' || error.code === 'not_a_directory') {
-      return cwdNotFoundError(nodeId, cwd, {
-        ...(safeMsg ? { reason: safeMsg } : {}),
-        redact,
-      })
+      return cwdNotFoundError(nodeId, cwd, { ...(safeMsg ? { reason: safeMsg } : {}), redact })
     }
     if (error.code === 'permission_denied') {
-      return new HelmxError(
-        'permission_denied',
-        `permission denied listing workspace '${safeCwd}' on node '${nodeId}': ${safeMsg}`,
-        403,
-        { nodeId, cwd: safeCwd },
-      )
+      return new HelmxError('permission_denied', `permission denied listing workspace '${safeCwd}' on node '${nodeId}': ${safeMsg}`, 403, { nodeId, cwd: safeCwd })
     }
-    return new HelmxError(
-      'workspace_scan_failed',
-      `failed to list workspace '${safeCwd}' on node '${nodeId}': ${safeMsg}`,
-      502,
-      { nodeId, cwd: safeCwd },
-    )
+    return new HelmxError('workspace_scan_failed', `failed to list workspace '${safeCwd}' on node '${nodeId}': ${safeMsg}`, 502, { nodeId, cwd: safeCwd })
   }
-  const detail = error instanceof Error ? error.message : String(error)
-  return new HelmxError(
-    'workspace_scan_failed',
-    `failed to list workspace '${redact(cwd)}' on node '${nodeId}': ${redact(detail)}`,
-    502,
-    { nodeId, cwd: redact(cwd) },
-  )
+  const detail = redact(error instanceof Error ? error.message : String(error))
+  return new HelmxError('workspace_scan_failed', `failed to list workspace '${safeCwd}' on node '${nodeId}': ${detail}`, 502, { nodeId, cwd: safeCwd })
 }
 
 function assertNotAborted(signal: AbortSignal | undefined, nodeId: string): void {
