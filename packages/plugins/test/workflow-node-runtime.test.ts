@@ -1,9 +1,8 @@
-// @test-pool: node-shared
 import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, it } from 'node:test'
+import { afterEach, beforeEach, describe, it } from 'vitest'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { createMemoryKvStore, resolveTargetExecSpawn, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
 import {
@@ -16,8 +15,6 @@ import {
   type WorkflowJournalEntry,
 } from '../src/workflow/dsl/index.js'
 
-const timeout = { timeout: 60_000 }
-
 describe('workflow node runtime, durable sleep, and throwing action', () => {
   let dataDir = ''
   let workDir = ''
@@ -25,12 +22,12 @@ describe('workflow node runtime, durable sleep, and throwing action', () => {
   beforeEach(() => {
     dataDir = mkdtempSync(join(tmpdir(), 'helmx-wf-node-rt-data-'))
     workDir = mkdtempSync(join(tmpdir(), 'helmx-wf-node-rt-work-'))
-  }, { timeout: 60_000 })
+  })
 
   afterEach(() => {
     rmSync(dataDir, { recursive: true, force: true })
     rmSync(workDir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   function makeServiceHost(overrides: Partial<WorkflowServiceHost> = {}): WorkflowServiceHost {
     return {
@@ -63,7 +60,7 @@ describe('workflow node runtime, durable sleep, and throwing action', () => {
     }
   }
 
-  it('meta validates runtime/idempotent/timeoutMs and requires export default for runtime: "node"', timeout, () => {
+  it('meta validates runtime/idempotent/timeoutMs and requires export default for runtime: "node"', () => {
     const valid = `
 import fs from "node:fs/promises"
 export const meta = {
@@ -99,7 +96,7 @@ export default async function ({ args }) {
     )
   })
 
-  it('resolveTargetExecSpawn keeps shell:false for binaries and bridges Windows .cmd/.bat safely', timeout, () => {
+  it('resolveTargetExecSpawn keeps shell:false for binaries and bridges Windows .cmd/.bat safely', () => {
     const posix = resolveTargetExecSpawn('docker', ['compose', 'up', '-d'], 'linux')
     assert.deepEqual(posix, { command: 'docker', args: ['compose', 'up', '-d'] })
 
@@ -113,7 +110,7 @@ export default async function ({ args }) {
     assert.match(winCmd.args[3] ?? '', /pnpm\.cmd.*"hello world"/)
   })
 
-  it('durable sleep executes live, replays in 0ms on resume, resumes remaining time in-place, and aborts immediately', timeout, async () => {
+  it('durable sleep executes live, replays in 0ms on resume, resumes remaining time in-place, and aborts immediately', async () => {
     const fakeHost: WorkflowHost = {
       spawnAgent: async () => ({ ok: true, text: 'ok' }),
       abortAgent: () => {},
@@ -185,7 +182,7 @@ return "instant"
     assert.ok(Date.now() - t2 < 5_000, 'abort must wake sleep immediately')
   })
 
-  it('runtime: "node" executes standard ESM on target node with streaming output, redaction, poll, clean cwd, and rerunFromRunId', timeout, async () => {
+  it('runtime: "node" executes standard ESM on target node with streaming output, redaction, poll, clean cwd, and rerunFromRunId', async () => {
     writeFileSync(join(workDir, 'marker.txt'), 'hello-workspace\n', 'utf8')
     const events: Array<{ liveOutput?: string; status?: string }> = []
     const service = new WorkflowService({
@@ -283,7 +280,7 @@ export default async function ({ args, cwd, platform, log, exec, poll }) {
     await service.close()
   })
 
-  it('runtime: "workflow" orchestrator invokes runtime: "node" child as 1 atomic journaled step and replays from cache', timeout, async () => {
+  it('runtime: "workflow" orchestrator invokes runtime: "node" child as 1 atomic journaled step and replays from cache', async () => {
     const counterFile = join(workDir, 'runs.txt')
     const service = new WorkflowService({
       dataDir,
@@ -347,7 +344,7 @@ return { wrapped: out }
     await service.close()
   })
 
-  it('runtime: "node" surfaces clean error on throw/non-zero exec and aborts cleanly with non-resumable code', timeout, async () => {
+  it('runtime: "node" surfaces clean error on throw/non-zero exec and aborts cleanly with non-resumable code', async () => {
     const service = new WorkflowService({
       dataDir,
       kv: createMemoryKvStore(),

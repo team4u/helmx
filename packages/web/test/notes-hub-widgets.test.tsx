@@ -22,7 +22,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, beforeEach, describe, test } from 'node:test'
+import { beforeAll, beforeEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -50,7 +50,6 @@ const e = React.createElement
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 ;(globalThis as Record<string, unknown>).React = React
 
-const TIMEOUT = { timeout: 60_000 } as const
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
 interface HeadingItem {
@@ -190,7 +189,7 @@ function makeConversation(id = 42): ConversationSummary {
 }
 
 describe('notes-hub-widgets', () => {
-  before(async () => {
+  beforeAll(async () => {
     mountSharedPluginNamespaces()
     const [
       tocMod,
@@ -228,13 +227,13 @@ describe('notes-hub-widgets', () => {
       NoteHistoryDrawer: historyMod['NoteHistoryDrawer'] as CompiledModules['NoteHistoryDrawer'],
       ComposerCaptureMenuItem: captureMod['ComposerCaptureMenuItem'] as CompiledModules['ComposerCaptureMenuItem'],
     }
-  }, TIMEOUT)
+  })
 
   beforeEach(() => {
     resetHappyDom()
-  }, TIMEOUT)
+  })
 
-  test('extractMarkdownHeadings ignores YAML frontmatter, fenced code blocks, and non-H2..H4 headings with deterministic slugs', TIMEOUT, () => {
+  test('extractMarkdownHeadings ignores YAML frontmatter, fenced code blocks, and non-H2..H4 headings with deterministic slugs', () => {
     const md = [
       '---',
       'title: Fake Frontmatter',
@@ -266,7 +265,7 @@ describe('notes-hub-widgets', () => {
     ])
   })
 
-  test('locateSelectionLineRange returns exact 1-based lines (including frontmatter) only when strictly unique, and honest excerpt fallback on 0 or >=2 matches', TIMEOUT, () => {
+  test('locateSelectionLineRange returns exact 1-based lines (including frontmatter) only when strictly unique, and honest excerpt fallback on 0 or >=2 matches', () => {
     const raw = [
       '---',
       'title: Cache Strategy',
@@ -317,7 +316,7 @@ describe('notes-hub-widgets', () => {
     ])
   })
 
-  test('NoteOutlinePopover hides below threshold, renders compact sm trigger with count badge, filters headings, supports keyboard jump & smooth scroll', TIMEOUT, () => {
+  test('NoteOutlinePopover hides below threshold, renders compact sm trigger with count badge, filters headings, supports keyboard jump & smooth scroll', () => {
     const singleHeading: HeadingItem[] = [{ id: 'only', level: 2, text: 'Only Heading', line: 1 }]
     const emptyMount = mountIntoDom(
       e(mods.NoteOutlinePopover, { headings: singleHeading, locale: 'zh-CN' }),
@@ -384,7 +383,7 @@ describe('notes-hub-widgets', () => {
     }
   })
 
-  test('SelectionAskBar renders floating 28px sm Ask AI action, clamps edges/top-flip, supports bottom-dock dismiss, and preserves selection on pointerdown', TIMEOUT, () => {
+  test('SelectionAskBar renders floating 28px sm Ask AI action, clamps edges/top-flip, supports bottom-dock dismiss, and preserves selection on pointerdown', () => {
     const asked: string[] = []
     let dismissed = 0
 
@@ -508,7 +507,7 @@ describe('notes-hub-widgets', () => {
     }
   })
 
-  test('NoteBacklinksSection returns null when empty, collapses/expands, renders cross-vault badge, and opens clicked note', TIMEOUT, () => {
+  test('NoteBacklinksSection returns null when empty, collapses/expands, renders cross-vault badge, and opens clicked note', () => {
     const emptyMount = mountIntoDom(
       e(mods.NoteBacklinksSection, {
         locale: 'zh-CN',
@@ -560,7 +559,7 @@ describe('notes-hub-widgets', () => {
     }
   })
 
-  test('NoteLinkCompleter supports ArrowDown/Enter/Escape keyboard nav with IME guard and never outputs WikiLink syntax', TIMEOUT, () => {
+  test('NoteLinkCompleter supports ArrowDown/Enter/Escape keyboard nav with IME guard and never outputs WikiLink syntax', () => {
     const picked: Array<{ vault: string; path: string; title: string }> = []
     let closedCount = 0
     const items = [
@@ -620,7 +619,7 @@ describe('notes-hub-widgets', () => {
     }
   })
 
-  test('SelectionRewriteCard triggers presets, previews line diff without mutating draft until Accept is clicked', TIMEOUT, () => {
+  test('SelectionRewriteCard triggers presets, previews line diff without mutating draft until Accept is clicked', () => {
     const runs: string[] = []
     const accepted: string[] = []
     let discarded = 0
@@ -681,7 +680,7 @@ describe('notes-hub-widgets', () => {
     }
   })
 
-  test('NoteHistoryDrawer shows honest non-Git EmptyState + Init Git, and gates Git restore behind ConfirmDialog', TIMEOUT, () => {
+  test('NoteHistoryDrawer shows honest non-Git EmptyState + Init Git, and gates Git restore behind ConfirmDialog', () => {
     let initCalls = 0
     const selectedRevs: string[] = []
     const restoredRevs: string[] = []
@@ -791,7 +790,7 @@ describe('notes-hub-widgets', () => {
     }
   })
 
-  test('ComposerCaptureMenuItem hides when conversation is undefined and silently captures with notification only (no split screen)', TIMEOUT, async () => {
+  test('ComposerCaptureMenuItem hides when conversation is undefined and silently captures with notification only (no split screen)', async () => {
     const ctx = makeSpyCtx({
       locale: 'zh-CN',
       callAction: async () => ({
@@ -870,7 +869,7 @@ describe('notes-hub-widgets', () => {
     }
   })
 
-  test('All hub widgets render safely via SSR renderToString with zero Emoji', TIMEOUT, () => {
+  test('All hub widgets render safely via SSR renderToString with zero Emoji', () => {
     const ctx = makeSpyCtx({ locale: 'en' })
     const html = renderToString(
       e(

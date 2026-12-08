@@ -3,7 +3,7 @@
  * 连续步骤折叠与豁免折叠、pi.reset / pi.compaction 分割线转换、live 合并。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
 import { createTimelineToolCallsStore } from '@helmx/plugin-client'
 import { assetsApi, conversationsApi, ApiClientError } from '../src/lib/api.js'
@@ -83,7 +83,7 @@ function collectToolTraces(items: ReturnType<typeof buildTimelineItems>): ToolTr
 
 // ---------------------------------------------------------------------------
 
-test('helmx.input 归一化：以 helmx.input 为准，跳过紧随的重复 pi.user', { timeout: 60_000 }, () => {
+test('helmx.input 归一化：以 helmx.input 为准，跳过紧随的重复 pi.user', () => {
   const items = buildTimelineItems([
     entry('1', 'helmx.input', {
       data: { id: 'sub-1', text: '帮我修复构建', origin: 'human', attachments: [{ id: 'a1', name: 'err.png', mimeType: 'image/png', size: 120 }] },
@@ -101,7 +101,7 @@ test('helmx.input 归一化：以 helmx.input 为准，跳过紧随的重复 pi.
   assert.equal(human.fallback, false)
 })
 
-test('裸 pi.user（无前置 helmx.input）兜底展示；agent/trigger origin 标记保留', { timeout: 60_000 }, () => {
+test('裸 pi.user（无前置 helmx.input）兜底展示；agent/trigger origin 标记保留', () => {
   const items = buildTimelineItems([
     entry('1', 'pi.user', { model: [{ role: 'user', content: '历史遗留输入' }] }),
     entry('2', 'helmx.input', { data: { text: '来自 Worker 的汇报', origin: 'agent', meta: { renderer: 'noop' } } }),
@@ -114,7 +114,7 @@ test('裸 pi.user（无前置 helmx.input）兜底展示；agent/trigger origin 
   assert.deepEqual(humans[1]!.meta, { renderer: 'noop' })
 })
 
-test('parseHelmxInputData：非法形状返回 undefined，不伪造', { timeout: 60_000 }, () => {
+test('parseHelmxInputData：非法形状返回 undefined，不伪造', () => {
   assert.equal(parseHelmxInputData(undefined), undefined)
   assert.equal(parseHelmxInputData('text'), undefined)
   assert.equal(parseHelmxInputData({ text: 42 }), undefined)
@@ -124,7 +124,7 @@ test('parseHelmxInputData：非法形状返回 undefined，不伪造', { timeout
   assert.equal(ok!.attachments!.length, 1)
 })
 
-test('toolCall + toolResult 按 callId 配对：状态、isError、耗时、startedAt 与结果文本合并', { timeout: 60_000 }, () => {
+test('toolCall + toolResult 按 callId 配对：状态、isError、耗时、startedAt 与结果文本合并', () => {
   const items = buildTimelineItems([
     {
       id: '1',
@@ -157,7 +157,7 @@ test('toolCall + toolResult 按 callId 配对：状态、isError、耗时、star
   assert.ok(turn.segments.some((s) => s.kind === 'text' && s.text === '先看文件'))
 })
 
-test('toolResult 消息的 details 映射为 presentationMeta；非对象值不采纳', { timeout: 60_000 }, () => {
+test('toolResult 消息的 details 映射为 presentationMeta；非对象值不采纳', () => {
   const editMeta = {
     path: '/abs/a.ts',
     nodeId: 'local',
@@ -185,7 +185,7 @@ test('toolResult 消息的 details 映射为 presentationMeta；非对象值不�
   assert.equal(traces[2]!.presentationMeta, undefined, '数组 details 不采纳')
 })
 
-test('未配对的孤儿 toolResult 生成独立工具行', { timeout: 60_000 }, () => {
+test('未配对的孤儿 toolResult 生成独立工具行', () => {
   const items = buildTimelineItems([toolResultEntry('1', 'orphan', 'bash', { text: '孤儿结果' })])
   const traces = collectToolTraces(items)
   assert.equal(traces.length, 1)
@@ -193,7 +193,7 @@ test('未配对的孤儿 toolResult 生成独立工具行', { timeout: 60_000 },
   assert.equal(traces[0]!.resultText, '孤儿结果')
 })
 
-test('连续常规步骤收拢为 step-group；出错工具保留在组内，tool.view / subagent 豁免折叠', { timeout: 60_000 }, () => {
+test('连续常规步骤收拢为 step-group；出错工具保留在组内，tool.view / subagent 豁免折叠', () => {
   const items = buildTimelineItems([
     assistantEntry('1', [
       { type: 'thinking', thinking: '先想一下' },
@@ -222,7 +222,7 @@ test('连续常规步骤收拢为 step-group；出错工具保留在组内，too
   assert.ok(turn.segments.some((s) => s.kind === 'text' && s.text === '结论'))
 })
 
-test('isFoldableStep：tool.view 命中与内置 ask_user 均豁免折叠，声明 foldable: true 的 tool.view 可进 step-group', { timeout: 60_000 }, () => {
+test('isFoldableStep：tool.view 命中与内置 ask_user 均豁免折叠，声明 foldable: true 的 tool.view 可进 step-group', () => {
   const toolViews = [
     { pluginId: 'builtin:superagent', spec: { id: 'v', toolNames: ['dispatch_worker'] } },
     { pluginId: 'builtin:workflow', spec: { id: 'subagent', toolNames: ['subagent', 'SubagentWorkflow'] } },
@@ -277,7 +277,7 @@ test('isFoldableStep：tool.view 命中与内置 ask_user 均豁免折叠，声�
   assert.deepEqual(group.steps.map((step) => step.kind === 'tool' ? step.tool.callId : undefined), ['c4', 'c4b'])
 })
 
-test('findToolView / matchTimelineRenderer 匹配判定', { timeout: 60_000 }, () => {
+test('findToolView / matchTimelineRenderer 匹配判定', () => {
   const views = [{ pluginId: 'p1', spec: { id: 'tv', toolNames: ['dispatch_worker'] } }]
   assert.equal(findToolView('dispatch_worker', views)?.pluginId, 'p1')
   assert.equal(findToolView('read', views), undefined)
@@ -294,7 +294,7 @@ test('findToolView / matchTimelineRenderer 匹配判定', { timeout: 60_000 }, (
   assert.equal(matchTimelineRenderer(entry('5', 'pi.user', { data: { meta: { renderer: 'x' } } }), kindRenderers), undefined)
 })
 
-test('timeline.renderer 命中的 entry 渲染为插件卡片（豁免折叠）', { timeout: 60_000 }, () => {
+test('timeline.renderer 命中的 entry 渲染为插件卡片（豁免折叠）', () => {
   const renderers = [{ pluginId: 'p2', spec: { id: 'r', matchMeta: { renderer: 'superagent:worker-report' } } }]
   const items = buildTimelineItems(
     [entry('1', 'helmx.input', { data: { text: 'Worker 12 已完成', origin: 'agent', meta: { renderer: 'superagent:worker-report', workerId: 12 } } })],
@@ -308,7 +308,7 @@ test('timeline.renderer 命中的 entry 渲染为插件卡片（豁免折叠）'
   }
 })
 
-test('pi.reset / pi.compaction 转换为分割线；reset 携带 handoff', { timeout: 60_000 }, () => {
+test('pi.reset / pi.compaction 转换为分割线；reset 携带 handoff', () => {
   const items = buildTimelineItems([
     entry('1', 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'text', text: '旧上下文' }] }] }),
     entry('2', 'pi.reset', { data: { handoff: 'Handoff summary文本' } }),
@@ -324,7 +324,7 @@ test('pi.reset / pi.compaction 转换为分割线；reset 携带 handoff', { tim
   assert.equal(items[0]!.kind, 'assistant')
 })
 
-test('live 合并：running 工具追加、流式文本并入进行中回合', { timeout: 60_000 }, () => {
+test('live 合并：running 工具追加、流式文本并入进行中回合', () => {
   const live: ConversationLive = {
     conversationId: 1,
     text: '正在分析',
@@ -355,7 +355,7 @@ test('live 合并：running 工具追加、流式文本并入进行中回合', {
   assert.ok(turn.segments.some((s) => s.kind === 'text' && s.text.includes('正在分析')))
 })
 
-test('工具摘要与产物引用检测', { timeout: 60_000 }, () => {
+test('工具摘要与产物引用检测', () => {
   assert.equal(toolSummaryText('bash', { command: 'pnpm test --filter @helmx/web' }), 'pnpm test --filter @helmx/web')
   // 首行原样返回：不按字符数截断，宽度裁剪交给 .trace-tool-summary 的 CSS 省略（宽屏多显、窄屏少显）
   const long = 'x'.repeat(80)
@@ -369,7 +369,7 @@ test('工具摘要与产物引用检测', { timeout: 60_000 }, () => {
   assert.equal(detectArtifactRef(undefined), undefined)
 })
 
-test('多回合连续文本合并与空 thinking 跳过', { timeout: 60_000 }, () => {
+test('多回合连续文本合并与空 thinking 跳过', () => {
   const items = buildTimelineItems([
     assistantEntry('1', [
       { type: 'thinking', thinking: '' },
@@ -390,7 +390,7 @@ test('多回合连续文本合并与空 thinking 跳过', { timeout: 60_000 }, (
   assert.equal(texts[0]!.text, '第一第二')
 })
 
-test('工具轨迹保持执行时序，不能被折叠缓冲移到最终回复之后', { timeout: 60_000 }, () => {
+test('工具轨迹保持执行时序，不能被折叠缓冲移到最终回复之后', () => {
   const items = buildTimelineItems([
     assistantEntry('1', [toolCallBlock('call-1', 'bash', { command: 'pwd' })]),
     toolResultEntry('2', 'call-1', 'bash', { text: '/tmp' }),
@@ -406,7 +406,7 @@ test('工具轨迹保持执行时序，不能被折叠缓冲移到最终回复�
   assert.equal(step.tool.callId, 'call-1')
 })
 
-test('流式文本已落库而 live 尚未清理时，不重复显示同一段回复', { timeout: 60_000 }, () => {
+test('流式文本已落库而 live 尚未清理时，不重复显示同一段回复', () => {
   const items = buildTimelineItems([assistantEntry('1', [{ type: 'text', text: '这是一条完整回复' }])], {
     live: { conversationId: 1, text: '这是一条完整回复', tools: [], updatedAt: 5 },
   })
@@ -415,7 +415,7 @@ test('流式文本已落库而 live 尚未清理时，不重复显示同一段�
   assert.deepEqual(turn.segments.filter((segment) => segment.kind === 'text').map((segment) => segment.text), ['这是一条完整回复'])
 })
 
-test('step-group 在产出正文前保持 active=true 默认展开，产出正文或回合结束后自动收起', { timeout: 60_000 }, () => {
+test('step-group 在产出正文前保持 active=true 默认展开，产出正文或回合结束后自动收起', () => {
   // 1) 流式思考阶段（尚未产出 text）：step-group active 为 true
   const thinkingItems = buildTimelineItems([], {
     live: { conversationId: 1, text: '', thinking: '正在推理目录结构…', tools: [], updatedAt: 1 },
@@ -473,7 +473,7 @@ test('step-group 在产出正文前保持 active=true 默认展开，产出正�
   assert.equal(settledGroup.active, false)
 })
 
-test('live 回合中思考后派发 tool.view 卡片（swarm/subagent）：思考组不再是活动边，立即折叠', { timeout: 60_000 }, () => {
+test('live 回合中思考后派发 tool.view 卡片（swarm/subagent）：思考组不再是活动边，立即折叠', () => {
   const toolViews = [
     { pluginId: 'builtin:swarm', spec: { id: 'swarm-tool-trace', toolNames: ['swarm_dispatch_worker'] } },
   ]
@@ -547,7 +547,7 @@ test('live 回合中思考后派发 tool.view 卡片（swarm/subagent）：思�
   assert.equal(liveThink.thinking.active, true)
 })
 
-test('思考活动不变量：仅 live generation 尾块思考为「思考中」，其余一律折叠', { timeout: 60_000 }, () => {
+test('思考活动不变量：仅 live generation 尾块思考为「思考中」，其余一律折叠', () => {
   type GenBlock = { type: 'thinking'; thinking: string } | { type: 'text'; text: string } | { type: 'toolCall'; name: string; arguments?: unknown }
   const genLive = (content: GenBlock[], extra: Partial<ConversationLive> = {}): ConversationLive => ({
     conversationId: 1,
@@ -642,7 +642,7 @@ test('思考活动不变量：仅 live generation 尾块思考为「思考中」
   assert.equal(settledGroup.active, false)
 })
 
-test('多轮工具执行期间 turn.key 恒定不变，且 running 工具保留在同一 step-group 内不跳出', { timeout: 60_000 }, () => {
+test('多轮工具执行期间 turn.key 恒定不变，且 running 工具保留在同一 step-group 内不跳出', () => {
   const userMsg = entry('10', 'helmx.input', { data: { text: '检查目录与配置', origin: 'human' } })
 
   // 阶段 1：流式思考 + 第一个工具 running
@@ -687,7 +687,7 @@ test('多轮工具执行期间 turn.key 恒定不变，且 running 工具保留�
   assert.equal(g2.steps.length, 4)
 })
 
-test('单条工具从执行到完成再追加第二条时，保留同一分组与工具标识', { timeout: 60_000 }, () => {
+test('单条工具从执行到完成再追加第二条时，保留同一分组与工具标识', () => {
   const userMsg = entry('1', 'helmx.input', { data: { text: '检查目录', origin: 'human' } })
   const call = assistantEntry('2', [toolCallBlock('c1', 'bash', { command: 'ls' })])
   const first = buildTimelineItems([userMsg, call], { working: true })
@@ -715,7 +715,7 @@ test('单条工具从执行到完成再追加第二条时，保留同一分组�
   assert.deepEqual(tools.map((tool) => tool.status), ['running', 'done', 'done'])
 })
 
-test('流式正文更新、落库和结束回合时保留同一正文标识', { timeout: 60_000 }, () => {
+test('流式正文更新、落库和结束回合时保留同一正文标识', () => {
   const userMsg = entry('1', 'helmx.input', { data: { text: '给我结果', origin: 'human' } })
   const streamed = (text: string, updatedAt: number) => buildTimelineItems([userMsg], {
     working: true,
@@ -737,7 +737,7 @@ test('流式正文更新、落库和结束回合时保留同一正文标识', { 
   }), ['检查', '检查完成', '检查完成', '检查完成'])
 })
 
-test('lastHumanTextOf 与格式化工具', { timeout: 60_000 }, () => {
+test('lastHumanTextOf 与格式化工具', () => {
   const items = buildTimelineItems([
     entry('1', 'helmx.input', { data: { text: '第一条', origin: 'human' } }),
     entry('2', 'helmx.input', { data: { text: '第二条', origin: 'human' } }),
@@ -776,7 +776,7 @@ interface CapturedRequest {
 }
 
 /** 拦截全局 fetch，捕获 conversationsApi.fork 发出的请求体（测试结束后自动还原）。 */
-function stubFetchOnce(t: { after: (fn: () => void) => void }, reply: () => object): CapturedRequest[] {
+function stubFetchOnce(t: { onTestFinished: (fn: () => void) => void }, reply: () => object): CapturedRequest[] {
   const captured: CapturedRequest[] = []
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -786,13 +786,13 @@ function stubFetchOnce(t: { after: (fn: () => void) => void }, reply: () => obje
     })
     return new Response(JSON.stringify(reply()), { status: 201, headers: { 'Content-Type': 'application/json' } })
   }) as typeof fetch
-  t.after(() => {
+  t.onTestFinished(() => {
     globalThis.fetch = originalFetch
   })
   return captured
 }
 
-test('fork 将字符串 entryId 转换为正整数请求体，不再发送数字字符串', { timeout: 60_000 }, async (t) => {
+test('fork 将字符串 entryId 转换为正整数请求体，不再发送数字字符串', async (t) => {
   const forked = { id: 42, title: '分叉', profileId: 'assistant', tags: [], cwd: '/tmp', model: 'zhipu/glm-4.6', status: 'idle', stateChangeSeq: 1, completionSeq: 1, unread: false, pinned: false, pendingAskCount: 0, createdAt: 1, updatedAt: 1 }
   const captured = stubFetchOnce(t, () => forked)
 
@@ -816,7 +816,7 @@ test('fork 将字符串 entryId 转换为正整数请求体，不再发送数字
   assert.deepEqual(captured[4]!.body, { title: '无锚点分叉' })
 })
 
-test('fork 对非法 entryId 显式抛错，不发出请求', { timeout: 60_000 }, async (t) => {
+test('fork 对非法 entryId 显式抛错，不发出请求', async (t) => {
   const captured = stubFetchOnce(t, () => ({ ok: true }))
   for (const bad of ['abc', '0', '-3', '', Number.NaN, '3oops', '1.5', '1e2', ' 3', '3 ', String(Number.MAX_SAFE_INTEGER + 1), Number.MAX_SAFE_INTEGER + 1]) {
     await assert.rejects(async () => conversationsApi.fork(7, bad as string), (err: unknown) => {
@@ -833,7 +833,7 @@ test('fork 对非法 entryId 显式抛错，不发出请求', { timeout: 60_000 
 // rewind 覆盖过滤与历史编辑
 // ---------------------------------------------------------------------------
 
-test('filterRewoundEntries：闭区间 [from, through] 内条目被移除，同批先落的新 input（through < id < marker）保留', { timeout: 60_000 }, () => {
+test('filterRewoundEntries：闭区间 [from, through] 内条目被移除，同批先落的新 input（through < id < marker）保留', () => {
   // 后端原子提交：先落新 input(5)，再追加 rewind marker(6)，同一批保存。
   // marker 声明 [fromEntryId=2, throughEntryId=4]（提交新 input 前的旧 tail）；
   // 新 input id=5 大于 through 但小于 marker id，绝不能被误隐藏。
@@ -850,7 +850,7 @@ test('filterRewoundEntries：闭区间 [from, through] 内条目被移除，同�
   assert.deepEqual(active.map((e) => e.id), ['1', '5', '7'])
 })
 
-test('filterRewoundEntries：无效区间不误伤，多次连续 rewind 叠加生效', { timeout: 60_000 }, () => {
+test('filterRewoundEntries：无效区间不误伤，多次连续 rewind 叠加生效', () => {
   const entries: ConversationEntry[] = [
     entry('1', 'helmx.input', { data: { text: 'A', origin: 'human' } }),
     entry('2', 'helmx.input', { data: { text: 'B', origin: 'human' } }),
@@ -869,7 +869,7 @@ test('filterRewoundEntries：无效区间不误伤，多次连续 rewind 叠加�
   assert.deepEqual(active.map((e) => e.id), ['1', '10'])
 })
 
-test('buildTimelineItems：rewind 后被覆盖的提问/工具/回答不再渲染，同批新 input 保留', { timeout: 60_000 }, () => {
+test('buildTimelineItems：rewind 后被覆盖的提问/工具/回答不再渲染，同批新 input 保留', () => {
   const items = buildTimelineItems([
     entry('1', 'helmx.input', { data: { text: '最早的问题', origin: 'human' } }),
     entry('2', 'helmx.input', { data: { text: '被覆盖的问题', origin: 'human' } }),
@@ -886,7 +886,7 @@ test('buildTimelineItems：rewind 后被覆盖的提问/工具/回答不再渲�
   assert.equal(collectToolTraces(items).length, 0, '被覆盖的工具结果不渲染')
 })
 
-test('lastEditableHumanInput：仅返回 origin=human 的可编辑输入，跳过 agent/trigger；含附件与 reset 边界', { timeout: 60_000 }, () => {
+test('lastEditableHumanInput：仅返回 origin=human 的可编辑输入，跳过 agent/trigger；含附件与 reset 边界', () => {
   const entries: ConversationEntry[] = [
     entry('1', 'helmx.input', { data: { text: '第一条', origin: 'human' } }),
     entry('2', 'helmx.input', {
@@ -941,7 +941,7 @@ test('lastEditableHumanInput：仅返回 origin=human 的可编辑输入，跳�
   assert.equal(lastEditableHumanInput([]), undefined)
 })
 
-test('withdraw 与 submitInput(replaceFromEntryId)：请求体构造与非法 submissionId 校验', { timeout: 60_000 }, async (t) => {
+test('withdraw 与 submitInput(replaceFromEntryId)：请求体构造与非法 submissionId 校验', async (t) => {
   const captured = stubFetchOnce(t, () => ({ status: 'withdrawn' }))
 
   await conversationsApi.withdraw(7, '3')
@@ -981,7 +981,7 @@ test('withdraw 与 submitInput(replaceFromEntryId)：请求体构造与非法 su
   assert.deepEqual(captured[4]!.body, { text: '普通', origin: 'human' })
 })
 
-test('Web API 契约平权：conversationsApi.list(ownedBy/all/parent) / assetsApi.refreshModels(force)', { timeout: 60_000 }, async (t) => {
+test('Web API 契约平权：conversationsApi.list(ownedBy/all/parent) / assetsApi.refreshModels(force)', async (t) => {
   const captured = stubFetchOnce(t, () => [])
 
   // conversationsApi.list: 透传 ownedBy / topLevelOnly / all / parent 与既有过滤项
@@ -1017,7 +1017,7 @@ test('Web API 契约平权：conversationsApi.list(ownedBy/all/parent) / assetsA
   assert.deepEqual(captured[11]!.body, { providers: ['magpie'], force: false })
 })
 
-test('collectToolCallsByName：单遍按 toolName 分片聚合轻量摘要（全局 index / 状态归一 / presentationMeta / 不复制 result）', { timeout: 60_000 }, () => {
+test('collectToolCallsByName：单遍按 toolName 分片聚合轻量摘要（全局 index / 状态归一 / presentationMeta / 不复制 result）', () => {
   const items = buildTimelineItems([
     entry('1', 'helmx.input', { data: { text: '开始', origin: 'human' } }),
     assistantEntry('2', [
@@ -1058,7 +1058,7 @@ test('collectToolCallsByName：单遍按 toolName 分片聚合轻量摘要（全
   assert.deepEqual(bashCalls.map((c) => ({ callId: c.callId, index: c.index })), [{ callId: 'bash_1', index: 1 }])
 })
 
-test('collectToolCallsByName：无 callId 或空 callId 跳过，step-group 内工具同样按名聚合', { timeout: 60_000 }, () => {
+test('collectToolCallsByName：无 callId 或空 callId 跳过，step-group 内工具同样按名聚合', () => {
   const items = buildTimelineItems([
     assistantEntry('1', [
       { type: 'toolCall', name: 'bash', arguments: { command: 'no-id' } },
@@ -1075,7 +1075,7 @@ test('collectToolCallsByName：无 callId 或空 callId 跳过，step-group 内�
   assert.equal(byName.get('read')?.[0]?.index, 1)
 })
 
-test('createTimelineToolCallsStore：无关 toolName 与流式文本更新保引用且零通知；目标变更与清空精确通知', { timeout: 60_000 }, () => {
+test('createTimelineToolCallsStore：无关 toolName 与流式文本更新保引用且零通知；目标变更与清空精确通知', () => {
   const subMeta = { execution: { conversationId: 42 } }
   const subInput = { prompt: '派生' }
   const baseEntries: ConversationEntry[] = [
@@ -1193,7 +1193,7 @@ test('createTimelineToolCallsStore：无关 toolName 与流式文本更新保引
   assert.equal(bashNotifies, 3)
 })
 
-test('buildTimelineItems：单回合大量乱序 toolResult 经 Map 配对保持调用顺序、元数据与孤儿结果语义', { timeout: 60_000 }, () => {
+test('buildTimelineItems：单回合大量乱序 toolResult 经 Map 配对保持调用顺序、元数据与孤儿结果语义', () => {
   const count = 80
   const calls = Array.from({ length: count }, (_, i) =>
     toolCallBlock(`call_${i}`, i % 2 === 0 ? 'read' : 'bash', { idx: i }),
@@ -1230,7 +1230,7 @@ test('buildTimelineItems：单回合大量乱序 toolResult 经 Map 配对保持
   assert.deepEqual(orphan.presentationMeta, { orphan: true })
 })
 
-test('buildTimelineItems：单回合重复 callId 保持倒序结果配对与 live 正向合并语义', { timeout: 60_000 }, () => {
+test('buildTimelineItems：单回合重复 callId 保持倒序结果配对与 live 正向合并语义', () => {
   const entries: ConversationEntry[] = [
     assistantEntry('a1', [
       toolCallBlock('dup', 'bash', { seq: 1 }),
@@ -1282,7 +1282,7 @@ test('buildTimelineItems：单回合重复 callId 保持倒序结果配对与 li
 // 精简进行中（pending compaction divider）时间线排列
 // ---------------------------------------------------------------------------
 
-test('buildTimelineItems：compacting=true 时在回合之后、queuedInputs 之前插入 pending compaction 分割线', { timeout: 60_000 }, () => {
+test('buildTimelineItems：compacting=true 时在回合之后、queuedInputs 之前插入 pending compaction 分割线', () => {
   const items = buildTimelineItems(
     [
       entry('1', 'helmx.input', { data: { text: '历史提问', origin: 'human' } }),
@@ -1327,7 +1327,7 @@ test('buildTimelineItems：compacting=true 时在回合之后、queuedInputs 之
   assert.equal(queued.text, '精简后继续分析')
 })
 
-test('buildTimelineItems：compacting 未开启时不插入 pending compaction 分割线', { timeout: 60_000 }, () => {
+test('buildTimelineItems：compacting 未开启时不插入 pending compaction 分割线', () => {
   const withoutFlag = buildTimelineItems([
     entry('1', 'helmx.input', { data: { text: '提问', origin: 'human' } }),
     assistantEntry('2', [{ type: 'text', text: '回答' }]),
@@ -1369,7 +1369,7 @@ function ancestrySummary(id: number, parentConversationId?: number): Conversatio
   }
 }
 
-test('collectSubtreeIds 收集含自身的全部后代且防环', { timeout: 60_000 }, () => {
+test('collectSubtreeIds 收集含自身的全部后代且防环', () => {
   const conversations = [ancestrySummary(1), ancestrySummary(11, 1), ancestrySummary(12, 1), ancestrySummary(111, 11), ancestrySummary(9)]
   assert.deepEqual([...collectSubtreeIds(conversations, 1)].sort((a, b) => a - b), [1, 11, 12, 111])
   assert.deepEqual([...collectSubtreeIds(conversations, 11)], [11, 111])
@@ -1386,7 +1386,7 @@ function archiveConv(id: number, tags: string[] = []): Pick<ConversationSummary,
   return { id, tags }
 }
 
-test('patchConversationArchived 保留其他 tags 并发送归档/恢复 PATCH', { timeout: 60_000 }, async () => {
+test('patchConversationArchived 保留其他 tags 并发送归档/恢复 PATCH', async () => {
   const originalFetch = globalThis.fetch
   const requests: Array<{ url: string; method: string; body: unknown }> = []
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1413,7 +1413,7 @@ test('patchConversationArchived 保留其他 tags 并发送归档/恢复 PATCH',
   }
 })
 
-test('patchConversationsArchived 汇总批量部分失败，archiveBatchNotice 如实报告', { timeout: 60_000 }, async () => {
+test('patchConversationsArchived 汇总批量部分失败，archiveBatchNotice 如实报告', async () => {
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     if (String(input).endsWith('/2')) {
@@ -1447,7 +1447,7 @@ test('patchConversationsArchived 汇总批量部分失败，archiveBatchNotice �
   }
 })
 
-test('bulkDeleteConversations 单次 bulk-delete 请求并如实聚合逐项结果', { timeout: 60_000 }, async () => {
+test('bulkDeleteConversations 单次 bulk-delete 请求并如实聚合逐项结果', async () => {
   const originalFetch = globalThis.fetch
   const requests: Array<{ url: string; method: string; body: unknown }> = []
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {

@@ -59,7 +59,7 @@
  * processes, and both artifact suites share the one build.mjs run (which wipes and rebuilds
  * packages/payload/dist and dist-cli) performed by the first test below.
  */
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -272,7 +272,7 @@ test('payload assembly: missing build artifacts are rebuilt on demand, then buil
   assert.equal(secondBuiltAt, firstBuiltAt, 'fingerprint skip must preserve assembled manifest.json');
 });
 
-test('payload publish package contract: the dist root package.json is a standalone npm pack/publish package', { timeout: 60_000 }, () => {
+test('payload publish package contract: the dist root package.json is a standalone npm pack/publish package', () => {
   const distPkg = JSON.parse(readFileSync(path.join(stagingDir, 'package.json'), 'utf-8'));
   assert.equal(distPkg.name, '@helmx/hub', 'the default publish package name must be @helmx/hub');
   assert.equal(distPkg.type, 'module');
@@ -339,7 +339,7 @@ test('payload publish package contract: the dist root package.json is a standalo
   assert.equal(payloadPkg.private, true);
 });
 
-test('payload manifest contract: formatVersion/version/entries/checksums all hold', { timeout: 60_000 }, () => {
+test('payload manifest contract: formatVersion/version/entries/checksums all hold', () => {
   const manifest: PayloadManifest = JSON.parse(readFileSync(path.join(stagingDir, 'manifest.json'), 'utf-8'));
   assert.equal(manifest.formatVersion, 1);
   const distPkg = JSON.parse(readFileSync(path.join(stagingDir, 'package.json'), 'utf-8'));
@@ -380,7 +380,7 @@ test('payload manifest contract: formatVersion/version/entries/checksums all hol
   );
 });
 
-test('payload layout: nine tgz-only archives mirror the repo dist trees, assets packed, cli/web at root, no node_modules', { timeout: 60_000 }, () => {
+test('payload layout: nine tgz-only archives mirror the repo dist trees, assets packed, cli/web at root, no node_modules', () => {
   // tgz-only contract: the payload root carries each @helmx runtime package exactly once, as an
   // archive; the pre-change unpacked duplicate directories must not exist.
   const ARCHIVED_PKGS = ['hub', 'hub-http', 'kernel', 'platform', 'plugins', 'plugin-build', 'envfabric', 'env-io', 'protocol'];
@@ -472,7 +472,7 @@ test('payload layout: nine tgz-only archives mirror the repo dist trees, assets 
   );
 });
 
-test('start.mjs check: uninstalled payload exits with code 3 before checksum verification, listing the completion step', { timeout: 60_000 }, () => {
+test('start.mjs check: uninstalled payload exits with code 3 before checksum verification, listing the completion step', () => {
   // beside the payload dist inside the repository workspace node_modules/@helmx/* does not exist
   // (the archives install only consumer-side), so check must honestly exit 3 from the install-state
   // gate — BEFORE any checksum verification (an uninstalled payload is not a corrupt payload);
@@ -491,7 +491,7 @@ test('start.mjs check: uninstalled payload exits with code 3 before checksum ver
   assert.doesNotMatch(res.stdout, /layout validated/, 'checksum verification must not run before the install-state gate');
 });
 
-test('start.mjs check: tampered checksum or manifest path escape exits explicitly with code 1', { timeout: 60_000 }, () => {
+test('start.mjs check: tampered checksum or manifest path escape exits explicitly with code 1', () => {
   const broken = mkdtempOutsideRepo('helmx-payload-broken-');
   cpSync(stagingDir, broken, { recursive: true });
   try {
@@ -530,7 +530,7 @@ test('start.mjs check: tampered checksum or manifest path escape exits explicitl
   }
 });
 
-test('start.mjs start: refuses to launch the hub when dependencies are missing (no Helmx Hub output)', { timeout: 60_000 }, () => {
+test('start.mjs start: refuses to launch the hub when dependencies are missing (no Helmx Hub output)', () => {
   const env = { ...process.env };
   delete env.NODE_PATH;
   const res = spawnSync(process.execPath, [path.join(stagingDir, 'start.mjs'), 'start'], {
@@ -543,7 +543,7 @@ test('start.mjs start: refuses to launch the hub when dependencies are missing (
   assert.doesNotMatch(res.stdout, /Helmx Hub:/, 'kernel startup output must not appear while dependencies are missing');
 });
 
-test('start.mjs without arguments: usage error exits with code 1', { timeout: 60_000 }, () => {
+test('start.mjs without arguments: usage error exits with code 1', () => {
   const res = spawnSync(process.execPath, [path.join(stagingDir, 'start.mjs')], {
     cwd: repoRoot,
     encoding: 'utf8',
@@ -557,7 +557,7 @@ test('start.mjs without arguments: usage error exits with code 1', { timeout: 60
 // Stable CLI artifact (dist-cli): the zero-dependency single-file bundle of the complete helmx CLI.
 // ---------------------------------------------------------------------------
 
-test('cli artifact assembly contract: dist-cli is a zero-dependency publish package with a shebang single-file bundle', { timeout: 60_000 }, () => {
+test('cli artifact assembly contract: dist-cli is a zero-dependency publish package with a shebang single-file bundle', () => {
   const pkg = JSON.parse(readFileSync(path.join(cliStagingDir, 'package.json'), 'utf-8'));
   assert.equal(pkg.name, cliPackageName);
   const payloadPkg = JSON.parse(readFileSync(path.join(payloadPkgRoot, 'package.json'), 'utf-8'));
@@ -593,7 +593,7 @@ test('cli artifact assembly contract: dist-cli is a zero-dependency publish pack
   assert.equal(sha256Of(payloadCliEntry), sha256Of(path.join(cliStagingDir, 'index.js')), 'payload cli/dist/index.js must be the same bundle as dist-cli/index.js');
 });
 
-test('cli bundle: help and honest error paths run for real from the single file', { timeout: 60_000 }, () => {
+test('cli bundle: help and honest error paths run for real from the single file', () => {
   const dataDir = mkdtempOutsideRepo('helmx-cli-bundle-');
   try {
     // isolated data dir + dead endpoint: help must never fail on Hub/credential issues (core help
@@ -640,8 +640,8 @@ test('cli bundle: help and honest error paths run for real from the single file'
 
 test('cli tarball acceptance: npm pack → npm install -g into an isolated prefix → installed bin runs', {
   timeout: 240_000,
-  skip: process.platform === 'win32' ? 'bin link execution via shebang is verified on POSIX lanes' : false,
-}, () => {
+}, (t) => {
+  if (process.platform === 'win32') t.skip('bin link execution via shebang is verified on POSIX lanes');
   const outsideRoot = mkdtempOutsideRepo('helmx-cli-tgz-');
   try {
     const packDir = path.join(outsideRoot, 'pack');
@@ -691,7 +691,7 @@ test('cli tarball acceptance: npm pack → npm install -g into an isolated prefi
 // exact-version dependencies (`birpc`, `ws`).
 // ---------------------------------------------------------------------------
 
-test('node artifact assembly contract: dist-node is a two-external-dependency publish package with a shebang single-file bundle', { timeout: 60_000 }, () => {
+test('node artifact assembly contract: dist-node is a two-external-dependency publish package with a shebang single-file bundle', () => {
   const pkg = JSON.parse(readFileSync(path.join(nodeStagingDir, 'package.json'), 'utf-8'));
   assert.equal(pkg.name, nodePackageName);
   const payloadPkg = JSON.parse(readFileSync(path.join(payloadPkgRoot, 'package.json'), 'utf-8'));
@@ -742,7 +742,7 @@ test('node artifact assembly contract: dist-node is a two-external-dependency pu
   }
 });
 
-test('node bundle: help, honest error paths, and release delegation run for real from the single file', { timeout: 60_000 }, async () => {
+test('node bundle: help, honest error paths, and release delegation run for real from the single file', async () => {
   const dataDir = mkdtempOutsideRepo('helmx-node-bundle-');
   try {
     // 1. Export contract required by cross-release launcher delegation.
@@ -830,12 +830,13 @@ test('node bundle: help, honest error paths, and release delegation run for real
 
 test('node tarball acceptance: npm pack → npm install -g into an isolated prefix → installed bin runs with its two dependencies', {
   timeout: 240_000,
-  skip: process.env.PAYLOAD_NPM_SMOKE !== '1'
-    ? 'the real npm network acceptance runs as a dedicated CI step with PAYLOAD_NPM_SMOKE=1 (the two external dependencies download from the registry)'
-    : process.platform === 'win32'
-      ? 'bin link execution via shebang is verified on POSIX lanes'
-      : false,
-}, () => {
+}, (t) => {
+  if (process.env.PAYLOAD_NPM_SMOKE !== '1') {
+    t.skip('the real npm network acceptance runs as a dedicated CI step with PAYLOAD_NPM_SMOKE=1 (the two external dependencies download from the registry)');
+  }
+  if (process.platform === 'win32') {
+    t.skip('bin link execution via shebang is verified on POSIX lanes');
+  }
   const outsideRoot = mkdtempOutsideRepo('helmx-node-tgz-');
   try {
     const packDir = path.join(outsideRoot, 'pack');
@@ -895,8 +896,10 @@ test('node tarball acceptance: npm pack → npm install -g into an isolated pref
  */
 test('end-to-end: npm pack → isolated npm install → check → start really launches the Hub (outside the repository)', {
   timeout: 240_000,
-  skip: process.env.PAYLOAD_NPM_SMOKE !== '1' ? 'the real npm network acceptance runs as a dedicated CI step with PAYLOAD_NPM_SMOKE=1' : false,
-}, async () => {
+}, async (t) => {
+  if (process.env.PAYLOAD_NPM_SMOKE !== '1') {
+    t.skip('the real npm network acceptance runs as a dedicated CI step with PAYLOAD_NPM_SMOKE=1');
+  }
   const outsideRoot = mkdtempOutsideRepo('helmx-payload-e2e-');
   const packDir = path.join(outsideRoot, 'pack');
   let extractDir = path.join(outsideRoot, 'extracted');
@@ -1112,7 +1115,7 @@ function mkdirSyncRecursive(dir: string) {
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 }
 
-test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks without node_modules/mermaid or buildProvider', { timeout: 60_000 }, async () => {
+test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks without node_modules/mermaid or buildProvider', async () => {
   const outsideRoot = mkdtempOutsideRepo('helmx-payload-mermaid-');
   try {
     const isoPlugins = path.join(outsideRoot, 'plugins');
@@ -1218,12 +1221,13 @@ test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks wit
  */
 test('cli golden sequence: installed helmx updates from a real payload tarball, health-gates, and stops', {
   timeout: 600_000,
-  skip: process.env.PAYLOAD_NPM_SMOKE !== '1'
-    ? 'the real npm network acceptance runs as a dedicated CI step with PAYLOAD_NPM_SMOKE=1'
-    : process.platform === 'win32'
-      ? 'bin link execution via shebang is verified on POSIX lanes'
-      : false,
-}, async () => {
+}, async (t) => {
+  if (process.env.PAYLOAD_NPM_SMOKE !== '1') {
+    t.skip('the real npm network acceptance runs as a dedicated CI step with PAYLOAD_NPM_SMOKE=1');
+  }
+  if (process.platform === 'win32') {
+    t.skip('bin link execution via shebang is verified on POSIX lanes');
+  }
   const payloadPkg = JSON.parse(readFileSync(path.join(stagingDir, 'package.json'), 'utf-8'));
   const outsideRoot = mkdtempOutsideRepo('helmx-cli-golden-');
   const installRoot = path.join(outsideRoot, 'install-root');

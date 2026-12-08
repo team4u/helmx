@@ -3,7 +3,7 @@
  * dedicated SSE (`/events?conversationId=N`), 404 stop semantics, authentication, and global stream isolation.
  * Uses real PluginHost + real SessionDocEventHub + real router.
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   HelmxError,
@@ -172,19 +172,19 @@ beforeEach(async () => {
   const handle = await startHub({ kernel, port: 0 })
   hubUrl = handle.url
   closeHub = () => handle.close()
-}, { timeout: 60_000 })
+})
 
 afterEach(async () => {
   sessionDocHub?.close()
   await closeHub?.()
   await cleanupDir(dataDir)
-}, { timeout: 60_000 })
+})
 
 function authInit(): RequestInit {
   return { headers: { authorization: `Bearer ${token}` } }
 }
 
-test('GET docs?conversationId reads session doc; private/missing/disabled return 404; global doc name returns 400', { timeout: 60_000 }, async () => {
+test('GET docs?conversationId reads session doc; private/missing/disabled return 404; global doc name returns 400', async () => {
   metricsHandle!.set(1, { n: 5 })
   const ok = await fetch(
     `${hubUrl}/api/plugins/p%3Asd/docs/metrics?conversationId=1`,
@@ -210,7 +210,7 @@ test('GET docs?conversationId reads session doc; private/missing/disabled return
   assert.equal(badConv.status, 400)
 })
 
-test('dedicated SSE emits initial snapshot + incremental updates, rejects unauthenticated 401, and never enters global stream', { timeout: 60_000 }, async () => {
+test('dedicated SSE emits initial snapshot + incremental updates, rejects unauthenticated 401, and never enters global stream', async () => {
   metricsHandle!.set(1, { n: 1 })
   const controller = new AbortController()
   const res = await fetch(
@@ -249,7 +249,7 @@ test('dedicated SSE emits initial snapshot + incremental updates, rejects unauth
   await unauth.arrayBuffer()
 })
 
-test('dedicated SSE returns 404 when plugin disabled or conversation deleted (basis for client stop-retry)', { timeout: 60_000 }, async () => {
+test('dedicated SSE returns 404 when plugin disabled or conversation deleted (basis for client stop-retry)', async () => {
   await pluginHost.disable('p:sd')
   const res = await fetch(
     `${hubUrl}/api/plugins/p%3Asd/docs/metrics/events?conversationId=1`,
@@ -279,7 +279,7 @@ function parseMultiplexBlocks(text: string): Array<{ event: string; data: unknow
   return frames
 }
 
-test('GET /api/session-docs/events enforces auth, strict ?sub= 400 validation, doc/plugin 404/400, routing parity, and 501 port checks', { timeout: 60_000 }, async () => {
+test('GET /api/session-docs/events enforces auth, strict ?sub= 400 validation, doc/plugin 404/400, routing parity, and 501 port checks', async () => {
   // 1. Unauthenticated -> 401
   const unauth = await fetch(`${hubUrl}/api/session-docs/events?sub=p%3Asd/metrics/1`, {
     headers: { accept: 'text/event-stream' },
@@ -344,7 +344,7 @@ test('GET /api/session-docs/events enforces auth, strict ?sub= 400 validation, d
   assert.equal(((await noPortRes.json()) as { error: { code: string } }).error.code, 'not_implemented')
 })
 
-test('GET /api/session-docs/events multiplexes snapshots, incremental updates/deletes across plugins, and closes on abort or disable', { timeout: 60_000 }, async () => {
+test('GET /api/session-docs/events multiplexes snapshots, incremental updates/deletes across plugins, and closes on abort or disable', async () => {
   let runsHandle: PluginSessionDocHandle<{ status: string }> | undefined
   await pluginHost.register({
     id: 'p:wf',
@@ -459,7 +459,7 @@ async function readBlock(reader: ReadableStreamDefaultReader<Uint8Array>): Promi
   }
 }
 
-test('dedicated and multiplexed session-doc SSE emit `: keepalive` when idle, never advancing seq, and clean up on abort', { timeout: 60_000 }, async () => {
+test('dedicated and multiplexed session-doc SSE emit `: keepalive` when idle, never advancing seq, and clean up on abort', async () => {
   const kaHub = await startHub({ kernel: testKernel, port: 0, sse: { keepaliveMs: 20 } })
   try {
     const ctrl = new AbortController()
@@ -491,7 +491,7 @@ test('dedicated and multiplexed session-doc SSE emit `: keepalive` when idle, ne
   }
 })
 
-test('session-doc SSE slow consumers exceeding the pending byte budget are closed explicitly and unsubscribed', { timeout: 60_000 }, async () => {
+test('session-doc SSE slow consumers exceeding the pending byte budget are closed explicitly and unsubscribed', async () => {
   const bpHub = await startHub({ kernel: testKernel, port: 0, sse: { keepaliveMs: 0, maxPendingBytes: 1024 } })
   try {
     const ctrl = new AbortController()
@@ -516,7 +516,7 @@ test('session-doc SSE slow consumers exceeding the pending byte budget are close
   }
 })
 
-test('session-doc SSE with a pre-aborted request never subscribes and reports 499 aborted', { timeout: 60_000 }, async () => {
+test('session-doc SSE with a pre-aborted request never subscribes and reports 499 aborted', async () => {
   const handler = createHubHandler(testKernel)
   const aborted = new AbortController()
   aborted.abort()

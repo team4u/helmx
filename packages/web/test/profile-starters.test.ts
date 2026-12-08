@@ -7,7 +7,7 @@
  *    clicks only invoke the callback (never rendered as history edits); nothing
  *    shows with earlier pages (nextCursor)/working/queued inputs (anti-misjudge).
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -33,7 +33,7 @@ const EMOJI_REGEX = /[\u{1F300}-\u{1F9FF}][\u{2600}-\u{26FF}]?[\u{2700}-\u{27BF}
 // 1. Pure functions
 // ---------------------------------------------------------------------------
 
-test('starters pure functions: validation edges and shape conversion', { timeout: 60_000 }, () => {
+test('starters pure functions: validation edges and shape conversion', () => {
   assert.equal(validateStarterDraft({ label: '标题', prompt: '内容' }, enT), null)
   assert.equal(validateStarterDraft({ label: '  带空白  ', prompt: '内容' }, enT), null)
   assert.match(validateStarterDraft({ label: '', prompt: 'x' }, enT)!, /Title/)
@@ -78,7 +78,7 @@ const profileWithStarters: Profile = {
   ],
 }
 
-test('ProfileDetailDrawer: the starters editor renders compact collapsible entries and auto-expands invalid entries (zero emoji)', { timeout: 60_000 }, () => {
+test('ProfileDetailDrawer: the starters editor renders compact collapsible entries and auto-expands invalid entries (zero emoji)', () => {
   const store = makeTestStore({ profiles: [profileWithStarters], models: [] })
   const html = renderToStaticMarkup(
     e(
@@ -128,7 +128,7 @@ test('ProfileDetailDrawer: the starters editor renders compact collapsible entri
   assert.doesNotMatch(expandedHtml, EMOJI_REGEX)
 })
 
-test('ConversationTimeline empty-page chips only display first 6 starters with pinToEmpty !== false', { timeout: 60_000 }, () => {
+test('ConversationTimeline empty-page chips only display first 6 starters with pinToEmpty !== false', () => {
   const manyStarters = [
     { label: 'Pinned 1', prompt: 'p1' },
     { label: 'Hidden Unpinned', prompt: 'p-hidden', pinToEmpty: false },
@@ -227,7 +227,7 @@ const sampleStarters = [
   { label: '代码审查', prompt: '审查当前分支' },
 ]
 
-test('ConversationTimeline: empty conversations render starter buttons (not history edit anchors)', { timeout: 60_000 }, () => {
+test('ConversationTimeline: empty conversations render starter buttons (not history edit anchors)', () => {
   const { html } = renderTimeline({ starters: sampleStarters })
   const slot = extractCenterSlot(html)
   assert.ok(slot !== null, 'empty conversations must render timeline-center-slot')
@@ -242,7 +242,7 @@ test('ConversationTimeline: empty conversations render starter buttons (not hist
   assert.doesNotMatch(html, EMOJI_REGEX)
 })
 
-test('ConversationTimeline: nothing renders with earlier pages/working/sending in flight/queued inputs/non-empty history (anti-misjudge)', { timeout: 60_000 }, () => {
+test('ConversationTimeline: nothing renders with earlier pages/working/sending in flight/queued inputs/non-empty history (anti-misjudge)', () => {
   // nextCursor present: history not fully loaded
   const paged = renderTimeline({ starters: sampleStarters, nextCursor: '{"after":5}' })
   assert.doesNotMatch(paged.html, /timeline-starters/)
@@ -303,7 +303,7 @@ test('ConversationTimeline: nothing renders with earlier pages/working/sending i
   assert.ok(extractCenterSlot(emptyList.html) !== null, 'empty conversations still keep the empty-state inside timeline-center-slot')
 })
 
-test('ProfileDetailDrawer & validateStarterDraft: zh-CN locale renders localized drawer fields, starters and validation errors', { timeout: 60_000 }, () => {
+test('ProfileDetailDrawer & validateStarterDraft: zh-CN locale renders localized drawer fields, starters and validation errors', () => {
   const zh = createWebTranslator('zh-CN')
   assert.match(validateStarterDraft({ label: '', prompt: 'x' }, zh)!, /标题去除首尾空白后不能为空/)
   assert.match(validateStarterDraft({ label: 'a', prompt: '   ' }, zh)!, /提示词不能是纯空白/)

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { evaluateSpecValue, parseExpressionSegments, type EvalScope } from '../src/json-render/client/evaluator.js'
 
 const sampleScope: EvalScope = {
@@ -39,7 +39,7 @@ const sampleScope: EvalScope = {
   $value: false,
 }
 
-test('evaluator: 支持点路径、带连字符方括号路径与 JSON Pointer 三种语法', { timeout: 60_000 }, () => {
+test('evaluator: 支持点路径、带连字符方括号路径与 JSON Pointer 三种语法', () => {
   assert.deepEqual(parseExpressionSegments('$docs.index.workers'), ['$docs', 'index', 'workers'])
   assert.deepEqual(parseExpressionSegments('$docs["recall-graph"].nodes'), ['$docs', 'recall-graph', 'nodes'])
   assert.deepEqual(parseExpressionSegments('/$docs/index/routerConversationId'), [
@@ -49,7 +49,7 @@ test('evaluator: 支持点路径、带连字符方括号路径与 JSON Pointer �
   ])
 })
 
-test('evaluator: 整串单表达式严格保持原始 JS 类型（Array / boolean / number）', { timeout: 60_000 }, () => {
+test('evaluator: 整串单表达式严格保持原始 JS 类型（Array / boolean / number）', () => {
   const workers = evaluateSpecValue('{$docs.index.workers}', sampleScope)
   assert.ok(Array.isArray(workers))
   assert.equal((workers as unknown[]).length, 2)
@@ -71,7 +71,7 @@ test('evaluator: 整串单表达式严格保持原始 JS 类型（Array / boolea
   assert.deepEqual(actionInput, { workerConversationId: 12, enabled: false })
 })
 
-test('evaluator: 内嵌模板字符串执行插值拼接并支持 .length', { timeout: 60_000 }, () => {
+test('evaluator: 内嵌模板字符串执行插值拼接并支持 .length', () => {
   const statusText = evaluateSpecValue<string>(
     '活跃 Worker {$docs.index.workers.length} 个；事件订阅 {$docs.subscriptions.subscriptions.length} 条。',
     sampleScope,

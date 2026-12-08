@@ -2,7 +2,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   ArtifactService,
@@ -15,14 +15,14 @@ import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
 import type { ExecutionTargetPort } from '@helmx/kernel'
 import { createEnvFabric } from '@helmx/envfabric'
 
-describe('write tool artifact registration behavior', { timeout: 60_000 }, () => {
+describe('write tool artifact registration behavior', () => {
   let rootDir: string
 
-  before(() => {
+  beforeAll(() => {
     rootDir = mkdtempSync(join(tmpdir(), 'helmx-write-artifact-test-'))
   })
 
-  after(() => {
+  afterAll(() => {
     rmSync(rootDir, { recursive: true, force: true })
   })
 
@@ -36,7 +36,7 @@ describe('write tool artifact registration behavior', { timeout: 60_000 }, () =>
     }
   }
 
-  it('local node: when artifact is undefined or false, only writes to cwd without registering artifact', { timeout: 60_000 }, async () => {
+  it('local node: when artifact is undefined or false, only writes to cwd without registering artifact', async () => {
     const dir = join(rootDir, 'local-plain')
     await ensureDataDir(dir)
     const stash = new SecretStash()
@@ -72,7 +72,7 @@ describe('write tool artifact registration behavior', { timeout: 60_000 }, () =>
     assert.equal((await artifacts.list(1)).length, 0)
   })
 
-  it('local node: artifact: true writes cwd and synchronously registers conversation artifact, returning [Artifact] and artifactId', { timeout: 60_000 }, async () => {
+  it('local node: artifact: true writes cwd and synchronously registers conversation artifact, returning [Artifact] and artifactId', async () => {
     const dir = join(rootDir, 'local-art')
     await ensureDataDir(dir)
     const stash = new SecretStash()
@@ -112,7 +112,7 @@ describe('write tool artifact registration behavior', { timeout: 60_000 }, () =>
     assert.equal(metaList[0]!.name, 'chart.svg')
   })
 
-  it('artifact: true returns explicit error when artifact service does not support writeUploaded', { timeout: 60_000 }, async () => {
+  it('artifact: true returns explicit error when artifact service does not support writeUploaded', async () => {
     const dir = join(rootDir, 'no-write-uploaded')
     await ensureDataDir(dir)
     const stash = new SecretStash()
@@ -142,7 +142,7 @@ describe('write tool artifact registration behavior', { timeout: 60_000 }, () =>
     assert.equal(outputText, 'write_failed: artifact service does not support writeUploaded; cannot register conversation artifact')
   })
 
-  it('remote node: artifact: true writes remotely and synchronously registers conversation artifact', { timeout: 60_000 }, async () => {
+  it('remote node: artifact: true writes remotely and synchronously registers conversation artifact', async () => {
     const dir = join(rootDir, 'remote-art')
     await ensureDataDir(dir)
     const stash = new SecretStash()

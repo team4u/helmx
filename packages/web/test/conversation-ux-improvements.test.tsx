@@ -13,7 +13,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, it } from 'node:test'
+import { afterEach, describe, it } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationEntry, ConversationSummary, Profile, ToolEditDiff } from '@helmx/protocol/browser'
@@ -104,16 +104,16 @@ async function mountWithStore(
   return { store, ...mounted }
 }
 
-describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
+describe('WebUI conversation UX improvements', () => {
   afterEach(() => {
     for (const root of mountedRoots.splice(0)) {
       root.unmount()
     }
     resetStandbyDrafts()
     resetHappyDom()
-  }, { timeout: 60_000 })
+  })
 
-  it('forks into main pane on narrow <= 860px viewport and splits on desktop', { timeout: 60_000 }, async () => {
+  it('forks into main pane on narrow <= 860px viewport and splits on desktop', async () => {
     const origMatchMedia = window.matchMedia
     const origFork = conversationsApi.fork
     let isNarrow = true
@@ -183,7 +183,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     }
   })
 
-  it('renders GFM task lists, opens local ImageLightboxModal, and avoids button-in-link nesting', { timeout: 60_000 }, async () => {
+  it('renders GFM task lists, opens local ImageLightboxModal, and avoids button-in-link nesting', async () => {
     const markdown = [
       '- [x] Completed check',
       '- [ ] Pending check',
@@ -227,7 +227,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     assert.equal(openOrigLink?.getAttribute('href'), 'https://example.com/arch.png')
   })
 
-  it('toggles soft line wrap in StandardCodeBlock and updates MarkdownTableWrap overflow attrs', { timeout: 60_000 }, async () => {
+  it('toggles soft line wrap in StandardCodeBlock and updates MarkdownTableWrap overflow attrs', async () => {
     const code = 'const veryLongLine = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'
     const md = [
       '| ColA | ColB | ColC |',
@@ -294,7 +294,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     assert.equal(tableWrap.getAttribute('data-overflow-right'), null)
   })
 
-  it('enforces Bash copy gate and renders clickable workspace paths on Edit/Write/Read', { timeout: 60_000 }, async () => {
+  it('enforces Bash copy gate and renders clickable workspace paths on Edit/Write/Read', async () => {
     const origClipboard = navigator.clipboard
     const copiedTexts: string[] = []
     Object.defineProperty(navigator, 'clipboard', {
@@ -438,7 +438,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     }
   })
 
-  it('preserves explicit ThinkingRow user expansion across settlement and sticks to bottom while streaming', { timeout: 60_000 }, async () => {
+  it('preserves explicit ThinkingRow user expansion across settlement and sticks to bottom while streaming', async () => {
     const mounted = await mountWithStore(
       e('div', null,
         e(ThinkingRow, {
@@ -564,7 +564,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     assert.ok(getBodies()[0]?.textContent?.includes('initial reasoning'))
   })
 
-  it('renders scroll-bottom status pill, highlights editing message, clamps long settled human text, and handles attachment-only items', { timeout: 60_000 }, async () => {
+  it('renders scroll-bottom status pill, highlights editing message, clamps long settled human text, and handles attachment-only items', async () => {
     assert.equal(shouldClampSettledHumanText('short'), false)
     assert.equal(shouldClampSettledHumanText('x'.repeat(901)), true)
     assert.equal(shouldClampSettledHumanText(Array.from({ length: 15 }, (_, i) => `l${i}`).join('\n')), true)
@@ -662,7 +662,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     assert.ok(attachOnlyRow.querySelector('.msg-hover-bar button[aria-label="Copy"]') === null)
   })
 
-  it('auto-expands clamped human message on highlight and leaves queued agent collapse untouched', { timeout: 60_000 }, async () => {
+  it('auto-expands clamped human message on highlight and leaves queued agent collapse untouched', async () => {
     const longText = 'z'.repeat(950)
     const conv = makeConversation()
     const queuedItem: HumanInputItem = {
@@ -716,7 +716,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     assert.ok(rows[1].querySelector('.msg-human-clamp-btn') === null)
   })
 
-  it('renders integrated CopyButton dropdown on multi-segment AssistantTurnView and metadata Popover', { timeout: 60_000 }, async () => {
+  it('renders integrated CopyButton dropdown on multi-segment AssistantTurnView and metadata Popover', async () => {
     const origClipboard = navigator.clipboard
     const copied: string[] = []
     Object.defineProperty(navigator, 'clipboard', {
@@ -833,7 +833,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     }
   })
 
-  it('previews Composer image thumbnail in ImageLightboxModal and enables pure-attachment sends', { timeout: 60_000 }, async () => {
+  it('previews Composer image thumbnail in ImageLightboxModal and enables pure-attachment sends', async () => {
     const emptyDraft: StandbyDraftState = {
       ...EMPTY_STANDBY_DRAFT,
       model: 'openai/gpt-5',
@@ -955,7 +955,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     assert.equal((sendBtns[1] as HTMLButtonElement).disabled, false)
   })
 
-  it('P2-3：折叠长人类消息保留可见预览区非 inert，并在内部可聚焦控件聚焦时自动展开', { timeout: 60_000 }, async () => {
+  it('P2-3：折叠长人类消息保留可见预览区非 inert，并在内部可聚焦控件聚焦时自动展开', async () => {
     const conv = makeConversation()
     const clampedWithLink: HumanInputItem = {
       kind: 'human',
@@ -990,7 +990,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     assert.equal(bodyWrap.classList.contains('msg-human-body-clamped'), false)
   })
 
-  it('P3-1：Composer + 触发器回归 IconButton size="sm" 共享 28px 档位且保留 .composer-plus-trigger', { timeout: 60_000 }, async () => {
+  it('P3-1：Composer + 触发器回归 IconButton size="sm" 共享 28px 档位且保留 .composer-plus-trigger', async () => {
     const { host } = await mountWithStore(
       e(ComposerInputShell, {
         attachments: [],
@@ -1061,7 +1061,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     assert.equal(plusBtn.classList.contains('btn-icon-sm'), true, '使用共享 IconButton size="sm" 28px 档位')
   })
 
-  it('zooms ImageLightboxModal and FilePreviewBody images via crisp layout dimensions instead of CSS scale() bitmap stretch', { timeout: 60_000 }, async () => {
+  it('zooms ImageLightboxModal and FilePreviewBody images via crisp layout dimensions instead of CSS scale() bitmap stretch', async () => {
     const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
     const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
     Object.defineProperties(HTMLElement.prototype, {
@@ -1141,7 +1141,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     }
   })
 
-  it('TimelineHumanMessage renders .msg-human-skill-chip for /skill:<id>, strips prefix from Markdown, supports bare invocation & lossless Copy/Edit', { timeout: 60_000 }, async () => {
+  it('TimelineHumanMessage renders .msg-human-skill-chip for /skill:<id>, strips prefix from Markdown, supports bare invocation & lossless Copy/Edit', async () => {
     const conv = makeConversation({ id: 77 })
     const openedTargets: Array<{ target: unknown; opts: unknown }> = []
     const editRequests: EditRequestTarget[] = []
@@ -1286,7 +1286,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     }
   })
 
-  it('TimelineHumanMessage renders structured references alongside .msg-human-skill-chip, opens workspace preview and target split nav, and preserves Copy/Edit', { timeout: 60_000 }, async () => {
+  it('TimelineHumanMessage renders structured references alongside .msg-human-skill-chip, opens workspace preview and target split nav, and preserves Copy/Edit', async () => {
     const conv = makeConversation({ id: 77, cwd: '/repo' })
     const previewRequests: Array<Record<string, unknown>> = []
     const openTargetRequests: Array<{ target: unknown; opts: unknown }> = []

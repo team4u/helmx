@@ -3,7 +3,7 @@
  * protocol `skills.kits_*` operation schemas as the single source of truth, and never advertise themselves in the
  * managed SOP (which documents the public `core:skills.kits_*` identities instead).
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -20,8 +20,6 @@ import {
 } from '@helmx/protocol'
 import { createSkillKitsPlugin } from '../src/skill-kits.js'
 
-const TIMEOUT = { timeout: 60_000 } as const
-
 interface RecordedAction {
   id: string
   visibility: string | undefined
@@ -32,7 +30,7 @@ interface RecordedAction {
   outputSchema: JsonSchema
 }
 
-test('builtin:skill-kits registers three internal implementation actions bound to the protocol skills.kits_* schemas', TIMEOUT, async () => {
+test('builtin:skill-kits registers three internal implementation actions bound to the protocol skills.kits_* schemas', async () => {
   const definition: PluginDefinition = createSkillKitsPlugin()
   assert.equal(definition.id, SKILL_KITS_PLUGIN_ID)
   const actions: RecordedAction[] = []

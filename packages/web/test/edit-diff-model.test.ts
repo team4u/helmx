@@ -8,7 +8,7 @@
  * 4. decorateAppliedDiffRows：装饰不改动内核行数据、返回新数组。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test, vi } from 'vitest'
 import {
   buildPendingEditDiff,
   checkEditToolResult,
@@ -43,7 +43,7 @@ function validEditResult(overrides: Record<string, unknown> = {}): Record<string
 // checkEditToolResult
 // ---------------------------------------------------------------------------
 
-test('checkEditToolResult：合法内核元数据通过并透传值', { timeout: 60_000 }, () => {
+test('checkEditToolResult：合法内核元数据通过并透传值', () => {
   const check = checkEditToolResult(validEditResult())
   assert.equal(check.ok, true)
   if (!check.ok) return
@@ -52,7 +52,7 @@ test('checkEditToolResult：合法内核元数据通过并透传值', { timeout:
   assert.equal(check.value.diff.rows.length, 3)
 })
 
-test('checkEditToolResult：undefined / 非对象 / 缺 diff / replaced 非 true 均拒绝', { timeout: 60_000 }, () => {
+test('checkEditToolResult：undefined / 非对象 / 缺 diff / replaced 非 true 均拒绝', () => {
   assert.equal(checkEditToolResult(undefined).ok, false)
   assert.equal(checkEditToolResult('edit_ok').ok, false)
   assert.equal(checkEditToolResult(null).ok, false)
@@ -66,7 +66,7 @@ test('checkEditToolResult：undefined / 非对象 / 缺 diff / replaced 非 true
   assert.match(notReplaced.reason, /replaced/)
 })
 
-test('checkEditToolResult：行号 0 / 负数 / 非整数与 rows 形状非法拒绝（不伪造行号）', { timeout: 60_000 }, () => {
+test('checkEditToolResult：行号 0 / 负数 / 非整数与 rows 形状非法拒绝（不伪造行号）', () => {
   const badLine = validEditResult()
   ;(badLine.diff as { rows: unknown[] }).rows = [{ kind: 'remove', oldLine: 0, text: 'x' }]
   const checkLine = checkEditToolResult(badLine)
@@ -83,7 +83,7 @@ test('checkEditToolResult：行号 0 / 负数 / 非整数与 rows 形状非法�
   assert.equal(checkEditToolResult(floatLine).ok, false)
 })
 
-test('checkEditToolResult：additionalProperties:false 拒绝未声明字段', { timeout: 60_000 }, () => {
+test('checkEditToolResult：additionalProperties:false 拒绝未声明字段', () => {
   const extra = validEditResult({ extra: 'nope' })
   const check = checkEditToolResult(extra)
   assert.equal(check.ok, false)
@@ -102,7 +102,7 @@ test('checkEditToolResult：additionalProperties:false 拒绝未声明字段', {
 // buildPendingEditDiff
 // ---------------------------------------------------------------------------
 
-test('buildPendingEditDiff：单行替换产生 remove+add+context，行数据无文件行号', { timeout: 60_000 }, () => {
+test('buildPendingEditDiff：单行替换产生 remove+add+context，行数据无文件行号', () => {
   const pending = buildPendingEditDiff({
     path: '/a.ts',
     oldText: 'const a = 1\nconst b = 2\nconst c = 3',
@@ -133,7 +133,7 @@ test('buildPendingEditDiff：单行替换产生 remove+add+context，行数据�
   assert.equal(add?.word?.map((segment) => segment.text).join(''), add?.text, '新增行高亮后仍是原文')
 })
 
-test('buildPendingEditDiff：纯新增 / 纯删除计数正确', { timeout: 60_000 }, () => {
+test('buildPendingEditDiff：纯新增 / 纯删除计数正确', () => {
   const addOnly = buildPendingEditDiff({ oldText: 'a\n', newText: 'a\nb\nc\n' })
   assert.ok(addOnly !== undefined && addOnly.kind === 'computed')
   if (addOnly.kind === 'computed') {
@@ -148,20 +148,20 @@ test('buildPendingEditDiff：纯新增 / 纯删除计数正确', { timeout: 60_0
   }
 })
 
-test('buildPendingEditDiff：缺失 oldText/newText 返回 undefined（不编造片段）', { timeout: 60_000 }, () => {
+test('buildPendingEditDiff：缺失 oldText/newText 返回 undefined（不编造片段）', () => {
   assert.equal(buildPendingEditDiff(undefined), undefined)
   assert.equal(buildPendingEditDiff({ path: '/a' }), undefined)
   assert.equal(buildPendingEditDiff({ oldText: 'x' }), undefined)
 })
 
-test('buildPendingEditDiff：输入超字符预算显式 skipped，不硬算', { timeout: 60_000 }, () => {
+test('buildPendingEditDiff：输入超字符预算显式 skipped，不硬算', () => {
   const big = 'x'.repeat(PENDING_DIFF_MAX_INPUT_CHARS + 1)
   const pending = buildPendingEditDiff({ oldText: big, newText: 'y' })
   assert.ok(pending !== undefined && pending.kind === 'skipped')
   if (pending.kind === 'skipped') assert.match(pending.reason, /budget/)
 })
 
-test('buildPendingEditDiff：变更行数超编辑距离预算显式 skipped（大输入防卡死）', { timeout: 60_000 }, () => {
+test('buildPendingEditDiff：变更行数超编辑距离预算显式 skipped（大输入防卡死）', () => {
   const oldText = Array.from({ length: PENDING_DIFF_MAX_EDIT_LENGTH + 500 }, (_, i) => `old-${i}`).join('\n')
   const newText = Array.from({ length: PENDING_DIFF_MAX_EDIT_LENGTH + 500 }, (_, i) => `new-${i}`).join('\n')
   const pending = buildPendingEditDiff({ oldText, newText })
@@ -169,11 +169,12 @@ test('buildPendingEditDiff：变更行数超编辑距离预算显式 skipped（�
   if (pending.kind === 'skipped') assert.match(pending.reason, /budget/)
 })
 
-test('buildPendingEditDiff：行数超上限截断且统计覆盖全部变更行', { timeout: 60_000 }, (t) => {
+test('buildPendingEditDiff：行数超上限截断且统计覆盖全部变更行', (t) => {
   // 生产侧给 jsdiff 传 `timeout: 100`，它以墙钟 `Date.now()` 判定；高负载分片下一次 100ms 停顿会把
   // 「编辑距离在预算内」的输入误判为 skipped（产品防卡死属预期，但不是本用例验证的对象）。
-  // 冻结 Date 后结果只由 maxEditLength 决定，断言保持确定性（node:test 在用例结束时自动恢复）。
-  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-06-01T12:00:00.000Z') })
+  // 冻结 Date 后结果只由 maxEditLength 决定，断言保持确定性。
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-06-01T12:00:00.000Z') })
+  t.onTestFinished(() => vi.useRealTimers())
   const half = PENDING_DIFF_MAX_ROWS / 2 + 50 // remove+add 行数和 > 上限，编辑距离仍在预算内
   const oldText = Array.from({ length: half }, (_, i) => `old-${i}`).join('\n')
   const newText = Array.from({ length: half }, (_, i) => `new-${i}`).join('\n')
@@ -186,7 +187,7 @@ test('buildPendingEditDiff：行数超上限截断且统计覆盖全部变更行
   assert.equal(pending.removedLines, half)
 })
 
-test('buildPendingEditDiff：多行替换块不做词级标注（非单删单增）', { timeout: 60_000 }, () => {
+test('buildPendingEditDiff：多行替换块不做词级标注（非单删单增）', () => {
   const pending = buildPendingEditDiff({
     oldText: 'a\nb\nc\nd',
     newText: 'a\nx\ny\nd',
@@ -198,7 +199,7 @@ test('buildPendingEditDiff：多行替换块不做词级标注（非单删单增
   }
 })
 
-test('buildPendingEditDiff：超长行不做词级标注（防词级 O(n*m)）', { timeout: 60_000 }, () => {
+test('buildPendingEditDiff：超长行不做词级标注（防词级 O(n*m)）', () => {
   const long = `${'x'.repeat(2049)}-old`
   const pending = buildPendingEditDiff({ oldText: long, newText: `${'x'.repeat(2049)}-new` })
   assert.ok(pending !== undefined && pending.kind === 'computed')
@@ -212,7 +213,7 @@ test('buildPendingEditDiff：超长行不做词级标注（防词级 O(n*m)）',
 // decorateAppliedDiffRows
 // ---------------------------------------------------------------------------
 
-test('decorateAppliedDiffRows：单删单增行对加词级标注，不改内核行数据', { timeout: 60_000 }, () => {
+test('decorateAppliedDiffRows：单删单增行对加词级标注，不改内核行数据', () => {
   const rows: ToolDiffRow[] = [
     { kind: 'context', oldLine: 1, newLine: 1, text: 'l1' },
     { kind: 'remove', oldLine: 2, text: 'value = 1' },
@@ -229,7 +230,7 @@ test('decorateAppliedDiffRows：单删单增行对加词级标注，不改内核
   assert.equal(view.length, rows.length)
 })
 
-test('decorateAppliedDiffRows：隔行 remove/add（非紧邻对）不加词级标注', { timeout: 60_000 }, () => {
+test('decorateAppliedDiffRows：隔行 remove/add（非紧邻对）不加词级标注', () => {
   const rows: ToolDiffRow[] = [
     { kind: 'remove', oldLine: 2, text: 'a' },
     { kind: 'context', oldLine: 3, newLine: 2, text: 'mid' },
@@ -243,7 +244,7 @@ test('decorateAppliedDiffRows：隔行 remove/add（非紧邻对）不加词级�
 // 回归用例（原 tool-diff-regressions.test.ts 合并）
 // ---------------------------------------------------------------------------
 
-test('词级高亮逐字保留各侧源码，包含缩进、空白与中文', { timeout: 60_000 }, () => {
+test('词级高亮逐字保留各侧源码，包含缩进、空白与中文', () => {
   const pairs = [
     ['  const value = 1', '  const value = 42'],
     ['\treturn oldName  ', '\treturn newName '],
@@ -261,7 +262,7 @@ test('词级高亮逐字保留各侧源码，包含缩进、空白与中文', { 
   }
 })
 
-test('片段对比保留末尾换行变更，不把真实修改归为上下文', { timeout: 60_000 }, () => {
+test('片段对比保留末尾换行变更，不把真实修改归为上下文', () => {
   for (const [oldText, newText] of [['a', 'a\n'], ['a\n', 'a']]) {
     const result = buildPendingEditDiff({ oldText, newText })
     assert.ok(result?.kind === 'computed')
@@ -270,7 +271,7 @@ test('片段对比保留末尾换行变更，不把真实修改归为上下文',
   }
 })
 
-test('共享 Schema 校验后仍拒绝超过总文本预算的差异', { timeout: 60_000 }, () => {
+test('共享 Schema 校验后仍拒绝超过总文本预算的差异', () => {
   const result = checkEditToolResult({
     path: '/a.ts', nodeId: 'local', replaced: true,
     diff: {
@@ -282,7 +283,7 @@ test('共享 Schema 校验后仍拒绝超过总文本预算的差异', { timeout
   if (!result.ok) assert.match(result.reason, /budget/)
 })
 
-test('buildPendingEditDiff：支持 edits[] 批量与 JSON 字符串容错，独立计算词级标注', { timeout: 60_000 }, () => {
+test('buildPendingEditDiff：支持 edits[] 批量与 JSON 字符串容错，独立计算词级标注', () => {
   const batch = buildPendingEditDiff({
     path: '/a.ts',
     edits: [

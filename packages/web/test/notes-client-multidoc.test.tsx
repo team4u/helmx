@@ -4,7 +4,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, beforeEach, describe, test } from 'node:test'
+import { beforeAll, beforeEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -45,7 +45,6 @@ import {
   NOTES_UI_STATE_OWNER,
   SAMPLE_INDEX,
   SAMPLE_NOTES,
-  TIMEOUT,
   TestMarkdownView,
   buttonByText,
   clickMenuItemByText,
@@ -363,19 +362,19 @@ function createMultiDocHarness(options: MultiDocHarnessOptions) {
 describe('notes-client-multidoc', () => {
   let resetNotesCacheForTests: () => void = () => {}
 
-  before(async () => {
+  beforeAll(async () => {
     await loadNotesComponents()
     const cacheMod = await importBuiltinClientModule('builtin:notes', 'notes-cache.ts')
     resetNotesCacheForTests = cacheMod['resetNotesCacheForTests'] as () => void
-  }, { timeout: 60_000 })
+  })
 
   beforeEach(() => {
     window.localStorage.clear()
     window.sessionStorage.clear()
     resetNotesCacheForTests()
-  }, { timeout: 60_000 })
+  })
 
-  test('multiDocHosted Base List Tab: omits inner TabStrip, opens peer note tabs via ctx.openScreen, updates folders/tags in-tab, and + New Note seeds one-shot edit mode', TIMEOUT, async () => {
+  test('multiDocHosted Base List Tab: omits inner TabStrip, opens peer note tabs via ctx.openScreen, updates folders/tags in-tab, and + New Note seeds one-shot edit mode', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const freshContent = '---\ntitle: ""\n---\n\n'
     const createdDoc = {
@@ -554,7 +553,7 @@ describe('notes-client-multidoc', () => {
     }
   })
 
-  test('multiDocHosted Document Tab: non-blocking immediate note read, tabMeta bridge, compact docTopbarActions, pinTab on edit, peer navigation, and delete closes host tab', TIMEOUT, async () => {
+  test('multiDocHosted Document Tab: non-blocking immediate note read, tabMeta bridge, compact docTopbarActions, pinTab on edit, peer navigation, and delete closes host tab', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const deferredIndex = createDeferred<typeof SAMPLE_INDEX>()
     const richOverviewContent =
@@ -722,7 +721,7 @@ describe('notes-client-multidoc', () => {
     }
   })
 
-  test('multiDocHosted onBeforeTabClose: flushes clean/savable edits, vetoes & confirms discard on 409 conflict, then forces closeTab', TIMEOUT, async () => {
+  test('multiDocHosted onBeforeTabClose: flushes clean/savable edits, vetoes & confirms discard on 409 conflict, then forces closeTab', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const editorCounters = { mounts: 0, destroys: 0 }
     let failSaveWithConflict = false
@@ -847,7 +846,7 @@ describe('notes-client-multidoc', () => {
     }
   })
 
-  test('Shared SWR cache dedupes concurrent vault/index fetches across kept-alive tabs and syncs updates on meta.rev', TIMEOUT, async () => {
+  test('Shared SWR cache dedupes concurrent vault/index fetches across kept-alive tabs and syncs updates on meta.rev', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     let indexCalls = 0
     let vaultsCalls = 0
@@ -916,7 +915,7 @@ describe('notes-client-multidoc', () => {
     }
   })
 
-  test('Hidden <Activity> tab (active: false) gates N/E/A single-key shortcuts and flushes dirty edits on hide; split pane (multiDocHosted: false) keeps inner TabStrip', TIMEOUT, async () => {
+  test('Hidden <Activity> tab (active: false) gates N/E/A single-key shortcuts and flushes dirty edits on hide; split pane (multiDocHosted: false) keeps inner TabStrip', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const harness = createMultiDocHarness({
       locale: 'en',
@@ -996,7 +995,7 @@ describe('notes-client-multidoc', () => {
     }
   })
 
-  test('Real React <Activity mode="hidden"> keep-alive: preserves live editor across hide->show, flushes on hide, vetoes hidden dirty close into ConfirmDialog, and pins active preview note on sidebar double-click', TIMEOUT, async () => {
+  test('Real React <Activity mode="hidden"> keep-alive: preserves live editor across hide->show, flushes on hide, vetoes hidden dirty close into ConfirmDialog, and pins active preview note on sidebar double-click', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const editorCounters = { mounts: 0, destroys: 0 }
     let failSave = false
@@ -1107,7 +1106,7 @@ describe('notes-client-multidoc', () => {
     }
   })
 
-  test('KeepAliveBoundary hidden unmount destroys live editor deterministically and preserves VaultAssetBlobCache across hide->show before revoking on unmount', TIMEOUT, async () => {
+  test('KeepAliveBoundary hidden unmount destroys live editor deterministically and preserves VaultAssetBlobCache across hide->show before revoking on unmount', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const editorCounters = { mounts: 0, destroys: 0 }
     const createdUrls: string[] = []

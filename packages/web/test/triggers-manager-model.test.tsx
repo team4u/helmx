@@ -12,7 +12,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, describe, test } from 'node:test'
+import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -31,8 +31,6 @@ import { flushMacrotask } from './helpers/dom-harness.js'
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 ;(globalThis as Record<string, unknown>).React = React
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 interface ScreenPropsLike {
   pluginId: string
@@ -246,7 +244,7 @@ function buttonByText(scope: ParentNode, text: string): HTMLButtonElement {
 }
 
 describe('triggers-manager-model', () => {
-  before(async () => {
+  beforeAll(async () => {
     mountSharedPluginNamespaces()
     const [modelMod, listMod, drawerMod] = await Promise.all([
       importBuiltinClientModule('builtin:triggers', 'useTriggersManagerModel.ts'),
@@ -262,9 +260,9 @@ describe('triggers-manager-model', () => {
       TriggerWebhookList: listMod['TriggerWebhookList'] as LoadedModules['TriggerWebhookList'],
       TriggerDetailDrawer: drawerMod['TriggerDetailDrawer'] as LoadedModules['TriggerDetailDrawer'],
     }
-  }, TIMEOUT)
+  })
 
-  test('model: per-doc loading flags, URL-backed tab routing (host params both ways) and search filtering', TIMEOUT, async () => {
+  test('model: per-doc loading flags, URL-backed tab routing (host params both ways) and search filtering', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({ docs: {}, conversations: [] })
     const loading = await mountModel(ctx)
@@ -324,7 +322,7 @@ describe('triggers-manager-model', () => {
     }
   })
 
-  test('model: selection routing pushes closed→open and replaces open→switch; stale deep links resolve to closed', TIMEOUT, async () => {
+  test('model: selection routing pushes closed→open and replaces open→switch; stale deep links resolve to closed', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({ docs: { crons: CRONS_DOC, webhooks: WEBHOOKS_DOC }, conversations: SAMPLE_RUNS })
     const mounted = await mountModel(ctx)
@@ -372,7 +370,7 @@ describe('triggers-manager-model', () => {
     }
   })
 
-  test('model: trigger now / delete run real actions with notices; deleting the selected item closes its drawer; vanished drawer drops staged delete', TIMEOUT, async () => {
+  test('model: trigger now / delete run real actions with notices; deleting the selected item closes its drawer; vanished drawer drops staged delete', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({ docs: { crons: CRONS_DOC, webhooks: WEBHOOKS_DOC }, conversations: SAMPLE_RUNS })
     const mounted = await mountModel(ctx, { trigger: 'cron:daily-report' })
@@ -435,7 +433,7 @@ describe('triggers-manager-model', () => {
     }
   })
 
-  test('TriggerCronList / TriggerWebhookList: loading / empty / filter-empty states, run-health lights, row actions and busy gating', TIMEOUT, async () => {
+  test('TriggerCronList / TriggerWebhookList: loading / empty / filter-empty states, run-health lights, row actions and busy gating', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({ docs: { crons: CRONS_DOC, webhooks: WEBHOOKS_DOC }, conversations: SAMPLE_RUNS })
     const source = await mountModel(ctx)
@@ -601,7 +599,7 @@ describe('triggers-manager-model', () => {
     }
   })
 
-  test('TriggerDetailDrawer: cron / webhook details, command + run projection (peek / open), footer actions and explicit error', TIMEOUT, async () => {
+  test('TriggerDetailDrawer: cron / webhook details, command + run projection (peek / open), footer actions and explicit error', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({ docs: { crons: CRONS_DOC, webhooks: WEBHOOKS_DOC }, conversations: SAMPLE_RUNS })
     const source = await mountModel(ctx)

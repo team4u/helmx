@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 const ROOT_CONVERSATION_ID = 1 as const // the initial conversation id (SDK reserves #1 for it; ordinary conversation semantics)
 import {
   formatLocationHash,
@@ -20,7 +20,7 @@ const baseState = (target: ResolvedTarget): WorkspaceLocationState => ({
 // 1. formatLocationHash serialization contract
 // ---------------------------------------------------------------------------
 
-test('formatLocationHash: the four centers base routes output #/settings/profiles, #/settings/skills, #/settings/nodes, #/settings/models', { timeout: 60_000 }, () => {
+test('formatLocationHash: the four centers base routes output #/settings/profiles, #/settings/skills, #/settings/nodes, #/settings/models', () => {
   const centers: Array<{ kind: 'profiles' | 'skills' | 'nodes' | 'models'; expected: string }> = [
     { kind: 'profiles', expected: '#/settings/profiles' },
     { kind: 'skills', expected: '#/settings/skills' },
@@ -33,7 +33,7 @@ test('formatLocationHash: the four centers base routes output #/settings/profile
   }
 })
 
-test('formatLocationHash: with a selected sub-item it outputs #/settings/<center>/<id> (colon path segments stay readable)', { timeout: 60_000 }, () => {
+test('formatLocationHash: with a selected sub-item it outputs #/settings/<center>/<id> (colon path segments stay readable)', () => {
   assert.equal(
     formatLocationHash(baseState({ kind: 'profiles', profileId: 'superagent' })),
     '#/settings/profiles/superagent',
@@ -65,14 +65,14 @@ test('formatLocationHash: with a selected sub-item it outputs #/settings/<center
   )
 })
 
-test('formatLocationHash: empty or blank ids count as no sub-item, outputting only the base route', { timeout: 60_000 }, () => {
+test('formatLocationHash: empty or blank ids count as no sub-item, outputting only the base route', () => {
   assert.equal(formatLocationHash(baseState({ kind: 'profiles', profileId: '' })), '#/settings/profiles')
   assert.equal(formatLocationHash(baseState({ kind: 'skills', skillId: '' })), '#/settings/skills')
   assert.equal(formatLocationHash(baseState({ kind: 'nodes', nodeId: '' })), '#/settings/nodes')
   assert.equal(formatLocationHash(baseState({ kind: 'models', providerId: '' })), '#/settings/models')
 })
 
-test('formatLocationHash: the four centers as the main screen compose orthogonally with right frame and modals', { timeout: 60_000 }, () => {
+test('formatLocationHash: the four centers as the main screen compose orthogonally with right frame and modals', () => {
   const state: WorkspaceLocationState = {
     primaryTarget: { kind: 'profiles', profileId: 'superagent' },
     rightFrame: { kind: 'conversation', conversationId: 5 },
@@ -89,7 +89,7 @@ test('formatLocationHash: the four centers as the main screen compose orthogonal
 // 2. parseLocationHash reverse-parsing contract
 // ---------------------------------------------------------------------------
 
-test('parseLocationHash: base routes restore each center target correctly', { timeout: 60_000 }, () => {
+test('parseLocationHash: base routes restore each center target correctly', () => {
   assert.deepEqual(parseLocationHash('#/settings/profiles').primaryTarget, { kind: 'profiles' })
   assert.deepEqual(parseLocationHash('#/settings/skills').primaryTarget, { kind: 'skills' })
   assert.deepEqual(parseLocationHash('#/settings/nodes').primaryTarget, { kind: 'nodes' })
@@ -103,7 +103,7 @@ test('parseLocationHash: base routes restore each center target correctly', { ti
   assert.deepEqual(parseLocationHash('#/settings/skills/').primaryTarget, { kind: 'skills' })
 })
 
-test('parseLocationHash: #/settings/<center>/<id> restores the target carrying the matching ID', { timeout: 60_000 }, () => {
+test('parseLocationHash: #/settings/<center>/<id> restores the target carrying the matching ID', () => {
   assert.deepEqual(
     parseLocationHash('#/settings/profiles/superagent').primaryTarget,
     { kind: 'profiles', profileId: 'superagent' },
@@ -127,7 +127,7 @@ test('parseLocationHash: #/settings/<center>/<id> restores the target carrying t
   )
 })
 
-test('parseLocationHash: the models reserved segment defaults restores the global defaults tab and the combined shape', { timeout: 60_000 }, () => {
+test('parseLocationHash: the models reserved segment defaults restores the global defaults tab and the combined shape', () => {
   assert.deepEqual(
     parseLocationHash('#/settings/models/defaults').primaryTarget,
     { kind: 'models', tab: 'defaults' },
@@ -138,7 +138,7 @@ test('parseLocationHash: the models reserved segment defaults restores the globa
   )
 })
 
-test('roundtrip: the four center targets encode and decode losslessly in both directions', { timeout: 60_000 }, () => {
+test('roundtrip: the four center targets encode and decode losslessly in both directions', () => {
   const states: WorkspaceLocationState[] = [
     baseState({ kind: 'profiles' }),
     baseState({ kind: 'profiles', profileId: 'watchdog' }),
@@ -177,7 +177,7 @@ test('roundtrip: the four center targets encode and decode losslessly in both di
 // 3. Target comparison (isSameResolvedTarget) and target string parsing (resolveTargetString)
 // ---------------------------------------------------------------------------
 
-test('isSameResolvedTarget: precise comparison of the four center targets', { timeout: 60_000 }, () => {
+test('isSameResolvedTarget: precise comparison of the four center targets', () => {
   assert.equal(isSameResolvedTarget({ kind: 'profiles' }, { kind: 'profiles' }), true)
   assert.equal(
     isSameResolvedTarget(
@@ -206,7 +206,7 @@ test('isSameResolvedTarget: precise comparison of the four center targets', { ti
   )
 })
 
-test('resolveTargetString: supports profiles, skills, nodes, models and their sub-ID declarative targets', { timeout: 60_000 }, () => {
+test('resolveTargetString: supports profiles, skills, nodes, models and their sub-ID declarative targets', () => {
   assert.deepEqual(resolveTargetString('profiles', []), { kind: 'profiles' })
   assert.deepEqual(resolveTargetString('profiles:', []), { kind: 'profiles' })
   assert.deepEqual(resolveTargetString('profiles:superagent', []), { kind: 'profiles', profileId: 'superagent' })
@@ -227,7 +227,7 @@ test('resolveTargetString: supports profiles, skills, nodes, models and their su
 // 4. History stack policy (shouldPushLocationHistory)
 // ---------------------------------------------------------------------------
 
-test('shouldPushLocationHistory: switching views in and out of the four centers pushes', { timeout: 60_000 }, () => {
+test('shouldPushLocationHistory: switching views in and out of the four centers pushes', () => {
   const convState = baseState({ kind: 'conversation', conversationId: 1 })
   const profilesState = baseState({ kind: 'profiles' })
   const skillsState = baseState({ kind: 'skills' })
@@ -246,7 +246,7 @@ test('shouldPushLocationHistory: switching views in and out of the four centers 
   assert.equal(shouldPushLocationHistory(modelsState, convState), true)
 })
 
-test('shouldPushLocationHistory: opening a drawer from each center list pushes; switching inside or closing the drawer replaces', { timeout: 60_000 }, () => {
+test('shouldPushLocationHistory: opening a drawer from each center list pushes; switching inside or closing the drawer replaces', () => {
   const profilesList = baseState({ kind: 'profiles' })
   const profileDrawerA = baseState({ kind: 'profiles', profileId: 'coder' })
   const profileDrawerB = baseState({ kind: 'profiles', profileId: 'reviewer' })

@@ -10,7 +10,7 @@
  * - Abort/close cleans up subscriptions with zero leaks; snapshot injects current bootId.
  */
 import { strict as assert } from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import {
   HelmxError,
   type ConversationSummary,
@@ -84,8 +84,8 @@ function publishNotes(hub: EventHub, count: number, opts?: { bodyLength?: number
 // Same-process resume: zero-event catch-up and multi-frame replay
 // ---------------------------------------------------------------------------
 
-describe('EventHub resume: same-process catch-up', { timeout: 60_000 }, () => {
-  it('zero-event resume: afterSeq == headSeq starts with resumed frame, followed by normal live frames', { timeout: 60_000 }, async () => {
+describe('EventHub resume: same-process catch-up', () => {
+  it('zero-event resume: afterSeq == headSeq starts with resumed frame, followed by normal live frames', async () => {
     const { hub } = makeHub({ bootId: 'b1' })
     const beforeSnap = Date.now()
     const first = connect(hub)
@@ -130,7 +130,7 @@ describe('EventHub resume: same-process catch-up', { timeout: 60_000 }, () => {
     assert.equal(hub.subscriberCount, 0)
   })
 
-  it('non-zero initialSeq zero-event resume advances directly from resumed watermark', { timeout: 60_000 }, async () => {
+  it('non-zero initialSeq zero-event resume advances directly from resumed watermark', async () => {
     const { hub } = makeHub({ bootId: 'b1', initialSeq: 7 })
     const resumed = connect(hub, eventsUrl(7, 'b1'))
     await waitFor(() => resumed.frames.length >= 1)
@@ -141,7 +141,7 @@ describe('EventHub resume: same-process catch-up', { timeout: 60_000 }, () => {
     resumed.abort()
   })
 
-  it('catches up 5 buffered frames without gaps or duplicates, including overlapping live publishes', { timeout: 60_000 }, async () => {
+  it('catches up 5 buffered frames without gaps or duplicates, including overlapping live publishes', async () => {
     const { hub } = makeHub({ bootId: 'b1' })
     publishNotes(hub, 5)
     assert.equal(hub.seq, 5)
@@ -168,8 +168,8 @@ describe('EventHub resume: same-process catch-up', { timeout: 60_000 }, () => {
 // Cross-process and missed-gap fallback to snapshot
 // ---------------------------------------------------------------------------
 
-describe('EventHub resume: cross-process and gap snapshot fallback', { timeout: 60_000 }, () => {
-  it('cross-instance equal seq forces snapshot when bootId differs even if new ring covers range', { timeout: 60_000 }, async () => {
+describe('EventHub resume: cross-process and gap snapshot fallback', () => {
+  it('cross-instance equal seq forces snapshot when bootId differs even if new ring covers range', async () => {
     const { hub: hub1 } = makeHub({ bootId: 'b1' })
     publishNotes(hub1, 5)
     // Simulated restart: persisted seq=5, fresh process bootId='b2' (ring contains 6,7).
@@ -185,7 +185,7 @@ describe('EventHub resume: cross-process and gap snapshot fallback', { timeout: 
     assert.equal(snap.seq, 7)
   })
 
-  it('evicted frames falling outside ring force snapshot; ranges inside ring resume', { timeout: 60_000 }, async () => {
+  it('evicted frames falling outside ring force snapshot; ranges inside ring resume', async () => {
     const { hub } = makeHub({ bootId: 'b1', ringMaxFrames: 3 })
     publishNotes(hub, 5) // ring retains only [3,4,5]
     // afterSeq=1 needs 2..5, 2 was evicted -> snapshot.
@@ -208,7 +208,7 @@ describe('EventHub resume: cross-process and gap snapshot fallback', { timeout: 
     )
   })
 
-  it('byte eviction trims oldest frames from head; gaps fall back to snapshot', { timeout: 60_000 }, async () => {
+  it('byte eviction trims oldest frames from head; gaps fall back to snapshot', async () => {
     // ~1KB per frame, ringMaxBytes=1500: fits at most 1 frame.
     const { hub } = makeHub({ bootId: 'b1', ringMaxBytes: 1500 })
     publishNotes(hub, 3, { bodyLength: 950 }) // ring retains only [3]
@@ -226,7 +226,7 @@ describe('EventHub resume: cross-process and gap snapshot fallback', { timeout: 
     )
   })
 
-  it('single frame exceeding byte budget clears ring (no skip-resume), while subsequent frames resume', { timeout: 60_000 }, async () => {
+  it('single frame exceeding byte budget clears ring (no skip-resume), while subsequent frames resume', async () => {
     const { hub } = makeHub({ bootId: 'b1', ringMaxBytes: 1500 })
     publishNotes(hub, 2) // small frames (~120B each)
     hub.publish('notification', { level: 'info', title: 'big', body: 'x'.repeat(2000) }) // seq 3 exceeds cap -> clears ring
@@ -249,7 +249,7 @@ describe('EventHub resume: cross-process and gap snapshot fallback', { timeout: 
     )
   })
 
-  it('future seq (afterSeq > headSeq) falls back to snapshot instead of assuming zero catch-up', { timeout: 60_000 }, async () => {
+  it('future seq (afterSeq > headSeq) falls back to snapshot instead of assuming zero catch-up', async () => {
     const { hub } = makeHub({ bootId: 'b1' })
     publishNotes(hub, 3)
     const future = connect(hub, eventsUrl(4, 'b1'))
@@ -263,8 +263,8 @@ describe('EventHub resume: cross-process and gap snapshot fallback', { timeout: 
 // Unknown epoch credential
 // ---------------------------------------------------------------------------
 
-describe('EventHub resume: unknown bootId', { timeout: 60_000 }, () => {
-  it('well-formed but unknown bootId falls back to snapshot (cross-instance semantics)', { timeout: 60_000 }, async () => {
+describe('EventHub resume: unknown bootId', () => {
+  it('well-formed but unknown bootId falls back to snapshot (cross-instance semantics)', async () => {
     const { hub } = makeHub({ bootId: 'b1' })
     const t = connect(hub, eventsUrl(0, 'other-boot'))
     assert.deepEqual(t.handle.handshake.map((f) => f.name), ['snapshot'], 'resumed handshake only for the matching epoch')
@@ -283,8 +283,8 @@ function ringOf(hub: EventHub): Array<{ seq: number; chunk: Uint8Array }> {
   return (hub as unknown as { ring: Array<{ seq: number; chunk: Uint8Array }> }).ring
 }
 
-describe('EventHub publish persistence ordering and ring contiguity', { timeout: 60_000 }, () => {
-  it('persistSeq failure leaves seq, subscribers, and ring untouched; next publish resumes cleanly without gaps', { timeout: 60_000 }, async () => {
+describe('EventHub publish persistence ordering and ring contiguity', () => {
+  it('persistSeq failure leaves seq, subscribers, and ring untouched; next publish resumes cleanly without gaps', async () => {
     const successes: number[] = []
     let failNext = true
     const { hub } = makeHub({
@@ -326,7 +326,7 @@ describe('EventHub publish persistence ordering and ring contiguity', { timeout:
     )
   })
 
-  it('middle hole in ring falls back to snapshot rather than falsely promising resume', { timeout: 60_000 }, async () => {
+  it('middle hole in ring falls back to snapshot rather than falsely promising resume', async () => {
     const { hub } = makeHub({ bootId: 'b1' })
     publishNotes(hub, 4)
     ringOf(hub).splice(1, 1) // simulate middle corruption: [1,3,4]
@@ -336,7 +336,7 @@ describe('EventHub publish persistence ordering and ring contiguity', { timeout:
     assert.equal(conn.frames[0]?.name, 'snapshot', 'canResume contiguity check must reject ring gaps')
   })
 
-  it('missing tail frame in ring falls back to snapshot so client does not stall below headSeq', { timeout: 60_000 }, async () => {
+  it('missing tail frame in ring falls back to snapshot so client does not stall below headSeq', async () => {
     const { hub } = makeHub({ bootId: 'b1' })
     publishNotes(hub, 3)
     ringOf(hub).pop() // simulate dropped tail: headSeq=3 while ring ends at 2
@@ -346,7 +346,7 @@ describe('EventHub publish persistence ordering and ring contiguity', { timeout:
     assert.equal(conn.frames[0]?.name, 'snapshot', 'ring tail != headSeq must never resume')
   })
 
-  it('non-contiguous append resets ring cleanly rather than spanning a gap', { timeout: 60_000 }, async () => {
+  it('non-contiguous append resets ring cleanly rather than spanning a gap', async () => {
     const { hub } = makeHub({ bootId: 'b1' })
     publishNotes(hub, 2) // ring [1,2]
     ringOf(hub).pop() // simulate lost tail -> [1]
@@ -378,8 +378,8 @@ describe('EventHub publish persistence ordering and ring contiguity', { timeout:
 // bootId semantics
 // ---------------------------------------------------------------------------
 
-describe('EventHub bootId', { timeout: 60_000 }, () => {
-  it('generates distinct random UUID bootIds per instance and exposes them on snapshots', { timeout: 60_000 }, () => {
+describe('EventHub bootId', () => {
+  it('generates distinct random UUID bootIds per instance and exposes them on snapshots', () => {
     const a = makeHub()
     const b = makeHub()
     assert.match(a.hub.bootId, /^[0-9a-f-]{36}$/, 'default bootId must be UUID')
@@ -387,7 +387,7 @@ describe('EventHub bootId', { timeout: 60_000 }, () => {
     assert.equal(a.hub.currentSnapshot().bootId, a.hub.bootId)
   })
 
-  it('fresh connections without resume params start normally with snapshot carrying bootId', { timeout: 60_000 }, async () => {
+  it('fresh connections without resume params start normally with snapshot carrying bootId', async () => {
     const { hub } = makeHub({ bootId: 'b1' })
     const plain = connect(hub)
     await waitFor(() => plain.frames.length >= 1)
@@ -423,8 +423,8 @@ function sampleSummary(id: number, status: ConversationSummary['status']): Conve
   }
 }
 
-describe('EventHub transient conversation.live separation and ring defaults', { timeout: 60_000 }, () => {
-  it('EventHub.publish refuses conversation.live while publishTransientLive bypasses seq, persistSeq, and ring eviction', { timeout: 60_000 }, async () => {
+describe('EventHub transient conversation.live separation and ring defaults', () => {
+  it('EventHub.publish refuses conversation.live while publishTransientLive bypasses seq, persistSeq, and ring eviction', async () => {
     const { hub, persisted } = makeHub({ bootId: 'b1', ringMaxFrames: 3 })
     try {
       assert.throws(
@@ -475,7 +475,7 @@ describe('EventHub transient conversation.live separation and ring defaults', { 
     }
   })
 
-  it('publishTransientLive broadcasts redacted HelmxTransientLiveFrame on /api/events and dispatches to hostDispatcher', { timeout: 60_000 }, async () => {
+  it('publishTransientLive broadcasts redacted HelmxTransientLiveFrame on /api/events and dispatches to hostDispatcher', async () => {
     const { hub } = makeHub({ bootId: 'b1' })
     hub.redactFn = (text) => text.replaceAll('sk-secret-xyz', '[REDACTED]')
     const dispatched: HostDispatchedEvent[] = []
@@ -523,7 +523,7 @@ describe('EventHub transient conversation.live separation and ring defaults', { 
     }
   })
 
-  it('resumed.conversationLives reconciles active lives across upsert terminal state, queuedInputs, inactive live, and deletion', { timeout: 60_000 }, async () => {
+  it('resumed.conversationLives reconciles active lives across upsert terminal state, queuedInputs, inactive live, and deletion', async () => {
     const { hub } = makeHub({ bootId: 'b1' })
     try {
       hub.publishTransientLive({ conversationId: 1, text: 'working-1', tools: [], updatedAt: 1001 })
@@ -563,7 +563,7 @@ describe('EventHub transient conversation.live separation and ring defaults', { 
     }
   })
 
-  it('default ring retains >256 durable frames (300 frames resume via resumed without snapshot fallback)', { timeout: 60_000 }, async () => {
+  it('default ring retains >256 durable frames (300 frames resume via resumed without snapshot fallback)', async () => {
     const { hub } = makeHub({ bootId: 'b1' })
     try {
       publishNotes(hub, 300)

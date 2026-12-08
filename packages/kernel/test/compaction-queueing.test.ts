@@ -15,7 +15,7 @@
  * 6. In-place overwrite (replaceFromEntryId) during manual compaction aborts compaction and succeeds cleanly without 409.
  */
 import { strict as assert } from 'node:assert'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { join } from 'node:path'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { CompactionTask, defineExtension, hook } from '@earendil-works/pi-durable'
@@ -80,16 +80,16 @@ function extractText(content: unknown): string {
     .join('\n')
 }
 
-describe('Compaction queueing, empty-skip reconciliation & rewind guard', { timeout: 60_000 }, () => {
+describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => {
   let root = ''
 
-  before(async () => {
+  beforeAll(async () => {
     root = await makeTempDir('helmx-compact-queue-')
-  }, { timeout: 60_000 })
+  })
 
-  after(async () => {
+  afterAll(async () => {
     await cleanupDir(root)
-  }, { timeout: 60_000 })
+  })
 
   async function openRuntime(name: string): Promise<{
     kernel: KernelRuntime
@@ -125,7 +125,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', { time
     await waitFor(() => (kernel.conversations.getConversation(1).contextUsage?.tokens ?? 0) > 30_000, 20_000)
   }
 
-  it('queues steer/followUp during compaction, rejects 409 when reject, and commits pi.compaction before helmx.input', { timeout: 60_000 }, async () => {
+  it('queues steer/followUp during compaction, rejects 409 when reject, and commits pi.compaction before helmx.input', async () => {
     const { kernel, faux } = await openRuntime('queue-and-flush')
     let releaseSummary = () => {}
     try {
@@ -219,7 +219,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', { time
     }
   })
 
-  it('withdrawQueuedInput cleanly withdraws queued input during manual compaction', { timeout: 60_000 }, async () => {
+  it('withdrawQueuedInput cleanly withdraws queued input during manual compaction', async () => {
     const { kernel, faux } = await openRuntime('withdraw-during-compact')
     let releaseSummary = () => {}
     try {
@@ -270,7 +270,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', { time
     }
   })
 
-  it('abortConversation aborts manual compaction, preserves kept queued input while clearing busy state, and allows explicit withdraw', { timeout: 60_000 }, async () => {
+  it('abortConversation aborts manual compaction, preserves kept queued input while clearing busy state, and allows explicit withdraw', async () => {
     const { kernel, faux } = await openRuntime('abort-during-compact')
     let releaseSummary = () => {}
     const recorder = recordNotifications(kernel, 1)
@@ -342,7 +342,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', { time
     }
   })
 
-  it('empty-skip manual compaction (<20000 tokens) emits notice and reconciles queued inputs automatically', { timeout: 60_000 }, async () => {
+  it('empty-skip manual compaction (<20000 tokens) emits notice and reconciles queued inputs automatically', async () => {
     // 4a. Naturally short context (<20000 tokens): selectCut === undefined skips, emits info notice
     {
       const { kernel, faux } = await openRuntime('empty-skip-short')
@@ -430,7 +430,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', { time
     }
   })
 
-  it('failed manual compaction with queued inputs emits error notice, skips running queue, and preserves queuedInputs', { timeout: 60_000 }, async () => {
+  it('failed manual compaction with queued inputs emits error notice, skips running queue, and preserves queuedInputs', async () => {
     const { kernel, faux } = await openRuntime('failed-compact-keeps-queue')
     let releaseSummary = () => {}
     const recorder = recordNotifications(kernel, 1)
@@ -489,7 +489,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', { time
     }
   })
 
-  it('replaceFromEntryId in-place overwrite during manual compaction aborts compaction and commits cleanly without 409', { timeout: 60_000 }, async () => {
+  it('replaceFromEntryId in-place overwrite during manual compaction aborts compaction and commits cleanly without 409', async () => {
     const { kernel, faux } = await openRuntime('rewind-during-compact')
     let releaseSummary = () => {}
     const recorder = recordNotifications(kernel, 1)
@@ -548,7 +548,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', { time
     }
   })
 
-  it('uses global compactionModel and compactionThinkingLevel when set (clamping maxTokens, persisting across restart), and falls back to current model when cleared; never silently falls back when disabled', { timeout: 60_000 }, async () => {
+  it('uses global compactionModel and compactionThinkingLevel when set (clamping maxTokens, persisting across restart), and falls back to current model when cleared; never silently falls back when disabled', async () => {
     const dir = join(root, 'global-compaction-model')
     const { models, faux } = makeFauxModels({
       models: [
@@ -652,7 +652,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', { time
     }
   })
 
-  it('native spawn resume during manual compaction queues helmx.input behind pi.compaction instead of racing on uncompacted context', { timeout: 60_000 }, async () => {
+  it('native spawn resume during manual compaction queues helmx.input behind pi.compaction instead of racing on uncompacted context', async () => {
     const { kernel, faux } = await openRuntime('spawn-resume-compaction')
     let releaseSummary = () => {}
     try {

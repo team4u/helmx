@@ -5,7 +5,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, describe, test } from 'node:test'
+import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -36,8 +36,6 @@ import { flushMacrotask } from './helpers/dom-harness.js'
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 ;(globalThis as Record<string, unknown>).React = React
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 interface InspectorHelpersModule {
   resolveEffectiveWorkspaceScope: (scope: string, base: string | undefined) => string
@@ -464,8 +462,8 @@ function createModelHarness(options: {
   }
 }
 
-describe('changes-inspector-model', TIMEOUT, () => {
-  before(async () => {
+describe('changes-inspector-model', () => {
+  beforeAll(async () => {
     mountSharedPluginNamespaces({ realHooks: true })
     const [helpersMod, modelMod, screenMod, wbMod] = await Promise.all([
       importBuiltinClientModule('builtin:changes', 'inspector-helpers.ts'),
@@ -479,9 +477,9 @@ describe('changes-inspector-model', TIMEOUT, () => {
       ChangesInspectorScreen: screenMod['ChangesInspectorScreen'] as LoadedModules['ChangesInspectorScreen'],
       ChangesWorkbenchPanel: wbMod['ChangesWorkbenchPanel'] as LoadedModules['ChangesWorkbenchPanel'],
     }
-  }, TIMEOUT)
+  })
 
-  test('pure helpers: since/baseCommit resolution, request builders, LRU cache, settle detection, and workbench param reconciliation', TIMEOUT, () => {
+  test('pure helpers: since/baseCommit resolution, request builders, LRU cache, settle detection, and workbench param reconciliation', () => {
     const h = loaded.helpers
 
     assert.equal(h.resolveEffectiveWorkspaceScope('since', 'abc1234'), 'since')
@@ -586,7 +584,7 @@ describe('changes-inspector-model', TIMEOUT, () => {
     assert.equal(missingBase.base, undefined)
   })
 
-  test('useChangesInspectorModel: guards stale summary, file, and worktree responses across rapid changes', TIMEOUT, async () => {
+  test('useChangesInspectorModel: guards stale summary, file, and worktree responses across rapid changes', async () => {
     const wtDeferred1 = createDeferred<unknown>()
     const wtDeferred2 = createDeferred<unknown>()
     const sumDeferred1 = createDeferred<unknown>()
@@ -717,7 +715,7 @@ describe('changes-inspector-model', TIMEOUT, () => {
     }
   })
 
-  test('useChangesInspectorModel: caches file diffs, bypasses cache on reload/refresh, respects autoSelectFirstFile and worktreeEnabled', TIMEOUT, async () => {
+  test('useChangesInspectorModel: caches file diffs, bypasses cache on reload/refresh, respects autoSelectFirstFile and worktreeEnabled', async () => {
     let fileFetchCount = 0
     const harness = createModelHarness({
       conversationId: 1,
@@ -845,7 +843,7 @@ describe('changes-inspector-model', TIMEOUT, () => {
     }
   })
 
-  test('useChangesInspectorModel: unified since/baseCommit handling and watched conversation turn-settle auto-refresh', TIMEOUT, async () => {
+  test('useChangesInspectorModel: unified since/baseCommit handling and watched conversation turn-settle auto-refresh', async () => {
     const conv1 = makeConv(1, { status: 'working', completionSeq: 1 })
     let inspectCount = 0
     const harness = createModelHarness({
@@ -924,7 +922,7 @@ describe('changes-inspector-model', TIMEOUT, () => {
     }
   })
 
-  test('Screen & Workbench share identical bilingual invalid-response error copy and Workbench supports since/baseCommit end-to-end, including the same-instance since -> working rerender', TIMEOUT, async () => {
+  test('Screen & Workbench share identical bilingual invalid-response error copy and Workbench supports since/baseCommit end-to-end, including the same-instance since -> working rerender', async () => {
     // 1. Bilingual invalid-response error copy parity (zh-CN) across Screen & Workbench
     for (const locale of ['en', 'zh-CN'] as const) {
       const expectedWorkspaceErr = locale === 'zh-CN' ? 'inspect_workspace 响应格式无效' : 'Invalid inspect_workspace response'

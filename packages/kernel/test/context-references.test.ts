@@ -18,7 +18,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createEnvFabric } from '@helmx/envfabric'
 import { createPlatform } from '@helmx/platform'
@@ -58,8 +58,8 @@ function lastUserPromptText(messages: ReadonlyArray<{ role?: string; content?: u
   return ''
 }
 
-describe('context-references pure helpers', { timeout: 60_000 }, () => {
-  it('parseWorkspaceReferenceId handles plain paths, #L<n>, #L<n>-L<m>, #L<n>-<m>, and rejects invalid ranges', { timeout: 60_000 }, () => {
+describe('context-references pure helpers', () => {
+  it('parseWorkspaceReferenceId handles plain paths, #L<n>, #L<n>-L<m>, #L<n>-<m>, and rejects invalid ranges', () => {
     assert.deepEqual(parseWorkspaceReferenceId('src/index.ts'), { path: 'src/index.ts' })
     assert.deepEqual(parseWorkspaceReferenceId('notes/c#.md'), { path: 'notes/c#.md' })
     assert.deepEqual(parseWorkspaceReferenceId('src/app.ts#L12'), {
@@ -87,7 +87,7 @@ describe('context-references pure helpers', { timeout: 60_000 }, () => {
     }
   })
 
-  it('truncateUtf8Safe never splits multi-byte CJK characters or 4-byte emoji surrogate pairs', { timeout: 60_000 }, () => {
+  it('truncateUtf8Safe never splits multi-byte CJK characters or 4-byte emoji surrogate pairs', () => {
     // '你' = 3 bytes, '🚀' = 4 bytes (UTF-16 surrogate pair)
     const text = 'A你🚀B'
     assert.equal(truncateUtf8Safe(text, 0), '')
@@ -101,7 +101,7 @@ describe('context-references pure helpers', { timeout: 60_000 }, () => {
     assert.equal(truncateUtf8Safe('🚀'.repeat(100), 15), '🚀'.repeat(3))
   })
 
-  it('dedupeContextReferences preserves first-seen order keyed by provider + id', { timeout: 60_000 }, () => {
+  it('dedupeContextReferences preserves first-seen order keyed by provider + id', () => {
     const refs: ContextReference[] = [
       { provider: CORE_WORKSPACE_REF_PROVIDER, id: 'a.ts', label: 'A1' },
       { provider: 'builtin:notes', id: 'a.ts', label: 'Note A' },
@@ -114,7 +114,7 @@ describe('context-references pure helpers', { timeout: 60_000 }, () => {
     )
   })
 
-  it('deriveConversationLive reconstructs valid references on queuedInputs and drops malformed entries', { timeout: 60_000 }, () => {
+  it('deriveConversationLive reconstructs valid references on queuedInputs and drops malformed entries', () => {
     const inbox: InboxItemLike[] = [
       {
         id: 5,
@@ -156,18 +156,18 @@ describe('context-references pure helpers', { timeout: 60_000 }, () => {
   })
 })
 
-describe('KernelRuntime unified @ Context References', { timeout: 60_000 }, () => {
+describe('KernelRuntime unified @ Context References', () => {
   let root = ''
 
-  before(async () => {
+  beforeAll(async () => {
     root = await makeTempDir('helmx-ctx-refs-')
-  }, { timeout: 60_000 })
+  })
 
-  after(async () => {
+  afterAll(async () => {
     await cleanupDir(root)
-  }, { timeout: 60_000 })
+  })
 
-  it('resolves core:workspace files with line ranges, deduplicates, handles empty text + fallback title, and keeps helmx.input lightweight', { timeout: 60_000 }, async () => {
+  it('resolves core:workspace files with line ranges, deduplicates, handles empty text + fallback title, and keeps helmx.input lightweight', async () => {
     const dataDir = join(root, 'ws-basic-data')
     const workDir = join(root, 'ws-basic-work')
     await mkdir(join(workDir, 'src'), { recursive: true })
@@ -251,7 +251,7 @@ describe('KernelRuntime unified @ Context References', { timeout: 60_000 }, () =
     }
   })
 
-  it('orders /skill:<id> before <referenced_context> and user remainder', { timeout: 60_000 }, async () => {
+  it('orders /skill:<id> before <referenced_context> and user remainder', async () => {
     const dataDir = join(root, 'skill-order-data')
     const workDir = join(root, 'skill-order-work')
     await mkdir(join(dataDir, 'skills', 'code-check'), { recursive: true })
@@ -299,7 +299,7 @@ describe('KernelRuntime unified @ Context References', { timeout: 60_000 }, () =
     }
   })
 
-  it('enforces honest errors: 403 path_outside_workspace (.. & symlink), 415 binary, 409 node_offline, and 404 disabled/missing provider', { timeout: 60_000 }, async () => {
+  it('enforces honest errors: 403 path_outside_workspace (.. & symlink), 415 binary, 409 node_offline, and 404 disabled/missing provider', async () => {
     const dataDir = join(root, 'errors-data')
     const workDir = join(root, 'errors-work')
     const outsideDir = join(root, 'errors-outside')
@@ -379,7 +379,7 @@ describe('KernelRuntime unified @ Context References', { timeout: 60_000 }, () =
     }
   })
 
-  it('resolves plugin HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, enforces 24 KiB / 64 KiB budgets, redacts secrets, and rejects once plugin is disabled', { timeout: 60_000 }, async () => {
+  it('resolves plugin HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, enforces 24 KiB / 64 KiB budgets, redacts secrets, and rejects once plugin is disabled', async () => {
     const dataDir = join(root, 'plugin-resolver-data')
     const workDir = join(root, 'plugin-resolver-work')
     await mkdir(workDir, { recursive: true })
@@ -494,7 +494,7 @@ describe('KernelRuntime unified @ Context References', { timeout: 60_000 }, () =
     }
   })
 
-  it('preserves references across queued pi.inbox live snapshots and turn_settled reconstruction', { timeout: 60_000 }, async () => {
+  it('preserves references across queued pi.inbox live snapshots and turn_settled reconstruction', async () => {
     const dataDir = join(root, 'queued-refs-data')
     const workDir = join(root, 'queued-refs-work')
     await mkdir(workDir, { recursive: true })
@@ -570,7 +570,7 @@ describe('KernelRuntime unified @ Context References', { timeout: 60_000 }, () =
     }
   })
 
-  it('validates and renders contextHint when non-truncated, redacts secrets, and enforces 1024-byte comment cap', { timeout: 60_000 }, async () => {
+  it('validates and renders contextHint when non-truncated, redacts secrets, and enforces 1024-byte comment cap', async () => {
     const convSummary: Parameters<typeof resolveContextReferencesBlock>[0]['conversation'] = {
       id: 1,
       title: 'hint-test',

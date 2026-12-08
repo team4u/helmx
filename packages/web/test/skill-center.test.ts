@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { ensureHappyDom, flushMacrotask, typeIntoControl } from './helpers/dom-harness.js'
 
 ensureHappyDom()
@@ -142,7 +142,7 @@ const mockSkills: [SkillSummary, SkillSummary, SkillSummary, SkillSummary, Skill
 // 1. Pure model tests (skill-center-model.ts)
 // ---------------------------------------------------------------------------
 
-test('skill-center-model: skill category pure functions (builtin / plugin / shared / workspace)', { timeout: 60_000 }, () => {
+test('skill-center-model: skill category pure functions (builtin / plugin / shared / workspace)', () => {
   const builtinAssistant = makeSkill({ id: 'assistant-helper', managedByPlugin: 'builtin:workflow' })
   const builtinCli = makeSkill({ id: 'helmx-cli', managedByPlugin: 'builtin:workflow' })
   const pluginManaged = makeSkill({ id: 'custom-skill', managedByPlugin: 'vendor:tools' })
@@ -177,7 +177,7 @@ test('skill-center-model: skill category pure functions (builtin / plugin / shar
   assert.equal(isSkillWorkspace(agentsShared), false, 'shared-root skills must not be classified as workspace')
 })
 
-test('skill-center-model: buildSkillCategoryCounts counts each category accurately', { timeout: 60_000 }, () => {
+test('skill-center-model: buildSkillCategoryCounts counts each category accurately', () => {
   const counts = buildSkillCategoryCounts(mockSkills)
   // mockSkills contains:
   // 1. helmx-cli (builtin:workflow) -> builtin
@@ -198,7 +198,7 @@ test('skill-center-model: buildSkillCategoryCounts counts each category accurate
   assert.deepEqual(emptyCounts, { all: 0, core: 0, builtin: 0, workspace: 0, plugins: 0, agents: 0, node: 0 })
 })
 
-test('skill-center-model: filterSkills category filtering and multi-dimension search (ID / name / description / references)', { timeout: 60_000 }, () => {
+test('skill-center-model: filterSkills category filtering and multi-dimension search (ID / name / description / references)', () => {
   // Category filter
   const builtinSkills = filterSkills(mockSkills, { query: '', categoryTab: 'builtin' })
   assert.equal(builtinSkills.length, 2)
@@ -247,7 +247,7 @@ test('skill-center-model: filterSkills category filtering and multi-dimension se
   assert.equal(comboMismatch.length, 0)
 })
 
-test('skill-center-model: getSkillSourceBadge mapping', { timeout: 60_000 }, () => {
+test('skill-center-model: getSkillSourceBadge mapping', () => {
   const cliSkill = makeSkill({ id: 'helmx-cli', managedByPlugin: 'builtin:workflow' })
   const codeSkill = makeSkill({ id: 'code-review' })
   const sharedSkill = makeSkill({ id: 'git-commit', source: 'agents' })
@@ -270,7 +270,7 @@ test('skill-center-model: getSkillSourceBadge mapping', { timeout: 60_000 }, () 
   assert.equal(badgeAgents.variant, 'agents')
 })
 
-test('skill-reader-model: buildSkillFileList main file first + reference short names and directory hints', { timeout: 60_000 }, () => {
+test('skill-reader-model: buildSkillFileList main file first + reference short names and directory hints', () => {
   const files = buildSkillFileList(['references/cli-reference.md', 'scripts/deploy.py'], enT)
   assert.equal(files.length, 3)
 
@@ -306,7 +306,7 @@ test('skill-reader-model: buildSkillFileList main file first + reference short n
   assert.equal(buildSkillFileList(null, enT).length, 1)
 })
 
-test('skill-reader-model: skillFileBasename and isSkillMarkdownFile classification', { timeout: 60_000 }, () => {
+test('skill-reader-model: skillFileBasename and isSkillMarkdownFile classification', () => {
   assert.equal(skillFileBasename('references/cli-reference.md'), 'cli-reference.md')
   assert.equal(skillFileBasename('SKILL.md'), 'SKILL.md')
   assert.equal(skillFileBasename('deploy.py?v=2'), 'deploy.py')
@@ -320,7 +320,7 @@ test('skill-reader-model: skillFileBasename and isSkillMarkdownFile classificati
   assert.equal(isSkillMarkdownFile('config.json'), false)
 })
 
-test('skill-reader-model: skillFileLanguage derives the syntax language from the file suffix', { timeout: 60_000 }, () => {
+test('skill-reader-model: skillFileLanguage derives the syntax language from the file suffix', () => {
   assert.equal(skillFileLanguage(''), 'markdown')
   assert.equal(skillFileLanguage('references/guide.md'), 'markdown')
   assert.equal(skillFileLanguage('scripts/deploy.py'), 'python')
@@ -339,7 +339,7 @@ function renderCardElement(props: React.ReactElement): React.ReactElement {
   return e(HostStoreProviders, { value: makeTestStore() }, props)
 }
 
-test('SkillCard: SSR structure, source badge, reference pills and the zero-emoji rule', { timeout: 60_000 }, () => {
+test('SkillCard: SSR structure, source badge, reference pills and the zero-emoji rule', () => {
   const skill = mockSkills[0] // helmx-cli, 2 references
   const html = renderToString(
     renderCardElement(
@@ -364,7 +364,7 @@ test('SkillCard: SSR structure, source badge, reference pills and the zero-emoji
   assert.doesNotMatch(html, emojiRegex, 'SkillCard output must contain no emoji')
 })
 
-test('SkillCard: selected state and the workspace source badge', { timeout: 60_000 }, () => {
+test('SkillCard: selected state and the workspace source badge', () => {
   const wsSkill = mockSkills[1] // code-review, workspace, 1 reference
   const html = renderToString(
     renderCardElement(
@@ -383,7 +383,7 @@ test('SkillCard: selected state and the workspace source badge', { timeout: 60_0
   assert.doesNotMatch(html, emojiRegex, 'SkillCard output must contain no emoji')
 })
 
-test('SkillCard: shared-root skills show the shared badge with the accent style', { timeout: 60_000 }, () => {
+test('SkillCard: shared-root skills show the shared badge with the accent style', () => {
   const sharedSkill = mockSkills[5] // git-commit, source: agents
   const html = renderToString(
     renderCardElement(
@@ -402,7 +402,7 @@ test('SkillCard: shared-root skills show the shared badge with the accent style'
   assert.doesNotMatch(html, emojiRegex, 'SkillCard output must contain no emoji')
 })
 
-test('SkillCard: omits the 0-references pill without references; the /skill:<id> command pill copies and stops propagation', { timeout: 60_000 }, async () => {
+test('SkillCard: omits the 0-references pill without references; the /skill:<id> command pill copies and stops propagation', async () => {
   const { act } = await import('react')
   const ReactDOMClient = await import('react-dom/client')
   const noRefSkill = mockSkills[2] // database-migration, no references
@@ -471,7 +471,7 @@ test('SkillCard: omits the 0-references pill without references; the /skill:<id>
   }
 })
 
-test('SkillCard: mouse click and keyboard accessibility activation', { timeout: 60_000 }, async () => {
+test('SkillCard: mouse click and keyboard accessibility activation', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = ReactDOMClient.createRoot(host)
@@ -521,7 +521,7 @@ test('SkillCard: mouse click and keyboard accessibility activation', { timeout: 
 // 4. SkillDetailDrawer component tests (compact file reader)
 // ---------------------------------------------------------------------------
 
-test('SkillDetailDrawer: SSR renders the single-row file toolbar and rich reader area (no tab wall, zero emoji)', { timeout: 60_000 }, () => {
+test('SkillDetailDrawer: SSR renders the single-row file toolbar and rich reader area (no tab wall, zero emoji)', () => {
   const skill = mockSkills[0]
   const initialContent = '# Helmx CLI 技能规范\n\n这是测试用 Markdown 文档正文。'
 
@@ -570,7 +570,7 @@ test('SkillDetailDrawer: SSR renders the single-row file toolbar and rich reader
   assert.doesNotMatch(html, emojiRegex, 'SkillDetailDrawer output must contain no emoji')
 })
 
-test('SkillDetailDrawer: rich mode converts frontmatter into a KvGrid metadata card flowing with the body; source mode keeps the raw text', { timeout: 60_000 }, async () => {
+test('SkillDetailDrawer: rich mode converts frontmatter into a KvGrid metadata card flowing with the body; source mode keeps the raw text', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = ReactDOMClient.createRoot(host)
@@ -647,7 +647,7 @@ test('SkillDetailDrawer: rich mode converts frontmatter into a KvGrid metadata c
   host.remove()
 })
 
-test('SkillDetailDrawer: file dropdown switches reference files with index/line-count sync', { timeout: 60_000 }, async () => {
+test('SkillDetailDrawer: file dropdown switches reference files with index/line-count sync', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = ReactDOMClient.createRoot(host)
@@ -708,7 +708,7 @@ test('SkillDetailDrawer: file dropdown switches reference files with index/line-
   host.remove()
 })
 
-test('SkillDetailDrawer: non-Markdown files use CodeBlockView with suffix-derived language; single-file skills render no dropdown', { timeout: 60_000 }, async () => {
+test('SkillDetailDrawer: non-Markdown files use CodeBlockView with suffix-derived language; single-file skills render no dropdown', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = ReactDOMClient.createRoot(host)
@@ -783,7 +783,7 @@ test('SkillDetailDrawer: non-Markdown files use CodeBlockView with suffix-derive
   host2.remove()
 })
 
-test('SkillDetailDrawer: Failed to read errors explicitly and empty files show a placeholder, never a silent degradation', { timeout: 60_000 }, async () => {
+test('SkillDetailDrawer: Failed to read errors explicitly and empty files show a placeholder, never a silent degradation', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = ReactDOMClient.createRoot(host)
@@ -842,7 +842,7 @@ test('SkillDetailDrawer: Failed to read errors explicitly and empty files show a
   host2.remove()
 })
 
-test('SkillDetailDrawer: shared-root skills annotate their source with no edit entry', { timeout: 60_000 }, () => {
+test('SkillDetailDrawer: shared-root skills annotate their source with no edit entry', () => {
   const sharedSkill = mockSkills[5] // git-commit, source: agents
   const html = renderToString(
     renderDrawerElement(
@@ -863,7 +863,7 @@ test('SkillDetailDrawer: shared-root skills annotate their source with no edit e
   assert.doesNotMatch(html, emojiRegex, 'SkillDetailDrawer output must contain no emoji')
 })
 
-test('SkillDetailDrawer: renders the empty state when no skill is selected', { timeout: 60_000 }, () => {
+test('SkillDetailDrawer: renders the empty state when no skill is selected', () => {
   const html = renderToString(
     renderDrawerElement(
       e(SkillDetailDrawer, {
@@ -879,7 +879,7 @@ test('SkillDetailDrawer: renders the empty state when no skill is selected', { t
   assert.doesNotMatch(html, emojiRegex, 'the empty state must contain no emoji')
 })
 
-test('SkillDetailDrawer: async body reads with algebraic race protection (loadGenerationRef)', { timeout: 60_000 }, async () => {
+test('SkillDetailDrawer: async body reads with algebraic race protection (loadGenerationRef)', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = ReactDOMClient.createRoot(host)
@@ -941,7 +941,7 @@ test('SkillDetailDrawer: async body reads with algebraic race protection (loadGe
   host.remove()
 })
 
-test('SkillDetailDrawer: skill.description no longer renders as a standalone block; descriptions come only from the frontmatter table', { timeout: 60_000 }, async () => {
+test('SkillDetailDrawer: skill.description no longer renders as a standalone block; descriptions come only from the frontmatter table', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = ReactDOMClient.createRoot(host)
@@ -988,7 +988,7 @@ test('SkillDetailDrawer: skill.description no longer renders as a standalone blo
   host.remove()
 })
 
-test('SkillDetailDrawer: layout contract — the toolbar hugs the header; metadata and body share one scroll area', { timeout: 60_000 }, async () => {
+test('SkillDetailDrawer: layout contract — the toolbar hugs the header; metadata and body share one scroll area', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = ReactDOMClient.createRoot(host)
@@ -1036,7 +1036,7 @@ test('SkillDetailDrawer: layout contract — the toolbar hugs the header; metada
 // 5. SkillCenter component tests
 // ---------------------------------------------------------------------------
 
-test('SkillCenter: SSR renders the top bar, search bar, grid flow and zero-emoji rule', { timeout: 60_000 }, () => {
+test('SkillCenter: SSR renders the top bar, search bar, grid flow and zero-emoji rule', () => {
   const store = makeTestStore({
     skills: mockSkills,
     primaryTarget: { kind: 'skills' },
@@ -1077,7 +1077,7 @@ test('SkillCenter: SSR renders the top bar, search bar, grid flow and zero-emoji
   assert.doesNotMatch(html, emojiRegex, 'SkillCenter output must contain no emoji anywhere')
 })
 
-test('SkillCenter: renders the empty state with zero emoji when nothing matches', { timeout: 60_000 }, () => {
+test('SkillCenter: renders the empty state with zero emoji when nothing matches', () => {
   const store = makeTestStore({
     skills: [],
     primaryTarget: { kind: 'skills' },
@@ -1096,7 +1096,7 @@ test('SkillCenter: renders the empty state with zero emoji when nothing matches'
   assert.doesNotMatch(html, emojiRegex, 'the empty state must contain no emoji')
 })
 
-test('SkillCenter: zh-CN locale renders the localized center copy', { timeout: 60_000 }, () => {
+test('SkillCenter: zh-CN locale renders the localized center copy', () => {
   const store = makeTestStore({
     locale: 'zh-CN',
     skills: mockSkills,
@@ -1125,7 +1125,7 @@ test('SkillCenter: zh-CN locale renders the localized center copy', { timeout: 6
   assert.doesNotMatch(html, emojiRegex, 'zh-CN SkillCenter output must contain no emoji')
 })
 
-test('SkillCard: zh-CN locale renders localized card copy via the store translator', { timeout: 60_000 }, () => {
+test('SkillCard: zh-CN locale renders localized card copy via the store translator', () => {
   const noDescSkill: SkillSummary = { ...mockSkills[2], description: '' }
   const store = makeTestStore({
     locale: 'zh-CN',
@@ -1146,7 +1146,7 @@ test('SkillCard: zh-CN locale renders localized card copy via the store translat
   assert.ok(!html.includes('No description'), 'the English fallback must not render in zh-CN')
 })
 
-test('SkillCenter: interactive filtering, search and drawer wiring (openTarget)', { timeout: 60_000 }, async () => {
+test('SkillCenter: interactive filtering, search and drawer wiring (openTarget)', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = ReactDOMClient.createRoot(host)
@@ -1242,7 +1242,7 @@ const nodeEntry = (id: string, online = true, overrides: Partial<NodeInfo> = {})
   ...overrides,
 })
 
-test('skill-scope-model: buildSkillNodeOptions 仅列 Hub 与在线节点（排除离线与会话）并如实保留深链离线节点', { timeout: 60_000 }, () => {
+test('skill-scope-model: buildSkillNodeOptions 仅列 Hub 与在线节点（排除离线与会话）并如实保留深链离线节点', () => {
   const nodes: NodeInfo[] = [
     nodeEntry('local', true, { hostname: 'hub-container' }),
     nodeEntry('code2', true, { hostname: 'code2', platform: 'linux' }),
@@ -1273,7 +1273,7 @@ test('skill-scope-model: buildSkillNodeOptions 仅列 Hub 与在线节点（排�
   assert.equal(ghostOptions[3]!.meta, 'Unregistered or offline')
 })
 
-test('skill-scope-model: parseSkillCenterNodeId 与 skillCenterTarget 的坐标归一', { timeout: 60_000 }, () => {
+test('skill-scope-model: parseSkillCenterNodeId 与 skillCenterTarget 的坐标归一', () => {
   assert.deepEqual(parseSkillCenterNodeId(undefined), { nodeId: undefined, shouldNormalize: false })
   assert.deepEqual(parseSkillCenterNodeId('code2'), { nodeId: 'code2', shouldNormalize: false })
   assert.deepEqual(parseSkillCenterNodeId('local'), { nodeId: undefined, shouldNormalize: true })
@@ -1291,7 +1291,7 @@ test('skill-scope-model: parseSkillCenterNodeId 与 skillCenterTarget 的坐标�
   })
 })
 
-test('skill-scope-model: conversationSkillScope 与 standbySkillScope 的节点/工作区归一', { timeout: 60_000 }, () => {
+test('skill-scope-model: conversationSkillScope 与 standbySkillScope 的节点/工作区归一', () => {
   assert.deepEqual(conversationSkillScope({ cwd: '/w' }), { nodeId: 'local', cwd: '/w' })
   assert.deepEqual(conversationSkillScope({ nodeId: 'remote', cwd: '/w' }), { nodeId: 'remote', cwd: '/w' })
   assert.deepEqual(conversationSkillScope({ nodeId: 'remote', cwd: '' }), { nodeId: 'remote' }, '远端节点无 cwd 仍拉取节点机器级技能')
@@ -1314,7 +1314,7 @@ test('skill-scope-model: conversationSkillScope 与 standbySkillScope 的节点/
   assert.equal(standbySkillScope({ envCustomized: false }, undefined), undefined)
 })
 
-test('skill-center-model: source=node 技能独立分类（tab、计数、徽章），不再折入工作区', { timeout: 60_000 }, () => {
+test('skill-center-model: source=node 技能独立分类（tab、计数、徽章），不再折入工作区', () => {
   const nodeSkill = makeSkill({ id: 'deploy-runbook', source: 'node' })
   assert.equal(isSkillInTab(nodeSkill, 'node'), true)
   assert.equal(isSkillInTab(nodeSkill, 'workspace'), false)
@@ -1328,7 +1328,7 @@ test('skill-center-model: source=node 技能独立分类（tab、计数、徽章
   assert.equal(badge.label, 'Node')
 })
 
-test('skill-scope-api: parseSkillCatalogResult 边界校验（nodeId 必填、cwd 可选、非法输入显式拒绝）', { timeout: 60_000 }, () => {
+test('skill-scope-api: parseSkillCatalogResult 边界校验（nodeId 必填、cwd 可选、非法输入显式拒绝）', () => {
   const t = createWebTranslator('en')
   const valid = parseSkillCatalogResult({
     nodeId: 'remote-1',
@@ -1367,7 +1367,7 @@ test('skill-scope-api: parseSkillCatalogResult 边界校验（nodeId 必填、cw
   assert.throws(() => parseSkillCatalogResult({}, createWebTranslator('zh-CN')), /core:skills\.catalog 输出不合法/)
 })
 
-test('skill-scope-api: fetch/read 调用形状（nodeId 必填、cwd 可选）', { timeout: 60_000 }, async () => {
+test('skill-scope-api: fetch/read 调用形状（nodeId 必填、cwd 可选）', async () => {
   const t = createWebTranslator('en')
   const calls: Array<
     | { kind: 'catalog'; scope: { nodeId: string; cwd?: string } }
@@ -1584,7 +1584,7 @@ async function chooseScopeNodeOption(host: HTMLElement, optionText: string): Pro
   return labels
 }
 
-test('SkillCenter: 下拉列表仅显示 Hub 与在线节点（绝不出现会话或离线节点），切换节点实时加载全部可用技能', { timeout: 60_000 }, async () => {
+test('SkillCenter: 下拉列表仅显示 Hub 与在线节点（绝不出现会话或离线节点），切换节点实时加载全部可用技能', async () => {
   const stub = stubSkillActions({
     catalogResponse: (input) => {
       assert.deepEqual(input, { nodeId: 'code2' }, '节点目录请求只携带 nodeId')
@@ -1624,7 +1624,7 @@ test('SkillCenter: 下拉列表仅显示 Hub 与在线节点（绝不出现会�
   }
 })
 
-test('SkillCenter: 节点深链渲染合并目录、节点分类与显式诊断（不可用/同名遮蔽）', { timeout: 60_000 }, async () => {
+test('SkillCenter: 节点深链渲染合并目录、节点分类与显式诊断（不可用/同名遮蔽）', async () => {
   const stub = stubSkillActions({
     catalogResponse: (input) => {
       assert.deepEqual(input, { nodeId: 'code2' }, '目录请求携带目标 nodeId')
@@ -1666,7 +1666,7 @@ test('SkillCenter: 节点深链渲染合并目录、节点分类与显式诊断�
   }
 })
 
-test('SkillCenter: 节点技能详情经 action 读取并展示节点来源；关闭详情保留 nodeId', { timeout: 60_000 }, async () => {
+test('SkillCenter: 节点技能详情经 action 读取并展示节点来源；关闭详情保留 nodeId', async () => {
   const stub = stubSkillActions({
     catalogResponse: () => ({
       nodeId: 'code2',
@@ -1729,7 +1729,7 @@ test('SkillCenter: 节点技能详情经 action 读取并展示节点来源；�
   }
 })
 
-test('SkillCenter: 节点目录加载失败显式报错并可重试；离线深链给出离线提示；Hub 默认不经 action', { timeout: 60_000 }, async () => {
+test('SkillCenter: 节点目录加载失败显式报错并可重试；离线深链给出离线提示；Hub 默认不经 action', async () => {
   const stub = stubSkillActions({
     catalogResponse: () => ({ nodeId: 'code2', skills: [], shadowedNodeSkillIds: [] }),
   })
@@ -1800,7 +1800,7 @@ test('SkillCenter: 节点目录加载失败显式报错并可重试；离线深�
   }
 })
 
-test('SkillCenter: 切换节点的代数竞争保护——慢的旧目录不得覆盖新节点', { timeout: 60_000 }, async () => {
+test('SkillCenter: 切换节点的代数竞争保护——慢的旧目录不得覆盖新节点', async () => {
   const originalFetch = globalThis.fetch
   const gates = new Map<string, { promise: Promise<void>; resolve: () => void }>()
   const catalogSkills: Record<string, SkillSummary[]> = {
@@ -1865,7 +1865,7 @@ test('SkillCenter: 切换节点的代数竞争保护——慢的旧目录不得�
   }
 })
 
-test('SkillCenter: ?node=local 自愈归一为 Hub 并保持详情子项', { timeout: 60_000 }, async () => {
+test('SkillCenter: ?node=local 自愈归一为 Hub 并保持详情子项', async () => {
   const stub = stubSkillActions()
   try {
     const store = makeTestStore({
@@ -1893,7 +1893,7 @@ test('SkillCenter: ?node=local 自愈归一为 Hub 并保持详情子项', { tim
 // core:* 受管技能分类、恒定可见性与双向导航
 // ---------------------------------------------------------------------------
 
-test('skill-center-model & sidebar-model: core:* 技能归属 Core 分类（绝不落入第三方插件）且恒定可见', { timeout: 60_000 }, () => {
+test('skill-center-model & sidebar-model: core:* 技能归属 Core 分类（绝不落入第三方插件）且恒定可见', () => {
   const coreHostSkill = makeSkill({
     id: 'helmx-cli',
     name: 'Helmx CLI',
@@ -1963,7 +1963,7 @@ test('skill-center-model & sidebar-model: core:* 技能归属 Core 分类（绝�
   assert.equal(resolveSkillOwnerTarget('core:'), null)
 })
 
-test('SkillDetailDrawer: core:* 与插件受管技能支持双向导航回插件中心对应详情', { timeout: 60_000 }, async () => {
+test('SkillDetailDrawer: core:* 与插件受管技能支持双向导航回插件中心对应详情', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = ReactDOMClient.createRoot(host)
@@ -2045,7 +2045,7 @@ test('SkillDetailDrawer: core:* 与插件受管技能支持双向导航回插件
   }
 })
 
-test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转 core 与普通插件归属仅替换 rightTarget 且 Hash 往返一致', { timeout: 60_000 }, async () => {
+test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转 core 与普通插件归属仅替换 rightTarget 且 Hash 往返一致', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = ReactDOMClient.createRoot(host)

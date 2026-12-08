@@ -7,7 +7,7 @@
  * - isBackgroundWorkflowResultHandle & resolveWorkflowToolFallbackLabel。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import {
   importWorkflowModels,
@@ -46,7 +46,7 @@ function workflowRun(
   }
 }
 
-test('resolveSubagentConversationId：presentationMeta.execution > callId > numeric resume；零 JSON.parse 兜底', { timeout: 60_000 }, () => {
+test('resolveSubagentConversationId：presentationMeta.execution > callId > numeric resume；零 JSON.parse 兜底', () => {
   const conversations = [
     convSummary(10, 1),
     convSummary(11, 1, 'call-abc'),
@@ -89,7 +89,7 @@ test('resolveSubagentConversationId：presentationMeta.execution > callId > nume
   )
 })
 
-test('resolveSubagentConversationId：resume 数字与字符串 ref 匹配同父会话，跨父或非法拒绝', { timeout: 60_000 }, () => {
+test('resolveSubagentConversationId：resume 数字与字符串 ref 匹配同父会话，跨父或非法拒绝', () => {
   const conversations = [convSummary(21, 1), convSummary(22, 2)]
   assert.equal(m.resolveSubagentConversationId({ callId: 'call-xyz', input: { resume: '21' } }, 1, conversations), 21)
   assert.equal(m.resolveSubagentConversationId({ callId: 'call-xyz', input: { resume: 21 } }, 1, conversations), 21)
@@ -98,7 +98,7 @@ test('resolveSubagentConversationId：resume 数字与字符串 ref 匹配同父
   }
 })
 
-test('buildSubagentLatestCallIndex & isLatestSubagentCallForTarget：WeakMap 缓存与 native/external 续接识别', { timeout: 60_000 }, () => {
+test('buildSubagentLatestCallIndex & isLatestSubagentCallForTarget：WeakMap 缓存与 native/external 续接识别', () => {
   const conversations = [convSummary(42, 1)]
   const timelineCalls = [
     { callId: 'other_tool', toolName: 'bash', input: { command: 'ls' }, status: 'done' as const },
@@ -123,7 +123,7 @@ test('buildSubagentLatestCallIndex & isLatestSubagentCallForTarget：WeakMap 缓
   assert.equal(m.isLatestSubagentCallForTarget({ callId: 'ext_2', timelineCalls: extCalls, conversationId: 1 }, undefined, [], 'pane-42'), true)
 })
 
-test('resolveWorkflowRunForTool / resolveSubagentExecutionMeta / isBackgroundWorkflowResultHandle', { timeout: 60_000 }, () => {
+test('resolveWorkflowRunForTool / resolveSubagentExecutionMeta / isBackgroundWorkflowResultHandle', () => {
   const dualRunning = [
     workflowRun('run-a', 1, 'running', 5, 'call-wf'),
     workflowRun('run-b', 1, 'running', 9, 'call-other'),

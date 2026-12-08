@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import test from 'node:test'
+import { test } from 'vitest'
 import * as browserExports from '../src/browser.js'
 import * as rootExports from '../src/index.js'
 import type { CoreOperationSpec } from '../src/index.js'
@@ -21,7 +21,7 @@ import {
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-test('@helmx/protocol/browser: export declarations aligned with the root entry\'s pure cross-runtime surface', { timeout: 60_000 }, async () => {
+test('@helmx/protocol/browser: export declarations aligned with the root entry\'s pure cross-runtime surface', async () => {
   const pkg = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')) as {
     exports?: Record<string, { types?: string; default?: string }>
   }
@@ -216,7 +216,7 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
   }
 })
 
-test('parsePluginUiContribution: covers every known surface and rejects invalid contributions correctly', { timeout: 60_000 }, () => {
+test('parsePluginUiContribution: covers every known surface and rejects invalid contributions correctly', () => {
   for (const surface of KNOWN_PLUGIN_UI_SURFACES) {
     const item: PluginUiContribution = {
       pluginId: 'demo:plugin',
@@ -355,7 +355,7 @@ test('parsePluginUiContribution: covers every known surface and rejects invalid 
   )
 })
 
-test('isPluginSummaryActive: unified truth table across enabled/status/error combinations', { timeout: 60_000 }, () => {
+test('isPluginSummaryActive: unified truth table across enabled/status/error combinations', () => {
   const err = { code: 'plugin_enable_failed', message: 'boom', stage: 'enable' as const }
   assert.equal(browserExports.isPluginSummaryActive({ enabled: true }), true)
   assert.equal(browserExports.isPluginSummaryActive({ enabled: true, status: 'active' }), true)
@@ -370,7 +370,7 @@ test('isPluginSummaryActive: unified truth table across enabled/status/error com
   assert.equal(browserExports.isPluginSummaryActive({ enabled: false, status: 'failed', error: err }), false)
 })
 
-test('validatePluginConfigFieldSchema and validatePluginConfigFieldValue enforce enum and string[] contracts', { timeout: 60_000 }, () => {
+test('validatePluginConfigFieldSchema and validatePluginConfigFieldValue enforce enum and string[] contracts', () => {
   const { validatePluginConfigFieldSchema, validatePluginConfigFieldValue } = rootExports
   const declOpts = { allowSecretDefault: true, requireBooleanFlags: false } as const
 
@@ -460,7 +460,7 @@ test('validatePluginConfigFieldSchema and validatePluginConfigFieldValue enforce
   assert.ok(validatePluginConfigFieldValue(enumTags, sparse) !== undefined)
 })
 
-test('core-ops/plugins & skills: declarative specs stay structurally valid and security-compliant', { timeout: 60_000 }, () => {
+test('core-ops/plugins & skills: declarative specs stay structurally valid and security-compliant', () => {
   const {
     CORE_CLI_COMMAND_PATHS,
     CORE_OPERATIONS,
@@ -533,7 +533,7 @@ test('core-ops/plugins & skills: declarative specs stay structurally valid and s
   }
 })
 
-test('skills.kits_* core operations keep the original HTTP/CLI contract and delegate execution to builtin:skill-kits', { timeout: 60_000 }, () => {
+test('skills.kits_* core operations keep the original HTTP/CLI contract and delegate execution to builtin:skill-kits', () => {
   const {
     CORE_CLI_COMMAND_PATHS,
     CORE_OPERATIONS,
@@ -580,7 +580,7 @@ test('skills.kits_* core operations keep the original HTTP/CLI contract and dele
   )
 })
 
-test('parsePluginCommandShortcut & matchesPluginCommandShortcut: enforces single-chord grammar, reserved list, and IME code matching', { timeout: 60_000 }, () => {
+test('parsePluginCommandShortcut & matchesPluginCommandShortcut: enforces single-chord grammar, reserved list, and IME code matching', () => {
   const dot = parsePluginCommandShortcut('Ctrl+.')
   assert.deepEqual(dot, {
     canonical: 'Ctrl+.',

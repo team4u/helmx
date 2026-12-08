@@ -10,7 +10,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import * as ReactDOMClient from 'react-dom/client'
@@ -70,9 +70,9 @@ function setInputVal(input: HTMLInputElement, value: string): void {
 
 afterEach(async () => {
   resetHappyDom()
-}, { timeout: 60_000 })
+})
 
-test('directory picker symbols are locked in PLUGIN_CLIENT_SHARED_EXPORTS and really exported', { timeout: 60_000 }, () => {
+test('directory picker symbols are locked in PLUGIN_CLIENT_SHARED_EXPORTS and really exported', () => {
   for (const name of [
     'DirectoryPickerModal',
     'DirectoryInput',
@@ -87,7 +87,7 @@ test('directory picker symbols are locked in PLUGIN_CLIENT_SHARED_EXPORTS and re
   }
 })
 
-test('directory-picker-model: breadcrumbs, ancestors, hidden filtering, protocol-neutral errors, and 5-state node resolution', { timeout: 60_000 }, () => {
+test('directory-picker-model: breadcrumbs, ancestors, hidden filtering, protocol-neutral errors, and 5-state node resolution', () => {
   assert.deepEqual(splitPathBreadcrumbs('/', 'posix'), [{ label: '/', path: '/' }])
   assert.deepEqual(splitPathBreadcrumbs('/root/code/helm/', 'posix'), [
     { label: '/', path: '/' },
@@ -178,7 +178,7 @@ test('directory-picker-model: breadcrumbs, ancestors, hidden filtering, protocol
   assert.equal(resolveBrowseNodeTooltip(readyRemote, zhCopy, '挑选目录'), '挑选目录')
 })
 
-test('DirectoryPickerModal: SSR safe, reads host listNodeDirs, fails honestly when absent, avoids nested form & inline copy refetch', { timeout: 60_000 }, async () => {
+test('DirectoryPickerModal: SSR safe, reads host listNodeDirs, fails honestly when absent, avoids nested form & inline copy refetch', async () => {
   const ssrHtml = renderToString(
     e(DirectoryInput, {
       nodeId: 'local',
@@ -307,7 +307,7 @@ test('DirectoryPickerModal: SSR safe, reads host listNodeDirs, fails honestly wh
   }
 })
 
-test('DirectoryInput: isolates FieldContext across ModalDialog, matches size="sm", and closes on resetKey / disabled / loading remote node', { timeout: 60_000 }, async () => {
+test('DirectoryInput: isolates FieldContext across ModalDialog, matches size="sm", and closes on resetKey / disabled / loading remote node', async () => {
   const nodeListeners = new Set<() => void>()
   let currentNodes: HostNodesSlice | undefined = [{ id: 'local', kind: 'local', online: true }]
 
@@ -477,7 +477,7 @@ function makeFilePickerHostPort(opts: {
   }
 }
 
-test('directory-picker-model (file helpers): isFileDirectoryEntry, isNotDirectoryError, findMatchingFileEntry', { timeout: 60_000 }, () => {
+test('directory-picker-model (file helpers): isFileDirectoryEntry, isNotDirectoryError, findMatchingFileEntry', () => {
   // Runtime robustness against a listing entry lacking `kind` (outside the declared `NodeDirectoryListing.items` shape).
   const kindlessEntry = {} as Pick<NodeDirectoryListing['entries'][number], 'kind'>
   assert.equal(isFileDirectoryEntry(kindlessEntry), false)
@@ -507,7 +507,7 @@ test('directory-picker-model (file helpers): isFileDirectoryEntry, isNotDirector
   assert.equal(findMatchingFileEntry(winEntries, 'c:\\work\\repo', 'win32'), undefined)
 })
 
-test('DirectoryPickerModal (mode="file"): silent parent fallback for existing files, folder navigation without Use, file selection, Cmd+Enter, and path jump', { timeout: 60_000 }, async () => {
+test('DirectoryPickerModal (mode="file"): silent parent fallback for existing files, folder navigation without Use, file selection, Cmd+Enter, and path jump', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)

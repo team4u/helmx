@@ -18,7 +18,7 @@ import { lstat as fsLstat, opendir as fsOpendir, readdir as fsReaddir } from 'no
 import { tmpdir } from 'node:os'
 import { basename, join, parse } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   ArtifactService,
@@ -214,19 +214,19 @@ function makeApi(cwd: string, conversationId = 1) {
 
 let rootDir: string
 
-before(async () => {
+beforeAll(async () => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-env-paths-'))
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   rmSync(rootDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // 1. Pure path shape helpers
 // ---------------------------------------------------------------------------
-describe('targetPathShape / isAbsoluteTargetPath / resolveTargetPath', { timeout: 60_000 }, () => {
-  it('shape detection: POSIX absolute, drive-letter absolute, UNC, drive-relative, and relative paths', { timeout: 60_000 }, () => {
+describe('targetPathShape / isAbsoluteTargetPath / resolveTargetPath', () => {
+  it('shape detection: POSIX absolute, drive-letter absolute, UNC, drive-relative, and relative paths', () => {
     assert.equal(targetPathShape('/workspace/file.txt'), 'posix')
     assert.equal(targetPathShape('C:\\workspace\\file.txt'), 'win32')
     assert.equal(targetPathShape('c:/workspace/file.txt'), 'win32')
@@ -240,7 +240,7 @@ describe('targetPathShape / isAbsoluteTargetPath / resolveTargetPath', { timeout
     assert.equal(isAbsoluteTargetPath('relative'), false)
   })
 
-  it('resolveTargetPath: resolves Windows target using win32 rules on Linux Hub; cwd only serves as relative base', { timeout: 60_000 }, () => {
+  it('resolveTargetPath: resolves Windows target using win32 rules on Linux Hub; cwd only serves as relative base', () => {
     // On a Linux Hub, path.resolve('C:\\workspace', 'file.txt') would produce
     // '<cwd>/C:\\workspace/file.txt' -- this helper must inspect target syntax and apply win32 rules.
     const r = resolveTargetPath('file.txt', 'C:\\workspace')
@@ -265,8 +265,8 @@ describe('targetPathShape / isAbsoluteTargetPath / resolveTargetPath', { timeout
 // ---------------------------------------------------------------------------
 // 2. Remote read/write/edit: recording ExecutionEnv captures exact Windows paths
 // ---------------------------------------------------------------------------
-describe('remote file tools cross-platform path semantics (recording ExecutionEnv)', { timeout: 60_000 }, () => {
-  it('read: Windows absolute target path reaches remote env intact without Hub path.resolve corruption', { timeout: 60_000 }, async () => {
+describe('remote file tools cross-platform path semantics (recording ExecutionEnv)', () => {
+  it('read: Windows absolute target path reaches remote env intact without Hub path.resolve corruption', async () => {
     const files = new Map<string, string>([['C:\\workspace\\note.md', '# remote content']])
     const recorder = makeRecordingEnv({ canonical: (p) => p, files })
     const deps = await makeDeps(join(rootDir, 'r1'), {
@@ -286,7 +286,7 @@ describe('remote file tools cross-platform path semantics (recording ExecutionEn
     assert.ok(structured.content.includes('# remote content'))
   })
 
-  it('read: Windows target permits ../ parent traversal and cross-drive D: paths; drive-relative paths reject', { timeout: 60_000 }, () => {
+  it('read: Windows target permits ../ parent traversal and cross-drive D: paths; drive-relative paths reject', () => {
     return (async () => {
       const files = new Map<string, string>([
         ['C:\\secret.txt', 'escaped-via-dotdot'],
@@ -320,7 +320,7 @@ describe('remote file tools cross-platform path semantics (recording ExecutionEn
     })()
   })
 
-  it('write: Windows target creates directories and writes remotely; symlinks resolve to real path before writing', { timeout: 60_000 }, async () => {
+  it('write: Windows target creates directories and writes remotely; symlinks resolve to real path before writing', async () => {
     const files = new Map<string, string>()
     const recorder = makeRecordingEnv({ canonical: (p) => p, files })
     const deps = await makeDeps(join(rootDir, 'w1'), {
@@ -365,7 +365,7 @@ describe('remote file tools cross-platform path semantics (recording ExecutionEn
     )
   })
 
-  it('edit: unique replacement writes back remotely on Windows targets', { timeout: 60_000 }, async () => {
+  it('edit: unique replacement writes back remotely on Windows targets', async () => {
     const files = new Map<string, string>([['C:\\workspace\\config.ts', 'const timeout = 1000']])
     const recorder = makeRecordingEnv({ canonical: (p) => p, files })
     const deps = await makeDeps(join(rootDir, 'e1'), {
@@ -382,7 +382,7 @@ describe('remote file tools cross-platform path semantics (recording ExecutionEn
     assert.equal(files.get('C:\\workspace\\config.ts'), 'const timeout = 2000')
   })
 
-  it('cancellation propagation: abort signal reaches remote file operation Context (not BACKGROUND_CONTEXT)', { timeout: 60_000 }, async () => {
+  it('cancellation propagation: abort signal reaches remote file operation Context (not BACKGROUND_CONTEXT)', async () => {
     const recorder = makeRecordingEnv({ canonical: (p) => p, files: new Map([['C:\\workspace\\a.txt', 'a']]) })
     const deps = await makeDeps(join(rootDir, 'c1'), {
       envFabric: makeStubFabric(recorder.env),
@@ -397,7 +397,7 @@ describe('remote file tools cross-platform path semantics (recording ExecutionEn
     assert.equal(seen!.context.abortSignal, controller.signal, 'tool Context abortSignal must propagate to remote env calls')
   })
 
-  it('offline remote node (no connection registered): write/read fail explicitly with node_offline without falling back to local disk', { timeout: 60_000 }, async () => {
+  it('offline remote node (no connection registered): write/read fail explicitly with node_offline without falling back to local disk', async () => {
     // The execution port is always injected; a remote node with no registered connection is offline and every
     // remote operation must fail explicitly (node_offline) instead of touching local Hub disk.
     const deps = await makeDeps(join(rootDir, 'm1'), { nodeIdOf: () => 'remote-x' })
@@ -426,7 +426,7 @@ describe('remote file tools cross-platform path semantics (recording ExecutionEn
     )
   })
 
-  it('local read/write/edit succeed in temp directory (including nested directory creation)', { timeout: 60_000 }, async () => {
+  it('local read/write/edit succeed in temp directory (including nested directory creation)', async () => {
     const dir = join(rootDir, 'local1')
     mkdirSync(join(dir, 'sub'), { recursive: true })
     writeFileSync(join(dir, 'note.md'), '# hello')
@@ -450,7 +450,7 @@ describe('remote file tools cross-platform path semantics (recording ExecutionEn
     assert.equal(readFileSync(join(dir, 'note.md'), 'utf8'), '# world')
   })
 
-  it('POSIX contract: ../ parent traversal and external absolute paths read cleanly; drive-relative rejects', { timeout: 60_000 }, async () => {
+  it('POSIX contract: ../ parent traversal and external absolute paths read cleanly; drive-relative rejects', async () => {
     const outer = join(rootDir, 'local2-outer')
     const inner = join(outer, 'work')
     mkdirSync(inner, { recursive: true })
@@ -479,7 +479,7 @@ describe('remote file tools cross-platform path semantics (recording ExecutionEn
     assert.ok(((rootRead.structuredOutput as { content: string }).content).includes('outside'))
   })
 
-  it('root directory write: relative path under / succeeds (cwd serves only as relative base)', { timeout: 60_000 }, async () => {
+  it('root directory write: relative path under / succeeds (cwd serves only as relative base)', async () => {
     // Verify via recording env (real / is read-only/privileged, which is an OS permission boundary rather than path rejection).
     const recorder = makeRecordingEnv({ canonical: (p) => p })
     const deps = await makeDeps(join(rootDir, 'rootw'), {
@@ -499,8 +499,8 @@ describe('remote file tools cross-platform path semantics (recording ExecutionEn
 // ---------------------------------------------------------------------------
 // 4. Env composition: remote never merges Hub PATH; hubUrl stays distinct; separators
 // ---------------------------------------------------------------------------
-describe('buildToolEnv / buildManagedEnv remote semantics', { timeout: 60_000 }, () => {
-  it('remote: never merges Hub PATH (unless extraEnv provides PATH); uses node-reported HELMX_HUB_URL', { timeout: 60_000 }, () => {
+describe('buildToolEnv / buildManagedEnv remote semantics', () => {
+  it('remote: never merges Hub PATH (unless extraEnv provides PATH); uses node-reported HELMX_HUB_URL', () => {
     const deps: HelmxToolDeps = {
       dataDir: '/hub-data',
       defaultCwd: '/hub',
@@ -517,7 +517,7 @@ describe('buildToolEnv / buildManagedEnv remote semantics', { timeout: 60_000 },
     assert.equal('HELMX_DATA_DIR' in remoteEnv, false, 'HELMX_DATA_DIR is local Hub path; do not inject remotely')
   })
 
-  it('when remote hubUrl not reported: omit HELMX_HUB_URL (never fall back to deps.hubUrl 127.0.0.1)', { timeout: 60_000 }, () => {
+  it('when remote hubUrl not reported: omit HELMX_HUB_URL (never fall back to deps.hubUrl 127.0.0.1)', () => {
     const deps: HelmxToolDeps = {
       dataDir: '/hub-data',
       defaultCwd: '/hub',
@@ -557,8 +557,8 @@ function findRealHostShell(): string | undefined {
   return undefined
 }
 
-describe('Windows host env case preservation and Shell probe anti-WSL-hijack', { timeout: 60_000 }, () => {
-  it('composeExecutionEnv(win32): strips helmx_token, preserves host Path casing and prepends cliBinDir under original key', { timeout: 60_000 }, () => {
+describe('Windows host env case preservation and Shell probe anti-WSL-hijack', () => {
+  it('composeExecutionEnv(win32): strips helmx_token, preserves host Path casing and prepends cliBinDir under original key', () => {
     const env = composeExecutionEnv(
       'local',
       { HELMX_CONVERSATION_ID: '12', HELMX_TOKEN: 'managed-tok' },
@@ -584,7 +584,7 @@ describe('Windows host env case preservation and Shell probe anti-WSL-hijack', {
     assert.equal('HELMX_HUB_URL' in env, false, 'host-managed variables must be stripped')
   })
 
-  it('createLocalExecutionEnv: yields shell_unavailable when only System32\\bash.exe exists; executes real bash after skipping WSL', { timeout: 60_000 }, async (t) => {
+  it('createLocalExecutionEnv: yields shell_unavailable when only System32\\bash.exe exists; executes real bash after skipping WSL', async (t) => {
     const wslOnlyIo: ShellProbeIo = {
       platform: 'win32',
       env: {
@@ -639,7 +639,7 @@ describe('Windows host env case preservation and Shell probe anti-WSL-hijack', {
   })
 })
 
-describe('createLocalExecutionEnv directory readers: tolerant scanner, SDK-identical path resolution and errors', { timeout: 60_000 }, () => {
+describe('createLocalExecutionEnv directory readers: tolerant scanner, SDK-identical path resolution and errors', () => {
   /** Drain a reader into sorted `name|path|kind` rows (or the first failure), always closing it. */
   async function drain(result: Result<DirReader, FileError>): Promise<{ ok: true; value: string[] } | { ok: false; code: string; message: string; path: string | undefined }> {
     if (!result.ok) return { ok: false, code: result.error.code, message: result.error.message, path: result.error.path }
@@ -658,11 +658,11 @@ describe('createLocalExecutionEnv directory readers: tolerant scanner, SDK-ident
     return { ok: true, value: rows.sort() }
   }
 
-  it('absolute, relative, ~, ~/ and file:// targets resolve identically to NodeExecutionEnv and failures carry the same FileError', { timeout: 60_000 }, async (t) => {
+  it('absolute, relative, ~, ~/ and file:// targets resolve identically to NodeExecutionEnv and failures carry the same FileError', async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'helmx-env-paths-dirs-'))
-    t.after(() => {
+    t.onTestFinished(() => {
       rmSync(root, { recursive: true, force: true })
-    }, { timeout: 60_000 })
+    })
     mkdirSync(join(root, 'child'))
     mkdirSync(join(root, 'child', 'grandchild'))
     writeFileSync(join(root, 'file.txt'), 'x')
@@ -696,11 +696,11 @@ describe('createLocalExecutionEnv directory readers: tolerant scanner, SDK-ident
     }
   })
 
-  it('skips entries whose lstat fails (Windows C:\\DumpStack.log.tmp EINVAL, EACCES) while the SDK reader fails the whole listing', { timeout: 60_000 }, async (t) => {
+  it('skips entries whose lstat fails (Windows C:\\DumpStack.log.tmp EINVAL, EACCES) while the SDK reader fails the whole listing', async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'helmx-env-paths-dirs-'))
-    t.after(() => {
+    t.onTestFinished(() => {
       rmSync(root, { recursive: true, force: true })
-    }, { timeout: 60_000 })
+    })
     mkdirSync(join(root, 'child'))
     mkdirSync(join(root, 'locked'))
     writeFileSync(join(root, 'DumpStack.log.tmp'), '')

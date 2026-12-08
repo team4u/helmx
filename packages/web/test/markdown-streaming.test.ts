@@ -11,7 +11,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import test, { after, before, describe } from 'node:test'
+import { test, afterAll, beforeAll, describe } from 'vitest'
 import * as React from 'react'
 import { useEffect } from 'react'
 import { act } from 'react'
@@ -202,7 +202,7 @@ function assertAppendStable(before: string[], after: string[], label: string): v
 // 1. 纯函数：splitStreamingMarkdownBlocks
 // ---------------------------------------------------------------------------
 
-describe('splitStreamingMarkdownBlocks 纯函数', { timeout: 60_000 }, () => {
+describe('splitStreamingMarkdownBlocks 纯函数', () => {
   test('短文同样从首帧分块（无长度阈值）；含 CR 整篇', () => {
     assert.deepEqual(splitStreamingMarkdownBlocks('a\n\nb'), ['a\n\n', 'b'])
     assertJoinRoundtrip('a\n\nb', splitStreamingMarkdownBlocks('a\n\nb'))
@@ -367,7 +367,7 @@ describe('splitStreamingMarkdownBlocks 纯函数', { timeout: 60_000 }, () => {
 // 2. 纯函数：标题计数（AST，非正则）
 // ---------------------------------------------------------------------------
 
-describe('countHeadingsUpToH3 与 remarkHeadingIndices', { timeout: 60_000 }, () => {
+describe('countHeadingsUpToH3 与 remarkHeadingIndices', () => {
   test('countHeadingsUpToH3：ATX/setext/容器嵌套均计数，H4+ 与代码块内不计数', () => {
     assert.equal(countHeadingsUpToH3('## 甲\n\n正文\n\n# 乙\n\n#### 丙\n\n##### 丁'), 2)
     assert.equal(countHeadingsUpToH3('Setext 一级\n==='), 1)
@@ -400,10 +400,10 @@ describe('countHeadingsUpToH3 与 remarkHeadingIndices', { timeout: 60_000 }, ()
 // 3. 组件级：真实浏览器复现 fixture
 // ---------------------------------------------------------------------------
 
-describe('MarkdownView 真实浏览器复现 fixture', { timeout: 60_000 }, () => {
+describe('MarkdownView 真实浏览器复现 fixture', () => {
   let restoreClientEnv: (() => void) | undefined
-  before(() => { restoreClientEnv = installSeededClientEnv() })
-  after(() => { restoreClientEnv?.() })
+  beforeAll(() => { restoreClientEnv = installSeededClientEnv() })
+  afterAll(() => { restoreClientEnv?.() })
 
   test('多行 label 引用定义：streaming 与整篇 DOM 逐字节等价，链接正确解析', async () => {
     resetPluginStats()
@@ -473,10 +473,10 @@ describe('MarkdownView 真实浏览器复现 fixture', { timeout: 60_000 }, () =
 // 4. 组件级：流式冻结、身份保持、完成切换与最终 DOM 等价
 // ---------------------------------------------------------------------------
 
-describe('MarkdownView 流式分块渲染', { timeout: 60_000 }, () => {
+describe('MarkdownView 流式分块渲染', () => {
   let restoreClientEnv: (() => void) | undefined
-  before(() => { restoreClientEnv = installSeededClientEnv() })
-  after(() => { restoreClientEnv?.() })
+  beforeAll(() => { restoreClientEnv = installSeededClientEnv() })
+  afterAll(() => { restoreClientEnv?.() })
 
   test('append 时已完成代码块不重复解析、不卸载（插件组件渲染/挂载计数）', async () => {
     resetPluginStats()
@@ -635,12 +635,12 @@ describe('MarkdownView 流式分块渲染', { timeout: 60_000 }, () => {
 // 5. GitHub Alerts (`remarkGithubAlerts` + `MarkdownView` + 流式分块兼容)
 // ---------------------------------------------------------------------------
 
-describe('MarkdownView GitHub Alerts 与流式分块兼容', { timeout: 60_000 }, () => {
+describe('MarkdownView GitHub Alerts 与流式分块兼容', () => {
   let restoreClientEnv: (() => void) | undefined
-  before(() => { restoreClientEnv = installSeededClientEnv() })
-  after(() => { restoreClientEnv?.() })
+  beforeAll(() => { restoreClientEnv = installSeededClientEnv() })
+  afterAll(() => { restoreClientEnv?.() })
 
-  test('isGithubAlertType 与 remarkGithubAlerts 边界语义', { timeout: 60_000 }, () => {
+  test('isGithubAlertType 与 remarkGithubAlerts 边界语义', () => {
     assert.deepEqual([...GITHUB_ALERT_TYPES], ['note', 'tip', 'important', 'warning', 'caution'])
     assert.equal(isGithubAlertType('note'), true)
     assert.equal(isGithubAlertType('caution'), true)
@@ -649,7 +649,7 @@ describe('MarkdownView GitHub Alerts 与流式分块兼容', { timeout: 60_000 }
     assert.equal(typeof remarkGithubAlerts, 'function')
   })
 
-  test('渲染 5 类 GitHub Alert（大小写不敏感、多段落、breaks={true}、仅标记帧、双语标题）', { timeout: 60_000 }, async () => {
+  test('渲染 5 类 GitHub Alert（大小写不敏感、多段落、breaks={true}、仅标记帧、双语标题）', async () => {
     const cases: Array<{ marker: string; type: string; enTitle: string; zhTitle: string }> = [
       { marker: 'NOTE', type: 'note', enTitle: 'Note', zhTitle: '说明' },
       { marker: 'tip', type: 'tip', enTitle: 'Tip', zhTitle: '提示' },
@@ -733,7 +733,7 @@ describe('MarkdownView GitHub Alerts 与流式分块兼容', { timeout: 60_000 }
     }
   })
 
-  test('非 Alert 引用（同行内文/行内语法、未知类型、普通引用）保持原样 <blockquote>', { timeout: 60_000 }, async () => {
+  test('非 Alert 引用（同行内文/行内语法、未知类型、普通引用）保持原样 <blockquote>', async () => {
     const nonAlerts = [
       '> [!NOTE] inline text on same line',
       '> [!NOTE] *inline emphasis*',
@@ -752,7 +752,7 @@ describe('MarkdownView GitHub Alerts 与流式分块兼容', { timeout: 60_000 }
     }
   })
 
-  test('splitStreamingMarkdownBlocks 与流式冻结：GitHub Alert 不破坏前缀代码块身份，链接定义仍安全回退', { timeout: 60_000 }, async () => {
+  test('splitStreamingMarkdownBlocks 与流式冻结：GitHub Alert 不破坏前缀代码块身份，链接定义仍安全回退', async () => {
     // 1. splitStreamingMarkdownBlocks 允许 Alert 正常分块，同时对 `> [!NOTE]: url` 与非引用的 `[!NOTE]` 继续整篇回退
     const doc = `${longPara('前置段落')}\n\n\`\`\`cnt\nALERT-CODE\n\`\`\`\n\n> [!IMPORTANT]\n> Critical note\n\n${longPara('尾段')}`
     const blocks = splitStreamingMarkdownBlocks(doc)
@@ -785,7 +785,7 @@ describe('MarkdownView GitHub Alerts 与流式分块兼容', { timeout: 60_000 }
     wholeView.unmount()
   })
 
-  test('MarkdownTableWrap 监听内层 <table> 并在流式追加与横向滚动时准确更新左右溢出状态', { timeout: 60_000 }, async () => {
+  test('MarkdownTableWrap 监听内层 <table> 并在流式追加与横向滚动时准确更新左右溢出状态', async () => {
     const originalRO = globalThis.ResizeObserver
     const observed: Element[] = []
     const callbacks: Array<() => void> = []
@@ -870,7 +870,7 @@ describe('MarkdownView GitHub Alerts 与流式分块兼容', { timeout: 60_000 }
     }
   })
 
-  test('重复标题跨流式分块时 slug id 与整篇逐字节等价，且前缀代码块保持零重解析', { timeout: 60_000 }, async () => {
+  test('重复标题跨流式分块时 slug id 与整篇逐字节等价，且前缀代码块保持零重解析', async () => {
     assert.equal(slugifyMarkdownHeading('1. 架构设计 (Core)'), '1-架构设计-core')
     assert.equal(slugifyMarkdownHeading('   '), '')
 

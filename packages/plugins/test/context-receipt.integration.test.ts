@@ -11,7 +11,7 @@
  * - Disabling & re-enabling `builtin:context-receipt` removes UI/docs cleanly and leaves memory cleared.
  */
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createHubHandler } from '@helmx/hub-http'
 import { openHelmxDatabase } from '@helmx/kernel/testing'
@@ -32,8 +32,6 @@ import {
   type FauxProviderHandle,
 } from './helpers/plugin-test-env.js'
 
-const TIMEOUT = { timeout: 60_000 } as const
-
 interface Env {
   dataDir: string
   faux: FauxProviderHandle
@@ -44,7 +42,7 @@ interface Env {
 let sharedEnv: Env
 let sharedClosed = false
 
-before(async () => {
+beforeAll(async () => {
   const dataDir = await makeTempDir('helmx-context-receipt-it-')
   const faux = makeFauxProvider({ models: [{ id: 'faux-1' }, { id: 'faux-2' }] })
   const app = await createHelmx({
@@ -63,12 +61,12 @@ before(async () => {
       await cleanupDir(dataDir)
     },
   }
-}, TIMEOUT)
+})
 
-after(async () => {
+afterAll(async () => {
   if (!sharedClosed) await sharedEnv?.close()
   else await cleanupDir(sharedEnv.dataDir)
-}, TIMEOUT)
+})
 
 function receiptDocOf(env: Env, conversationId: number): ContextReceiptSessionDoc | null {
   const doc = env.app.kernel.plugins.getPublicSessionDoc(
@@ -79,7 +77,7 @@ function receiptDocOf(env: Env, conversationId: number): ContextReceiptSessionDo
   return (doc.value as ContextReceiptSessionDoc | null) ?? null
 }
 
-test('context-receipt 集成：默认启用/UI就绪 → 稳定与真实漂移对比 → 模型切换不误报 → reset → 零SQLite写 → 停重启用', TIMEOUT, async () => {
+test('context-receipt 集成：默认启用/UI就绪 → 稳定与真实漂移对比 → 模型切换不误报 → reset → 零SQLite写 → 停重启用', async () => {
   const env = sharedEnv
   const summary = env.app.kernel.plugins.list().find((item) => item.id === CONTEXT_RECEIPT_PLUGIN_ID)
   assert.ok(summary, '组合根必须注册 builtin:context-receipt')

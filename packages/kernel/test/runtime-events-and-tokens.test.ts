@@ -5,7 +5,7 @@
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type TurnSettledPayload } from '@helmx/protocol'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { buildToolEnv } from '../src/runtime/tools.js'
 import { verifyBearerToken } from '@helmx/hub-http'
@@ -18,16 +18,16 @@ import { RecordingEventSink, startStream } from './helpers/event-stream-sink.js'
 
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-runtime-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
-describe('end-to-end submitInput opts.meta', { timeout: 60_000 }, () => {
-  it('meta persists in helmx.input entry via API and surfaces in turn_settled inputs', { timeout: 60_000 }, async () => {
+describe('end-to-end submitInput opts.meta', () => {
+  it('meta persists in helmx.input entry via API and surfaces in turn_settled inputs', async () => {
     const dir = join(root, 'meta1')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
@@ -61,7 +61,7 @@ describe('end-to-end submitInput opts.meta', { timeout: 60_000 }, () => {
     }
   })
 
-  it('managed token echoed inside meta is stash-redacted before persistence (never written plaintext)', { timeout: 60_000 }, async () => {
+  it('managed token echoed inside meta is stash-redacted before persistence (never written plaintext)', async () => {
     const dir = join(root, 'meta2')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
@@ -82,8 +82,8 @@ describe('end-to-end submitInput opts.meta', { timeout: 60_000 }, () => {
   })
 })
 
-describe('managed process token', { timeout: 60_000 }, () => {
-  it('buildToolEnv injects managed token and strips inherited HELMX_TOKEN when deps.processToken is unset', { timeout: 60_000 }, () => {
+describe('managed process token', () => {
+  it('buildToolEnv injects managed token and strips inherited HELMX_TOKEN when deps.processToken is unset', () => {
     const deps = {
       dataDir: '/tmp/x',
       defaultCwd: '/tmp',
@@ -99,7 +99,7 @@ describe('managed process token', { timeout: 60_000 }, () => {
     assert.equal(withToken['HELMX_TOKEN'], 'managed-tok')
   })
 
-  it('global redaction for managed token: redacted everywhere; the bearer gate verifies it via the kernel authority and rejects after disposal', { timeout: 60_000 }, async () => {
+  it('global redaction for managed token: redacted everywhere; the bearer gate verifies it via the kernel authority and rejects after disposal', async () => {
     const dir = join(root, 'tok1')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     const managed = kernel.processTokens.createProcessToken()
@@ -117,7 +117,7 @@ describe('managed process token', { timeout: 60_000 }, () => {
     }
   })
 
-  it('setHubUrl updates tool env endpoint dynamically (port:0 scenario)', { timeout: 60_000 }, async () => {
+  it('setHubUrl updates tool env endpoint dynamically (port:0 scenario)', async () => {
     const dir = join(root, 'tok2')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
@@ -138,8 +138,8 @@ describe('managed process token', { timeout: 60_000 }, () => {
   })
 })
 
-describe('snapshot and public plugin docs', { timeout: 60_000 }, () => {
-  it('snapshot.ui lists plugin UI contributions; pluginDocs carries public docs only (excludes private docs)', { timeout: 60_000 }, async () => {
+describe('snapshot and public plugin docs', () => {
+  it('snapshot.ui lists plugin UI contributions; pluginDocs carries public docs only (excludes private docs)', async () => {
     const dir = join(root, 's1')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
@@ -168,7 +168,7 @@ describe('snapshot and public plugin docs', { timeout: 60_000 }, () => {
     }
   })
 
-  it('onEvent(workflow.settled): notifies once per run; stops after dispose; faulty listeners reported explicitly', { timeout: 60_000 }, async () => {
+  it('onEvent(workflow.settled): notifies once per run; stops after dispose; faulty listeners reported explicitly', async () => {
     const dir = join(root, 's2')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
@@ -201,8 +201,8 @@ describe('snapshot and public plugin docs', { timeout: 60_000 }, () => {
   })
 })
 
-describe('getConversationDetail pagination', { timeout: 60_000 }, () => {
-  it('defaults to latest 100 in ascending order; cursor checks conversation/length/JSON; clamps limit', { timeout: 60_000 }, async () => {
+describe('getConversationDetail pagination', () => {
+  it('defaults to latest 100 in ascending order; cursor checks conversation/length/JSON; clamps limit', async () => {
     const dir = join(root, 'd1')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
@@ -261,8 +261,8 @@ describe('getConversationDetail pagination', { timeout: 60_000 }, () => {
   })
 })
 
-describe('waitForInput targeted wait', { timeout: 60_000 }, () => {
-  it('returns exact response entry and redacted text on completion; throws explicitly on failure/abort', { timeout: 60_000 }, async () => {
+describe('waitForInput targeted wait', () => {
+  it('returns exact response entry and redacted text on completion; throws explicitly on failure/abort', async () => {
     const dir = join(root, 'w2')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
@@ -295,7 +295,7 @@ describe('waitForInput targeted wait', { timeout: 60_000 }, () => {
     }
   })
 
-  it('handled:* submission explicitly throws wait_not_applicable', { timeout: 60_000 }, async () => {
+  it('handled:* submission explicitly throws wait_not_applicable', async () => {
     const dir = join(root, 'w3')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
@@ -317,8 +317,8 @@ describe('waitForInput targeted wait', { timeout: 60_000 }, () => {
   })
 })
 
-describe('conversation.entry / live event', { timeout: 60_000 }, () => {
-  it('real turn emits durable entry frames and transient redacted live frames (without advancing durable seq)', { timeout: 60_000 }, async () => {
+describe('conversation.entry / live event', () => {
+  it('real turn emits durable entry frames and transient redacted live frames (without advancing durable seq)', async () => {
     const dir = join(root, 'ev1')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     // Stream port sink driven like the HTTP transport (wire framing is covered in @helmx/hub-http).
@@ -361,7 +361,7 @@ describe('conversation.entry / live event', { timeout: 60_000 }, () => {
     }
   })
 
-  it('ConversationSummary.lastEntryId tracks latest visible entry across create, turn, rewind, compact, reset, and restart', { timeout: 60_000 }, async () => {
+  it('ConversationSummary.lastEntryId tracks latest visible entry across create, turn, rewind, compact, reset, and restart', async () => {
     const dir = join(root, 'last-entry-e2e')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     const upserts: ConversationSummary[] = []

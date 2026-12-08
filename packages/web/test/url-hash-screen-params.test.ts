@@ -11,7 +11,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -195,9 +195,9 @@ function resetLocation(hash: string): void {
 // 测试
 // ---------------------------------------------------------------------------
 
-test('刷新深链恢复：sp.*/ssp.* 参数从地址栏还原，异步初始数据不抹深链', { timeout: 60_000 }, async (t) => {
+test('刷新深链恢复：sp.*/ssp.* 参数从地址栏还原，异步初始数据不抹深链', async (t) => {
   stubFetch()
-  t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
+  t.onTestFinished(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
   snapshotDelayMs = 12 // SSE snapshot 延迟到达（异步初始数据）
   armSnapshotSent()
   resetLocation('#/views/test:nav/board?sp.tab=runs&sp.q=%E4%B8%AD%E6%96%87&right=views/test:nav/board&ssp.tab=logs')
@@ -230,9 +230,9 @@ test('刷新深链恢复：sp.*/ssp.* 参数从地址栏还原，异步初始数
   }
 })
 
-test('setParams 默认 replace：仅参数变化不新增历史记录，地址栏同步更新', { timeout: 60_000 }, async (t) => {
+test('setParams 默认 replace：仅参数变化不新增历史记录，地址栏同步更新', async (t) => {
   stubFetch()
-  t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
+  t.onTestFinished(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
   snapshotDelayMs = 0
   resetLocation('#/views/test:nav/board?sp.tab=runs')
   const app = mountApp()
@@ -254,9 +254,9 @@ test('setParams 默认 replace：仅参数变化不新增历史记录，地址�
   }
 })
 
-test('setParams { push: true } 显式入栈，浏览器后退/前进还原参数', { timeout: 60_000 }, async (t) => {
+test('setParams { push: true } 显式入栈，浏览器后退/前进还原参数', async (t) => {
   stubFetch()
-  t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
+  t.onTestFinished(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
   snapshotDelayMs = 0
   resetLocation('#/views/test:nav/board?sp.tab=runs')
   const app = mountApp()
@@ -292,9 +292,9 @@ test('setParams { push: true } 显式入栈，浏览器后退/前进还原参数
   }
 })
 
-test('主屏与分屏同 screen 双开：setParams 各自独立，互不串扰', { timeout: 60_000 }, async (t) => {
+test('主屏与分屏同 screen 双开：setParams 各自独立，互不串扰', async (t) => {
   stubFetch()
-  t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
+  t.onTestFinished(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
   snapshotDelayMs = 0
   resetLocation('#/views/test:nav/board?sp.tab=runs&right=views/test:nav/board&ssp.tab=logs')
   const app = mountApp()
@@ -327,9 +327,9 @@ test('主屏与分屏同 screen 双开：setParams 各自独立，互不串扰',
   }
 })
 
-test('openTarget 字符串直携参数入栈，后退还原会话位置；非法键显式告警不静默', { timeout: 60_000 }, async (t) => {
+test('openTarget 字符串直携参数入栈，后退还原会话位置；非法键显式告警不静默', async (t) => {
   stubFetch()
-  t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
+  t.onTestFinished(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
   snapshotDelayMs = 0
   resetLocation('#/c/1')
   const app = mountApp()
@@ -380,9 +380,9 @@ test('openTarget 字符串直携参数入栈，后退还原会话位置；非法
 // 总览（#/overview）筛选参数：复用 sp.* 目标参数机制（主屏唯一导航模型）
 // ---------------------------------------------------------------------------
 
-test('overview 筛选参数：sp.* 写入默认 replace 不入栈，跨坐标 push 后退还原筛选、前进恢复、切走即丢弃', { timeout: 60_000 }, async (t) => {
+test('overview 筛选参数：sp.* 写入默认 replace 不入栈，跨坐标 push 后退还原筛选、前进恢复、切走即丢弃', async (t) => {
   stubFetch()
-  t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
+  t.onTestFinished(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
   snapshotDelayMs = 0
 
   let captured: ProbeSnapshot | undefined
@@ -484,9 +484,9 @@ test('overview 筛选参数：sp.* 写入默认 replace 不入栈，跨坐标 pu
 // skills 节点选择：顶层 node 查询参数（深链还原、切换 push、后退/前进可恢复）
 // ---------------------------------------------------------------------------
 
-test('skills 节点选择：深链还原、节点切换 push、详情开合保留节点、后退/前进可恢复', { timeout: 60_000 }, async (t) => {
+test('skills 节点选择：深链还原、节点切换 push、详情开合保留节点、后退/前进可恢复', async (t) => {
   stubFetch()
-  t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
+  t.onTestFinished(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
   snapshotDelayMs = 0
 
   let captured: ProbeSnapshot | undefined
@@ -586,9 +586,9 @@ test('skills 节点选择：深链还原、节点切换 push、详情开合保�
   }
 })
 
-test('useScreenDrawer 端到端真实 history：后退关抽屉留在列表、开关无幽灵历史帧、深链关闭安全', { timeout: 60_000 }, async (t) => {
+test('useScreenDrawer 端到端真实 history：后退关抽屉留在列表、开关无幽灵历史帧、深链关闭安全', async (t) => {
   stubFetch()
-  t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
+  t.onTestFinished(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
   snapshotDelayMs = 0
 
   let drawerHandle: ReturnType<typeof useScreenDrawer> | undefined
@@ -744,9 +744,9 @@ test('useScreenDrawer 端到端真实 history：后退关抽屉留在列表、�
   }
 })
 
-test('三大中心新建模式抽屉：打开 push、后退关抽屉不卡死、点关闭对称回收', { timeout: 60_000 }, async (t) => {
+test('三大中心新建模式抽屉：打开 push、后退关抽屉不卡死、点关闭对称回收', async (t) => {
   stubFetch()
-  t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
+  t.onTestFinished(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
   snapshotDelayMs = 0
 
   let openTargetFn: ((target: Record<string, unknown>) => void) | undefined

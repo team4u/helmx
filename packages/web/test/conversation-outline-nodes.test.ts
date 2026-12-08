@@ -9,7 +9,7 @@
  * - 阅读激活锚点 → 唯一大纲节点 key（同一回合内精确到当前读到的标题节，任何时刻至多一个节点）。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { ConversationEntry } from '@helmx/protocol'
 import type { QualifiedRenderer, QualifiedToolView } from '../src/conversation/timeline-model.js'
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
@@ -97,7 +97,7 @@ function kindsOf(nodes: ReadonlyArray<ReturnType<typeof buildConversationOutline
 // B 智能合并：助手摘要节点 vs Markdown 标题节点
 // ---------------------------------------------------------------------------
 
-test('无标题正文回合：生成 assistant 摘要节点（首行摘要、全文可搜、entryId 锚定回合）', { timeout: 60_000 }, () => {
+test('无标题正文回合：生成 assistant 摘要节点（首行摘要、全文可搜、entryId 锚定回合）', () => {
   const items = buildTimelineItems([
     humanEntry('1', '帮我总结现状'),
     assistantTextEntry('2', '现状分三块：\n内核、插件与 Web。'),
@@ -114,7 +114,7 @@ test('无标题正文回合：生成 assistant 摘要节点（首行摘要、全
   assert.equal(assistant.parentHumanKey, nodes[0]!.key, '命中搜索时保留父提问')
 })
 
-test('B 智能合并：有 Markdown 标题时不重复输出 assistant 摘要节点，由标题代表回合', { timeout: 60_000 }, () => {
+test('B 智能合并：有 Markdown 标题时不重复输出 assistant 摘要节点，由标题代表回合', () => {
   const items = buildTimelineItems([
     humanEntry('1', '分析架构'),
     assistantTextEntry('2', '# 架构总览\n正文。\n## 内核模块\n正文。'),
@@ -128,7 +128,7 @@ test('B 智能合并：有 Markdown 标题时不重复输出 assistant 摘要节
   )
 })
 
-test('正文与顶层业务卡共存：assistant 摘要与卡片按段落真实顺序输出', { timeout: 60_000 }, () => {
+test('正文与顶层业务卡共存：assistant 摘要与卡片按段落真实顺序输出', () => {
   // 正文在前、卡片在后
   const textFirst = buildTimelineItems([
     humanEntry('1', '调研并汇报'),
@@ -165,7 +165,7 @@ test('正文与顶层业务卡共存：assistant 摘要与卡片按段落真实�
 // 业务卡节点（tool.view 顶层卡 + plugin-card）
 // ---------------------------------------------------------------------------
 
-test('同一助手回合标题与业务卡按时间线真实顺序排列，headingIndex 仍与正文 DOM 顺序一致', { timeout: 60_000 }, () => {
+test('同一助手回合标题与业务卡按时间线真实顺序排列，headingIndex 仍与正文 DOM 顺序一致', () => {
   const items = buildTimelineItems([
     humanEntry('1', '按顺序执行并总结'),
     assistantTextEntry('2', '# 执行前说明'),
@@ -181,7 +181,7 @@ test('同一助手回合标题与业务卡按时间线真实顺序排列，headi
   )
 })
 
-test('无正文有顶层 tool.view 业务卡：卡片代表回合，不产生空 assistant 节点；cardId 二级锚可用', { timeout: 60_000 }, () => {
+test('无正文有顶层 tool.view 业务卡：卡片代表回合，不产生空 assistant 节点；cardId 二级锚可用', () => {
   const items = buildTimelineItems([
     humanEntry('1', '派一个子代理去调研'),
     toolCallEntry('2', 'call-1', 'subagent', { prompt: '调研 outline 模块现状', description: '调研' }),
@@ -198,7 +198,7 @@ test('无正文有顶层 tool.view 业务卡：卡片代表回合，不产生空
   assert.equal(card.parentHumanKey, nodes[0]!.key)
 })
 
-test('step-group 内普通工具与 foldable tool.view 不进大纲：只有非折叠 tool.view 独立成卡', { timeout: 60_000 }, () => {
+test('step-group 内普通工具与 foldable tool.view 不进大纲：只有非折叠 tool.view 独立成卡', () => {
   const toolViews: QualifiedToolView[] = [
     ...TOOL_VIEWS,
     { pluginId: 'builtin:steps', spec: { id: 'steps-tool-row', toolNames: ['update_steps'], replaceRow: true, foldable: true } },
@@ -233,7 +233,7 @@ test('step-group 内普通工具与 foldable tool.view 不进大纲：只有非�
   assert.equal(card.label, 'subagent：复查改动')
 })
 
-test('tool.view 业务卡运行中：状态 running 保留在节点数据中', { timeout: 60_000 }, () => {
+test('tool.view 业务卡运行中：状态 running 保留在节点数据中', () => {
   const items = buildTimelineItems([
     humanEntry('1', '跑一个后台工作流'),
     toolCallEntry('2', 'call-1', 'subagent', { prompt: '长任务' }),
@@ -244,7 +244,7 @@ test('tool.view 业务卡运行中：状态 running 保留在节点数据中', {
   assert.equal(card.status, 'running')
 })
 
-test('plugin-card（timeline.renderer 接管卡）：helmx.input 文本首行摘要 + entryId 精确定位', { timeout: 60_000 }, () => {
+test('plugin-card（timeline.renderer 接管卡）：helmx.input 文本首行摘要 + entryId 精确定位', () => {
   const items = buildTimelineItems(
     [humanEntry('1', '开始任务'), backgroundReportEntry],
     { timelineRenderers: RENDERERS },
@@ -260,7 +260,7 @@ test('plugin-card（timeline.renderer 接管卡）：helmx.input 文本首行摘
   assert.equal(card.parentHumanKey, nodes[0]!.key)
 })
 
-test('summarizePluginCardEntry：非 helmx.input 或空文本时回退稳定契约标识，绝不读插件私有渲染内容', { timeout: 60_000 }, () => {
+test('summarizePluginCardEntry：非 helmx.input 或空文本时回退稳定契约标识，绝不读插件私有渲染内容', () => {
   const fallback = summarizePluginCardEntry({ id: '1', kind: 'helmx.report' }, enT)
   assert.equal(fallback.label, 'helmx.report')
   const empty = summarizePluginCardEntry({ id: '2', kind: 'helmx.input', data: { text: '   ', origin: 'human' } }, enT)
@@ -271,7 +271,7 @@ test('summarizePluginCardEntry：非 helmx.input 或空文本时回退稳定契�
 // 无正文无卡片回合的诚实状态摘要
 // ---------------------------------------------------------------------------
 
-test('无正文无卡片回合：live 标注生成中、最新失败回合标注失败、历史回合标注无正文', { timeout: 60_000 }, () => {
+test('无正文无卡片回合：live 标注生成中、最新失败回合标注失败、历史回合标注无正文', () => {
   // live 回合（仅 thinking 流式，无正文无业务卡）
   const liveItems = buildTimelineItems([humanEntry('1', '等等')], {
     working: true,
@@ -332,7 +332,7 @@ function buildMixedNodes() {
   return buildConversationOutline(items, undefined, enT)
 }
 
-test('搜索：助手全文、卡片摘要与标题均可命中，且保留父提问节点', { timeout: 60_000 }, () => {
+test('搜索：助手全文、卡片摘要与标题均可命中，且保留父提问节点', () => {
   const nodes = buildMixedNodes()
 
   // 助手正文全文命中（关键词不在首行 label 中）
@@ -362,7 +362,7 @@ test('搜索：助手全文、卡片摘要与标题均可命中，且保留父�
   assert.ok(byToolName.some((n) => n.kind === 'card'))
 })
 
-test('三态过滤模式：dialogue 过滤 card 与 agent/trigger 输入；questions 仅留人工提问与分割线；all 保留全部', { timeout: 60_000 }, () => {
+test('三态过滤模式：dialogue 过滤 card 与 agent/trigger 输入；questions 仅留人工提问与分割线；all 保留全部', () => {
   const items = buildTimelineItems(
     [
       humanEntry('1', '派子代理调研数据库索引'),
@@ -398,7 +398,7 @@ test('三态过滤模式：dialogue 过滤 card 与 agent/trigger 输入；quest
   assert.deepEqual(kindsOf(filterOutlineNodes(nodes)), kindsOf(nodes))
 })
 
-test('搜索不引入普通工具与 thinking：step-group 过程细节不可搜', { timeout: 60_000 }, () => {
+test('搜索不引入普通工具与 thinking：step-group 过程细节不可搜', () => {
   const items = buildTimelineItems([
     humanEntry('1', '查文件'),
     toolCallEntry('2', 'call-1', 'bash', { command: 'ls -la /var/log/unique-marker' }),
@@ -409,7 +409,7 @@ test('搜索不引入普通工具与 thinking：step-group 过程细节不可搜
   assert.equal(hit.length, 0, '普通 bash 工具入参不进大纲，不可搜')
 })
 
-test('OutlineAssistantNode 携带已结算单轮 durationMs，运行中与无耗时回合省略', { timeout: 60_000 }, () => {
+test('OutlineAssistantNode 携带已结算单轮 durationMs，运行中与无耗时回合省略', () => {
   const t0 = 1_731_234_510_000
   const settledItems = buildTimelineItems([
     humanEntry('1', '查一下'),
@@ -472,7 +472,7 @@ test('OutlineAssistantNode 携带已结算单轮 durationMs，运行中与无耗
 // 阅读激活锚点 → 大纲节点 key（当前项高亮粒度）
 // ---------------------------------------------------------------------------
 
-test('resolveOutlineNodeKey：标题锚点精确映射到该标题节点，同一回合的其他标题节点不被激活', { timeout: 60_000 }, () => {
+test('resolveOutlineNodeKey：标题锚点精确映射到该标题节点，同一回合的其他标题节点不被激活', () => {
   const items = buildTimelineItems([
     humanEntry('1', '介绍一下架构'),
     assistantTextEntry('2', '# 架构总览\n正文。\n## 内核模块\n正文。\n### 状态机\n正文。'),
@@ -501,7 +501,7 @@ test('resolveOutlineNodeKey：标题锚点精确映射到该标题节点，同�
   assert.equal(resolveOutlineNodeKey(nodes, { entryId: 'nope' }), undefined)
 })
 
-test('resolveOutlineNodeKey：正文摘要 / 首个业务卡 / 状态回合锚点映射为该回合唯一的单个节点，卡片锚点按 cardId 精确', { timeout: 60_000 }, () => {
+test('resolveOutlineNodeKey：正文摘要 / 首个业务卡 / 状态回合锚点映射为该回合唯一的单个节点，卡片锚点按 cardId 精确', () => {
   // 正文 + 两张业务卡：回合锚点 → 正文摘要（回合首个节点）；cardId 锚点 → 对应卡片
   const mixed = buildTimelineItems([
     humanEntry('1', '先说明再执行'),
@@ -562,7 +562,7 @@ test('resolveOutlineNodeKey：正文摘要 / 首个业务卡 / 状态回合锚�
   assert.equal(resolveOutlineNodeKey(withDivider, { entryId: '9' }), withDivider[2]!.key, 'plugin-card 锚点 → 卡片节点')
 })
 
-test('sameOutlineAnchor：entryId / headingIndex / cardId 三元组逐字段比较，undefined 与缺省字段等价', { timeout: 60_000 }, () => {
+test('sameOutlineAnchor：entryId / headingIndex / cardId 三元组逐字段比较，undefined 与缺省字段等价', () => {
   assert.equal(sameOutlineAnchor(undefined, undefined), true)
   assert.equal(sameOutlineAnchor({ entryId: '2' }, undefined), false)
   assert.equal(sameOutlineAnchor({ entryId: '2' }, { entryId: '2' }), true)
@@ -572,7 +572,7 @@ test('sameOutlineAnchor：entryId / headingIndex / cardId 三元组逐字段比�
   assert.equal(sameOutlineAnchor({ entryId: '2', cardId: 'tool:c1' }, { entryId: '2', cardId: 'tool:c2' }), false)
 })
 
-test('多段助手正文单遍标题扫描：跨段代码围栏不误识别标题，headingIndex 跨段连续递增', { timeout: 60_000 }, () => {
+test('多段助手正文单遍标题扫描：跨段代码围栏不误识别标题，headingIndex 跨段连续递增', () => {
   const items = buildTimelineItems([
     humanEntry('1', '给出多段示例'),
     assistantTextEntry('2', '# 第一节\n```md\n# 围栏内伪标题一'),

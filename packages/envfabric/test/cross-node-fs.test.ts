@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { WebSocket } from 'ws'
 import { createBirpc } from 'birpc'
 import type { BinaryReader, ExecutionEnv, FileInfo, Result } from '@earendil-works/pi-durable/env'
@@ -81,7 +81,7 @@ async function readStreamAll(stream: ReadableStream<Uint8Array>): Promise<{ chun
   return { chunks, bytes }
 }
 
-test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and legacy daemon listDir fallback', { timeout: 60_000 }, async (t) => {
+test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and legacy daemon listDir fallback', async (t) => {
   const root = useTempDir(t, 'helmx-scan-tree-rpc-')
   await mkdir(path.join(root, 'sub', 'deep'), { recursive: true })
   await mkdir(path.join(root, 'node_modules'), { recursive: true })
@@ -92,9 +92,9 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and legacy d
   await symlink(path.join(root, 'a.md'), path.join(root, 'sym.md'))
 
   const hub = await startTestHub('node-scan', 'secret-scan')
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await hub.close()
-  }, { timeout: 60_000 })
+  })
 
   // 1. Offline node fails fast in 0ms (never waits 30s).
   const t0 = Date.now()
@@ -117,9 +117,9 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and legacy d
     reconnectMaxDelayMs: 200,
     log: () => undefined,
   })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await daemon.close()
-  }, { timeout: 60_000 })
+  })
 
   assert.ok(await daemon.waitUntilRegistered(), 'daemon should register successfully')
 
@@ -137,15 +137,15 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and legacy d
 
   // 3. Legacy connected daemon lacking `envScanTree` falls back cleanly to bounded `listDir` walk.
   const legacyHub = await startTestHub('node-legacy', 'secret-legacy')
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await legacyHub.close()
-  }, { timeout: 60_000 })
+  })
 
   const listDirCalls: string[] = []
   const ws = new WebSocket(`${legacyHub.wsUrl}?nodeId=node-legacy`)
-  t.after(async () => {
+  t.onTestFinished(async () => {
     ws.terminate()
-  }, { timeout: 60_000 })
+  })
   await new Promise<void>((resolve, reject) => {
     ws.once('open', () => resolve())
     ws.once('error', reject)
@@ -214,7 +214,7 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and legacy d
   assert.deepEqual(listDirCalls, ['/vault', '/vault/sub'])
 })
 
-test('withTargetLock: serializes remote Windows path aliases without touching local fs.realpath', { timeout: 60_000 }, async () => {
+test('withTargetLock: serializes remote Windows path aliases without touching local fs.realpath', async () => {
   const withTargetLock = createTargetLock({
     nodePlatformOf: (nodeId) => (nodeId === 'win-node' ? 'win32' : process.platform),
   })
@@ -242,7 +242,7 @@ test('withTargetLock: serializes remote Windows path aliases without touching lo
   assert.deepEqual(order, ['first-enter', 'first-exit', 'second-run', 'third-run'])
 })
 
-test('ScopedNodeFs (local): CRUD, CAS conflict, exclusive create, chunked binary stream + MIME, symlink escape', { timeout: 60_000 }, async (t) => {
+test('ScopedNodeFs (local): CRUD, CAS conflict, exclusive create, chunked binary stream + MIME, symlink escape', async (t) => {
   const base = useTempDir(t, 'helmx-scoped-fs-local-')
   const vaultRoot = path.join(base, 'vault')
   const outsideDir = path.join(base, 'outside')
@@ -251,9 +251,9 @@ test('ScopedNodeFs (local): CRUD, CAS conflict, exclusive create, chunked binary
   await writeFile(path.join(outsideDir, 'secret.txt'), 'top-secret', 'utf8')
 
   const fabric = createEnvFabric({})
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fabric.dispose()
-  }, { timeout: 60_000 })
+  })
 
   const fs = fabric.execution.scopedFs({ nodeId: 'local', rootPath: vaultRoot })
   const canonRoot = await fs.canonicalRoot()
@@ -362,7 +362,7 @@ test('ScopedNodeFs (local): CRUD, CAS conflict, exclusive create, chunked binary
   )
 })
 
-test('ScopedNodeFs (mocked remote Windows D:\\Docs + offline fail-fast)', { timeout: 60_000 }, async () => {
+test('ScopedNodeFs (mocked remote Windows D:\\Docs + offline fail-fast)', async () => {
   let online = false
   const files = new Map<string, { kind: 'file' | 'directory' | 'symlink'; content?: Uint8Array; canonical?: string }>()
   files.set('d:\\docs', { kind: 'directory', canonical: 'D:\\Docs' })
@@ -474,7 +474,7 @@ test('ScopedNodeFs (mocked remote Windows D:\\Docs + offline fail-fast)', { time
   await pdfStream.close()
 })
 
-test('readOnlyGitHistory: detectRepo, initRepo, commitPaths (own-repo only + no-op), listFileHistory, readFileRevision, offline fail-fast', { timeout: 60_000 }, async (t) => {
+test('readOnlyGitHistory: detectRepo, initRepo, commitPaths (own-repo only + no-op), listFileHistory, readFileRevision, offline fail-fast', async (t) => {
   const base = useTempDir(t, 'helmx-readonly-git-')
   const repoDir = path.join(base, 'vault')
   const nestedSubdir = path.join(repoDir, 'nested')
@@ -484,9 +484,9 @@ test('readOnlyGitHistory: detectRepo, initRepo, commitPaths (own-repo only + no-
   await writeFile(path.join(outsideDir, 'outside.md'), 'outside', 'utf8')
 
   const fabric = createEnvFabric({})
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fabric.dispose()
-  }, { timeout: 60_000 })
+  })
 
   const git = fabric.execution.readOnlyGitHistory
 

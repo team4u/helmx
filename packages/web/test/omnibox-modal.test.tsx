@@ -11,7 +11,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, describe, test } from 'node:test'
+import { afterEach, beforeEach, describe, test } from 'vitest'
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type {
@@ -107,9 +107,9 @@ describe('omnibox-modal', () => {
       root.unmount()
     })
     host.remove()
-  }, { timeout: 60_000 })
+  })
 
-  test('scope tabs cycle on Tab/Shift+Tab without leaving input and View all jumps to dedicated scope', { timeout: 60_000 }, async () => {
+  test('scope tabs cycle on Tab/Shift+Tab without leaving input and View all jumps to dedicated scope', async () => {
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ query: 'skill', messages: [], pluginItems: [] } satisfies OmniboxSearchResponse), {
         status: 200,
@@ -204,7 +204,7 @@ describe('omnibox-modal', () => {
     )
   })
 
-  test('primary Enter, split Mod+Enter, and Alt+Enter / button secondary action on single-entity dedup rows', { timeout: 60_000 }, async () => {
+  test('primary Enter, split Mod+Enter, and Alt+Enter / button secondary action on single-entity dedup rows', async () => {
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ query: 'coder', messages: [], pluginItems: [] } satisfies OmniboxSearchResponse), {
         status: 200,
@@ -289,7 +289,7 @@ describe('omnibox-modal', () => {
     assert.deepEqual(opened[2]?.opts, { split: true })
   })
 
-  test('async /api/omnibox/search: Sync-Upper selection pinning, surface params serialization, AbortController, safe <mark> highlights, and honest degraded notices', { timeout: 60_000 }, async () => {
+  test('async /api/omnibox/search: Sync-Upper selection pinning, surface params serialization, AbortController, safe <mark> highlights, and honest degraded notices', async () => {
     const requests: Array<{ url: string; signal: AbortSignal | undefined; resolve: (res: Response) => void }> = []
     globalThis.fetch = ((url: string | URL | Request, init?: RequestInit) => {
       const urlStr = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url
@@ -421,7 +421,7 @@ describe('omnibox-modal', () => {
     assert.ok(emptyStatus.textContent?.includes('No matching results'))
   })
 
-  test('plugin screen: 0ms SWR empty-state suggest, First-Paint Anchor anti-race, Context Pill UI, and Backspace / Esc layering', { timeout: 60_000 }, async () => {
+  test('plugin screen: 0ms SWR empty-state suggest, First-Paint Anchor anti-race, Context Pill UI, and Backspace / Esc layering', async () => {
     const fetchLog: string[] = []
     let pendingSearchResolve: ((res: Response) => void) | undefined
     let pendingSuggestResolve: ((res: Response) => void) | undefined
@@ -687,7 +687,7 @@ describe('omnibox-modal', () => {
     assert.equal(closed, true)
   })
 
-  test('models center empty state shows gateway context command, defaults, configured providers, and honest suggest failure notice', { timeout: 60_000 }, async () => {
+  test('models center empty state shows gateway context command, defaults, configured providers, and honest suggest failure notice', async () => {
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ error: 'backend unavailable' }), {
         status: 503,
@@ -729,7 +729,7 @@ describe('omnibox-modal', () => {
     assert.ok(notice.textContent?.includes('Contextual suggestions are temporarily unavailable'))
   })
 
-  test('regressions: non-prefix edit First-Paint Anchor, plugin-disable SWR invalidation, partial-failure SWR retry, and zero surface-switch flash', { timeout: 60_000 }, async () => {
+  test('regressions: non-prefix edit First-Paint Anchor, plugin-disable SWR invalidation, partial-failure SWR retry, and zero surface-switch flash', async () => {
     let fakeNow = 20_000
     let pendingSearchResolve: ((res: Response) => void) | undefined
     let pendingSuggestResolve: ((res: Response) => void) | undefined
@@ -1040,7 +1040,7 @@ describe('omnibox-modal', () => {
     )
   })
 
-  test('IME guard, layered Esc (IME -> preview -> query -> scope -> close), and plugin command preview / target', { timeout: 60_000 }, async () => {
+  test('IME guard, layered Esc (IME -> preview -> query -> scope -> close), and plugin command preview / target', async () => {
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ query: 'x', messages: [], pluginItems: [] } satisfies OmniboxSearchResponse), {
         status: 200,
@@ -1163,7 +1163,7 @@ describe('omnibox-modal', () => {
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { bucket: 'archived' } })
   })
 
-  test('selecting pluginConfigCatalog field triggers transient searchFocusAnchor highlight and never leaks into URL hash', { timeout: 60_000 }, async () => {
+  test('selecting pluginConfigCatalog field triggers transient searchFocusAnchor highlight and never leaks into URL hash', async () => {
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ query: 'retention', messages: [], pluginItems: [] } satisfies OmniboxSearchResponse), {
         status: 200,
@@ -1264,7 +1264,7 @@ describe('omnibox-modal', () => {
     assert.equal(anchorEl.classList.contains(SEARCH_FOCUS_HIGHLIGHT_CLASS), true)
   })
 
-  test('P2-2：OmniboxRow 标题行附加 title 提示并优先收缩次级面包屑而非核心标题', { timeout: 60_000 }, async () => {
+  test('P2-2：OmniboxRow 标题行附加 title 提示并优先收缩次级面包屑而非核心标题', async () => {
     const style = document.createElement('style')
     style.textContent = readHostStyles()
     document.head.appendChild(style)
@@ -1324,7 +1324,7 @@ describe('omnibox-modal', () => {
     }
   })
 
-  test('keyboard tabs workflow: empty-state MRU Enter bounce (even from split focus), Alt+W batch close with neighbor clamp & dirty-guard dismiss, and specific closed tab reopen', { timeout: 60_000 }, async () => {
+  test('keyboard tabs workflow: empty-state MRU Enter bounce (even from split focus), Alt+W batch close with neighbor clamp & dirty-guard dismiss, and specific closed tab reopen', async () => {
     const store = makeTestStore({
       activeModal: { kind: 'command-palette' },
       conversations: [
@@ -1452,7 +1452,7 @@ describe('omnibox-modal', () => {
     }
   })
 
-  test('ArrowLeft/ArrowRight switches scope when search box is empty and preserves text-caret editing when non-empty', { timeout: 60_000 }, async () => {
+  test('ArrowLeft/ArrowRight switches scope when search box is empty and preserves text-caret editing when non-empty', async () => {
     const store = makeTestStore({
       activeModal: { kind: 'command-palette' },
       conversations: [makeConversation(1, { title: 'Alpha thread' })],

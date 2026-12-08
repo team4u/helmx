@@ -3,7 +3,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, beforeEach, describe, test } from 'node:test'
+import { beforeAll, beforeEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { preloadMarkdownEditorRuntime, type MarkdownEditorActiveState, type MarkdownEditorLoader } from '@helmx/ui'
@@ -18,7 +18,6 @@ import {
   MODIFIED_OVERVIEW_MS,
   SAMPLE_INDEX,
   SAMPLE_NOTES,
-  TIMEOUT,
   buttonByText,
   createDeferred,
   createDomWysiwygLoader,
@@ -41,19 +40,19 @@ import {
 describe('notes-client-editor', () => {
   let resetNotesCacheForTests: () => void = () => {}
 
-  before(async () => {
+  beforeAll(async () => {
     await loadNotesComponents()
     const cacheMod = await importBuiltinClientModule('builtin:notes', 'notes-cache.ts')
     resetNotesCacheForTests = cacheMod['resetNotesCacheForTests'] as () => void
-  }, { timeout: 60_000 })
+  })
 
   beforeEach(() => {
     window.localStorage.clear()
     window.sessionStorage.clear()
     resetNotesCacheForTests()
-  }, { timeout: 60_000 })
+  })
 
-  test('WYSIWYG editor integration: inline frontmatter title Input, single rawRecord preview, Mod+S single-fire save preserving extraFields & rawRecord, and unclosed YAML guard', TIMEOUT, async () => {
+  test('WYSIWYG editor integration: inline frontmatter title Input, single rawRecord preview, Mod+S single-fire save preserving extraFields & rawRecord, and unclosed YAML guard', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const richContent = [
       '---',
@@ -201,7 +200,7 @@ describe('notes-client-editor', () => {
     }
   })
 
-  test('Server-normalized save content is adopted by the session draft so the next save never re-persists a duplicate title H1', TIMEOUT, async () => {
+  test('Server-normalized save content is adopted by the session draft so the next save never re-persists a duplicate title H1', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     // Legacy-style note: frontmatter title + an identical leading H1 in the body.
     const dupContent = '---\ntitle: "Dup Draft"\n---\n\n# Dup Draft\n\nBody before edit.'
@@ -303,7 +302,7 @@ describe('notes-client-editor', () => {
     }
   })
 
-  test('Lossless edit boundary for notes without frontmatter title', TIMEOUT, async () => {
+  test('Lossless edit boundary for notes without frontmatter title', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const plainContent = 'Just a raw plain note without frontmatter or H1.'
     const customNotes: Record<string, typeof SAMPLE_NOTES[string]> = {
@@ -407,7 +406,7 @@ describe('notes-client-editor', () => {
     }
   })
 
-  test('WYSIWYG Mod+Click link navigation: plain click edits text without navigating, Mod+Click opens linked tab while keeping dirty draft alive in background tab', TIMEOUT, async () => {
+  test('WYSIWYG Mod+Click link navigation: plain click edits text without navigating, Mod+Click opens linked tab while keeping dirty draft alive in background tab', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const harness = createHarness({
       locale: 'en',
@@ -474,7 +473,7 @@ describe('notes-client-editor', () => {
     }
   })
 
-  test('WYSIWYG graceful fallback: loader failure displays warning Callout and falls back to working Source Textarea', TIMEOUT, async () => {
+  test('WYSIWYG graceful fallback: loader failure displays warning Callout and falls back to working Source Textarea', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const failingLoader: MarkdownEditorLoader = {
       load: async () => {
@@ -548,7 +547,7 @@ describe('notes-client-editor', () => {
     }
   })
 
-  test('Real Headless Milkdown createMarkdownWysiwygEditor in happy-dom: image NodeView renders resolved blob URL while keeping pure relative Markdown src, insertImage/insertLink work, and survives StrictMode abort race', TIMEOUT, async () => {
+  test('Real Headless Milkdown createMarkdownWysiwygEditor in happy-dom: image NodeView renders resolved blob URL while keeping pure relative Markdown src, insertImage/insertLink work, and survives StrictMode abort race', async () => {
     const runtimeMod = await preloadMarkdownEditorRuntime()
 
     const container = document.createElement('div')
@@ -636,7 +635,7 @@ describe('notes-client-editor', () => {
     }
   })
 
-  test('StrictMode VaultAssetBlobCache regression: inline image previews resolve in both Reader and WYSIWYG after StrictMode disposeAll() replay and revoke all blob URLs on unmount', TIMEOUT, async () => {
+  test('StrictMode VaultAssetBlobCache regression: inline image previews resolve in both Reader and WYSIWYG after StrictMode disposeAll() replay and revoke all blob URLs on unmount', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
 
     const createdUrls: string[] = []
@@ -734,7 +733,7 @@ describe('notes-client-editor', () => {
     }
   })
 
-  test('Ask AI shortcut: available in reading mode tabstrip & menu, passes structured fileRefs with special paths/titles, hides while editing, and preserves split=true', TIMEOUT, async () => {
+  test('Ask AI shortcut: available in reading mode tabstrip & menu, passes structured fileRefs with special paths/titles, hides while editing, and preserves split=true', async () => {
     const specialPath = 'inbox/2026-12/架构 & 方案 (v1) 100%.md'
     const specialContent = '# 架构 [v1] 草稿\n\nBody.'
     const specialNote = {
@@ -876,7 +875,7 @@ describe('notes-client-editor', () => {
     }
   })
 
-  test('Single-key shortcuts (N/E/A) + focus hand-off (title Enter -> body) + shortcut tooltips', TIMEOUT, async () => {
+  test('Single-key shortcuts (N/E/A) + focus hand-off (title Enter -> body) + shortcut tooltips', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const noteStore = structuredClone(SAMPLE_NOTES)
     let createSeq = 0
@@ -1044,7 +1043,7 @@ describe('notes-client-editor', () => {
     }
   })
 
-  test('Shortcut guardrails: ignores editable targets, modifier chords (Ctrl+A/E/N), overlays, and unfocused split panes', TIMEOUT, async () => {
+  test('Shortcut guardrails: ignores editable targets, modifier chords (Ctrl+A/E/N), overlays, and unfocused split panes', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const harness = createHarness({
       locale: 'en',
@@ -1153,7 +1152,7 @@ describe('notes-client-editor', () => {
     }
   })
 
-  test('Auto-save lifecycle: debounced save keeps Milkdown & rawOpen intact, coalesces in-flight edits with fresh sha256, pauses on 409, and flushes on tab switch/close', TIMEOUT, async () => {
+  test('Auto-save lifecycle: debounced save keeps Milkdown & rawOpen intact, coalesces in-flight edits with fresh sha256, pauses on 409, and flushes on tab switch/close', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const editorCounters = { mounts: 0, destroys: 0 }
     const noteStore = structuredClone(SAMPLE_NOTES)
@@ -1367,7 +1366,7 @@ describe('notes-client-editor', () => {
     }
   })
 
-  test('Ctrl+Enter / Cmd+Enter saves and returns to reading mode across WYSIWYG, Source, and Title (waits for in-flight save, stays in edit on error)', TIMEOUT, async () => {
+  test('Ctrl+Enter / Cmd+Enter saves and returns to reading mode across WYSIWYG, Source, and Title (waits for in-flight save, stays in edit on error)', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const noteStore = structuredClone(SAMPLE_NOTES)
     let holdSave: ReturnType<typeof createDeferred<void>> | null = null
@@ -1486,7 +1485,7 @@ describe('notes-client-editor', () => {
     }
   })
 
-  test('Esc layered exit-edit: inner overlays ([[ completer, link popover) close first, then AI rewrite card, then save & exit (stays on error, IME-safe, stops window propagation)', TIMEOUT, async () => {
+  test('Esc layered exit-edit: inner overlays ([[ completer, link popover) close first, then AI rewrite card, then save & exit (stays on error, IME-safe, stops window propagation)', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const noteStore = structuredClone(SAMPLE_NOTES)
     let failSave = false

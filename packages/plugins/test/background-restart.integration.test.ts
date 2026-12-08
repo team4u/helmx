@@ -22,7 +22,7 @@
  * 每用例 timeout: 60_000；运行命令带总超时（timeout 50s tsx --test 本文件）。
  */
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { after, describe, test } from 'node:test'
+import { afterAll, describe, test } from 'vitest'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -123,7 +123,7 @@ function spawnSeederProcess(
 }
 
 const gitTemplate = createGitTemplate()
-after(() => gitTemplate.cleanup(), { timeout: 60_000 })
+afterAll(() => gitTemplate.cleanup())
 
 /** 初始会话 id（SDK 保留 #1 承载；普通会话语义，无产品级特权）。 */
 const ROOT_CONVERSATION_ID = 1 as const
@@ -133,13 +133,13 @@ const ROOT = ROOT_CONVERSATION_ID
 // 用例 1（确定性单元）：prepareRecovery 先于 abortConversation / 通知
 // ---------------------------------------------------------------------------
 
-test('恢复顺序: prepareRecovery 先收集子会话落标记，init 才 abortConversation 并标 failed/interrupted，通知恰一次', { timeout: 60_000 }, async (t) => {
+test('恢复顺序: prepareRecovery 先收集子会话落标记，init 才 abortConversation 并标 failed/interrupted，通知恰一次', async (t) => {
   const calls: string[] = []
   const kv = createMemoryKvStore<RunHeader>()
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-bg-order-'))
-  t.after(() => {
+  t.onTestFinished(() => {
     rmSync(dataDir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
   const CHILD = 42
   const now = Date.now()
   kv.set('wf_seed_order', {
@@ -254,9 +254,9 @@ process.kill(process.pid, 'SIGKILL')
 let sharedSeedDir: string | undefined
 let sharedSeedPromise: Promise<{ dataDir: string; childId: number }> | undefined
 
-after(() => {
+afterAll(() => {
   if (sharedSeedDir) rmSync(sharedSeedDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 async function getSharedSigkillSeed(): Promise<{ dataDir: string; childId: number }> {
   if (sharedSeedPromise) return await sharedSeedPromise
@@ -326,13 +326,13 @@ async function readOnlyInspect(dataDir: string): Promise<{ scheduling: string; t
   }
 }
 
-describe('后台子代理与工作流 SIGKILL 恢复（并发隔离用例）', { concurrency: 3, timeout: 60_000 }, () => {
+describe('后台子代理与工作流 SIGKILL 恢复（并发隔离用例）', { concurrent: true }, () => {
 // ---------------------------------------------------------------------------
 // 用例 2（真实端到端）：SIGKILL 遗留 -> prepareRecovery 只落标记 -> init 终止
 // -> 父收 failed/interrupted -> resume 原子会话执行新输入
 // ---------------------------------------------------------------------------
 
-test('真实恢复: SIGKILL 遗留子会话仍 paused 时 prepareRecovery 只落 abort 标记零模型调用；init 终止后父收 interrupted 报告；resume 原子会话执行新输入', { timeout: 60_000 }, async (t) => {
+test('真实恢复: SIGKILL 遗留子会话仍 paused 时 prepareRecovery 只落 abort 标记零模型调用；init 终止后父收 interrupted 报告；resume 原子会话执行新输入', async (t) => {
   const seed = await getSharedSigkillSeed()
   const childId = seed.childId
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-bg-restart-'))
@@ -341,10 +341,10 @@ test('真实恢复: SIGKILL 遗留子会话仍 paused 时 prepareRecovery 只落
     // ---- 2) 重启进程：KernelRuntime(autoResume:false) + builtin:workflow 插件（app 同款顺序）----
     const faux = makeFauxProvider()
     const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
-    t.after(async () => {
+    t.onTestFinished(async () => {
       await kernel.close().catch(() => {})
       rmSync(dataDir, { recursive: true, force: true })
-    }, { timeout: 60_000 })
+    })
     const rootInputs: Array<{ conversationId: number; origin?: string; kind?: string }> = []
     kernel.events.subscribe((frame: HelmxEventFrame) => {
       const e = frame.event as { type?: string; conversationId?: number; entry?: { kind?: string; data?: { origin?: string; meta?: { kind?: string } } } }
@@ -450,7 +450,7 @@ test('真实恢复: SIGKILL 遗留子会话仍 paused 时 prepareRecovery 只落
 // abortConversationGuarded 相位自适应）
 // ---------------------------------------------------------------------------
 
-test('相位自适应 guarded 中止: paused 时逐会话落持久标记且不 resume；human 归属在恢复窗口同样拒绝；start 后同方法回落普通中止语义', { timeout: 60_000 }, async (t) => {
+test('相位自适应 guarded 中止: paused 时逐会话落持久标记且不 resume；human 归属在恢复窗口同样拒绝；start 后同方法回落普通中止语义', async (t) => {
   const seed = await getSharedSigkillSeed()
   const childId = seed.childId
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-bg-restart3-'))
@@ -459,10 +459,10 @@ test('相位自适应 guarded 中止: paused 时逐会话落持久标记且不 r
     // 重启（不注册任何插件、autoResume:false：调度器保持 paused，恢复屏障窗口）。
     const faux = makeFauxProvider()
     const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
-    t.after(async () => {
+    t.onTestFinished(async () => {
       await kernel.close().catch(() => {})
       rmSync(dataDir, { recursive: true, force: true })
-    }, { timeout: 60_000 })
+    })
 
     // human 红线覆盖恢复窗口：paused 相位对 human 归属会话拒绝持久标记。
     kernel.ownership.markOwnership(childId, 'human')
@@ -498,7 +498,7 @@ test('相位自适应 guarded 中止: paused 时逐会话落持久标记且不 r
 // 用例 4：同步/CLI 工作流（notifyParentOnSettle 未设）在 SIGKILL 与 close() 后全覆盖收敛
 // ---------------------------------------------------------------------------
 
-test('同步工作流全覆盖收敛：SIGKILL 与 graceful close() 均回收遗留原生子会话、run phase 收敛为 settled 且绝不通知父会话', { timeout: 60_000 }, async (t) => {
+test('同步工作流全覆盖收敛：SIGKILL 与 graceful close() 均回收遗留原生子会话、run phase 收敛为 settled 且绝不通知父会话', async (t) => {
   // ---- A) SIGKILL 中断同步工作流 ----
   const runSigkillSync = async (): Promise<void> => {
     const sigkillDir = mkdtempSync(join(tmpdir(), 'helmx-sync-sigkill-'))
@@ -540,12 +540,12 @@ process.kill(process.pid, 'SIGKILL')
 `
     let child: ReturnType<typeof spawn> | undefined
     let kernelAfterKill: KernelRuntime | undefined
-    t.after(async () => {
+    t.onTestFinished(async () => {
       if (child && child.exitCode === null && !child.killed) child.kill('SIGKILL')
       await kernelAfterKill?.close().catch(() => {})
       rmSync(seedDir, { recursive: true, force: true })
       rmSync(sigkillDir, { recursive: true, force: true })
-    }, { timeout: 60_000 })
+    })
 
     try {
       child = spawnSeederProcess(seedDir, 'sync-seed', syncScript, {
@@ -633,11 +633,11 @@ process.kill(process.pid, 'SIGKILL')
       autoResume: false,
     })
     let k2: KernelRuntime | undefined
-    t.after(async () => {
+    t.onTestFinished(async () => {
       await k1.close().catch(() => {})
       await k2?.close().catch(() => {})
       rmSync(closeDir, { recursive: true, force: true })
-    }, { timeout: 60_000 })
+    })
     await k1.plugins.register(createWorkflowPlugin())
     await k1.plugins.setConfig('builtin:workflow', { autoRecoverOnRestart: false })
     await k1.start()
@@ -701,7 +701,7 @@ process.kill(process.pid, 'SIGKILL')
 // 用例 5：原生 isolation:'worktree' SIGKILL 崩溃租约在 runtime.started 后自动收敛
 // ---------------------------------------------------------------------------
 
-test('原生 isolation:worktree SIGKILL 崩溃租约在重启 runtime.started 后自动回收并放行 cleanup_worktree；外部 executionId 租约保持 fail-closed', { timeout: 60_000 }, async (t) => {
+test('原生 isolation:worktree SIGKILL 崩溃租约在重启 runtime.started 后自动回收并放行 cleanup_worktree；外部 executionId 租约保持 fail-closed', async (t) => {
   const baseDir = mkdtempSync(join(tmpdir(), 'helmx-wt-sigkill-'))
   const repoDir = gitTemplate.cloneTo(join(baseDir, 'repo'))
   const dataDir = join(baseDir, 'data')
@@ -763,11 +763,11 @@ process.kill(process.pid, 'SIGKILL')
 
   let child: ReturnType<typeof spawn> | undefined
   let recoveredKernel: KernelRuntime | undefined
-  t.after(async () => {
+  t.onTestFinished(async () => {
     if (child && child.exitCode === null && !child.killed) child.kill('SIGKILL')
     await recoveredKernel?.close().catch(() => {})
     rmSync(baseDir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   try {
     child = spawnSeederProcess(seedDir, 'wt-seed', wtScript, {

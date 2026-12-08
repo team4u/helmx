@@ -18,7 +18,7 @@
 
 import { HelmxError } from '@helmx/protocol'
 import { withTimeout } from '@helmx/test-kit'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -38,13 +38,13 @@ interface TestContext {
 
 let rootDir: string
 
-before(async () => {
+beforeAll(async () => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-ask-lifecycle-'))
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   rmSync(rootDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 async function openService(
   options: {
@@ -95,8 +95,8 @@ const baseSpec = {
 
 // ---------------------------------------------------------------------------
 
-describe('Ask lifecycle: synchronous supersede/answer never hangs', { timeout: 60_000 }, () => {
-  it('main repro path: synchronous cancelAsk(superseded) inside ask.upsert callback resolves promise to superseded', { timeout: 60_000 }, async () => {
+describe('Ask lifecycle: synchronous supersede/answer never hangs', () => {
+  it('main repro path: synchronous cancelAsk(superseded) inside ask.upsert callback resolves promise to superseded', async () => {
     const ctx = await openService()
     try {
       // Cancel synchronously inside event callback (path triggered by real plugins via events.subscribe).
@@ -124,7 +124,7 @@ describe('Ask lifecycle: synchronous supersede/answer never hangs', { timeout: 6
     }
   })
 
-  it('sync answer: synchronous answerAsk inside ask.upsert callback delivers answers', { timeout: 60_000 }, async () => {
+  it('sync answer: synchronous answerAsk inside ask.upsert callback delivers answers', async () => {
     const ctx = await openService()
     try {
       let hook: AskService
@@ -145,7 +145,7 @@ describe('Ask lifecycle: synchronous supersede/answer never hangs', { timeout: 6
     }
   })
 
-  it('async cancel/answer path remains unaffected (normally settles on await)', { timeout: 60_000 }, async () => {
+  it('async cancel/answer path remains unaffected (normally settles on await)', async () => {
     const ctx = await openService()
     try {
       const p1 = ctx.service.createAsk(baseSpec)
@@ -169,8 +169,8 @@ describe('Ask lifecycle: synchronous supersede/answer never hangs', { timeout: 6
 
 // ---------------------------------------------------------------------------
 
-describe('Ask three terminal outcomes and error boundaries', { timeout: 60_000 }, () => {
-  it('answered carries answers; cancelled/superseded carry {} (never backfilling false approvals)', { timeout: 60_000 }, async () => {
+describe('Ask three terminal outcomes and error boundaries', () => {
+  it('answered carries answers; cancelled/superseded carry {} (never backfilling false approvals)', async () => {
     const ctx = await openService()
     try {
       const pa = ctx.service.createAsk({ ...baseSpec, title: 'answer' })
@@ -199,7 +199,7 @@ describe('Ask three terminal outcomes and error boundaries', { timeout: 60_000 }
     }
   })
 
-  it('validation failures reject: invalid spec / missing conversation / invalid answers do not settle ask', { timeout: 60_000 }, async () => {
+  it('validation failures reject: invalid spec / missing conversation / invalid answers do not settle ask', async () => {
     const ctx = await openService({ validateConversation: (id) => id === 1 })
     try {
       await assert.rejects(
@@ -227,7 +227,7 @@ describe('Ask three terminal outcomes and error boundaries', { timeout: 60_000 }
     }
   })
 
-  it('putAsk synchronous rejection (mirror pre-check): createAsk rejects explicitly without leaking waiter', { timeout: 60_000 }, async () => {
+  it('putAsk synchronous rejection (mirror pre-check): createAsk rejects explicitly without leaking waiter', async () => {
     const ctx = await openService()
     try {
       const raw = ctx.store as unknown as { putAsk: (row: unknown) => void }
@@ -255,7 +255,7 @@ describe('Ask three terminal outcomes and error boundaries', { timeout: 60_000 }
 
 // ---------------------------------------------------------------------------
 
-describe('Ask persistence failures (SQL tail chain injection): never return false success', { timeout: 60_000 }, () => {
+describe('Ask persistence failures (SQL tail chain injection): never return false success', () => {
   // putAsk only writes the mirror and enqueues SQL: the real boundary is at the end of the chain, where flushPublic exposes
   // async SQL failures. Inject db.run errors to verify both creation and settlement avoid false success.
   let reported: unknown[] = []
@@ -274,7 +274,7 @@ describe('Ask persistence failures (SQL tail chain injection): never return fals
     }
   }
 
-  it('creation INSERT fails: createAsk rejects, no ask.upsert emitted, subsequent writes reject explicitly', { timeout: 60_000 }, async () => {
+  it('creation INSERT fails: createAsk rejects, no ask.upsert emitted, subsequent writes reject explicitly', async () => {
     reported = []
     const ctx = await openService({
       onError: (error) => reported.push(error),
@@ -299,7 +299,7 @@ describe('Ask persistence failures (SQL tail chain injection): never return fals
     }
   })
 
-  it('settlement UPDATE fails: never returns false answered; createAsk rejects with same error; no ask.resolved', { timeout: 60_000 }, async () => {
+  it('settlement UPDATE fails: never returns false answered; createAsk rejects with same error; no ask.resolved', async () => {
     reported = []
     const ctx = await openService({
       onError: (error) => reported.push(error),
@@ -327,7 +327,7 @@ describe('Ask persistence failures (SQL tail chain injection): never return fals
     }
   })
 
-  it('terminal synchronous putAsk throws: answer/cancel reject and createAsk waiter rejects with same error without hanging', { timeout: 60_000 }, async () => {
+  it('terminal synchronous putAsk throws: answer/cancel reject and createAsk waiter rejects with same error without hanging', async () => {
     const ctx = await openService()
     try {
       const askPromise = ctx.service.createAsk(baseSpec)
@@ -370,7 +370,7 @@ describe('Ask persistence failures (SQL tail chain injection): never return fals
     }
   })
 
-  it('ask.resolved publish throws: answer rejects and createAsk waiter rejects with same error without hanging', { timeout: 60_000 }, async () => {
+  it('ask.resolved publish throws: answer rejects and createAsk waiter rejects with same error without hanging', async () => {
     // Even if DB persisted, an event callback throw must fail cleanly rather than pretending settlement succeeded.
     const db = await openHelmxDatabase(join(rootDir, `ask-${Math.random().toString(36).slice(2)}`))
     const store = new HelmxStore(db)
@@ -403,7 +403,7 @@ describe('Ask persistence failures (SQL tail chain injection): never return fals
     }
   })
 
-  it('any failure in cancelByConversation rejects overall rather than succeeding silently', { timeout: 60_000 }, async () => {
+  it('any failure in cancelByConversation rejects overall rather than succeeding silently', async () => {
     const ctx = await openService()
     try {
       const p1 = ctx.service.createAsk(baseSpec)
@@ -430,8 +430,8 @@ describe('Ask persistence failures (SQL tail chain injection): never return fals
 
 // ---------------------------------------------------------------------------
 
-describe('Ask pre-allocated ID', { timeout: 60_000 }, () => {
-  it('spec.id is preserved without UUID replacement; result.id matches store', { timeout: 60_000 }, async () => {
+describe('Ask pre-allocated ID', () => {
+  it('spec.id is preserved without UUID replacement; result.id matches store', async () => {
     const ctx = await openService()
     try {
       const pa = ctx.service.createAsk({ ...baseSpec, id: 'pre-allocated-1' })
@@ -446,7 +446,7 @@ describe('Ask pre-allocated ID', { timeout: 60_000 }, () => {
     }
   })
 
-  it('duplicate ID rejected (including settled approvals): 409 ask_id_conflict without overwriting old record', { timeout: 60_000 }, async () => {
+  it('duplicate ID rejected (including settled approvals): 409 ask_id_conflict without overwriting old record', async () => {
     const ctx = await openService()
     try {
       const pa = ctx.service.createAsk({ ...baseSpec, id: 'dup-1' })
@@ -481,7 +481,7 @@ describe('Ask pre-allocated ID', { timeout: 60_000 }, () => {
     }
   })
 
-  it('invalid id formats reject: empty string / whitespace only / non-string', { timeout: 60_000 }, async () => {
+  it('invalid id formats reject: empty string / whitespace only / non-string', async () => {
     const ctx = await openService()
     try {
       for (const bad of ['', '   ']) {
@@ -503,8 +503,8 @@ describe('Ask pre-allocated ID', { timeout: 60_000 }, () => {
 
 // ---------------------------------------------------------------------------
 
-describe('Ask CAS semantics preservation', { timeout: 60_000 }, () => {
-  it('stale client seq 409; matching seq or omitted seq answers normally', { timeout: 60_000 }, async () => {
+describe('Ask CAS semantics preservation', () => {
+  it('stale client seq 409; matching seq or omitted seq answers normally', async () => {
     const ctx = await openService()
     try {
       const pa = ctx.service.createAsk({ ...baseSpec, expectedStateSeq: 10, title: 'CAS' })
@@ -532,7 +532,7 @@ describe('Ask CAS semantics preservation', { timeout: 60_000 }, () => {
     }
   })
 
-  it('duplicate field.name declarations reject with validation_error', { timeout: 60_000 }, async () => {
+  it('duplicate field.name declarations reject with validation_error', async () => {
     const ctx = await openService()
     try {
       await assert.rejects(
@@ -552,7 +552,7 @@ describe('Ask CAS semantics preservation', { timeout: 60_000 }, () => {
     }
   })
 
-  it('CAS checks live conversation stateChangeSeq atomically: advances supersede, unmatched client seq on unwatermarked ask returns 409, concurrent answerAsk settles once', { timeout: 60_000 }, async () => {
+  it('CAS checks live conversation stateChangeSeq atomically: advances supersede, unmatched client seq on unwatermarked ask returns 409, concurrent answerAsk settles once', async () => {
     const ctx = await openService()
     try {
       const makeConv = (stateChangeSeq: number) => ({
@@ -625,7 +625,7 @@ describe('Ask CAS semantics preservation', { timeout: 60_000 }, () => {
     }
   })
 
-  it('corrupted AskRow specJson in mirror fails explicitly with store_data_corrupted instead of raw SyntaxError/TypeError', { timeout: 60_000 }, async () => {
+  it('corrupted AskRow specJson in mirror fails explicitly with store_data_corrupted instead of raw SyntaxError/TypeError', async () => {
     const ctx = await openService()
     try {
       const asksMap = (ctx.store as unknown as { askRepo: { asks: Map<string, { id: string; conversationId: number; specJson: string; status: string; createdAt: number }> } }).askRepo.asks
@@ -668,7 +668,7 @@ describe('Ask CAS semantics preservation', { timeout: 60_000 }, () => {
     }
   })
 
-  it('choice, model, defaultValue, and hint fields persist, validate strictly, and clean up', { timeout: 60_000 }, async () => {
+  it('choice, model, defaultValue, and hint fields persist, validate strictly, and clean up', async () => {
     const ctx = await openService()
     try {
       const pChoice = ctx.service.createAsk({
@@ -816,7 +816,7 @@ describe('Ask CAS semantics preservation', { timeout: 60_000 }, () => {
     }
   })
 
-  it('question kind, multi-choice string[], allowCustom, multiline/confirm labels, redaction on ask.resolved, and supersedeOrphanedByOwner', { timeout: 60_000 }, async () => {
+  it('question kind, multi-choice string[], allowCustom, multiline/confirm labels, redaction on ask.resolved, and supersedeOrphanedByOwner', async () => {
     const ctx = await openService()
     try {
       const serviceWithRedact = new AskService({
@@ -1003,7 +1003,7 @@ describe('Ask CAS semantics preservation', { timeout: 60_000 }, () => {
     }
   })
 
-  it('A6: createAsk redacts all spec fields before spec_json/ask.upsert, rejects secret spec.id, and redacts validation errors', { timeout: 60_000 }, async () => {
+  it('A6: createAsk redacts all spec fields before spec_json/ask.upsert, rejects secret spec.id, and redacts validation errors', async () => {
     const dir = join(rootDir, 'spec-redact')
     const { SecretStash } = await import('../src/services/index.js')
     const stash = new SecretStash()

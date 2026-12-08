@@ -10,7 +10,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { ensureHappyDom, flushMacrotask, typeIntoControl } from './helpers/dom-harness.js'
 
 ensureHappyDom()
@@ -105,7 +105,7 @@ function spyOpenTarget(store: import('../src/lib/helmx-store.js').HelmxExternalS
   }
 }
 
-test('PluginCenter SSR：渲染搜索框、统计徽章与卡片网格', { timeout: 60_000 }, async () => {
+test('PluginCenter SSR：渲染搜索框、统计徽章与卡片网格', async () => {
   const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
   const store = makeTestStore({
     plugins: mockPlugins,
@@ -140,7 +140,7 @@ test('PluginCenter SSR：渲染搜索框、统计徽章与卡片网格', { timeo
   assert.match(html, /data-plugin-id="tools:calculator"/)
 })
 
-test('PluginCenter SSR：存在 failed 故障态插件时顶栏统计追加异常计数且卡片标记 is-failed', { timeout: 60_000 }, async () => {
+test('PluginCenter SSR：存在 failed 故障态插件时顶栏统计追加异常计数且卡片标记 is-failed', async () => {
   const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
   const store = makeTestStore({
     plugins: mockPluginsWithFailure,
@@ -163,7 +163,7 @@ test('PluginCenter SSR：存在 failed 故障态插件时顶栏统计追加异�
 // 3. DOM 交互测试：分类过滤、搜索过滤、卡片点击打开抽屉与关闭抽屉
 // ---------------------------------------------------------------------------
 
-test('PluginCenter DOM 交互：搜索过滤实时联动', { timeout: 60_000 }, async () => {
+test('PluginCenter DOM 交互：搜索过滤实时联动', async () => {
   const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -207,7 +207,7 @@ test('PluginCenter DOM 交互：搜索过滤实时联动', { timeout: 60_000 }, 
   host.remove()
 })
 
-test('PluginCenter DOM 交互：渲染「全部 / 应用视图 / 已启用 / 已停用」筛选药丸并支持切换过滤', { timeout: 60_000 }, async () => {
+test('PluginCenter DOM 交互：渲染「全部 / 应用视图 / 已启用 / 已停用」筛选药丸并支持切换过滤', async () => {
   const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -275,7 +275,7 @@ test('PluginCenter DOM 交互：渲染「全部 / 应用视图 / 已启用 / 已
 // 4. DOM 交互测试：抽屉展开与关闭联动
 // ---------------------------------------------------------------------------
 
-test('PluginCenter DOM 交互：抽屉根据 primaryTarget.pluginId 展开，关闭时调用 openTarget({ kind: "plugins" })', { timeout: 60_000 }, async () => {
+test('PluginCenter DOM 交互：抽屉根据 primaryTarget.pluginId 展开，关闭时调用 openTarget({ kind: "plugins" })', async () => {
   const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -320,7 +320,7 @@ test('PluginCenter DOM 交互：抽屉根据 primaryTarget.pluginId 展开，关
 // 5. 全局导航收敛（CommandPaletteModal）
 // ---------------------------------------------------------------------------
 
-test('全局入口收敛：CommandPaletteModal 点击「打开插件中心」导航至 plugins 并关闭面板', { timeout: 60_000 }, async () => {
+test('全局入口收敛：CommandPaletteModal 点击「打开插件中心」导航至 plugins 并关闭面板', async () => {
   const opened: unknown[] = []
   let closed = false
   const host = document.createElement('div')
@@ -350,7 +350,7 @@ test('全局入口收敛：CommandPaletteModal 点击「打开插件中心」导
   }
 })
 
-test('PluginCenter SSR：zh-CN locale 渲染中文标题、筛选标签与空状态文案', { timeout: 60_000 }, async () => {
+test('PluginCenter SSR：zh-CN locale 渲染中文标题、筛选标签与空状态文案', async () => {
   const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
   const store = makeTestStore({
     locale: 'zh-CN',
@@ -443,7 +443,7 @@ const mockCoreSkills: import('@helmx/protocol').SkillSummary[] = [
   },
 ]
 
-test('PluginCenter Core 页签：消费 useCatalogActions/useSkills 分组聚合 core:* 能力与受管技能并支持筛选搜索', { timeout: 60_000 }, async () => {
+test('PluginCenter Core 页签：消费 useCatalogActions/useSkills 分组聚合 core:* 能力与受管技能并支持筛选搜索', async () => {
   const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -519,7 +519,7 @@ test('PluginCenter Core 页签：消费 useCatalogActions/useSkills 分组聚合
   }
 })
 
-test('PluginCenter Core 只读抽屉：Action 详情双向选中、受管技能跳转到技能中心、zh-CN 零 Emoji', { timeout: 60_000 }, async () => {
+test('PluginCenter Core 只读抽屉：Action 详情双向选中、受管技能跳转到技能中心、zh-CN 零 Emoji', async () => {
   const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -565,7 +565,7 @@ test('PluginCenter Core 只读抽屉：Action 详情双向选中、受管技能�
   }
 })
 
-test('PluginDetailDrawer：展示插件受管技能并支持一键跳转到技能中心', { timeout: 60_000 }, async () => {
+test('PluginDetailDrawer：展示插件受管技能并支持一键跳转到技能中心', async () => {
   const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -598,7 +598,7 @@ test('PluginDetailDrawer：展示插件受管技能并支持一键跳转到技�
   }
 })
 
-test('PluginCenter: 顶栏页签切换（Plugins <-> Core）、动作点击选中/收起与缺失动作诊断', { timeout: 60_000 }, async () => {
+test('PluginCenter: 顶栏页签切换（Plugins <-> Core）、动作点击选中/收起与缺失动作诊断', async () => {
   const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -672,7 +672,7 @@ test('PluginCenter: 顶栏页签切换（Plugins <-> Core）、动作点击选�
   }
 })
 
-test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：Core 与普通插件抽屉跳转受管技能仅替换 rightTarget 且 Hash 往返一致', { timeout: 60_000 }, async () => {
+test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：Core 与普通插件抽屉跳转受管技能仅替换 rightTarget 且 Hash 往返一致', async () => {
   const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
   const host = document.createElement('div')
   document.body.appendChild(host)

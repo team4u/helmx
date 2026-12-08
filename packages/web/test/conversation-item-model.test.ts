@@ -4,7 +4,7 @@
  * 批量勾选口径与 ARIA 文案——两处视图只负责布局，语义只在这里定义一次。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { ConversationSummary } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
@@ -56,7 +56,7 @@ function descendantOf(card: OverviewCard, conversationId: number): OverviewDesce
   return descendant
 }
 
-test('conversationItemTitle / conversationRemoteNodeId: untitled conversations fall back to the localized #id copy and only remote nodes surface', { timeout: 60_000 }, () => {
+test('conversationItemTitle / conversationRemoteNodeId: untitled conversations fall back to the localized #id copy and only remote nodes surface', () => {
   assert.equal(conversationItemTitle({ id: 7, title: '' }, enT), 'Conversation #7')
   assert.equal(conversationItemTitle({ id: 7, title: '' }, zhT), '会话 #7')
   assert.equal(conversationItemTitle({ id: 7, title: '重构计划' }, enT), '重构计划', 'a real title is never overwritten')
@@ -65,7 +65,7 @@ test('conversationItemTitle / conversationRemoteNodeId: untitled conversations f
   assert.equal(conversationRemoteNodeId({}), null)
 })
 
-test('batchToggleLabel / batchModeToggleLabel: batch ARIA copy rides the message catalog in both locales', { timeout: 60_000 }, () => {
+test('batchToggleLabel / batchModeToggleLabel: batch ARIA copy rides the message catalog in both locales', () => {
   assert.equal(batchToggleLabel('Conversation #3', enT), 'Conversation #3 · Toggle selection for this conversation tree')
   assert.equal(batchToggleLabel('会话 #3', zhT), '会话 #3 · 切换选择此会话树')
   assert.equal(batchModeToggleLabel(false, enT), 'Manage conversations in bulk')
@@ -73,7 +73,7 @@ test('batchToggleLabel / batchModeToggleLabel: batch ARIA copy rides the message
   assert.equal(batchModeToggleLabel(true, zhT), '退出批量管理')
 })
 
-test('buildConversationTreeItemModel: identity, representative error, remote node, timing anchors and selection verdict derive once for both views', { timeout: 60_000 }, () => {
+test('buildConversationTreeItemModel: identity, representative error, remote node, timing anchors and selection verdict derive once for both views', () => {
   const waitingCard = buildCard(
     [
       conv({ id: 1, title: '', nodeId: 'remote-1', createdAt: 9000, updatedAt: 9000 }),
@@ -129,7 +129,7 @@ test('buildConversationTreeItemModel: identity, representative error, remote nod
   assert.equal(descendantRun.status.hasLight, false, 'the idle root itself stays dark; the descendant chip carries the light')
 })
 
-test('buildConversationTreeItemModel: bulk selection follows the bulk-selectable verdict and the status light honours viewed unread roots', { timeout: 60_000 }, () => {
+test('buildConversationTreeItemModel: bulk selection follows the bulk-selectable verdict and the status light honours viewed unread roots', () => {
   const card = buildCard(
     [
       conv({ id: 4, title: '未读完成', status: 'done', unread: true, createdAt: 9000, updatedAt: 9000 }),
@@ -161,7 +161,7 @@ test('buildConversationTreeItemModel: bulk selection follows the bulk-selectable
   assert.equal(settledManaged.selectable, true, 'a settled automated root re-enters bulk selection (deletable)')
 })
 
-test('buildConversationDescendantModel: title fallback, stopwatch anchor kinds, subtree aggregate light and background ring match the chip / sub-row contract', { timeout: 60_000 }, () => {
+test('buildConversationDescendantModel: title fallback, stopwatch anchor kinds, subtree aggregate light and background ring match the chip / sub-row contract', () => {
   const card = buildCard(
     [
       conv({ id: 1, title: '父任务', createdAt: 9000, updatedAt: 9000 }),

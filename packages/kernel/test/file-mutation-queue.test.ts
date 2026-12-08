@@ -17,7 +17,7 @@
  * serialized by this queue; no cross-Hub distributed locks (single-node single-Hub deployment model).
  */
 
-import { test, describe, before, after } from 'node:test'
+import { test, describe, beforeAll, afterAll } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises'
@@ -42,13 +42,13 @@ import { fileMutationQueueSize } from '@helmx/envfabric/testing'
 
 let rootDir: string
 
-before(async () => {
+beforeAll(async () => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-file-queue-'))
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   rmSync(rootDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // Test fixtures
@@ -180,8 +180,8 @@ function makeApi(cwd: string, conversationId = 1) {
 // 1. Core semantics: same-file serialization / self-heal / cancellation / cross-file parallelism
 // ---------------------------------------------------------------------------
 
-describe('envWithFileMutationQueue core semantics', { timeout: 60_000 }, () => {
-  test('serializes read-modify-write on the same file without lost updates (8 concurrent +1)', { timeout: 60_000 }, async () => {
+describe('envWithFileMutationQueue core semantics', () => {
+  test('serializes read-modify-write on the same file without lost updates (8 concurrent +1)', async () => {
     const dir = join(rootDir, 'serial')
     mkdirSync(dir, { recursive: true })
     const file = join(dir, 'counter.txt')
@@ -206,7 +206,7 @@ describe('envWithFileMutationQueue core semantics', { timeout: 60_000 }, () => {
     assert.equal(fileMutationQueueSize(), 0, 'queue empties once settled')
   })
 
-  test('executes operations on distinct files in parallel without waiting', { timeout: 60_000 }, async () => {
+  test('executes operations on distinct files in parallel without waiting', async () => {
     const dir = join(rootDir, 'parallel')
     mkdirSync(dir, { recursive: true })
     const env = new NodeExecutionEnv({ cwd: dir })
@@ -228,7 +228,7 @@ describe('envWithFileMutationQueue core semantics', { timeout: 60_000 }, () => {
     assert.ok(elapsed < 300, `three distinct files should run concurrently (elapsed ${elapsed}ms < 300ms)`)
   })
 
-  test('queue recovers after thrown error: subsequent task enqueues immediately', { timeout: 60_000 }, async () => {
+  test('queue recovers after thrown error: subsequent task enqueues immediately', async () => {
     const dir = join(rootDir, 'selfheal')
     mkdirSync(dir, { recursive: true })
     const file = join(dir, 'heal.txt')
@@ -255,7 +255,7 @@ describe('envWithFileMutationQueue core semantics', { timeout: 60_000 }, () => {
     assert.equal(fileMutationQueueSize(), 0)
   })
 
-  test('3-task abort chain: A holds lock, B aborts while queued and rejects immediately, C stays blocked until A releases', { timeout: 60_000 }, async () => {
+  test('3-task abort chain: A holds lock, B aborts while queued and rejects immediately, C stays blocked until A releases', async () => {
     const dir = join(rootDir, 'abort-chain')
     mkdirSync(dir, { recursive: true })
     const file = join(dir, 'chain.txt')
@@ -325,7 +325,7 @@ describe('envWithFileMutationQueue core semantics', { timeout: 60_000 }, () => {
     assert.equal(fileMutationQueueSize(), 0, 'queue empties once entire chain settles')
   })
 
-  test('abort inside active window delegates signal handling to fn (chain releases cleanly once fn returns)', { timeout: 60_000 }, async () => {
+  test('abort inside active window delegates signal handling to fn (chain releases cleanly once fn returns)', async () => {
     const dir = join(rootDir, 'abort-running')
     mkdirSync(dir, { recursive: true })
     const file = join(dir, 'running.txt')
@@ -359,8 +359,8 @@ describe('envWithFileMutationQueue core semantics', { timeout: 60_000 }, () => {
 // 2. Canonical keys: symlink aliases / new files
 // ---------------------------------------------------------------------------
 
-describe('canonical path keys', { timeout: 60_000 }, () => {
-  test('realpath symlink alias resolves to same lock key: paths pointing to same file stay mutually exclusive', { timeout: 60_000 }, async () => {
+describe('canonical path keys', () => {
+  test('realpath symlink alias resolves to same lock key: paths pointing to same file stay mutually exclusive', async () => {
     const dir = join(rootDir, 'symlink')
     mkdirSync(dir, { recursive: true })
     const real = join(dir, 'real.txt')
@@ -402,7 +402,7 @@ describe('canonical path keys', { timeout: 60_000 }, () => {
     assert.equal(readFileSync(real, 'utf8'), '2', 'symlink alias and real path must share one lock')
   })
 
-  test('new file stitches onto canonical parent directory: creation and subsequent edits share identical key', { timeout: 60_000 }, async () => {
+  test('new file stitches onto canonical parent directory: creation and subsequent edits share identical key', async () => {
     const dir = join(rootDir, 'newfile')
     mkdirSync(join(dir, 'sub'), { recursive: true })
     const file = join(dir, 'sub', 'fresh.txt')
@@ -433,7 +433,7 @@ describe('canonical path keys', { timeout: 60_000 }, () => {
     assert.equal(readFileSync(file, 'utf8'), 'v2')
   })
 
-  test('ENOTDIR (file segment along path) keeps identical key across entries without throwing in env entry', { timeout: 60_000 }, async () => {
+  test('ENOTDIR (file segment along path) keeps identical key across entries without throwing in env entry', async () => {
     const dir = join(rootDir, 'enotdir')
     mkdirSync(dir, { recursive: true })
     const file = join(dir, 'plain.txt')
@@ -480,8 +480,8 @@ describe('canonical path keys', { timeout: 60_000 }, () => {
 // 3. Cross-node and dual-entry key namespaces
 // ---------------------------------------------------------------------------
 
-describe('cross-node and dual-entry key namespaces', { timeout: 60_000 }, () => {
-  test('identical path syntax across local and remote envs produces distinct keys with zero blocking', { timeout: 60_000 }, async () => {
+describe('cross-node and dual-entry key namespaces', () => {
+  test('identical path syntax across local and remote envs produces distinct keys with zero blocking', async () => {
     const dir = join(rootDir, 'crossnode')
     mkdirSync(dir, { recursive: true })
     const path = '/workspace/shared.txt'
@@ -511,7 +511,7 @@ describe('cross-node and dual-entry key namespaces', { timeout: 60_000 }, () => 
     assert.ok(elapsed < 280, `local and remote must not block each other (elapsed ${elapsed}ms)`)
   })
 
-  test('localWithFileMutationQueue and NodeExecutionEnv share the same lock key prefix', { timeout: 60_000 }, async () => {
+  test('localWithFileMutationQueue and NodeExecutionEnv share the same lock key prefix', async () => {
     const dir = join(rootDir, 'dualentry')
     mkdirSync(dir, { recursive: true })
     const file = join(dir, 'dual.txt')
@@ -545,8 +545,8 @@ describe('cross-node and dual-entry key namespaces', { timeout: 60_000 }, () => 
 // 4. Kernel tool wiring: write/edit sharing queue with plugins
 // ---------------------------------------------------------------------------
 
-describe('kernel write/edit and queue', { timeout: 60_000 }, () => {
-  test('built-in edit tool concurrent replacements never drop updates (6 concurrent edits on same local file)', { timeout: 60_000 }, async () => {
+describe('kernel write/edit and queue', () => {
+  test('built-in edit tool concurrent replacements never drop updates (6 concurrent edits on same local file)', async () => {
     const dir = join(rootDir, 'edit-race')
     mkdirSync(dir, { recursive: true })
     const deps = await makeDeps(dir)
@@ -567,7 +567,7 @@ describe('kernel write/edit and queue', { timeout: 60_000 }, () => {
     }
   })
 
-  test('remote recording env: built-in edit and plugin-style envWithFileMutationQueue race on same file without losing updates', { timeout: 60_000 }, async () => {
+  test('remote recording env: built-in edit and plugin-style envWithFileMutationQueue race on same file without losing updates', async () => {
     const dir = join(rootDir, 'remote-race')
     mkdirSync(dir, { recursive: true })
     const target = '/workspace/journal.md'
@@ -617,8 +617,8 @@ describe('kernel write/edit and queue', { timeout: 60_000 }, () => {
 // 5. Error semantics and reentrancy diagnostics
 // ---------------------------------------------------------------------------
 
-describe('error semantics and reentrant nesting', { timeout: 60_000 }, () => {
-  test('canonical error classification: permission_denied etc. rethrows verbatim instead of falling back to not-found walk', { timeout: 60_000 }, async () => {
+describe('error semantics and reentrant nesting', () => {
+  test('canonical error classification: permission_denied etc. rethrows verbatim instead of falling back to not-found walk', async () => {
     // chmod 0o000 inside a root container cannot trigger real EACCES (root bypasses DAC), so verify
     // classification via a recording env returning a non-not_found error from canonicalPath.
     const files = new Map<string, string>()
@@ -639,14 +639,14 @@ describe('error semantics and reentrant nesting', { timeout: 60_000 }, () => {
     )
   })
 
-  test('localCanonical termination: walking missing chain terminates cleanly at existing root', { timeout: 60_000 }, async () => {
+  test('localCanonical termination: walking missing chain terminates cleanly at existing root', async () => {
     // Deep missing path walks upward level-by-level until reaching existing '/'.
     const deep = '/definitely-not-exist-a/b/c/d/e/f.txt'
     const result = await localWithFileMutationQueue(deep, async () => 'ok')
     assert.equal(result, 'ok', 'missing ancestor chain must walk upward and terminate cleanly')
   })
 
-  test('reentrant same key: nested queue on same key fails fast explicitly instead of deadlocking', { timeout: 60_000 }, async () => {
+  test('reentrant same key: nested queue on same key fails fast explicitly instead of deadlocking', async () => {
     const dir = join(rootDir, 'reentrant')
     mkdirSync(dir, { recursive: true })
     const file = join(dir, 'same.txt')
@@ -674,7 +674,7 @@ describe('error semantics and reentrant nesting', { timeout: 60_000 }, () => {
     assert.equal(fileMutationQueueSize(), 0)
   })
 
-  test('direct low-level writes inside lock allowed (no requeue); queuing different file in same chain allowed', { timeout: 60_000 }, async () => {
+  test('direct low-level writes inside lock allowed (no requeue); queuing different file in same chain allowed', async () => {
     const dir = join(rootDir, 'inner-direct')
     mkdirSync(dir, { recursive: true })
     const fileA = join(dir, 'a.txt')
@@ -704,7 +704,7 @@ describe('error semantics and reentrant nesting', { timeout: 60_000 }, () => {
     assert.equal(fileMutationQueueSize(), 0)
   })
 
-  test('different async chain nesting (outer returns early holding lock, inner queues): queues normally without false positive', { timeout: 60_000 }, async () => {
+  test('different async chain nesting (outer returns early holding lock, inner queues): queues normally without false positive', async () => {
     const dir = join(rootDir, 'cross-chain')
     mkdirSync(dir, { recursive: true })
     const file = join(dir, 'cc.txt')
@@ -728,7 +728,7 @@ describe('error semantics and reentrant nesting', { timeout: 60_000 }, () => {
     assert.equal(await inner, 'inner')
   })
 
-  test('unreadable lock path preserves underlying IO error rather than reporting false timeout or deleting lock', { timeout: 60_000 }, async () => {
+  test('unreadable lock path preserves underlying IO error rather than reporting false timeout or deleting lock', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'helmx-file-lock-error-'))
     const target = join(dir, 'config.json')
     const lock = `${target}.lock`
@@ -744,7 +744,7 @@ describe('error semantics and reentrant nesting', { timeout: 60_000 }, () => {
     }
   })
 
-  test('redirects lock when queued target symlink changes before lock acquisition and guards infinite redirect loops', { timeout: 60_000 }, async () => {
+  test('redirects lock when queued target symlink changes before lock acquisition and guards infinite redirect loops', async () => {
     const dir = join(rootDir, 'queue-redirect')
     mkdirSync(dir, { recursive: true })
     const fileA = join(dir, 'a.txt')

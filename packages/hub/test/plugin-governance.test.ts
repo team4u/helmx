@@ -14,7 +14,7 @@ import {
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import test from 'node:test'
+import { test } from 'vitest'
 import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { JsonConfigFile } from '@helmx/env-io'
 import { CredentialService } from '@helmx/platform'
@@ -97,7 +97,7 @@ async function rejectsCode(promise: Promise<unknown>, code: string, status?: num
 // 1. createHelmx 端到端故障隔离、自愈恢复与 builtin:triggers inUse（共享单次 createHelmx 启动）
 // ---------------------------------------------------------------------------
 
-test('createHelmx 外部插件混合故障隔离、reload/enable 自愈恢复与 builtin:triggers 占用预检', { timeout: 60_000 }, async (t) => {
+test('createHelmx 外部插件混合故障隔离、reload/enable 自愈恢复与 builtin:triggers 占用预检', async (t) => {
   const dataDir = join(useTempDir(t, 'helmx-gov-app-'), 'hub')
   const pluginsDir = join(dataDir, 'installed-plugins')
   mkdirSync(pluginsDir, { recursive: true })
@@ -213,9 +213,9 @@ export default { id: 'svc-fail', name: 'svc-fail', async definePlugin(ctx) {
 // 2. PluginHost 治理契约：内置严格失败、手动启用失败、inUse/liveTasks 门禁与状态语义
 // ---------------------------------------------------------------------------
 
-test('PluginHost 治理：内置注册严格抛错、手动启用失败透传、inUse/引用探针/liveTasks 门禁与三态语义', { timeout: 60_000 }, async (t) => {
+test('PluginHost 治理：内置注册严格抛错、手动启用失败透传、inUse/引用探针/liveTasks 门禁与三态语义', async (t) => {
   const fixture = makeHostFixture(useTempDir(t, 'helmx-gov-host-'))
-  t.after(() => fixture.close(), { timeout: 60_000 })
+  t.onTestFinished(() => fixture.close())
 
   // 1. 内置插件注册失败严格阻断（不降级 failed）
   await rejectsCode(
@@ -324,9 +324,9 @@ test('PluginHost 治理：内置注册严格抛错、手动启用失败透传、
 // 3. turn_settled 单插件异常隔离 vs before_turn 严格 fail-closed
 // ---------------------------------------------------------------------------
 
-test('Hook 隔离契约：turn_settled 隔离单插件抛错/坏返回并保留最新合法载荷，before_turn 严格 fail-closed，handled 正常短路', { timeout: 60_000 }, async (t) => {
+test('Hook 隔离契约：turn_settled 隔离单插件抛错/坏返回并保留最新合法载荷，before_turn 严格 fail-closed，handled 正常短路', async (t) => {
   const f1 = makeHostFixture(useTempDir(t, 'helmx-gov-hook1-'))
-  t.after(() => f1.close(), { timeout: 60_000 })
+  t.onTestFinished(() => f1.close())
 
   const seen: Array<{ outcome: string; error?: string }> = []
   await f1.host.register({ id: 'broken-settler', definePlugin: (ctx) => { ctx.hook.onTurnSettled(() => { throw new Error('boom in settler') }, { priority: 10 }) } })
@@ -350,7 +350,7 @@ test('Hook 隔离契约：turn_settled 隔离单插件抛错/坏返回并保留�
 
   // handled 短路与非法初始载荷直接报错
   const f2 = makeHostFixture(useTempDir(t, 'helmx-gov-hook2-'))
-  t.after(() => f2.close(), { timeout: 60_000 })
+  t.onTestFinished(() => f2.close())
   let downstreamRan = false
   await f2.host.register({ id: 'handled:settle', definePlugin: (ctx) => { ctx.hook.onTurnSettled(() => ({ action: 'handled', result: { settled: true } }), { priority: 10 }) } })
   await f2.host.register({ id: 'after:settle', definePlugin: (ctx) => { ctx.hook.onTurnSettled(() => { downstreamRan = true; return { action: 'continue' } }) } })
@@ -369,7 +369,7 @@ test('Hook 隔离契约：turn_settled 隔离单插件抛错/坏返回并保留�
 // 4. 插件配置分层溯源、不固化 default、null 重置与 required 校验
 // ---------------------------------------------------------------------------
 
-test('插件配置分层：磁盘不固化 default、sources 三态溯源、null 重置删除磁盘与机密桶、required 与未知字段校验', { timeout: 60_000 }, async (t) => {
+test('插件配置分层：磁盘不固化 default、sources 三态溯源、null 重置删除磁盘与机密桶、required 与未知字段校验', async (t) => {
   const dataDir = useTempDir(t, 'helmx-gov-cfg-')
   const credentialsDir = join(dataDir, 'cred')
   mkdirSync(credentialsDir, { recursive: true })
@@ -386,10 +386,10 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
     docs: new MemoryDocStore(),
     config: store,
   })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await host.dispose()
     await base.close()
-  }, { timeout: 60_000 })
+  })
 
   await host.register({
     id: 'ext:cfg',
@@ -436,7 +436,7 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
   await rejectsCode(store.set('ext:req', { token: 42 }, reqSchema), 'validation_error', 400)
 })
 
-test('createHelmx 全部 21 个内置插件的只读契约投影完整暴露 presentationMetaSchema', { timeout: 60_000 }, async (t) => {
+test('createHelmx 全部 21 个内置插件的只读契约投影完整暴露 presentationMetaSchema', async (t) => {
   const dataDir = useTempDir(t, 'helmx-hub-manifests-')
   const { app, kernel } = await createHubTestApp({ dataDir, cwd: dataDir })
   try {

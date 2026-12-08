@@ -6,7 +6,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, beforeEach, afterEach, test } from 'node:test'
+import { describe, beforeEach, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -83,7 +83,7 @@ describe("context-divider", () => {
     return Array.from(host.querySelectorAll<HTMLButtonElement>('.context-divider-summary button.helmx-timeline-row-body'))
   }
 
-  test('pi.compaction：摘要可展开/收起；无摘要不渲染展开按钮', { timeout: 60_000 }, async () => {
+  test('pi.compaction：摘要可展开/收起；无摘要不渲染展开按钮', async () => {
     const host = await renderTimeline([
       entry('1', 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'text', text: '旧上下文' }] }] }),
       entry('2', 'pi.compaction', { model: [{ role: 'user', content: '本阶段完成了三件事：甲、乙、丙。' }] }),
@@ -101,7 +101,7 @@ describe("context-divider", () => {
     assert.ok(!(host.textContent ?? '').includes('本阶段完成了三件事'))
   })
 
-  test('pi.reset：交接摘要展开行为保持', { timeout: 60_000 }, async () => {
+  test('pi.reset：交接摘要展开行为保持', async () => {
     const host = await renderTimeline([
       entry('1', 'pi.reset', { data: { handoff: 'Handoff summary正文' } }),
     ])
@@ -115,7 +115,7 @@ describe("context-divider", () => {
     assert.match(host.textContent ?? '', /Context reset/)
   })
 
-  test('pi.compaction 与 pi.reset：展开摘要使用宿主 MarkdownView（.context-divider-expanded .msg-ai-body）而非裸 pre/code', { timeout: 60_000 }, async () => {
+  test('pi.compaction 与 pi.reset：展开摘要使用宿主 MarkdownView（.context-divider-expanded .msg-ai-body）而非裸 pre/code', async () => {
     const host = await renderTimeline([
       entry('1', 'pi.compaction', { model: [{ role: 'user', content: '## 阶段总结\n\n- **完成项** 与 `code`' }] }),
       entry('2', 'pi.reset', { data: { handoff: '### 交接计划\n\n1. 验证 **回归**' } }),

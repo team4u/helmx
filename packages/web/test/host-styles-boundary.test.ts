@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import ts from 'typescript'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -51,7 +51,7 @@ const PLUGIN_PRIVATE_CLASS_PREFIXES = [
   'plan-', // builtin:plan
 ] as const
 
-test('样式边界：宿主与 @helmx/ui 分片零插件私有类名选择器（消除点名插件类名的 CSS 补丁）', { timeout: 60_000 }, () => {
+test('样式边界：宿主与 @helmx/ui 分片零插件私有类名选择器（消除点名插件类名的 CSS 补丁）', () => {
   const repoPackagesDir = join(__dirname, '../..')
   const shards = [...listCssFiles(UI_SRC_DIR), ...listCssFiles(STYLES_DIR)].map((file) => ({
     name: file.slice(repoPackagesDir.length + 1),
@@ -296,7 +296,7 @@ function collectSdkClassTokens(): TokenCollector {
   return collector
 }
 
-test('样式边界：@helmx/plugin-client 字面 className 词元 ⊆ (@helmx/ui ∪ 宿主 CSS 类名集) ∪ 显式语义类登记（R3②）', { timeout: 60_000 }, () => {
+test('样式边界：@helmx/plugin-client 字面 className 词元 ⊆ (@helmx/ui ∪ 宿主 CSS 类名集) ∪ 显式语义类登记（R3②）', () => {
   const definedClasses = new Set<string>()
   for (const file of [...listCssFiles(UI_SRC_DIR), ...listCssFiles(STYLES_DIR)]) {
     const css = readFileSync(file, 'utf8')
@@ -379,7 +379,7 @@ function extractCssVarRefs(text: string): Array<{ name: string; line: number }> 
   return refs
 }
 
-test('样式边界：@helmx/ui、Web 宿主、SDK 与内置插件客户端内全部 var(--token) 必须已定义或登记为运行时注入属性', { timeout: 60_000 }, () => {
+test('样式边界：@helmx/ui、Web 宿主、SDK 与内置插件客户端内全部 var(--token) 必须已定义或登记为运行时注入属性', () => {
   const repoPackagesDir = join(__dirname, '../..')
   const webSrcDir = join(__dirname, '../src')
   const pluginsSrcDir = join(__dirname, '../../plugins/src')

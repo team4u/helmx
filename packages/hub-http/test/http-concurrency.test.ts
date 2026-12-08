@@ -12,7 +12,7 @@
  *   race window between entry validation and write without leaving orphan artifacts/<deletedId>/ dirs).
  */
 import assert from 'node:assert/strict'
-import { test, before, after } from 'node:test'
+import { test, beforeAll, afterAll } from 'vitest'
 import { join } from 'node:path'
 import { stat, writeFile } from 'node:fs/promises'
 import {
@@ -34,21 +34,21 @@ import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 let dataDir: string
 let host: PluginHost
 
-before(async () => {
+beforeAll(async () => {
   dataDir = await makeTempDir('helmx-http-conc-')
   host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: hostBackendStub(), docs: new MemoryDocStore() })
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await host.dispose().catch(() => undefined)
   await cleanupDir(dataDir)
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // 1. Plugin dynamic route dispatch guard
 // ---------------------------------------------------------------------------
 
-test('plugin route handler execution counts as liveTasks: disabling mid-flight returns 409 plugin_has_live_tasks', { timeout: 60_000 }, async () => {
+test('plugin route handler execution counts as liveTasks: disabling mid-flight returns 409 plugin_has_live_tasks', async () => {
   let releaseHandler: (() => void) | undefined
   await host.register(
     {
@@ -95,7 +95,7 @@ test('plugin route handler execution counts as liveTasks: disabling mid-flight r
   assert.equal(body.error?.code, 'route_not_found')
 })
 
-test('pre-dispatch summary re-check: rejects 409 when listRoutes snapshot includes a disabled plugin', { timeout: 60_000 }, async () => {
+test('pre-dispatch summary re-check: rejects 409 when listRoutes snapshot includes a disabled plugin', async () => {
   // Simulates race between listRoutes snapshot and plugin's current state: manifest still returns route
   // (stale enabled snapshot), while summary now reports disabled -> dispatch must reject 409 plugin_disabled
   // without entering handler.
@@ -133,7 +133,7 @@ test('pre-dispatch summary re-check: rejects 409 when listRoutes snapshot includ
   assert.equal(handlerCalled, false, 'handler must not execute mid-teardown')
 })
 
-test('lightweight test host omitting get/withTask preserves dispatch behavior (optional port)', { timeout: 60_000 }, async () => {
+test('lightweight test host omitting get/withTask preserves dispatch behavior (optional port)', async () => {
   const kernel = {
     plugins: {
       listRoutes: () => [
@@ -199,7 +199,7 @@ function forwardKernel(over: ForwardFixture): CoreRoutesTarget {
 
 const FORWARD_EVENTS_PATH = '/api/nodes/forward/fwd-11111111-2222-3333-4444-555555555555/events'
 
-test('monitor stream entry aborted preflight: skips stream and lease if client disconnected during auth', { timeout: 60_000 }, async () => {
+test('monitor stream entry aborted preflight: skips stream and lease if client disconnected during auth', async () => {
   const over: ForwardFixture = { sessions: new Map(), events: [], lease: { acquisitions: 0, releases: 0 } }
   const kernel = forwardKernel(over)
   // Simulates res close aborting signal during await on hub auth (AbortSignal.abort() is pre-aborted).
@@ -214,7 +214,7 @@ test('monitor stream entry aborted preflight: skips stream and lease if client d
   assert.equal(over.lease.releases, 0)
 })
 
-test('monitor stream abort releases lease once; late listener callbacks do not double-release', { timeout: 60_000 }, async () => {
+test('monitor stream abort releases lease once; late listener callbacks do not double-release', async () => {
   const over: ForwardFixture = { sessions: new Map(), events: [], lease: { acquisitions: 0, releases: 0 } }
   const kernel = forwardKernel(over)
   const controller = new AbortController()
@@ -240,7 +240,7 @@ test('monitor stream abort releases lease once; late listener callbacks do not d
   assert.equal(over.lease.releases, 1, 'finish idempotency: late callback must not double-release')
 })
 
-test('monitor stream explicit client cancel also releases lease idempotently', { timeout: 60_000 }, async () => {
+test('monitor stream explicit client cancel also releases lease idempotently', async () => {
   const over: ForwardFixture = { sessions: new Map(), events: [], lease: { acquisitions: 0, releases: 0 } }
   const kernel = forwardKernel(over)
   const controller = new AbortController()
@@ -261,7 +261,7 @@ test('monitor stream explicit client cancel also releases lease idempotently', {
 // 3. Profile deletion TOCTOU: service layer re-checks bindings first
 // ---------------------------------------------------------------------------
 
-test('ProfileService.delete service re-check: returns 409 and preserves directory when isProfileInUse is true', { timeout: 60_000 }, async () => {
+test('ProfileService.delete service re-check: returns 409 and preserves directory when isProfileInUse is true', async () => {
   const dir = await makeTempDir('helmx-profile-del-')
   try {
     const profiles = new ProfileService(dir)
@@ -280,7 +280,7 @@ test('ProfileService.delete service re-check: returns 409 and preserves director
   }
 })
 
-test('DELETE /api/profiles/:id TOCTOU: concurrent binding after fast path is caught by service re-check', { timeout: 60_000 }, async () => {
+test('DELETE /api/profiles/:id TOCTOU: concurrent binding after fast path is caught by service re-check', async () => {
   const dir = await makeTempDir('helmx-profile-tou-')
   try {
     const profiles = new ProfileService(dir)
@@ -315,7 +315,7 @@ test('DELETE /api/profiles/:id TOCTOU: concurrent binding after fast path is cau
 // 4. Artifact upload TOCTOU: re-check conversation existence before writeUploaded
 // ---------------------------------------------------------------------------
 
-test('writeUploaded service re-check: returns 404 without orphan dir when conversation is missing', { timeout: 60_000 }, async () => {
+test('writeUploaded service re-check: returns 404 without orphan dir when conversation is missing', async () => {
   const dir = await makeTempDir('helmx-artifact-del-')
   try {
     const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository())
@@ -345,7 +345,7 @@ test('writeUploaded service re-check: returns 404 without orphan dir when conver
   }
 })
 
-test('POST /api/conversations/:id/artifacts TOCTOU: conversation deleted after entry check is rejected 404 pre-write', { timeout: 60_000 }, async () => {
+test('POST /api/conversations/:id/artifacts TOCTOU: conversation deleted after entry check is rejected 404 pre-write', async () => {
   const dir = await makeTempDir('helmx-artifact-tou-')
   try {
     const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository())

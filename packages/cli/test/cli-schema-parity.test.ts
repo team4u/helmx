@@ -2,7 +2,7 @@
  * Automated `@helmx/protocol` `REQUEST_SCHEMAS` <-> `@helmx/cli` `coreCommands()` bidirectional parity guard
  * and profile/plugin flag parity tests.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -342,7 +342,7 @@ const NON_CORE_CLI_SCHEMAS: Readonly<Record<string, string>> = {
   actionInvoke: 'Dispatched via dynamic plugin action CLI commands (POST /api/actions/:pluginId/:actionId), not static coreCommands().',
 }
 
-test('REQUEST_SCHEMAS <-> coreCommands() parity guard: bidirectional coverage with zero stale mappings or exemptions', { timeout: 60_000 }, () => {
+test('REQUEST_SCHEMAS <-> coreCommands() parity guard: bidirectional coverage with zero stale mappings or exemptions', () => {
   const errors = collectSchemaCliParityErrors(
     REQUEST_SCHEMAS,
     coreCommands(),
@@ -352,7 +352,7 @@ test('REQUEST_SCHEMAS <-> coreCommands() parity guard: bidirectional coverage wi
   assert.deepEqual(errors, [], `Schema <-> CLI contract parity drift detected:\n${errors.join('\n')}`)
 })
 
-test('REQUEST_SCHEMAS <-> coreCommands() parity guard self-test: catches both undocumented fields and stale exemptions/schemas', { timeout: 60_000 }, () => {
+test('REQUEST_SCHEMAS <-> coreCommands() parity guard self-test: catches both undocumented fields and stale exemptions/schemas', () => {
   const sampleCmds: CommandSpec[] = [
     {
       path: ['demo', 'run'],
@@ -444,7 +444,7 @@ test('REQUEST_SCHEMAS <-> coreCommands() parity guard self-test: catches both un
   )
 })
 
-test('coerceTags invalid JSON, profiles --system-file cwd resolution, and extra positional guards fail explicitly', { timeout: 60_000 }, async (t) => {
+test('coerceTags invalid JSON, profiles --system-file cwd resolution, and extra positional guards fail explicitly', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-extra-')
   const workDir = useTempDir(t, 'helmx-cli-cwd-')
   await fsp.mkdir(path.join(workDir, 'prompts'), { recursive: true })
@@ -509,7 +509,7 @@ test('coerceTags invalid JSON, profiles --system-file cwd resolution, and extra 
   assert.equal(hub.recorded.hits.length, hitsBefore)
 })
 
-test('profiles create/update --tags: accepts CSV and JSON arrays, preserves fields on GET-merge PUT, and rejects malformed JSON client-side', { timeout: 60_000 }, async (t) => {
+test('profiles create/update --tags: accepts CSV and JSON arrays, preserves fields on GET-merge PUT, and rejects malformed JSON client-side', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-profile-tags-')
   const hub = await startMockHub(
     {
@@ -559,7 +559,7 @@ test('profiles create/update --tags: accepts CSV and JSON arrays, preserves fiel
   assert.equal(hub.recorded.hits.length, hitsBeforeBad, 'invalid --tags must reject before contacting Hub')
 })
 
-test('plugins enable & plugins config optional --input parity', { timeout: 60_000 }, async (t) => {
+test('plugins enable & plugins config optional --input parity', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-plugin-enable-')
   const hub = await startMockHub(
     {
@@ -587,7 +587,7 @@ test('plugins enable & plugins config optional --input parity', { timeout: 60_00
   assert.equal(hub.recorded.hits[1]?.method, 'GET')
 })
 
-test('conversations runtime-model CLI: forwards set/clear payloads, supports --current, and rejects conflicting/missing flags client-side', { timeout: 60_000 }, async (t) => {
+test('conversations runtime-model CLI: forwards set/clear payloads, supports --current, and rejects conflicting/missing flags client-side', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-runtime-model-')
   const hub = await startMockHub(
     {
@@ -631,7 +631,7 @@ test('conversations runtime-model CLI: forwards set/clear payloads, supports --c
   assert.equal(hub.recorded.hits.length, hitsBeforeBad)
 })
 
-test('file-backed flags (--system-file, --skill-md-file, --references-file) share one failure code set and resolve ~ against the env', { timeout: 60_000 }, async (t) => {
+test('file-backed flags (--system-file, --skill-md-file, --references-file) share one failure code set and resolve ~ against the env', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-file-flags-')
   const workDir = useTempDir(t, 'helmx-cli-file-flags-cwd-')
   await fsp.mkdir(path.join(workDir, 'prompts'), { recursive: true })

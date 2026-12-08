@@ -6,10 +6,8 @@
  * 字节偏移保持，供扫描器实现重构时回归。
  */
 import { strict as assert } from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import { extractMeta, hasMetaDeclaration, WorkflowMetaError } from '../src/workflow/dsl/index.js'
-
-const timeout = { timeout: 60_000 } as const
 
 function metaErrorOf(script: string): WorkflowMetaError {
   try {
@@ -22,7 +20,7 @@ function metaErrorOf(script: string): WorkflowMetaError {
 }
 
 describe('meta object literal scanner', () => {
-  it('braces inside line / block comments are ignored and the literal closes at the matching brace', timeout, () => {
+  it('braces inside line / block comments are ignored and the literal closes at the matching brace', () => {
     const script = [
       'export const meta = {',
       '  // } { unbalanced braces in a line comment',
@@ -38,45 +36,45 @@ describe('meta object literal scanner', () => {
     assert.match(body, /\nreturn meta\.name$/)
   })
 
-  it('regex literal: escaped slash and `}` / `/` inside a character class do not close the literal', timeout, () => {
+  it('regex literal: escaped slash and `}` / `/` inside a character class do not close the literal', () => {
     const script = String.raw`export const meta = { name: "n", description: "d", pattern: /a\/[/}]/g, flags: "x" }`
     const { meta } = extractMeta(script)
     assert.equal(meta.name, 'n')
     assert.equal(meta.description, 'd')
   })
 
-  it('division after an operand is not mistaken for the start of a regex literal', timeout, () => {
+  it('division after an operand is not mistaken for the start of a regex literal', () => {
     const script = 'export const meta = { name: "n", description: "d", ratio: 4 / 2, half: 8 / 2 }'
     const { meta } = extractMeta(script)
     assert.equal(meta.name, 'n')
     assert.equal(meta.description, 'd')
   })
 
-  it('single-quoted strings: escapes are skipped as a unit and `}` inside them is inert', timeout, () => {
+  it('single-quoted strings: escapes are skipped as a unit and `}` inside them is inert', () => {
     const script = "export const meta = { name: 'it\\'s', description: 'a\\\\}b' }"
     const { meta } = extractMeta(script)
     assert.equal(meta.name, "it's")
     assert.equal(meta.description, "a\\}b")
   })
 
-  it('a single-quoted string unterminated before the newline ends at the newline (scan still closes; evaluation reports it)', timeout, () => {
+  it('a single-quoted string unterminated before the newline ends at the newline (scan still closes; evaluation reports it)', () => {
     const script = 'export const meta = { name: "n", description: "d", x: \'abc\n}'
     assert.match(metaErrorOf(script).message, /could not be evaluated/)
   })
 
-  it('template literal without interpolation is accepted; `${` (even with nested braces) is rejected as interpolation', timeout, () => {
+  it('template literal without interpolation is accepted; `${` (even with nested braces) is rejected as interpolation', () => {
     const plain = extractMeta('export const meta = { name: `plain`, description: "d" }')
     assert.equal(plain.meta.name, 'plain')
     const nested = 'export const meta = { name: `x${ { a: 1 } }y`, description: "d" }'
     assert.match(metaErrorOf(nested).message, /must not use template interpolation/)
   })
 
-  it('unterminated template / block comment leaves the literal never closed', timeout, () => {
+  it('unterminated template / block comment leaves the literal never closed', () => {
     assert.match(metaErrorOf('export const meta = { name: `n, description: "d" }').message, /never closed/)
     assert.match(metaErrorOf('export const meta = { name: "n", description: "d" /* }').message, /never closed/)
   })
 
-  it('a `meta` declaration quoted inside a doc comment is skipped; only a real declaration counts', timeout, () => {
+  it('a `meta` declaration quoted inside a doc comment is skipped; only a real declaration counts', () => {
     const docOnly = '/**\n * export const meta = { name: "doc", description: "x" }\n */\nreturn 1'
     assert.equal(hasMetaDeclaration(docOnly), false)
     assert.match(metaErrorOf(docOnly).message, /must begin with `export const meta/)
@@ -85,7 +83,7 @@ describe('meta object literal scanner', () => {
     assert.equal(extractMeta(script).meta.name, 'real')
   })
 
-  it('the vm body keeps every byte offset: only the `export` keyword is blanked', timeout, () => {
+  it('the vm body keeps every byte offset: only the `export` keyword is blanked', () => {
     const script = '// lead\nexport const meta = { name: "n", description: "d" }\nreturn meta.name'
     const { body } = extractMeta(script)
     assert.equal(body.length, script.length)

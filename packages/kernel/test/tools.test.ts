@@ -14,7 +14,7 @@ import {
 } from '@earendil-works/pi-ai/providers/faux'
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   ARTIFACT_READ_META_SCHEMA,
@@ -91,16 +91,16 @@ async function makeRealDeps(dir: string, stash = new SecretStash(), overrides: P
 
 let rootDir: string
 
-before(async () => {
+beforeAll(async () => {
   rootDir = await makeTempDir('helmx-tools-test-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(rootDir)
-}, { timeout: 60_000 })
+})
 
-describe('runShell real process behavior', { timeout: 60_000 }, () => {
-  it('succeeded and failed such as return exitCode;stdout/stderr by reach order concatenate', { timeout: 60_000 }, async () => {
+describe('runShell real process behavior', () => {
+  it('succeeded and failed such as return exitCode;stdout/stderr by reach order concatenate', async () => {
     const deps = await makeRealDeps(join(rootDir, 'rs1'))
     const ok = await runShell(deps, 'echo out; echo err >&2; echo tail')
     assert.equal(ok.ok, true)
@@ -114,7 +114,7 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
     assert.ok(fail.output.includes('oops'))
   })
 
-  it('run in abort kill process group:sentinel file forever do not appear, without waiting 120s timeout', { timeout: 60_000 }, async () => {
+  it('run in abort kill process group:sentinel file forever do not appear, without waiting 120s timeout', async () => {
     const deps = await makeRealDeps(join(rootDir, 'rs2'))
     const sentinel = join(rootDir, 'rs2', 'sentinel.txt')
     const controller = new AbortController()
@@ -134,7 +134,7 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
     assert.ok(!existsSyncSafe(sentinel), 'abort after shell must not store write sentinel')
   })
 
-  it('pre- first aborted  signal never spawn command', { timeout: 60_000 }, async () => {
+  it('pre- first aborted  signal never spawn command', async () => {
     const deps = await makeRealDeps(join(rootDir, 'rs3'))
     const sentinel = join(rootDir, 'rs3', 'pre.txt')
     const controller = new AbortController()
@@ -146,7 +146,7 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
     assert.ok(!existsSyncSafe(sentinel), 'pre- aborted must not spawn any command')
   })
 
-  it('timeoutMs validate: non- correct count / non- integer / Infinity / over cap all explicit reject', { timeout: 60_000 }, async () => {
+  it('timeoutMs validate: non- correct count / non- integer / Infinity / over cap all explicit reject', async () => {
     const deps = await makeRealDeps(join(rootDir, 'rs4'))
     for (const bad of [0, -5, 1.5, Number.POSITIVE_INFINITY, Number.NaN, 1_800_001]) {
       await assert.rejects(
@@ -159,7 +159,7 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
     assert.equal(maxCap.ok, true)
   })
 
-  it('timeout kill group and explicit mark note timeout', { timeout: 60_000 }, async () => {
+  it('timeout kill group and explicit mark note timeout', async () => {
     const deps = await makeRealDeps(join(rootDir, 'rs5'))
     const started = Date.now()
     const result = await runShell(deps, 'sleep 30', { timeoutMs: 200 })
@@ -168,7 +168,7 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
     assert.ok(Date.now() - started < 10_000)
   })
 
-  it('redaction: registered secret disappears from shell output', { timeout: 60_000 }, async () => {
+  it('redaction: registered secret disappears from shell output', async () => {
     const stash = new SecretStash()
     const secretValue = 'sk-super-secret-abcdef123456'
     stash.addRedaction(secretValue)
@@ -179,7 +179,7 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
     assert.ok(result.output.includes('[REDACTED]'), 'should replace with redaction marker')
   })
 
-  it('across chunk tear secret in all text aggregate after still by complete redaction', { timeout: 60_000 }, async () => {
+  it('across chunk tear secret in all text aggregate after still by complete redaction', async () => {
     const stash = new SecretStash()
     const secretValue = 'sk-cross-chunk-secret-ZZZZ9999'
     stash.addRedaction(secretValue)
@@ -193,7 +193,7 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
     assert.ok(result.output.includes('[REDACTED]'))
   })
 
-  it('multibyte UTF-8 character across chunk do not tear (without replace symbol)', { timeout: 60_000 }, async () => {
+  it('multibyte UTF-8 character across chunk do not tear (without replace symbol)', async () => {
     const deps = await makeRealDeps(join(rootDir, 'rs8'))
     // Chinese character 3 byte;dd bs=1 force one by one byte chunk,StringDecoder semantics under should complete restore.
     const result = await runShell(
@@ -205,7 +205,7 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
     assert.ok(!result.output.includes('\uFFFD'), 'must not appear UTF-8 replace symbol')
   })
 
-  it('output over maxOutputBytes explicit output_limit_exceeded, never truncate when succeeded', { timeout: 60_000 }, async () => {
+  it('output over maxOutputBytes explicit output_limit_exceeded, never truncate when succeeded', async () => {
     const deps = await makeRealDeps(join(rootDir, 'rs9'))
     const result = await runShell(deps, `head -c 200000 /dev/zero | tr '\\0' 'A'`, {
       maxOutputBytes: 100_000,
@@ -215,7 +215,7 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
     assert.ok(!result.output.includes('AAAA'), 'over limit after must not back visible truncate content smoke fill result')
   })
 
-  it('streaming pattern (onOutputChunk): aggregate pre- compute converge is STREAM_AGGREGATE_LIMIT_BYTES, one by one chunk still all push, over limit explicit output_limit_exceeded', { timeout: 60_000 }, async () => {
+  it('streaming pattern (onOutputChunk): aggregate pre- compute converge is STREAM_AGGREGATE_LIMIT_BYTES, one by one chunk still all push, over limit explicit output_limit_exceeded', async () => {
     const deps = await makeRealDeps(join(rootDir, 'rs-stream'))
     const chunks: Array<{ stream: 'stdout' | 'stderr'; text: string }> = []
     // explicit to out far greater than streaming pre- compute maxOutputBytes: streaming pattern under also must by
@@ -242,7 +242,7 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
     assert.equal(okResult.output, 'small-stream')
   })
 
-  it('buildToolEnv: populates host variables and HELMX_DATA_DIR from deps', { timeout: 60_000 }, () => {
+  it('buildToolEnv: populates host variables and HELMX_DATA_DIR from deps', () => {
     const deps: HelmxToolDeps = {
       envFabric: createEnvFabric({}).execution,
       dataDir: '/d',
@@ -261,7 +261,7 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
     assert.equal(env['HELMX_TOKEN'], undefined)
   })
 
-  it('buildToolEnv: strips inherited HELMX_TOKEN without provider and injects managed token with provider', { timeout: 60_000 }, () => {
+  it('buildToolEnv: strips inherited HELMX_TOKEN without provider and injects managed token with provider', () => {
     const base: HelmxToolDeps = {
       envFabric: createEnvFabric({}).execution,
       dataDir: '/d',
@@ -276,7 +276,7 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
     assert.equal(noProvider['HELMX_TOKEN'], undefined)
   })
 
-  it('runShell: child process hold managed HELMX_TOKEN and output redaction inside outside token; without provider when child process without HELMX_TOKEN', { timeout: 60_000 }, async () => {
+  it('runShell: child process hold managed HELMX_TOKEN and output redaction inside outside token; without provider when child process without HELMX_TOKEN', async () => {
     // has provider: child process visible managed token(honest boundary: can message code solid has permission), but output redaction
     const authority = new ProcessTokenAuthority(join(rootDir, 'rs10'))
     const managed = authority.createProcessToken()
@@ -336,8 +336,8 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
   })
 })
 
-describe('runGate gate real execute', { timeout: 60_000 }, () => {
-  it('through out underlying result:exitCode/timedOut such as (succeeded 0, failed non- 0)', { timeout: 60_000 }, async () => {
+describe('runGate gate real execute', () => {
+  it('through out underlying result:exitCode/timedOut such as (succeeded 0, failed non- 0)', async () => {
     const deps = await makeRealDeps(join(rootDir, 'rg1'))
     const ok = await runGate(deps, 'echo gate-ok')
     assert.equal(ok.ok, true)
@@ -351,7 +351,7 @@ describe('runGate gate real execute', { timeout: 60_000 }, () => {
     assert.ok(fail.output.includes('gate-err'))
   })
 
-  it('output volume never decides the verdict: a passing command printing >1 MiB keeps a bounded tail instead of output_limit_exceeded', { timeout: 60_000 }, async () => {
+  it('output volume never decides the verdict: a passing command printing >1 MiB keeps a bounded tail instead of output_limit_exceeded', async () => {
     const deps = await makeRealDeps(join(rootDir, 'rg4'))
     // 1.5 MiB of output (above the legacy 1 MiB fail threshold), marker as the last line.
     const pass = await runGate(deps, `head -c 1500000 /dev/zero | tr '\\0' 'A'; echo; echo gate-pass-marker`)
@@ -376,7 +376,7 @@ describe('runGate gate real execute', { timeout: 60_000 }, () => {
     assert.ok(fail.output.length < 70_000)
   })
 
-  it('bounded gate tail is redacted before the tail cut: chunk-split secrets straddling the cut never leak', { timeout: 60_000 }, async () => {
+  it('bounded gate tail is redacted before the tail cut: chunk-split secrets straddling the cut never leak', async () => {
     const stash = new SecretStash()
     const secretValue = 's3cr3t-t41l-b0undary-7f9e2c'
     stash.addRedaction(secretValue)
@@ -397,7 +397,7 @@ describe('runGate gate real execute', { timeout: 60_000 }, () => {
     assert.ok(body.includes('[REDACTED]'), 'secrets are redacted, not merely dropped')
   })
 
-  it('timeoutMs can match: short timeout kill process group and return timedOut=true / exitCode=null', { timeout: 60_000 }, async () => {
+  it('timeoutMs can match: short timeout kill process group and return timedOut=true / exitCode=null', async () => {
     const deps = await makeRealDeps(join(rootDir, 'rg2'))
     const started = Date.now()
     const result = await runGate(deps, 'sleep 30', { timeoutMs: 500 })
@@ -408,7 +408,7 @@ describe('runGate gate real execute', { timeout: 60_000 }, () => {
     assert.ok(result.output.includes('timeout'))
   })
 
-  it('timeoutMs illegal value via runShell explicit reject (not silently change by default)', { timeout: 60_000 }, async () => {
+  it('timeoutMs illegal value via runShell explicit reject (not silently change by default)', async () => {
     const deps = await makeRealDeps(join(rootDir, 'rg3'))
     for (const bad of [0, -5, 1.5, Number.NaN, 1_800_001]) {
       await assert.rejects(
@@ -422,8 +422,8 @@ describe('runGate gate real execute', { timeout: 60_000 }, () => {
   })
 })
 
-describe('read tool real file behavior', { timeout: 60_000 }, () => {
-  it('read cwd inside file succeeded; content via spill return', { timeout: 60_000 }, async () => {
+describe('read tool real file behavior', () => {
+  it('read cwd inside file succeeded; content via spill return', async () => {
     const dir = join(rootDir, 'rd1')
     const deps = await makeRealDeps(dir)
     writeFileSync(join(dir, 'note.md'), '# title\nbody text')
@@ -443,7 +443,7 @@ describe('read tool real file behavior', { timeout: 60_000 }, () => {
     assert.equal('content' in details, false)
   })
 
-  it('../ across directory and cwd outside absolute path read succeeded (and bash same right)', { timeout: 60_000 }, async () => {
+  it('../ across directory and cwd outside absolute path read succeeded (and bash same right)', async () => {
     const dir = join(rootDir, 'rd2')
     mkdirSync(join(dir, 'inner'), { recursive: true })
     const deps = await makeRealDeps(join(dir, 'inner'))
@@ -464,7 +464,7 @@ describe('read tool real file behavior', { timeout: 60_000 }, () => {
     assert.ok(structured.content.includes('outside'), 'should read to cwd outside file content')
   })
 
-  it('symlink with follow read (points to cwd outside target also allows)', { timeout: 60_000 }, async () => {
+  it('symlink with follow read (points to cwd outside target also allows)', async () => {
     const dir = join(rootDir, 'rd3')
     const outer = join(rootDir, 'rd3-outer')
     mkdirSync(outer, { recursive: true })
@@ -483,7 +483,7 @@ describe('read tool real file behavior', { timeout: 60_000 }, () => {
     assert.ok(structured.content.includes('via-symlink'))
   })
 
-  it('directory reject; large file (>128 KiB) paginates via offset/limit, strips BOM, and reads PNG image', { timeout: 60_000 }, async () => {
+  it('directory reject; large file (>128 KiB) paginates via offset/limit, strips BOM, and reads PNG image', async () => {
     const dir = join(rootDir, 'rd4')
     const deps = await makeRealDeps(dir)
     const tool = createReadTool(deps)
@@ -518,7 +518,7 @@ describe('read tool real file behavior', { timeout: 60_000 }, () => {
     assert.equal((imgRes.details as { mimeType?: string }).mimeType, 'image/png')
   })
 
-  it('read error redaction (secret does not enter error text)', { timeout: 60_000 }, async () => {
+  it('read error redaction (secret does not enter error text)', async () => {
     const stash = new SecretStash()
     const secretValue = 'sk-read-error-secret-777'
     stash.addRedaction(secretValue)
@@ -534,7 +534,7 @@ describe('read tool real file behavior', { timeout: 60_000 }, () => {
     assert.ok(!JSON.stringify(result).includes(secretValue), 'error text same must redaction')
   })
 
-  it('read remote offline node rejects explicitly with node_offline and never falls back to local disk', { timeout: 60_000 }, async () => {
+  it('read remote offline node rejects explicitly with node_offline and never falls back to local disk', async () => {
     const dir = join(rootDir, 'rd-offline')
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'local-only.txt'), 'must-not-leak', 'utf8')
@@ -562,8 +562,8 @@ describe('read tool real file behavior', { timeout: 60_000 }, () => {
   })
 })
 
-describe('read_artifact real ArtifactService behavior', { timeout: 60_000 }, () => {
-  it('read succeeded: real spill artifact page before enter until read completely', { timeout: 60_000 }, async () => {
+describe('read_artifact real ArtifactService behavior', () => {
+  it('read succeeded: real spill artifact page before enter until read completely', async () => {
     const dir = join(rootDir, 'ra1')
     const deps = await makeRealDeps(dir)
     const fullText = 'Chinese'.repeat(8000) // 48000 byte > 32KiB trigger real spill
@@ -590,7 +590,7 @@ describe('read_artifact real ArtifactService behavior', { timeout: 60_000 }, () 
     assert.equal(chunks, fullText, 'page concatenate should restore all text (UTF-8 boundary without loss)')
   })
 
-  it('any offset never produce replace symbol;limit=1 encounter multibyte character still guarantee before enter', { timeout: 60_000 }, async () => {
+  it('any offset never produce replace symbol;limit=1 encounter multibyte character still guarantee before enter', async () => {
     const dir = join(rootDir, 'ra2')
     const deps = await makeRealDeps(dir)
     const { artifact } = await deps.artifacts.spill(1, 'call-2', '漢字テスト'.repeat(3000))
@@ -653,7 +653,7 @@ describe('read_artifact real ArtifactService behavior', { timeout: 60_000 }, () 
     assert.equal(tailTotal, fullText.slice(-5), 'from tail multibyte character middle start read should skip leftover missing first token symbol and precise restore tail part')
   })
 
-  it('out of bounds conversation reject (authorization only when before conversation/parent chain)', { timeout: 60_000 }, async () => {
+  it('out of bounds conversation reject (authorization only when before conversation/parent chain)', async () => {
     const dir = join(rootDir, 'ra3')
     const deps = await makeRealDeps(dir)
     const { artifact } = await deps.artifacts.spill(2, 'call-3', 'owner-2-content-'.repeat(3000))
@@ -667,7 +667,7 @@ describe('read_artifact real ArtifactService behavior', { timeout: 60_000 }, () 
     assert.equal(!!allowed.isError, false)
   })
 
-  it('store failed to read does not pretend to be into artifact_not_found(honest: real error such as through out)', { timeout: 60_000 }, async () => {
+  it('store failed to read does not pretend to be into artifact_not_found(honest: real error such as through out)', async () => {
     const dir = join(rootDir, 'ra3b')
     await ensureDataDir(dir)
     const real = new ArtifactService(dir, new InMemoryArtifactRepository(), new SecretStash())
@@ -696,7 +696,7 @@ describe('read_artifact real ArtifactService behavior', { timeout: 60_000 }, () 
     assert.ok(!text.includes('artifact_not_found'), `store failed must not disguise into missing:${text}`)
   })
 
-  it('missing artifact artifact_not_found;offset over scope explicit reject;nextOffset do not output undefined field', { timeout: 60_000 }, async () => {
+  it('missing artifact artifact_not_found;offset over scope explicit reject;nextOffset do not output undefined field', async () => {
     const dir = join(rootDir, 'ra4')
     const deps = await makeRealDeps(dir)
     const tool = createReadArtifactTool(deps, () => true)
@@ -732,7 +732,7 @@ describe('read_artifact real ArtifactService behavior', { timeout: 60_000 }, () 
     assert.equal(JSON.stringify(structured).includes('undefined'), false)
   })
 
-  it('read_artifact & register_artifact emit schema-valid lightweight details across empty/UTF-8/EOF/error boundaries', { timeout: 60_000 }, async () => {
+  it('read_artifact & register_artifact emit schema-valid lightweight details across empty/UTF-8/EOF/error boundaries', async () => {
     const dir = join(rootDir, 'ra-meta-bounds')
     mkdirSync(dir, { recursive: true })
     const deps = await makeRealDeps(dir)
@@ -811,7 +811,7 @@ describe('read_artifact real ArtifactService behavior', { timeout: 60_000 }, () 
     assert.equal(errOob.details, undefined)
   })
 
-  it('read_artifact: defaults to 16 KiB pages (max 32 KiB), declares outputLimits, includes metadata, rejects binary, and supports literal query search with byteOffset jump', { timeout: 60_000 }, async () => {
+  it('read_artifact: defaults to 16 KiB pages (max 32 KiB), declares outputLimits, includes metadata, rejects binary, and supports literal query search with byteOffset jump', async () => {
     const dir = join(rootDir, 'ra-enhanced')
     const deps = await makeRealDeps(dir)
     const tool = createReadArtifactTool(deps, (conv, owner) => conv === owner)
@@ -937,8 +937,8 @@ describe('read_artifact real ArtifactService behavior', { timeout: 60_000 }, () 
   })
 })
 
-describe('bash tool (SDK execute direct tune, real service dependency)', { timeout: 60_000 }, () => {
-  it('succeeded execute and return structuredOutput(via real spill)', { timeout: 60_000 }, async () => {
+describe('bash tool (SDK execute direct tune, real service dependency)', () => {
+  it('succeeded execute and return structuredOutput(via real spill)', async () => {
     const dir = join(rootDir, 'bt1')
     const deps = await makeRealDeps(dir)
     const tool = createBashTool(deps)
@@ -973,7 +973,7 @@ describe('bash tool (SDK execute direct tune, real service dependency)', { timeo
     assert.equal((maxCap.structuredOutput as { output: string }).output, '')
   })
 
-  it('failed command isError such as;timeoutMs illegal value explicit reject', { timeout: 60_000 }, async () => {
+  it('failed command isError such as;timeoutMs illegal value explicit reject', async () => {
     const dir = join(rootDir, 'bt2')
     const deps = await makeRealDeps(dir)
     const tool = createBashTool(deps)
@@ -1021,7 +1021,7 @@ describe('bash tool (SDK execute direct tune, real service dependency)', { timeo
     }
   })
 
-  it('>1.2 MiB output retains bounded tail without output_limit_exceeded, spills readable artifact, and cleans temp spillPath', { timeout: 60_000 }, async () => {
+  it('>1.2 MiB output retains bounded tail without output_limit_exceeded, spills readable artifact, and cleans temp spillPath', async () => {
     const dir = join(rootDir, 'bt-large-spill')
     const deps = await makeRealDeps(dir)
     const tool = createBashTool(deps)
@@ -1080,7 +1080,7 @@ describe('bash tool (SDK execute direct tune, real service dependency)', { timeo
     }
   })
 
-  it('split-chunk SecretStash secret is redacted in api.output() live stream, tail output, and spill artifact', { timeout: 60_000 }, async () => {
+  it('split-chunk SecretStash secret is redacted in api.output() live stream, tail output, and spill artifact', async () => {
     const dir = join(rootDir, 'bt-live-redact')
     const stash = new SecretStash()
     const secret = 'sk-bash-live-stream-secret-998877'
@@ -1114,7 +1114,7 @@ describe('bash tool (SDK execute direct tune, real service dependency)', { timeo
     assert.ok(artifactText.includes('end=[REDACTED]!'))
   })
 
-  it('timeout emits BASH_TOOL_META_SCHEMA details with timedOut=true and exitCode=null', { timeout: 60_000 }, async () => {
+  it('timeout emits BASH_TOOL_META_SCHEMA details with timedOut=true and exitCode=null', async () => {
     const dir = join(rootDir, 'bt-timeout-meta')
     const deps = await makeRealDeps(dir)
     const tool = createBashTool(deps)
@@ -1132,8 +1132,8 @@ describe('bash tool (SDK execute direct tune, real service dependency)', { timeo
   })
 })
 
-describe('SDK real link (faux model drive tool invoke)', { timeout: 60_000 }, () => {
-  it('bash tool via harness real execute + spill artifact register + read_artifact page read back', { timeout: 60_000 }, async () => {
+describe('SDK real link (faux model drive tool invoke)', () => {
+  it('bash tool via harness real execute + spill artifact register + read_artifact page read back', async () => {
     const dir = join(rootDir, 'sdk1')
     const kernel = (await openRuntime(dir)) as never as {
       __faux: FauxHandle
@@ -1167,7 +1167,7 @@ describe('SDK real link (faux model drive tool invoke)', { timeout: 60_000 }, ()
     }
   })
 
-  it('edit difference via real harness written to the database is toolResult message details(Web difference render persist channel)', { timeout: 60_000 }, async () => {
+  it('edit difference via real harness written to the database is toolResult message details(Web difference render persist channel)', async () => {
     const dir = join(rootDir, 'sdk3')
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'code.ts'), 'alpha\nbeta\n')
@@ -1207,7 +1207,7 @@ describe('SDK real link (faux model drive tool invoke)', { timeout: 60_000 }, ()
     }
   })
 
-  it('register_artifact & read_artifact persist lightweight schema-valid details across restart without duplicating chunk text, and HookBridge rejects injected chunk/hidden keys', { timeout: 60_000 }, async () => {
+  it('register_artifact & read_artifact persist lightweight schema-valid details across restart without duplicating chunk text, and HookBridge rejects injected chunk/hidden keys', async () => {
     const dir = join(rootDir, 'sdk-artifact-meta')
     mkdirSync(dir, { recursive: true })
     const secret = 'TOP_SECRET_ART_TOKEN'
@@ -1344,7 +1344,7 @@ describe('SDK real link (faux model drive tool invoke)', { timeout: 60_000 }, ()
     }
   })
 
-  it('run in abortConversation kill bash tool shell(do not etc. 120s)', { timeout: 60_000 }, async () => {
+  it('run in abortConversation kill bash tool shell(do not etc. 120s)', async () => {
     const dir = join(rootDir, 'sdk2')
     const kernel = (await openRuntime(dir)) as never as {
       __faux: FauxHandle
@@ -1378,8 +1378,8 @@ describe('SDK real link (faux model drive tool invoke)', { timeout: 60_000 }, ()
   })
 })
 
-describe('closure stop abort state:spill protect and replay mark record', { timeout: 60_000 }, () => {
-  it('createBashTool in run in by abort when throw abort exception and do not write spill artifact', { timeout: 60_000 }, async () => {
+describe('closure stop abort state:spill protect and replay mark record', () => {
+  it('createBashTool in run in by abort when throw abort exception and do not write spill artifact', async () => {
     const dir = join(rootDir, 'abort-bash')
     const baseDeps = await makeRealDeps(dir)
     let spillCalled = 0
@@ -1412,7 +1412,7 @@ describe('closure stop abort state:spill protect and replay mark record', { time
     }
   })
 
-  it('createReadTool in read during or already abort when throw abort exception and do not invoke spill; only read tool explicit declaration replay: safe', { timeout: 60_000 }, async () => {
+  it('createReadTool in read during or already abort when throw abort exception and do not invoke spill; only read tool explicit declaration replay: safe', async () => {
     const dir = join(rootDir, 'abort-read')
     const baseDeps = await makeRealDeps(dir)
     writeFileSync(join(dir, 'sample.txt'), 'hello abort world\n', 'utf8')
@@ -1491,13 +1491,13 @@ function existsSyncSafe(path: string): boolean {
   return existsSync(path)
 }
 
-describe('Profile.restrictToCwd guardrail: file tools confined to the conversation cwd', { timeout: 60_000 }, () => {
+describe('Profile.restrictToCwd guardrail: file tools confined to the conversation cwd', () => {
   async function makeRestrictedDeps(dir: string): Promise<HelmxToolDeps> {
     const deps = await makeRealDeps(dir)
     return { ...deps, restrictToCwdOf: async () => true }
   }
 
-  it('read rejects ../ traversal and outside absolute paths, allows inside paths', { timeout: 60_000 }, async () => {
+  it('read rejects ../ traversal and outside absolute paths, allows inside paths', async () => {
     const dir = join(rootDir, 'rc1')
     mkdirSync(join(dir, 'inner'), { recursive: true })
     const outer = join(rootDir, 'rc1-outer')
@@ -1522,7 +1522,7 @@ describe('Profile.restrictToCwd guardrail: file tools confined to the conversati
     assert.equal(!!ok.isError, false, 'inside path should read normally')
   })
 
-  it('write and edit reject outside targets before any IO (no file or parent dir created)', { timeout: 60_000 }, async () => {
+  it('write and edit reject outside targets before any IO (no file or parent dir created)', async () => {
     const dir = join(rootDir, 'rc2')
     mkdirSync(dir, { recursive: true })
     const deps = await makeRestrictedDeps(dir)
@@ -1552,7 +1552,7 @@ describe('Profile.restrictToCwd guardrail: file tools confined to the conversati
     )
   })
 
-  it('write and edit still work inside cwd under restriction', { timeout: 60_000 }, async () => {
+  it('write and edit still work inside cwd under restriction', async () => {
     const dir = join(rootDir, 'rc3')
     mkdirSync(dir, { recursive: true })
     const deps = await makeRestrictedDeps(dir)
@@ -1569,7 +1569,7 @@ describe('Profile.restrictToCwd guardrail: file tools confined to the conversati
     assert.equal(readFileSync(join(dir, 'file.txt'), 'utf8'), 'v2')
   })
 
-  it('register_artifact rejects outside sources, registers inside ones', { timeout: 60_000 }, async () => {
+  it('register_artifact rejects outside sources, registers inside ones', async () => {
     const dir = join(rootDir, 'rc4')
     mkdirSync(join(dir, 'sub'), { recursive: true })
     const outer = join(rootDir, 'rc4-outer')
@@ -1591,7 +1591,7 @@ describe('Profile.restrictToCwd guardrail: file tools confined to the conversati
     assert.equal(!!registered.isError, false)
   })
 
-  it('guardrail off (false) keeps the unrestricted boundary (../ reads still allowed)', { timeout: 60_000 }, async () => {
+  it('guardrail off (false) keeps the unrestricted boundary (../ reads still allowed)', async () => {
     const dir = join(rootDir, 'rc5')
     mkdirSync(join(dir, 'inner'), { recursive: true })
     writeFileSync(join(dir, 'secret.txt'), 'outside')
@@ -1603,8 +1603,8 @@ describe('Profile.restrictToCwd guardrail: file tools confined to the conversati
   })
 })
 
-describe('read anti-rewrite, runShell overflow fidelity, bash finalResult retention, and register_artifact redaction', { timeout: 60_000 }, () => {
-  it('read probes raw literal first, prevents SDK path-utils global rewrite on cwd/abs paths, and enforces cwd guard on relative fallback', { timeout: 60_000 }, async () => {
+describe('read anti-rewrite, runShell overflow fidelity, bash finalResult retention, and register_artifact redaction', () => {
+  it('read probes raw literal first, prevents SDK path-utils global rewrite on cwd/abs paths, and enforces cwd guard on relative fallback', async () => {
     const baseRoot = join(rootDir, 'read-anti-rewrite')
     const outerCwd = join(baseRoot, 'ws', "owner's café 10 AM.proj")
     const siblingPoison = join(baseRoot, 'ws', 'owner\u2019s cafe\u0301 10\u202FAM.proj')
@@ -1638,7 +1638,7 @@ describe('read anti-rewrite, runShell overflow fidelity, bash finalResult retent
     assert.ok((atEscape.output as Array<{ text: string }>)[0]!.text.includes('path_outside_workspace'))
   })
 
-  it('runShell overflow preserves ok:false + output_limit_exceeded alongside timedOut, exitCode, and errorCode', { timeout: 60_000 }, async () => {
+  it('runShell overflow preserves ok:false + output_limit_exceeded alongside timedOut, exitCode, and errorCode', async () => {
     const dir = join(rootDir, 'runshell-overflow-fidelity')
     mkdirSync(dir, { recursive: true })
     const baseDeps = await makeRealDeps(dir)
@@ -1686,7 +1686,7 @@ describe('read anti-rewrite, runShell overflow fidelity, bash finalResult retent
     assert.ok(rExit.output.includes('output_limit_exceeded'))
   })
 
-  it('bash persisted pi.tool-result retains the tail line, [Output truncated] and [Artifact] footers on >2000 line / >50 KiB failing output for stdout, stderr and mixed-stream tails, without pi-durable re-truncation', { timeout: 60_000 }, async () => {
+  it('bash persisted pi.tool-result retains the tail line, [Output truncated] and [Artifact] footers on >2000 line / >50 KiB failing output for stdout, stderr and mixed-stream tails, without pi-durable re-truncation', async () => {
     const dir = join(rootDir, 'bash-pi-durable-retention')
     const kernel = (await openRuntime(dir)) as never as {
       __faux: FauxHandle
@@ -1773,7 +1773,7 @@ describe('read anti-rewrite, runShell overflow fidelity, bash finalResult retent
     }
   })
 
-  it('register_artifact redacts sourcePath, name, and failure diagnostics without leaking registered secrets', { timeout: 60_000 }, async () => {
+  it('register_artifact redacts sourcePath, name, and failure diagnostics without leaking registered secrets', async () => {
     const dir = join(rootDir, 'register-art-redact')
     const secret = 'sk-reg-path-secret-42'
     const secretSubdir = join(dir, `dir-${secret}`)

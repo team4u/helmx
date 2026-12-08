@@ -13,7 +13,7 @@
  * ProfileService 临时目录验证纯文件行为。
  */
 
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, rmSync, writeFileSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -122,7 +122,7 @@ function makeControlledBackend(dataDir: string): ControlledBackend & PluginHostB
 // 1. MemoryStore：锁内大小防线（并发 append 不可叠加突破；无绕过上限参数）
 // ---------------------------------------------------------------------------
 
-test('memory：并发 append（跨实例、锁内合并检查）最终不超上限且超限方显式拒绝', { timeout: 60_000 }, async () => {
+test('memory：并发 append（跨实例、锁内合并检查）最终不超上限且超限方显式拒绝', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-mem-limit-'))
   try {
     // 预置接近上限：剩余空间只够一次追加。
@@ -152,7 +152,7 @@ test('memory：并发 append（跨实例、锁内合并检查）最终不超上�
   }
 })
 
-test('memory：set 动作超限在写盘前拒绝（MEMORY.md 不半截写入）', { timeout: 60_000 }, async () => {
+test('memory：set 动作超限在写盘前拒绝（MEMORY.md 不半截写入）', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-mem-save-'))
   try {
     const profiles = new ProfileService(dataDir)
@@ -175,7 +175,7 @@ test('memory：set 动作超限在写盘前拒绝（MEMORY.md 不半截写入）
   }
 })
 
-test('memory：写入路径无绕过上限参数（任何调用均强制 4k）', { timeout: 60_000 }, async () => {
+test('memory：写入路径无绕过上限参数（任何调用均强制 4k）', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-mem-nolimit-'))
   try {
     const store = new MemoryStore(createProfileFileHost(dataDir))
@@ -194,7 +194,7 @@ test('memory：写入路径无绕过上限参数（任何调用均强制 4k）',
 // 2. memory：update_memory 并发 + 资产缺失的模型可见告知
 // ---------------------------------------------------------------------------
 
-test('memory：同 Profile 双会话并发 update_memory append 最终不超上限', { timeout: 60_000 }, async () => {
+test('memory：同 Profile 双会话并发 update_memory append 最终不超上限', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-memory-conc-'))
   try {
     const profiles = new ProfileService(dataDir)
@@ -223,7 +223,7 @@ test('memory：同 Profile 双会话并发 update_memory append 最终不超上�
   }
 })
 
-test('kernel/memory：SYSTEM 与已初始化 MEMORY 缺失时注入显式 assets-missing 节（不沉默换人格）', { timeout: 60_000 }, async () => {
+test('kernel/memory：SYSTEM 与已初始化 MEMORY 缺失时注入显式 assets-missing 节（不沉默换人格）', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-pm-missing-'))
   try {
     const profiles = new ProfileService(dataDir)
@@ -323,7 +323,7 @@ test('kernel/memory：SYSTEM 与已初始化 MEMORY 缺失时注入显式 assets
   }
 })
 
-test('memory：权限/IO 错误不被吞（仅 FileNotFoundError 走缺失路径）', { timeout: 60_000 }, async () => {
+test('memory：权限/IO 错误不被吞（仅 FileNotFoundError 走缺失路径）', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-memory-ioerr-'))
   try {
     const profiles = new ProfileService(dataDir)
@@ -362,7 +362,7 @@ test('memory：权限/IO 错误不被吞（仅 FileNotFoundError 走缺失路径
   }
 })
 
-test('kernel：restrictToCwd 开启时注入 workspace_boundary 边界声明（关闭时不注入）', { timeout: 60_000 }, async () => {
+test('kernel：restrictToCwd 开启时注入 workspace_boundary 边界声明（关闭时不注入）', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-pm-restrict-'))
   try {
     const profiles = new ProfileService(dataDir)

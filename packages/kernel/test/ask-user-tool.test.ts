@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import {
@@ -32,16 +32,16 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
 
 let rootDir: string
 
-before(async () => {
+beforeAll(async () => {
   rootDir = await makeTempDir('helmx-ask-user-tool-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(rootDir)
-}, { timeout: 60_000 })
+})
 
-describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () => {
-  it('supports single_select, multi_select, text, confirm, SecretStash redaction, presentationMeta, and prompt projection', { timeout: 60_000 }, async () => {
+describe('ask_user kernel tool lifecycle and scoping', () => {
+  it('supports single_select, multi_select, text, confirm, SecretStash redaction, presentationMeta, and prompt projection', async () => {
     const dir = join(rootDir, 'full-flow')
     const { models, faux } = makeFauxModels()
     const runtime = await KernelRuntime.open({
@@ -189,7 +189,7 @@ describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () =
     }
   })
 
-  it('strips ask_user and its prompt section from subagents and helmx-owned conversations', { timeout: 60_000 }, async () => {
+  it('strips ask_user and its prompt section from subagents and helmx-owned conversations', async () => {
     const dir = join(rootDir, 'scope-check')
     const { models, faux } = makeFauxModels()
     const runtime = await KernelRuntime.open({
@@ -258,7 +258,7 @@ describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () =
     }
   })
 
-  it('direct human Composer message supersedes pending ask cleanly without hanging (and whenBusy=reject does not supersede)', { timeout: 60_000 }, async () => {
+  it('direct human Composer message supersedes pending ask cleanly without hanging (and whenBusy=reject does not supersede)', async () => {
     const dir = join(rootDir, 'human-supersede')
     const { models, faux } = makeFauxModels()
     const runtime = await KernelRuntime.open({
@@ -345,7 +345,7 @@ describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () =
     }
   })
 
-  it('whenPendingAsk=reject atomically rejects with 409 ask_pending across fast check, hook race, and history rewind without side effects', { timeout: 60_000 }, async () => {
+  it('whenPendingAsk=reject atomically rejects with 409 ask_pending across fast check, hook race, and history rewind without side effects', async () => {
     const dir = join(rootDir, 'when-pending-ask-reject')
     const { models, faux } = makeFauxModels()
     const runtime = await KernelRuntime.open({
@@ -464,7 +464,7 @@ describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () =
     }
   })
 
-  it('read/pin PATCH (unread/pinned) and sibling tool doing updates during blocked do not supersede pending AskDoc', { timeout: 60_000 }, async () => {
+  it('read/pin PATCH (unread/pinned) and sibling tool doing updates during blocked do not supersede pending AskDoc', async () => {
     const dir = join(rootDir, 'cas-false-supersede')
     const { models, faux } = makeFauxModels()
     const runtime = await KernelRuntime.open({
@@ -586,7 +586,7 @@ describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () =
     }
   })
 
-  it('aborting conversation cancels pending ask_user and unblocks conversation; restart sweeps orphaned core:ask_user asks', { timeout: 60_000 }, async () => {
+  it('aborting conversation cancels pending ask_user and unblocks conversation; restart sweeps orphaned core:ask_user asks', async () => {
     const dir = join(rootDir, 'abort-and-restart')
     const { models: m1, faux: f1 } = makeFauxModels()
     const r1 = await KernelRuntime.open({
@@ -650,7 +650,7 @@ describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () =
     }
   })
 
-  it('rejects secret-bearing question id without echoing and redacts options[].value before duplicate/length checks', { timeout: 60_000 }, async () => {
+  it('rejects secret-bearing question id without echoing and redacts options[].value before duplicate/length checks', async () => {
     const { createAskUserTool } = await import('../src/runtime/tools.js')
     const { SecretStash } = await import('../src/services/index.js')
     const stash = new SecretStash()

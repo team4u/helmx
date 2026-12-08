@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { ensureHappyDom } from './helpers/dom-harness.js'
 
@@ -24,7 +24,7 @@ const { ConversationPaneError } = await import('../src/conversation/conversation
 // 1. 状态判定纯函数：isAssistantTurnBusy
 // ---------------------------------------------------------------------------
 
-test('isAssistantTurnBusy：turn.live 为 true 时判定为响应中', { timeout: 60_000 }, () => {
+test('isAssistantTurnBusy：turn.live 为 true 时判定为响应中', () => {
   const turn: AssistantTurn = {
     kind: 'assistant',
     key: 'turn:1',
@@ -36,7 +36,7 @@ test('isAssistantTurnBusy：turn.live 为 true 时判定为响应中', { timeout
   assert.equal(isAssistantTurnBusy(turn, conv), true)
 })
 
-test('isAssistantTurnBusy：最新回合且父会话为 working 或 blocked 时判定为响应中', { timeout: 60_000 }, () => {
+test('isAssistantTurnBusy：最新回合且父会话为 working 或 blocked 时判定为响应中', () => {
   const turn: AssistantTurn = {
     kind: 'assistant',
     key: 'turn:1',
@@ -50,7 +50,7 @@ test('isAssistantTurnBusy：最新回合且父会话为 working 或 blocked 时�
   assert.equal(isAssistantTurnBusy(turn, { id: 1, status: 'working' }, { isLatestTurn: false }), false)
 })
 
-test('isAssistantTurnBusy：回合内有 running 工具或激活的分组步骤时判定为响应中', { timeout: 60_000 }, () => {
+test('isAssistantTurnBusy：回合内有 running 工具或激活的分组步骤时判定为响应中', () => {
   const turnWithRunningTool: AssistantTurn = {
     kind: 'assistant',
     key: 'turn:1',
@@ -84,7 +84,7 @@ test('isAssistantTurnBusy：回合内有 running 工具或激活的分组步骤�
   assert.equal(isAssistantTurnBusy(turnWithActiveStepGroup, { id: 1, status: 'idle' }), true)
 })
 
-test('isAssistantTurnBusy：后台工具已返回但插件报告活动时仍 busy，终态释放后完成', { timeout: 60_000 }, () => {
+test('isAssistantTurnBusy：后台工具已返回但插件报告活动时仍 busy，终态释放后完成', () => {
   const turn: AssistantTurn = {
     kind: 'assistant',
     key: 'turn:1',
@@ -111,7 +111,7 @@ test('isAssistantTurnBusy：后台工具已返回但插件报告活动时仍 bus
   assert.equal(isAssistantTurnBusy(turn, { id: 1, status: 'working' }, { isLatestTurn: true }), true)
 })
 
-test('isAssistantTurnBusy：任意插件工具均按本次工具状态判定，不按工具名称特判', { timeout: 60_000 }, () => {
+test('isAssistantTurnBusy：任意插件工具均按本次工具状态判定，不按工具名称特判', () => {
   const turn: AssistantTurn = {
     kind: 'assistant',
     key: 'turn:1',
@@ -145,7 +145,7 @@ test('isAssistantTurnBusy：任意插件工具均按本次工具状态判定，�
 // 3. ConversationTimeline SSR 渲染：响应中无悬停操作栏，完成后才出现
 // ---------------------------------------------------------------------------
 
-test('step-group 中 done 工具的后台活动也参与汇总；没有 callId 的工具不能误关联', { timeout: 60_000 }, () => {
+test('step-group 中 done 工具的后台活动也参与汇总；没有 callId 的工具不能误关联', () => {
   const turn: AssistantTurn = { kind: 'assistant', key: 'g', entryIds: ['1'], live: false, segments: [{
     kind: 'step-group', key: 'group', stepCount: 2, active: false, steps: [
       { kind: 'tool', tool: { key: 't', callId: 'call', toolName: 'custom_tool', status: 'done', isError: false } },
@@ -157,7 +157,7 @@ test('step-group 中 done 工具的后台活动也参与汇总；没有 callId �
   assert.equal(isAssistantTurnBusy(turn, { id: 1 }, { activeToolCallIds: new Set() }), false)
 })
 
-test('ConversationTimeline：agent 回合响应中不显示复制与分叉按钮，完成后才出现', { timeout: 60_000 }, () => {
+test('ConversationTimeline：agent 回合响应中不显示复制与分叉按钮，完成后才出现', () => {
   const convWorking: ConversationSummary = {
     id: 1,
     title: '工作流演示',
@@ -229,7 +229,7 @@ test('ConversationTimeline：agent 回合响应中不显示复制与分叉按钮
   assert.match(htmlSettled, /Fork a new conversation from here/)
 })
 
-test('ConversationTimeline：含工具调用的多段回合，复制按钮只复制最后一段助手回复文本', { timeout: 60_000 }, async () => {
+test('ConversationTimeline：含工具调用的多段回合，复制按钮只复制最后一段助手回复文本', async () => {
   const convIdle: ConversationSummary = {
     id: 1,
     title: '多段回复复制',
@@ -390,7 +390,7 @@ test('ConversationTimeline：含工具调用的多段回合，复制按钮只复
   }
 })
 
-test('ConversationTimeline：运行中/阻塞回合与首 token 前等待行显示校准秒表，工具行使用共享整秒秒表，缺起点不编造', { timeout: 60_000 }, async () => {
+test('ConversationTimeline：运行中/阻塞回合与首 token 前等待行显示校准秒表，工具行使用共享整秒秒表，缺起点不编造', async () => {
   const { observeServerEpoch, resetServerClock } = await import('../src/lib/server-clock.js')
   const now = Date.now()
   // 模拟服务端比本机慢 5s，校准后 serverNow() ≈ now - 5000
@@ -532,7 +532,7 @@ test('ConversationTimeline：运行中/阻塞回合与首 token 前等待行显�
   }
 })
 
-test('HIG 尺码对齐：人类消息复制按钮、失败回合行与 ConversationPaneError 同行操作按钮尺码一致', { timeout: 60_000 }, async () => {
+test('HIG 尺码对齐：人类消息复制按钮、失败回合行与 ConversationPaneError 同行操作按钮尺码一致', async () => {
   const errConv: ConversationSummary = {
     id: 1,
     title: '尺码对齐检查',

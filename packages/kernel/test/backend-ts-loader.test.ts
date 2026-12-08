@@ -18,7 +18,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { HelmxError as HostHelmxError } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -46,7 +46,7 @@ function runNodeChild(workDir: string, scriptName: string, scriptBody: string): 
   }
 }
 
-test('PUBLIC_BACKEND_HELMX_PACKAGES exposes only public protocol entrypoints and excludes private host packages', { timeout: 60_000 }, () => {
+test('PUBLIC_BACKEND_HELMX_PACKAGES exposes only public protocol entrypoints and excludes private host packages', () => {
   assert.deepEqual([...PUBLIC_BACKEND_HELMX_PACKAGES].sort(), ['@helmx/protocol', '@helmx/protocol/browser'])
   for (const denied of [
     '@helmx/kernel',
@@ -66,7 +66,7 @@ test('PUBLIC_BACKEND_HELMX_PACKAGES exposes only public protocol entrypoints and
   }
 })
 
-test('backend-ts-loader: allows public @helmx/protocol singletons and rejects private @helmx/* packages (pure Node subprocess)', { timeout: 60_000 }, (t) => {
+test('backend-ts-loader: allows public @helmx/protocol singletons and rejects private @helmx/* packages (pure Node subprocess)', (t) => {
   const workDir = useTempDir(t, 'helmx-ts-loader-allowlist-')
   const pluginDir = join(workDir, 'ext-plugin')
   mkdirSync(pluginDir, { recursive: true })
@@ -221,7 +221,7 @@ console.log('ALLOWLIST_CHILD_OK')
   assert.ok(out.includes('ALLOWLIST_CHILD_OK'), `unexpected child output: ${out}`)
 })
 
-test('backend-ts-loader: in-process plugin root preserves host HelmxError singleton and rejects private @helmx/kernel & @helmx/env-io', { timeout: 60_000 }, async (t) => {
+test('backend-ts-loader: in-process plugin root preserves host HelmxError singleton and rejects private @helmx/kernel & @helmx/env-io', async (t) => {
   const workDir = useTempDir(t, 'helmx-ts-loader-inproc-')
   const pluginDir = join(workDir, 'inproc-plugin')
   mkdirSync(pluginDir, { recursive: true })
@@ -259,7 +259,7 @@ test('backend-ts-loader: in-process plugin root preserves host HelmxError single
   }
 })
 
-test('backend-ts-loader: rejects explicit .ts symlink escapes, direct load symlink escapes, and cross-plugin-root relative escapes (pure Node subprocess)', { timeout: 60_000 }, (t) => {
+test('backend-ts-loader: rejects explicit .ts symlink escapes, direct load symlink escapes, and cross-plugin-root relative escapes (pure Node subprocess)', (t) => {
   const workDir = useTempDir(t, 'helmx-ts-loader-escapes-')
   const outsideDir = join(workDir, 'outside')
   const pluginA = join(workDir, 'plugin-a')

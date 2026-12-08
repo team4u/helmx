@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { deferred } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
@@ -21,7 +21,7 @@ import {
   sniffBinaryMime,
 } from '../src/index.js'
 
-test('scanLocalDirectoryTree: bounded BFS, ignoreHidden, ignoreDirs, extensions, symlinks, and maxEntries cap', { timeout: 60_000 }, async (t) => {
+test('scanLocalDirectoryTree: bounded BFS, ignoreHidden, ignoreDirs, extensions, symlinks, and maxEntries cap', async (t) => {
   const root = useTempDir(t, 'helmx-tree-scan-')
   await mkdir(path.join(root, 'a', 'nested'), { recursive: true })
   await mkdir(path.join(root, 'node_modules', 'pkg'), { recursive: true })
@@ -103,7 +103,7 @@ test('scanLocalDirectoryTree: bounded BFS, ignoreHidden, ignoreDirs, extensions,
   assert.equal(aborted.error.code, 'aborted')
 })
 
-test('KeyedAsyncMutex: FIFO per-key serialization, cross-key parallelism, queued abort, re-entrancy guard, and cleanup', { timeout: 60_000 }, async () => {
+test('KeyedAsyncMutex: FIFO per-key serialization, cross-key parallelism, queued abort, re-entrancy guard, and cleanup', async () => {
   const mutex = new KeyedAsyncMutex()
   const order: string[] = []
   const gate1 = deferred<void>()
@@ -165,7 +165,7 @@ test('KeyedAsyncMutex: FIFO per-key serialization, cross-key parallelism, queued
   assert.equal(mutex.size, 0)
 })
 
-test('sniffBinaryMime, isInlineSafeMime, and buildSafeContentDisposition: magic-byte allowlist, XSS blocking, and RFC 5987', { timeout: 60_000 }, () => {
+test('sniffBinaryMime, isInlineSafeMime, and buildSafeContentDisposition: magic-byte allowlist, XSS blocking, and RFC 5987', () => {
   const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00])
   const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0])
   const gif = new TextEncoder().encode('GIF89a...')

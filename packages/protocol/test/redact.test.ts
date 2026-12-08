@@ -4,18 +4,18 @@
  * JSON-serialized with per-value redaction; undefined becomes the empty string;
  * unserializable values throw explicitly).
  */
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { redactJsonValue, safeResultText } from '@helmx/protocol'
 
 describe('safeResultText', () => {
-  it('strings pass through redaction as-is; undefined becomes the empty string', { timeout: 60_000 }, () => {
+  it('strings pass through redaction as-is; undefined becomes the empty string', () => {
     assert.equal(safeResultText('hello'), 'hello')
     assert.equal(safeResultText('secret-token', (t) => t.replaceAll('secret', '***')), '***-token')
     assert.equal(safeResultText(undefined), '')
   })
 
-  it('objects are JSON-serialized with per-value (including key) redaction', { timeout: 60_000 }, () => {
+  it('objects are JSON-serialized with per-value (including key) redaction', () => {
     const redact = (t: string): string => t.replaceAll('sk-123', '[REDACTED]')
     assert.equal(
       safeResultText({ token: 'sk-123', nested: { list: ['ok', 'sk-123'] } }, redact),
@@ -24,7 +24,7 @@ describe('safeResultText', () => {
     assert.equal(safeResultText({ a: 1, b: null, c: true }), '{"a":1,"b":null,"c":true}')
   })
 
-  it('unserializable values (circular references / non-plain objects) throw explicitly, never silently degrade', { timeout: 60_000 }, () => {
+  it('unserializable values (circular references / non-plain objects) throw explicitly, never silently degrade', () => {
     const cyclic: Record<string, unknown> = {}
     cyclic['self'] = cyclic
     assert.throws(() => safeResultText(cyclic), /invalid_json_value|Output must/)
@@ -33,7 +33,7 @@ describe('safeResultText', () => {
 })
 
 describe('redactJsonValue', () => {
-  it('supports single-pass stripUndefined modes while rejecting sparse arrays, array undefined, and key conflicts', { timeout: 60_000 }, () => {
+  it('supports single-pass stripUndefined modes while rejecting sparse arrays, array undefined, and key conflicts', () => {
     const redact = (t: string): string => t.replaceAll('sec-1', '[REDACTED]').replaceAll('sec-2', '[REDACTED]')
 
     // Default strict mode rejects undefined properties

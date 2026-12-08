@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -93,7 +93,7 @@ describe('fork-context-fold', () => {
       item.host.remove()
     }
     document.body.innerHTML = ''
-  }, { timeout: 60_000 })
+  })
 
   function mountNode() {
     const host = document.createElement('div')
@@ -110,7 +110,7 @@ describe('fork-context-fold', () => {
     }
   }
 
-  test('pure fork-context model partitions inherited vs branch items and guards retry cutoff', { timeout: 60_000 }, () => {
+  test('pure fork-context model partitions inherited vs branch items and guards retry cutoff', () => {
     const items: TimelineItem[] = [
       { kind: 'human', key: 'h:10', entryId: '10', text: 'Parent Q1', origin: 'human', fallback: false },
       {
@@ -201,7 +201,7 @@ describe('fork-context-fold', () => {
     })
   })
 
-  test('non-human fork defaults collapsed, syncs Outline & pagination, and stays collapsed across in-place keep promotion', { timeout: 60_000 }, async () => {
+  test('non-human fork defaults collapsed, syncs Outline & pagination, and stays collapsed across in-place keep promotion', async () => {
     const parent = makeConversation(10, { title: 'Main Chat' })
     const btwConv = makeConversation(20, {
       title: 'btw: quick question',
@@ -316,7 +316,7 @@ describe('fork-context-fold', () => {
     assert.equal(ui.host.querySelector('.conversation-outline-trigger .tabular-nums')?.textContent, '1')
   })
 
-  test('forked subagent (parentConversationId + forkedFrom + ownedBy:helmx) auto-expands on highlighted inherited entry', { timeout: 60_000 }, async () => {
+  test('forked subagent (parentConversationId + forkedFrom + ownedBy:helmx) auto-expands on highlighted inherited entry', async () => {
     const subagent = makeConversation(30, {
       title: 'Research Subagent',
       ownedBy: 'helmx',
@@ -374,7 +374,7 @@ describe('fork-context-fold', () => {
     assert.ok(row1.classList.contains('entry-highlighted'))
   })
 
-  test('human manual fork defaults expanded, allows manual collapse when branch has messages, and stays static when fresh', { timeout: 60_000 }, async () => {
+  test('human manual fork defaults expanded, allows manual collapse when branch has messages, and stays static when fresh', async () => {
     const freshHumanFork = makeConversation(40, {
       title: 'Fresh Human Fork',
       ownedBy: 'human',

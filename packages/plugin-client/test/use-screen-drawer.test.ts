@@ -2,7 +2,7 @@
  * useScreenDrawer (URL-hash-backed DetailDrawer navigation hook) SDK tests.
  */
 import './helpers/register-happy-dom.js'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import React from 'react'
 
@@ -14,7 +14,7 @@ const { ScreenParamsContext, useScreenDrawer } = await import('../src/index.js')
 
 const e = React.createElement
 
-test('useScreenDrawer: manifest locked and syncs closed->open push, open->switch replace, close replace, hasItem stale guard, and local fallback', { timeout: 60_000 }, async () => {
+test('useScreenDrawer: manifest locked and syncs closed->open push, open->switch replace, close replace, hasItem stale guard, and local fallback', async () => {
   assert.ok(
     (PLUGIN_CLIENT_SHARED_EXPORTS as readonly string[]).includes('useScreenDrawer'),
     'PLUGIN_CLIENT_SHARED_EXPORTS must include useScreenDrawer',

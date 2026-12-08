@@ -23,7 +23,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, after, before, test } from 'node:test'
+import { describe, afterAll, beforeAll, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -36,8 +36,7 @@ Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 
 describe("unread-visibility", () => {
 
-
-  before(() => {
+  beforeAll(() => {
     patchSseClientTimings({
       idleTimeoutMs: 30_000,
       reconnectBaseMs: 15,
@@ -46,9 +45,9 @@ describe("unread-visibility", () => {
     })
   })
 
-  after(() => {
+  afterAll(() => {
     resetSseClientTimings()
-  }, { timeout: 60_000 })
+  })
 
   const makeConv = (partial: Partial<ConversationSummary> & { id: number }): ConversationSummary => ({
     title: `会话 ${partial.id}`,
@@ -297,7 +296,7 @@ describe("unread-visibility", () => {
     }
   }
 
-  test('a currently visible conversation receiving unread=true while foreground-focused auto-sends 1 PATCH { unread: false } (snapshot and upsert both covered)', { timeout: 60_000 }, async () => {
+  test('a currently visible conversation receiving unread=true while foreground-focused auto-sends 1 PATCH { unread: false } (snapshot and upsert both covered)', async () => {
     const page = setVisibilityAndFocus({ hidden: false, focused: true })
     const h = await mountProvider({ hash: '#/c/1' })
     let sendSse!: (text: string) => void
@@ -331,7 +330,7 @@ describe("unread-visibility", () => {
     }
   })
 
-  test('opening a conversation drawer from a non-conversation view clears its unread completion immediately', { timeout: 60_000 }, async () => {
+  test('opening a conversation drawer from a non-conversation view clears its unread completion immediately', async () => {
     const page = setVisibilityAndFocus({ hidden: false, focused: true })
     const h = await mountProvider({ hash: '#/overview' })
     h.nextEvents((_url, signal) => {
@@ -362,7 +361,7 @@ describe("unread-visibility", () => {
     }
   })
 
-  test('page hidden (hidden=true) or unfocused (hasFocus=false): receiving unread=true on the current conversation sends no PATCH (unread kept)', { timeout: 60_000 }, async () => {
+  test('page hidden (hidden=true) or unfocused (hasFocus=false): receiving unread=true on the current conversation sends no PATCH (unread kept)', async () => {
     const page = setVisibilityAndFocus({ hidden: true, focused: true })
     const h = await mountProvider({ hash: '#/c/1' })
     let sendSse!: (text: string) => void
@@ -405,7 +404,7 @@ describe("unread-visibility", () => {
     }
   })
 
-  test('returning to the foreground fires visibilitychange + focus in a burst yet single-flights 1 PATCH; no repeats before unread=false; invisible conversations never mis-cleared', { timeout: 60_000 }, async () => {
+  test('returning to the foreground fires visibilitychange + focus in a burst yet single-flights 1 PATCH; no repeats before unread=false; invisible conversations never mis-cleared', async () => {
     const page = setVisibilityAndFocus({ hidden: true, focused: false })
     const h = await mountProvider({ hash: '#/c/1', manualPatch: true })
     let sendSse!: (text: string) => void
@@ -492,7 +491,7 @@ describe("unread-visibility", () => {
     }
   })
 
-  test('a failed PATCH clears the in-flight record and pushNotice reports "Failed to mark as read", polluting no loadErrors, and allows a retry', { timeout: 60_000 }, async () => {
+  test('a failed PATCH clears the in-flight record and pushNotice reports "Failed to mark as read", polluting no loadErrors, and allows a retry', async () => {
     const page = setVisibilityAndFocus({ hidden: false, focused: true })
     const h = await mountProvider({ hash: '#/c/1', patchStatus: 500 })
     h.nextEvents((_url, signal) => {
@@ -526,7 +525,7 @@ describe("unread-visibility", () => {
     }
   })
 
-  test('logout and snapshot reconnect clear the unread in-flight/watermark state; toggling focus after logout sends no more PATCHes', { timeout: 60_000 }, async () => {
+  test('logout and snapshot reconnect clear the unread in-flight/watermark state; toggling focus after logout sends no more PATCHes', async () => {
     const page = setVisibilityAndFocus({ hidden: false, focused: true })
     const h = await mountProvider({ hash: '#/c/1', manualPatch: true })
     let stream1!: ControlledEventStream
@@ -585,9 +584,9 @@ describe("unread-visibility", () => {
     }
   })
 
-  test('切会话时中止过时 detail/artifacts 请求，静默吞掉 AbortError 且不回写旧响应', { timeout: 60_000 }, async (t) => {
+  test('切会话时中止过时 detail/artifacts 请求，静默吞掉 AbortError 且不回写旧响应', async (t) => {
     const page = setVisibilityAndFocus({ hidden: false, focused: true })
-    t.after(() => page.restore())
+    t.onTestFinished(() => page.restore())
 
     let detail1Signal: AbortSignal | null | undefined
     let artifacts1Signal: AbortSignal | null | undefined
@@ -676,7 +675,7 @@ describe("unread-visibility", () => {
     }
   })
 
-  test('窄屏默认拉取 turns=5 并支持向上分页，桌面保持 turns=10', { timeout: 60_000 }, async (t) => {
+  test('窄屏默认拉取 turns=5 并支持向上分页，桌面保持 turns=10', async (t) => {
     const page = setVisibilityAndFocus({ hidden: false, focused: true })
     const happyDom = (window as unknown as { happyDOM?: { setViewport?: (v: { width: number; height: number }) => void } }).happyDOM
     const originalWidth = window.innerWidth
@@ -684,7 +683,7 @@ describe("unread-visibility", () => {
     const setViewportWidth = (width: number): void => {
       happyDom?.setViewport?.({ width, height: originalHeight || 768 })
     }
-    t.after(() => {
+    t.onTestFinished(() => {
       happyDom?.setViewport?.({ width: originalWidth, height: originalHeight })
       page.restore()
     })
@@ -785,12 +784,12 @@ describe("unread-visibility", () => {
     }
   })
 
-  test('loadEarlierEntries 巨型回合最多补拉 1 页且 page2 失败保留 page1；仅加载过程步骤时提示且搜索跳转静默', { timeout: 60_000 }, async (t) => {
+  test('loadEarlierEntries 巨型回合最多补拉 1 页且 page2 失败保留 page1；仅加载过程步骤时提示且搜索跳转静默', async (t) => {
     const page = setVisibilityAndFocus({ hidden: false, focused: true })
     const happyDom = (window as unknown as { happyDOM?: { setViewport?: (v: { width: number; height: number }) => void } }).happyDOM
     const originalWidth = window.innerWidth
     const originalHeight = window.innerHeight
-    t.after(() => {
+    t.onTestFinished(() => {
       happyDom?.setViewport?.({ width: originalWidth, height: originalHeight })
       page.restore()
     })
@@ -1094,9 +1093,9 @@ describe("unread-visibility", () => {
     }
   })
 
-  test('切回已缓存会话且 (stateChangeSeq, lastEntryId) 未变时跳过重复 listArtifacts，推进后恢复刷新', { timeout: 60_000 }, async (t) => {
+  test('切回已缓存会话且 (stateChangeSeq, lastEntryId) 未变时跳过重复 listArtifacts，推进后恢复刷新', async (t) => {
     const page = setVisibilityAndFocus({ hidden: false, focused: true })
-    t.after(() => page.restore())
+    t.onTestFinished(() => page.restore())
 
     let artifacts1Calls = 0
     let currentSeq1 = 2
@@ -1204,9 +1203,9 @@ describe("unread-visibility", () => {
     }
   })
 
-  test('conversation.upsert 在同水位或 blocked/working 态不重复请求 listArtifacts，列表未变时复用缓存数组引用', { timeout: 60_000 }, async (t) => {
+  test('conversation.upsert 在同水位或 blocked/working 态不重复请求 listArtifacts，列表未变时复用缓存数组引用', async (t) => {
     const page = setVisibilityAndFocus({ hidden: false, focused: true })
-    t.after(() => page.restore())
+    t.onTestFinished(() => page.restore())
 
     let artifacts1Calls = 0
     const fixedArtifact = {
@@ -1327,9 +1326,9 @@ describe("unread-visibility", () => {
     }
   })
 
-  test('在途 listArtifacts 跨越回合结算时通过 dirty 标记补刷，不漏掉新落盘产物', { timeout: 60_000 }, async (t) => {
+  test('在途 listArtifacts 跨越回合结算时通过 dirty 标记补刷，不漏掉新落盘产物', async (t) => {
     const page = setVisibilityAndFocus({ hidden: false, focused: true })
-    t.after(() => page.restore())
+    t.onTestFinished(() => page.restore())
 
     let artifacts1Calls = 0
     let gateNextArtifacts = false

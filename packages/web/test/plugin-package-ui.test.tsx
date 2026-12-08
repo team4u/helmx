@@ -11,9 +11,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
-
-;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+import { test } from 'vitest';(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 
 const React = (await import('react')).default
 const { act } = await import('react')
@@ -81,7 +79,7 @@ function installResult(pluginId: string): PluginInstallResult {
 // 1. PluginInstallModal：SSR 结构与来源识别
 // ---------------------------------------------------------------------------
 
-test('PluginInstallModal：SSR 渲染安全提示、来源输入与安装后启用开关', { timeout: 60_000 }, async () => {
+test('PluginInstallModal：SSR 渲染安全提示、来源输入与安装后启用开关', async () => {
   const { PluginInstallModal } = await import('../src/plugins/PluginInstallModal.js')
   const html = renderToString(e(PluginInstallModal, { open: true, onClose: () => {}, onInstalled: () => {}, inline: true }))
   assert.match(html, /Install plugin/)
@@ -96,7 +94,7 @@ test('PluginInstallModal：SSR 渲染安全提示、来源输入与安装后启�
   assert.doesNotMatch(html, /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u)
 })
 
-test('PluginInstallModal：输入旁来源识别提示随输入实时变化', { timeout: 60_000 }, async () => {
+test('PluginInstallModal：输入旁来源识别提示随输入实时变化', async () => {
   const { PluginInstallModal } = await import('../src/plugins/PluginInstallModal.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -141,7 +139,7 @@ test('PluginInstallModal：输入旁来源识别提示随输入实时变化', { 
 // 2. PluginInstallModal：安装请求 body 与成功导航
 // ---------------------------------------------------------------------------
 
-test('PluginInstallModal：安装请求携带 source 与 enable，成功后回调并关闭', { timeout: 60_000 }, async () => {
+test('PluginInstallModal：安装请求携带 source 与 enable，成功后回调并关闭', async () => {
   const { PluginInstallModal } = await import('../src/plugins/PluginInstallModal.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -199,7 +197,7 @@ test('PluginInstallModal：安装请求携带 source 与 enable，成功后回�
   }
 })
 
-test('PluginInstallModal：默认不启用（enable 不上送），失败展示错误诊断', { timeout: 60_000 }, async () => {
+test('PluginInstallModal：默认不启用（enable 不上送），失败展示错误诊断', async () => {
   const { PluginInstallModal } = await import('../src/plugins/PluginInstallModal.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -243,7 +241,7 @@ test('PluginInstallModal：默认不启用（enable 不上送），失败展示�
   }
 })
 
-test('PluginInstallModal：真实 Hub 422 失败时从 details.report 结构化渲染 doctor 检查', { timeout: 60_000 }, async () => {
+test('PluginInstallModal：真实 Hub 422 失败时从 details.report 结构化渲染 doctor 检查', async () => {
   const { PluginInstallModal } = await import('../src/plugins/PluginInstallModal.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -311,7 +309,7 @@ test('PluginInstallModal：真实 Hub 422 失败时从 details.report 结构化�
 // 3. PluginDetailDrawer：受管包元数据与更新/卸载
 // ---------------------------------------------------------------------------
 
-test('PluginDetailDrawer：managed 受管插件展示来源徽章、来源原文与包管理操作', { timeout: 60_000 }, async () => {
+test('PluginDetailDrawer：managed 受管插件展示来源徽章、来源原文与包管理操作', async () => {
   const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
   const plugin = makeManagedPlugin()
 
@@ -334,7 +332,7 @@ test('PluginDetailDrawer：managed 受管插件展示来源徽章、来源原文
   assert.match(html, /Uninstall plugin/)
 })
 
-test('PluginDetailDrawer：内置或未受管插件不展示包管理区块', { timeout: 60_000 }, async () => {
+test('PluginDetailDrawer：内置或未受管插件不展示包管理区块', async () => {
   const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
 
   const builtin: PluginSummary = {
@@ -351,7 +349,7 @@ test('PluginDetailDrawer：内置或未受管插件不展示包管理区块', { 
   assert.doesNotMatch(html, /Uninstall plugin/)
 })
 
-test('PluginDetailDrawer：更新操作调用 update 并回调刷新，changed=false 如实回显', { timeout: 60_000 }, async () => {
+test('PluginDetailDrawer：更新操作调用 update 并回调刷新，changed=false 如实回显', async () => {
   const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -412,7 +410,7 @@ test('PluginDetailDrawer：更新操作调用 update 并回调刷新，changed=f
   }
 })
 
-test('PluginDetailDrawer：卸载需 AlertDialog 确认，成功后关闭抽屉并刷新列表', { timeout: 60_000 }, async () => {
+test('PluginDetailDrawer：卸载需 AlertDialog 确认，成功后关闭抽屉并刷新列表', async () => {
   const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -475,7 +473,7 @@ test('PluginDetailDrawer：卸载需 AlertDialog 确认，成功后关闭抽屉�
   }
 })
 
-test('PluginDetailDrawer：卸载 409 在途任务展示清晰诊断，不关闭抽屉', { timeout: 60_000 }, async () => {
+test('PluginDetailDrawer：卸载 409 在途任务展示清晰诊断，不关闭抽屉', async () => {
   const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -535,7 +533,7 @@ test('PluginDetailDrawer：卸载 409 在途任务展示清晰诊断，不关闭
 // 4. PluginCenter 集成：安装成功后刷新列表并选中新插件进入详情抽屉
 // ---------------------------------------------------------------------------
 
-test('PluginCenter 集成：安装成功后 syncPlugins 刷新列表并导航至新插件详情抽屉', { timeout: 60_000 }, async () => {
+test('PluginCenter 集成：安装成功后 syncPlugins 刷新列表并导航至新插件详情抽屉', async () => {
   const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -618,7 +616,7 @@ test('PluginCenter 集成：安装成功后 syncPlugins 刷新列表并导航至
   }
 })
 
-test('PluginInstallModal & PluginDetailDrawer：zh-CN locale 渲染中文安装模态与包管理区块', { timeout: 60_000 }, async () => {
+test('PluginInstallModal & PluginDetailDrawer：zh-CN locale 渲染中文安装模态与包管理区块', async () => {
   const { PluginInstallModal } = await import('../src/plugins/PluginInstallModal.js')
   const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
 
@@ -662,7 +660,7 @@ test('PluginInstallModal & PluginDetailDrawer：zh-CN locale 渲染中文安装�
   assert.doesNotMatch(drawerHtml, /Update plugin/)
 })
 
-test('PluginDetailDrawer：更换来源提交新 source 更新并支持 422 doctor 诊断展示', { timeout: 60_000 }, async () => {
+test('PluginDetailDrawer：更换来源提交新 source 更新并支持 422 doctor 诊断展示', async () => {
   const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -753,7 +751,7 @@ test('PluginDetailDrawer：更换来源提交新 source 更新并支持 422 doct
   }
 })
 
-test('PluginCard：仅受管插件渲染快捷更新图标按钮，点击不触发卡片选中', { timeout: 60_000 }, async () => {
+test('PluginCard：仅受管插件渲染快捷更新图标按钮，点击不触发卡片选中', async () => {
   const { PluginCard } = await import('../src/plugins/PluginCard.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -798,7 +796,7 @@ test('PluginCard：仅受管插件渲染快捷更新图标按钮，点击不触�
   }
 })
 
-test('PluginCenter：顶栏「全部更新」顺序更新、汇总通知、部分失败处理与卡片单插件更新', { timeout: 60_000 }, async () => {
+test('PluginCenter：顶栏「全部更新」顺序更新、汇总通知、部分失败处理与卡片单插件更新', async () => {
   const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
   const host = document.createElement('div')
   document.body.appendChild(host)

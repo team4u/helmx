@@ -9,7 +9,7 @@
  *   （等待审批 warn > 运行中 accent > 静息 neutral；ask.upsert / ask.resolved 触发幂等刷新）且绝不污染会话分片/角标；
  * - meta.inputSchema 在入口 workflows.run 与嵌套 workflow() 强制校验并将省略 args 补为 {}。
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -41,7 +41,6 @@ import {
   waitFor,
 } from './helpers/plugin-test-env.js'
 
-const timeout = { timeout: 60_000 } as const
 const META = (name: string) => `export const meta = { name: ${JSON.stringify(name)}, description: "standalone test" }\n`
 const unsupported = (what: string): never => {
   throw new HelmxError('unsupported', `test fixture does not implement host capability: ${what}`, 501)
@@ -200,11 +199,11 @@ beforeEach(() => {
   docs = new MemoryDocStore()
   kv = new MemoryKvStore()
   sessionDocs = new MemorySessionDocStore()
-}, timeout)
+})
 
 afterEach(() => {
   rmSync(dataDir, { recursive: true, force: true })
-}, timeout)
+})
 
 async function makeStartedHost(): Promise<PluginHost> {
   const host = new PluginHost({
@@ -220,7 +219,7 @@ async function makeStartedHost(): Promise<PluginHost> {
   return host
 }
 
-test('纯 env.exec 独立运行创建 0 个会话，继承 nodeId/cwd，并按 runs/<runId> 平铺落盘', timeout, async () => {
+test('纯 env.exec 独立运行创建 0 个会话，继承 nodeId/cwd，并按 runs/<runId> 平铺落盘', async () => {
   const host = await makeStartedHost()
   try {
     const { run } = (await host.invokeAction('builtin:workflow', 'run', {
@@ -261,7 +260,7 @@ test('纯 env.exec 独立运行创建 0 个会话，继承 nodeId/cwd，并按 r
   }
 })
 
-test('并行 agent() 触发 single-flight 懒创建唯一 ownedBy:helmx 载体会话并透传 tags/profileId/nodeId/cwd', timeout, async () => {
+test('并行 agent() 触发 single-flight 懒创建唯一 ownedBy:helmx 载体会话并透传 tags/profileId/nodeId/cwd', async () => {
   const host = await makeStartedHost()
   try {
     await host.invokeAction('builtin:workflow', 'save', {
@@ -323,7 +322,7 @@ test('并行 agent() 触发 single-flight 懒创建唯一 ownedBy:helmx 载体�
   }
 })
 
-test('独立运行等待审批：runs-signal 语义色 accent → warn → accent，计数不变仅语义变化仍推进 rev，结束回 neutral', timeout, async () => {
+test('独立运行等待审批：runs-signal 语义色 accent → warn → accent，计数不变仅语义变化仍推进 rev，结束回 neutral', async () => {
   const host = await makeStartedHost()
   const gate = deferred<void>()
   try {
@@ -405,7 +404,7 @@ test('独立运行等待审批：runs-signal 语义色 accent → warn → accen
   }
 })
 
-test('互斥与边界校验：conversationId 与 nodeId/cwd/profileId 互斥、非法靶点与跨模式 resume 400', timeout, async () => {
+test('互斥与边界校验：conversationId 与 nodeId/cwd/profileId 互斥、非法靶点与跨模式 resume 400', async () => {
   const host = await makeStartedHost()
   try {
     await assert.rejects(
@@ -456,7 +455,7 @@ test('互斥与边界校验：conversationId 与 nodeId/cwd/profileId 互斥、�
   }
 })
 
-test('standalone 重放、重启恢复（含 0-agent）、runs 多维筛选与 resume_failed({ standalone: true })', timeout, async () => {
+test('standalone 重放、重启恢复（含 0-agent）、runs 多维筛选与 resume_failed({ standalone: true })', async () => {
   const host1 = await makeStartedHost()
   let failedStdId = ''
   let okStdId = ''
@@ -568,7 +567,7 @@ test('standalone 重放、重启恢复（含 0-agent）、runs 多维筛选与 r
   function gateResolveSafe() {}
 })
 
-test('meta.inputSchema：workflows.run 入口校验、省略 args 默认按 {} 通过、嵌套 workflow() 同等强制', timeout, async () => {
+test('meta.inputSchema：workflows.run 入口校验、省略 args 默认按 {} 通过、嵌套 workflow() 同等强制', async () => {
   const host = await makeStartedHost()
   try {
     const schemaScript =
@@ -640,7 +639,7 @@ test('meta.inputSchema：workflows.run 入口校验、省略 args 默认按 {} �
   }
 })
 
-test('meta.inputSchema default：入口与嵌套统一补齐、可选子对象不凭空实例化、深拷贝隔离、编译期拦非法 default 及 inPlaceResume 不覆写', timeout, async () => {
+test('meta.inputSchema default：入口与嵌套统一补齐、可选子对象不凭空实例化、深拷贝隔离、编译期拦非法 default 及 inPlaceResume 不覆写', async () => {
   const host = await makeStartedHost()
   try {
     // 1. 编译/保存期拦截非法 default（含嵌套非法 default），但合法 $defs/$ref + default 通过

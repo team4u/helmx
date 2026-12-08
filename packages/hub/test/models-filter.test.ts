@@ -5,7 +5,7 @@ import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/provid
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, afterEach, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, test } from 'vitest'
 import {
   createHubTestApp,
   makeFauxModels,
@@ -16,24 +16,24 @@ import {
 
 let env: HubHttpTestEnv
 
-before(async () => {
+beforeAll(async () => {
   env = await openHubHttpEnv({
     prefix: 'helmx-models-filter-',
     fauxOptions: { models: [{ id: 'faux-1' }, { id: 'faux-2' }, { id: 'nested/model' }] },
   })
-}, { timeout: 60_000 })
+})
 
 afterEach(async () => {
   if (env !== undefined) {
     await env.call('PUT', '/api/models/filter', { disabledModels: [] })
   }
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await env?.close()
-}, { timeout: 60_000 })
+})
 
-test('PUT /api/models/filter 设置与清空、GET /api/models 标注、config.json 持久化、参数校验与 models.changed 事件广播', { timeout: 60_000 }, async () => {
+test('PUT /api/models/filter 设置与清空、GET /api/models 标注、config.json 持久化、参数校验与 models.changed 事件广播', async () => {
   const seenEvents: Array<{ providers: unknown }> = []
   const unsub = env.kernel.events.subscribe((frame) => {
     const event = frame.event as { type: string; payload?: unknown }
@@ -108,7 +108,7 @@ test('PUT /api/models/filter 设置与清空、GET /api/models 标注、config.j
   }
 })
 
-test('禁用模型执行门禁：会话创建/更新/提交、默认模型、Profile 创建/更新、原生 spawn 三路径与 resume 均 409 model_disabled，重启用后恢复', { timeout: 60_000 }, async () => {
+test('禁用模型执行门禁：会话创建/更新/提交、默认模型、Profile 创建/更新、原生 spawn 三路径与 resume 均 409 model_disabled，重启用后恢复', async () => {
   await env.call('PUT', '/api/models/filter', { provider: 'faux', disabledModels: ['faux-2'] })
 
   // 1. 会话与默认模型 HTTP 门禁
@@ -184,7 +184,7 @@ test('禁用模型执行门禁：会话创建/更新/提交、默认模型、Pro
   assert.equal(env.kernel.conversations.listConversations().filter((c) => c.parentConversationId === spawnParent.id).length, 1)
 })
 
-test('多 provider 隔离与清空全部、重启恢复生效及 config.json 坏形状显式 config_corrupt', { timeout: 60_000 }, async (t) => {
+test('多 provider 隔离与清空全部、重启恢复生效及 config.json 坏形状显式 config_corrupt', async (t) => {
   // 1. 多 provider 互不干扰 + 缺省 provider 空数组清空全部
   const multiDir = join(useTempDir(t, 'helmx-models-multi-'), 'hub')
   const fauxA = fauxProvider({ models: [{ id: 'faux-1' }, { id: 'faux-2' }] })
@@ -234,7 +234,7 @@ test('多 provider 隔离与清空全部、重启恢复生效及 config.json 坏
   assert.equal(existsSync(join(corruptDir, 'config.json')), true)
 })
 
-test('KernelRuntimeOptions.providers coexists with builtin:magpie and rejects simultaneous models', { timeout: 60_000 }, async (t) => {
+test('KernelRuntimeOptions.providers coexists with builtin:magpie and rejects simultaneous models', async (t) => {
   const dir = useTempDir(t, 'helmx-models-providers-mutex-')
   const { models, faux } = makeFauxModels()
   await assert.rejects(

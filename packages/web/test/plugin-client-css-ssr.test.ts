@@ -3,7 +3,7 @@
  * - 运行在无 document 的纯 Node 环境（node-shared），验证样式跳过注入但缓存与校验照常执行。
  */
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import {
   getCachedClientComponent,
   loadPluginClientModule,
@@ -22,7 +22,7 @@ describe('plugin-client-css-ssr', () => {
     URL.createObjectURL = originalCreateObjectURL
     URL.revokeObjectURL = originalRevokeObjectURL
     resetPluginClientCache()
-  }, { timeout: 60_000 })
+  })
 
   let moduleSeq = 0
   let nextDataUrl: string | undefined
@@ -46,7 +46,7 @@ describe('plugin-client-css-ssr', () => {
     nextDataUrl = `data:text/javascript;charset=utf-8,${encodeURIComponent(`/*helmx-css-ssr-${++moduleSeq}*/\n${code}`)}`
   }
 
-  test('SSR 无 document：合法跳过样式注入且不报错，缓存照常发布', { timeout: 60_000 }, async () => {
+  test('SSR 无 document：合法跳过样式注入且不报错，缓存照常发布', async () => {
     assert.equal(typeof document, 'undefined', 'SSR 测试必须运行于无 document 的纯 Node 环境')
     installDataUrlModuleServing()
     const PANEL_EXPORT = 'export function Panel() { return "panel" }\n'

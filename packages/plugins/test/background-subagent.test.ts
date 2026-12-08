@@ -21,7 +21,7 @@
  */
 
 import { strict as assert } from 'node:assert'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -35,8 +35,6 @@ import {
   type WorkflowKvStore,
   type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
-
-const timeout = { timeout: 60_000 } as const
 
 function readDetail(dataDir: string, runId: string): RunDetail {
   return JSON.parse(
@@ -185,9 +183,9 @@ function makeHost(options: { notifyFailTimes?: number } = {}): ProgrammableHost 
 
 describe('startBackgroundAgent', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-bgsub-'))
-  after(() => rmSync(dataDir, { recursive: true, force: true }))
+  afterAll(() => rmSync(dataDir, { recursive: true, force: true }))
 
-  it('启动地平线：onResolved 后立即返回 running 与完整 execution；慢任务随后完成并恰一次通知', timeout, async () => {
+  it('启动地平线：onResolved 后立即返回 running 与完整 execution；慢任务随后完成并恰一次通知', async () => {
     const host = makeHost()
     host.behavior = {
       kind: 'hanging',
@@ -251,7 +249,7 @@ describe('startBackgroundAgent', () => {
     await reopened.close()
   })
 
-  it('durable running 记录先于 spawn 副作用登记（启动挂起期崩溃可恢复）', timeout, async () => {
+  it('durable running 记录先于 spawn 副作用登记（启动挂起期崩溃可恢复）', async () => {
     const host = makeHost()
     host.behavior = { kind: 'hanging', execution: { conversationId: 42 } }
     const state = makeStateStore()
@@ -267,7 +265,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('前置错误同步抛出：spawn 在 onResolved 前失败当场 reject，不留僵尸 running', timeout, async () => {
+  it('前置错误同步抛出：spawn 在 onResolved 前失败当场 reject，不留僵尸 running', async () => {
     const host = makeHost()
     host.behavior = { kind: 'preResolveFail', error: new HelmxError('not_a_git_repo', '目标目录不是 Git 仓库', 400) }
     const state = makeStateStore()
@@ -304,7 +302,7 @@ describe('startBackgroundAgent', () => {
     await reopened.close()
   })
 
-  it('父信号隔离与显式 abort：父 signal abort 不误杀；abort(runId) 触发 abortConversation(42) 并结算 aborted', timeout, async () => {
+  it('父信号隔离与显式 abort：父 signal abort 不误杀；abort(runId) 触发 abortConversation(42) 并结算 aborted', async () => {
     const host = makeHost()
     host.behavior = { kind: 'hanging', execution: { conversationId: 42 } }
     const state = makeStateStore()
@@ -336,7 +334,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('启动期（onResolved 前）父 signal 取消传播：当场 aborted 拒绝且 run 不悬挂', timeout, async () => {
+  it('启动期（onResolved 前）父 signal 取消传播：当场 aborted 拒绝且 run 不悬挂', async () => {
     const host = makeHost()
     // 专用行为：onResolved 延迟（留出启动期取消窗口）；signal abort 即取消。
     host.behavior = { kind: 'hanging', execution: { conversationId: 42 } }
@@ -401,7 +399,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('gate 失败传播：run 结算 failed（绝不提前 completed），通知收到失败详情', timeout, async () => {
+  it('gate 失败传播：run 结算 failed（绝不提前 completed），通知收到失败详情', async () => {
     const host = makeHost()
     host.behavior = { kind: 'gateFail', execution: { executionId: 'herdr:pane-7', nodeId: 'local' } }
     const state = makeStateStore()
@@ -428,7 +426,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('插件从不 onResolved 但 settle：execution 留空（绝不伪造），run 正常结算', timeout, async () => {
+  it('插件从不 onResolved 但 settle：execution 留空（绝不伪造），run 正常结算', async () => {
     const host = makeHost()
     host.behavior = { kind: 'noOnResolved', result: 'external-settled' }
     const state = makeStateStore()
@@ -451,7 +449,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('父会话不存在：not_found 透传', timeout, async () => {
+  it('父会话不存在：not_found 透传', async () => {
     const host = makeHost()
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     await assert.rejects(
@@ -469,7 +467,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('service 关闭后拒绝启动（service_closed）', timeout, async () => {
+  it('service 关闭后拒绝启动（service_closed）', async () => {
     const host = makeHost()
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     await service.close()
@@ -483,7 +481,7 @@ describe('startBackgroundAgent', () => {
     )
   })
 
-  it('创建前已取消的 signal：当场拒绝', timeout, async () => {
+  it('创建前已取消的 signal：当场拒绝', async () => {
     const host = makeHost()
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     const signal = new AbortController()
@@ -499,7 +497,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('通知失败不推翻终态：notifiedAt 不置位，重启 init 按 outbox 补发', timeout, async () => {
+  it('通知失败不推翻终态：notifiedAt 不置位，重启 init 按 outbox 补发', async () => {
     const host = makeHost({ notifyFailTimes: 1 })
     host.behavior = { kind: 'hanging', execution: { conversationId: 42 }, result: 'ok' }
     const state = makeStateStore()
@@ -529,7 +527,7 @@ describe('startBackgroundAgent', () => {
     await again.close()
   })
 
-  it('进程重启恢复：遗留 subagent running 记录标 failed(interrupted) 并补发通知', timeout, async () => {
+  it('进程重启恢复：遗留 subagent running 记录标 failed(interrupted) 并补发通知', async () => {
     const host = makeHost()
     const state = makeStateStore()
     state.set('wf_restartdead0001', {
@@ -561,7 +559,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('常规 workflow 的 interrupted 记录沿用账本恢复文案（不误用 subagent 文案）', timeout, async () => {
+  it('常规 workflow 的 interrupted 记录沿用账本恢复文案（不误用 subagent 文案）', async () => {
     const host = makeHost()
     const state = makeStateStore()
     const journalPath = join(dataDir, 'runs', 'wf_wfdsldead00001.jsonl')
@@ -585,7 +583,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('notifyParentOnSettle=false：不通知，但 run 生命周期完整', timeout, async () => {
+  it('notifyParentOnSettle=false：不通知，但 run 生命周期完整', async () => {
     const host = makeHost()
     host.behavior = { kind: 'hanging', execution: { conversationId: 42 }, result: 'quiet' }
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
@@ -601,7 +599,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('外部执行环境未回报 gate（executionId 存在）：gateResultMissing 显式失败', timeout, async () => {
+  it('外部执行环境未回报 gate（executionId 存在）：gateResultMissing 显式失败', async () => {
     const host = makeHost()
     // hanging + onResolved 带 executionId，但从不 onGateResult。
     host.behavior = { kind: 'hanging', execution: { executionId: 'herdr:pane-9' }, result: 'maybe-done' }
@@ -621,7 +619,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('close() 覆盖在途后台子代理：等待真实退出、移除 active、落终态', timeout, async () => {
+  it('close() 覆盖在途后台子代理：等待真实退出、移除 active、落终态', async () => {
     const host = makeHost()
     host.behavior = { kind: 'hanging', execution: { conversationId: 42 } }
     const state = makeStateStore()
@@ -653,7 +651,7 @@ describe('startBackgroundAgent', () => {
     await reopened.close()
   })
 
-  it('startBackgroundAgent：保留 request.meta（如 maxSubagentDepth 与自定义字段）并合并 runId', timeout, async () => {
+  it('startBackgroundAgent：保留 request.meta（如 maxSubagentDepth 与自定义字段）并合并 runId', async () => {
     const host = makeHost()
     host.behavior = { kind: 'hanging', execution: { conversationId: 42 }, result: 'ok' }
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
@@ -673,7 +671,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('isHostClosing=true 关停期间：因 Session 关闭中断则标 aborted + phase=cleanup_pending；若已完成则保留 completed 且延迟到下次重启 outbox 通知', timeout, async () => {
+  it('isHostClosing=true 关停期间：因 Session 关闭中断则标 aborted + phase=cleanup_pending；若已完成则保留 completed 且延迟到下次重启 outbox 通知', async () => {
     let hostClosing = false
     const host = makeHost()
     host.isHostClosing = () => hostClosing
@@ -730,7 +728,7 @@ describe('startBackgroundAgent', () => {
     await reopened.close()
   })
 
-  it('isHostClosing=true 同步工作流 + phase 严格枚举校验：关停标 aborted + cleanup_pending，重启收割子会话且不通知父会话，非法 phase 损坏拒绝', timeout, async () => {
+  it('isHostClosing=true 同步工作流 + phase 严格枚举校验：关停标 aborted + cleanup_pending，重启收割子会话且不通知父会话，非法 phase 损坏拒绝', async () => {
     let hostClosing = false
     const host = makeHost()
     host.isHostClosing = () => hostClosing
@@ -798,7 +796,7 @@ describe('startBackgroundAgent', () => {
     await badService.close()
   })
 
-  it('isHostClosing=true 关停窗口账本完整性：已执行完的 action/agent 正常落账，下一步 prepareAction 在写 action_started 前中止不留悬空行', timeout, async () => {
+  it('isHostClosing=true 关停窗口账本完整性：已执行完的 action/agent 正常落账，下一步 prepareAction 在写 action_started 前中止不留悬空行', async () => {
     let hostClosing = false
     const host = makeHost()
     host.isHostClosing = () => hostClosing
@@ -845,7 +843,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('名称推导与 title 透传：label 优先、prompt 清洗截断脱敏、空 prompt 回退、resume/reattach 不覆写 title', timeout, async () => {
+  it('名称推导与 title 透传：label 优先、prompt 清洗截断脱敏、空 prompt 回退、resume/reattach 不覆写 title', async () => {
     const host = makeHost()
     host.behavior = { kind: 'noOnResolved', result: 'ok' }
     const service = new WorkflowService({
@@ -899,7 +897,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('PersistedSubagentSpec.nodeId：持久保存、崩溃重挂前恢复、有句柄重挂与 resumeFromRunId 不携带、损坏拒绝', timeout, async () => {
+  it('PersistedSubagentSpec.nodeId：持久保存、崩溃重挂前恢复、有句柄重挂与 resumeFromRunId 不携带、损坏拒绝', async () => {
     const localDir = mkdtempSync(join(tmpdir(), 'wf-bgsub-node-'))
     try {
       const state = makeStateStore()
@@ -1067,7 +1065,7 @@ describe('startBackgroundAgent', () => {
     }
   })
 
-  it('run 已进入结算后 run.abort 才触发：监听器不再读配置、不中止子会话（结算尾部晚于宿主 dispose 仍安全）', timeout, async () => {
+  it('run 已进入结算后 run.abort 才触发：监听器不再读配置、不中止子会话（结算尾部晚于宿主 dispose 仍安全）', async () => {
     // 真实时序（CI 45978494696）：子代理完成 → 结算开始（header=completed、落盘中）→ kernel.close() 置 isClosing →
     // PluginHost.dispose 置 disposed（尚未进入 workflow stop 窗口）→ 落盘完成 → finishSettlement 触发 run.abort →
     // 监听器读配置 → plugin_host_disposed 未捕获。用结算首次 isHostClosing() 调用作为门控翻转"宿主已销毁"。
@@ -1105,7 +1103,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('宿主未关停时 suspend/abort 裁决不读取配置，显式 abort 仍中止子会话', timeout, async () => {
+  it('宿主未关停时 suspend/abort 裁决不读取配置，显式 abort 仍中止子会话', async () => {
     const host = makeHost()
     host.behavior = { kind: 'hanging', execution: { conversationId: 42 }, result: 'never' }
     host.isHostClosing = () => false
@@ -1129,7 +1127,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('model 持久化：启动保留显式请求模型，onResolved 落盘子会话解析后的具体模型，结算后不丢失', timeout, async () => {
+  it('model 持久化：启动保留显式请求模型，onResolved 落盘子会话解析后的具体模型，结算后不丢失', async () => {
     const modelsByConv = new Map<number, string>([[42, 'openai/gpt-5-resolved']])
     const host = makeHost()
     const baseGetConversation = host.getConversation.bind(host)
@@ -1173,7 +1171,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('reattach 路径在 onResolved 前失败仍向父会话上报 failed 报告卡（无同步调用方）', timeout, async () => {
+  it('reattach 路径在 onResolved 前失败仍向父会话上报 failed 报告卡（无同步调用方）', async () => {
     const host = makeHost()
     host.behavior = { kind: 'preResolveFail', error: new HelmxError('node_offline', '节点离线', 409) }
     const state = makeStateStore()
@@ -1210,7 +1208,7 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('优雅关停 suspend() 发生在 onResolved 之前时保留 notifyParentOnSettle=true，重启恢复完成后正常上报', timeout, async () => {
+  it('优雅关停 suspend() 发生在 onResolved 之前时保留 notifyParentOnSettle=true，重启恢复完成后正常上报', async () => {
     const host = makeHost()
     host.isHostClosing = () => false
     let releaseSpawnGate: (() => void) | undefined
@@ -1268,7 +1266,7 @@ describe('startBackgroundAgent', () => {
     await reopened.close()
   })
 
-  it('onResolved 前触发 abort 且插件同步 resolve（noOnResolved 竞态）：调用方必收到 aborted 拒绝且无双端静默', timeout, async () => {
+  it('onResolved 前触发 abort 且插件同步 resolve（noOnResolved 竞态）：调用方必收到 aborted 拒绝且无双端静默', async () => {
     const host = makeHost()
     let releaseSpawn: (() => void) | undefined
     let enteredResolve: (() => void) | undefined

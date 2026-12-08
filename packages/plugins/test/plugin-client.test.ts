@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
-import { test, before, after } from 'node:test'
+import { test, beforeAll, afterAll } from 'vitest'
 import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -122,7 +122,6 @@ function makeKernel(auth: AccountService, processTokens: ProcessTokenAuthority):
   return kernel
 }
 
-
 async function call(
   handler: (req: Request) => Promise<Response>,
   method: string,
@@ -142,7 +141,7 @@ async function call(
 let clientRoot: string
 let handler: (req: Request) => Promise<Response>
 
-before(async () => {
+beforeAll(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'helmx-plugin-client-'))
   clientRoot = join(dataDir, 'fixture-plugin-src')
   await mkdir(clientRoot, { recursive: true })
@@ -182,18 +181,18 @@ before(async () => {
   const createdToken = new ProcessTokenAuthority(dataDir).createProcessToken()
   procToken = createdToken
   token = createdToken.token
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   procToken?.dispose()
   await rm(dataDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // 编译与缓存
 // ---------------------------------------------------------------------------
 
-test('真实编译：产物为 ESM，react external 重写为 __helmx_shared_* 命名空间', { timeout: 60_000 }, async () => {
+test('真实编译：产物为 ESM，react external 重写为 __helmx_shared_* 命名空间', async () => {
   const result = await pluginHost.getClientModule('test:client-fixture', 'client.tsx')
   assert.ok(result.code.length > 0)
   assert.match(result.code, /__helmx_shared_react/)
@@ -204,14 +203,14 @@ test('真实编译：产物为 ESM，react external 重写为 __helmx_shared_* �
   assert.match(result.contentHash, /^[0-9a-f]{24}$/)
 })
 
-test('缓存命中：同源重复获取 contentHash 一致且产物已落盘', { timeout: 60_000 }, async () => {
+test('缓存命中：同源重复获取 contentHash 一致且产物已落盘', async () => {
   const first = await pluginHost.getClientModule('test:client-fixture', 'client.tsx')
   const second = await pluginHost.getClientModule('test:client-fixture', 'client.tsx')
   assert.equal(first.contentHash, second.contentHash)
   assert.equal(first.code, second.code)
 })
 
-test('依赖源变化：本地依赖 helper.tsx 变更后 hash 变化（重新编译）', { timeout: 60_000 }, async () => {
+test('依赖源变化：本地依赖 helper.tsx 变更后 hash 变化（重新编译）', async () => {
   const before = await pluginHost.getClientModule('test:client-fixture', 'client.tsx')
   await writeFile(
     join(clientRoot, 'helper.tsx'),
@@ -226,7 +225,7 @@ test('依赖源变化：本地依赖 helper.tsx 变更后 hash 变化（重新�
 // 路径逃逸与形状拒绝
 // ---------------------------------------------------------------------------
 
-test('路径逃逸拒绝：.. 越根 / 绝对路径 / 非 ts 扩展', { timeout: 60_000 }, async () => {
+test('路径逃逸拒绝：.. 越根 / 绝对路径 / 非 ts 扩展', async () => {
   await assert.rejects(
     pluginHost.getClientModule('test:client-fixture', '../secrets.ts'),
     (err: unknown) => err instanceof HelmxError && err.code === 'invalid_client_module',
@@ -241,7 +240,7 @@ test('路径逃逸拒绝：.. 越根 / 绝对路径 / 非 ts 扩展', { timeout:
   )
 })
 
-test('符号链接逃逸拒绝：clientRoot 内符号链接指向根外文件', { timeout: 60_000 }, async () => {
+test('符号链接逃逸拒绝：clientRoot 内符号链接指向根外文件', async () => {
   const outsideDir = await mkdtemp(join(tmpdir(), 'helmx-plugin-client-outside-'))
   try {
     const outsideFile = join(outsideDir, 'evil.ts')
@@ -257,7 +256,7 @@ test('符号链接逃逸拒绝：clientRoot 内符号链接指向根外文件', 
   }
 })
 
-test('模块不存在：显式 400 client_root_invalid，无静默空产物', { timeout: 60_000 }, async () => {
+test('模块不存在：显式 400 client_root_invalid，无静默空产物', async () => {
   await assert.rejects(
     pluginHost.getClientModule('test:client-fixture', 'missing.ts'),
     (err: unknown) => err instanceof HelmxError && err.code === 'client_root_invalid',
@@ -268,7 +267,7 @@ test('模块不存在：显式 400 client_root_invalid，无静默空产物', { 
 // 生命周期与注册边界
 // ---------------------------------------------------------------------------
 
-test('停用插件拒绝提供 client 模块（409）', { timeout: 60_000 }, async () => {
+test('停用插件拒绝提供 client 模块（409）', async () => {
   await pluginHost.disable('test:client-fixture')
   await assert.rejects(
     pluginHost.getClientModule('test:client-fixture', 'client.tsx'),
@@ -279,7 +278,7 @@ test('停用插件拒绝提供 client 模块（409）', { timeout: 60_000 }, asy
   assert.ok(back.code.length > 0)
 })
 
-test('注册边界：client 引用但插件无 clientRoot 显式拒绝', { timeout: 60_000 }, async () => {
+test('注册边界：client 引用但插件无 clientRoot 显式拒绝', async () => {
   await assert.rejects(
     pluginHost.register({
       id: 'test:no-root',
@@ -291,7 +290,7 @@ test('注册边界：client 引用但插件无 clientRoot 显式拒绝', { timeo
   )
 })
 
-test('注册边界：client.module 形状非法（.. / 绝对路径 / 扩展名）拒绝', { timeout: 60_000 }, async () => {
+test('注册边界：client.module 形状非法（.. / 绝对路径 / 扩展名）拒绝', async () => {
   for (const bad of ['../x.ts', '/abs.ts', 'mod.js', 'a/../b.tsx']) {
     await assert.rejects(
       pluginHost.register({
@@ -306,7 +305,7 @@ test('注册边界：client.module 形状非法（.. / 绝对路径 / 扩展名�
   }
 })
 
-test('注册边界：clientRoot 含 .. 或相对路径的插件定义拒绝', { timeout: 60_000 }, async () => {
+test('注册边界：clientRoot 含 .. 或相对路径的插件定义拒绝', async () => {
   await assert.rejects(
     pluginHost.register({
       id: 'test:bad-root-1',
@@ -321,7 +320,7 @@ test('注册边界：clientRoot 含 .. 或相对路径的插件定义拒绝', { 
 // HTTP 端点
 // ---------------------------------------------------------------------------
 
-test('HTTP：无 token 401；有效 token 200 返回 JS 与 hash 头', { timeout: 60_000 }, async () => {
+test('HTTP：无 token 401；有效 token 200 返回 JS 与 hash 头', async () => {
   const unauth = await call(handler, 'GET', '/api/plugins/test%3Aclient-fixture/client.mjs?module=client.tsx', { auth: false })
   assert.equal(unauth.status, 401)
 
@@ -332,7 +331,7 @@ test('HTTP：无 token 401；有效 token 200 返回 JS 与 hash 头', { timeout
   assert.match(ok.text, /__helmx_shared_react/)
 })
 
-test('HTTP：If-None-Match 命中 contentHash 时返回 304 Not Modified 且无 body', { timeout: 60_000 }, async () => {
+test('HTTP：If-None-Match 命中 contentHash 时返回 304 Not Modified 且无 body', async () => {
   const first = await call(handler, 'GET', '/api/plugins/test%3Aclient-fixture/client.mjs?module=client.tsx')
   assert.equal(first.status, 200)
   assert.equal(first.headers.get('vary'), 'Accept-Encoding')
@@ -357,7 +356,7 @@ test('HTTP：If-None-Match 命中 contentHash 时返回 304 Not Modified 且无 
   assert.equal(res200RawHash.status, 200)
 })
 
-test('HTTP：Accept-Encoding: gzip 返回 Content-Encoding: gzip 且解压后与原产物一致', { timeout: 60_000 }, async () => {
+test('HTTP：Accept-Encoding: gzip 返回 Content-Encoding: gzip 且解压后与原产物一致', async () => {
   const plain = await call(handler, 'GET', '/api/plugins/test%3Aclient-fixture/client.mjs?module=client.tsx')
   assert.equal(plain.status, 200)
 
@@ -371,7 +370,7 @@ test('HTTP：Accept-Encoding: gzip 返回 Content-Encoding: gzip 且解压后与
   assert.equal(decompressed, plain.text)
 })
 
-test('HTTP：HEAD 请求返回 200 与 headers 但无 body', { timeout: 60_000 }, async () => {
+test('HTTP：HEAD 请求返回 200 与 headers 但无 body', async () => {
   const head = await call(handler, 'HEAD', '/api/plugins/test%3Aclient-fixture/client.mjs?module=client.tsx')
   assert.equal(head.status, 200)
   assert.equal(head.text, '')
@@ -379,7 +378,7 @@ test('HTTP：HEAD 请求返回 200 与 headers 但无 body', { timeout: 60_000 }
   assert.match(head.headers.get('x-helmx-client-hash') ?? '', /^[0-9a-f]{24}$/)
 })
 
-test('HTTP：缺 module 参数 400；越根 module 400/404 错误信封', { timeout: 60_000 }, async () => {
+test('HTTP：缺 module 参数 400；越根 module 400/404 错误信封', async () => {
   const noModule = await call(handler, 'GET', '/api/plugins/test%3Aclient-fixture/client.mjs')
   assert.equal(noModule.status, 400)
 
@@ -387,7 +386,7 @@ test('HTTP：缺 module 参数 400；越根 module 400/404 错误信封', { time
   assert.equal(escape.status, 400)
 })
 
-test('HTTP：停用插件返回 409 错误信封（不返回 JS）', { timeout: 60_000 }, async () => {
+test('HTTP：停用插件返回 409 错误信封（不返回 JS）', async () => {
   await pluginHost.disable('test:client-fixture')
   try {
     const res = await call(handler, 'GET', '/api/plugins/test%3Aclient-fixture/client.mjs?module=client.tsx')
@@ -399,7 +398,7 @@ test('HTTP：停用插件返回 409 错误信封（不返回 JS）', { timeout: 
   }
 })
 
-test('HTTP：编译错误（语法违约源）显式 422 诊断，无静默降级', { timeout: 60_000 }, async () => {
+test('HTTP：编译错误（语法违约源）显式 422 诊断，无静默降级', async () => {
   await writeFile(join(clientRoot, 'broken.ts'), 'export const x = (((\n')
   try {
     const res = await call(handler, 'GET', '/api/plugins/test%3Aclient-fixture/client.mjs?module=broken.ts')
@@ -412,7 +411,7 @@ test('HTTP：编译错误（语法违约源）显式 422 诊断，无静默降�
   }
 })
 
-test('HTTP：未声明 clientRoot 的插件 404', { timeout: 60_000 }, async () => {
+test('HTTP：未声明 clientRoot 的插件 404', async () => {
   await pluginHost.register({ id: 'test:no-client', definePlugin() {} })
   const res = await call(handler, 'GET', '/api/plugins/test%3Ano-client/client.mjs?module=client.tsx')
   assert.equal(res.status, 404)
@@ -420,7 +419,7 @@ test('HTTP：未声明 clientRoot 的插件 404', { timeout: 60_000 }, async () 
   assert.equal(body.error?.code, 'plugin_client_unavailable')
 })
 
-test('export * from 本地依赖：依赖源变化后 hash 变化（旧实现正则扫描漏 export-from）', { timeout: 60_000 }, async () => {
+test('export * from 本地依赖：依赖源变化后 hash 变化（旧实现正则扫描漏 export-from）', async () => {
   await writeFile(join(clientRoot, 're-export.ts'), "export * from './values'\nexport const local = 1\n")
   await writeFile(join(clientRoot, 'values.ts'), 'export const fromValues = 1\n')
   await writeFile(join(clientRoot, 'entry-export-star.ts'), "export { local } from './re-export'\n")
@@ -438,7 +437,7 @@ test('export * from 本地依赖：依赖源变化后 hash 变化（旧实现正
   }
 })
 
-test('编译失败后可重试：失败不缓存，修复源后重新编译成功', { timeout: 60_000 }, async () => {
+test('编译失败后可重试：失败不缓存，修复源后重新编译成功', async () => {
   await writeFile(join(clientRoot, 'retry.ts'), 'export const x = (((\n')
   try {
     await assert.rejects(pluginHost.getClientModule('test:client-fixture', 'retry.ts'))
@@ -450,7 +449,7 @@ test('编译失败后可重试：失败不缓存，修复源后重新编译成�
   }
 })
 
-test('迟到编译拒绝：编译期间插件停用，产物不得返回成功（epoch 守卫）', { timeout: 60_000 }, async () => {
+test('迟到编译拒绝：编译期间插件停用，产物不得返回成功（epoch 守卫）', async () => {
   // 先破坏依赖源使编译足够慢不可行（esbuild 很快）——改用直连 host：并发触发编译与 disable
   await writeFile(
     join(clientRoot, 'late.ts'),
@@ -477,7 +476,7 @@ test('迟到编译拒绝：编译期间插件停用，产物不得返回成功�
   }
 })
 
-test('clientRoot 跨平台绝对路径：Windows 盘符合法、foo..bar 目录名不再误拒', { timeout: 60_000 }, async () => {
+test('clientRoot 跨平台绝对路径：Windows 盘符合法、foo..bar 目录名不再误拒', async () => {
   // 目录名含字面 ..（合法目录名）不应误拒；旧实现 clientRoot.includes('..') 会拒绝
   const dotDotDir = join(dataDir, 'foo..bar')
   await mkdir(dotDotDir, { recursive: true })
@@ -504,7 +503,7 @@ test('clientRoot 跨平台绝对路径：Windows 盘符合法、foo..bar 目录�
   )
 })
 
-test('代码分割与共享 Chunk：builtin:mermaid 主包不内联核心库且产出异步 chunk，体积大幅收敛', { timeout: 60_000 }, async () => {
+test('代码分割与共享 Chunk：builtin:mermaid 主包不内联核心库且产出异步 chunk，体积大幅收敛', async () => {
   const result = await pluginHost.getClientModule('builtin:mermaid', 'index.tsx')
   assert.ok(result.code.length > 0, '主包代码不能为空')
   assert.ok(result.gzipped, '必须产出 gzipped 字节')
@@ -554,7 +553,7 @@ test('代码分割与共享 Chunk：builtin:mermaid 主包不内联核心库且�
   )
 })
 
-test('createMermaidLoader 单例与并发去重、失败清除缓存后可重试', { timeout: 60_000 }, async () => {
+test('createMermaidLoader 单例与并发去重、失败清除缓存后可重试', async () => {
   const fakeMermaid = {
     initialize: () => {},
     render: async () => ({ svg: '<svg></svg>' }),
@@ -610,7 +609,7 @@ test('createMermaidLoader 单例与并发去重、失败清除缓存后可重试
   assert.equal(syncAttempt, 3)
 })
 
-test('HTTP Chunk 端点：200/gzip/immutable 缓存、304 协商、400 形状非法、409 过时 hash、404 缺失与 409 停用防护', { timeout: 60_000 }, async () => {
+test('HTTP Chunk 端点：200/gzip/immutable 缓存、304 协商、400 形状非法、409 过时 hash、404 缺失与 409 停用防护', async () => {
   const result = await pluginHost.getClientModule('builtin:mermaid', 'index.tsx')
   const contentHash = result.contentHash
   const chunks = result.chunks ?? {}
@@ -713,7 +712,7 @@ test('HTTP Chunk 端点：200/gzip/immutable 缓存、304 协商、400 形状非
   )
 })
 
-test('HTTP Chunk 304：只接受完整 chunk ETag，裸 contentHash 不匹配（不误吞同 hash 其他 chunk）', { timeout: 60_000 }, async () => {
+test('HTTP Chunk 304：只接受完整 chunk ETag，裸 contentHash 不匹配（不误吞同 hash 其他 chunk）', async () => {
   const result = await pluginHost.getClientModule('builtin:mermaid', 'index.tsx')
   const contentHash = result.contentHash
   const flowChunkName = Object.keys(result.chunks ?? {}).find((k) => k.includes('flowDiagram'))!
@@ -764,7 +763,7 @@ test('HTTP Chunk 304：只接受完整 chunk ETag，裸 contentHash 不匹配（
   assert.equal(resMainRaw.status, 200, '主模块请求裸 hash 不再返回 304')
 })
 
-test('双轨 prebuiltClientDir：PluginHost 无 buildProvider 直接服务预编译主模块、chunk、CSS、gzip 与 stale hash', { timeout: 60_000 }, async () => {
+test('双轨 prebuiltClientDir：PluginHost 无 buildProvider 直接服务预编译主模块、chunk、CSS、gzip 与 stale hash', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'helmx-prebuilt-host-'))
   try {
     const srcRoot = join(scratch, 'client-src')
@@ -849,7 +848,7 @@ test('双轨 prebuiltClientDir：PluginHost 无 buildProvider 直接服务预编
   }
 })
 
-test('损坏/缺失/符号链接逃逸的 dist-client 必须显式报错，绝不静默降级回 clientRoot', { timeout: 60_000 }, async () => {
+test('损坏/缺失/符号链接逃逸的 dist-client 必须显式报错，绝不静默降级回 clientRoot', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'helmx-prebuilt-strict-'))
   try {
     const srcRoot = join(scratch, 'client-src')
@@ -957,7 +956,7 @@ test('损坏/缺失/符号链接逃逸的 dist-client 必须显式报错，绝�
   }
 })
 
-test('外部插件 dist-client-only 分发：无源码无 node_modules 无 buildProvider 下 doctor/load/enable/serve 全通', { timeout: 60_000 }, async () => {
+test('外部插件 dist-client-only 分发：无源码无 node_modules 无 buildProvider 下 doctor/load/enable/serve 全通', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'helmx-ext-prebuilt-'))
   try {
     const buildSrc = join(scratch, 'author-client')
@@ -1028,7 +1027,7 @@ test('外部插件 dist-client-only 分发：无源码无 node_modules 无 build
   }
 })
 
-test('createPluginBuildProvider builtinCacheDir：显式共享、false 关闭、非法空串拒绝、源码修改 sha256 即时失效且隔离临时 builtin 夹具', { timeout: 60_000 }, async () => {
+test('createPluginBuildProvider builtinCacheDir：显式共享、false 关闭、非法空串拒绝、源码修改 sha256 即时失效且隔离临时 builtin 夹具', async () => {
   assert.throws(
     () => createPluginBuildProvider({ builtinCacheDir: '   ' }),
     (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_definition',
@@ -1133,7 +1132,7 @@ test('createPluginBuildProvider builtinCacheDir：显式共享、false 关闭、
   }
 })
 
-test('跨进程并发冷编译共享缓存：自动回收死 PID 残留锁、无竞态碰撞且零锁/临时文件残留', { timeout: 60_000 }, async () => {
+test('跨进程并发冷编译共享缓存：自动回收死 PID 残留锁、无竞态碰撞且零锁/临时文件残留', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'helmx-multiprocess-cache-'))
   try {
     const srcRoot = join(scratch, 'client-src')
@@ -1214,7 +1213,7 @@ test('跨进程并发冷编译共享缓存：自动回收死 PID 残留锁、无
   }
 })
 
-test('mermaid-loader: renderMermaidSvg 串行化并发 mermaid.render 调用且仅在主题变化时调用 initialize', { timeout: 60_000 }, async () => {
+test('mermaid-loader: renderMermaidSvg 串行化并发 mermaid.render 调用且仅在主题变化时调用 initialize', async () => {
   const { createMermaidLoader: makeLoader, renderMermaidSvg } = await import('../src/mermaid/client/mermaid-loader.js')
   const initThemes: string[] = []
   let activeRenders = 0

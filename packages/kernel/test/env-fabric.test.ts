@@ -16,7 +16,7 @@
  * 3. Conversation bound to remote nodeId invokes bash/read/write/edit remotely during real model turns.
  */
 
-import { describe, it, before, after } from 'node:test'
+import { describe, it, beforeAll, afterAll } from 'vitest'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import net from 'node:net'
@@ -108,20 +108,20 @@ async function startNode(opts: {
 
 let rootDir: string
 
-before(async () => {
+beforeAll(async () => {
   rootDir = await makeTempDir('helmx-envfabric-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(rootDir)
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // 1. EnvFabric core behavior
 // ---------------------------------------------------------------------------
 
-describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }, () => {
-  it('auth approval and rejection: valid token registers; invalid token rejected; fail-closed without auth callback', { timeout: 60_000 }, async () => {
+describe('EnvFabric node connectivity and remote execution', () => {
+  it('auth approval and rejection: valid token registers; invalid token rejected; fail-closed without auth callback', async () => {
     const dir = await mkdtemp(join(rootDir, 'auth-'))
     const TOKEN = 'node-a:secret-a1'
     const hub = await startFabricHub((nodeId, token) => nodeId === 'node-a' && token === TOKEN)
@@ -152,7 +152,7 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
     }
   })
 
-  it('unregistered connection times out with 4001 and closes via gateway', { timeout: 60_000 }, async () => {
+  it('unregistered connection times out with 4001 and closes via gateway', async () => {
     const hub = await startFabricHub(() => true, 80)
     try {
       const ws = new WebSocket(`${hub.baseUrl.replace(/^http/, 'ws')}/ws/node`)
@@ -165,7 +165,7 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
     }
   })
 
-  it('remote file I/O + real envFlushFile/envFlushDir forwarding + streaming exec + abort propagation', { timeout: 60_000 }, async () => {
+  it('remote file I/O + real envFlushFile/envFlushDir forwarding + streaming exec + abort propagation', async () => {
     const nodeData = await mkdtemp(join(rootDir, 'rw-node-'))
     const workDir = await mkdtemp(join(rootDir, 'rw-work-'))
     const TOKEN = 'node-rw:secret'
@@ -217,7 +217,7 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
     }
   })
 
-  it('disconnect unknown: in-flight disconnect during exec explicitly reports unknown, never retries or falls back locally', { timeout: 60_000 }, async () => {
+  it('disconnect unknown: in-flight disconnect during exec explicitly reports unknown, never retries or falls back locally', async () => {
     const nodeData = await mkdtemp(join(rootDir, 'disc-node-'))
     const workDir = await mkdtemp(join(rootDir, 'disc-work-'))
     const TOKEN = 'node-disc:secret'
@@ -245,7 +245,7 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
     }
   })
 
-  it('ScopedExecutionEnv: per-conversation env isolation on same node; per-call env cannot override bound vars', { timeout: 60_000 }, async () => {
+  it('ScopedExecutionEnv: per-conversation env isolation on same node; per-call env cannot override bound vars', async () => {
     const nodeData = await mkdtemp(join(rootDir, 'scope-node-'))
     const workDir = await mkdtemp(join(rootDir, 'scope-work-'))
     const TOKEN = 'node-scope:secret'
@@ -269,7 +269,7 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
     }
   })
 
-  it('revocation hard rule: delayed auth resolving true after disconnect never publishes stale connection', { timeout: 60_000 }, async () => {
+  it('revocation hard rule: delayed auth resolving true after disconnect never publishes stale connection', async () => {
     const TOKEN = 'node-rev:secret'
     const authEntered = deferred<void>()
     const allowAuth = deferred<boolean>()
@@ -356,7 +356,7 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
     }
   })
 
-  it('cross-generation reader guard: old readerId after reconnect never reads from replacement connection', { timeout: 60_000 }, async () => {
+  it('cross-generation reader guard: old readerId after reconnect never reads from replacement connection', async () => {
     const nodeData = await mkdtemp(join(rootDir, 'reader-node-'))
     const workDir = await mkdtemp(join(rootDir, 'reader-work-'))
     await writeFile(join(workDir, 'a.txt'), 'A1\nA2\n')
@@ -399,7 +399,7 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
     }
   })
 
-  it('output sink bound to generation: late output from old connection never pollutes replacement connection', { timeout: 60_000 }, async () => {
+  it('output sink bound to generation: late output from old connection never pollutes replacement connection', async () => {
     const nodeData = await mkdtemp(join(rootDir, 'sink-node-'))
     const workDir = await mkdtemp(join(rootDir, 'sink-work-'))
     const TOKEN = 'node-sink:secret'
@@ -431,7 +431,7 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
     }
   })
 
-  it('malformed WS upgrade URL destroys socket cleanly without crashing server, and TunnelTable.grant destroys orphan duplex', { timeout: 60_000 }, async () => {
+  it('malformed WS upgrade URL destroys socket cleanly without crashing server, and TunnelTable.grant destroys orphan duplex', async () => {
     const hub = await startFabricHub(() => false)
     try {
       const port = Number(new URL(hub.baseUrl).port)
@@ -465,7 +465,7 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
 // 2. HTTP routes: /api/nodes and /api/env/exec
 // ---------------------------------------------------------------------------
 
-describe('node management and env/exec HTTP routes', { timeout: 60_000 }, () => {
+describe('node management and env/exec HTTP routes', () => {
   interface TestApp {
     kernel: KernelRuntime
     hub: Awaited<ReturnType<typeof startHub>>
@@ -520,7 +520,7 @@ describe('node management and env/exec HTTP routes', { timeout: 60_000 }, () => 
     return { status: res.status, json, text }
   }
 
-  it('GET /api/nodes + issue (one-time token) + remove (disconnects and protects local)', { timeout: 60_000 }, async () => {
+  it('GET /api/nodes + issue (one-time token) + remove (disconnects and protects local)', async () => {
     const dir = await mkdtemp(join(rootDir, 'http-nodes-'))
     const app = await openApp(dir)
     try {
@@ -591,7 +591,7 @@ describe('node management and env/exec HTTP routes', { timeout: 60_000 }, () => 
     }
   })
 
-  it('POST /api/nodes/issue (re-issue): revokes old connection cleanly, emits single offline node.changed, and brings replacement online', { timeout: 60_000 }, async () => {
+  it('POST /api/nodes/issue (re-issue): revokes old connection cleanly, emits single offline node.changed, and brings replacement online', async () => {
     const dir = await mkdtemp(join(rootDir, 'http-reissue-'))
     const nodeDir1 = await mkdtemp(join(rootDir, 'http-reissue-n1-'))
     const nodeDir2 = await mkdtemp(join(rootDir, 'http-reissue-n2-'))
@@ -652,7 +652,7 @@ describe('node management and env/exec HTTP routes', { timeout: 60_000 }, () => 
     }
   })
 
-  it('POST /api/env/exec: local JSON, remote streaming NDJSON frames, offline 409, conversation target inheritance', { timeout: 60_000 }, async () => {
+  it('POST /api/env/exec: local JSON, remote streaming NDJSON frames, offline 409, conversation target inheritance', async () => {
     const dir = await mkdtemp(join(rootDir, 'http-exec-'))
     const app = await openApp(dir)
     try {
@@ -725,7 +725,7 @@ describe('node management and env/exec HTTP routes', { timeout: 60_000 }, () => 
     }
   })
 
-  it('conversation bound to remote nodeId executes bash/write/edit/read on remote node during live model turn', { timeout: 60_000 }, async () => {
+  it('conversation bound to remote nodeId executes bash/write/edit/read on remote node during live model turn', async () => {
     const hubDir = await mkdtemp(join(rootDir, 'conv-hub-'))
     const nodeData = await mkdtemp(join(rootDir, 'conv-node-'))
     const workDir = await mkdtemp(join(rootDir, 'conv-work-'))

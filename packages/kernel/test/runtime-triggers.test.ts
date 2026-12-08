@@ -8,7 +8,7 @@
  *   whenBusy=steer (followUp stays an explicit caller choice).
  * Runner: tsx --test; every test specifies timeout: 60_000 against deadlocks.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { HelmxError, type ExternalTriggerEnvelope } from '@helmx/protocol'
 import { RuntimeTriggerDispatcher } from '../src/runtime/runtime-triggers.js'
@@ -54,7 +54,7 @@ const envelope = (over: Partial<ExternalTriggerEnvelope> = {}): ExternalTriggerE
   ...over,
 })
 
-test('default target TOCTOU: target deleted between resolve and submit triggers single re-resolve and delivers to new target', { timeout: 60_000 }, async () => {
+test('default target TOCTOU: target deleted between resolve and submit triggers single re-resolve and delivers to new target', async () => {
   // #5 exists during resolve (human-owned assistant, no parent); deleted before submitInput runs.
   let convs: ConvMeta[] = [{ id: 5, profileId: 'assistant', updatedAt: 1 }]
   const submitted: number[] = []
@@ -91,7 +91,7 @@ test('default target TOCTOU: target deleted between resolve and submit triggers 
   )
 })
 
-test('default target still fails after re-resolve: rethrows not_found without unbounded retries', { timeout: 60_000 }, async () => {
+test('default target still fails after re-resolve: rethrows not_found without unbounded retries', async () => {
   let convs: ConvMeta[] = []
   const { dispatcher } = makeDispatcher({
     listConvs: () => convs,
@@ -111,7 +111,7 @@ test('default target still fails after re-resolve: rethrows not_found without un
   })
 })
 
-test('explicit target expired by submit time: rethrows not_found without masking via default re-routing', { timeout: 60_000 }, async () => {
+test('explicit target expired by submit time: rethrows not_found without masking via default re-routing', async () => {
   const submitted: number[] = []
   const { dispatcher, calls } = makeDispatcher({
     listConvs: () => [{ id: 5, profileId: 'assistant', updatedAt: 1 }],
@@ -134,7 +134,7 @@ test('explicit target expired by submit time: rethrows not_found without masking
   assert.equal(calls[0]!.whenBusy, 'steer')
 })
 
-test('no existing default target: concurrent triggers coalesce into single on-demand creation (single-flight)', { timeout: 60_000 }, async () => {
+test('no existing default target: concurrent triggers coalesce into single on-demand creation (single-flight)', async () => {
   let convs: ConvMeta[] = []
   let creations = 0
   let release!: () => void
@@ -169,7 +169,7 @@ test('no existing default target: concurrent triggers coalesce into single on-de
   )
 })
 
-test('defang redacts registered secrets BEFORE XML-escaping so angle brackets/quotes cannot bypass stash matching', { timeout: 60_000 }, async () => {
+test('defang redacts registered secrets BEFORE XML-escaping so angle brackets/quotes cannot bypass stash matching', async () => {
   const secret = 'sk-<xml>&"secret'
   const prompts: string[] = []
   const dispatcher = new RuntimeTriggerDispatcher({

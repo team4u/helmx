@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, beforeEach, afterEach, test } from 'node:test'
+import { describe, beforeEach, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -282,7 +282,7 @@ describe("timeline-initial-bottom", () => {
   // 初始贴底校准窗口
   // ---------------------------------------------------------------------------
 
-  test('idle 会话初始多次高度增长：一次性窗口真正跟底（StrictMode 重演不吞窗口）', { timeout: 60_000 }, async () => {
+  test('idle 会话初始多次高度增长：一次性窗口真正跟底（StrictMode 重演不吞窗口）', async () => {
     const raf = installManualRaf()
     await renderTimeline({ strict: true })
 
@@ -307,7 +307,7 @@ describe("timeline-initial-bottom", () => {
     assert.equal(mock.top(), 1600, '最终停在真实底部')
   })
 
-  test('数据延迟就绪：loading mount 不启动窗口（不空转耗尽），就绪后正常启动', { timeout: 60_000 }, async () => {
+  test('数据延迟就绪：loading mount 不启动窗口（不空转耗尽），就绪后正常启动', async () => {
     const raf = installManualRaf()
     await renderTimeline({ detailsReady: false, entries: [] })
 
@@ -328,7 +328,7 @@ describe("timeline-initial-bottom", () => {
     assert.deepEqual(mock.writes, [1200, 1400], '就绪后启动的窗口继续跟底')
   })
 
-  test('物理输入先于 scroll 到达：初始窗口立即取消并释放贴底，RO 不得拉回；rerender 不重启', { timeout: 60_000 }, async () => {
+  test('物理输入先于 scroll 到达：初始窗口立即取消并释放贴底，RO 不得拉回；rerender 不重启', async () => {
     const raf = installManualRaf()
     await renderTimeline({ conv: makeConv(10, { status: 'working' }) })
     const scroller = host!.querySelector<HTMLElement>('.timeline-scroll')!
@@ -357,7 +357,7 @@ describe("timeline-initial-bottom", () => {
     assert.equal(mock.top(), 960, '位置保持用户上滚处')
   })
 
-  test('布局收缩（浏览器 clamp 下调 scrollTop + scroll 事件）不误取消初始跟底，随后增长仍被追赶', { timeout: 60_000 }, async () => {
+  test('布局收缩（浏览器 clamp 下调 scrollTop + scroll 事件）不误取消初始跟底，随后增长仍被追赶', async () => {
     const raf = installManualRaf()
     await renderTimeline()
     const scroller = host!.querySelector<HTMLElement>('.timeline-scroll')!
@@ -379,7 +379,7 @@ describe("timeline-initial-bottom", () => {
     assert.equal(mock.top(), 1200)
   })
 
-  test('窗口稳定收敛后：idle 会话恢复原有保护，不再追底（RO 亦不写入）', { timeout: 60_000 }, async () => {
+  test('窗口稳定收敛后：idle 会话恢复原有保护，不再追底（RO 亦不写入）', async () => {
     const raf = installManualRaf()
     await renderTimeline()
     const scroller = host!.querySelector<HTMLElement>('.timeline-scroll')!
@@ -400,7 +400,7 @@ describe("timeline-initial-bottom", () => {
     assert.equal(mock.top(), 1200, '位置保持，gap=1000 保留给用户')
   })
 
-  test('硬上界：连续高度增长的校正次数封顶，不无限 rAF', { timeout: 60_000 }, async () => {
+  test('硬上界：连续高度增长的校正次数封顶，不无限 rAF', async () => {
     const raf = installManualRaf()
     await renderTimeline()
     const scroller = host!.querySelector<HTMLElement>('.timeline-scroll')!
@@ -421,7 +421,7 @@ describe("timeline-initial-bottom", () => {
     assert.equal(mock.writes.length, 8, '上界耗尽后窗口不再动作')
   })
 
-  test('合法空会话：窗口正常收敛退出，无写入、不空转', { timeout: 60_000 }, async () => {
+  test('合法空会话：窗口正常收敛退出，无写入、不空转', async () => {
     const raf = installManualRaf()
     await renderTimeline({ entries: [], detailsReady: true })
     const scroller = host!.querySelector<HTMLElement>('.timeline-scroll')!
@@ -440,7 +440,7 @@ describe("timeline-initial-bottom", () => {
   // 显式定位优先（含首次已有 human entry 与 StrictMode）
   // ---------------------------------------------------------------------------
 
-  test('搜索高亮优先（StrictMode）：重挂后继续居中校准，普通 rerender 不重复定位', { timeout: 60_000 }, async () => {
+  test('搜索高亮优先（StrictMode）：重挂后继续居中校准，普通 rerender 不重复定位', async () => {
     const raf = installManualRaf()
     const scrollIntoViewCalls = stubScrollIntoView()
     await renderTimeline({
@@ -472,7 +472,7 @@ describe("timeline-initial-bottom", () => {
     assert.match(row.className, /entry-highlighted/, '高亮类存在')
   })
 
-  test('大纲定位优先（StrictMode）：定位目的地不被初始贴底抢走，窗口不启动', { timeout: 60_000 }, async () => {
+  test('大纲定位优先（StrictMode）：定位目的地不被初始贴底抢走，窗口不启动', async () => {
     const raf = installManualRaf()
     const scrollIntoViewCalls = stubScrollIntoView()
     await renderTimeline({
@@ -497,7 +497,7 @@ describe("timeline-initial-bottom", () => {
     assert.equal(mock.top(), 0)
   })
 
-  test('键盘激活加载更早消息：主动取消初始校准，历史补偿完成后不再被拉回', { timeout: 60_000 }, async () => {
+  test('键盘激活加载更早消息：主动取消初始校准，历史补偿完成后不再被拉回', async () => {
     const raf = installManualRaf()
     await renderTimeline({ nextCursor: 'older' })
     const scroller = host!.querySelector<HTMLElement>('.timeline-scroll')!
@@ -518,7 +518,7 @@ describe("timeline-initial-bottom", () => {
     assert.equal(mock.top(), 300, '无 pointerdown 的键盘激活也能取消初始 rAF 追底')
   })
 
-  test('空会话首次发送：即使曾向上滚轮，新增 human 输入仍恢复工作态跟底', { timeout: 60_000 }, async () => {
+  test('空会话首次发送：即使曾向上滚轮，新增 human 输入仍恢复工作态跟底', async () => {
     const raf = installManualRaf()
     await renderTimeline({ entries: [] })
     const scroller = host!.querySelector<HTMLElement>('.timeline-scroll')!
@@ -537,7 +537,7 @@ describe("timeline-initial-bottom", () => {
   // 生命周期清理与换会话
   // ---------------------------------------------------------------------------
 
-  test('卸载取消 rAF 与监听：卸载后 flush 无任何残留写入', { timeout: 60_000 }, async () => {
+  test('卸载取消 rAF 与监听：卸载后 flush 无任何残留写入', async () => {
     const raf = installManualRaf()
     await renderTimeline()
     const scroller = host!.querySelector<HTMLElement>('.timeline-scroll')!
@@ -552,7 +552,7 @@ describe("timeline-initial-bottom", () => {
     assert.deepEqual(mock.writes, [1200], '卸载后窗口 rAF 已取消，无残留写入')
   })
 
-  test('换会话（同实例复用）：旧窗口取消，新会话获得全新的一次性窗口', { timeout: 60_000 }, async () => {
+  test('换会话（同实例复用）：旧窗口取消，新会话获得全新的一次性窗口', async () => {
     const raf = installManualRaf()
     await renderTimeline({ conv: makeConv(10) })
     const scroller = host!.querySelector<HTMLElement>('.timeline-scroll')!
@@ -580,7 +580,7 @@ describe("timeline-initial-bottom", () => {
   // 续聊跟底回归（fix/followup-scroll）：初始窗口结束后的 clamp 与流式跟随
   // ---------------------------------------------------------------------------
 
-  test('A/B/A 换会话且初始窗口结束后续聊：新增 human 恢复跟底，Composer 收起的 clamp 下调不释放贴底，流式 live 继续跟随', { timeout: 60_000 }, async () => {
+  test('A/B/A 换会话且初始窗口结束后续聊：新增 human 恢复跟底，Composer 收起的 clamp 下调不释放贴底，流式 live 继续跟随', async () => {
     const raf = installManualRaf()
     const entriesA = [humanEntry('1', '问'), assistantEntry('2', '答')]
     await renderTimeline({ conv: makeConv(10), entries: entriesA })

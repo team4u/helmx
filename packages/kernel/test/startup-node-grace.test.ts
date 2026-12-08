@@ -12,7 +12,7 @@
  *   grace closes), after which the re-driven turn completes against the reconnected node's Hub.
  */
 
-import { describe, it, before, after } from 'node:test'
+import { describe, it, beforeAll, afterAll } from 'vitest'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -60,19 +60,19 @@ function tsxDirectArgs(): readonly string[] {
 
 let rootDir: string
 
-before(async () => {
+beforeAll(async () => {
   rootDir = await mkdtemp(join(tmpdir(), 'helmx-node-join-grace-'))
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(rootDir)
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // Unit: waitForNodesOnline (pure mechanism, injectable clock/events)
 // ---------------------------------------------------------------------------
 
-describe('waitForNodesOnline (unit)', { timeout: 60_000 }, () => {
+describe('waitForNodesOnline (unit)', () => {
   it('returns immediately with zero wait when the needed set is empty', async () => {
     const events: string[] = []
     const result = await waitForNodesOnline({
@@ -174,7 +174,7 @@ describe('waitForNodesOnline (unit)', { timeout: 60_000 }, () => {
 // Unit: resolveNodeJoinGraceMs env parsing
 // ---------------------------------------------------------------------------
 
-describe('resolveNodeJoinGraceMs (unit)', { timeout: 60_000 }, () => {
+describe('resolveNodeJoinGraceMs (unit)', () => {
   it('defaults to 10s and honors explicit values including 0', () => {
     assert.equal(resolveNodeJoinGraceMs({}), 10_000)
     assert.equal(resolveNodeJoinGraceMs({ HELMX_NODE_JOIN_GRACE_MS: '0' }), 0)
@@ -193,7 +193,7 @@ describe('resolveNodeJoinGraceMs (unit)', { timeout: 60_000 }, () => {
 // Integration: listen-before-start HTTP gate + restart node-join grace
 // ---------------------------------------------------------------------------
 
-describe('startup node-join grace (restart integration)', { timeout: 60_000 }, () => {
+describe('startup node-join grace (restart integration)', () => {
   it('503 hub_starting gates API routes (auth/status exempt) while the kernel is not started', async () => {
     const dataDir = join(rootDir, 'http-gate')
     const { models } = makeFauxModels()
@@ -226,7 +226,7 @@ describe('startup node-join grace (restart integration)', { timeout: 60_000 }, (
     }
   })
 
-  it('kernel.start() holds recovery for a registered offline node with interrupted live work, then proceeds once it reconnects', { timeout: 60_000 }, async () => {
+  it('kernel.start() holds recovery for a registered offline node with interrupted live work, then proceeds once it reconnects', async () => {
     const dataDir = join(rootDir, 'restart-race')
     await mkdir(dataDir, { recursive: true })
     const nodeDataDir = join(rootDir, 'restart-race-node')

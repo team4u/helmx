@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, it } from 'node:test'
+import { afterEach, describe, it } from 'vitest'
 import React, { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type {
@@ -304,9 +304,9 @@ function cleanupDom(): void {
 describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution', () => {
   afterEach(() => {
     cleanupDom()
-  }, { timeout: 60_000 })
+  })
 
-  it('round-trips all 5 primary ResolvedTarget kinds and right-stage frames (incl. ssp.*)', { timeout: 60_000 }, () => {
+  it('round-trips all 5 primary ResolvedTarget kinds and right-stage frames (incl. ssp.*)', () => {
     const targets: ResolvedTarget[] = [
       { kind: 'conversation', conversationId: 42 },
       { kind: 'agent', profileId: 'coder', nodeId: 'remote-1', cwd: '/srv/app' },
@@ -345,7 +345,7 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
     assert.equal(urlToken, 'views/notes/library')
   })
 
-  it('rejects prototype pollution, invalid entries, and oversized payloads cleanly', { timeout: 60_000 }, () => {
+  it('rejects prototype pollution, invalid entries, and oversized payloads cleanly', () => {
     assert.equal(parseWorkspaceSceneSnapshot(null), undefined)
     assert.equal(parseWorkspaceSceneSnapshot({ version: 2, tabs: [] }), undefined)
 
@@ -446,7 +446,7 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
     assert.ok(serialized.tabs.find((t) => t.key === 'c/1')?.right !== undefined, 'active tab right stage preserved')
   })
 
-  it('merges explicit URL vs Scene and resolves bare #/ cold-boot landing with archive/narrow guards', { timeout: 60_000 }, () => {
+  it('merges explicit URL vs Scene and resolves bare #/ cold-boot landing with archive/narrow guards', () => {
     const snapshot = parseWorkspaceSceneSnapshot({
       version: 1,
       activeKey: 'c/1',
@@ -524,9 +524,9 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
 describe('WorkspaceScene store single-source lifecycle & multi-tab companion right stages', () => {
   afterEach(() => {
     cleanupDom()
-  }, { timeout: 60_000 })
+  })
 
-  it('saves and restores companion { rightStage, rightCollapsed, rightMaximized } across ALL 5 primary tab kinds and reopenLastClosedTab', { timeout: 60_000 }, () => {
+  it('saves and restores companion { rightStage, rightCollapsed, rightMaximized } across ALL 5 primary tab kinds and reopenLastClosedTab', () => {
     setViewportWidth(1280)
     const uiState = new UiStateStore({
       localStorage: createMemoryUiStateStorage(),
@@ -624,7 +624,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     store.dispose()
   })
 
-  it('persists dual-tier scenes across full F5 reload, isolates browser tabs, and never writes legacy helmx:workspace-tabs:v1', { timeout: 60_000 }, () => {
+  it('persists dual-tier scenes across full F5 reload, isolates browser tabs, and never writes legacy helmx:workspace-tabs:v1', () => {
     setViewportWidth(1280)
     const sharedLocal = createMemoryUiStateStorage()
     const sessionTabA = createMemoryUiStateStorage()
@@ -739,7 +739,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     storeTabB.dispose()
   })
 
-  it('restores last active scene on bare #/ cold boot (and skips archived or deleted conversations)', { timeout: 60_000 }, () => {
+  it('restores last active scene on bare #/ cold boot (and skips archived or deleted conversations)', () => {
     setViewportWidth(1280)
     const sharedLocal = createMemoryUiStateStorage()
     const session = createMemoryUiStateStorage()
@@ -804,7 +804,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     archivedBoot.dispose()
   })
 
-  it('preserves saved right stages non-destructively on applyExternalLocation back/forward without ?right=', { timeout: 60_000 }, () => {
+  it('preserves saved right stages non-destructively on applyExternalLocation back/forward without ?right=', () => {
     setViewportWidth(1280)
     const uiState = new UiStateStore({
       localStorage: createMemoryUiStateStorage(),
@@ -834,7 +834,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     store.dispose()
   })
 
-  it('prunes deleted conversations (with uiState.evictScope), disabled plugins, and clears all state on logout', { timeout: 60_000 }, () => {
+  it('prunes deleted conversations (with uiState.evictScope), disabled plugins, and clears all state on logout', () => {
     setViewportWidth(1280)
     const local = createMemoryUiStateStorage()
     const session = createMemoryUiStateStorage()
@@ -916,9 +916,9 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
 describe('WorkspaceScene DOM integration: providers, PluginClientLoader scope lock, Sidebar restore, RightStageShell keep-alive', () => {
   afterEach(() => {
     cleanupDom()
-  }, { timeout: 60_000 })
+  })
 
-  it('HelmxStoreProvider mounts UiStateProvider and PluginClientLoader locks UiStateScope owner to plugin:<id>', { timeout: 60_000 }, async () => {
+  it('HelmxStoreProvider mounts UiStateProvider and PluginClientLoader locks UiStateScope owner to plugin:<id>', async () => {
     setViewportWidth(1280)
     const uiState = new UiStateStore({
       localStorage: createMemoryUiStateStorage(),
@@ -1066,7 +1066,7 @@ describe('WorkspaceScene DOM integration: providers, PluginClientLoader scope lo
     }
   })
 
-  it('Sidebar click on already-open view or settings center restores saved sp.* / sub-tab target', { timeout: 60_000 }, async () => {
+  it('Sidebar click on already-open view or settings center restores saved sp.* / sub-tab target', async () => {
     setViewportWidth(1280)
     const uiState = new UiStateStore({
       localStorage: createMemoryUiStateStorage(),
@@ -1131,7 +1131,7 @@ describe('WorkspaceScene DOM integration: providers, PluginClientLoader scope lo
     }
   })
 
-  it('RightStageShell inline desktop collapse/expand hides without unmounting and preserves React state', { timeout: 60_000 }, async () => {
+  it('RightStageShell inline desktop collapse/expand hides without unmounting and preserves React state', async () => {
     setViewportWidth(1280)
     const uiState = new UiStateStore({
       localStorage: createMemoryUiStateStorage(),
@@ -1217,7 +1217,7 @@ describe('WorkspaceScene DOM integration: providers, PluginClientLoader scope lo
     }
   })
 
-  it('saveWorkspaceScene writes local baseline before session exact scene and loadWorkspaceScene prefers session', { timeout: 60_000 }, () => {
+  it('saveWorkspaceScene writes local baseline before session exact scene and loadWorkspaceScene prefers session', () => {
     const local = createMemoryUiStateStorage()
     const session = createMemoryUiStateStorage()
     const uiState = new UiStateStore({
@@ -1273,7 +1273,7 @@ describe('WorkspaceScene DOM integration: providers, PluginClientLoader scope lo
     assert.equal(rightStageFrameKey({ kind: 'workbench', conversationId: 1, tab: 'artifacts' }), 'wb:1:artifacts')
   })
 
-  it('validates and restores multi-doc screen tab keys and companion right stages before screens catalog loads', { timeout: 60_000 }, () => {
+  it('validates and restores multi-doc screen tab keys and companion right stages before screens catalog loads', () => {
     const docKey = 'screen:notes/library?path=inbox%2Fwelcome.md&vault=work'
     const rawSnapshot = {
       version: 1,

@@ -9,7 +9,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
@@ -51,7 +51,7 @@ function renderValue(root: ReturnType<typeof createRoot>, Probe: React.FunctionC
   })
 }
 
-test('身份跨 render 恒定；调用转发最新实现并透传参数/返回值', { timeout: 60_000 }, () => {
+test('身份跨 render 恒定；调用转发最新实现并透传参数/返回值', () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -72,7 +72,7 @@ test('身份跨 render 恒定；调用转发最新实现并透传参数/返回�
   }
 })
 
-test('子组件 layoutEffect 在同一 commit 内见到本次 render 的实现', { timeout: 60_000 }, () => {
+test('子组件 layoutEffect 在同一 commit 内见到本次 render 的实现', () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -90,7 +90,7 @@ test('子组件 layoutEffect 在同一 commit 内见到本次 render 的实现',
   }
 })
 
-test('渲染期调用见到上一次 commit 的实现（memo factory 不可替换的根因）', { timeout: 60_000 }, () => {
+test('渲染期调用见到上一次 commit 的实现（memo factory 不可替换的根因）', () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -108,7 +108,7 @@ test('渲染期调用见到上一次 commit 的实现（memo factory 不可替�
   }
 })
 
-test('实例级隔离：卸载后的旧包装不指向新实例，无模块级缓存串扰', { timeout: 60_000 }, () => {
+test('实例级隔离：卸载后的旧包装不指向新实例，无模块级缓存串扰', () => {
   const hostA = document.createElement('div')
   document.body.appendChild(hostA)
   const rootA = createRoot(hostA)

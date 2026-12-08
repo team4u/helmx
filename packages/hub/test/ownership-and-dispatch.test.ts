@@ -5,7 +5,7 @@ import { type HelmxEventFrame, type PluginDefinition } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import { openHubTestEnv, type HubTestEnv } from './helpers/hub-test-env.js'
 
 const ROOT_CONVERSATION_ID = 1 as const
@@ -102,15 +102,15 @@ function makeManagedAssetsPlugin(dataDir: string, onStarted?: (ids: { routerId: 
   }
 }
 
-before(async () => {
+beforeAll(async () => {
   env = await openHubTestEnv({ prefix: 'helmx-ownership-' })
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await env?.close()
-}, { timeout: 60_000 })
+})
 
-test('ownedBy 实时投射与事件广播及插件受管 Profile/Skill 自举标记', { timeout: 60_000 }, async () => {
+test('ownedBy 实时投射与事件广播及插件受管 Profile/Skill 自举标记', async () => {
   const { kernel } = env
 
   // 1. 普通会话与初始 #1 恒为 human；markOwnership 幂等与变更广播
@@ -179,7 +179,7 @@ test('ownedBy 实时投射与事件广播及插件受管 Profile/Skill 自举标
   }
 })
 
-test('既有自定义 Profile/Skill 逐字节保持且仅补齐缺失文件（partial-start 幂等，零迁移回填）', { timeout: 60_000 }, async () => {
+test('既有自定义 Profile/Skill 逐字节保持且仅补齐缺失文件（partial-start 幂等，零迁移回填）', async () => {
   const custom = await openHubTestEnv({ prefix: 'helmx-ownership-custom-' })
   try {
     const profileJsonRaw = JSON.stringify({ id: 'managed-hub', name: 'I custom hub', model: 'faux/faux-1' }, null, 2) + '\n'

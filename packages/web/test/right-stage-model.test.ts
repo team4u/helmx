@@ -1,6 +1,6 @@
 /** Pure domain unit tests for the unified right-stage tab group model. */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   activateRightStageTab,
   activeRightConversationId,
@@ -44,9 +44,7 @@ import {
 } from '../src/lib/right-stage-model.js'
 import type { RightStageFrame } from '../src/lib/types.js'
 
-const TIMEOUT = { timeout: 60_000 } as const
-
-test('right-stage-model 帧键映射（含扁平工作台、文件、产物、会话与中心帧）', TIMEOUT, () => {
+test('right-stage-model 帧键映射（含扁平工作台、文件、产物、会话与中心帧）', () => {
   assert.equal(rightStageFrameKey({ kind: 'conversation', conversationId: 9 }), 'c:9')
   assert.equal(rightStageFrameKey({ kind: 'workbench', tab: 'artifacts' }), 'wb:primary:artifacts')
   assert.equal(rightStageFrameKey({ kind: 'workbench', conversationId: 5, tab: 'changes' }), 'wb:5:changes')
@@ -67,7 +65,7 @@ test('right-stage-model 帧键映射（含扁平工作台、文件、产物、�
   assert.equal(rightStageFrameKey({ kind: 'plugins' }), 'settings:plugins')
 })
 
-test('right-stage-model 非重排页签打开/预览复用/固定/激活与关闭操作', TIMEOUT, () => {
+test('right-stage-model 非重排页签打开/预览复用/固定/激活与关闭操作', () => {
   let stage = EMPTY_RIGHT_STAGE
 
   // 1. 打开扁平工作台与对话标签，各自成为独立页签且不重排已有页签
@@ -154,7 +152,7 @@ test('right-stage-model 非重排页签打开/预览复用/固定/激活与关�
   assert.equal(stage.activeKey, 'wb:1:artifacts')
 })
 
-test('right-stage-model 容量上限 MAX_RIGHT_STAGE_TABS 淘汰最久未用页签', TIMEOUT, () => {
+test('right-stage-model 容量上限 MAX_RIGHT_STAGE_TABS 淘汰最久未用页签', () => {
   let stage = EMPTY_RIGHT_STAGE
   for (let i = 1; i <= MAX_RIGHT_STAGE_TABS + 2; i += 1) {
     stage = openRightStageTab(stage, { kind: 'conversation', conversationId: i })
@@ -167,7 +165,7 @@ test('right-stage-model 容量上限 MAX_RIGHT_STAGE_TABS 淘汰最久未用页�
   assert.equal(stage.tabs.some((t) => rightStageFrameKey(t) === 'c:3'), true)
 })
 
-test('right-stage-model 原地更新（工作台面板、参数替换）与投影/保活/移除', TIMEOUT, () => {
+test('right-stage-model 原地更新（工作台面板、参数替换）与投影/保活/移除', () => {
   let stage = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'conversation', conversationId: 5 })
   assert.deepEqual(activeRightStageFrame(stage), { kind: 'conversation', conversationId: 5 })
   assert.equal(activeRightWorkbenchTab(stage), undefined)
@@ -235,7 +233,7 @@ test('right-stage-model 原地更新（工作台面板、参数替换）与投�
   assert.deepEqual(pruned, EMPTY_RIGHT_STAGE)
 })
 
-test('right-stage-model 历史策略（shouldPushRightStageFrameHistory）与会话记忆/折叠态', TIMEOUT, () => {
+test('right-stage-model 历史策略（shouldPushRightStageFrameHistory）与会话记忆/折叠态', () => {
   const c1: RightStageFrame = { kind: 'conversation', conversationId: 1 }
   const c2: RightStageFrame = { kind: 'conversation', conversationId: 2 }
   const wbArtifacts: RightStageFrame = { kind: 'workbench', tab: 'artifacts' }
@@ -418,7 +416,7 @@ test('right-stage-model 历史策略（shouldPushRightStageFrameHistory）与会
   assert.deepEqual(prunedPlugins.tabs.map(rightStageFrameKey), ['wb:primary:artifacts'])
 })
 
-test('replaceRightStageTab 就地替换标签、按 mode 迁移或清理 previewKey、支持自反更新与已存在去重', TIMEOUT, () => {
+test('replaceRightStageTab 就地替换标签、按 mode 迁移或清理 previewKey、支持自反更新与已存在去重', () => {
   // 1. Replace preview standby tab with pinned conversation commit -> replaces in place & clears previewKey
   const baseStage = openRightStageTab(
     openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 1, tab: 'files' }),
@@ -486,7 +484,7 @@ test('replaceRightStageTab 就地替换标签、按 mode 迁移或清理 preview
   assert.equal(fallback.activeKey, 'c:42')
 })
 
-test('reorderRightStageTab 重排标签顺序并保留 activeKey/mru/previewKey，触发伴随记忆变更检测', TIMEOUT, () => {
+test('reorderRightStageTab 重排标签顺序并保留 activeKey/mru/previewKey，触发伴随记忆变更检测', () => {
   let stage = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', tab: 'artifacts' })
   stage = openRightStageTab(stage, { kind: 'conversation', conversationId: 2 })
   stage = openRightStageTab(stage, { kind: 'file', conversationId: 1, path: 'README.md' }, { mode: 'preview' })

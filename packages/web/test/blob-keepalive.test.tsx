@@ -13,14 +13,12 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, describe, test } from 'node:test'
+import { afterEach, beforeEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { KeepAliveBoundary } from '@helmx/ui'
 import { ensureHappyDom, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 ensureHappyDom()
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
@@ -122,13 +120,13 @@ function installObjectUrlSpy(): {
   }
 }
 
-describe('blob keep-alive hooks & consumers', TIMEOUT, () => {
+describe('blob keep-alive hooks & consumers', () => {
   let urlSpy: ReturnType<typeof installObjectUrlSpy>
 
   beforeEach(() => {
     ensureHappyDom()
     urlSpy = installObjectUrlSpy()
-  }, TIMEOUT)
+  })
 
   afterEach(() => {
     while (mountedRoots.length > 0) {
@@ -141,9 +139,9 @@ describe('blob keep-alive hooks & consumers', TIMEOUT, () => {
     urlSpy.restore()
     globalThis.fetch = originalFetch
     resetHappyDom()
-  }, TIMEOUT)
+  })
 
-  test('useRefreshablePreviewBlobLoad preserves loaded Blob URL across hide -> show without revoke or re-fetch, and revokes on resetKey change and hidden boundary unmount', TIMEOUT, async () => {
+  test('useRefreshablePreviewBlobLoad preserves loaded Blob URL across hide -> show without revoke or re-fetch, and revokes on resetKey change and hidden boundary unmount', async () => {
     const phases: string[] = []
     let fetchCount = 0
     let setActiveFn!: (active: boolean) => void
@@ -240,7 +238,7 @@ describe('blob keep-alive hooks & consumers', TIMEOUT, () => {
     assert.deepEqual(urlSpy.active(), [])
   })
 
-  test('useRefreshablePreviewBlobLoad aborts in-flight fetch on hide and reloads cleanly on wake', TIMEOUT, async () => {
+  test('useRefreshablePreviewBlobLoad aborts in-flight fetch on hide and reloads cleanly on wake', async () => {
     const firstDeferred = deferred<Blob>()
     const signals: AbortSignal[] = []
     let fetchCount = 0
@@ -323,7 +321,7 @@ describe('blob keep-alive hooks & consumers', TIMEOUT, () => {
     assert.deepEqual(urlSpy.revoked, [loadedUrl])
   })
 
-  test('useKeepAliveBlobUrl preserves loaded URL across hide -> show, handles rejectEmpty, cacheKey change, and hidden unmount', TIMEOUT, async () => {
+  test('useKeepAliveBlobUrl preserves loaded URL across hide -> show, handles rejectEmpty, cacheKey change, and hidden unmount', async () => {
     let fetchCount = 0
     let returnEmpty = false
     let setActiveFn!: (active: boolean) => void
@@ -424,7 +422,7 @@ describe('blob keep-alive hooks & consumers', TIMEOUT, () => {
     assert.deepEqual(urlSpy.active(), [])
   })
 
-  test('AttachmentChips, MarkdownView inline media, and WorkbenchView ArtifactThumb keep blob URLs alive across KeepAliveBoundary hide -> show and revoke on hidden unmount', TIMEOUT, async () => {
+  test('AttachmentChips, MarkdownView inline media, and WorkbenchView ArtifactThumb keep blob URLs alive across KeepAliveBoundary hide -> show and revoke on hidden unmount', async () => {
     let artifactFetches = 0
     let workspaceFetches = 0
     const origIntersectionObserver = globalThis.IntersectionObserver
@@ -584,7 +582,7 @@ describe('blob keep-alive hooks & consumers', TIMEOUT, () => {
     }
   })
 
-  test('useLocalFilePreviewUrls preserves draft attachment URLs across hide -> show, revokes removed items immediately, and revokes remaining on hidden boundary unmount', TIMEOUT, async () => {
+  test('useLocalFilePreviewUrls preserves draft attachment URLs across hide -> show, revokes removed items immediately, and revokes remaining on hidden boundary unmount', async () => {
     const fileA = new File(['aaa'], 'a.png', { type: 'image/png' })
     const fileB = new File(['bbb'], 'b.png', { type: 'image/png' })
     let setActiveFn!: (active: boolean) => void

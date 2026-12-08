@@ -12,7 +12,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, NodeInfo, PluginSummary, Profile, SkillSummary } from '@helmx/protocol'
@@ -154,9 +154,9 @@ function clickRadixTab(el: HTMLElement): void {
 // ---------------------------------------------------------------------------
 
 describe('Sidebar & Overview collapse and tree expansion persistence', () => {
-  afterEach(cleanup, { timeout: 60_000 })
+  afterEach(cleanup)
 
-  test('parsePositiveIntArray validates strictly and deduplicates valid positive safe integers', { timeout: 60_000 }, () => {
+  test('parsePositiveIntArray validates strictly and deduplicates valid positive safe integers', () => {
     assert.deepEqual(parsePositiveIntArray([1, 2, 1, 5]), [1, 2, 5])
     assert.deepEqual(parsePositiveIntArray([]), [])
     assert.equal(parsePositiveIntArray('not-array'), undefined)
@@ -166,7 +166,7 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
     assert.equal(parsePositiveIntArray(['1']), undefined)
   })
 
-  test('useCollapsibleGroups persists when persistKey provided and stays local when omitted', { timeout: 60_000 }, async () => {
+  test('useCollapsibleGroups persists when persistKey provided and stays local when omitted', async () => {
     const local = createMemoryStorage()
     const uiStore1 = makeUiStore(local)
     let latestPersisted: UseCollapsibleGroupsResult | null = null
@@ -227,7 +227,7 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
     assert.equal(latestLocal!.activeCollapsedKeys.has('quiet'), false)
   })
 
-  test('SidebarConversationList persists collapsed groups (local) and expanded trees (session)', { timeout: 60_000 }, async () => {
+  test('SidebarConversationList persists collapsed groups (local) and expanded trees (session)', async () => {
     const local = createMemoryStorage()
     const session = createMemoryStorage()
     const profiles: Profile[] = [{ id: 'assistant', name: 'Assistant' }]
@@ -330,7 +330,7 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
     m3.unmount()
   })
 
-  test('ConversationOverview persists collapsed groups (local) and expanded cards (session) with primary/split isolation', { timeout: 60_000 }, async () => {
+  test('ConversationOverview persists collapsed groups (local) and expanded cards (session) with primary/split isolation', async () => {
     const local = createMemoryStorage()
     const session = createMemoryStorage()
     const profiles: Profile[] = [{ id: 'assistant', name: 'Assistant' }]
@@ -430,9 +430,9 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
 // ---------------------------------------------------------------------------
 
 describe('Five Settings Centers filter (local) and search (session) persistence', () => {
-  afterEach(cleanup, { timeout: 60_000 })
+  afterEach(cleanup)
 
-  test('ProfileCenter persists category tab (local), profile & template queries (session), isolates primary vs split, and rejects corrupted storage', { timeout: 60_000 }, async () => {
+  test('ProfileCenter persists category tab (local), profile & template queries (session), isolates primary vs split, and rejects corrupted storage', async () => {
     const local = createMemoryStorage()
     const session = createMemoryStorage()
     const profiles: Profile[] = [
@@ -545,7 +545,7 @@ describe('Five Settings Centers filter (local) and search (session) persistence'
     mBad.unmount()
   })
 
-  test('ModelCenter persists statusTab (local) and query (session) with primary/split isolation', { timeout: 60_000 }, async () => {
+  test('ModelCenter persists statusTab (local) and query (session) with primary/split isolation', async () => {
     const local = createMemoryStorage()
     const session = createMemoryStorage()
     const customProviders = [
@@ -604,7 +604,7 @@ describe('Five Settings Centers filter (local) and search (session) persistence'
     mCold.unmount()
   })
 
-  test('SkillCenter persists activeTab (local) and query (session) with primary/split isolation', { timeout: 60_000 }, async () => {
+  test('SkillCenter persists activeTab (local) and query (session) with primary/split isolation', async () => {
     const local = createMemoryStorage()
     const session = createMemoryStorage()
     const skills: SkillSummary[] = [
@@ -665,7 +665,7 @@ describe('Five Settings Centers filter (local) and search (session) persistence'
     mCold.unmount()
   })
 
-  test('NodeCenter persists activeTab (local) and query (session) with primary/split isolation', { timeout: 60_000 }, async () => {
+  test('NodeCenter persists activeTab (local) and query (session) with primary/split isolation', async () => {
     const local = createMemoryStorage()
     const session = createMemoryStorage()
     const nodes: NodeInfo[] = [
@@ -721,7 +721,7 @@ describe('Five Settings Centers filter (local) and search (session) persistence'
     mCold.unmount()
   })
 
-  test('PluginCenter persists statusFilter & coreFilter (local) and query & coreQuery (session) with primary/split isolation', { timeout: 60_000 }, async () => {
+  test('PluginCenter persists statusFilter & coreFilter (local) and query & coreQuery (session) with primary/split isolation', async () => {
     const local = createMemoryStorage()
     const session = createMemoryStorage()
     const plugins: PluginSummary[] = [

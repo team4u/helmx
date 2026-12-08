@@ -8,7 +8,7 @@
  *    events to carry `queuedInputs` (steer before followUp), and removes them once consumed.
  */
 import { strict as assert } from 'node:assert'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
@@ -56,8 +56,8 @@ function convMeta(id: number): ConvMeta {
 // 1. Pure function: deriveConversationLive queuedInputs projection
 // ---------------------------------------------------------------------------
 
-describe('deriveConversationLive queuedInputs', { timeout: 60_000 }, () => {
-  it('places steer ahead of followUp while preserving within-mode order and field mappings', { timeout: 60_000 }, () => {
+describe('deriveConversationLive queuedInputs', () => {
+  it('places steer ahead of followUp while preserving within-mode order and field mappings', () => {
     const inbox: InboxItemLike[] = [
       { id: 11, mode: 'followUp', entry: { kind: 'helmx.input', data: { id: 'fu-1', text: 'queued follow-up', origin: 'human', createdAt: 200 } } },
       { id: 12, mode: 'steer', entry: { kind: 'helmx.input', data: { id: 'st-1', text: 'steer instruction', origin: 'agent', createdAt: 100 } } },
@@ -76,7 +76,7 @@ describe('deriveConversationLive queuedInputs', { timeout: 60_000 }, () => {
     assert.equal(third!.createdAt, 200)
   })
 
-  it('skips invalid items: write mode, non-helmx.input, or missing id/text produce no queuedInput', { timeout: 60_000 }, () => {
+  it('skips invalid items: write mode, non-helmx.input, or missing id/text produce no queuedInput', () => {
     const inbox: InboxItemLike[] = [
       { id: 1, mode: 'write', entry: { kind: 'helmx.note', data: { id: 'w', text: 'write' } } },
       { id: 2, mode: 'steer', entry: { kind: 'pi.user', data: { id: 'x', text: 'non-helmx.input' } } },
@@ -92,7 +92,7 @@ describe('deriveConversationLive queuedInputs', { timeout: 60_000 }, () => {
     assert.equal(q.createdAt, 50)
   })
 
-  it('keeps non-empty attachments, omits empty attachments, and omits queuedInputs when empty', { timeout: 60_000 }, () => {
+  it('keeps non-empty attachments, omits empty attachments, and omits queuedInputs when empty', () => {
     const withAttachments = deriveConversationLive(1, undefined, 10, [
       {
         id: 9,
@@ -116,7 +116,7 @@ describe('deriveConversationLive queuedInputs', { timeout: 60_000 }, () => {
     assert.equal(none.queuedInputs, undefined)
   })
 
-  it('preserves plain-object meta on queued inputs and drops non-plain meta shapes', { timeout: 60_000 }, () => {
+  it('preserves plain-object meta on queued inputs and drops non-plain meta shapes', () => {
     const inbox: InboxItemLike[] = [
       {
         id: 21,
@@ -161,16 +161,16 @@ describe('deriveConversationLive queuedInputs', { timeout: 60_000 }, () => {
 // 2. Real SDK: queuing and consuming steer / followUp during a live run
 // ---------------------------------------------------------------------------
 
-describe('ConversationTracker queuedInputs real-time events', { timeout: 60_000 }, () => {
+describe('ConversationTracker queuedInputs real-time events', () => {
   let root = ''
 
-  before(async () => {
+  beforeAll(async () => {
     root = await makeTempDir('helmx-queued-')
-  }, { timeout: 60_000 })
+  })
 
-  after(async () => {
+  afterAll(async () => {
     await cleanupDir(root)
-  }, { timeout: 60_000 })
+  })
 
   type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
   async function openTracker(): Promise<{
@@ -220,7 +220,7 @@ describe('ConversationTracker queuedInputs real-time events', { timeout: 60_000 
   }
   const trackedIds = new Set<number>()
 
-  it('queued steer and followUp while running appear in live (steer first) and disappear once consumed', { timeout: 60_000 }, async () => {
+  it('queued steer and followUp while running appear in live (steer first) and disappear once consumed', async () => {
     const { tracker, harness, store, lives, faux, close } = await openTracker()
     try {
       const conv = await harness.createConversation(
@@ -300,18 +300,18 @@ describe('ConversationTracker queuedInputs real-time events', { timeout: 60_000 
 // 3. Real KernelRuntime: SSE snapshot recovery of queuedInputs (faux Promise gate)
 // ---------------------------------------------------------------------------
 
-describe('KernelRuntime snapshot conversationLives', { timeout: 60_000 }, () => {
+describe('KernelRuntime snapshot conversationLives', () => {
   let root = ''
 
-  before(async () => {
+  beforeAll(async () => {
     root = await makeTempDir('helmx-queued-snap-')
-  }, { timeout: 60_000 })
+  })
 
-  after(async () => {
+  afterAll(async () => {
     await cleanupDir(root)
-  }, { timeout: 60_000 })
+  })
 
-  it('queues followUp/steer mid-run so reconnect snapshots preserve queuedInputs without waiting for tokens', { timeout: 60_000 }, async () => {
+  it('queues followUp/steer mid-run so reconnect snapshots preserve queuedInputs without waiting for tokens', async () => {
     const dir = join(root, 'snap1')
     const { models, faux } = makeFauxModels()
     let entered!: () => void
@@ -370,7 +370,7 @@ describe('KernelRuntime snapshot conversationLives', { timeout: 60_000 }, () => 
     }
   })
 
-  it('omitted whenBusy defaults to steer while busy; explicit followUp queues and reject returns 409 conversation_busy', { timeout: 60_000 }, async () => {
+  it('omitted whenBusy defaults to steer while busy; explicit followUp queues and reject returns 409 conversation_busy', async () => {
     const dir = join(root, 'default-steer')
     const { models, faux } = makeFauxModels()
     let entered!: () => void
@@ -439,7 +439,7 @@ describe('KernelRuntime snapshot conversationLives', { timeout: 60_000 }, () => 
     }
   })
 
-  it('idle conversations omit empty live states from snapshot conversationLives', { timeout: 60_000 }, async () => {
+  it('idle conversations omit empty live states from snapshot conversationLives', async () => {
     const dir = join(root, 'snap2')
     const { models, faux } = makeFauxModels()
     faux.setResponses([fauxAssistantMessage('single turn')])
@@ -471,18 +471,18 @@ describe('KernelRuntime snapshot conversationLives', { timeout: 60_000 }, () => 
 // 4. onAbort: 'keep' preservation across abortConversation
 // ---------------------------------------------------------------------------
 
-describe('onAbort: keep preservation across abortConversation', { timeout: 60_000 }, () => {
+describe('onAbort: keep preservation across abortConversation', () => {
   let root = ''
 
-  before(async () => {
+  beforeAll(async () => {
     root = await makeTempDir('helmx-queued-keep-')
-  }, { timeout: 60_000 })
+  })
 
-  after(async () => {
+  afterAll(async () => {
     await cleanupDir(root)
-  }, { timeout: 60_000 })
+  })
 
-  it('human, deliverAgentReport, and trigger queued inputs survive abortConversation and drain on continueConversation or next submit', { timeout: 60_000 }, async () => {
+  it('human, deliverAgentReport, and trigger queued inputs survive abortConversation and drain on continueConversation or next submit', async () => {
     const dir = join(root, 'keep-all')
     const { models, faux } = makeFauxModels()
     let entered!: () => void
@@ -649,7 +649,7 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
     }
   })
 
-  it('explicit withdrawQueuedInput discards kept items one by one while idle after abort', { timeout: 60_000 }, async () => {
+  it('explicit withdrawQueuedInput discards kept items one by one while idle after abort', async () => {
     const dir = join(root, 'discard-kept')
     const { models, faux } = makeFauxModels()
     let entered!: () => void
@@ -712,7 +712,7 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
     }
   })
 
-  it('whenIdle=reject live-only steer still withdraws on abortConversationGuarded', { timeout: 60_000 }, async () => {
+  it('whenIdle=reject live-only steer still withdraws on abortConversationGuarded', async () => {
     const dir = join(root, 'when-idle-reject')
     const { models, faux } = makeFauxModels()
     let entered!: () => void
@@ -774,7 +774,7 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
     }
   })
 
-  it('promoteQueuedInput flips followUp -> steer in place, injects at postTools boundary, and reports already_steer / settled', { timeout: 60_000 }, async () => {
+  it('promoteQueuedInput flips followUp -> steer in place, injects at postTools boundary, and reports already_steer / settled', async () => {
     const dir = join(root, 'promote-queued')
     const { models, faux } = makeFauxModels()
     let releaseStep1!: () => void
@@ -875,7 +875,7 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
     }
   })
 
-  it('deliverAgentReport while busy preserves meta.renderer and meta.report in live.queuedInputs and reconnect snapshot', { timeout: 60_000 }, async () => {
+  it('deliverAgentReport while busy preserves meta.renderer and meta.report in live.queuedInputs and reconnect snapshot', async () => {
     const dir = await makeTempDir('helmx-queued-report-meta-')
     const { models, faux } = makeFauxModels()
     let releaseTurn1!: () => void

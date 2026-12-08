@@ -9,7 +9,7 @@
  * - 全局停用后 update_memory 卸载（tool_not_found）、SYSTEM 注入不受影响；
  * - 显式失效目标（不存在的 Profile）显式 404，不静默改投。
  */
-import { test } from 'node:test'
+import { afterAll, beforeAll, describe, test } from 'vitest'
 import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -176,11 +176,16 @@ async function setup(
 }
 
 let scratchRoot: string
-test('memory 插件行为', { timeout: 60_000 }, async (t) => {
-  scratchRoot = mkdtempSync(join(tmpdir(), 'helmx-memory-plugin-'))
-  t.after(() => rmSync(scratchRoot, { recursive: true, force: true }))
+describe('memory 插件行为', () => {
+  beforeAll(() => {
+    scratchRoot = mkdtempSync(join(tmpdir(), 'helmx-memory-plugin-'))
+  })
 
-  await t.test('get 动作：未初始化 Profile 返回空内容与开关状态', { timeout: 60_000 }, async () => {
+  afterAll(() => {
+    rmSync(scratchRoot, { recursive: true, force: true })
+  })
+
+  test('get 动作：未初始化 Profile 返回空内容与开关状态', async () => {
     const dir = join(scratchRoot, 't1')
     const { host } = await setup(dir)
     const result = (await host.invokeAction('builtin:memory', 'get', { profileId: 'coder' })) as {
@@ -201,7 +206,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     )
   })
 
-  await t.test('动作目标：显式 profileId 优先；省略时取 conversationId Profile；无目标显式 400', { timeout: 60_000 }, async () => {
+  test('动作目标：显式 profileId 优先；省略时取 conversationId Profile；无目标显式 400', async () => {
     const dir = join(scratchRoot, 'action-target')
     const { host, store } = await setup(dir)
     const coder = await host.invokeAction('builtin:memory', 'get', {}, { conversationId: 2 }) as { profileId: string }
@@ -241,7 +246,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     await host.dispose()
   })
 
-  await t.test('set 动作：写全文、惰性标记初始化、关闭后拒绝写入', { timeout: 60_000 }, async () => {
+  test('set 动作：写全文、惰性标记初始化、关闭后拒绝写入', async () => {
     const dir = join(scratchRoot, 't2')
     const { host, store } = await setup(dir)
     const r = (await host.invokeAction('builtin:memory', 'set', {
@@ -261,7 +266,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     )
   })
 
-  await t.test('configure 动作：单 Profile 开关隔离、跨 Profile 不影响', { timeout: 60_000 }, async () => {
+  test('configure 动作：单 Profile 开关隔离、跨 Profile 不影响', async () => {
     const dir = join(scratchRoot, 't3')
     const { host, store } = await setup(dir)
     await host.invokeAction('builtin:memory', 'set', { profileId: 'assistant', text: '# 助理记忆' })
@@ -280,7 +285,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     void store
   })
 
-  await t.test('configure 携带 text：先写成功再提交开关（不留半配置）', { timeout: 60_000 }, async () => {
+  test('configure 携带 text：先写成功再提交开关（不留半配置）', async () => {
     const dir = join(scratchRoot, 't4')
     const { host, store } = await setup(dir)
     // 关闭状态 + 携带 text + enabled:true：写入成功后开启
@@ -295,7 +300,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     assert.equal(got.enabled, true)
   })
 
-  await t.test('before_turn：单 Profile 关闭时不读文件、不注入段落并剥离工具', { timeout: 60_000 }, async () => {
+  test('before_turn：单 Profile 关闭时不读文件、不注入段落并剥离工具', async () => {
     const dir = join(scratchRoot, 't5')
     const { host, store } = await setup(dir)
     await store.updateMemory('coder', '# C', 'replace')
@@ -313,7 +318,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     }
   })
 
-  await t.test('before_turn 与 update_memory：子会话（subagent/workflow/swarm/worker）不注入记忆且禁用工具，顶层会话保留', { timeout: 60_000 }, async () => {
+  test('before_turn 与 update_memory：子会话（subagent/workflow/swarm/worker）不注入记忆且禁用工具，顶层会话保留', async () => {
     const dir = join(scratchRoot, 't-scope')
     const { host, store, backend } = await setup(dir)
     await store.updateMemory('assistant', '# 仅顶层会话可见', 'replace')
@@ -354,7 +359,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     assert.equal(existsSync(join(dir, 'profiles', 'coder', 'MEMORY.md')), false, '子会话不触发 MEMORY.md 惰性创建')
   })
 
-  await t.test('update_memory 执行期守卫：关闭的 Profile 403、开启的正常写入', { timeout: 60_000 }, async () => {
+  test('update_memory 执行期守卫：关闭的 Profile 403、开启的正常写入', async () => {
     const dir = join(scratchRoot, 't6')
     const { host, store } = await setup(dir)
     await host.invokeAction('builtin:memory', 'configure', { profileId: 'coder', enabled: false })
@@ -369,14 +374,14 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     assert.ok((await store.getMemory('assistant')).includes('偏好深色主题'))
   })
 
-  await t.test('开关判定：列表内禁用，未出现的 Profile 与缺省状态均开启', { timeout: 60_000 }, () => {
+  test('开关判定：列表内禁用，未出现的 Profile 与缺省状态均开启', () => {
     const doc: MemoryPluginDoc = { disabledProfiles: ['coder'], initializedProfiles: ['coder', 'assistant'] }
     assert.equal(isProfileMemoryEnabled(doc, 'coder'), false)
     assert.equal(isProfileMemoryEnabled(doc, 'assistant'), true)
     assert.equal(isProfileMemoryEnabled(undefined, 'assistant'), true)
   })
 
-  await t.test('全局停用：update_memory 卸载、动作卸载；SYSTEM 注入不受影响', { timeout: 60_000 }, async () => {
+  test('全局停用：update_memory 卸载、动作卸载；SYSTEM 注入不受影响', async () => {
     const dir = join(scratchRoot, 't8')
     const { host, profiles } = await setup(dir, [
       {
@@ -412,7 +417,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     void profiles
   })
 
-  await t.test('MEMORY.md 与主题上限常量与客户端镜像一致', { timeout: 60_000 }, () => {
+  test('MEMORY.md 与主题上限常量与客户端镜像一致', () => {
     assert.equal(MAX_MEMORY_CHARS, 4_000)
     assert.equal(CLIENT_MAX_MEMORY_CHARS, MAX_MEMORY_CHARS)
     assert.equal(MAX_TOPIC_CHARS, 8_000)
@@ -423,7 +428,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     assert.equal(CLIENT_MAX_TOPICS_PER_PROFILE, MAX_TOPICS_PER_PROFILE)
   })
 
-  await t.test('4k 上限：replace/append 超限显式拒绝且不写半截（跨实例并发）', { timeout: 60_000 }, async () => {
+  test('4k 上限：replace/append 超限显式拒绝且不写半截（跨实例并发）', async () => {
     const dir = join(scratchRoot, 't9')
     const { host, store } = await setup(dir)
     await store.updateMemory('assistant', 'x'.repeat(MAX_MEMORY_CHARS - 100), 'replace')
@@ -434,7 +439,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     assert.equal((await store.getMemory('assistant')).length, MAX_MEMORY_CHARS - 100, '拒绝后文件保持旧值')
   })
 
-  await t.test('update_memory 超限显式拒绝（append 累计与 replace 直写双路径）', { timeout: 60_000 }, async () => {
+  test('update_memory 超限显式拒绝（append 累计与 replace 直写双路径）', async () => {
     const dir = join(scratchRoot, 't-limit-tool')
     const { host, store } = await setup(dir)
     const runUpdate = (input: { text: string; mode: string }) =>
@@ -467,7 +472,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     assert.equal((await store.getMemory('assistant')).length, MAX_MEMORY_CHARS)
   })
 
-  await t.test('存量 MEMORY.md 超限注入时截断并附显式说明', { timeout: 60_000 }, async () => {
+  test('存量 MEMORY.md 超限注入时截断并附显式说明', async () => {
     const dir = join(scratchRoot, 't-truncation')
     const memoryDir = join(dir, 'profiles', 'assistant')
     mkdirSync(memoryDir, { recursive: true })
@@ -483,7 +488,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     assert.ok(memory.text.length <= MAX_MEMORY_CHARS + 500, '注入内容应截断到上限附近（含说明）')
   })
 
-  await t.test('mentions 插件与 memory 插件正交：停用 memory 不影响内核与点名协作', { timeout: 60_000 }, async () => {
+  test('mentions 插件与 memory 插件正交：停用 memory 不影响内核与点名协作', async () => {
     const dir = join(scratchRoot, 't10')
     const profiles = new ProfileService(dir)
     await profiles.ensureDefault()
@@ -496,7 +501,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     assert.equal(host.list().find((p) => p.id === 'builtin:mentions')?.enabled, true)
   })
 
-  await t.test('已初始化文件跨重启被删后告警不重建；写入或外部恢复自愈后再次删除可再告警', { timeout: 60_000 }, async () => {
+  test('已初始化文件跨重启被删后告警不重建；写入或外部恢复自愈后再次删除可再告警', async () => {
     const dir = join(scratchRoot, 'missing-after-restart')
     const docs = new MemoryDocStore()
     const memoryPath = join(dir, 'profiles', 'assistant', 'MEMORY.md')
@@ -539,7 +544,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     await restarted.host.dispose()
   })
 
-  await t.test('空白文件注入 memory.guide（合法态无告警）；文件恢复自愈', { timeout: 60_000 }, async () => {
+  test('空白文件注入 memory.guide（合法态无告警）；文件恢复自愈', async () => {
     const dir = join(scratchRoot, 't11')
     const { host, store } = await setup(dir)
     const memoryPath = join(dir, 'profiles', 'assistant', 'MEMORY.md')
@@ -557,7 +562,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
 // 真实组合层：单 Profile 开关跨重启持久（ctx.doc 经真实 SQLite）
 // ---------------------------------------------------------------------------
 
-test('memory 单 Profile 开关跨重启持久（真实 createHelmx）', { timeout: 60_000 }, async (t) => {
+test('memory 单 Profile 开关跨重启持久（真实 createHelmx）', async (t) => {
   const { createHelmx } = await import('../../hub/src/app.js')
   const dir = useTempDir(t, 'helmx-memory-persist-')
   const build = async () => {
@@ -605,12 +610,11 @@ test('memory 单 Profile 开关跨重启持久（真实 createHelmx）', { timeo
   }
 })
 
-
 // ---------------------------------------------------------------------------
 // 动作清单（自动映射 helmx memory get/set/configure 与 HTTP 端点）
 // ---------------------------------------------------------------------------
 
-test('memory 动作清单：get/set/configure/dream/dream_status/dream_configure 注册且默认 CLI 命令路径为 memory <action>', { timeout: 60_000 }, async () => {
+test('memory 动作清单：get/set/configure/dream/dream_status/dream_configure 注册且默认 CLI 命令路径为 memory <action>', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'helmx-memory-manifest-'))
   try {
     const { host } = await setup(dir)
@@ -652,7 +656,7 @@ test('memory 动作清单：get/set/configure/dream/dream_status/dream_configure
   }
 })
 
-test('memory 受管技能：启动自举、停用即时消失（零幻影提示词）与重新启用恢复', { timeout: 60_000 }, async (t) => {
+test('memory 受管技能：启动自举、停用即时消失（零幻影提示词）与重新启用恢复', async (t) => {
   const { createHelmx } = await import('../../hub/src/app.js')
   const dir = useTempDir(t, 'helmx-memory-skill-')
   const faux = makeFauxProvider()
@@ -697,7 +701,7 @@ test('memory 受管技能：启动自举、停用即时消失（零幻影提示�
   }
 })
 
-test('memory 删除 Profile 时清理 disabledProfiles 与 initializedProfiles（运行时事件与启动对账）', { timeout: 60_000 }, async (t) => {
+test('memory 删除 Profile 时清理 disabledProfiles 与 initializedProfiles（运行时事件与启动对账）', async (t) => {
   const dir = useTempDir(t, 'helmx-memory-prune-')
   const docs = new MemoryDocStore()
   const stateKey = `${MEMORY_PLUGIN_ID}:state`
@@ -745,7 +749,7 @@ test('memory 删除 Profile 时清理 disabledProfiles 与 initializedProfiles�
   }
 })
 
-test('A6 脱敏：MemoryStore.updateMemory 在 replace/append 写入前经 host.redact 脱敏并复核 MAX_MEMORY_CHARS', { timeout: 60_000 }, async (t) => {
+test('A6 脱敏：MemoryStore.updateMemory 在 replace/append 写入前经 host.redact 脱敏并复核 MAX_MEMORY_CHARS', async (t) => {
   const dir = useTempDir(t, 'helmx-memory-redact-')
   const profiles = new ProfileService(dir)
   await profiles.ensureDefault()
@@ -772,7 +776,7 @@ test('A6 脱敏：MemoryStore.updateMemory 在 replace/append 写入前经 host.
   assert.equal(await store.getMemory('assistant'), beforeOverflow)
 })
 
-test('L1 主题记忆：parseTopicMarkdown / CRUD / search / 8k+32篇上限 / 符号链接防护 / before_turn <memory_topics>', { timeout: 60_000 }, async (t) => {
+test('L1 主题记忆：parseTopicMarkdown / CRUD / search / 8k+32篇上限 / 符号链接防护 / before_turn <memory_topics>', async (t) => {
   assert.equal(isValidTopicId('deploy-topology'), true)
   assert.equal(isValidTopicId('../escape'), false)
   assert.equal(isValidTopicId('UpperCase'), false)

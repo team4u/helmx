@@ -7,7 +7,7 @@
  *   hanging or registering into a dying gateway.
  * - The returned detach function removes the listener (gateway `close()`).
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { EventEmitter } from 'node:events'
@@ -45,7 +45,7 @@ function emitUpgrade(server: http.Server, requestUrl: string): FakeSocket {
   return socket
 }
 
-test('upgrade route: claims only its own path and passes the parsed URL to the gateway', { timeout: 60_000 }, () => {
+test('upgrade route: claims only its own path and passes the parsed URL to the gateway', () => {
   const server = new http.Server()
   const connections: Array<{ ws: WebSocket; url: URL }> = []
   const gateway = fakeWss()
@@ -79,7 +79,7 @@ test('upgrade route: claims only its own path and passes the parsed URL to the g
   }
 })
 
-test('upgrade route: malformed request URL destroys the socket without touching the gateway', { timeout: 60_000 }, () => {
+test('upgrade route: malformed request URL destroys the socket without touching the gateway', () => {
   const server = new http.Server()
   const gateway = fakeWss()
   const detach = attachWsUpgradeRoute(server, {
@@ -97,7 +97,7 @@ test('upgrade route: malformed request URL destroys the socket without touching 
   }
 })
 
-test('upgrade route: upgrades after the gateway began closing are destroyed, not accepted', { timeout: 60_000 }, () => {
+test('upgrade route: upgrades after the gateway began closing are destroyed, not accepted', () => {
   const server = new http.Server()
   let closing = false
   const gateway = fakeWss()
@@ -120,7 +120,7 @@ test('upgrade route: upgrades after the gateway began closing are destroyed, not
   }
 })
 
-test('upgrade route: detach removes the listener so a closed gateway stops claiming upgrades', { timeout: 60_000 }, () => {
+test('upgrade route: detach removes the listener so a closed gateway stops claiming upgrades', () => {
   const server = new http.Server()
   const gateway = fakeWss()
   const detach = attachWsUpgradeRoute(server, {

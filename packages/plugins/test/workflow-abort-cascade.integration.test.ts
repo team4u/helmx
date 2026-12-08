@@ -11,7 +11,7 @@
  *   （无新 helmx.input 回合）；边界外拥有者照常收到单次结算汇报；
  * - 深层投影：多级子树的 run 聚合进祖先分片（原始归属保留）、角标聚合。
  */
-import test, { after, before } from 'node:test'
+import { test, afterAll, beforeAll } from 'vitest'
 import assert from 'node:assert/strict'
 
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
@@ -110,13 +110,13 @@ function resetCase(env: Env, onEmpty: 'hang' | 'end'): void {
 
 let sharedEnv!: Env
 
-before(async () => {
+beforeAll(async () => {
   sharedEnv = await makeSharedEnv()
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await sharedEnv?.close()
-}, { timeout: 60_000 })
+})
 
 /** 轮询直到异步谓词为真（确定性等待，不 sleep 固定时长）。 */
 async function until(predicate: () => Promise<boolean> | boolean, what: string, maxMs = 10_000): Promise<void> {
@@ -152,7 +152,7 @@ function childConversations(conversations: ConversationSummary[], parent: number
   return conversations.filter((c) => c.parentConversationId === parent)
 }
 
-test('父会话 abort 级联：子树后台 run 取消、受管子会话被中止、取消后不复活、投影聚合', { timeout: 60_000 }, async () => {
+test('父会话 abort 级联：子树后台 run 取消、受管子会话被中止、取消后不复活、投影聚合', async () => {
   const env = sharedEnv
   resetCase(env, 'hang')
   const rootId = (await env.kernel.conversations.createConversation({ title: 'cascade-root-1' })).id
@@ -212,7 +212,7 @@ test('父会话 abort 级联：子树后台 run 取消、受管子会话被中�
   assert.equal(readBadges(env)[String(rootId)]?.count, 1, '角标聚合根会话子树 run')
 })
 
-test('human 红线（后台路径）：归属翻转 human 的子会话在 run 取消后不被中止', { timeout: 60_000 }, async () => {
+test('human 红线（后台路径）：归属翻转 human 的子会话在 run 取消后不被中止', async () => {
   const env = sharedEnv
   resetCase(env, 'end')
   const rootId = (await env.kernel.conversations.createConversation({ title: 'cascade-root-2' })).id
@@ -253,7 +253,7 @@ test('human 红线（后台路径）：归属翻转 human 的子会话在 run �
   await env.kernel.conversations.waitForIdle(childId!).catch(() => {})
 })
 
-test('human 红线（同步信号桥）：父会话 abort 不杀 human 子会话，helmx 子会话照常中止', { timeout: 60_000 }, async () => {
+test('human 红线（同步信号桥）：父会话 abort 不杀 human 子会话，helmx 子会话照常中止', async () => {
   const env = sharedEnv
   resetCase(env, 'hang')
   const rootId = (await env.kernel.conversations.createConversation({ title: 'cascade-root-3' })).id
@@ -305,7 +305,7 @@ test('human 红线（同步信号桥）：父会话 abort 不杀 human 子会话
   await env.kernel.conversations.waitForIdle(childA!).catch(() => {})
 })
 
-test('多级后台：中段会话 abort 级联取消其子树 run，深层 runs/badges 投影，下级父会话不复活', { timeout: 60_000 }, async () => {
+test('多级后台：中段会话 abort 级联取消其子树 run，深层 runs/badges 投影，下级父会话不复活', async () => {
   const env = sharedEnv
   resetCase(env, 'end')
   const rootId = (await env.kernel.conversations.createConversation({ title: 'cascade-root-4' })).id
@@ -375,7 +375,7 @@ test('多级后台：中段会话 abort 级联取消其子树 run，深层 runs/
   assert.equal(readShard(env, childD!).some((r) => r.id === level2.run.id), true, 'D 分片含自己发起的 run')
 })
 
-test('子代理结算汇报排队期间父会话 abort：汇报卡保留在队列中且可通过 continue 落盘恢复', { timeout: 60_000 }, async () => {
+test('子代理结算汇报排队期间父会话 abort：汇报卡保留在队列中且可通过 continue 落盘恢复', async () => {
   const env = sharedEnv
   resetCase(env, 'hang')
   const rootId = (await env.kernel.conversations.createConversation({ title: 'keep-report-on-abort' })).id

@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, before, afterEach, test } from 'node:test'
+import { describe, beforeAll, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -25,13 +25,13 @@ Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const e = React.createElement
 const originalFetch = globalThis.fetch
 describe("plugin-client-runtime", () => {
-  before(() => {
+  beforeAll(() => {
     mountSharedPluginNamespaces({ realHooks: true })
-  }, { timeout: 60_000 })
+  })
 
-  afterEach(() => { globalThis.fetch = originalFetch; resetPluginClientCache() }, { timeout: 60_000 })
+  afterEach(() => { globalThis.fetch = originalFetch; resetPluginClientCache() })
 
-  test('同步缓存按 plugin/module/export 隔离，组件复用时不在新上下文渲染旧导出', { timeout: 60_000 }, async () => {
+  test('同步缓存按 plugin/module/export 隔离，组件复用时不在新上下文渲染旧导出', async () => {
     const renders: string[] = []
     const seedTestModule = (pluginId: string, moduleRef: string, marker: string, contentHash: string) => {
       function First() {
@@ -95,7 +95,7 @@ describe("plugin-client-runtime", () => {
     }
   })
 
-  test('停用仅清目标插件缓存，不误清具有相似 ID 的插件；重新挂载不能复用旧组件', { timeout: 60_000 }, () => {
+  test('停用仅清目标插件缓存，不误清具有相似 ID 的插件；重新挂载不能复用旧组件', () => {
     const mod = { Panel: () => e('div', null, '有效组件') }
     seedPluginClientModule('p', 'index.tsx', mod)
     seedPluginClientModule('p::nested', 'index.tsx', mod)
@@ -106,7 +106,7 @@ describe("plugin-client-runtime", () => {
     assert.equal(getCachedClientComponent('p::nested', 'index.tsx', 'Panel'), undefined)
   })
 
-  test('停用或重建快照后，在途下载不得重新填回插件缓存', { timeout: 60_000 }, async () => {
+  test('停用或重建快照后，在途下载不得重新填回插件缓存', async () => {
     for (const invalidate of [() => evictPluginClientCache('p'), resetPluginClientCache]) {
       let respond!: (response: Response) => void
       globalThis.fetch = async () => await new Promise<Response>((resolve) => { respond = resolve })
@@ -118,7 +118,7 @@ describe("plugin-client-runtime", () => {
     }
   })
 
-  test('模块导入失败显式报错且不毒化同 hash 的重试', { timeout: 60_000 }, async () => {
+  test('模块导入失败显式报错且不毒化同 hash 的重试', async () => {
     const createObjectURL = URL.createObjectURL
     const revokeObjectURL = URL.revokeObjectURL
     let attempts = 0
@@ -137,7 +137,7 @@ describe("plugin-client-runtime", () => {
     }
   })
 
-  test('插件样式随停用/登出回收：仅移除目标插件注入的 style，不误删其他插件', { timeout: 60_000 }, async () => {
+  test('插件样式随停用/登出回收：仅移除目标插件注入的 style，不误删其他插件', async () => {
     const addSheet = (key: string, pluginId: string): HTMLStyleElement => {
       const style = document.createElement('style')
       style.dataset.helmxPluginCss = key
@@ -157,7 +157,7 @@ describe("plugin-client-runtime", () => {
     assert.equal(alphaLike.isConnected, false, '登出/全量重建必须回收全部插件样式')
   })
 
-  test('并发加载同一插件模块合并为单次 fetch（in-flight 复用）', { timeout: 60_000 }, async () => {
+  test('并发加载同一插件模块合并为单次 fetch（in-flight 复用）', async () => {
     let fetchCount = 0
     const createObjectURL = URL.createObjectURL
     const revokeObjectURL = URL.revokeObjectURL
@@ -184,7 +184,7 @@ describe("plugin-client-runtime", () => {
     }
   })
 
-  test('O(1) expectedHash 内存命中零 fetch；缺失时请求携带 &hash=，409 或 hash 不匹配显式逐出不写脏缓存', { timeout: 60_000 }, async () => {
+  test('O(1) expectedHash 内存命中零 fetch；缺失时请求携带 &hash=，409 或 hash 不匹配显式逐出不写脏缓存', async () => {
     const createObjectURL = URL.createObjectURL
     const revokeObjectURL = URL.revokeObjectURL
     const urls: string[] = []
@@ -241,7 +241,7 @@ describe("plugin-client-runtime", () => {
     }
   })
 
-  test('不同 expectedHash 在途请求竞争：新 hash 独立拉取并淘汰旧在途，绝不互相污染', { timeout: 60_000 }, async () => {
+  test('不同 expectedHash 在途请求竞争：新 hash 独立拉取并淘汰旧在途，绝不互相污染', async () => {
     const createObjectURL = URL.createObjectURL
     const revokeObjectURL = URL.revokeObjectURL
     const urls: string[] = []
@@ -283,7 +283,7 @@ describe("plugin-client-runtime", () => {
     }
   })
 
-  test('reconcilePluginClientCache 增量对账：保留未变更启用插件，逐出停用/失败/变更项并精确通知', { timeout: 60_000 }, async () => {
+  test('reconcilePluginClientCache 增量对账：保留未变更启用插件，逐出停用/失败/变更项并精确通知', async () => {
     const PanelA = () => null
     const PanelB = () => null
     const PanelC = () => null
@@ -338,7 +338,7 @@ describe("plugin-client-runtime", () => {
     }
   })
 
-  test('PluginUiView 从 store.plugins 读取 clientHashes 传入 loader，切页重挂载零 fetch', { timeout: 60_000 }, async () => {
+  test('PluginUiView 从 store.plugins 读取 clientHashes 传入 loader，切页重挂载零 fetch', async () => {
     let fetches = 0
     const Panel = () => React.createElement('div', null, 'cached-ui-panel')
     seedPluginClientModule('ui-hash-p', 'index.tsx', { Panel }, 'hash-ui-1')
@@ -375,7 +375,7 @@ describe("plugin-client-runtime", () => {
     }
   })
 
-  test('插件入口模块与共享 chunk fetch 收到 401 均统一派发 helmx:unauthorized 并抛 401 错误', { timeout: 60_000 }, async () => {
+  test('插件入口模块与共享 chunk fetch 收到 401 均统一派发 helmx:unauthorized 并抛 401 错误', async () => {
     const events: string[] = []
     const onUnauthorized = (ev: Event): void => {
       events.push(ev.type)
@@ -409,7 +409,7 @@ describe("plugin-client-runtime", () => {
     }
   })
 
-  test('模块代码抛出含 protocol \'blob:\' 或 ERR_UNSUPPORTED_ESM_URL_SCHEME 的错误时严格只执行一次且绝不重试', { timeout: 60_000 }, async () => {
+  test('模块代码抛出含 protocol \'blob:\' 或 ERR_UNSUPPORTED_ESM_URL_SCHEME 的错误时严格只执行一次且绝不重试', async () => {
     const createObjectURL = URL.createObjectURL
     const revokeObjectURL = URL.revokeObjectURL
     const g = globalThis as Record<string, unknown>

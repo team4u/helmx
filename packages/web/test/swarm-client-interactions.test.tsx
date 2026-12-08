@@ -5,7 +5,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { after, before, describe, test } from 'node:test'
+import { afterAll, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ToolViewProps } from '@helmx/protocol'
@@ -27,15 +27,15 @@ const e = React.createElement
 let h: SwarmDomHarness
 
 describe('swarm-client-interactions', () => {
-  before(async () => {
+  beforeAll(async () => {
     h = await createSwarmDomHarness()
-  }, { timeout: 60_000 })
+  })
 
-  after(() => {
+  afterAll(() => {
     h?.dispose()
-  }, { timeout: 60_000 })
+  })
 
-  test('client 入口模块导出契约：除 __helmxClientCss 外全部为 PascalCase 组件函数', { timeout: 60_000 }, () => {
+  test('client 入口模块导出契约：除 __helmxClientCss 外全部为 PascalCase 组件函数', () => {
     for (const [exportName, value] of Object.entries(h.rawModule)) {
       if (exportName === '__helmxClientCss') continue
       assert.match(exportName, /^[A-Z]/, `client 入口导出必须为 PascalCase 组件：${exportName}`)
@@ -43,7 +43,7 @@ describe('swarm-client-interactions', () => {
     }
   })
 
-  test('SwarmToolView：dispatch 完成态点击打开成员会话抽屉，黑板发布行打开工作台面板，有目标行右侧 external-link，无目标行不可点', { timeout: 60_000 }, async () => {
+  test('SwarmToolView：dispatch 完成态点击打开成员会话抽屉，黑板发布行打开工作台面板，有目标行右侧 external-link，无目标行不可点', async () => {
     const spy = h.makeSpyCtx({ conversationId: 50 })
 
     const dispatchMount = await h.mount(
@@ -199,7 +199,7 @@ describe('swarm-client-interactions', () => {
     )
   })
 
-  test('SwarmToolView：错误态如实展示错误首行与状态灯，zh-CN 显示自然中文摘要', { timeout: 60_000 }, async () => {
+  test('SwarmToolView：错误态如实展示错误首行与状态灯，zh-CN 显示自然中文摘要', async () => {
     const spy = h.makeSpyCtx({ conversationId: 50 })
     const errMount = await h.mount(
       spy,
@@ -244,7 +244,7 @@ describe('swarm-client-interactions', () => {
     }
   })
 
-  test('SwarmToolView：status=done+isError=true 与 status=error 同判失败（失败灯、错误样式、错误首行优先），非字符串 result 不编造诊断，running/done 不回归', { timeout: 60_000 }, async () => {
+  test('SwarmToolView：status=done+isError=true 与 status=error 同判失败（失败灯、错误样式、错误首行优先），非字符串 result 不编造诊断，running/done 不回归', async () => {
     const spy = h.makeSpyCtx({ conversationId: 50 })
     const lightOf = (host: HTMLElement): HTMLElement | null => host.querySelector('.helmx-status-light')
     const lightLabelOf = (host: HTMLElement): string => lightOf(host)?.querySelector('.helmx-sr-only')?.textContent ?? ''
@@ -391,7 +391,7 @@ describe('swarm-client-interactions', () => {
     }
   })
 
-  test('SwarmToolView/ActiveTray/Panel DOM 抽查：按组过滤 @member、消费 live.tools 与已归档成员回退', { timeout: 60_000 }, async () => {
+  test('SwarmToolView/ActiveTray/Panel DOM 抽查：按组过滤 @member、消费 live.tools 与已归档成员回退', async () => {
     h.setStubState({
       docs: {
         index: {
@@ -506,7 +506,7 @@ describe('swarm-client-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmActiveTray：无活跃事项返回 null；working/blocked 成员渲染 HUD 与可展开行，行内零中止按钮防误触', { timeout: 60_000 }, async () => {
+  test('SwarmActiveTray：无活跃事项返回 null；working/blocked 成员渲染 HUD 与可展开行，行内零中止按钮防误触', async () => {
     h.setStubState({ docs: { index: coordinatorIndexFixture(), 'board-badges': { byConversation: {} } } })
     const idleSpy = h.makeSpyCtx({ conversationId: 50 })
     const idleMount = await h.mount(idleSpy, e(h.components.SwarmActiveTray, { conversation: convSummary(50, '主控', { tags: ['swarm-coordinator'] }) }))
@@ -629,7 +629,7 @@ describe('swarm-client-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmActiveTray：12 名并发成员展开后按 ID 固定顺序全量渲染（不置顶 blocked）、去 #ID、耗时常显、无误触中止按钮且第 12 名成员可跳转', { timeout: 60_000 }, async () => {
+  test('SwarmActiveTray：12 名并发成员展开后按 ID 固定顺序全量渲染（不置顶 blocked）、去 #ID、耗时常显、无误触中止按钮且第 12 名成员可跳转', async () => {
     const T0 = 1_700_000_000_000
     const NOW = T0 + 95_000
     const members = Array.from({ length: 12 }, (_, idx) => {
@@ -740,7 +740,7 @@ describe('swarm-client-interactions', () => {
     }
   })
 
-  test('SwarmBoardReportCard：26px 单行轨迹与左侧 chevron 原地折叠展开、MarkdownView 渲染、活跃成员页脚与右侧跳转工作台', { timeout: 60_000 }, async () => {
+  test('SwarmBoardReportCard：26px 单行轨迹与左侧 chevron 原地折叠展开、MarkdownView 渲染、活跃成员页脚与右侧跳转工作台', async () => {
     const spy = h.makeSpyCtx({ conversationId: 50 })
     const reportMount = await h.mount(
       spy,
@@ -885,7 +885,7 @@ describe('swarm-client-interactions', () => {
     }
   })
 
-  test('SwarmBoardReportCard：blocker/stall 默认展开与错误样式、多条合并截断、idleCatchup 与空回执回退', { timeout: 60_000 }, async () => {
+  test('SwarmBoardReportCard：blocker/stall 默认展开与错误样式、多条合并截断、idleCatchup 与空回执回退', async () => {
     const blockerMount = await h.mount(
       h.makeSpyCtx({ conversationId: 50, locale: 'zh-CN' }),
       e(h.components.SwarmBoardReportCard, {
@@ -1049,7 +1049,7 @@ describe('swarm-client-interactions', () => {
     }
   })
 
-  test('SwarmBoardWakeupCard：成员唤醒折叠轨迹卡原地展开交接正文并支持跳转工作台', { timeout: 60_000 }, async () => {
+  test('SwarmBoardWakeupCard：成员唤醒折叠轨迹卡原地展开交接正文并支持跳转工作台', async () => {
     const wakeupSpy = h.makeSpyCtx({ conversationId: 52 })
     const wakeupMount = await h.mount(
       wakeupSpy,
@@ -1131,7 +1131,7 @@ describe('swarm-client-interactions', () => {
     }
   })
 
-  test('SwarmBoardReportCard：多条目合并后默认折叠展示多成员徽章/类型计数/seq范围，展开可直达成员抽屉，含 blocker 则默认展开', { timeout: 60_000 }, async () => {
+  test('SwarmBoardReportCard：多条目合并后默认折叠展示多成员徽章/类型计数/seq范围，展开可直达成员抽屉，含 blocker 则默认展开', async () => {
     h.setStubState({ docs: { index: coordinatorIndexFixture() } })
     const entry1 = {
       id: 'e-rep-1',
@@ -1273,7 +1273,7 @@ describe('swarm-client-interactions', () => {
     }
   })
 
-  test('SwarmSilentExitNudgeCard：默认收起显示看板回帖提醒，展开显示清晰说明（不裸露 XML 标签）并可跳工作台', { timeout: 60_000 }, async () => {
+  test('SwarmSilentExitNudgeCard：默认收起显示看板回帖提醒，展开显示清晰说明（不裸露 XML 标签）并可跳工作台', async () => {
     const nudgeEntry = {
       id: 'e-nudge-1',
       kind: 'helmx.input',

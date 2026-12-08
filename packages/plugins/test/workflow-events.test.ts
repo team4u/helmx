@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test, type TestContext } from 'node:test'
+import { test, vi, type TestContext } from 'vitest'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { EventHub } from '@helmx/kernel/testing'
 import {
@@ -49,18 +49,18 @@ function makeEnv(
     host,
     ...(overrides?.concurrency !== undefined ? { concurrency: overrides.concurrency } : {}),
   })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     try {
       await service.close()
     } finally {
       events.close()
       rmSync(dataDir, { recursive: true, force: true })
     }
-  }, { timeout: 60_000 })
+  })
   return { dataDir, kv, service, updates }
 }
 
-test('重放缓存标记透传到 getRun、listRuns、事件与重启后的公开摘要', { timeout: 60_000 }, async (t) => {
+test('重放缓存标记透传到 getRun、listRuns、事件与重启后的公开摘要', async (t) => {
   let spawns = 0
   const env = makeEnv(t, async () => { spawns += 1; return '同一结果' })
   const script = 'export const meta = { name: "cache-summary", description: "public cache metadata" }\nconst a = await agent("first", { label: "a" }); const b = await agent("second", { resume: "a" }); return { a, b }'
@@ -83,9 +83,10 @@ test('重放缓存标记透传到 getRun、listRuns、事件与重启后的公�
   finally { await revived.close() }
 })
 
-test('节点更新跨过 250ms 窗口时仍发布合法 run 信封，不把成功 agent 变成 null', { timeout: 60_000 }, async (t) => {
+test('节点更新跨过 250ms 窗口时仍发布合法 run 信封，不把成功 agent 变成 null', async (t) => {
   let now = 1_000
-  t.mock.method(Date, 'now', () => now)
+  const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+  t.onTestFinished(() => nowSpy.mockRestore())
   const env = makeEnv(t, async () => {
     // 只推进宿主时钟，确定性触发节流分支，不依赖机器负载或固定 sleep。
     now += 300
@@ -103,7 +104,7 @@ test('节点更新跨过 250ms 窗口时仍发布合法 run 信封，不把成�
   assert.equal(env.updates.at(-1)?.status, 'completed')
 })
 
-test('启动恢复中断的 run 时发布合法 workflow.updated 信封', { timeout: 60_000 }, async (t) => {
+test('启动恢复中断的 run 时发布合法 workflow.updated 信封', async (t) => {
   const env = makeEnv(t, async () => '未调用')
   const id = 'wf_interrupted'
   env.kv.set(id, {
@@ -124,7 +125,7 @@ test('启动恢复中断的 run 时发布合法 workflow.updated 信封', { time
   assert.equal(env.updates[0]?.status, 'failed')
 })
 
-test('run 摘要携带 meta 元数据：kind=workflow、description、phases；后台子代理 kind=subagent', { timeout: 60_000 }, async (t) => {
+test('run 摘要携带 meta 元数据：kind=workflow、description、phases；后台子代理 kind=subagent', async (t) => {
   const env = makeEnv(t, async () => 'ok')
   const script = [
     'export const meta = {',
@@ -168,7 +169,7 @@ test('run 摘要携带 meta 元数据：kind=workflow、description、phases；�
   assert.equal(env.service.getRun(bg.run.id).kind, 'subagent')
 })
 
-test('phase/log 与 onResolved 元数据立即推送：workflow.updated 携带 progress 与节点 conversationId/worktree/gateCommand', { timeout: 60_000 }, async (t) => {
+test('phase/log 与 onResolved 元数据立即推送：workflow.updated 携带 progress 与节点 conversationId/worktree/gateCommand', async (t) => {
   const env = makeEnv(
     t,
     async (request) => {
@@ -222,7 +223,7 @@ test('phase/log 与 onResolved 元数据立即推送：workflow.updated 携带 p
   assert.ok(terminal?.progress?.some((p) => p.kind === 'phase'))
 })
 
-test('节点按调用 index 全序输出：action 与 agent 混合并携带 label/phase；未得槽位节点 pending', { timeout: 60_000 }, async (t) => {
+test('节点按调用 index 全序输出：action 与 agent 混合并携带 label/phase；未得槽位节点 pending', async (t) => {
   const script = [
     'export const meta = { name: "mixed-order", description: "混合排序" }',
     'phase("阶段一")',

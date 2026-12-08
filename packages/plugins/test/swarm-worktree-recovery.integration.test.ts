@@ -3,7 +3,7 @@
  * 1) 真实子进程 SIGKILL 中断 worktree 成员生成 -> 重启无缝续跑、保留 worktree 并正常关组回收；
  * 2) 真实远端节点 (`createNodeDaemon` + `startHub`) 上动态 allocation/handoff/archive/close_group 与清理。
  */
-import { after, describe, test } from 'node:test'
+import { afterAll, describe, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -41,11 +41,11 @@ import {
   type CollabGroupRecord,
 } from '../src/swarm.js'
 
-describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { concurrency: 2, timeout: 60_000 }, () => {
+describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { concurrent: true }, () => {
   const gitTemplate = createGitTemplate()
-  after(() => gitTemplate.cleanup(), { timeout: 60_000 })
+  afterAll(() => gitTemplate.cleanup())
 
-  test('swarm-int7: real SIGKILL mid-turn resumes streaming worktree worker with zero duplicate input, keeps worktree active, and cleans up on close_group', { timeout: 60_000 }, async (t) => {
+  test('swarm-int7: real SIGKILL mid-turn resumes streaming worktree worker with zero duplicate input, keeps worktree active, and cleans up on close_group', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-sigkill-worker-')
     const dataDir = join(root, 'data')
     const repoDir = join(root, 'repo')
@@ -211,7 +211,7 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
     }
   })
 
-  test('swarm-int18: Swarm + Worktree remote dynamic nodeId allocates real worktrees via acquire_worktree, records member.nodeId & worktreeId, and preserves remote nodeId in retainedWorktrees on archive_worker & close_group', { timeout: 60_000 }, async (t) => {
+  test('swarm-int18: Swarm + Worktree remote dynamic nodeId allocates real worktrees via acquire_worktree, records member.nodeId & worktreeId, and preserves remote nodeId in retainedWorktrees on archive_worker & close_group', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-remote-wt-')
     const env = await openSwarmEnv(root, gitTemplate)
     const remoteRepoDir = join(root, 'remote-repo')

@@ -4,7 +4,7 @@
  * stop/delete race、delete+create 同 id 代次隔离。可控时钟驱动真实 timer 流。
  * runner: tsx --test；每项显式 timeout: 60_000 防死锁。
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -236,7 +236,7 @@ afterEach(async () => {
     }
     rmSync(h.dataDir, { recursive: true, force: true })
   }
-}, { timeout: 60_000 })
+})
 
 function track<T extends Harness>(h: T): T {
   harnesses.push(h)
@@ -265,7 +265,7 @@ const waitFor = (cond: () => boolean, timeoutMs = 5_000): Promise<void> =>
 // 纯函数：表达式与时区（真实 cron-parser）
 // ---------------------------------------------------------------------------
 
-test('assertValidSchedule：合法五字段通过；六字段/越界/非法时区显式拒绝', { timeout: 60_000 }, () => {
+test('assertValidSchedule：合法五字段通过；六字段/越界/非法时区显式拒绝', () => {
   assertValidSchedule('*/5 * * * *', 'UTC')
   assertValidSchedule('0 3 * * 1-5', 'Asia/Shanghai')
   assert.throws(() => assertValidSchedule('* * * * * *', 'UTC'), /five fields/)
@@ -274,7 +274,7 @@ test('assertValidSchedule：合法五字段通过；六字段/越界/非法时�
   assert.throws(() => assertValidSchedule('', 'UTC'), /must not be empty/)
 })
 
-test('nextFireTime：严格晚于 after；时区真实生效；DST 跳变正确', { timeout: 60_000 }, () => {
+test('nextFireTime：严格晚于 after；时区真实生效；DST 跳变正确', () => {
   assert.equal(nextFireTime('*/5 * * * *', 'UTC', T0), T0_5)
   assert.equal(nextFireTime('*/5 * * * *', 'UTC', T0_5), T10)
   assert.equal(nextFireTime('*/5 * * * *', 'UTC', T0_5 + 1), T10)
@@ -290,11 +290,11 @@ test('nextFireTime：严格晚于 after；时区真实生效；DST 跳变正确'
   assert.equal(after - before, 47 * 60 * MIN)
 })
 
-test('nextFireTime：不可达表达式（2 月 30 日）显式拒绝', { timeout: 60_000 }, () => {
+test('nextFireTime：不可达表达式（2 月 30 日）显式拒绝', () => {
   assert.throws(() => nextFireTime('0 0 30 2 *', 'UTC', T0), HelmxError)
 })
 
-test('advanceAfterFire：错过多时段时跳到 now 之后（catchUp 只补跑一次）', { timeout: 60_000 }, () => {
+test('advanceAfterFire：错过多时段时跳到 now 之后（catchUp 只补跑一次）', () => {
   assert.equal(advanceAfterFire('*/5 * * * *', 'UTC', T0_5, T0_5), T10)
   assert.equal(advanceAfterFire('*/5 * * * *', 'UTC', T0_5, T0 + 12 * MIN), T15)
 })
@@ -303,7 +303,7 @@ test('advanceAfterFire：错过多时段时跳到 now 之后（catchUp 只补跑
 // 纯函数：输入归一 / 文档校验 / 决策
 // ---------------------------------------------------------------------------
 
-test('normalizeCronInput：默认值/互斥/非法输入', { timeout: 60_000 }, () => {
+test('normalizeCronInput：默认值/互斥/非法输入', () => {
   const job = normalizeCronInput({ id: 'a_1', schedule: '*/5 * * * *', text: 'hi' })
   assert.equal(job.timezone, 'UTC')
   assert.equal(job.enabled, true)
@@ -339,7 +339,7 @@ test('normalizeCronInput：默认值/互斥/非法输入', { timeout: 60_000 }, 
   assert.throws(() => normalizeCronInput({ id: 'a', schedule: 'nope', text: 'x' }), /five fields|invalid cron/)
 })
 
-test('parseCronDoc：好文档通过；坏数据显式拒绝不静默重置', { timeout: 60_000 }, () => {
+test('parseCronDoc：好文档通过；坏数据显式拒绝不静默重置', () => {
   assert.equal(parseCronDoc({ version: 1, jobs: [seedJob()] }).jobs.length, 1)
 
   assert.throws(() => parseCronDoc({ version: 2, jobs: [] }), /version/)
@@ -352,7 +352,7 @@ test('parseCronDoc：好文档通过；坏数据显式拒绝不静默重置', { 
   assert.throws(() => parseCronDoc({ version: 1, jobs: [seedJob(), seedJob()] }), /duplicate/)
 })
 
-test('decideTick：未启用/未来 noop；准点与单时段错过均 fire；多时段错过按 catchUp 分流', { timeout: 60_000 }, async () => {
+test('decideTick：未启用/未来 noop；准点与单时段错过均 fire；多时段错过按 catchUp 分流', async () => {
   assert.deepEqual(decideTick(seedJob({ enabled: false, nextRunAt: T0 }), T0_5), { action: 'noop' })
   assert.deepEqual(decideTick(seedJob({ nextRunAt: T10 }), T0_5), { action: 'noop' })
   // 准点触发：fire（catchUp 任意值）
@@ -381,7 +381,7 @@ test('decideTick：未启用/未来 noop；准点与单时段错过均 fire；�
   })
 })
 
-test('buildCronEnvelope：source/id 稳定、目标字段透传', { timeout: 60_000 }, () => {
+test('buildCronEnvelope：source/id 稳定、目标字段透传', () => {
   const env = buildCronEnvelope(seedJob({ id: 'x', targetConversationId: 7 }), T0_5)
   assert.equal(env.source, 'cron:x')
   assert.equal(env.id, `cron:x:${T0_5}`)
@@ -393,7 +393,7 @@ test('buildCronEnvelope：source/id 稳定、目标字段透传', { timeout: 60_
 // 动作契约：create/list/delete/trigger
 // ---------------------------------------------------------------------------
 
-test('cron_create/list/delete：完整动作契约与持久化（含 flush）', { timeout: 60_000 }, async () => {
+test('cron_create/list/delete：完整动作契约与持久化（含 flush）', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   const created = (await h.host.invokeAction('builtin:triggers', 'cron_create', {
@@ -428,7 +428,7 @@ test('cron_create/list/delete：完整动作契约与持久化（含 flush）', 
   assert.equal(h.clock.activeTimers(), 0, '删除后无残留 timer')
 })
 
-test('cron_create：非法输入在动作边界拒绝；无未来时点拒绝创建', { timeout: 60_000 }, async () => {
+test('cron_create：非法输入在动作边界拒绝；无未来时点拒绝创建', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   await assert.rejects(h.host.invokeAction('builtin:triggers', 'cron_create', { id: 'x' }), HelmxError)
@@ -452,7 +452,7 @@ test('cron_create：非法输入在动作边界拒绝；无未来时点拒绝创
   )
 })
 
-test('cron_trigger：真实投递（automated mode/profileId 透传并返回 conversationId）；失败抛错不假成功', { timeout: 60_000 }, async () => {
+test('cron_trigger：真实投递（automated mode/profileId 透传并返回 conversationId）；失败抛错不假成功', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   await h.host.invokeAction('builtin:triggers', 'cron_create', {
@@ -502,7 +502,7 @@ test('cron_trigger：真实投递（automated mode/profileId 透传并返回 con
 // 调度核心（FakeClock 驱动真实 timer 流）
 // ---------------------------------------------------------------------------
 
-test('到点投递一次：claim 推进 lastRunAt/nextRunAt 并 flush；未到点不投递', { timeout: 60_000 }, async () => {
+test('到点投递一次：claim 推进 lastRunAt/nextRunAt 并 flush；未到点不投递', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   await h.host.invokeAction('builtin:triggers', 'cron_create', {
@@ -534,7 +534,7 @@ test('到点投递一次：claim 推进 lastRunAt/nextRunAt 并 flush；未到�
   assert.equal(h.dispatched[1]!.envelope.id, `cron:f1:${T10}`)
 })
 
-test('catchUp=true：重启（service start）后对错过时段补跑一次，之后跳至未来', { timeout: 60_000 }, async () => {
+test('catchUp=true：重启（service start）后对错过时段补跑一次，之后跳至未来', async () => {
   const h = track(
     makeHarness(
       T0 + 12 * MIN,
@@ -556,7 +556,7 @@ test('catchUp=true：重启（service start）后对错过时段补跑一次，�
   assert.equal(h.dispatched[1]!.envelope.id, `cron:c1:${T15}`)
 })
 
-test('catchUp=false：重启后跳至未来时点（不投递错过时段），同样 flush 持久化', { timeout: 60_000 }, async () => {
+test('catchUp=false：重启后跳至未来时点（不投递错过时段），同样 flush 持久化', async () => {
   const h = track(
     makeHarness(
       T0 + 12 * MIN,
@@ -581,7 +581,7 @@ test('catchUp=false：重启后跳至未来时点（不投递错过时段），�
   assert.equal(h.dispatched[0]!.envelope.id, `cron:s1:${T15}`)
 })
 
-test('dispatch 失败：写 lastError + notification，本计划点不重试，下时点恢复', { timeout: 60_000 }, async () => {
+test('dispatch 失败：写 lastError + notification，本计划点不重试，下时点恢复', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   let attempts = 0
@@ -615,7 +615,7 @@ test('dispatch 失败：写 lastError + notification，本计划点不重试，�
   assert.equal(job2.lastError, undefined, '成功后清 lastError')
 })
 
-test('claim 持久化失败（flush 抛错）：不投递，显式诊断', { timeout: 60_000 }, async () => {
+test('claim 持久化失败（flush 抛错）：不投递，显式诊断', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   await h.host.invokeAction('builtin:triggers', 'cron_create', { id: 'p1', schedule: '*/5 * * * *', text: 'x' })
@@ -628,7 +628,7 @@ test('claim 持久化失败（flush 抛错）：不投递，显式诊断', { tim
   assert.ok(h.events.some((e) => e.type === 'notification'))
 })
 
-test('skip-to-future 落盘失败：异常后仍重排（不停摆），下个时点照常投递', { timeout: 60_000 }, async () => {
+test('skip-to-future 落盘失败：异常后仍重排（不停摆），下个时点照常投递', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   await h.host.invokeAction('builtin:triggers', 'cron_create', { id: 's2', schedule: '*/5 * * * *', text: 'go' })
@@ -655,7 +655,7 @@ test('skip-to-future 落盘失败：异常后仍重排（不停摆），下个�
   assert.equal(h.dispatched[0]!.envelope.id, `cron:s2:${T10}`)
 })
 
-test('投递失败且 lastError 落盘失败：仍通知原始失败并重排，下个时点照常', { timeout: 60_000 }, async () => {
+test('投递失败且 lastError 落盘失败：仍通知原始失败并重排，下个时点照常', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   let attempts = 0
@@ -699,7 +699,7 @@ test('投递失败且 lastError 落盘失败：仍通知原始失败并重排，
   assert.equal(attempts, 2, '下个时点照常尝试')
 })
 
-test('调度决策失败（doc 中途损坏）：显式通知不崩溃；修复后经 tickNow 恢复投递', { timeout: 60_000 }, async () => {
+test('调度决策失败（doc 中途损坏）：显式通知不崩溃；修复后经 tickNow 恢复投递', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   await h.host.invokeAction('builtin:triggers', 'cron_create', { id: 'c2', schedule: '*/5 * * * *', text: 'go' })
@@ -724,7 +724,7 @@ test('调度决策失败（doc 中途损坏）：显式通知不崩溃；修复�
   assert.equal(h.dispatched[0]!.envelope.id, `cron:c2:${T0_5}`)
 })
 
-test('调度决策失败（表达式被写坏）：退避重排不热循环，修复后自动恢复', { timeout: 60_000 }, async () => {
+test('调度决策失败（表达式被写坏）：退避重排不热循环，修复后自动恢复', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   await h.host.invokeAction('builtin:triggers', 'cron_create', { id: 'c3', schedule: '*/5 * * * *', text: 'go' })
@@ -747,7 +747,7 @@ test('调度决策失败（表达式被写坏）：退避重排不热循环，�
   assert.equal(h.dispatched[0]!.envelope.id, `cron:c3:${T0_5}`)
 })
 
-test('single-flight：并发 tick 同 job 只投递一次', { timeout: 60_000 }, async () => {
+test('single-flight：并发 tick 同 job 只投递一次', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   let release: (() => void) | undefined
@@ -766,7 +766,7 @@ test('single-flight：并发 tick 同 job 只投递一次', { timeout: 60_000 },
   assert.equal(h.dispatched.length, 1)
 })
 
-test('delete 并发执行不复活 doc：在途 tick 遇删除静默终止', { timeout: 60_000 }, async () => {
+test('delete 并发执行不复活 doc：在途 tick 遇删除静默终止', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   let release: (() => void) | undefined
@@ -785,7 +785,7 @@ test('delete 并发执行不复活 doc：在途 tick 遇删除静默终止', { t
   assert.equal((await listJobs(h)).length, 0, '删除后 doc 不得被在途写回复活')
 })
 
-test('delete 后 create 同 id：旧 tick 的 lastError 不污染新 job（rev 代次）', { timeout: 60_000 }, async () => {
+test('delete 后 create 同 id：旧 tick 的 lastError 不污染新 job（rev 代次）', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   let fail = true
@@ -811,7 +811,7 @@ test('delete 后 create 同 id：旧 tick 的 lastError 不污染新 job（rev �
   assert.equal(job.lastRunAt, undefined, '新 job 不继承旧 claim 记录')
 })
 
-test('stop（disable）取消 timer 禁止后续投递；重新启用恢复调度', { timeout: 60_000 }, async () => {
+test('stop（disable）取消 timer 禁止后续投递；重新启用恢复调度', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   await h.host.invokeAction('builtin:triggers', 'cron_create', { id: 'r1', schedule: '*/5 * * * *', text: 'x' })
@@ -835,7 +835,7 @@ test('stop（disable）取消 timer 禁止后续投递；重新启用恢复调�
   // （FakeClock now=T0+30min；新周期用真实时钟——故此处只验证文档未被破坏与动作可用）
 })
 
-test('停用时有在途 tick：liveTasks 报在途，禁用被宿主 409 拒绝', { timeout: 60_000 }, async () => {
+test('停用时有在途 tick：liveTasks 报在途，禁用被宿主 409 拒绝', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   let release: (() => void) | undefined
@@ -859,7 +859,7 @@ test('停用时有在途 tick：liveTasks 报在途，禁用被宿主 409 拒绝
   assert.equal(h.clock.activeTimers(), 0)
 })
 
-test('catchUp=false：重启只错过一个计划点时也跳过，不冒充正常 timer 延迟', { timeout: 60_000 }, async () => {
+test('catchUp=false：重启只错过一个计划点时也跳过，不冒充正常 timer 延迟', async () => {
   const h = track(makeHarness(T0 + 6 * MIN, { version: 1, jobs: [seedJob({ catchUp: false, nextRunAt: T0_5 })] }))
   await ready(h)
   await h.clock.advance(0)
@@ -869,7 +869,7 @@ test('catchUp=false：重启只错过一个计划点时也跳过，不冒充正�
   assert.ok(h.flushCalls > 0)
 })
 
-test('claim 冲刷期间删除任务，旧计划点不再投递', { timeout: 60_000 }, async () => {
+test('claim 冲刷期间删除任务，旧计划点不再投递', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   await h.host.invokeAction('builtin:triggers', 'cron_create', { id: 'claim-delete', schedule: '*/5 * * * *', text: '旧任务' })
@@ -894,7 +894,7 @@ test('claim 冲刷期间删除任务，旧计划点不再投递', { timeout: 60_
   assert.deepEqual(await listJobs(h), [])
 })
 
-test('crons 文档损坏：注册失败并回滚，不伪装启用成功', { timeout: 60_000 }, async () => {
+test('crons 文档损坏：注册失败并回滚，不伪装启用成功', async () => {
   const h = track(makeHarness(T0, { version: 9, jobs: [] } as unknown as CronDoc))
   await assert.rejects(h.registration, { code: 'cron_doc_corrupt' })
   assert.ok(h.events.some((e) => e.type === 'notification'), '坏文档必须显式通知')
@@ -902,7 +902,7 @@ test('crons 文档损坏：注册失败并回滚，不伪装启用成功', { tim
   assert.equal(h.clock.activeTimers(), 0, '坏文档不排任何 timer')
 })
 
-test('大间隔不溢出：超 2^31-1ms 的延迟先以安全窗口排程（advance 分段触发）', { timeout: 60_000 }, async () => {
+test('大间隔不溢出：超 2^31-1ms 的延迟先以安全窗口排程（advance 分段触发）', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   // 每月 1 次：下一次远超 24.8 天上限
@@ -923,7 +923,7 @@ test('大间隔不溢出：超 2^31-1ms 的延迟先以安全窗口排程（adva
   assert.equal(h.dispatched[0]!.envelope.createdAt, next)
 })
 
-test('慢任务防重入：前一次自动化运行仍在 working/blocked 时跳过本次计划并推进 nextRunAt，结束后恢复', { timeout: 60_000 }, async () => {
+test('慢任务防重入：前一次自动化运行仍在 working/blocked 时跳过本次计划并推进 nextRunAt，结束后恢复', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   await h.host.invokeAction('builtin:triggers', 'cron_create', {
@@ -954,7 +954,7 @@ test('慢任务防重入：前一次自动化运行仍在 working/blocked 时跳
   assert.equal(recoveredJob.lastSkipReason, undefined)
 })
 
-test('落盘失败防 0ms 热循环与并发写串行回滚：claim / overlap-skip 落盘失败按 60s 退避且绝不被并发任务 flush 捎带提交', { timeout: 60_000 }, async () => {
+test('落盘失败防 0ms 热循环与并发写串行回滚：claim / overlap-skip 落盘失败按 60s 退避且绝不被并发任务 flush 捎带提交', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   await h.host.invokeAction('builtin:triggers', 'cron_create', {
@@ -1019,7 +1019,7 @@ test('落盘失败防 0ms 热循环与并发写串行回滚：claim / overlap-sk
   assert.equal(overlapFlushes, 2, 'overlap-skip flush 失败必须退避，不在 T10 产生 0ms 死循环')
 })
 
-test('findActiveRun 抛错防 0ms 热循环：按 60s 退避重排并通知，恢复后正常投递', { timeout: 60_000 }, async () => {
+test('findActiveRun 抛错防 0ms 热循环：按 60s 退避重排并通知，恢复后正常投递', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   await h.host.invokeAction('builtin:triggers', 'cron_create', {
@@ -1061,7 +1061,7 @@ test('findActiveRun 抛错防 0ms 热循环：按 60s 退避重排并通知，�
 // cron_update：字段更新、启停重排、并发 (id, rev) 隔离、模式切换与边界校验
 // ---------------------------------------------------------------------------
 
-test('cron_update：基础字段更新、description 空串清空、运行历史保留与 flush 落盘', { timeout: 60_000 }, async () => {
+test('cron_update：基础字段更新、description 空串清空、运行历史保留与 flush 落盘', async () => {
   const h = track(
     makeHarness(T0, {
       version: 1,
@@ -1120,7 +1120,7 @@ test('cron_update：基础字段更新、description 空串清空、运行历史
   assert.notEqual(cleared.job.rev, res.job.rev)
 })
 
-test('cron_update：enabled 启停切换、timer 重排与 flush 失败完整回滚重排', { timeout: 60_000 }, async () => {
+test('cron_update：enabled 启停切换、timer 重排与 flush 失败完整回滚重排', async () => {
   const h = track(makeHarness(T0))
   await ready(h)
   const created = (await h.host.invokeAction('builtin:triggers', 'cron_create', {
@@ -1188,7 +1188,7 @@ test('cron_update：enabled 启停切换、timer 重排与 flush 失败完整回
   assert.equal(h.dispatched[1]!.envelope.text, 'hourly')
 })
 
-test('cron_update：并发 (id, rev) 换代防在途旧 tick 写回污染且与 activeTickWrite 串行', { timeout: 60_000 }, async () => {
+test('cron_update：并发 (id, rev) 换代防在途旧 tick 写回污染且与 activeTickWrite 串行', async () => {
   // 场景 A：dispatch 挂起失败期间 cron_update 换代 rev，旧 tick 的 lastError 不得污染更新后的 job
   const h1 = track(makeHarness(T0))
   await ready(h1)
@@ -1256,7 +1256,7 @@ test('cron_update：并发 (id, rev) 换代防在途旧 tick 写回污染且与 
   assert.equal(h2.dispatched.length, 0, 'claim 后 rev 已被 cron_update 换代，旧 tick 不得继续投递旧文本')
 })
 
-test('cron_update：目标模式切换与合并（isolated <-> dedicated <-> targetConversationId）', { timeout: 60_000 }, async () => {
+test('cron_update：目标模式切换与合并（isolated <-> dedicated <-> targetConversationId）', async () => {
   const h = track(makeHarness(T0, undefined, { profileIds: ['assistant', 'p1', 'p2'] }))
   await ready(h)
   await h.host.invokeAction('builtin:triggers', 'cron_create', {
@@ -1362,7 +1362,7 @@ test('cron_update：目标模式切换与合并（isolated <-> dedicated <-> tar
   }
 })
 
-test('cron_update：校验边界（空 patch、404、互斥字段、dedicated+keepLast、非法 schedule/timezone、不存在 profileId）', { timeout: 60_000 }, async () => {
+test('cron_update：校验边界（空 patch、404、互斥字段、dedicated+keepLast、非法 schedule/timezone、不存在 profileId）', async () => {
   const h = track(makeHarness(T0, undefined, { profileIds: ['assistant', 'worker'] }))
   await ready(h)
   await h.host.invokeAction('builtin:triggers', 'cron_create', {
@@ -1456,7 +1456,7 @@ test('cron_update：校验边界（空 patch、404、互斥字段、dedicated+ke
   assert.equal(h.runtime.getJob('v1')?.schedule, '*/5 * * * *')
 })
 
-test('cron_delete：持写锁串行等待且 flush 失败回滚重排', { timeout: 60_000 }, async () => {
+test('cron_delete：持写锁串行等待且 flush 失败回滚重排', async () => {
   // 1) claim flush 持锁期间并发 cron_delete 必须排队等待，随后干净删除而不被残留写入复活
   const h1 = track(makeHarness(T0))
   await ready(h1)
@@ -1518,7 +1518,7 @@ test('cron_delete：持写锁串行等待且 flush 失败回滚重排', { timeou
   assert.equal(h2.dispatched.length, 1, '回滚恢复后的 cron 仍按计划触发')
 })
 
-test('error redaction：lastError 落盘与 SSE notification 均经过 ctx.host.redact 脱敏', { timeout: 60_000 }, async () => {
+test('error redaction：lastError 落盘与 SSE notification 均经过 ctx.host.redact 脱敏', async () => {
   const redact = (text: string): string => text.replace(/sk-cron-secret/g, '[REDACTED]')
   const h = track(makeHarness(T0, undefined, { redact }))
   await ready(h)
@@ -1546,7 +1546,7 @@ test('error redaction：lastError 落盘与 SSE notification 均经过 ctx.host.
   assert.equal(notif.body?.includes('[REDACTED]'), true, 'notification body 必须保留脱敏占位符')
 })
 
-test('A6 脱敏：cron_create 与 cron_update 写前用 ctx.host.redact 脱敏 text/description 并复核长度与非空', { timeout: 60_000 }, async () => {
+test('A6 脱敏：cron_create 与 cron_update 写前用 ctx.host.redact 脱敏 text/description 并复核长度与非空', async () => {
   const redact = (text: string): string =>
     text
       .replace(/sk-secret-value/g, '[REDACTED]')

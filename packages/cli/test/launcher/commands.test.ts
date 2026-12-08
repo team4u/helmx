@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { cp } from 'node:fs/promises';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { describe, it } from 'vitest';
 import { useTempDir, sanitizedHostEnv } from '@helmx/test-kit/node';
 import { readCurrentRelease, writeCurrentRelease } from '@helmx/env-io';
 import { defaultHubUpdateCore } from '@helmx/env-io/hub-payload';
@@ -29,8 +29,8 @@ function ioWith(root: string) {
   return captureIo(sanitizedHostEnv({ HELMX_HUB_INSTALL_ROOT: root, HELMX_PAYLOAD_PACKAGE: PKG }));
 }
 
-describe('launcher-commands', { concurrency: 4, timeout: 60_000 }, () => {
-it('the production update core is really bound to the shared engine', { timeout: 60_000 }, async (t) => {
+describe('launcher-commands', { concurrent: true }, () => {
+it('the production update core is really bound to the shared engine', async (t) => {
   const root = useTempDir(t, 'helmx-launcher-realcore-');
   const core = defaultHubUpdateCore();
   // Real engine staging semantics behind the port: immutable `<uuid>` candidate, engine-format
@@ -49,7 +49,7 @@ it('the production update core is really bound to the shared engine', { timeout:
   assert.equal(marker.candidateDir, staged.releaseDir);
 });
 
-it('check with a fake core reports current/latest as JSON and text', { timeout: 60_000 }, async (t) => {
+it('check with a fake core reports current/latest as JSON and text', async (t) => {
   const root = useTempDir(t, 'helmx-launcher-clicheck-');
   const payloads = new Map<string, string>();
   const core = createFakeCore({ pkgName: PKG, latest: '2.0.0', payloads });
@@ -66,7 +66,7 @@ it('check with a fake core reports current/latest as JSON and text', { timeout: 
   assert.match(text.outText(), /update:\s+available/);
 });
 
-it('local control: install and start, report status, and stop under the platform identity contract', { timeout: 60_000 }, async (t) => {
+it('local control: install and start, report status, and stop under the platform identity contract', async (t) => {
   const root = useTempDir(t, 'helmx-launcher-clie2e-');
   const payloads = new Map<string, string>();
   const core = createFakeCore({ pkgName: PKG, latest: '1.0.0', payloads });
@@ -83,7 +83,7 @@ it('local control: install and start, report status, and stop under the platform
   assert.match(install.outText(), /hub started \(pid \d+/);
   const pidRecord = await readPidRecord(root);
   assert.ok(pidRecord !== null);
-  t.after(() => cleanupPid(pidRecord.pid));
+  t.onTestFinished(() => cleanupPid(pidRecord.pid));
   assert.deepEqual(await getJson(port, '/__version'), { version: '1.0.0' });
 
   const status = ioWith(root);
@@ -126,10 +126,8 @@ it('local control: install and start, report status, and stop under the platform
   assert.equal(await readPidRecord(root), null);
 });
 
-it('local control: upgrade of a running hub restarts it and stop reports the pid', {
-  timeout: 60_000,
-  skip: process.platform !== 'linux' ? 'stopping or activity-gating a running fixture hub requires the Linux /proc start-time proof (the fixture has no control channel)' : false,
-}, async (t) => {
+it('local control: upgrade of a running hub restarts it and stop reports the pid', async (t) => {
+  if (process.platform !== 'linux') t.skip('stopping or activity-gating a running fixture hub requires the Linux /proc start-time proof (the fixture has no control channel)');
   const root = useTempDir(t, 'helmx-launcher-clie2e-');
   const payloads = new Map<string, string>();
   const core = createFakeCore({ pkgName: PKG, latest: '1.1.0', payloads });
@@ -145,7 +143,7 @@ it('local control: upgrade of a running hub restarts it and stop reports the pid
   assert.equal(await cmdUpdate({ root, io: install.io, core }, { tarball: tarballPath, version: '1.0.0', port, dataDir }), 0);
   const pidRecord = await readPidRecord(root);
   assert.ok(pidRecord !== null);
-  t.after(() => cleanupPid(pidRecord.pid));
+  t.onTestFinished(() => cleanupPid(pidRecord.pid));
   assert.deepEqual(await getJson(port, '/__version'), { version: '1.0.0' });
 
   const update = ioWith(root);
@@ -154,7 +152,7 @@ it('local control: upgrade of a running hub restarts it and stop reports the pid
   assert.match(update.outText(), /hub restarted/);
   const updatedPid = await readPidRecord(root);
   assert.ok(updatedPid !== null);
-  t.after(() => cleanupPid(updatedPid.pid));
+  t.onTestFinished(() => cleanupPid(updatedPid.pid));
   await waitUntilDead(pidRecord.pid);
   assert.deepEqual(await getJson(port, '/__version'), { version: '1.1.0' });
 
@@ -168,7 +166,7 @@ it('local control: upgrade of a running hub restarts it and stop reports the pid
   assert.equal(await readPidRecord(root), null);
 });
 
-it('stop prefers the verified control channel when the hub wrote a control record', { timeout: 60_000 }, async (t) => {
+it('stop prefers the verified control channel when the hub wrote a control record', async (t) => {
   const root = useTempDir(t, 'helmx-launcher-chanstop-');
   const dataDir = useTempDir(t, 'helmx-launcher-chanstop-data-');
   const { createControlServer, atomicWriteJson, controlEndpoint } = await import('@helmx/env-io');
@@ -177,7 +175,7 @@ it('stop prefers the verified control channel when the hub wrote a control recor
   // A stand-in "hub": a live process recorded in hub.pid plus a real control server whose stop
   // handler performs the graceful shutdown (killing the stand-in).
   const alienPid = spawnAlienProcess();
-  t.after(() => cleanupPid(alienPid));
+  t.onTestFinished(() => cleanupPid(alienPid));
   const instanceId = 'd'.repeat(32);
   const endpoint = controlEndpoint(dataDir, instanceId, 'helmx-hub');
   const server = createControlServer({
@@ -189,7 +187,7 @@ it('stop prefers the verified control channel when the hub wrote a control recor
     },
   });
   await server.listening;
-  t.after(() => server.close(), { timeout: 60_000 });
+  t.onTestFinished(() => server.close());
   await atomicWriteJson(path.join(dataDir, 'hub-control.json'), {
     instanceId,
     endpoint,
@@ -217,7 +215,7 @@ it('stop prefers the verified control channel when the hub wrote a control recor
   assert.equal(await readPidRecord(root), null, 'pid record removed after the channel stop');
 });
 
-it('start -d starts detached and restart stops then starts with a fresh pid', { timeout: 60_000 }, async (t) => {
+it('start -d starts detached and restart stops then starts with a fresh pid', async (t) => {
   const root = useTempDir(t, 'helmx-launcher-startd-');
   const payloads = new Map<string, string>();
   const core = createFakeCore({ pkgName: PKG, latest: '1.0.0', payloads });
@@ -233,7 +231,7 @@ it('start -d starts detached and restart stops then starts with a fresh pid', { 
     0,
   );
   const firstPid = (await readPidRecord(root))!.pid;
-  t.after(() => cleanupPid(firstPid));
+  t.onTestFinished(() => cleanupPid(firstPid));
 
   // restart: stops the running hub (pid-proof fallback — the fake payload has no channel) and
   // starts detached again with the sticky launch configuration.
@@ -257,7 +255,7 @@ it('start -d starts detached and restart stops then starts with a fresh pid', { 
   assert.match(restart.outText(), /hub started \(pid \d+/);
   const secondPid = (await readPidRecord(root))!.pid;
   assert.notEqual(secondPid, firstPid);
-  t.after(() => cleanupPid(secondPid));
+  t.onTestFinished(() => cleanupPid(secondPid));
   await waitUntilDead(firstPid);
   assert.deepEqual(await getJson(port, '/__version'), { version: '1.0.0' });
 
@@ -276,7 +274,7 @@ async function commitFixtureRelease(root: string, version: string, pkgName: stri
   return payloadDir;
 }
 
-it('start -d refuses to adopt a live recorded hub, but settles a dead record and starts', { timeout: 60_000 }, async (t) => {
+it('start -d refuses to adopt a live recorded hub, but settles a dead record and starts', async (t) => {
   const root = useTempDir(t, 'helmx-launcher-adopt-');
   const core = createFakeCore({ pkgName: PKG, latest: '1.0.0', payloads: new Map() });
   const port = await freePort();
@@ -285,7 +283,7 @@ it('start -d refuses to adopt a live recorded hub, but settles a dead record and
   // A live pid record naming a process this launcher did not start: refused before any install or
   // spawn, with the record and the process left exactly as they were.
   const alienPid = spawnAlienProcess();
-  t.after(() => cleanupPid(alienPid));
+  t.onTestFinished(() => cleanupPid(alienPid));
   const alienRecord = {
     pid: alienPid,
     version: '0.9.0',
@@ -315,14 +313,14 @@ it('start -d refuses to adopt a live recorded hub, but settles a dead record and
   const record = await readPidRecord(root);
   assert.ok(record !== null);
   assert.notEqual(record.pid, alienPid);
-  t.after(() => cleanupPid(record.pid));
+  t.onTestFinished(() => cleanupPid(record.pid));
   assert.deepEqual(await getJson(port, '/__version'), { version: '1.0.0' });
   // The fixture payload has no control channel: Linux stops through the /proc start-time proof, other
   // platforms refuse explicitly (hub_identity_unverifiable) and the helper cleans up like an operator would.
   await stopStartedFixtureHub(root, ioWith(root).io, record.pid);
 });
 
-it('CLI check routes the registry through the fetchFn seam against the real engine core', { timeout: 60_000 }, async (t) => {
+it('CLI check routes the registry through the fetchFn seam against the real engine core', async (t) => {
   const root = useTempDir(t, 'helmx-launcher-clireal-');
   const registry = await createFakeRegistry(PKG, '9.9.9');
   const captured = ioWith(root);

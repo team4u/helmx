@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import React from 'react'
 import { renderToStaticMarkup, renderToString } from 'react-dom/server'
 import type { ProviderConfig } from '@helmx/protocol'
@@ -42,7 +42,7 @@ const EMOJI_REGEX =
 // 1. model-center-model pure-function tests
 // ---------------------------------------------------------------------------
 
-test('model-center-model: default provider list covers the 8 mainstream presets without a broken static custom placeholder', { timeout: 60_000 }, () => {
+test('model-center-model: default provider list covers the 8 mainstream presets without a broken static custom placeholder', () => {
   const ids = DEFAULT_PROVIDERS.map((p) => p.id)
   const expectedIds = [
     'anthropic',
@@ -98,7 +98,7 @@ test('model-center-model: default provider list covers the 8 mainstream presets 
   )
 })
 
-test('model-center-model: static presets hardcode zero plugin providers (plugin gateways come only from the live backend catalog)', { timeout: 60_000 }, () => {
+test('model-center-model: static presets hardcode zero plugin providers (plugin gateways come only from the live backend catalog)', () => {
   // Plugin providers (e.g. builtin:magpie's 'magpie') appear and disappear
   // strictly with the plugin lifecycle; static presets must not hardcode any
   // pluginId, otherwise cards linger after a plugin is disabled or fails.
@@ -108,7 +108,7 @@ test('model-center-model: static presets hardcode zero plugin providers (plugin 
   assert.equal(DEFAULT_PROVIDERS.some((p) => p.id === 'magpie'), false)
 })
 
-test('filterProviders: fuzzy multi-dimensional search (name, ID, description, included models; case-insensitive)', { timeout: 60_000 }, () => {
+test('filterProviders: fuzzy multi-dimensional search (name, ID, description, included models; case-insensitive)', () => {
   const testProviders: ProviderItem[] = [
     {
       id: 'anthropic',
@@ -154,7 +154,7 @@ test('filterProviders: fuzzy multi-dimensional search (name, ID, description, in
   assert.equal(r5.length, 0)
 })
 
-test('buildMergedProviders: catalog-disabled models merge unchecked; enabled decouples from availability (credentials)', { timeout: 60_000 }, () => {
+test('buildMergedProviders: catalog-disabled models merge unchecked; enabled decouples from availability (credentials)', () => {
   const credentials = [{ id: 'faux', configured: false }]
   const catalogModels: ModelDescriptor[] = [
     {
@@ -216,7 +216,7 @@ test('buildMergedProviders: catalog-disabled models merge unchecked; enabled dec
   assert.equal(byId.get('faux-4')?.enabled, true)
 })
 
-test('buildMergedProviders: merges credentials, custom gateways and remote catalog models', { timeout: 60_000 }, () => {
+test('buildMergedProviders: merges credentials, custom gateways and remote catalog models', () => {
   const credentials = [{ id: 'anthropic', configured: true }]
   const gateways: ProviderConfig[] = [
     {
@@ -250,7 +250,7 @@ test('buildMergedProviders: merges credentials, custom gateways and remote catal
   assert.equal(vllm?.configured, true)
 })
 
-test('buildMergedProviders: known context windows produce an "N context" tag after the thinking tag; unknown windows add none', { timeout: 60_000 }, () => {
+test('buildMergedProviders: known context windows produce an "N context" tag after the thinking tag; unknown windows add none', () => {
   const catalogModels: ModelDescriptor[] = [
     {
       id: 'magpie/glm-4.6',
@@ -308,7 +308,7 @@ test('buildMergedProviders: known context windows produce an "N context" tag aft
   assert.equal(byId.get('plain-mini')?.tags, undefined)
 })
 
-test('model-center-model zh-CN: preset builders resolve descriptions and tags through the zh translator', { timeout: 60_000 }, () => {
+test('model-center-model zh-CN: preset builders resolve descriptions and tags through the zh translator', () => {
   const zh = createWebTranslator('zh-CN')
 
   // Preset provider descriptions and model tags
@@ -362,7 +362,7 @@ test('model-center-model zh-CN: preset builders resolve descriptions and tags th
 // 2. ModelCard SSR rendering tests
 // ---------------------------------------------------------------------------
 
-test('ModelCard SSR: renders provider card header, badges, description and model-count pill with zero Emoji', { timeout: 60_000 }, () => {
+test('ModelCard SSR: renders provider card header, badges, description and model-count pill with zero Emoji', () => {
   const provider: ProviderItem = {
     id: 'deepseek',
     name: 'DeepSeek',
@@ -410,7 +410,7 @@ test('ModelCard SSR: renders provider card header, badges, description and model
   assert.equal(EMOJI_REGEX.test(html), false, 'card markup must not contain any Emoji')
 })
 
-test('ModelCard SSR: unconfigured and selected-state assertions', { timeout: 60_000 }, () => {
+test('ModelCard SSR: unconfigured and selected-state assertions', () => {
   const provider: ProviderItem = {
     id: 'ollama',
     name: 'Ollama',
@@ -448,7 +448,7 @@ test('ModelCard SSR: unconfigured and selected-state assertions', { timeout: 60_
 // 3. ModelDetailDrawer SSR rendering tests
 // ---------------------------------------------------------------------------
 
-test('ModelDetailDrawer SSR: inline={true} renders the credentials form, connectivity button and flat model chips with zero Emoji', { timeout: 60_000 }, () => {
+test('ModelDetailDrawer SSR: inline={true} renders the credentials form, connectivity button and flat model chips with zero Emoji', () => {
   const provider: ProviderItem = {
     id: 'openai',
     name: 'OpenAI',
@@ -510,7 +510,7 @@ test('ModelDetailDrawer SSR: inline={true} renders the credentials form, connect
   assert.equal(EMOJI_REGEX.test(html), false, 'drawer markup must not contain any Emoji')
 })
 
-test('ModelDetailDrawer SSR: unconfigured provider shows the right placeholder', { timeout: 60_000 }, () => {
+test('ModelDetailDrawer SSR: unconfigured provider shows the right placeholder', () => {
   const provider: ProviderItem = {
     id: 'groq',
     name: 'Groq',
@@ -542,7 +542,7 @@ test('ModelDetailDrawer SSR: unconfigured provider shows the right placeholder',
 // 4. ModelCenter SSR rendering tests
 // ---------------------------------------------------------------------------
 
-test('ModelCenter SSR: renders the top bar, tabs, search box, category pills and grid flow with zero Emoji', { timeout: 60_000 }, () => {
+test('ModelCenter SSR: renders the top bar, tabs, search box, category pills and grid flow with zero Emoji', () => {
   const store = makeTestStore({
     primaryTarget: { kind: 'models' },
     credentials: [
@@ -585,7 +585,7 @@ test('ModelCenter SSR: renders the top bar, tabs, search box, category pills and
   assert.equal(EMOJI_REGEX.test(html), false, 'model center markup must not contain any Emoji')
 })
 
-test('ModelCenter SSR: target with providerId opens the matching detail drawer', { timeout: 60_000 }, () => {
+test('ModelCenter SSR: target with providerId opens the matching detail drawer', () => {
   const store = makeTestStore({
     primaryTarget: { kind: 'models', providerId: 'anthropic' },
     credentials: [{ id: 'anthropic', configured: true }],
@@ -606,7 +606,7 @@ test('ModelCenter SSR: target with providerId opens the matching detail drawer',
   assert.equal(EMOJI_REGEX.test(html), false)
 })
 
-test('ModelCenter SSR: empty state and split mode', { timeout: 60_000 }, () => {
+test('ModelCenter SSR: empty state and split mode', () => {
   const store = makeTestStore({
     primaryTarget: { kind: 'models' },
   })
@@ -629,7 +629,7 @@ test('ModelCenter SSR: empty state and split mode', { timeout: 60_000 }, () => {
   assert.equal(EMOJI_REGEX.test(htmlEmpty), false)
 })
 
-test('ModelCenter SSR: target with tab=defaults inlines the global-default form', { timeout: 60_000 }, () => {
+test('ModelCenter SSR: target with tab=defaults inlines the global-default form', () => {
   const store = makeTestStore({
     primaryTarget: { kind: 'models', tab: 'defaults' },
     models: [
@@ -657,7 +657,7 @@ test('ModelCenter SSR: target with tab=defaults inlines the global-default form'
   assert.equal(EMOJI_REGEX.test(html), false)
 })
 
-test('ModelCenter: GlobalDefaultsPanel reuses ModelPickerControl (model · level) and saves compactionModel + compactionThinkingLevel via PUT /api/models/default', { timeout: 60_000 }, async () => {
+test('ModelCenter: GlobalDefaultsPanel reuses ModelPickerControl (model · level) and saves compactionModel + compactionThinkingLevel via PUT /api/models/default', async () => {
   const { act } = await import('react')
   const { createRoot } = await import('react-dom/client')
   const store = makeTestStore({
@@ -761,7 +761,7 @@ test('ModelCenter: GlobalDefaultsPanel reuses ModelPickerControl (model · level
   }
 })
 
-test('ModelCenter SSR: backend catalog plugin gateways render as dynamic provider cards and drawer', { timeout: 60_000 }, () => {
+test('ModelCenter SSR: backend catalog plugin gateways render as dynamic provider cards and drawer', () => {
   const store = makeTestStore({
     primaryTarget: { kind: 'models', providerId: 'magpie' },
   })
@@ -808,7 +808,7 @@ test('ModelCenter SSR: backend catalog plugin gateways render as dynamic provide
   assert.equal(EMOJI_REGEX.test(html), false)
 })
 
-test('buildMergedProviders: zero-model dynamic catalog providers stay in the list', { timeout: 60_000 }, () => {
+test('buildMergedProviders: zero-model dynamic catalog providers stay in the list', () => {
   const emptyDynamic: ModelProviderSummary[] = [
     {
       id: 'empty-dynamic',
@@ -832,7 +832,7 @@ test('buildMergedProviders: zero-model dynamic catalog providers stay in the lis
 //     UI used to be silently dropped)
 // ---------------------------------------------------------------------------
 
-test('ModelCenter: custom gateway endpoint save goes through PUT /api/providers and changes only that baseUrl (other gateways untouched)', { timeout: 60_000 }, async () => {
+test('ModelCenter: custom gateway endpoint save goes through PUT /api/providers and changes only that baseUrl (other gateways untouched)', async () => {
   const { act } = await import('react')
   const { createRoot } = await import('react-dom/client')
   const gateways: ProviderConfig[] = [
@@ -929,7 +929,7 @@ test('ModelCenter: custom gateway endpoint save goes through PUT /api/providers 
   }
 })
 
-test('ModelCenter: plugin gateway save triggers zero providers writes (endpoints are owned by the plugin configuration)', { timeout: 60_000 }, async () => {
+test('ModelCenter: plugin gateway save triggers zero providers writes (endpoints are owned by the plugin configuration)', async () => {
   const { act } = await import('react')
   const { createRoot } = await import('react-dom/client')
   const catalog: ModelProviderSummary[] = [
@@ -1000,7 +1000,7 @@ test('ModelCenter: plugin gateway save triggers zero providers writes (endpoints
   }
 })
 
-test('ModelCenter: All/Configured filter pills, configured-card first-3 model preview and unified callout', { timeout: 60_000 }, async () => {
+test('ModelCenter: All/Configured filter pills, configured-card first-3 model preview and unified callout', async () => {
   const { act } = await import('react')
   const { createRoot } = await import('react-dom/client')
 
@@ -1123,7 +1123,7 @@ test('ModelCenter: All/Configured filter pills, configured-card first-3 model pr
 // 5. zh-CN locale rendering and live locale switching
 // ---------------------------------------------------------------------------
 
-test('ModelCenter zh-CN: renders center chrome, preset cards, drawer copy and interpolated counts in Chinese', { timeout: 60_000 }, () => {
+test('ModelCenter zh-CN: renders center chrome, preset cards, drawer copy and interpolated counts in Chinese', () => {
   const store = makeTestStore({
     locale: 'zh-CN',
     primaryTarget: { kind: 'models', providerId: 'anthropic' },
@@ -1157,7 +1157,7 @@ test('ModelCenter zh-CN: renders center chrome, preset cards, drawer copy and in
   assert.equal(EMOJI_REGEX.test(html), false)
 })
 
-test('ModelCenter locale switch: setLocale re-renders en -> zh-CN -> en in place', { timeout: 60_000 }, async () => {
+test('ModelCenter locale switch: setLocale re-renders en -> zh-CN -> en in place', async () => {
   const { act } = await import('react')
   const { createRoot } = await import('react-dom/client')
 

@@ -13,7 +13,7 @@
  * - cache version invalidation (an old v3 manifest is not reused, forcing recompilation).
  */
 import assert from 'node:assert/strict'
-import { after, before, describe, test } from 'node:test'
+import { afterAll, beforeAll, describe, test } from 'vitest'
 import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
@@ -28,13 +28,13 @@ const readFileP = promisify(readFile)
 
 let dataDir: string
 
-before(async () => {
+beforeAll(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'helmx-plugin-css-'))
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await rm(dataDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 /** Writes a minimal plugin source: index.tsx imports the given CSS and local component dependencies in order. */
 async function writePluginSource(
@@ -57,8 +57,8 @@ async function evalModule(code: string): Promise<Record<string, unknown>> {
   return (await import(url)) as Record<string, unknown>
 }
 
-describe('plugin-client-css compiler tests', { concurrency: 4, timeout: 60_000 }, () => {
-test('two CSS dependencies merge in order: the first import\'s rules appear first, and the artifact is executable and readable', { timeout: 60_000 }, async () => {
+describe('plugin-client-css compiler tests', { concurrent: true }, () => {
+test('two CSS dependencies merge in order: the first import\'s rules appear first, and the artifact is executable and readable', async () => {
   const root = join(dataDir, 'order-src')
   await writePluginSource(
     root,
@@ -84,7 +84,7 @@ test('two CSS dependencies merge in order: the first import\'s rules appear firs
   assert.equal(typeof mod.Widget, 'function', 'component exports are unaffected by CSS')
 })
 
-test('build-time CSS scoping isolates @media, @keyframes, :root, and contentHash per pluginId', { timeout: 60_000 }, async () => {
+test('build-time CSS scoping isolates @media, @keyframes, :root, and contentHash per pluginId', async () => {
   const root = join(dataDir, 'scope-per-plugin-src')
   await writePluginSource(
     root,
@@ -120,7 +120,7 @@ test('build-time CSS scoping isolates @media, @keyframes, :root, and contentHash
   assert.match(alphaCss, /@media \(hover: hover\)\s*\{[\s\S]*?:where\(\[data-plugin-id="ext:alpha"\]\) \.pill:hover/)
 })
 
-test('local @import joins the dependency hash: the hash changes after an imported style changes (recompile)', { timeout: 60_000 }, async () => {
+test('local @import joins the dependency hash: the hash changes after an imported style changes (recompile)', async () => {
   const root = join(dataDir, 'import-hash-src')
   await writePluginSource(
     root,
@@ -141,7 +141,7 @@ test('local @import joins the dependency hash: the hash changes after an importe
   assert.match(modAfter[PLUGIN_CLIENT_CSS_EXPORT] as string, /green/)
 })
 
-test('@import / url() inside CSS comments are no longer falsely killed by regex', { timeout: 60_000 }, async () => {
+test('@import / url() inside CSS comments are no longer falsely killed by regex', async () => {
   const root = join(dataDir, 'comment-src')
   await writePluginSource(
     root,
@@ -160,7 +160,7 @@ test('@import / url() inside CSS comments are no longer falsely killed by regex'
   assert.match(css, /\.commented/, 'comments are not syntactic references; the style body must be preserved')
 })
 
-test('data: / https: / protocol-relative asset URLs are preserved verbatim', { timeout: 60_000 }, async () => {
+test('data: / https: / protocol-relative asset URLs are preserved verbatim', async () => {
   const root = join(dataDir, 'asset-url-src')
   await writePluginSource(
     root,
@@ -181,7 +181,7 @@ test('data: / https: / protocol-relative asset URLs are preserved verbatim', { t
   assert.match(css, /url\(\/\/cdn\.example\.com\/i\.png\)/)
 })
 
-test('local relative / root-relative / fragment asset URLs are explicitly rejected with a data: suggestion', { timeout: 60_000 }, async () => {
+test('local relative / root-relative / fragment asset URLs are explicitly rejected with a data: suggestion', async () => {
   await Promise.all(
     (
       [
@@ -206,7 +206,7 @@ test('local relative / root-relative / fragment asset URLs are explicitly reject
   )
 })
 
-test('nested @import in inline CSS also passes through the asset boundary and cannot bypass the remote-reference rejection', { timeout: 60_000 }, async () => {
+test('nested @import in inline CSS also passes through the asset boundary and cannot bypass the remote-reference rejection', async () => {
   const root = join(dataDir, 'inline-import-src')
   const nested = `data:text/css,${encodeURIComponent('@import "https://example.com/remote.css"; .nested { color: red }')}`
   await writePluginSource(root, { 'styles.css': `@import "${nested}";\n.local { color: blue }` }, ["'./styles.css'"])
@@ -216,7 +216,7 @@ test('nested @import in inline CSS also passes through the asset boundary and ca
   )
 })
 
-test('CSS symlink escape rejected: an in-root symlink pointing at an out-of-root stylesheet', { timeout: 60_000 }, async () => {
+test('CSS symlink escape rejected: an in-root symlink pointing at an out-of-root stylesheet', async () => {
   const outsideDir = await mkdtemp(join(tmpdir(), 'helmx-plugin-css-outside-'))
   try {
     await writeFile(join(outsideDir, 'evil.css'), '.evil { color: red }')
@@ -234,7 +234,7 @@ test('CSS symlink escape rejected: an in-root symlink pointing at an out-of-root
   }
 })
 
-test('CSS @import out-of-root rejected: ../ referencing a stylesheet outside the root', { timeout: 60_000 }, async () => {
+test('CSS @import out-of-root rejected: ../ referencing a stylesheet outside the root', async () => {
   const root = join(dataDir, 'import-escape-src', 'inner')
   await mkdir(root, { recursive: true })
   await writeFile(join(dataDir, 'import-escape-src', 'outside.css'), '.outside { color: red }')
@@ -250,7 +250,7 @@ test('CSS @import out-of-root rejected: ../ referencing a stylesheet outside the
   )
 })
 
-test('no reserved export is wrongly produced when there is no CSS', { timeout: 60_000 }, async () => {
+test('no reserved export is wrongly produced when there is no CSS', async () => {
   const root = join(dataDir, 'no-css-src')
   await writePluginSource(root, { 'dep.ts': 'export const v = 1' }, ["'./dep'"])
   const result = await compilePluginClientModule('test:css-none', root, 'index.tsx', dataDir)
@@ -259,7 +259,7 @@ test('no reserved export is wrongly produced when there is no CSS', { timeout: 6
   assert.equal(typeof mod.Widget, 'function')
 })
 
-test('reserved export conflict: a plugin occupying __helmxClientCss itself fails loudly', { timeout: 60_000 }, async () => {
+test('reserved export conflict: a plugin occupying __helmxClientCss itself fails loudly', async () => {
   const root = join(dataDir, 'conflict-src')
   await writePluginSource(root, { 'styles.css': '.c { color: red }' }, ["'./styles.css'"])
   await writeFile(
@@ -276,7 +276,7 @@ test('reserved export conflict: a plugin occupying __helmxClientCss itself fails
   )
 })
 
-test('reserved-export validation uses module metadata: neither no-CSS nor a trailing license comment allows occupying it', { timeout: 60_000 }, async () => {
+test('reserved-export validation uses module metadata: neither no-CSS nor a trailing license comment allows occupying it', async () => {
   await Promise.all(
     [false, true].map(async (withCss) => {
       const root = join(dataDir, `metadata-conflict-${withCss}`)
@@ -296,7 +296,7 @@ test('reserved-export validation uses module metadata: neither no-CSS nor a trai
   )
 })
 
-test('an unexported same-named local variable does not collide: const __helmxClientCss inside the entry still compiles and evaluates while referenced by the component', { timeout: 60_000 }, async () => {
+test('an unexported same-named local variable does not collide: const __helmxClientCss inside the entry still compiles and evaluates while referenced by the component', async () => {
   const root = join(dataDir, 'shadow-src')
   await writePluginSource(root, { 'styles.css': '.shadow { color: red }' }, ["'./styles.css'"])
   await writeFile(
@@ -324,7 +324,7 @@ test('an unexported same-named local variable does not collide: const __helmxCli
   assert.ok(!css.includes('plugin-local-value'))
 })
 
-test('cache version invalidation: an old v5 manifest is not reused, forcing recompilation', { timeout: 60_000 }, async () => {
+test('cache version invalidation: an old v5 manifest is not reused, forcing recompilation', async () => {
   const root = join(dataDir, 'cache-version-src')
   await writePluginSource(root, { 'styles.css': '.v3 { color: red }' }, ["'./styles.css'"])
   const fresh = await compilePluginClientModule('test:css-cache-version', root, 'index.tsx', dataDir)

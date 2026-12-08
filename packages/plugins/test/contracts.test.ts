@@ -9,7 +9,7 @@
  *   保留自家轨道、形状不合规条目显式跳过）。
  */
 import { strict as assert } from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import { HelmxError, type AgentExecutionInfo, type HelmxPluginContext } from '@helmx/protocol'
 import {
   COLLABORATION_TOOL_CAPABILITY_IDS,
@@ -24,10 +24,8 @@ import {
   WORKTREE_META_NAMESPACE,
 } from '../src/contracts.js'
 
-const timeout = { timeout: 60_000 } as const
-
 describe('extractWorktreeExecutionMeta（worktree 命名空间业务形状）', () => {
-  it('合法 worktree 通过并深克隆；缺失命名空间返回空对象', timeout, () => {
+  it('合法 worktree 通过并深克隆；缺失命名空间返回空对象', () => {
     assert.deepEqual(extractWorktreeExecutionMeta({ conversationId: 5 }), {})
     assert.deepEqual(extractWorktreeExecutionMeta({}), {})
     const ok = extractWorktreeExecutionMeta({
@@ -70,7 +68,7 @@ describe('extractWorktreeExecutionMeta（worktree 命名空间业务形状）', 
     assert.deepEqual(both.worktree, { path: '/wt2', branch: 'b2' })
   })
 
-  it('坏 worktree 形状与未知字段拒绝', timeout, () => {
+  it('坏 worktree 形状与未知字段拒绝', () => {
     const bad = (slot: unknown) =>
       assert.throws(
         () => extractWorktreeExecutionMeta({ nodeId: 'local', executionId: 'e', meta: { [WORKTREE_META_NAMESPACE]: slot } as never }),
@@ -89,7 +87,7 @@ describe('extractWorktreeExecutionMeta（worktree 命名空间业务形状）', 
     bad({ worktree: { path: '/wt', branch: 'b' }, lease: 'x' })
   })
 
-  it('envelope 复验：坏 JSON-safe meta 在业务消费前显式拒绝', timeout, () => {
+  it('envelope 复验：坏 JSON-safe meta 在业务消费前显式拒绝', () => {
     assert.throws(
       () =>
         extractWorktreeExecutionMeta({
@@ -103,7 +101,7 @@ describe('extractWorktreeExecutionMeta（worktree 命名空间业务形状）', 
 })
 
 describe('worktreeExecutionMeta（合并语义）', () => {
-  it('合并保留其他命名空间，防御性克隆并拒绝坏基底', timeout, () => {
+  it('合并保留其他命名空间，防御性克隆并拒绝坏基底', () => {
     const existing = { 'other-plugin': { keep: [1, { a: 'b' }] } }
     const merged = worktreeExecutionMeta({ worktree: { path: '/wt', branch: 'helmx/wf-1', id: 'local:/wt' } }, existing)
     assert.deepEqual(merged['other-plugin'], { keep: [1, { a: 'b' }] })
@@ -128,7 +126,7 @@ describe('worktreeExecutionMeta（合并语义）', () => {
 })
 
 describe('parseWorkflowSpawnMeta / withWorkflowSpawnMeta（spawn meta 业务值）', () => {
-  it('缺失命名空间返回空对象；合法值通过', timeout, () => {
+  it('缺失命名空间返回空对象；合法值通过', () => {
     assert.deepEqual(parseWorkflowSpawnMeta(undefined), {})
     assert.deepEqual(parseWorkflowSpawnMeta({}), {})
     assert.deepEqual(parseWorkflowSpawnMeta({ [WORKFLOW_META_NAMESPACE]: {} }), {})
@@ -138,7 +136,7 @@ describe('parseWorkflowSpawnMeta / withWorkflowSpawnMeta（spawn meta 业务值�
     )
   })
 
-  it('非法业务值显式拒绝（未知字段 / 越界深度 / 空 runId）', timeout, () => {
+  it('非法业务值显式拒绝（未知字段 / 越界深度 / 空 runId）', () => {
     const bad = (slot: unknown) =>
       assert.throws(
         () => parseWorkflowSpawnMeta({ [WORKFLOW_META_NAMESPACE]: slot } as never),
@@ -151,7 +149,7 @@ describe('parseWorkflowSpawnMeta / withWorkflowSpawnMeta（spawn meta 业务值�
     bad({ maxSubagentDepth: 2.5 })
   })
 
-  it('withWorkflowSpawnMeta 合并保留其他命名空间与既有业务键；undefined 键不写入', timeout, () => {
+  it('withWorkflowSpawnMeta 合并保留其他命名空间与既有业务键；undefined 键不写入', () => {
     const base = { 'other-plugin': { a: 1 }, [WORKFLOW_META_NAMESPACE]: { runId: 'r1' } }
     const merged = withWorkflowSpawnMeta(base, { maxSubagentDepth: 3 })
     assert.deepEqual(merged, { 'other-plugin': { a: 1 }, [WORKFLOW_META_NAMESPACE]: { runId: 'r1', maxSubagentDepth: 3 } })
@@ -169,7 +167,7 @@ describe('collectCapabilityToolNames（协作工具能力清单投影）', () =>
         Object.freeze((providers[capabilityId] ?? []).map((entry) => Object.freeze({ ...entry, impl: entry.impl as T }))),
     }) as Pick<HelmxPluginContext, 'consume'>
 
-  it('派工与规划协调能力均为协议常量；协作轨道汇总 = 两者之和', timeout, () => {
+  it('派工与规划协调能力均为协议常量；协作轨道汇总 = 两者之和', () => {
     assert.equal(DISPATCH_TOOLS_CAPABILITY_ID, 'helmx.dispatch-tools')
     assert.equal(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, 'helmx.planning-orchestration-tools')
     assert.deepEqual([...COLLABORATION_TOOL_CAPABILITY_IDS], [
@@ -178,7 +176,7 @@ describe('collectCapabilityToolNames（协作工具能力清单投影）', () =>
     ])
   })
 
-  it('多能力汇总并去重，保持提供方声明顺序；无提供方返回空集', timeout, () => {
+  it('多能力汇总并去重，保持提供方声明顺序；无提供方返回空集', () => {
     const ctx = makeCtx({
       [DISPATCH_TOOLS_CAPABILITY_ID]: [
         { pluginId: 'builtin:workflow', impl: { toolNames: ['subagent', 'SubagentWorkflow'] } },
@@ -204,7 +202,7 @@ describe('collectCapabilityToolNames（协作工具能力清单投影）', () =>
     assert.equal(collectCapabilityToolNames(ctx, ['helmx.unknown-capability']).size, 0)
   })
 
-  it('excludePluginId 仅保留该提供方的自家轨道工具（单轨守卫语义）', timeout, () => {
+  it('excludePluginId 仅保留该提供方的自家轨道工具（单轨守卫语义）', () => {
     const ctx = makeCtx({
       [DISPATCH_TOOLS_CAPABILITY_ID]: [
         { pluginId: 'builtin:workflow', impl: { toolNames: ['subagent'] } },
@@ -225,7 +223,7 @@ describe('collectCapabilityToolNames（协作工具能力清单投影）', () =>
     ])
   })
 
-  it('形状不合规的提供方条目显式跳过（非数组 / 非字符串 / 空名），不影响其他提供方', timeout, () => {
+  it('形状不合规的提供方条目显式跳过（非数组 / 非字符串 / 空名），不影响其他提供方', () => {
     const ctx = makeCtx({
       [DISPATCH_TOOLS_CAPABILITY_ID]: [
         { pluginId: 'test:string', impl: { toolNames: 'custom_delegate' } },

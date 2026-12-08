@@ -17,7 +17,7 @@
  *    schema validation;
  * 4. `service`: prefers compiled `dist/` entry and prompts `pnpm build` when missing.
  */
-import test, { describe } from 'node:test';
+import { test, describe } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { existsSync, realpathSync, statSync } from 'node:fs';
@@ -147,7 +147,7 @@ const waitFor = (condition: () => boolean | Promise<boolean>, timeoutMs: number,
 // 1. End-to-end: start -d / status / stop / restart (real multi-process + Hub)
 // ---------------------------------------------------------------------------
 
-describe('node-cli-review', { concurrency: 4, timeout: 60_000 }, () => {
+describe('node-cli-review', { concurrent: true }, () => {
 /** Control endpoint shape per platform: `<resolvedDataDir>/ctl-<12hex>.sock` (`0600`) on Unix, Windows named pipe on win32. */
 const assertControlEndpointShape = async (endpoint: string, dataDir: string): Promise<void> => {
   if (process.platform === 'win32') {
@@ -196,14 +196,14 @@ const createDeadUnixSocket = async (sockPath: string): Promise<number> => {
 const controlEndpointClosed = (record: { endpoint: string; instanceId: string }): (() => Promise<boolean>) =>
   async () => (await controlRequest(record.endpoint, { type: 'status', instanceId: record.instanceId })) === null;
 
-test('three independent CLI child processes start -d / status / stop: registered comes from genuine ACK, 0600 pid & socket created (named pipe on Windows), stop cleans up cleanly', { timeout: 60_000 }, async (t) => {
+test('three independent CLI child processes start -d / status / stop: registered comes from genuine ACK, 0600 pid & socket created (named pipe on Windows), stop cleans up cleanly', async (t) => {
   const dir = await tempDir('helmx-review-lifecycle-');
   const hub = await startHubFixture({ expectedToken: 'rev-lc:s3cret' });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await hub.close();
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   await bindIdentityFromJoinToken(dir, 'rev-lc:s3cret', hub.url);
 
   const tsxLoader = USE_DIST_CLI ? '' : import.meta.resolve('tsx');
@@ -290,16 +290,16 @@ test('three independent CLI child processes start -d / status / stop: registered
   assert.equal(afterPayload.pidAlive, false);
 });
 
-test('restart: old instance exits cleanly over control channel and new instance registers', { timeout: 60_000 }, async (t) => {
+test('restart: old instance exits cleanly over control channel and new instance registers', async (t) => {
   const dir = await tempDir('helmx-review-restart-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   const hub = await startHubFixture({ expectedToken: 'rev-rst:s' });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await hub.close();
-  }, { timeout: 60_000 });
+  });
   await bindIdentityFromJoinToken(dir, 'rev-rst:s', hub.url);
 
   const first = await runCli(['start', '-d', '--data-dir', dir, '--json']);
@@ -323,16 +323,16 @@ test('restart: old instance exits cleanly over control channel and new instance 
   assert.equal(statusPayload.state, 'registered');
 });
 
-test('start -d --token and restart --token rotate credentials and replace verified running daemon', { timeout: 60_000 }, async (t) => {
+test('start -d --token and restart --token rotate credentials and replace verified running daemon', async (t) => {
   const dir = await tempDir('helmx-review-rotate-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   const hub = await startHubFixture({ expectedToken: 'rot-node:tok-1' });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await hub.close();
-  }, { timeout: 60_000 });
+  });
 
   // 1. Initial start -d --hub --token binds and starts
   const first = await runCli(['start', '-d', '--hub', hub.url, '--token', 'rot-node:tok-1', '--data-dir', dir, '--json']);
@@ -376,12 +376,12 @@ test('start -d --token and restart --token rotate credentials and replace verifi
   );
 });
 
-test('start -d reports state=starting truthfully when Hub is unreachable without claiming registered', { timeout: 60_000 }, async (t) => {
+test('start -d reports state=starting truthfully when Hub is unreachable without claiming registered', async (t) => {
   const dir = await tempDir('helmx-review-startd-offline-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   // Nothing listens on 127.0.0.1:1 (daemon keeps backing off and retrying)
   await bindIdentityFromJoinToken(dir, 'rev-off:s', 'http://127.0.0.1:1');
 
@@ -403,16 +403,16 @@ test('start -d reports state=starting truthfully when Hub is unreachable without
 // 2. Security boundaries: no token in argv/env, unknown nonce rejection, keep pid when unreachable, reject duplicate start
 // ---------------------------------------------------------------------------
 
-test('start -d passes no token in argv or env; child argv contains only start --data-dir [--hub]', { timeout: 60_000 }, async (t) => {
+test('start -d passes no token in argv or env; child argv contains only start --data-dir [--hub]', async (t) => {
   const dir = await tempDir('helmx-review-notoken-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   const hub = await startHubFixture({ expectedToken: 'rev-nt:s3cret' });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await hub.close();
-  }, { timeout: 60_000 });
+  });
   await bindIdentityFromJoinToken(dir, 'rev-nt:s3cret', hub.url);
 
   let capturedEnv: NodeJS.ProcessEnv | undefined;
@@ -436,15 +436,15 @@ test('start -d passes no token in argv or env; child argv contains only start --
   assert.ok((capturedEnv?.['HELMX_NODE_CONTROL_ENDPOINT'] ?? '').length > 0, 'endpoint passed via env');
 });
 
-test('control channel rejects unknown instance nonce without harming unrelated processes and preserves pid file', { timeout: 60_000 }, async (t) => {
+test('control channel rejects unknown instance nonce without harming unrelated processes and preserves pid file', async (t) => {
   const dir = await tempDir('helmx-review-nonce-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   const hub = await startHubFixture({ expectedToken: 'rev-nonce:s' });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await hub.close();
-  }, { timeout: 60_000 });
+  });
   await bindIdentityFromJoinToken(dir, 'rev-nonce:s', hub.url);
 
   const start = await runCli(['start', '-d', '--data-dir', dir, '--json']);
@@ -493,16 +493,16 @@ test('control channel rejects unknown instance nonce without harming unrelated p
   assert.equal(realIsAlive(pid), false);
 });
 
-test('duplicate start is rejected after control channel verification (already_running)', { timeout: 60_000 }, async (t) => {
+test('duplicate start is rejected after control channel verification (already_running)', async (t) => {
   const dir = await tempDir('helmx-review-dup-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   const hub = await startHubFixture({ expectedToken: 'rev-dup:s' });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await hub.close();
-  }, { timeout: 60_000 });
+  });
   await bindIdentityFromJoinToken(dir, 'rev-dup:s', hub.url);
 
   const first = await runCli(['start', '-d', '--data-dir', dir, '--json']);
@@ -519,12 +519,12 @@ test('duplicate start is rejected after control channel verification (already_ru
   assert.equal(stop.code, 0, stop.err);
 });
 
-test('unreachable control channel with live pid rejects both stop and start while keeping pid file', { timeout: 60_000 }, async (t) => {
+test('unreachable control channel with live pid rejects both stop and start while keeping pid file', async (t) => {
   const dir = await tempDir('helmx-review-unreach-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     // Cleanup removes dir since pid points to this live test process
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   await bindIdentityFromJoinToken(dir, 'rev-unreach:s', 'http://127.0.0.1:1');
   // Placeholder pid targeting current live test process with nonexistent socket endpoint
   const fakeEndpoint = path.join(dir, 'no-such.sock');
@@ -548,12 +548,12 @@ test('unreachable control channel with live pid rejects both stop and start whil
   assert.equal(await fs.stat(path.join(dir, 'node.pid')).then(() => true, () => false), true, 'pid file must be preserved');
 });
 
-test('dead pid: stop cleans up as stale and start recovers normally', { timeout: 60_000 }, async (t) => {
+test('dead pid: stop cleans up as stale and start recovers normally', async (t) => {
   const dir = await tempDir('helmx-review-stale-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   // Obtain an exited pid via a short-lived child process
   const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
   const deadPid = await new Promise<number>((resolve) => {
@@ -574,11 +574,11 @@ test('dead pid: stop cleans up as stale and start recovers normally', { timeout:
   assert.equal(await fs.stat(path.join(dir, 'node.pid')).then(() => true, () => false), false);
 });
 
-test('corrupt pid file and leftover start lock fail explicitly without silent removal', { timeout: 60_000 }, async (t) => {
+test('corrupt pid file and leftover start lock fail explicitly without silent removal', async (t) => {
   const dir = await tempDir('helmx-review-badpid-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   // Legacy plain-numeric pid file: invalid schema errors explicitly
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(path.join(dir, 'node.pid'), '999999998\n', 'utf8');
@@ -598,9 +598,9 @@ test('corrupt pid file and leftover start lock fail explicitly without silent re
   const lockStop = await runCli(['stop', '--data-dir', dir, '--json']);
   assert.equal(lockStop.code, 1); // Corrupt pid file still causes explicit failure
   const hub = await startHubFixture({ expectedToken: 'rev-lock:s' });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await hub.close();
-  }, { timeout: 60_000 });
+  });
   await fs.rm(path.join(dir, 'node.pid'), { force: true });
   await bindIdentityFromJoinToken(dir, 'rev-lock:s', hub.url);
   const lockStart = await runCli(['start', '-d', '--data-dir', dir, '--json']);
@@ -613,11 +613,11 @@ test('corrupt pid file and leftover start lock fail explicitly without silent re
 // 3. Honest failures: spawn failure / immediate child exit / ready timeout
 // ---------------------------------------------------------------------------
 
-test('start -d fails explicitly on missing node binary without fake success', { timeout: 60_000 }, async (t) => {
+test('start -d fails explicitly on missing node binary without fake success', async (t) => {
   const dir = await tempDir('helmx-review-spawn-err-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   await bindIdentityFromJoinToken(dir, 'rev-spawn:s', 'http://127.0.0.1:1');
   const badSpawn: NonNullable<NodeCliIo['spawnDaemon']> = async (options) => {
     const { spawn } = await import('node:child_process');
@@ -639,11 +639,11 @@ test('start -d fails explicitly on missing node binary without fake success', { 
   assert.equal(await fs.stat(path.join(dir, 'node.pid')).then(() => true, () => false), false);
 });
 
-test('start -d fails with log tail on immediate child exit without writing pid', { timeout: 60_000 }, async (t) => {
+test('start -d fails with log tail on immediate child exit without writing pid', async (t) => {
   const dir = await tempDir('helmx-review-exit-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   await bindIdentityFromJoinToken(dir, 'rev-exit:s', 'http://127.0.0.1:1');
   // Use real defaultSpawnDaemon pointing to missing entry: child exits immediately before ready report
   const badEntry: NonNullable<NodeCliIo['spawnDaemon']> = async (options) => {
@@ -666,11 +666,11 @@ test('start -d fails with log tail on immediate child exit without writing pid',
   assert.equal(await fs.stat(path.join(dir, 'node.pid')).then(() => true, () => false), false, 'immediate exit must not write pid');
 });
 
-test('start -d fails explicitly when node.log cannot be opened (blocked by directory)', { timeout: 60_000 }, async (t) => {
+test('start -d fails explicitly when node.log cannot be opened (blocked by directory)', async (t) => {
   const dir = await tempDir('helmx-review-logfail-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   const dataDir = path.join(dir, 'data');
   await fs.mkdir(dataDir, { recursive: true });
   // A directory named node.log blocks the log: POSIX fails at `open` (EISDIR) while Windows would open the
@@ -686,16 +686,16 @@ test('start -d fails explicitly when node.log cannot be opened (blocked by direc
 // 4. Clean child IPC exit after startup (no orphan control socket or token leaks)
 // ---------------------------------------------------------------------------
 
-test('start -d clean start/stop leaves no orphan control socket and leaks no token into node.log', { timeout: 60_000 }, async (t) => {
+test('start -d clean start/stop leaves no orphan control socket and leaks no token into node.log', async (t) => {
   const dir = await tempDir('helmx-review-clean-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   const hub = await startHubFixture({ expectedToken: 'rev-clean:s3cret-value' });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await hub.close();
-  }, { timeout: 60_000 });
+  });
   await bindIdentityFromJoinToken(dir, 'rev-clean:s3cret-value', hub.url);
 
   const start = await runCli(['start', '-d', '--data-dir', dir, '--json']);
@@ -718,11 +718,11 @@ test('start -d clean start/stop leaves no orphan control socket and leaks no tok
 // 5. Service entry selection: compiled dist takes precedence; prompts pnpm build when missing
 // ---------------------------------------------------------------------------
 
-test('service install entry prefers dist and prompts pnpm build when running from source without dist', { timeout: 60_000 }, async (t) => {
+test('service install entry prefers dist and prompts pnpm build when running from source without dist', async (t) => {
   const dir = await tempDir('helmx-review-svc-entry-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   const { resolveServiceEntry } = await import('../src/cli.js');
   // Source entry without dist artifact in isolated temp dir -> explicit pnpm build prompt
   const pkgSrc = path.join(dir, 'pkg', 'src', 'cli.ts');
@@ -742,15 +742,15 @@ test('service install entry prefers dist and prompts pnpm build when running fro
   assert.equal(r.code, 0, r.err);
 });
 
-test('connect --once exits after single attempt and reports auth rejection truthfully', { timeout: 60_000 }, async (t) => {
+test('connect --once exits after single attempt and reports auth rejection truthfully', async (t) => {
   const dir = await tempDir('helmx-review-once-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   const hub = await startHubFixture({ expectedToken: 'right:s', reject: true });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await hub.close();
-  }, { timeout: 60_000 });
+  });
   const r = await runCli(['connect', hub.url, '--token', 'wrong:s', '--data-dir', dir, '--once', '--json']);
   assert.equal(r.code, 1);
   const payload = JSON.parse(r.out) as { ok: boolean; registered: boolean };
@@ -769,13 +769,13 @@ const failExec: ServiceExec = {
   run: async () => ({ code: 1, stdout: '', stderr: 'permission denied' }),
 };
 
-test('install places targetPath under temp serviceHome with zero host side effects', { timeout: 60_000 }, async (t) => {
+test('install places targetPath under temp serviceHome with zero host side effects', async (t) => {
   const dir = await tempDir('helmx-review-svc-');
   const home = await tempDir('helmx-review-svc-home-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(home, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   const cliEntry = path.join(dir, 'cli.js');
   const installed = await installNodeService(cliEntry, dir, {
     execCommand: okExec,
@@ -807,13 +807,13 @@ test('install places targetPath under temp serviceHome with zero host side effec
   );
 });
 
-test('install fails explicitly when daemon-reload or registration fails and preserves config', { timeout: 60_000 }, async (t) => {
+test('install fails explicitly when daemon-reload or registration fails and preserves config', async (t) => {
   const dir = await tempDir('helmx-review-svc-cmdfail-');
   const home = await tempDir('helmx-review-svc-cmdfail-home-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(home, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   const cliEntry = path.join(dir, 'cli.js');
 
   // daemon-reload failure (systemctl command fails)
@@ -840,13 +840,13 @@ test('install fails explicitly when daemon-reload or registration fails and pres
   );
 });
 
-test('uninstall preserves configs and throws when deregistration fails instead of pretending uninstalled', { timeout: 60_000 }, async (t) => {
+test('uninstall preserves configs and throws when deregistration fails instead of pretending uninstalled', async (t) => {
   const dir = await tempDir('helmx-review-svc-unfail-');
   const home = await tempDir('helmx-review-svc-unfail-home-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(home, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   const cliEntry = path.join(dir, 'cli.js');
   // Install cleanly first
   await installNodeService(cliEntry, dir, { execCommand: okExec, platform: 'linux', serviceHome: home });
@@ -866,13 +866,13 @@ test('uninstall preserves configs and throws when deregistration fails instead o
   );
 });
 
-test('status distinguishes installed/running/unknown and diagnoses query failures explicitly', { timeout: 60_000 }, async (t) => {
+test('status distinguishes installed/running/unknown and diagnoses query failures explicitly', async (t) => {
   const dir = await tempDir('helmx-review-svc-status-');
   const home = await tempDir('helmx-review-svc-status-home-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(home, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   const cliEntry = path.join(dir, 'cli.js');
 
   // Not installed: installed=false even if status command says active
@@ -916,13 +916,13 @@ test('status distinguishes installed/running/unknown and diagnoses query failure
   assert.match(unknownStatus.detail ?? '', /status query command failed/);
 });
 
-test('installNodeService snapshots caller PATH and getNodeServiceStatus reads it back from disk', { timeout: 60_000 }, async (t) => {
+test('installNodeService snapshots caller PATH and getNodeServiceStatus reads it back from disk', async (t) => {
   const dir = await tempDir('helmx-review-svc-path-');
   const home = await tempDir('helmx-review-svc-path-home-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(home, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   const cliEntry = path.join(dir, 'cli.js');
   const customPath = '/opt/custom tools/bin:/usr/local/bin:/usr/bin';
 
@@ -948,13 +948,13 @@ test('installNodeService snapshots caller PATH and getNodeServiceStatus reads it
   assert.equal(status.envPath, customPath);
 });
 
-test('service install requires bound identity unless --token is passed, and rejects --token/--hub on uninstall/status', { timeout: 60_000 }, async (t) => {
+test('service install requires bound identity unless --token is passed, and rejects --token/--hub on uninstall/status', async (t) => {
   const dir = await tempDir('helmx-review-svc-unbound-');
   const home = await tempDir('helmx-review-svc-unbound-home-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(home, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   const cliEntry = path.join(dir, 'cli.js');
   await fs.writeFile(cliEntry, '', 'utf8');
   let execCalls = 0;
@@ -982,15 +982,15 @@ test('service install requires bound identity unless --token is passed, and reje
   }
 });
 
-test('service install --hub --token performs one-step preflight registration, omits secrets/--hub from unit, and preserves state on reject', { timeout: 60_000 }, async (t) => {
+test('service install --hub --token performs one-step preflight registration, omits secrets/--hub from unit, and preserves state on reject', async (t) => {
   const dir = await tempDir('helmx-review-svc-onestep-');
   const home = await tempDir('helmx-review-svc-onestep-home-');
   const lingerDir = path.join(dir, 'linger');
   await fs.mkdir(lingerDir, { recursive: true });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(home, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   const cliEntry = path.join(dir, 'cli.js');
   await fs.writeFile(cliEntry, '', 'utf8');
   const execTrace: string[] = [];
@@ -1071,9 +1071,9 @@ test('service install --hub --token performs one-step preflight registration, om
 
   // 4. Unreachable Hub during preflight (registered=false, no rejectReason) succeeds with registration=pending
   const dirPending = await tempDir('helmx-review-svc-pending-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dirPending, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   const pendingRes = await runCli(
     ['service', 'install', '--hub', 'https://hub.example.com', '--token', 'edge-p:sec', '--data-dir', dirPending, '--json'],
     {
@@ -1087,15 +1087,15 @@ test('service install --hub --token performs one-step preflight registration, om
   assert.equal((JSON.parse(pendingRes.out) as { registration: string }).registration, 'pending');
 });
 
-test('service install/uninstall seamlessly stops standalone daemon, refuses unreachable PID, preserves/updates node.json hubUrl, and surfaces linger status', { timeout: 60_000 }, async (t) => {
+test('service install/uninstall seamlessly stops standalone daemon, refuses unreachable PID, preserves/updates node.json hubUrl, and surfaces linger status', async (t) => {
   const dir = await tempDir('helmx-review-svc-takeover-');
   const home = await tempDir('helmx-review-svc-takeover-home-');
   const lingerDir = path.join(dir, 'linger');
   await fs.mkdir(lingerDir, { recursive: true });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(home, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   const cliEntry = path.join(dir, 'cli.js');
   await fs.writeFile(cliEntry, '', 'utf8');
   await bindIdentityFromJoinToken(dir, 'takeover-1:sec', 'https://bound.example.com');
@@ -1115,7 +1115,7 @@ test('service install/uninstall seamlessly stops standalone daemon, refuses unre
     },
   });
   await controlServer.listening;
-  t.after(() => controlServer.close(), { timeout: 60_000 });
+  t.onTestFinished(() => controlServer.close());
   await fs.writeFile(path.join(dir, 'node.pid'), JSON.stringify({ pid: process.pid, instanceId, endpoint }), 'utf8');
 
   const execCommand: ServiceExec = {
@@ -1211,7 +1211,7 @@ test('service install/uninstall seamlessly stops standalone daemon, refuses unre
     },
   });
   await orphanServer.listening;
-  t.after(() => orphanServer.close(), { timeout: 60_000 });
+  t.onTestFinished(() => orphanServer.close());
   await fs.writeFile(
     path.join(dir, 'node.pid'),
     JSON.stringify({ pid: process.pid, instanceId: 'cafebabe'.repeat(4), endpoint: orphanEndpoint }),
@@ -1228,9 +1228,9 @@ test('service install/uninstall seamlessly stops standalone daemon, refuses unre
 
   // 5. Unreachable control channel with live PID aborts install before writing service files
   const deadHome = await tempDir('helmx-review-svc-refuse-home-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(deadHome, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   await fs.writeFile(
     path.join(dir, 'node.pid'),
     JSON.stringify({ pid: 777_777, instanceId: '00112233'.repeat(4), endpoint: path.join(dir, 'missing.sock') }),
@@ -1249,22 +1249,22 @@ test('service install/uninstall seamlessly stops standalone daemon, refuses unre
   );
 });
 
-test('isDirectRun resolves real path when invoked via pnpm symlink (bin smoke)', { timeout: 60_000 }, async () => {
+test('isDirectRun resolves real path when invoked via pnpm symlink (bin smoke)', async () => {
   const selfPath = new URL(import.meta.url).pathname;
   assert.equal(isDirectRun(selfPath), false, 'test file is not the CLI entry');
   assert.equal(isDirectRun('/definitely/not/this/file.js'), false);
   assert.equal(isDirectRun(undefined), false);
 });
 
-test('service install post-start verification validates new instanceId, catches Linux crash loops, avoids false positives and slow-boot kills, and surfaces stale/linger', { timeout: 60_000 }, async (t) => {
+test('service install post-start verification validates new instanceId, catches Linux crash loops, avoids false positives and slow-boot kills, and surfaces stale/linger', async (t) => {
   const dir = await tempDir('helmx-review-svc-verify-');
   const home = await tempDir('helmx-review-svc-verify-home-');
   const lingerDir = path.join(dir, 'linger');
   await fs.mkdir(lingerDir, { recursive: true });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(home, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   const cliEntry = path.join(dir, 'cli.js');
   await fs.writeFile(cliEntry, '', 'utf8');
   await bindIdentityFromJoinToken(dir, 'verify-1:sec', 'https://bound.example.com');
@@ -1281,7 +1281,7 @@ test('service install post-start verification validates new instanceId, catches 
     onStop: async () => undefined,
   });
   await oldServer.listening;
-  t.after(() => oldServer.close(), { timeout: 60_000 });
+  t.onTestFinished(() => oldServer.close());
   await fs.writeFile(path.join(dir, 'node.pid'), JSON.stringify({ pid: process.pid, instanceId: oldId, endpoint: oldEndpoint }), 'utf8');
 
   const slowTimeoutCalls: string[] = [];
@@ -1376,7 +1376,7 @@ test('service install post-start verification validates new instanceId, catches 
     onStop: async () => undefined,
   });
   await newServer.listening;
-  t.after(() => newServer.close(), { timeout: 60_000 });
+  t.onTestFinished(() => newServer.close());
 
   const readyHuman = await runCli(['service', 'install', '--data-dir', dir], {
     readyTimeoutMs: 5_000,
@@ -1459,7 +1459,7 @@ test('service install post-start verification validates new instanceId, catches 
   assert.equal((JSON.parse(uninst.out) as { cleanedStalePid?: number }).cleanedStalePid, 999_999_993);
 });
 
-test('launcher entrypoint delegates release commands, guards upgrade candidates, fault-isolates recovery commands, and reports version skew', { timeout: 60_000 }, async (t) => {
+test('launcher entrypoint delegates release commands, guards upgrade candidates, fault-isolates recovery commands, and reports version skew', async (t) => {
   // 1. extractDataDirArg & classifyFaultIsolation edge cases
   assert.equal(extractDataDirArg(['status']), undefined);
   assert.equal(extractDataDirArg(['status', '--data-dir=/first', '--data-dir', '/second']), '/second');
@@ -1474,9 +1474,9 @@ test('launcher entrypoint delegates release commands, guards upgrade candidates,
   assert.equal(classifyFaultIsolation(['status', '--help']), 'help');
 
   const dir = await tempDir('helmx-review-delegate-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   const launcherEntry = path.join(dir, 'launcher', 'dist', 'cli.js');
   const releaseEntry = path.join(dir, 'releases', '0.8.0', 'dist', 'cli.js');
   await fs.mkdir(path.dirname(launcherEntry), { recursive: true });
@@ -1681,14 +1681,14 @@ test('launcher entrypoint delegates release commands, guards upgrade candidates,
   void getNodeVersion;
 });
 
-test('dead pid: stop and start -d clean recorded stale socket only (no globbing, no non-socket removal)', { timeout: 60_000 }, async (t) => {
+test('dead pid: stop and start -d clean recorded stale socket only (no globbing, no non-socket removal)', async (t) => {
   const dir = await tempDir('helmx-rev-stale-sock-');
   const hub = await startHubFixture({ expectedToken: 'rev-stale-sock:s' });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await hub.close();
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   await bindIdentityFromJoinToken(dir, 'rev-stale-sock:s', hub.url);
 
   if (process.platform !== 'win32') {
@@ -1742,12 +1742,12 @@ test('dead pid: stop and start -d clean recorded stale socket only (no globbing,
   assert.equal(stopFinal.code, 0, stopFinal.err);
 });
 
-test('defaultSpawnDaemon failure removes child control socket after SIGKILL exit', { timeout: 60_000 }, async (t) => {
+test('defaultSpawnDaemon failure removes child control socket after SIGKILL exit', async (t) => {
   if (process.platform === 'win32') return;
   const dir = await tempDir('helmx-rev-spawn-sock-');
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   const instanceId = '4'.repeat(32);
   const endpoint = controlEndpoint(dir, instanceId, 'helmx-node');
   const script = [

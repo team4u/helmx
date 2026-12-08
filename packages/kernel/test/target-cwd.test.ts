@@ -12,7 +12,7 @@
  * Pure normalizeTargetPath matrix is locked in packages/protocol/test/target-path-platform.test.ts;
  * this suite verifies kernel normalization layer's platform resolution and rejection contracts.
  */
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { HelmxError } from '@helmx/protocol'
 import {
@@ -25,13 +25,13 @@ import {
 const isWinHub = process.platform === 'win32'
 
 describe('resolveTargetPlatform: target platform resolution (trusted source)', () => {
-  it('local uses process.platform (win32 special-cased, all others follow posix semantics)', { timeout: 60_000 }, () => {
+  it('local uses process.platform (win32 special-cased, all others follow posix semantics)', () => {
     assert.equal(resolveTargetPlatform('local'), isWinHub ? 'win32' : 'posix')
     assert.equal(resolveTargetPlatform(undefined), isWinHub ? 'win32' : 'posix')
     assert.equal(resolveTargetPlatform(''), isWinHub ? 'win32' : 'posix')
   })
 
-  it('remote respects only trusted source reports: win32 -> win32; linux/darwin -> posix; missing/absent -> undefined (never guesses)', { timeout: 60_000 }, () => {
+  it('remote respects only trusted source reports: win32 -> win32; linux/darwin -> posix; missing/absent -> undefined (never guesses)', () => {
     const source = (nodeId: string): string | undefined =>
       nodeId === 'win-node' ? 'win32' : nodeId === 'mac-node' ? 'darwin' : nodeId === 'silent' ? '' : undefined
     assert.equal(resolveTargetPlatform('win-node', source), 'win32')
@@ -41,14 +41,14 @@ describe('resolveTargetPlatform: target platform resolution (trusted source)', (
     assert.equal(resolveTargetPlatform('any-remote'), undefined, 'remote defaults to unknown without trusted source')
   })
 
-  it('local defaults to host platform, yet trusted source may inject Hub platform', { timeout: 60_000 }, () => {
+  it('local defaults to host platform, yet trusted source may inject Hub platform', () => {
     const injected = (): string => 'linux'
     assert.equal(resolveTargetPlatform('local', injected), 'posix')
   })
 })
 
 describe('trustedPlatformFromEnvFabric: EnvFabric registry adapter', () => {
-  it('local defaults to process.platform; supports Hub platform injection; remote reads nodePlatformOf(nodeId) (never a registry lookup)', { timeout: 60_000 }, () => {
+  it('local defaults to process.platform; supports Hub platform injection; remote reads nodePlatformOf(nodeId) (never a registry lookup)', () => {
     const host = {
       nodePlatformOf: (nodeId: string): string | undefined =>
         nodeId === 'win-node' ? 'win32' : nodeId === 'empty' ? '' : undefined,
@@ -60,7 +60,7 @@ describe('trustedPlatformFromEnvFabric: EnvFabric registry adapter', () => {
     assert.equal(source('offline-node'), undefined)
   })
 
-  it('uses injected Hub platform for local when EnvFabric provides hubPlatform', { timeout: 60_000 }, () => {
+  it('uses injected Hub platform for local when EnvFabric provides hubPlatform', () => {
     const source = trustedPlatformFromEnvFabric({
       registry: { get: () => undefined },
       hubPlatform: () => 'linux',
@@ -69,7 +69,7 @@ describe('trustedPlatformFromEnvFabric: EnvFabric registry adapter', () => {
     assert.equal(source('remote'), undefined)
   })
 
-  it('still resolves local when envFabric is omitted (remote unknown)', { timeout: 60_000 }, () => {
+  it('still resolves local when envFabric is omitted (remote unknown)', () => {
     const source = trustedPlatformFromEnvFabric(undefined)
     assert.equal(source('local'), process.platform)
     assert.equal(source('remote'), undefined)
@@ -77,7 +77,7 @@ describe('trustedPlatformFromEnvFabric: EnvFabric registry adapter', () => {
 })
 
 describe('normalizeCwdForPlatform: rejects relative paths and normalizes by platform', () => {
-  it('rejects relative and drive-relative paths (preserving absolute-path contract)', { timeout: 60_000 }, () => {
+  it('rejects relative and drive-relative paths (preserving absolute-path contract)', () => {
     for (const bad of ['relative/ws', './here', '..', 'C:relative', 'c:']) {
       assert.throws(
         () => normalizeCwdForPlatform(bad, 'posix', 'test'),
@@ -91,18 +91,18 @@ describe('normalizeCwdForPlatform: rejects relative paths and normalizes by plat
     }
   })
 
-  it('unknown platform (undefined): passes through untouched without guessing for unverified remote targets', { timeout: 60_000 }, () => {
+  it('unknown platform (undefined): passes through untouched without guessing for unverified remote targets', () => {
     assert.equal(normalizeCwdForPlatform('/mnt/c/work', undefined, 'test'), '/mnt/c/work')
     assert.equal(normalizeCwdForPlatform('C:\\work\\x', undefined, 'test'), 'C:\\work\\x')
   })
 
-  it('win32 platform: deterministically converts WSL / Git Bash / UNC forms', { timeout: 60_000 }, () => {
+  it('win32 platform: deterministically converts WSL / Git Bash / UNC forms', () => {
     assert.equal(normalizeCwdForPlatform('/mnt/c/work/x', 'win32', 'test'), 'C:\\work\\x')
     assert.equal(normalizeCwdForPlatform('/d/ws', 'win32', 'test'), 'D:\\ws')
     assert.equal(normalizeCwdForPlatform('//server/share/ws', 'win32', 'test'), '\\\\server\\share\\ws')
   })
 
-  it('win32 platform: rejects unmappable POSIX paths explicitly instead of leaking broken POSIX cwds', { timeout: 60_000 }, () => {
+  it('win32 platform: rejects unmappable POSIX paths explicitly instead of leaking broken POSIX cwds', () => {
     for (const bad of ['/home/user', '/tmp', '/', '/mnt/cdrom', '/mnt']) {
       assert.throws(
         () => normalizeCwdForPlatform(bad, 'win32', 'test'),
@@ -112,14 +112,14 @@ describe('normalizeCwdForPlatform: rejects relative paths and normalizes by plat
     }
   })
 
-  it('posix platform: normalizes POSIX syntax and never reverse-converts /mnt/<drive>', { timeout: 60_000 }, () => {
+  it('posix platform: normalizes POSIX syntax and never reverse-converts /mnt/<drive>', () => {
     assert.equal(normalizeCwdForPlatform('/mnt/c/work/x/', 'posix', 'test'), '/mnt/c/work/x/')
     assert.equal(normalizeCwdForPlatform('/a//b/./c', 'posix', 'test'), '/a/b/c')
   })
 })
 
 describe('normalizeSessionCwd: combines node resolution with platform normalization', () => {
-  it('resolves platform by target node before normalizing (win-node / unknown-node / local)', { timeout: 60_000 }, () => {
+  it('resolves platform by target node before normalizing (win-node / unknown-node / local)', () => {
     const source = (nodeId: string): string | undefined => (nodeId === 'win-node' ? 'win32' : undefined)
     assert.equal(
       normalizeSessionCwd('/mnt/c/work', { nodeId: 'win-node', trustedPlatform: source, entry: 'test' }),
@@ -137,7 +137,7 @@ describe('normalizeSessionCwd: combines node resolution with platform normalizat
     )
   })
 
-  it('rejects relative paths before platform resolution regardless of whether platform is known', { timeout: 60_000 }, () => {
+  it('rejects relative paths before platform resolution regardless of whether platform is known', () => {
     assert.throws(
       () => normalizeSessionCwd('rel', { nodeId: 'unknown-node', entry: 'test' }),
       (e: unknown) => e instanceof HelmxError && e.code === 'validation_error',

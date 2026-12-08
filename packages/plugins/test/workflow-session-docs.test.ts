@@ -12,7 +12,7 @@
  * - 重启（新 host 同持久层）start 后最终投影与会话分片一致。
  * runner: tsx --test；每项显式 timeout: 60_000。
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -151,7 +151,7 @@ function badgeDocEvents(): unknown[] {
     (e.payload as { doc: { name: string } }).doc.name === 'run-badges')
 }
 
-test('真实内核全局流不旁路广播 workflow.updated/settled 的完整输出，内部监听器仍收到终态', { timeout: 60_000 }, async () => {
+test('真实内核全局流不旁路广播 workflow.updated/settled 的完整输出，内部监听器仍收到终态', async () => {
   const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir })
   const frames: unknown[] = []
   const release = app.kernel.events.subscribe((frame) => frames.push(frame))
@@ -180,7 +180,7 @@ test('真实内核全局流不旁路广播 workflow.updated/settled 的完整输
   }
 })
 
-test('跨会话隔离：每父会话分片只含自己的 run；瞬态投影零持久写入且无全局 runs 文档', { timeout: 60_000 }, async () => {
+test('跨会话隔离：每父会话分片只含自己的 run；瞬态投影零持久写入且无全局 runs 文档', async () => {
   const host = makeHost()
   await host.register(createWorkflowPlugin())
   const runIn = async (conversationId: number, name: string) =>
@@ -200,7 +200,7 @@ test('跨会话隔离：每父会话分片只含自己的 run；瞬态投影零�
   await host.dispose()
 })
 
-test('run-badges 全局角标只含导航元数据；摘要不变不重复广播', { timeout: 60_000 }, async () => {
+test('run-badges 全局角标只含导航元数据；摘要不变不重复广播', async () => {
   const host = makeHost()
   await host.register(createWorkflowPlugin())
   const badgeEventsBefore = badgeDocEvents().length
@@ -232,7 +232,7 @@ test('run-badges 全局角标只含导航元数据；摘要不变不重复广播
   await host.dispose()
 })
 
-test('分片值不变不发 plugin.session_doc.updated（无事件/写放大）', { timeout: 60_000 }, async () => {
+test('分片值不变不发 plugin.session_doc.updated（无事件/写放大）', async () => {
   const host = makeHost()
   await host.register(createWorkflowPlugin())
   // wait: true —— run 到终态后才返回，后续 sync 都是同值投影。
@@ -248,7 +248,7 @@ test('分片值不变不发 plugin.session_doc.updated（无事件/写放大）'
   await host.dispose()
 })
 
-test('删除的父会话不重建孤儿 doc；存活会话无 runs 时清到空', { timeout: 60_000 }, async () => {
+test('删除的父会话不重建孤儿 doc；存活会话无 runs 时清到空', async () => {
   const host = makeHost()
   await host.register(createWorkflowPlugin())
   await host.invokeAction('builtin:workflow', 'run', { script: `${META('orphan')}return 1` }, { conversationId: 2 })
@@ -276,7 +276,7 @@ test('删除的父会话不重建孤儿 doc；存活会话无 runs 时清到空'
   await host2.dispose()
 })
 
-test('重启（同持久层新 host）：start 后最终投影一致，分片与角标在内存中真实恢复', { timeout: 60_000 }, async () => {
+test('重启（同持久层新 host）：start 后最终投影一致，分片与角标在内存中真实恢复', async () => {
   const host = makeHost()
   await host.register(createWorkflowPlugin())
   const started = (await host.invokeAction('builtin:workflow', 'run', { script: `${META('restart')}return 1`, wait: true }, { conversationId: 1 })) as { run: { id: string; status: string } }
@@ -293,7 +293,7 @@ test('重启（同持久层新 host）：start 后最终投影一致，分片与
   await host2.dispose()
 })
 
-test('sessionDoc 声明与 docs 命名空间隔离：runs 与 run-badges 为瞬态公开文档，持久层只存私有记录', { timeout: 60_000 }, async () => {
+test('sessionDoc 声明与 docs 命名空间隔离：runs 与 run-badges 为瞬态公开文档，持久层只存私有记录', async () => {
   const host = makeHost()
   await host.register(createWorkflowPlugin())
   await host.invokeAction('builtin:workflow', 'run', { script: `${META('ns-check')}return 1`, wait: true }, { conversationId: 1 })
@@ -319,7 +319,7 @@ async function tick(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 5))
 }
 
-test('祖先聚合：后代发起的 run 进入祖先分片且保留原始归属；角标聚合去重；无关会话不串台', { timeout: 60_000 }, async () => {
+test('祖先聚合：后代发起的 run 进入祖先分片且保留原始归属；角标聚合去重；无关会话不串台', async () => {
   // 树：1 ← 11（受管子会话）；2 独立。
   backend.conversations.set(11, makeConversation(11, 1))
   const host = makeHost()
@@ -353,7 +353,7 @@ test('祖先聚合：后代发起的 run 进入祖先分片且保留原始归属
   await host.dispose()
 })
 
-test('父链环与缺父：不虚构祖先投影，投影有界完成', { timeout: 60_000 }, async () => {
+test('父链环与缺父：不虚构祖先投影，投影有界完成', async () => {
   // 环：4 → 5 → 4；缺父：6 → 999（不存在）。
   backend.conversations.set(4, makeConversation(4, 5))
   backend.conversations.set(5, makeConversation(5, 4))
@@ -381,7 +381,7 @@ test('父链环与缺父：不虚构祖先投影，投影有界完成', { timeou
   await host.dispose()
 })
 
-test('会话删除事件触发重投影：祖先分片失去该子树 run，孤儿分片不重建', { timeout: 60_000 }, async () => {
+test('会话删除事件触发重投影：祖先分片失去该子树 run，孤儿分片不重建', async () => {
   backend.conversations.set(11, makeConversation(11, 1))
   const host = makeHost()
   await host.register(createWorkflowPlugin())
@@ -404,7 +404,7 @@ test('会话删除事件触发重投影：祖先分片失去该子树 run，孤�
   await host.dispose()
 })
 
-test('conversation.upsert 树未变不重写（无事件放大）；树变化（新增后代会话）后重投影', { timeout: 60_000 }, async () => {
+test('conversation.upsert 树未变不重写（无事件放大）；树变化（新增后代会话）后重投影', async () => {
   const host = makeHost()
   await host.register(createWorkflowPlugin())
   await host.invokeAction('builtin:workflow', 'run', { script: `${META('upsert-run')}return 1` }, { conversationId: 1 })
@@ -432,7 +432,7 @@ test('conversation.upsert 树未变不重写（无事件放大）；树变化（
   await host.dispose()
 })
 
-test('分片瘦身：runs 会话分片剥离大体积 result 并保留 hasResult/resultPreview，inspect 与 runs 动作仍返回完整 result', { timeout: 60_000 }, async () => {
+test('分片瘦身：runs 会话分片剥离大体积 result 并保留 hasResult/resultPreview，inspect 与 runs 动作仍返回完整 result', async () => {
   const host = makeHost()
   await host.register(createWorkflowPlugin())
   const bigLine = `first-line-${'x'.repeat(260)}\nsecond-line-hidden`
@@ -462,7 +462,7 @@ test('分片瘦身：runs 会话分片剥离大体积 result 并保留 hasResult
   await host.dispose()
 })
 
-test('预览提取与节点瘦身脱敏：跳过 Markdown 标题/代码围栏提取正文摘要，且先脱敏后截断（含跨边界 secret 与纯标题/代码块兜底）', { timeout: 60_000 }, async () => {
+test('预览提取与节点瘦身脱敏：跳过 Markdown 标题/代码围栏提取正文摘要，且先脱敏后截断（含跨边界 secret 与纯标题/代码块兜底）', async () => {
   const { formatResultPreview, slimNodeForHeader } = await import('../src/workflow/runs/index.js')
   assert.equal(
     formatResultPreview('## 验收摘要\n\n- **通过**：核心接口已对齐'),
@@ -495,7 +495,7 @@ test('预览提取与节点瘦身脱敏：跳过 Markdown 标题/代码围栏提
   assert.ok(slimmed.outputPreview.includes('***'))
 })
 
-test('增量投影与 100 条滑窗：upsertRun 零 listRuns 磁盘读，超出 100 条时保留全部 running + 最新终态且角标计数精确', { timeout: 60_000 }, () => {
+test('增量投影与 100 条滑窗：upsertRun 零 listRuns 磁盘读，超出 100 条时保留全部 running + 最新终态且角标计数精确', () => {
   let listRunsCalls = 0
   const initialRuns: WorkflowRunSummary[] = [
     {
@@ -596,7 +596,7 @@ test('增量投影与 100 条滑窗：upsertRun 零 listRuns 磁盘读，超出 
   assert.equal(latestSessionDoc.runs.some((r) => r.id === 'wf_done_10'), true)
 })
 
-test('run-badges 上限裁剪：超限优先保留 running/failed 活跃会话并按时间淘汰最早 completed 会话', { timeout: 60_000 }, () => {
+test('run-badges 上限裁剪：超限优先保留 running/failed 活跃会话并按时间淘汰最早 completed 会话', () => {
   const total = MAX_RUN_BADGE_ENTRIES + 12
   const conversations = Array.from({ length: total }, (_, idx) => makeConversationSummary({ id: idx + 1 }))
   const runs: WorkflowRunSummary[] = [
@@ -651,7 +651,7 @@ test('run-badges 上限裁剪：超限优先保留 running/failed 活跃会话�
   assert.equal(badgesState.byConversation[String(total)]?.footerText, undefined)
 })
 
-test('conversation.deleted 同时清理受管子代理登记表与已移除 worktree 绑定元数据（保留 active worktree；worktree 绑定归 builtin:worktree 裁剪）', { timeout: 60_000 }, async () => {
+test('conversation.deleted 同时清理受管子代理登记表与已移除 worktree 绑定元数据（保留 active worktree；worktree 绑定归 builtin:worktree 裁剪）', async () => {
   backend.conversations.set(21, makeConversation(21, 1))
   kv.setParsed('builtin:workflow', 'depth', '21', {
     depth: 1,
@@ -707,7 +707,7 @@ test('conversation.deleted 同时清理受管子代理登记表与已移除 work
   await host.dispose()
 })
 
-test('runs 分片节点/进度瘦身与 1.5 MiB 字节预算保护、conversation.deleted 终态清理及 DSL timelineCap/actionCap 上限', { timeout: 60_000 }, async () => {
+test('runs 分片节点/进度瘦身与 1.5 MiB 字节预算保护、conversation.deleted 终态清理及 DSL timelineCap/actionCap 上限', async () => {
   const { existsSync } = await import('node:fs')
   const { join: joinPath } = await import('node:path')
   const { slimProjectedRun, MAX_RUNS_SHARD_BYTES } = await import('../src/workflow/projection.js')
@@ -912,7 +912,7 @@ function makeFatRun(index: number, status: 'running' | 'completed' | 'failed'): 
   }
 }
 
-test('分片字节预算：字节账本实现在预算内/超界的每条路径上都与朴素整体重序列化逐字节一致，且序列化总量与分片大小线性相关', { timeout: 60_000 }, () => {
+test('分片字节预算：字节账本实现在预算内/超界的每条路径上都与朴素整体重序列化逐字节一致，且序列化总量与分片大小线性相关', () => {
   const scenarios: Array<{ label: string; runs: WorkflowRunSummary[]; maxBytes: number }> = [
     { label: '空分片', runs: [], maxBytes: 1024 },
     { label: '预算内直接返回', runs: [makeFatRun(0, 'running'), makeFatRun(1, 'completed')], maxBytes: 1 << 20 },
@@ -971,7 +971,7 @@ test('分片字节预算：字节账本实现在预算内/超界的每条路径�
   assert.equal(enforceRunsShardByteBudget(runs, budget).json, legacyShardBudget(runs, budget).json)
 })
 
-test('外部 helmx.conversation-depth 提供方返回非法深度事实时显式抛 500 subagent_record_invalid，绝不静默退回 depth 0', { timeout: 60_000 }, async () => {
+test('外部 helmx.conversation-depth 提供方返回非法深度事实时显式抛 500 subagent_record_invalid，绝不静默退回 depth 0', async () => {
   const host = makeHost()
   let badFact: unknown = { depth: 0 }
   await host.register({

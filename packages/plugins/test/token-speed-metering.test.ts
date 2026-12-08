@@ -7,7 +7,7 @@
  * 4. 延迟响应（deferred）作废与旧任务/旧 attempt 乱序守卫；
  * 5. completedAttempts FIFO 淘汰、CJK/ASCII 逐字累积取整不倍增、解码停顿不掉空。
  */
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import type { ConversationStreamEvent } from '@helmx/protocol'
 import { ConversationTokenSpeedTracker } from '../src/token-speed/tracker.js'
@@ -94,7 +94,7 @@ const ev = {
   }),
 }
 
-test('回归 1：中断重试的 aborted/error 尝试（含 usage）彻底剔除——最终总量 120 非 240', { timeout: 60_000 }, () => {
+test('回归 1：中断重试的 aborted/error 尝试（含 usage）彻底剔除——最终总量 120 非 240', () => {
   const tracker = trackerOf()
   tracker.observeStream(ev.reqStart(7, 0, 1))
   tracker.observeStream(ev.blkStart(7, 100, 'text', { attempt: 1 }))
@@ -119,7 +119,7 @@ test('回归 1：中断重试的 aborted/error 尝试（含 usage）彻底剔除
   assert.equal(tracker.liveStatus(1350)!.outputTokens, 120)
 })
 
-test('回归 2：短工具轮瞬时切换——按 taskId 精确分段，间隙绝不入 decodeMs', { timeout: 60_000 }, () => {
+test('回归 2：短工具轮瞬时切换——按 taskId 精确分段，间隙绝不入 decodeMs', () => {
   const tracker = trackerOf()
   tracker.observeStream(ev.reqStart(1, 0))
   tracker.observeStream(ev.blkStart(1, 30, 'toolCall', { chars: 4 }))
@@ -142,7 +142,7 @@ test('回归 2：短工具轮瞬时切换——按 taskId 精确分段，间隙�
   assert.ok(Math.abs(settled.tps! - (120 / 330) * 1000) < 1e-6)
 })
 
-test('边界：第 1 轮已成功后第 2 轮 attempt 1 失败，恢复第 1 轮有效基线速率不残留失败测量', { timeout: 60_000 }, () => {
+test('边界：第 1 轮已成功后第 2 轮 attempt 1 失败，恢复第 1 轮有效基线速率不残留失败测量', () => {
   const tracker = trackerOf()
   tracker.observeStream(ev.reqStart(1, 0))
   tracker.observeStream(ev.blkStart(1, 100, 'toolCall', { chars: 4 }))
@@ -162,7 +162,7 @@ test('边界：第 1 轮已成功后第 2 轮 attempt 1 失败，恢复第 1 轮
   assert.ok(Math.abs(recovered.tps! - round1Tps) < 1e-6, '作废后恢复第 1 轮 250 tok/s 基线')
 })
 
-test('边界：deferred 响应与乱序低 taskId/attempt 帧不污染当前统计', { timeout: 60_000 }, () => {
+test('边界：deferred 响应与乱序低 taskId/attempt 帧不污染当前统计', () => {
   const tracker = trackerOf()
   tracker.observeStream(ev.reqStart(5, 0))
   tracker.observeStream(ev.blkStart(5, 100, 'text'))
@@ -178,7 +178,7 @@ test('边界：deferred 响应与乱序低 taskId/attempt 帧不污染当前统�
   assert.equal(tracker.settle(550)!.outputTokens, 100)
 })
 
-test('精度：逐字小帧按累计量取整，ASCII 与 CJK 均不因碎片化倍增', { timeout: 60_000 }, () => {
+test('精度：逐字小帧按累计量取整，ASCII 与 CJK 均不因碎片化倍增', () => {
   const asciiTracker = trackerOf()
   asciiTracker.observeStream(ev.reqStart(1, 0))
   asciiTracker.observeStream(ev.blkStart(1, 100, 'text'))
@@ -197,7 +197,7 @@ test('精度：逐字小帧按累计量取整，ASCII 与 CJK 均不因碎片化
   assert.equal(cjkTracker.liveStatus(600)!.outputTokens, 7, '10 个汉字累计 ceil(10*0.7)=7 tok')
 })
 
-test('长回合超过 completedAttempts 缓存上限仍保留全部成功响应的计数与解码时间', { timeout: 60_000 }, () => {
+test('长回合超过 completedAttempts 缓存上限仍保留全部成功响应的计数与解码时间', () => {
   const tracker = trackerOf()
   for (let taskId = 1; taskId <= 260; taskId += 1) {
     const start = taskId * 1000
@@ -212,7 +212,7 @@ test('长回合超过 completedAttempts 缓存上限仍保留全部成功响应�
   assert.equal(settled.tps, 100)
 })
 
-test('流式停顿超过窗口不掉空，恢复推流后切回实时滑动窗口', { timeout: 60_000 }, () => {
+test('流式停顿超过窗口不掉空，恢复推流后切回实时滑动窗口', () => {
   const tracker = trackerOf()
   tracker.observeStream(ev.reqStart(1, 0))
   tracker.observeStream(ev.blkStart(1, 100, 'text'))

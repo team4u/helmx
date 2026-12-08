@@ -9,7 +9,7 @@
  * - `KernelRuntime.describeNodeBusy(nodeId)` reports busy when `nodeControl.hasBlockingPipes(nodeId)` is true
  *   and returns `undefined` when only `detachable: true` pipes exist.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import { PassThrough } from 'node:stream'
@@ -128,7 +128,7 @@ function makeMinimalBackend(openPipeProcess?: PluginHostBackend['openPipeProcess
   }
 }
 
-test('PluginHost ctx.host.openPipeProcess: unwired 501, blocking liveTasks vs detachable hostReleases', { timeout: 60_000 }, async () => {
+test('PluginHost ctx.host.openPipeProcess: unwired 501, blocking liveTasks vs detachable hostReleases', async () => {
   const dir = await makeTempDir('helmx-kernel-pipe-host-')
   try {
     // 1. Unwired host throws 501 node_capability_unsupported
@@ -192,7 +192,7 @@ test('PluginHost ctx.host.openPipeProcess: unwired 501, blocking liveTasks vs de
   }
 })
 
-test('KernelRuntime.describeNodeBusy checks hasBlockingPipes (blocks on blocking pipe, ignores detachable pipe)', { timeout: 60_000 }, async () => {
+test('KernelRuntime.describeNodeBusy checks hasBlockingPipes (blocks on blocking pipe, ignores detachable pipe)', async () => {
   const dir = await makeTempDir('helmx-kernel-pipe-busy-')
   let fabricRef: ReturnType<typeof createEnvFabric> | undefined
   const models = createModels()

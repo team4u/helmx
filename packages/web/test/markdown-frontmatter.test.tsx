@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import test, { afterEach, beforeEach, describe } from 'node:test'
+import { test, afterEach, beforeEach, describe } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -21,11 +21,10 @@ const { makeTestStore } = await import('./helpers/store.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 
 const e = React.createElement
-const TIMEOUT = { timeout: 60_000 }
 const zhT = createWebTranslator('zh-CN')
 
 describe('markdown-frontmatter-model', () => {
-  test('parses scalar, quoted, block > / |, inline array, multiline list, nested YAML, and BOM', TIMEOUT, () => {
+  test('parses scalar, quoted, block > / |, inline array, multiline list, nested YAML, and BOM', () => {
     const md = [
       '\uFEFF---',
       'title: "架构: 笔记插件 \\"Micro\\""',
@@ -81,7 +80,7 @@ describe('markdown-frontmatter-model', () => {
     })
   })
 
-  test('anti-swallow guards: ordinary --- rules, prose, headings, unclosed fences, and ---- return null', TIMEOUT, () => {
+  test('anti-swallow guards: ordinary --- rules, prose, headings, unclosed fences, and ---- return null', () => {
     const proseBetweenRules = '---\n这是一段正文，不应该被当成 YAML frontmatter 吞掉。\n---\n\n# 后续标题'
     assert.equal(extractMarkdownFrontmatter(proseBetweenRules), null)
 
@@ -103,7 +102,7 @@ describe('markdown-frontmatter-model', () => {
 })
 
 describe('outline-model with frontmatter', () => {
-  test('skips frontmatter YAML # comments while keeping exact 1-indexed file line numbers', TIMEOUT, () => {
+  test('skips frontmatter YAML # comments while keeping exact 1-indexed file line numbers', () => {
     const doc = [
       '---',
       '# YAML 注释不应进大纲',
@@ -130,15 +129,15 @@ describe('outline-model with frontmatter', () => {
 describe('FilePreviewBody & MarkdownFrontmatterCard rendering', () => {
   beforeEach(() => {
     ensureHappyDom()
-  }, TIMEOUT)
+  })
 
   afterEach(async () => {
     await act(async () => {
       resetHappyDom()
     })
-  }, TIMEOUT)
+  })
 
-  test('FilePreviewBody renders KvGrid + Badge card in rich mode (zero Setext h2) and keeps raw YAML in source mode', TIMEOUT, async () => {
+  test('FilePreviewBody renders KvGrid + Badge card in rich mode (zero Setext h2) and keeps raw YAML in source mode', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
     const root = createRoot(host)
@@ -225,7 +224,7 @@ describe('FilePreviewBody & MarkdownFrontmatterCard rendering', () => {
     })
   })
 
-  test('MarkdownFrontmatterCard handles empty list, block scalar, and returns null on empty fields', TIMEOUT, async () => {
+  test('MarkdownFrontmatterCard handles empty list, block scalar, and returns null on empty fields', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
     const root = createRoot(host)

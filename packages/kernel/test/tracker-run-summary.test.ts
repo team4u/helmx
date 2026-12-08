@@ -23,7 +23,7 @@
  * collected via kernel.events subscription (sharing the exact same source as SSE).
  */
 import { strict as assert } from 'node:assert'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { join } from 'node:path'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationSummary, HelmxEventFrame } from '@helmx/protocol'
@@ -44,13 +44,13 @@ interface RecordedUpsert {
 
 let root = ''
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-run-summary-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
 async function openRuntime(name: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()
@@ -86,8 +86,8 @@ function recordUpserts(kernel: KernelRuntime, conversationId: number): {
   return { frames, stop: unsubscribe }
 }
 
-describe('emitRunSummary: real-time summary on run start and doing semantic changes', { concurrency: 4, timeout: 60_000 }, () => {
-  it('emits working(doing=thinking...) on run start before first token; terminal completed emitted once', { timeout: 60_000 }, async () => {
+describe('emitRunSummary: real-time summary on run start and doing semantic changes', { concurrent: true }, () => {
+  it('emits working(doing=thinking...) on run start before first token; terminal completed emitted once', async () => {
     const kernel = await openRuntime('run-start')
     let releaseResponse = () => {}
     const responseGate = new Promise<void>((resolve) => { releaseResponse = resolve })
@@ -138,7 +138,7 @@ describe('emitRunSummary: real-time summary on run start and doing semantic chan
     }
   })
 
-  it('deduplicates doing transitions: thinking -> tool running -> tool done once each, no extra frames per token', { timeout: 60_000 }, async () => {
+  it('deduplicates doing transitions: thinking -> tool running -> tool done once each, no extra frames per token', async () => {
     const kernel = await openRuntime('doing-dedup')
     try {
       // Long streaming text: faux tokensPerSecond emits multiple tokens while doing remains 'thinking...'.
@@ -199,7 +199,7 @@ describe('emitRunSummary: real-time summary on run start and doing semantic chan
     }
   })
 
-  it('successive followUp runs emit working and completed updates and converge cleanly without stale run state', { timeout: 60_000 }, async () => {
+  it('successive followUp runs emit working and completed updates and converge cleanly without stale run state', async () => {
     const kernel = await openRuntime('run-switch')
     let releaseToolRound = () => {}
     const toolRoundGate = new Promise<void>((resolve) => { releaseToolRound = resolve })
@@ -258,7 +258,7 @@ describe('emitRunSummary: real-time summary on run start and doing semantic chan
     }
   })
 
-  it('failed / aborted terminal states: emitSettled emits once, adopt does not recompute', { timeout: 60_000 }, async () => {
+  it('failed / aborted terminal states: emitSettled emits once, adopt does not recompute', async () => {
     const kernel = await openRuntime('failed-aborted')
     try {
       // failed: faux reports a model error.
@@ -319,7 +319,7 @@ describe('emitRunSummary: real-time summary on run start and doing semantic chan
     }
   })
 
-  it('blocked overrides working: pendingAsk summary is not regressed by emitRunSummary', { timeout: 60_000 }, async () => {
+  it('blocked overrides working: pendingAsk summary is not regressed by emitRunSummary', async () => {
     const kernel = await openRuntime('blocked-no-regress')
     try {
       kernel.__faux.setResponses([
@@ -365,7 +365,7 @@ describe('emitRunSummary: real-time summary on run start and doing semantic chan
     }
   })
 
-  it('pendingAskSince tracks earliest pending AskDoc, advances when earliest settles, and clears when all settle', { timeout: 60_000 }, async () => {
+  it('pendingAskSince tracks earliest pending AskDoc, advances when earliest settles, and clears when all settle', async () => {
     const kernel = await openRuntime('pending-ask-since')
     try {
       const upserts: ConversationSummary[] = []

@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   deleteEnvEntry,
@@ -8,8 +8,8 @@ import {
   setEnvEntry,
 } from '../src/index.js'
 
-describe('process-env: cross-platform env variable casing primitives', { timeout: 60_000 }, () => {
-  it('win32: preserves existing Path casing on prependEnvPath without creating a conflicting PATH key', { timeout: 60_000 }, () => {
+describe('process-env: cross-platform env variable casing primitives', () => {
+  it('win32: preserves existing Path casing on prependEnvPath without creating a conflicting PATH key', () => {
     const env: Record<string, string> = {
       Path: 'C:\\Windows\\System32;C:\\Program Files\\nodejs',
       TEMP: 'C:\\Temp',
@@ -27,7 +27,7 @@ describe('process-env: cross-platform env variable casing primitives', { timeout
     assert.equal(env['TEMP'], 'C:\\Temp')
   })
 
-  it('win32: collapses multiple case variants or creates PATH when missing on prependEnvPath', { timeout: 60_000 }, () => {
+  it('win32: collapses multiple case variants or creates PATH when missing on prependEnvPath', () => {
     const collided: Record<string, string> = {
       Path: 'C:\\Windows\\System32',
       PATH: 'D:\\Custom\\bin',
@@ -45,7 +45,7 @@ describe('process-env: cross-platform env variable casing primitives', { timeout
     assert.deepEqual(empty, { PATH: 'C:\\helmx\\bin' })
   })
 
-  it('win32: setEnvEntry / getEnvEntry / findEnvKey / deleteEnvEntry operate case-insensitively', { timeout: 60_000 }, () => {
+  it('win32: setEnvEntry / getEnvEntry / findEnvKey / deleteEnvEntry operate case-insensitively', () => {
     const env: Record<string, string> = { Path: 'C:\\Win', helmx_token: 'old' }
     assert.equal(findEnvKey(env, 'PATH', 'win32'), 'Path')
     assert.equal(getEnvEntry(env, 'PATH', 'win32'), 'C:\\Win')
@@ -59,7 +59,7 @@ describe('process-env: cross-platform env variable casing primitives', { timeout
     assert.equal('helmx_token' in env, false)
   })
 
-  it('linux: Path and PATH stay distinct and separator is colon', { timeout: 60_000 }, () => {
+  it('linux: Path and PATH stay distinct and separator is colon', () => {
     const env: Record<string, string> = {
       Path: '/not-system-path',
       PATH: '/usr/bin:/bin',

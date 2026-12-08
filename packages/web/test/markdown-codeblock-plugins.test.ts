@@ -10,7 +10,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -56,7 +56,7 @@ const cbContribution = (pluginId: string, id: string, languages: string[], extra
   spec: { id, languages, ...extra },
 })
 
-test('matchMarkdownCodeBlock：语言精确匹配、大小写归一、未命中返回 null', { timeout: 60_000 }, () => {
+test('matchMarkdownCodeBlock：语言精确匹配、大小写归一、未命中返回 null', () => {
   const contributions = [cbContribution('builtin:json-render', 'json-cards', ['ui', 'json-render'])]
   assert.ok(matchMarkdownCodeBlock(contributions, 'ui') !== null)
   assert.ok(matchMarkdownCodeBlock(contributions, 'JSON-RENDER'.toLowerCase()) !== null)
@@ -65,7 +65,7 @@ test('matchMarkdownCodeBlock：语言精确匹配、大小写归一、未命中�
   assert.equal(matchMarkdownCodeBlock([], 'ui'), null, '无贡献（停用后）不命中')
 })
 
-test('matchMarkdownCodeBlock：priority 降序稳定裁决（同分保持贡献顺序）', { timeout: 60_000 }, () => {
+test('matchMarkdownCodeBlock：priority 降序稳定裁决（同分保持贡献顺序）', () => {
   const contributions = [
     cbContribution('p1', 'a', ['ui']),
     cbContribution('p2', 'b', ['ui'], { priority: 10 }),
@@ -75,7 +75,7 @@ test('matchMarkdownCodeBlock：priority 降序稳定裁决（同分保持贡献�
   assert.equal(matchMarkdownCodeBlock(contributions, 'ui')!.spec.id, 'b', '高优先级在前；同分取贡献顺序在先者')
 })
 
-test('enable/disable 语义：贡献移除后同语言回退 null（不按插件 ID 硬编码）', { timeout: 60_000 }, () => {
+test('enable/disable 语义：贡献移除后同语言回退 null（不按插件 ID 硬编码）', () => {
   const withPlugin = [cbContribution('builtin:json-render', 'json-cards', ['ui'])]
   const afterDisable: PluginUiContribution[] = []
   assert.ok(matchMarkdownCodeBlock(withPlugin, 'ui') !== null)
@@ -86,7 +86,7 @@ test('enable/disable 语义：贡献移除后同语言回退 null（不按插件
 // 2. 宿主回退：无插件命中渲染普通代码块
 // ---------------------------------------------------------------------------
 
-test('CodeBlockRenderer：无命中回退宿主普通代码块（语言标签 + 源码全文）', { timeout: 60_000 }, () => {
+test('CodeBlockRenderer：无命中回退宿主普通代码块（语言标签 + 源码全文）', () => {
   const store = makeTestStore()
   const host = document.createElement('div')
   let root: ReturnType<typeof createRoot> | undefined
@@ -127,7 +127,7 @@ async function importCompiled(root: string, pluginId: string, npmRoots?: Array<{
   return await import(`data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`) as Record<string, unknown>
 }
 
-test('json-render client 真实编译：模块可导入且导出 JsonRenderCodeBlock 组件与插件样式', { timeout: 60_000 }, async () => {
+test('json-render client 真实编译：模块可导入且导出 JsonRenderCodeBlock 组件与插件样式', async () => {
   const mod = await importCompiled(JSON_RENDER_ROOT, 'builtin:json-render')
   assert.equal(typeof mod['JsonRenderCodeBlock'], 'function', 'JsonRenderCodeBlock 导出为组件函数')
   assert.equal(typeof mod['__helmxClientCss'], 'string', '__helmxClientCss 导出为 string')
@@ -203,7 +203,7 @@ test('CodeBlockRenderer + json-render：非法 JSON 诚实回退源码（不伪�
   }
 })
 
-test('CodeBlockRenderer：加载失败显式诊断 + 源码可复制（诚实性纪律）', { timeout: 60_000 }, async () => {
+test('CodeBlockRenderer：加载失败显式诊断 + 源码可复制（诚实性纪律）', async () => {
   // 命中贡献但模块 404（fetch 失败）：显示错误横幅与源码全文
   const store = makeTestStore({ uiContributions: jsonContribs })
   const host = document.createElement('div')
@@ -230,7 +230,7 @@ test('CodeBlockRenderer：加载失败显式诊断 + 源码可复制（诚实性
   act(() => { root!.unmount() })
 })
 
-test('CodeBlockRenderer 从 store.plugins 读取 clientHashes：命中 O(1) 缓存零请求，未命中携带 &hash=', { timeout: 60_000 }, async () => {
+test('CodeBlockRenderer 从 store.plugins 读取 clientHashes：命中 O(1) 缓存零请求，未命中携带 &hash=', async () => {
   const { resetPluginClientCache } = await import('../src/lib/plugin-client.js')
   resetPluginClientCache()
   const origFetch = globalThis.fetch
@@ -289,7 +289,7 @@ test('CodeBlockRenderer 从 store.plugins 读取 clientHashes：命中 O(1) 缓�
 // 5. Embedded chrome + MarkdownEditorHostProvider bridge
 // ---------------------------------------------------------------------------
 
-test('CodeBlockRenderer(chrome="embedded", readOnlyPreview)：省略外框与双头并在 loading/error/ready/unmatched 透传属性', { timeout: 60_000 }, async () => {
+test('CodeBlockRenderer(chrome="embedded", readOnlyPreview)：省略外框与双头并在 loading/error/ready/unmatched 透传属性', async () => {
   resetPluginClientCache()
   const origFetch = globalThis.fetch
   const host = document.createElement('div')
@@ -403,7 +403,7 @@ test('CodeBlockRenderer(chrome="embedded", readOnlyPreview)：省略外框与双
   }
 })
 
-test('HostStoreProviders(MarkdownEditorHostBridge) 为 <MarkdownEditor> 注入嵌入式插件预览，并响应贡献停用与隔离流式帧', { timeout: 60_000 }, async () => {
+test('HostStoreProviders(MarkdownEditorHostBridge) 为 <MarkdownEditor> 注入嵌入式插件预览，并响应贡献停用与隔离流式帧', async () => {
   resetPluginClientCache()
   const previewCalls: Array<Record<string, unknown>> = []
   const DiagramProbe = (props: Record<string, unknown>) => {
@@ -493,7 +493,7 @@ test('HostStoreProviders(MarkdownEditorHostBridge) 为 <MarkdownEditor> 注入�
 // 6. 缓存清单验证
 // ---------------------------------------------------------------------------
 
-test('共享编译缓存写出 deps.json 清单（不删除共享缓存目录）', { timeout: 60_000 }, () => {
+test('共享编译缓存写出 deps.json 清单（不删除共享缓存目录）', () => {
   const baseName = safeFileName('index.tsx')
   for (const pluginId of ['builtin:json-render', 'builtin:mermaid']) {
     const depsPath = join(CACHE, 'plugin-staging', safeDirName(pluginId), `${baseName}.deps.json`)

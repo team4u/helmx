@@ -8,7 +8,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { Window } from 'happy-dom'
 import * as React from 'react'
 import { Fragment } from 'react'
@@ -42,7 +42,7 @@ import { Checkbox } from '../src/primitives/Checkbox.js'
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).React = React
 
-test('layout primitives are in @helmx/ui and UI_SHARED_EXPORTS, and every manifest symbol is really exported', { timeout: 60_000 }, () => {
+test('layout primitives are in @helmx/ui and UI_SHARED_EXPORTS, and every manifest symbol is really exported', () => {
   for (const name of ['Screen', 'ScreenSection', 'ScreenToolbar', 'DataTable', 'KvGrid', 'List', 'ListRow', 'TabCount', 'ModalDialog', 'Kbd']) {
     assert.ok(
       (UI_SHARED_EXPORTS as readonly string[]).includes(name),
@@ -60,7 +60,7 @@ test('layout primitives are in @helmx/ui and UI_SHARED_EXPORTS, and every manife
   }
 })
 
-test('Screen: header composition renders screen-container / screen-header / screen-heading(title+subtitle) / actions siblings (SSR)', { timeout: 60_000 }, () => {
+test('Screen: header composition renders screen-container / screen-header / screen-heading(title+subtitle) / actions siblings (SSR)', () => {
   const html = renderToString(
     e(
       Screen,
@@ -114,7 +114,7 @@ test('Screen: header composition renders screen-container / screen-header / scre
   void win.close()
 })
 
-test('Screen: a passed header replaces the default header entirely; with everything omitted no header is rendered', { timeout: 60_000 }, () => {
+test('Screen: a passed header replaces the default header entirely; with everything omitted no header is rendered', () => {
   const custom = renderToString(
     e(Screen, { header: e('div', { className: 'my-header' }, 'Custom') }, e('div', null, 'x')),
   )
@@ -126,7 +126,7 @@ test('Screen: a passed header replaces the default header entirely; with everyth
   assert.doesNotMatch(bare, /screen-header/, 'no header is rendered without title/subtitle/actions/header')
 })
 
-test('Screen: ScreenHostContext(hosted=true) omits duplicate title and collapses empty header structurally (SSR)', { timeout: 60_000 }, () => {
+test('Screen: ScreenHostContext(hosted=true) omits duplicate title and collapses empty header structurally (SSR)', () => {
   const win = new Window()
 
   const titleOnly = renderToString(
@@ -215,7 +215,7 @@ test('Screen: ScreenHostContext(hosted=true) omits duplicate title and collapses
   void win.close()
 })
 
-test('ScreenSection: an optional title renders screen-section / screen-section-title', { timeout: 60_000 }, () => {
+test('ScreenSection: an optional title renders screen-section / screen-section-title', () => {
   const withTitle = renderToString(e(ScreenSection, { title: 'Cron Jobs', titleExtra: '2 items' }, e('div', null, 'x')))
   assert.match(withTitle, /screen-section(?!-)/)
   assert.match(withTitle, /screen-section-title/)
@@ -224,7 +224,7 @@ test('ScreenSection: an optional title renders screen-section / screen-section-t
   assert.doesNotMatch(noTitle, /screen-section-title/)
 })
 
-test('ScreenToolbar: main area and right-aligned actions cluster render on one .screen-toolbar row (SSR)', { timeout: 60_000 }, () => {
+test('ScreenToolbar: main area and right-aligned actions cluster render on one .screen-toolbar row (SSR)', () => {
   const html = renderToString(
     e(
       ScreenToolbar,
@@ -239,7 +239,7 @@ test('ScreenToolbar: main area and right-aligned actions cluster render on one .
   assert.doesNotMatch(noActions, /screen-toolbar-actions/)
 })
 
-test('DataTable: the loading state renders the unified loading row (role=status) and not children', { timeout: 60_000 }, () => {
+test('DataTable: the loading state renders the unified loading row (role=status) and not children', () => {
   const html = renderToString(
     e(DataTable, {
       loading: true,
@@ -256,7 +256,7 @@ test('DataTable: the loading state renders the unified loading row (role=status)
   assert.doesNotMatch(html, /<thead/)
 })
 
-test('DataTable: without explicit columns the colSpan is inferred from the single thead including Fragments (with cell colSpans)', { timeout: 60_000 }, () => {
+test('DataTable: without explicit columns the colSpan is inferred from the single thead including Fragments (with cell colSpans)', () => {
   const html = renderToString(
     e(
       DataTable,
@@ -273,7 +273,7 @@ test('DataTable: without explicit columns the colSpan is inferred from the singl
   assert.match(html, /<td colSpan="3">/)
 })
 
-test('DataTable: the empty state renders the .table-empty placeholder row; the data state passes children through', { timeout: 60_000 }, () => {
+test('DataTable: the empty state renders the .table-empty placeholder row; the data state passes children through', () => {
   const empty = renderToString(
     e(DataTable, {
       empty: true,
@@ -302,7 +302,7 @@ test('DataTable: the empty state renders the .table-empty placeholder row; the d
   assert.match(data, /aria-label="Tasks"/)
 })
 
-test('KvGrid: items render as paired kv-grid direct children by key/value', { timeout: 60_000 }, () => {
+test('KvGrid: items render as paired kv-grid direct children by key/value', () => {
   const html = renderToString(
     e(KvGrid, {
       items: [
@@ -318,7 +318,7 @@ test('KvGrid: items render as paired kv-grid direct children by key/value', { ti
   assert.match(html, /Webhook endpoints/)
 })
 
-test('StatusLight: renders dot-only; the label is a screen-reader accessible name, never visible text', { timeout: 60_000 }, () => {
+test('StatusLight: renders dot-only; the label is a screen-reader accessible name, never visible text', () => {
   const html = renderToString(e(StatusLight, { status: 'running', label: 'Running' }))
   assert.match(html, /helmx-status-light helmx-status-light-working/)
   assert.match(html, /status-dot status-dot-working/)
@@ -329,7 +329,7 @@ test('StatusLight: renders dot-only; the label is a screen-reader accessible nam
   assert.doesNotMatch(html, /helmx-status-light-label/)
 })
 
-test('StatusLight: settled and neutral tones map honestly (completed/aborted/skipped/offline/unknown)', { timeout: 60_000 }, () => {
+test('StatusLight: settled and neutral tones map honestly (completed/aborted/skipped/offline/unknown)', () => {
   assert.match(renderToString(e(StatusLight, { status: 'completed' })), /helmx-status-light-done/)
   assert.match(renderToString(e(StatusLight, { status: 'error' })), /status-dot-error/)
   const aborted = renderToString(e(StatusLight, { status: 'aborted', label: 'Aborted' }))
@@ -340,7 +340,7 @@ test('StatusLight: settled and neutral tones map honestly (completed/aborted/ski
   assert.match(renderToString(e(StatusLight, { status: 'weird-state' })), /helmx-status-light-pending/)
 })
 
-test('StatusLight: without a label the raw status word becomes the accessible-name fallback; extra className is appended; non-string labels keep the sr-only text', { timeout: 60_000 }, () => {
+test('StatusLight: without a label the raw status word becomes the accessible-name fallback; extra className is appended; non-string labels keep the sr-only text', () => {
   const html = renderToString(e(StatusLight, { status: 'blocked', className: 'tray-status' }))
   assert.match(html, /helmx-status-light helmx-status-light-blocked tray-status/)
   assert.match(html, /status-dot status-dot-blocked/)
@@ -352,7 +352,7 @@ test('StatusLight: without a label the raw status word becomes the accessible-na
   assert.equal(statusLightDotClass('failed'), 'status-dot status-dot-error')
 })
 
-test('normalizeStatusLightTone: alias families collapse into the eight honest tones', { timeout: 60_000 }, () => {
+test('normalizeStatusLightTone: alias families collapse into the eight honest tones', () => {
   assert.equal(normalizeStatusLightTone('RUNNING'), 'working')
   assert.equal(normalizeStatusLightTone('background'), 'background')
   assert.equal(normalizeStatusLightTone('superseded'), 'aborted')
@@ -362,7 +362,7 @@ test('normalizeStatusLightTone: alias families collapse into the eight honest to
   assert.equal(statusLightDotClass('background'), 'status-dot status-dot-background')
 })
 
-test('Screen: layout defaults to contained, supports full-bleed, and stamps data-plugin-id inside UiScope only', { timeout: 60_000 }, () => {
+test('Screen: layout defaults to contained, supports full-bleed, and stamps data-plugin-id inside UiScope only', () => {
   const hostDefault = renderToString(e(Screen, { title: 'Overview' }, e('div', null, 'Body')))
   assert.match(hostDefault, /data-screen-layout="contained"/)
   assert.doesNotMatch(hostDefault, /data-plugin-id/, 'host Screen outside UiScope must omit data-plugin-id')
@@ -382,7 +382,7 @@ test('Screen: layout defaults to contained, supports full-bleed, and stamps data
   assert.match(scopedScreen, /data-plugin-id="builtin:herdr"/)
 })
 
-test('StatusLight: explicit tone mode, connection aliases, pure exports, and prototype-safe predicate', { timeout: 60_000 }, () => {
+test('StatusLight: explicit tone mode, connection aliases, pure exports, and prototype-safe predicate', () => {
   assert.deepEqual([...STATUS_LIGHT_TONES], ['working', 'background', 'blocked', 'done', 'failed', 'aborted', 'pending', 'idle'])
   assert.equal(HelmxUi.STATUS_LIGHT_TONES, STATUS_LIGHT_TONES)
   assert.equal(HelmxUi.normalizeStatusLightTone, normalizeStatusLightTone)
@@ -474,7 +474,7 @@ test('StatusLight: explicit tone mode, connection aliases, pure exports, and pro
   assert.doesNotMatch(emptyRichToneHtml, /helmx-sr-only/)
 })
 
-test('Button and IconButton: variants, sizes, pending busy state, and required accessible name (SSR)', { timeout: 60_000 }, () => {
+test('Button and IconButton: variants, sizes, pending busy state, and required accessible name (SSR)', () => {
   const defaultBtn = renderToString(e(Button, null, 'Save'))
   assert.match(defaultBtn, /<button[^>]*type="button"[^>]*class="btn btn-secondary"/)
   assert.match(defaultBtn, /<span class="btn-label">Save<\/span><\/button>/)
@@ -540,7 +540,7 @@ test('Button and IconButton: variants, sizes, pending busy state, and required a
   assert.throws(() => renderToString(e(IconButton, { icon: 'x', 'aria-label': '   ' })), /non-empty/)
 })
 
-test('Badge and Stack: static host classes without inline style hacks (SSR)', { timeout: 60_000 }, () => {
+test('Badge and Stack: static host classes without inline style hacks (SSR)', () => {
   const badgeHtml = renderToString(e(Badge, { tone: 'ok', icon: 'check', mono: true }, 'v1.2.3'))
   assert.match(badgeHtml, /class="badge badge-ok mono"/)
   assert.match(badgeHtml, /<span>v1\.2\.3<\/span>/)
@@ -555,7 +555,7 @@ test('Badge and Stack: static host classes without inline style hacks (SSR)', { 
   assert.doesNotMatch(stackHtml, /style=/)
 })
 
-test('Field, Input, Textarea, Select, MultiSelect, Switch, Checkbox: FieldContext wiring and non-wrapping labels (SSR)', { timeout: 60_000 }, () => {
+test('Field, Input, Textarea, Select, MultiSelect, Switch, Checkbox: FieldContext wiring and non-wrapping labels (SSR)', () => {
   const inputFieldHtml = renderToString(
     e(
       Field,
@@ -664,7 +664,7 @@ test('Field, Input, Textarea, Select, MultiSelect, Switch, Checkbox: FieldContex
   assert.equal(fields[3]!.querySelectorAll('label label').length, 0)
 })
 
-test('Card, SelectCard, CardGrid, and MonoId: accessible landmarks, sibling actions, and truncation (SSR)', { timeout: 60_000 }, () => {
+test('Card, SelectCard, CardGrid, and MonoId: accessible landmarks, sibling actions, and truncation (SSR)', () => {
   const cardHtml = renderToString(
     e(
       Card,
@@ -725,7 +725,7 @@ test('Card, SelectCard, CardGrid, and MonoId: accessible landmarks, sibling acti
   assert.doesNotMatch(plainMono, /helmx-mono-id-copy/)
 })
 
-test('Input prefix/suffix: renders .helmx-input-wrap with FieldContext wiring, invalid/disabled states, and mono styling (SSR)', { timeout: 60_000 }, () => {
+test('Input prefix/suffix: renders .helmx-input-wrap with FieldContext wiring, invalid/disabled states, and mono styling (SSR)', () => {
   const html = renderToString(
     e(
       Field,
@@ -759,7 +759,7 @@ test('Input prefix/suffix: renders .helmx-input-wrap with FieldContext wiring, i
   void win.close()
 })
 
-test('TabCount: renders lightweight inline tabular-nums count inside Tabs pills (SSR)', { timeout: 60_000 }, () => {
+test('TabCount: renders lightweight inline tabular-nums count inside Tabs pills (SSR)', () => {
   assert.ok(Tabs.Count === TabCount)
   const html = renderToString(
     e(
@@ -776,7 +776,7 @@ test('TabCount: renders lightweight inline tabular-nums count inside Tabs pills 
   assert.match(html, /class="helmx-tab-count tabular-nums">12<\/span>/)
 })
 
-test('SelectCard: icon, badges, right-aligned status, and description slots promote catalog card anatomy cleanly (SSR)', { timeout: 60_000 }, () => {
+test('SelectCard: icon, badges, right-aligned status, and description slots promote catalog card anatomy cleanly (SSR)', () => {
   const html = renderToString(
     e(SelectCard, {
       icon: 'server',
@@ -812,7 +812,7 @@ test('SelectCard: icon, badges, right-aligned status, and description slots prom
   void win.close()
 })
 
-test('List and ListRow: hairline roster list slots, right-aligned status, interactive sibling a11y, tones, and static rows (SSR)', { timeout: 60_000 }, () => {
+test('List and ListRow: hairline roster list slots, right-aligned status, interactive sibling a11y, tones, and static rows (SSR)', () => {
   const html = renderToString(
     e(
       List,
@@ -880,7 +880,7 @@ test('List and ListRow: hairline roster list slots, right-aligned status, intera
   void win.close()
 })
 
-test('Screen: unified topbar + sticky hairline toolbar + banner + overlays shell (SSR)', { timeout: 60_000 }, () => {
+test('Screen: unified topbar + sticky hairline toolbar + banner + overlays shell (SSR)', () => {
   const html = renderToString(
     e(
       Screen,
@@ -920,7 +920,7 @@ test('Screen: unified topbar + sticky hairline toolbar + banner + overlays shell
   void win.close()
 })
 
-test('ScreenFrame: shared pane skeleton — topbar composition, optional .pane-actions, verbatim toolbar / stage / overlays, custom topbar, UiScope stamping (SSR)', { timeout: 60_000 }, () => {
+test('ScreenFrame: shared pane skeleton — topbar composition, optional .pane-actions, verbatim toolbar / stage / overlays, custom topbar, UiScope stamping (SSR)', () => {
   assert.equal(typeof HelmxUi.ScreenFrame, 'function', '@helmx/ui must really export ScreenFrame')
   assert.equal(
     (UI_SHARED_EXPORTS as readonly string[]).includes('ScreenFrame'),

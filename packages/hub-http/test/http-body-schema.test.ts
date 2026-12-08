@@ -14,7 +14,7 @@
  * - Route parity after thin dispatch (extra path segments 404 / mismatched methods 405|404 per domain).
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { HelmxError, type CoreOperationSpec } from '@helmx/protocol'
 import { createCoreOperationRouter, handleApi, DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES, type CoreRoutesTarget } from '../src/index.js'
 import {
@@ -293,7 +293,7 @@ async function expect400(kernel: CoreRoutesTarget, method: string, path: string,
 // Conversation bodies
 // ---------------------------------------------------------------------------
 
-test('input body: empty text allowed (202); attachment ID dedupe/empty array, enums, and safe integer bounds', { timeout: 60_000 }, async () => {
+test('input body: empty text allowed (202); attachment ID dedupe/empty array, enums, and safe integer bounds', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const ok = await call(kernel, 'POST', '/api/conversations/1/input', { text: '' })
@@ -380,7 +380,7 @@ test('input body: empty text allowed (202); attachment ID dedupe/empty array, en
   }
 })
 
-test('fork/withdraw: optional entryId clean anchor; safe positive integer upper bound rejects 2^60; rejects unknown fields and empty title', { timeout: 60_000 }, async () => {
+test('fork/withdraw: optional entryId clean anchor; safe positive integer upper bound rejects 2^60; rejects unknown fields and empty title', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const ok = await call(kernel, 'POST', '/api/conversations/1/fork', { entryId: 5, title: 'fork' })
@@ -426,7 +426,7 @@ test('fork/withdraw: optional entryId clean anchor; safe positive integer upper 
   await expect400(kernel, 'POST', '/api/conversations/1/promote', { submissionId: 1, extra: true })
 })
 
-test('reset body: empty handoff string allowed; unknown field rejected', { timeout: 60_000 }, async () => {
+test('reset body: empty handoff string allowed; unknown field rejected', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const ok = await call(kernel, 'POST', '/api/conversations/1/reset', { handoff: '' })
@@ -435,7 +435,7 @@ test('reset body: empty handoff string allowed; unknown field rejected', { timeo
   await expect400(kernel, 'POST', '/api/conversations/1/reset', { handoff: 'x', extra: 1 })
 })
 
-test('conversation CAS: a host without getConversation refuses expectedStateSeq with 501 instead of silently dropping the precondition', { timeout: 60_000 }, async () => {
+test('conversation CAS: a host without getConversation refuses expectedStateSeq with 501 instead of silently dropping the precondition', async () => {
   // The fixture kernel wires no `conversations.getConversation` read port, so a CAS precondition cannot be verified.
   const calls = newCallLog()
   const kernel = makeKernel(calls)
@@ -487,7 +487,7 @@ test('conversation CAS: a host without getConversation refuses expectedStateSeq 
   assert.equal(aborted.status, 200)
 })
 
-test('ask answer: every answer value must be string, expectedStateSeq non-negative integer, unknown fields rejected', { timeout: 60_000 }, async () => {
+test('ask answer: every answer value must be string, expectedStateSeq non-negative integer, unknown fields rejected', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const ok = await call(kernel, 'POST', '/api/asks/ask-1/answer', { answers: { a: 'x', b: '' }, expectedStateSeq: 0 })
@@ -506,7 +506,7 @@ test('ask answer: every answer value must be string, expectedStateSeq non-negati
   }
 })
 
-test('GET /api/asks: optional conversationId and status query filters validate and forward cleanly', { timeout: 60_000 }, async () => {
+test('GET /api/asks: optional conversationId and status query filters validate and forward cleanly', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
 
@@ -544,7 +544,7 @@ test('GET /api/asks: optional conversationId and status query filters validate a
 // Model catalog bodies
 // ---------------------------------------------------------------------------
 
-test('models/default: empty object/empty body/explicit null/wrong type/unknown field all 400; partial update passes through', { timeout: 60_000 }, async () => {
+test('models/default: empty object/empty body/explicit null/wrong type/unknown field all 400; partial update passes through', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const ok = await call(kernel, 'PUT', '/api/models/default', { thinkingLevel: 'high' })
@@ -579,7 +579,7 @@ test('models/default: empty object/empty body/explicit null/wrong type/unknown f
   assert.equal(calls.setDefaultModel!.length, 3)
 })
 
-test('models/default: complete per-model map saves atomically with global defaults and echoes the result', { timeout: 60_000 }, async () => {
+test('models/default: complete per-model map saves atomically with global defaults and echoes the result', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const response = await call(kernel, 'PUT', '/api/models/default', {
@@ -600,7 +600,7 @@ test('models/default: complete per-model map saves atomically with global defaul
   })
 })
 
-test('models/default: per-model pair applies alone or together with regular fields and echoes the full map', { timeout: 60_000 }, async () => {
+test('models/default: per-model pair applies alone or together with regular fields and echoes the full map', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const pairOnly = await call(kernel, 'PUT', '/api/models/default', { modelThinking: 'faux/faux-1', modelThinkingLevel: 'high' })
@@ -622,7 +622,7 @@ test('models/default: per-model pair applies alone or together with regular fiel
   assert.deepEqual(combined.json.modelThinkingLevels, {})
 })
 
-test('models/filter: disabledModels required string array; unknown field/wrong type return 400', { timeout: 60_000 }, async () => {
+test('models/filter: disabledModels required string array; unknown field/wrong type return 400', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const ok = await call(kernel, 'PUT', '/api/models/filter', { provider: 'p', disabledModels: ['m1'] })
@@ -640,7 +640,7 @@ test('models/filter: disabledModels required string array; unknown field/wrong t
   }
 })
 
-test('models/refresh: rejects === "" only (preserves whitespace string); merges provider+providers; rejects invalid force type', { timeout: 60_000 }, async () => {
+test('models/refresh: rejects === "" only (preserves whitespace string); merges provider+providers; rejects invalid force type', async () => {
   const calls = newCallLog()
   const refreshCalls: unknown[] = []
   const kernel = makeKernel(calls)
@@ -675,7 +675,7 @@ test('models/refresh: rejects === "" only (preserves whitespace string); merges 
   }
 })
 
-test('providers PUT: requires { providers } object; rejects raw array and wrong/unknown item fields with 400', { timeout: 60_000 }, async () => {
+test('providers PUT: requires { providers } object; rejects raw array and wrong/unknown item fields with 400', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const good = {
@@ -706,7 +706,7 @@ test('providers PUT: requires { providers } object; rejects raw array and wrong/
   }
 })
 
-test('credentials PUT: value 1..64k required; unknown field rejected', { timeout: 60_000 }, async () => {
+test('credentials PUT: value 1..64k required; unknown field rejected', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const ok = await call(kernel, 'PUT', '/api/credentials/faux', { value: 'k' })
@@ -722,7 +722,7 @@ test('credentials PUT: value 1..64k required; unknown field rejected', { timeout
 // Plugin bodies
 // ---------------------------------------------------------------------------
 
-test('actions invoke: input required (null allowed); conversationId positive integer; unknown fields rejected', { timeout: 60_000 }, async () => {
+test('actions invoke: input required (null allowed); conversationId positive integer; unknown fields rejected', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const withNull = await call(kernel, 'POST', '/api/actions/builtin:x/echo', { input: null })
@@ -743,7 +743,7 @@ test('actions invoke: input required (null allowed); conversationId positive int
   }
 })
 
-test('plugins disable body: accepts force boolean only; body and query force share semantics', { timeout: 60_000 }, async () => {
+test('plugins disable body: accepts force boolean only; body and query force share semantics', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const ok = await call(kernel, 'POST', '/api/plugins/builtin:x/disable', { force: true })
@@ -756,7 +756,7 @@ test('plugins disable body: accepts force boolean only; body and query force sha
   await expect400(kernel, 'POST', '/api/plugins/builtin:x/disable', { extra: 1 })
 })
 
-test('plugins config PUT: values map scalars; arrays, nested objects, and unknown fields rejected', { timeout: 60_000 }, async () => {
+test('plugins config PUT: values map scalars; arrays, nested objects, and unknown fields rejected', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const ok = await call(kernel, 'PUT', '/api/plugins/builtin:x/config', { values: { a: 'x', b: 1, c: null, d: true } })
@@ -778,7 +778,7 @@ test('plugins config PUT: values map scalars; arrays, nested objects, and unknow
 // Node bodies (issue / upgrade / forward / env exec)
 // ---------------------------------------------------------------------------
 
-test('nodes issue: non-empty nodeId required; optional hubUrl validated; unknown fields rejected at HTTP boundary', { timeout: 60_000 }, async () => {
+test('nodes issue: non-empty nodeId required; optional hubUrl validated; unknown fields rejected at HTTP boundary', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const ok = await call(kernel, 'POST', '/api/nodes/issue', { nodeId: 'node.a-1' })
@@ -796,7 +796,7 @@ test('nodes issue: non-empty nodeId required; optional hubUrl validated; unknown
   await expect400(kernel, 'POST', '/api/nodes/issue', { nodeId: 'x', extra: 1 })
 })
 
-test('nodes endpoints: returns 501 not_implemented when stub omits getHubAccess and 404 on wrong methods', { timeout: 60_000 }, async () => {
+test('nodes endpoints: returns 501 not_implemented when stub omits getHubAccess and 404 on wrong methods', async () => {
   const kernel = makeKernel()
   const res = await call(kernel, 'GET', '/api/nodes/endpoints')
   assert.equal(res.status, 501)
@@ -807,7 +807,7 @@ test('nodes endpoints: returns 501 not_implemented when stub omits getHubAccess 
   assert.equal(delIssue.status, 404)
 })
 
-test('core-operation-router: supports per-route pathParams/validators, query aliases, pre-merge bodySchema, and raw body/query/path ctx', { timeout: 60_000 }, async () => {
+test('core-operation-router: supports per-route pathParams/validators, query aliases, pre-merge bodySchema, and raw body/query/path ctx', async () => {
   const ops = [
     {
       key: 'items.get',
@@ -903,7 +903,7 @@ test('core-operation-router: supports per-route pathParams/validators, query ali
   )
 })
 
-test('nodes upgrade: attemptId disallowed; targetVersion preserves leading/trailing whitespace passthrough; strict SemVer and URL checks', { timeout: 60_000 }, async () => {
+test('nodes upgrade: attemptId disallowed; targetVersion preserves leading/trailing whitespace passthrough; strict SemVer and URL checks', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   // Empty body allowed (upgrade to latest).
@@ -935,7 +935,7 @@ test('nodes upgrade: attemptId disallowed; targetVersion preserves leading/trail
   assert.equal(okCheck.status, 200)
 })
 
-test('nodes forward: host names forbid whitespace and control chars, port 1..65535, unknown fields rejected', { timeout: 60_000 }, async () => {
+test('nodes forward: host names forbid whitespace and control chars, port 1..65535, unknown fields rejected', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const ok = await call(kernel, 'POST', '/api/nodes/node-a/forward', { listenHost: '127.0.0.1', listenPort: 18080, targetPort: 80 })
@@ -967,7 +967,7 @@ test('nodes forward: host names forbid whitespace and control chars, port 1..655
   }
 })
 
-test('env exec: command shape, env key/value, absolute cwd, numeric bounds, and unknown fields', { timeout: 60_000 }, async () => {
+test('env exec: command shape, env key/value, absolute cwd, numeric bounds, and unknown fields', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const str = await call(kernel, 'POST', '/api/env/exec', { command: 'echo hi' })
@@ -1012,7 +1012,7 @@ test('env exec: command shape, env key/value, absolute cwd, numeric bounds, and 
 // Auth compatibility and diagnostic errors
 // ---------------------------------------------------------------------------
 
-test('auth setup/login: rejects unknown fields while validating password shape strictly', { timeout: 60_000 }, async () => {
+test('auth setup/login: rejects unknown fields while validating password shape strictly', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   await expect400(kernel, 'POST', '/api/auth/setup', { password: 'long-enough-password', extra: 1 })
@@ -1024,7 +1024,7 @@ test('auth setup/login: rejects unknown fields while validating password shape s
   await expect400(kernel, 'POST', '/api/auth/setup', { password: 1 })
 })
 
-test('schema rejection attaches AJV field path diagnostics (details.errors non-empty, identifies failing fields)', { timeout: 60_000 }, async () => {
+test('schema rejection attaches AJV field path diagnostics (details.errors non-empty, identifies failing fields)', async () => {
   await assert.rejects(
     handleApi(
       new Request('http://hub/api/models/filter', {
@@ -1052,7 +1052,7 @@ test('schema rejection attaches AJV field path diagnostics (details.errors non-e
 // 1 emoji = 1 code point = 2 UTF-16 code units = 4 UTF-8 bytes; counterexamples all stay under body byte cap.
 // ---------------------------------------------------------------------------
 
-test('UTF-16 code-unit length caps: emoji counterexamples are not loosened by AJV code-point counting (fork 200 / credential 64k / forward 255)', { timeout: 60_000 }, async () => {
+test('UTF-16 code-unit length caps: emoji counterexamples are not loosened by AJV code-point counting (fork 200 / credential 64k / forward 255)', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   const emoji = '\uD83D\uDE00'
@@ -1081,7 +1081,7 @@ test('UTF-16 code-unit length caps: emoji counterexamples are not loosened by AJ
   assert.equal(fwdOk.status, 201, 'a + 127 emoji = 255 code units exact boundary should pass')
 })
 
-test('input/reset/compact UTF-16 caps govern both parser functions and HTTP mixed text', { timeout: 60_000 }, async () => {
+test('input/reset/compact UTF-16 caps govern both parser functions and HTTP mixed text', async () => {
   const emoji = '\uD83D\uDE00'
   const mixed = emoji.repeat(200000) + 'a'.repeat(124289)
   assert.equal(mixed.length, 524289)
@@ -1114,7 +1114,7 @@ test('input/reset/compact UTF-16 caps govern both parser functions and HTTP mixe
 // Thin-dispatch routing parity (extra segments 404 / mismatched methods 405|404 per domain)
 // ---------------------------------------------------------------------------
 
-test('routing dispatch never treats Object.prototype properties as domain handlers', { timeout: 60_000 }, async () => {
+test('routing dispatch never treats Object.prototype properties as domain handlers', async () => {
   const kernel = makeKernel()
   for (const name of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
     const response = await call(kernel, 'GET', `/api/${name}`)
@@ -1123,7 +1123,7 @@ test('routing dispatch never treats Object.prototype properties as domain handle
   }
 })
 
-test('empty body passes through endpoint schema, skipping service call when required fields are missing', { timeout: 60_000 }, async () => {
+test('empty body passes through endpoint schema, skipping service call when required fields are missing', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
   await expect400(kernel, 'POST', '/api/nodes/node-a/forward')
@@ -1132,7 +1132,7 @@ test('empty body passes through endpoint schema, skipping service call when requ
   assert.equal(reset.status, 200)
 })
 
-test('routing parity: extra segments and mismatched methods do not cross-route', { timeout: 60_000 }, async () => {
+test('routing parity: extra segments and mismatched methods do not cross-route', async () => {
   const kernel = makeKernel()
   // Extra segments / mismatched methods -> 404 (matching original per-domain semantics).
   for (const [m, p] of [
@@ -1185,21 +1185,21 @@ test('routing parity: extra segments and mismatched methods do not cross-route',
 // Conversation and Profile thinkingLevel / model reference validation
 // ---------------------------------------------------------------------------
 
-test('conversation HTTP accepts valid thinkingLevel and clear override, rejects unknown values/types', { timeout: 60_000 }, () => {
+test('conversation HTTP accepts valid thinkingLevel and clear override, rejects unknown values/types', () => {
   for (const thinkingLevel of ['', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
     assert.deepEqual(parseConversationPatch({ thinkingLevel }), { thinkingLevel })
   }
   for (const thinkingLevel of [null, 1, 'highest']) assert.throws(() => parseConversationPatch({ thinkingLevel }))
 })
 
-test('model IDs may contain slashes; HTTP init/patch/Profile save preserve full references', { timeout: 60_000 }, () => {
+test('model IDs may contain slashes; HTTP init/patch/Profile save preserve full references', () => {
   const model = 'gateway/group/smart'
   assert.equal(parseConversationInit({ model }).model, model)
   assert.equal(parseConversationPatch({ model }).model, model)
   assert.equal(parseProfileBody({ id: 'worker', model }, { requireId: true }).model, model)
 })
 
-test('Profile HTTP saves thinkingLevel; empty string clears it back to global default', { timeout: 60_000 }, () => {
+test('Profile HTTP saves thinkingLevel; empty string clears it back to global default', () => {
   assert.equal(parseProfileBody({ id: 'worker', thinkingLevel: 'high' }, { requireId: true }).thinkingLevel, 'high')
   assert.equal(parseProfileBody({ id: 'worker', thinkingLevel: '' }, { requireId: true }).thinkingLevel, undefined)
   for (const thinkingLevel of [null, 1, 'highest']) {
@@ -1207,7 +1207,7 @@ test('Profile HTTP saves thinkingLevel; empty string clears it back to global de
   }
 })
 
-test('Profile HTTP accepts boolean restrictToCwd; non-boolean rejects', { timeout: 60_000 }, () => {
+test('Profile HTTP accepts boolean restrictToCwd; non-boolean rejects', () => {
   assert.equal(parseProfileBody({ id: 'worker', restrictToCwd: true }, { requireId: true }).restrictToCwd, true)
   assert.equal(parseProfileBody({ id: 'worker', restrictToCwd: false }, { requireId: true }).restrictToCwd, false)
   assert.equal(parseProfileBody({ id: 'worker' }, { requireId: true }).restrictToCwd, undefined)
@@ -1216,7 +1216,7 @@ test('Profile HTTP accepts boolean restrictToCwd; non-boolean rejects', { timeou
   }
 })
 
-test('conversations/asks router parity: strict ?wait=1, bodySchema separation, non-empty PATCH, 405 vs 404, and 501 optional ports', { timeout: 60_000 }, async () => {
+test('conversations/asks router parity: strict ?wait=1, bodySchema separation, non-empty PATCH, 405 vs 404, and 501 optional ports', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
 
@@ -1257,12 +1257,12 @@ test('conversations/asks router parity: strict ?wait=1, bodySchema separation, n
   assert.equal(promote501.code, 'not_implemented')
 })
 
-test('profiles PUT validates matching/optional body.id while rejecting mismatched body.id or unknown profileId', { timeout: 60_000 }, async (t) => {
+test('profiles PUT validates matching/optional body.id while rejecting mismatched body.id or unknown profileId', async (t) => {
   const kernel = makeKernel()
   // The guarded PUT semantics (body.id must match the path, existence required) live in the platform
   // `ProfileCatalogPort` implementation, so route the fake target at the real store.
   const dir = await makeTempDir('helmx-profile-put-')
-  t.after(() => cleanupDir(dir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dir))
   const store = new ProfileService(dir)
   await store.save({ id: 'worker', name: 'Initial' })
   ;(kernel as { profiles: unknown }).profiles = store
@@ -1284,7 +1284,7 @@ test('profiles PUT validates matching/optional body.id while rejecting mismatche
 // Plugins & Skills CoreOperationRouter parity (501/400/static-before-param)
 // ---------------------------------------------------------------------------
 
-test('plugins & skills router parity: unwired 501 not_supported, static routes, doc query, and skills query validation', { timeout: 60_000 }, async () => {
+test('plugins & skills router parity: unwired 501 not_supported, static routes, doc query, and skills query validation', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
 

@@ -9,7 +9,7 @@
  * - mutating caller arrays/specs after registration does not pollute validated registry state (defensive copies).
  * runner: tsx --test; explicit timeout: 60_000 per test to guard against deadlocks.
  */
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { HelmxError, type ConversationSummary, type PluginActionSpec, type PluginToolSpec } from '@helmx/protocol';
 import {
@@ -69,7 +69,7 @@ function expectHelmxError(code: string, field: string): (err: unknown) => boolea
   };
 }
 
-test('malformed prompt metadata rejects explicitly at registration boundary for both actions and tools', { timeout: 60_000 }, () => {
+test('malformed prompt metadata rejects explicitly at registration boundary for both actions and tools', () => {
   const cap = new CapabilityRegistry();
 
   // action: whitespace-only / non-string snippet; empty / non-array / whitespace-element / non-string / sparse guidelines
@@ -129,7 +129,7 @@ test('malformed prompt metadata rejects explicitly at registration boundary for 
   assert.deepEqual(cap.getToolNames('p'), ['toolX']);
 });
 
-test('ActionManifest preserves prompt fields faithfully and omits undeclared keys', { timeout: 60_000 }, () => {
+test('ActionManifest preserves prompt fields faithfully and omits undeclared keys', () => {
   const cap = new CapabilityRegistry();
   cap.registerAction(
     'p',
@@ -152,7 +152,7 @@ test('ActionManifest preserves prompt fields faithfully and omits undeclared key
   assert.equal('promptGuidelines' in bare, false);
 });
 
-test('exposeAsTool derived tool carries prompt metadata and disappears completely when excluded by scope', { timeout: 60_000 }, () => {
+test('exposeAsTool derived tool carries prompt metadata and disappears completely when excluded by scope', () => {
   const cap = new CapabilityRegistry();
   cap.registerAction(
     'p',
@@ -185,7 +185,7 @@ test('exposeAsTool derived tool carries prompt metadata and disappears completel
   assert.equal(other.some((t) => t.name === 'toolX'), true);
 });
 
-test('mutating caller promptGuidelines/spec after registration does not pollute registered state', { timeout: 60_000 }, () => {
+test('mutating caller promptGuidelines/spec after registration does not pollute registered state', () => {
   const cap = new CapabilityRegistry();
   const guidelines = ['original guideline'];
   cap.registerAction('p', baseAction({ id: 'a', promptGuidelines: guidelines }));
@@ -213,7 +213,7 @@ test('mutating caller promptGuidelines/spec after registration does not pollute 
   assert.deepEqual(again.promptGuidelines, ['original guideline']);
 });
 
-test('exposeToPrompt rejects non-booleans at registration and preserves boolean flag on ActionManifest', { timeout: 60_000 }, () => {
+test('exposeToPrompt rejects non-booleans at registration and preserves boolean flag on ActionManifest', () => {
   const cap = new CapabilityRegistry();
   assert.throws(
     () => cap.registerAction('p', baseAction({ exposeToPrompt: 'false' as unknown as boolean })),
@@ -224,7 +224,7 @@ test('exposeToPrompt rejects non-booleans at registration and preserves boolean 
   assert.equal(hidden?.exposeToPrompt, false);
 });
 
-test('actionCliCommand suppresses ui and internal visibility actions while advertising public actions', { timeout: 60_000 }, () => {
+test('actionCliCommand suppresses ui and internal visibility actions while advertising public actions', () => {
   const cap = new CapabilityRegistry();
   cap.registerAction('builtin:demo', baseAction({ id: 'pub', visibility: 'public' }));
   cap.registerAction('builtin:demo', baseAction({ id: 'ui_act', visibility: 'ui' }));
@@ -236,7 +236,7 @@ test('actionCliCommand suppresses ui and internal visibility actions while adver
   assert.equal(actionCliCommand(byId.get('int_act')!), undefined);
 });
 
-test('actionToolResult supports formatOutput with redaction, validation, and three-channel separation', { timeout: 60_000 }, () => {
+test('actionToolResult supports formatOutput with redaction, validation, and three-channel separation', () => {
   const redact = (text: string) => text.replaceAll('SECRET_TOKEN', '[REDACTED]');
   const outputSchema = {
     type: 'object',

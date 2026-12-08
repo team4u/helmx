@@ -5,7 +5,7 @@
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, TOOL_PRESENTATION_META_MAX_BYTES, type TurnSettledPayload } from '@helmx/protocol'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { actionToolAlias } from '../src/plugins/index.js'
 import { KernelRuntime } from '../src/runtime/index.js'
@@ -16,16 +16,16 @@ import { createEnvFabric } from '@helmx/envfabric'
 
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-runtime-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
-describe('real PluginHost integration', { timeout: 60_000 }, () => {
-  it('plugins ready immediately after open: registers tool/action plugins, hot-loads tools, populates SSE snapshot list', { timeout: 60_000 }, async () => {
+describe('real PluginHost integration', () => {
+  it('plugins ready immediately after open: registers tool/action plugins, hot-loads tools, populates SSE snapshot list', async () => {
     const kernel = await openRuntime(join(root, 'p1'))
     try {
       // plugins getter is non-undefined (PluginHost created during open).
@@ -82,7 +82,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('plugin tool invoked live by model: faux requests resolve tool name and wrap ToolExecutionResult', { timeout: 60_000 }, async () => {
+  it('plugin tool invoked live by model: faux requests resolve tool name and wrap ToolExecutionResult', async () => {
     const kernel = await openRuntime(join(root, 'p2'))
     try {
       await kernel.plugins.register({
@@ -115,7 +115,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('tool presentationMeta end-to-end: separates output/structuredOutput/presentationMeta, fixes exposeAsTool business objects, and guards tool_result hooks in pi-durable persistence', { timeout: 60_000 }, async () => {
+  it('tool presentationMeta end-to-end: separates output/structuredOutput/presentationMeta, fixes exposeAsTool business objects, and guards tool_result hooks in pi-durable persistence', async () => {
     const dir = join(root, 'p2-presentation-meta')
     const kernel = await openRuntime(dir)
     const disposeSecret = kernel.stash.addRedaction('TOP_SECRET_META_TOKEN')
@@ -279,7 +279,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('plugin tool updateConversation + control.handoff: appends visible pi.reset, continues immediately on secondModel without extra submitInput, and updates contextUsage & lastEntryId', { timeout: 60_000 }, async () => {
+  it('plugin tool updateConversation + control.handoff: appends visible pi.reset, continues immediately on secondModel without extra submitInput, and updates contextUsage & lastEntryId', async () => {
     const dir = join(root, 'p2-control-handoff')
     const { models, faux } = makeFauxModels({
       models: [
@@ -473,7 +473,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('turn_settled hook receives exact inputs (asserting id/origin/text item-by-item)', { timeout: 60_000 }, async () => {
+  it('turn_settled hook receives exact inputs (asserting id/origin/text item-by-item)', async () => {
     const dir = join(root, 'p3')
     const kernel = await openRuntime(dir)
     try {
@@ -510,7 +510,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('turn_settled transform producing invalid payload: settlement chain absorbs error without poisoning close()', { timeout: 60_000 }, async () => {
+  it('turn_settled transform producing invalid payload: settlement chain absorbs error without poisoning close()', async () => {
     const kernel = await openRuntime(join(root, 'p-settle-poison'))
     try {
       await kernel.plugins.register({
@@ -536,7 +536,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('followUp input while busy settles in subsequent turn: turn_settled inputs include all queued entries', { timeout: 60_000 }, async () => {
+  it('followUp input while busy settles in subsequent turn: turn_settled inputs include all queued entries', async () => {
     const kernel = await openRuntime(join(root, 'p4'))
     try {
       const settledPayloads: TurnSettledPayload[] = []
@@ -561,7 +561,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('before_turn sections reach real model request via system sections (verified by faux capture)', { timeout: 60_000 }, async () => {
+  it('before_turn sections reach real model request via system sections (verified by faux capture)', async () => {
     const kernel = await openRuntime(join(root, 'p5'))
     try {
       await kernel.plugins.register({
@@ -596,7 +596,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('before_turn messages rewrite that replaces the leading system base content is rejected: the model still receives the untouched host prompt', { timeout: 60_000 }, async () => {
+  it('before_turn messages rewrite that replaces the leading system base content is rejected: the model still receives the untouched host prompt', async () => {
     // Regression: the base-content guard once compared extracted text of the whole message wrapper (always ''),
     // so a plugin could silently overwrite or drop the host base prompt. The rewrite must fail closed: the SDK
     // reports the extension error and keeps the original request, so the tampered prompt never reaches the provider.
@@ -668,7 +668,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('input hook transform takes effect while host-stamped origin and id are immutable (mutations reject with invalid_hook_result)', { timeout: 60_000 }, async () => {
+  it('input hook transform takes effect while host-stamped origin and id are immutable (mutations reject with invalid_hook_result)', async () => {
     const kernel = await openRuntime(join(root, 'p6'))
     try {
       let mode: 'valid' | 'mutate-origin' | 'mutate-id' = 'mutate-origin'
@@ -732,7 +732,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('input hook transform with malformed attachments rejects with invalid_hook_result (never raw TypeError)', { timeout: 60_000 }, async () => {
+  it('input hook transform with malformed attachments rejects with invalid_hook_result (never raw TypeError)', async () => {
     const kernel = await openRuntime(join(root, 'p6-bad-attachments'))
     try {
       let badAttachments: unknown = 'not-an-array'
@@ -766,7 +766,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('plugin config persists split: secrets in credentials.json, non-secrets in config.json', { timeout: 60_000 }, async () => {
+  it('plugin config persists split: secrets in credentials.json, non-secrets in config.json', async () => {
     const dir = join(root, 'p8')
     const kernel = await openRuntime(dir)
     try {
@@ -812,7 +812,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('plugin config persists and validates enum and string[] fields with null reset and mirror isolation', { timeout: 60_000 }, async () => {
+  it('plugin config persists and validates enum and string[] fields with null reset and mirror isolation', async () => {
     const dir = join(root, 'p8-enum-arr')
     const schema = {
       mode: { type: 'string' as const, enum: ['fast', 'balanced', 'accurate'], default: 'balanced' },
@@ -898,7 +898,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('watchdog ownership: spawn auto-marks child conversation helmx; human/unmarked stays human', { timeout: 60_000 }, async () => {
+  it('watchdog ownership: spawn auto-marks child conversation helmx; human/unmarked stays human', async () => {
     const kernel = await openRuntime(join(root, 'p9'))
     try {
       kernel.__faux.setResponses([fauxAssistantMessage('worker done')])
@@ -926,7 +926,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('createConversation default profile unifies on assistant (real directory, never missing file)', { timeout: 60_000 }, async () => {
+  it('createConversation default profile unifies on assistant (real directory, never missing file)', async () => {
     const dir = join(root, 'p10')
     const kernel = await openRuntime(dir)
     try {
@@ -951,7 +951,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('SDK live extension hot-loading: enable/disable updates active tool set immediately', { timeout: 60_000 }, async () => {
+  it('SDK live extension hot-loading: enable/disable updates active tool set immediately', async () => {
     const kernel = await openRuntime(join(root, 'p11'))
     try {
       const definition = {

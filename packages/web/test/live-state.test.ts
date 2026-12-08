@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { isPluginSummaryActive as protocolIsPluginSummaryActive } from '@helmx/protocol/browser'
 import type { ConversationDetail, ConversationLive, ConversationSummary, HelmxSnapshot } from '@helmx/protocol'
 import { applyConversationEntry, applyEventFrame, applyResumedConversationLives, applySnapshot, applyTransientLiveDeltaFrame, applyTransientLiveFrame, clearPendingEntries, emptyLiveState, entryMatchesReference, evictConversationDetails, isPluginSummaryActive, mergeConversationDetail, omitPluginDocLoadErrors, parseResumedConversationLives, reconcilePluginsState, sortNodes, sseClientTimings, SseParser } from '../src/lib/live-state.js'
@@ -16,7 +16,7 @@ import type { NodeInfo } from '@helmx/protocol'
 const conv: ConversationSummary = { id: 1, title: '助理', profileId: 'assistant', cwd: '/tmp', model: '', thinkingLevel: '', status: 'idle', tags: [], stateChangeSeq: 1, completionSeq: 0, unread: false, pinned: true, pendingAskCount: 0, createdAt: 0, updatedAt: 0 }
 const snapshot: HelmxSnapshot = { bootId: 'test-boot', seq: 10, conversations: [conv], pendingAsks: [], plugins: [], ui: [] }
 
-test('SSE 分段 CRLF、多 data 行与注释不能丢帧', { timeout: 60_000 }, () => {
+test('SSE 分段 CRLF、多 data 行与注释不能丢帧', () => {
   const messages: Array<{ event: string; data: string }> = []
   const parser = new SseParser((message) => messages.push(message))
   parser.push(': heartbeat\r')
@@ -26,7 +26,7 @@ test('SSE 分段 CRLF、多 data 行与注释不能丢帧', { timeout: 60_000 },
   assert.deepEqual(messages, [{ event: 'snapshot', data: '{"seq":\n10}' }, { event: 'notification', data: '{"text":"中文"}' }])
 })
 
-test('会话列表排序仅遵循 pinned 与 updatedAt（不按固定 id=1 特判置顶）', { timeout: 60_000 }, () => {
+test('会话列表排序仅遵循 pinned 与 updatedAt（不按固定 id=1 特判置顶）', () => {
   const c1: ConversationSummary = { ...conv, id: 1, pinned: false, updatedAt: 100 }
   const c2: ConversationSummary = { ...conv, id: 2, pinned: false, updatedAt: 300 }
   const c3: ConversationSummary = { ...conv, id: 3, pinned: true, updatedAt: 50 }
@@ -34,7 +34,7 @@ test('会话列表排序仅遵循 pinned 与 updatedAt（不按固定 id=1 特�
   assert.deepEqual(state.conversations.map((item) => item.id), [3, 2, 1])
 })
 
-test('重连快照 SWR 保活存在会话的详情并清理已删会话与过时插件文档，重复帧忽略而缺帧要求重新同步', { timeout: 60_000 }, () => {
+test('重连快照 SWR 保活存在会话的详情并清理已删会话与过时插件文档，重复帧忽略而缺帧要求重新同步', () => {
   const existingDetail: ConversationDetail = {
     ...conv,
     entries: [{ id: '1', kind: 'helmx.input', data: { text: 'hi' } }],
@@ -65,7 +65,7 @@ test('重连快照 SWR 保活存在会话的详情并清理已删会话与过时
   assert.equal(applyEventFrame(next, { seq: 11, event: { type: 'custom', payload: 1 } }).seq, 11)
 })
 
-test('快照 pluginDocs 直投写入 pluginDocs 映射，非法形状显式拒绝', { timeout: 60_000 }, () => {
+test('快照 pluginDocs 直投写入 pluginDocs 映射，非法形状显式拒绝', () => {
   const state = applySnapshot(emptyLiveState(), {
     ...snapshot,
     pluginDocs: [
@@ -84,7 +84,7 @@ test('快照 pluginDocs 直投写入 pluginDocs 映射，非法形状显式拒�
   )
 })
 
-test('HTTP 详情返回时不得覆盖已收到的 SSE 新消息与摘要，历史游标能耗尽', { timeout: 60_000 }, () => {
+test('HTTP 详情返回时不得覆盖已收到的 SSE 新消息与摘要，历史游标能耗尽', () => {
   let state = applySnapshot(emptyLiveState(), snapshot)
   const detail: ConversationDetail = { ...conv, entries: [{ id: '2', kind: 'helmx.input' }], nextCursor: 'older' }
   state = mergeConversationDetail(state, detail)
@@ -98,7 +98,7 @@ test('HTTP 详情返回时不得覆盖已收到的 SSE 新消息与摘要，历�
   assert.equal(state.conversationDetails[1]?.nextCursor, undefined)
 })
 
-test('同一批到达的 ask.upsert/resolved 记录准确，插件停用清除公开文档', { timeout: 60_000 }, () => {
+test('同一批到达的 ask.upsert/resolved 记录准确，插件停用清除公开文档', () => {
   let state = applySnapshot(emptyLiveState(), snapshot)
   const ask = { id: 'a', conversationId: 1, title: '确认', fields: [], status: 'pending', createdAt: 1 } as const
   state = applyEventFrame(state, { seq: 11, event: { type: 'ask.upsert', ask: { ...ask, fields: [] } } })
@@ -110,7 +110,7 @@ test('同一批到达的 ask.upsert/resolved 记录准确，插件停用清除�
   assert.deepEqual(state.pluginDocs, {})
 })
 
-test('SSE 消息先于首次 HTTP 详情返回时，仅在途加载会话暂存并在补齐详情后保留新回复', { timeout: 60_000 }, () => {
+test('SSE 消息先于首次 HTTP 详情返回时，仅在途加载会话暂存并在补齐详情后保留新回复', () => {
   let state = applySnapshot(emptyLiveState(), snapshot)
   state = applyEventFrame(
     state,
@@ -123,7 +123,7 @@ test('SSE 消息先于首次 HTTP 详情返回时，仅在途加载会话暂存�
   assert.deepEqual(state.pendingEntries, {})
 })
 
-test('未加载且不在途拉取的会话收到 conversation.entry 时不写入 pendingEntries 且正常推进 seq', { timeout: 60_000 }, () => {
+test('未加载且不在途拉取的会话收到 conversation.entry 时不写入 pendingEntries 且正常推进 seq', () => {
   const initial = applySnapshot(emptyLiveState(), snapshot)
   const next = applyEventFrame(initial, {
     seq: 11,
@@ -134,7 +134,7 @@ test('未加载且不在途拉取的会话收到 conversation.entry 时不写入
   assert.equal(next.conversationDetails, initial.conversationDetails)
 })
 
-test('列表摘要缺 contextUsage 时，HTTP 详情首读带回的用量补进列表与详情（内核首次填充静默不发 SSE 帧）', { timeout: 60_000 }, () => {
+test('列表摘要缺 contextUsage 时，HTTP 详情首读带回的用量补进列表与详情（内核首次填充静默不发 SSE 帧）', () => {
   let state = applySnapshot(emptyLiveState(), snapshot) // 重启后快照：摘要无 contextUsage
   const usage = { tokens: 25_000, contextWindow: 100_000 }
   state = mergeConversationDetail(state, { ...conv, entries: [], contextUsage: usage })
@@ -143,7 +143,7 @@ test('列表摘要缺 contextUsage 时，HTTP 详情首读带回的用量补进�
   assert.deepEqual(state.conversationDetails[1]?.contextUsage, usage)
 })
 
-test('列表摘要已有 contextUsage 时保留 SSE 权威值，旧 HTTP 详情不得回退', { timeout: 60_000 }, () => {
+test('列表摘要已有 contextUsage 时保留 SSE 权威值，旧 HTTP 详情不得回退', () => {
   const fresh = { tokens: 50_000 }
   let state = applySnapshot(emptyLiveState(), snapshot)
   state = applyEventFrame(state, { seq: 11, event: { type: 'conversation.upsert', conversation: { ...conv, contextUsage: fresh } } })
@@ -152,7 +152,7 @@ test('列表摘要已有 contextUsage 时保留 SSE 权威值，旧 HTTP 详情�
   assert.deepEqual(state.conversationDetails[1]?.contextUsage, fresh)
 })
 
-test('entryMatchesReference 仅按真实时间线 entry.id 精确匹配（不再兼容旧 entry:/input: 前缀）', { timeout: 60_000 }, () => {
+test('entryMatchesReference 仅按真实时间线 entry.id 精确匹配（不再兼容旧 entry:/input: 前缀）', () => {
   assert.equal(entryMatchesReference({ id: '4', kind: 'helmx.input', data: { id: 'submission-1' } }, '4'), true)
   assert.equal(entryMatchesReference({ id: '5', kind: 'pi.assistant' }, '5'), true)
   assert.equal(entryMatchesReference({ id: '4', kind: 'helmx.input', data: { id: 'submission-1' } }, 'input:submission-1'), false)
@@ -160,7 +160,7 @@ test('entryMatchesReference 仅按真实时间线 entry.id 精确匹配（不再
   assert.equal(entryMatchesReference({ id: '4', kind: 'helmx.input', data: { id: 'other' } }, '5'), false)
 })
 
-test('模型菜单按真实 /api/models 契约组成 provider/model，思考档位缺省为 off', { timeout: 60_000 }, () => {
+test('模型菜单按真实 /api/models 契约组成 provider/model，思考档位缺省为 off', () => {
   const catalog = normalizeModelCatalogInfo({ models: [
     { provider: 'gateway', modelId: 'family/model', available: true },
     { provider: 'anthropic', modelId: 'claude', available: false },
@@ -175,7 +175,7 @@ test('模型菜单按真实 /api/models 契约组成 provider/model，思考档�
   assert.equal(normalizeModelCatalogInfo({ models: [] }).models.length, 0)
 })
 
-test('模型目录携带全局默认模型', { timeout: 60_000 }, () => {
+test('模型目录携带全局默认模型', () => {
   const catalog = normalizeModelCatalogInfo({
     models: [],
     thinkingLevels: {},
@@ -188,7 +188,7 @@ test('模型目录携带全局默认模型', { timeout: 60_000 }, () => {
   assert.equal(catalog.defaultCompactionThinkingLevel, 'low')
 })
 
-test('模型目录窗口字段：真实已知正数透传，未知省略，非法值显式拒绝', { timeout: 60_000 }, () => {
+test('模型目录窗口字段：真实已知正数透传，未知省略，非法值显式拒绝', () => {
   // 已知正数窗口：透传到 ModelDescriptor
   const known = normalizeModelCatalogInfo({ models: [
     { provider: 'magpie', modelId: 'glm-4.6', available: true, contextWindow: 200_000 },
@@ -221,7 +221,7 @@ const nodesSnapshot: HelmxSnapshot = {
   nodes: [gpuNode, localNode],
 }
 
-test('快照 nodes 写入 live.nodes，local 恒在首项且其余按 id 稳定排列', { timeout: 60_000 }, () => {
+test('快照 nodes 写入 live.nodes，local 恒在首项且其余按 id 稳定排列', () => {
   assert.equal(emptyLiveState().nodesLoaded, false)
   const state = applySnapshot(emptyLiveState(), nodesSnapshot)
   assert.equal(state.nodesLoaded, true)
@@ -240,7 +240,7 @@ test('快照 nodes 写入 live.nodes，local 恒在首项且其余按 id 稳定�
   assert.deepEqual(sortNodes([bNode, localNode, aNode]).map((n) => n.id), ['local', 'a', 'b'])
 })
 
-test('node.changed 事件：上线 upsert、离线更新、removed 移除', { timeout: 60_000 }, () => {
+test('node.changed 事件：上线 upsert、离线更新、removed 移除', () => {
   let state = applySnapshot(emptyLiveState(), nodesSnapshot)
   // 上线：upsert 并保留 local 首项。
   state = applyEventFrame(state, {
@@ -286,7 +286,7 @@ const queuedLive: ConversationLive = {
   updatedAt: 50,
 }
 
-test('快照 conversationLives 重建 live/queue，旧项清理不残留，后续瞬态增量一致', { timeout: 60_000 }, () => {
+test('快照 conversationLives 重建 live/queue，旧项清理不残留，后续瞬态增量一致', () => {
   // 旧状态带残留 live（会话 2），新快照不含它：重建后清旧不残留。
   const before = { ...emptyLiveState(), conversationLives: { 2: { ...queuedLive, conversationId: 2 } } }
   const restored = applySnapshot(before, { ...snapshot, conversationLives: [queuedLive] })
@@ -303,7 +303,7 @@ test('快照 conversationLives 重建 live/queue，旧项清理不残留，后�
   assert.deepEqual(removed.conversationLives, {})
 })
 
-test('applyTransientLiveFrame 与 resumed live 对账：瞬态更新校验，resumed 帧携带的活跃视图替换旧瞬态', { timeout: 60_000 }, () => {
+test('applyTransientLiveFrame 与 resumed live 对账：瞬态更新校验，resumed 帧携带的活跃视图替换旧瞬态', () => {
   assert.equal(sseClientTimings.idleTimeoutMs, 30_000, 'SSE 默认空闲超时对齐后端 15s keepalive 收敛至 30s')
   const base = applySnapshot(emptyLiveState(), { ...snapshot, conversationLives: [queuedLive] })
   assert.throws(() => applyTransientLiveFrame(base, { live: { conversationId: 'bad' } } as never), /[Ii]nvalid/)
@@ -323,14 +323,14 @@ test('applyTransientLiveFrame 与 resumed live 对账：瞬态更新校验，res
   assert.throws(() => parseResumedConversationLives({ bootId: 'test-boot', seq: 10, headSeq: 10, conversationLives: 'bad' as never }), /[Ii]nvalid/)
 })
 
-test('快照 conversationLives 缺省时回退为空，非法形状显式拒绝', { timeout: 60_000 }, () => {
+test('快照 conversationLives 缺省时回退为空，非法形状显式拒绝', () => {
   const state = applySnapshot(emptyLiveState(), snapshot)
   assert.deepEqual(state.conversationLives, {})
   assert.throws(() => applySnapshot(emptyLiveState(), { ...snapshot, conversationLives: [{ bad: true } as unknown as ConversationLive] }), /[Ii]nvalid/)
   assert.throws(() => applySnapshot(emptyLiveState(), { ...snapshot, conversationLives: 'x' as unknown as ConversationLive[] }), /[Ii]nvalid/)
 })
 
-test('终态交接：live 含 queue -> upsert done 保留 queue-only live，等真实出队帧清理', { timeout: 60_000 }, () => {
+test('终态交接：live 含 queue -> upsert done 保留 queue-only live，等真实出队帧清理', () => {
   // working 帧：流式正文 + 工具 + queued。
   const workingLive: ConversationLive = {
     conversationId: 1,
@@ -358,7 +358,7 @@ test('终态交接：live 含 queue -> upsert done 保留 queue-only live，等�
   assert.equal(state.conversationLives[1]?.queuedInputs, undefined)
 })
 
-test('终态交接：queue 为空时 upsert done 原样删除 live（不让 done 显示旧回复 working）', { timeout: 60_000 }, () => {
+test('终态交接：queue 为空时 upsert done 原样删除 live（不让 done 显示旧回复 working）', () => {
   const doneLive: ConversationLive = { conversationId: 1, text: '已完成的回答', tools: [], updatedAt: 70 }
   let state = applySnapshot(emptyLiveState(), { ...snapshot, conversationLives: [doneLive] })
   state = applyEventFrame(state, { seq: 11, event: { type: 'conversation.upsert', conversation: { ...conv, status: 'done' } } })
@@ -369,7 +369,7 @@ test('终态交接：queue 为空时 upsert done 原样删除 live（不让 done
   assert.equal(state2.conversationLives[1], undefined)
 })
 
-test('working/blocked upsert 不删 live（仅终态清理）', { timeout: 60_000 }, () => {
+test('working/blocked upsert 不删 live（仅终态清理）', () => {
   let state = applySnapshot(emptyLiveState(), { ...snapshot, conversationLives: [queuedLive] })
   state = applyEventFrame(state, { seq: 11, event: { type: 'conversation.upsert', conversation: { ...conv, status: 'working' } } })
   assert.ok(state.conversationLives[1])
@@ -381,7 +381,7 @@ test('working/blocked upsert 不删 live（仅终态清理）', { timeout: 60_00
 // 单条目回填（applyConversationEntry）：SSE 事件与截断全文回填共用语义
 // ---------------------------------------------------------------------------
 
-test('applyConversationEntry 同 id 原位替换保序，不动分页游标', { timeout: 60_000 }, () => {
+test('applyConversationEntry 同 id 原位替换保序，不动分页游标', () => {
   const e1 = { id: '1', kind: 'pi.user' }
   const e2 = { id: '2', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: '预览' }], truncated: true }] }
   const e3 = { id: '3', kind: 'pi.assistant' }
@@ -397,7 +397,7 @@ test('applyConversationEntry 同 id 原位替换保序，不动分页游标', { 
   assert.equal(applyConversationEntry(next, 1, full), next, '幂等：重复回填同一对象不产生新状态')
 })
 
-test('applyConversationEntry 详情未加载时默认忽略；仅显式 bufferIfMissing 时落 pendingEntries 并追尾', { timeout: 60_000 }, () => {
+test('applyConversationEntry 详情未加载时默认忽略；仅显式 bufferIfMissing 时落 pendingEntries 并追尾', () => {
   const state = emptyLiveState()
   const entry = { id: '7', kind: 'pi.assistant' }
   assert.equal(applyConversationEntry(state, 5, entry), state, '默认不写入 pendingEntries')
@@ -407,7 +407,7 @@ test('applyConversationEntry 详情未加载时默认忽略；仅显式 bufferIf
   assert.deepEqual(later.pendingEntries[5]!.map((item) => item.id), ['7', '8'])
 })
 
-test('clearPendingEntries 与 evictConversationDetails 精准清理并保持未命中时原引用', { timeout: 60_000 }, () => {
+test('clearPendingEntries 与 evictConversationDetails 精准清理并保持未命中时原引用', () => {
   let state = emptyLiveState()
   state = applyConversationEntry(state, 5, { id: '1', kind: 'pi.user' }, { bufferIfMissing: true })
   state = applyConversationEntry(state, 6, { id: '2', kind: 'pi.user' }, { bufferIfMissing: true })
@@ -426,7 +426,7 @@ test('clearPendingEntries 与 evictConversationDetails 精准清理并保持未�
   assert.equal(evicted.pendingEntries[6], undefined)
 })
 
-test('conversation.entry 事件复用回填语义：同 id 原位替换而非挪尾', { timeout: 60_000 }, () => {
+test('conversation.entry 事件复用回填语义：同 id 原位替换而非挪尾', () => {
   const e1 = { id: '1', kind: 'pi.user' }
   const e2 = { id: '2', kind: 'pi.assistant' }
   const detail: ConversationDetail = { ...conv, entries: [e1, e2] }
@@ -436,7 +436,7 @@ test('conversation.entry 事件复用回填语义：同 id 原位替换而非挪
   assert.deepEqual(state.conversationDetails[1]!.entries.map((entry) => entry.id), ['1', '2', '3'])
 })
 
-test('回填的全文条目在更早页重合并时保留（current 优先于新页）', { timeout: 60_000 }, () => {
+test('回填的全文条目在更早页重合并时保留（current 优先于新页）', () => {
   const truncated = { id: '2', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: '预览' }], truncated: true }] }
   const full = { id: '2', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: '完整原文' }] }] }
   const first: ConversationDetail = { ...conv, entries: [truncated], nextCursor: 'cur' }
@@ -448,7 +448,7 @@ test('回填的全文条目在更早页重合并时保留（current 优先于新
   assert.equal(merged.conversationDetails[1]!.entries.find((entry) => entry.id === '2'), full, 'current 中的全文回填优先于新页预览')
 })
 
-test('plugin.changed：纯配置更新保留 pluginDocs 与 uiContributions；failed（含 enabled=true）与 disabled 清理两者并拒收 doc 更新', { timeout: 60_000 }, () => {
+test('plugin.changed：纯配置更新保留 pluginDocs 与 uiContributions；failed（含 enabled=true）与 disabled 清理两者并拒收 doc 更新', () => {
   const uiItem = {
     pluginId: 'p1',
     surface: 'plugin.slot' as const,
@@ -534,7 +534,7 @@ test('plugin.changed：纯配置更新保留 pluginDocs 与 uiContributions；fa
   assert.deepEqual(snapState.pluginDocs, { 'p2/other': { keep: 2 } })
 })
 
-test('omitPluginDocLoadErrors 仅按 doc:<pluginId>/ 前缀清理目标插件错误，保留其他插件与非 doc 错误', { timeout: 60_000 }, () => {
+test('omitPluginDocLoadErrors 仅按 doc:<pluginId>/ 前缀清理目标插件错误，保留其他插件与非 doc 错误', () => {
   const initial: Record<string, string> = {
     'doc:p1/status': 'err1',
     'doc:p1/extra': 'err2',
@@ -553,7 +553,7 @@ test('omitPluginDocLoadErrors 仅按 doc:<pluginId>/ 前缀清理目标插件错
   })
 })
 
-test('reconcilePluginsState 按摘要对账 plugins/uiContributions/pluginDocs：config-only 保活，disabled/failed/removed 清理，hash/元数据变更清 doc 保活 UI', { timeout: 60_000 }, () => {
+test('reconcilePluginsState 按摘要对账 plugins/uiContributions/pluginDocs：config-only 保活，disabled/failed/removed 清理，hash/元数据变更清 doc 保活 UI', () => {
   const makeUi = (pluginId: string) => ({
     pluginId,
     surface: 'plugin.slot' as const,
@@ -634,7 +634,7 @@ test('reconcilePluginsState 按摘要对账 plugins/uiContributions/pluginDocs�
   assert.equal(isPluginSummaryActive, protocolIsPluginSummaryActive, 'Web live-state 必须直接复用 @helmx/protocol/browser 共享活跃谓词')
 })
 
-test('applyTransientLiveDeltaFrame 增量合并文本/思考/generation 块并严格校验 baseRev', { timeout: 60_000 }, () => {
+test('applyTransientLiveDeltaFrame 增量合并文本/思考/generation 块并严格校验 baseRev', () => {
   const baseLive: ConversationLive = {
     conversationId: 1,
     text: 'hello',
@@ -703,7 +703,7 @@ test('applyTransientLiveDeltaFrame 增量合并文本/思考/generation 块并�
   )
 })
 
-test('SseParser 支持大分片多 chunk 线性拼接并在超 4 MiB 上限时显式抛错', { timeout: 60_000 }, () => {
+test('SseParser 支持大分片多 chunk 线性拼接并在超 4 MiB 上限时显式抛错', () => {
   const messages: Array<{ event: string; data: string }> = []
   const parser = new SseParser((msg) => messages.push(msg))
   const body = 'x'.repeat(200_000)
@@ -725,7 +725,7 @@ test('SseParser 支持大分片多 chunk 线性拼接并在超 4 MiB 上限时�
   )
 })
 
-test('assetsApi.setModelFilter 通过 normalizeModelCatalogInfo 统一规范化返回目录并拒绝非法响应', { timeout: 60_000 }, async () => {
+test('assetsApi.setModelFilter 通过 normalizeModelCatalogInfo 统一规范化返回目录并拒绝非法响应', async () => {
   const originalFetch = globalThis.fetch
   let mode: 'ok' | 'bad-catalog' | 'bad-envelope' = 'ok'
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -791,7 +791,7 @@ test('assetsApi.setModelFilter 通过 normalizeModelCatalogInfo 统一规范化�
   }
 })
 
-test('modelTiers 目录解析剥离旧编排字段且 submitInput 可透传单轮 model/thinkingLevel', { timeout: 60_000 }, async () => {
+test('modelTiers 目录解析剥离旧编排字段且 submitInput 可透传单轮 model/thinkingLevel', async () => {
   const catalog = normalizeModelCatalogInfo({
     models: [{ provider: 'anthropic', modelId: 'claude-3-7-sonnet', available: true }],
     thinkingLevels: { 'anthropic/claude-3-7-sonnet': ['off', 'high'] },
@@ -842,7 +842,7 @@ test('modelTiers 目录解析剥离旧编排字段且 submitInput 可透传单�
   }
 })
 
-test('runtimeModelOverride 在 applySnapshot / mergeConversationDetail / conversation.upsert 中保真并在结束时清除', { timeout: 60_000 }, () => {
+test('runtimeModelOverride 在 applySnapshot / mergeConversationDetail / conversation.upsert 中保真并在结束时清除', () => {
   const baseDetail: ConversationDetail = {
     ...conv,
     model: 'faux/base',
@@ -900,7 +900,7 @@ test('runtimeModelOverride 在 applySnapshot / mergeConversationDetail / convers
   assert.equal('runtimeModelOverride' in (clearedSnap.conversationDetails[1] ?? {}), false)
 })
 
-test('effectiveModelRef 与 modelTiers 在快照/详情合并/upsert 与目录归一化中保真并去残留', { timeout: 60_000 }, () => {
+test('effectiveModelRef 与 modelTiers 在快照/详情合并/upsert 与目录归一化中保真并去残留', () => {
   const catalog = normalizeModelCatalogInfo({
     models: [{ provider: 'anthropic', modelId: 'claude-3-7-sonnet', available: true }],
     thinkingLevels: { 'anthropic/claude-3-7-sonnet': ['off', 'high'] },
@@ -964,7 +964,7 @@ test('effectiveModelRef 与 modelTiers 在快照/详情合并/upsert 与目录�
   assert.equal('effectiveModelRef' in (upsertedCleared.conversationDetails[1] ?? {}), false)
 })
 
-test('P1-2：mergeConversationDetail 在新页断层/不交叠或 nextCursor 为 undefined 时替换旧条目并采纳新游标', { timeout: 60_000 }, () => {
+test('P1-2：mergeConversationDetail 在新页断层/不交叠或 nextCursor 为 undefined 时替换旧条目并采纳新游标', () => {
   let state = applySnapshot(emptyLiveState(), snapshot)
   state = mergeConversationDetail(state, {
     ...conv,
@@ -1004,7 +1004,7 @@ test('P1-2：mergeConversationDetail 在新页断层/不交叠或 nextCursor 为
   assert.equal(state.conversationDetails[1]?.nextCursor, undefined)
 })
 
-test('P1-3：setStoredToken 单调递增 authTokenEpoch，使迟到旧纪元 401 不会误踢当前登录态', { timeout: 60_000 }, async () => {
+test('P1-3：setStoredToken 单调递增 authTokenEpoch，使迟到旧纪元 401 不会误踢当前登录态', async () => {
   const e0 = getAuthTokenEpoch()
   setStoredToken('tok-a')
   const e1 = getAuthTokenEpoch()

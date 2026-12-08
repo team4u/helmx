@@ -9,7 +9,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, test } from 'node:test'
+import { afterEach, beforeEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -27,7 +27,6 @@ import {
 } from '../src/index.js'
 
 const e = React.createElement
-const TIMEOUT = { timeout: 60_000 } as const
 
 let container: HTMLDivElement | null = null
 let root: Root | null = null
@@ -35,7 +34,7 @@ let root: Root | null = null
 beforeEach(() => {
   ensureHappyDom()
   resetHappyDom()
-}, TIMEOUT)
+})
 
 afterEach(() => {
   if (root) {
@@ -47,7 +46,7 @@ afterEach(() => {
   container?.remove()
   container = null
   resetHappyDom()
-}, TIMEOUT)
+})
 
 function mount(node: React.ReactElement): HTMLDivElement {
   container = document.createElement('div')
@@ -59,7 +58,7 @@ function mount(node: React.ReactElement): HTMLDivElement {
   return container
 }
 
-test('MasterDetail renders landmarks, mobilePane state, and numeric/string masterWidth CSS variable', TIMEOUT, () => {
+test('MasterDetail renders landmarks, mobilePane state, and numeric/string masterWidth CSS variable', () => {
   const html = renderToString(
     e(MasterDetail, {
       className: 'chg-split-stage',
@@ -90,7 +89,7 @@ test('MasterDetail renders landmarks, mobilePane state, and numeric/string maste
   assert.match(strHtml, /--helmx-master-width:24rem/)
 })
 
-test('ScreenSection supports static rule/leading/count and uncontrolled + controlled collapsible toggling', TIMEOUT, () => {
+test('ScreenSection supports static rule/leading/count and uncontrolled + controlled collapsible toggling', () => {
   const staticHtml = renderToString(
     e(
       ScreenSection,
@@ -176,7 +175,7 @@ test('ScreenSection supports static rule/leading/count and uncontrolled + contro
   assert.ok(host.querySelector('.controlled-body') !== null)
 })
 
-test('BatchBar renders count attribute, localized default close label, exitDisabled, and actions/children', TIMEOUT, () => {
+test('BatchBar renders count attribute, localized default close label, exitDisabled, and actions/children', () => {
   let exitCalls = 0
   const host = mount(
     e(
@@ -234,7 +233,7 @@ test('BatchBar renders count attribute, localized default close label, exitDisab
   assert.equal(host.querySelector('.batch-bar-actions .fallback-action')?.textContent, 'Archive')
 })
 
-test('PopoverHeader and PopoverItem render structured slots, divider, and Popover namespace', TIMEOUT, () => {
+test('PopoverHeader and PopoverItem render structured slots, divider, and Popover namespace', () => {
   assert.ok(Popover.Header === PopoverHeader)
   assert.ok(Popover.Item === PopoverItem)
 
@@ -276,7 +275,7 @@ test('PopoverHeader and PopoverItem render structured slots, divider, and Popove
   assert.match(html, /class="popover-item-trailing"><span class="check">OK</)
 })
 
-test('useListKeyboardNav handles wrapping, clamping, Home/End, Enter, IME, shrinking count, disabled reset, and scrollIntoView', TIMEOUT, () => {
+test('useListKeyboardNav handles wrapping, clamping, Home/End, Enter, IME, shrinking count, disabled reset, and scrollIntoView', () => {
   const scrollCalls: Array<ScrollIntoViewOptions | boolean | undefined> = []
   const origScrollIntoView = window.HTMLElement.prototype.scrollIntoView
   window.HTMLElement.prototype.scrollIntoView = function (arg?: ScrollIntoViewOptions | boolean) {

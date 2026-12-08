@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import { pluginDataDirName } from '@helmx/kernel'
 import { scanExternalPlugins } from '@helmx/plugin-build'
 import {
@@ -61,7 +61,7 @@ let sharedDataDir = ''
 let outsideDir = ''
 let sharedApp: HubTestApp
 
-before(async () => {
+beforeAll(async () => {
   sharedDataDir = await makeTempDir('helmx-ext-loader-')
   outsideDir = await makeTempDir('helmx-ext-outside-')
   const pluginsDir = join(sharedDataDir, 'installed-plugins')
@@ -227,15 +227,15 @@ before(async () => {
   })
 
   sharedApp = (await createHubTestApp({ dataDir: sharedDataDir, cwd: sharedDataDir })).app
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await sharedApp?.close().catch(() => {})
   await cleanupDir(sharedDataDir)
   await cleanupDir(outsideDir)
-}, { timeout: 60_000 })
+})
 
-test('自动发现与全链路启用：installed-plugins 代码根与 plugins 运行数据物理分离，显式 plugin.json / package.json#helmx 生效', { timeout: 60_000 }, async () => {
+test('自动发现与全链路启用：installed-plugins 代码根与 plugins 运行数据物理分离，显式 plugin.json / package.json#helmx 生效', async () => {
   const list = sharedApp.kernel.plugins.list()
   const ids = list.map((p) => p.id)
 
@@ -279,7 +279,7 @@ test('自动发现与全链路启用：installed-plugins 代码根与 plugins �
   assert.ok(subClient.exports.includes('MainScreen'))
 })
 
-test('故障隔离与边界拒绝：无 manifest 零执行 / 坏 manifest / 冒充 builtin: / 冒号 ID / 路径穿越 / symlink 逃逸与环 / 非法导出均降级为 failed', { timeout: 60_000 }, () => {
+test('故障隔离与边界拒绝：无 manifest 零执行 / 坏 manifest / 冒充 builtin: / 冒号 ID / 路径穿越 / symlink 逃逸与环 / 非法导出均降级为 failed', () => {
   const byId = new Map(sharedApp.kernel.plugins.list().map((p) => [p.id, p]))
   const expectFailed = (id: string, code: string, pattern?: RegExp) => {
     const item = byId.get(id)
@@ -315,7 +315,7 @@ test('故障隔离与边界拒绝：无 manifest 零执行 / 坏 manifest / 冒�
   expectFailed('no-setup', 'invalid_plugin_definition')
 })
 
-test('scanExternalPlugins 直调：返回新注册 ID 列表，缺失 installed-plugins 目录返回空数组', { timeout: 60_000 }, async (t) => {
+test('scanExternalPlugins 直调：返回新注册 ID 列表，缺失 installed-plugins 目录返回空数组', async (t) => {
   const dirPath = join(sharedDataDir, 'installed-plugins', 'direct-loader')
   mkdirSync(dirPath, { recursive: true })
   writeFileSync(join(dirPath, 'plugin.json'), JSON.stringify({ id: 'direct-loader', main: 'index.mjs' }))
@@ -343,7 +343,7 @@ test('scanExternalPlugins 直调：返回新注册 ID 列表，缺失 installed-
   assert.deepEqual(await scanExternalPlugins({ dataDir: emptyRoot, host: sharedApp.kernel.plugins }), [])
 })
 
-test('pluginEnabled 跨重启恢复：持久化 true 自动启用，持久化 false 保持停用', { timeout: 60_000 }, async (t) => {
+test('pluginEnabled 跨重启恢复：持久化 true 自动启用，持久化 false 保持停用', async (t) => {
   const dataDir = join(useTempDir(t, 'helmx-ext-restart-'), 'hub')
   writeManifestPlugin(join(dataDir, 'installed-plugins'), 'stay-on')
   writeManifestPlugin(join(dataDir, 'installed-plugins'), 'stay-off')

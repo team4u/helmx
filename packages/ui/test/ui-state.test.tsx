@@ -4,7 +4,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
@@ -91,13 +91,13 @@ async function waitMs(ms: number): Promise<void> {
 
 afterEach(() => {
   resetHappyDom()
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // 1. UiStateStore tiers, envelope storage (zero __index__), multi-tab hybrid
 // ---------------------------------------------------------------------------
 
-test('UiStateStore: supports session, local, and hybrid tiers with multi-tab isolation + localStorage fallback and zero __index__ key', { timeout: 60_000 }, () => {
+test('UiStateStore: supports session, local, and hybrid tiers with multi-tab isolation + localStorage fallback and zero __index__ key', () => {
   const sessionA = createMockStorage({ withEnumeration: true })
   const sessionB = createMockStorage({ withEnumeration: true })
   const sessionC = createMockStorage({ withEnumeration: true })
@@ -179,7 +179,7 @@ test('UiStateStore: supports session, local, and hybrid tiers with multi-tab iso
 // 2. Object.is idempotency short-circuit & tier coverage tracking
 // ---------------------------------------------------------------------------
 
-test('UiStateStore: set() short-circuits on Object.is when tier is already covered, while upgrading tiers and retrying failures', { timeout: 60_000 }, async () => {
+test('UiStateStore: set() short-circuits on Object.is when tier is already covered, while upgrading tiers and retrying failures', async () => {
   const session = createMockStorage()
   const local = createMockStorage()
   const store = new UiStateStore({
@@ -307,7 +307,7 @@ test('UiStateStore: set() short-circuits on Object.is when tier is already cover
 // 3. Corrupt JSON, malformed envelopes, parse/serialize & throwing storages
 // ---------------------------------------------------------------------------
 
-test('UiStateStore: guards corrupt JSON, malformed envelopes, parse rejection/throw, custom serialize, and throwing storages', { timeout: 60_000 }, () => {
+test('UiStateStore: guards corrupt JSON, malformed envelopes, parse rejection/throw, custom serialize, and throwing storages', () => {
   const session = createMockStorage()
   const local = createMockStorage()
   session.setItem(`${UI_STATE_STORAGE_PREFIX}host:corrupt`, '{not-json')
@@ -405,7 +405,7 @@ test('UiStateStore: guards corrupt JSON, malformed envelopes, parse rejection/th
 // 4. Debounce, anti-zombie clear(), flushAll(), pagehide & visibilitychange
 // ---------------------------------------------------------------------------
 
-test('UiStateStore: debounced writes coalesce, synchronous clear() prevents zombie writes, and flushAll/unload flush immediately', { timeout: 60_000 }, async () => {
+test('UiStateStore: debounced writes coalesce, synchronous clear() prevents zombie writes, and flushAll/unload flush immediately', async () => {
   const local = createMockStorage()
   const store = new UiStateStore({
     sessionStorage: null,
@@ -484,7 +484,7 @@ test('UiStateStore: debounced writes coalesce, synchronous clear() prevents zomb
 // 5. 32 KiB UTF-8 byte cap, maxScopes LRU eviction, evictScope / evictOwner / clearAll
 // ---------------------------------------------------------------------------
 
-test('UiStateStore: enforces 32 KiB UTF-8 byte cap on final envelope (keeps in memory, cancels pending write, deletes stale storage)', { timeout: 60_000 }, async () => {
+test('UiStateStore: enforces 32 KiB UTF-8 byte cap on final envelope (keeps in memory, cancels pending write, deletes stale storage)', async () => {
   const local = createMockStorage()
   const store = new UiStateStore({
     sessionStorage: null,
@@ -535,7 +535,7 @@ test('UiStateStore: enforces 32 KiB UTF-8 byte cap on final envelope (keeps in m
   assert.equal(store.get(cjkAddr, '', { tier: 'local' }), `${cjkVal}字`)
 })
 
-test('UiStateStore: maxScopes LRU eviction sorts by monotonic envelope timestamp across reloads and on minimal storage', { timeout: 60_000 }, () => {
+test('UiStateStore: maxScopes LRU eviction sorts by monotonic envelope timestamp across reloads and on minimal storage', () => {
   assert.equal(DEFAULT_UI_STATE_MAX_SCOPES, 30)
 
   // A. Standard enumerable storage (survives reloads via .key(i) + envelope `t`)
@@ -604,7 +604,7 @@ test('UiStateStore: maxScopes LRU eviction sorts by monotonic envelope timestamp
   }
 })
 
-test('UiStateStore: evictScope, evictOwner, and clearAll purge across owners/tiers on both minimal and enumerable storages', { timeout: 60_000 }, async () => {
+test('UiStateStore: evictScope, evictOwner, and clearAll purge across owners/tiers on both minimal and enumerable storages', async () => {
   // Minimal storage without .key()
   const minSession = createMockStorage({ withEnumeration: false })
   const minLocal = createMockStorage({ withEnumeration: false })
@@ -699,7 +699,7 @@ test('UiStateStore: evictScope, evictOwner, and clearAll purge across owners/tie
 // 6. React <UiStateProvider>, <UiStateScope lockOwner>, and usePersistedState
 // ---------------------------------------------------------------------------
 
-test('UiStateScope lockOwner enforces one-way plugin sandbox and UiScope fallback derives plugin owner', { timeout: 60_000 }, async () => {
+test('UiStateScope lockOwner enforces one-way plugin sandbox and UiScope fallback derives plugin owner', async () => {
   const local = createMockStorage()
   const store = new UiStateStore({
     sessionStorage: null,
@@ -783,7 +783,7 @@ test('UiStateScope lockOwner enforces one-way plugin sandbox and UiScope fallbac
   }
 })
 
-test('usePersistedState: multi-component sync, functional updater batching, scopeKey switch, clear, provider-less fallback, and SSR', { timeout: 60_000 }, async () => {
+test('usePersistedState: multi-component sync, functional updater batching, scopeKey switch, clear, provider-less fallback, and SSR', async () => {
   const local = createMockStorage()
   const store = new UiStateStore({
     sessionStorage: null,
@@ -945,7 +945,7 @@ test('usePersistedState: multi-component sync, functional updater batching, scop
 // 7. <ScreenSection collapsible persistKey="..."> & UI_SHARED_EXPORTS contract
 // ---------------------------------------------------------------------------
 
-test('ScreenSection collapsible persists open state with persistKey/persistTier, isolates unpersisted sections, and ignores corrupt values', { timeout: 60_000 }, async () => {
+test('ScreenSection collapsible persists open state with persistKey/persistTier, isolates unpersisted sections, and ignores corrupt values', async () => {
   const session = createMockStorage()
   const local = createMockStorage()
   const store = new UiStateStore({
@@ -1142,7 +1142,7 @@ test('ScreenSection collapsible persists open state with persistKey/persistTier,
   }
 })
 
-test('UI_SHARED_EXPORTS registers plugin-facing persistence symbols and keeps store/provider/context host-only', { timeout: 60_000 }, () => {
+test('UI_SHARED_EXPORTS registers plugin-facing persistence symbols and keeps store/provider/context host-only', () => {
   const shared = UI_SHARED_EXPORTS as readonly string[]
   assert.ok(shared.includes('usePersistedState'), 'UI_SHARED_EXPORTS must include usePersistedState')
   assert.ok(shared.includes('UiStateScope'), 'UI_SHARED_EXPORTS must include UiStateScope')

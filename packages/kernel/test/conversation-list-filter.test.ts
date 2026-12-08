@@ -5,19 +5,19 @@
  * 400 `validation_error` naming the enum — and it composes with the low-noise defaults unchanged.
  */
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import { CONVERSATION_STATUSES, HelmxError } from '@helmx/protocol'
 import { normalizeConversationListFilter } from '../src/runtime/guards/index.js'
 
 describe('normalizeConversationListFilter', () => {
-  it('passes every protocol conversation status through as a typed filter', { timeout: 60_000 }, () => {
+  it('passes every protocol conversation status through as a typed filter', () => {
     for (const status of CONVERSATION_STATUSES) {
       assert.deepEqual(normalizeConversationListFilter({ status, all: true }), { status })
     }
     assert.deepEqual(normalizeConversationListFilter({ status: 'idle' }), { status: 'idle', ownedBy: 'human', topLevelOnly: true })
   })
 
-  it('rejects unknown or empty statuses with 400 validation_error naming the enum', { timeout: 60_000 }, () => {
+  it('rejects unknown or empty statuses with 400 validation_error naming the enum', () => {
     for (const bad of ['paused', 'Working', 'idle ', '']) {
       assert.throws(
         () => normalizeConversationListFilter({ status: bad }),
@@ -31,7 +31,7 @@ describe('normalizeConversationListFilter', () => {
     }
   })
 
-  it('preserves clear runtime validation errors for mutually exclusive filter combinations', { timeout: 60_000 }, () => {
+  it('preserves clear runtime validation errors for mutually exclusive filter combinations', () => {
     assert.throws(
       () => normalizeConversationListFilter({ all: true, parentConversationId: 1 }),
       (err: unknown) =>

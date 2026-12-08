@@ -7,7 +7,7 @@
  * `<dataDir>/bin`; a reported failure keeps the fact `undefined` and reaches the EventHub as a `warning`
  * notification — never a fabricated directory, never a kernel-side fallback.
  */
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { access, mkdir } from 'node:fs/promises'
 import { delimiter, join } from 'node:path'
@@ -35,8 +35,8 @@ async function openWithCapturedFabricPorts(
   return { kernel, fabricPorts: () => captured }
 }
 
-describe('CliBinDirectoryPort: Hub-injected installer, kernel keeps only the directory fact', { timeout: 60_000 }, () => {
-  it('runs the injected installer once with kernel host facts; its directory reaches cliBinDir, the fabric cliBinDir port and the local managed PATH', { timeout: 60_000 }, async (t) => {
+describe('CliBinDirectoryPort: Hub-injected installer, kernel keeps only the directory fact', () => {
+  it('runs the injected installer once with kernel host facts; its directory reaches cliBinDir, the fabric cliBinDir port and the local managed PATH', async (t) => {
     const root = await makeTempDir('helmx-cli-bin-port-')
     const dataDir = join(root, 'data')
     // Deliberately not `<dataDir>/bin`: the kernel takes whatever directory the Hub installer returns.
@@ -77,7 +77,7 @@ describe('CliBinDirectoryPort: Hub-injected installer, kernel keeps only the dir
     }
   })
 
-  it('bare kernel without cliBin: no installer runs, no wrapper dir appears, and both consumers report undefined', { timeout: 60_000 }, async (t) => {
+  it('bare kernel without cliBin: no installer runs, no wrapper dir appears, and both consumers report undefined', async (t) => {
     const root = await makeTempDir('helmx-cli-bin-bare-')
     const dataDir = join(root, 'data')
     const { kernel, fabricPorts } = await openWithCapturedFabricPorts({
@@ -103,7 +103,7 @@ describe('CliBinDirectoryPort: Hub-injected installer, kernel keeps only the dir
     }
   })
 
-  it('installer failure: the kernel boots, cliBinDir stays undefined, and onWarning is wired to the EventHub notification channel', { timeout: 60_000 }, async () => {
+  it('installer failure: the kernel boots, cliBinDir stays undefined, and onWarning is wired to the EventHub notification channel', async () => {
     const root = await makeTempDir('helmx-cli-bin-fail-')
     const dataDir = join(root, 'data')
     let host: CliBinDirectoryHost | undefined

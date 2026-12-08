@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test } from 'vitest';
 import { useTempDir } from '@helmx/test-kit/node';
 import { controlEndpoint, createControlServer, HUB_CONTROL_PRODUCT, hubControlRecordPath } from '@helmx/env-io';
 import { readProcessStartTime, type HubPidRecord } from '../../src/launcher/records.js';
@@ -42,13 +42,11 @@ function idleCounts(): Record<string, number> {
 
 const idleIo = () => captureIo().io;
 
-test('a fully bound idle heartbeat passes the gate', {
-  timeout: 60_000,
-  skip: process.platform !== 'linux' ? 'the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)' : false,
-}, async (t) => {
+test('a fully bound idle heartbeat passes the gate', async (t) => {
+  if (process.platform !== 'linux') t.skip('the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)');
   const dir = useTempDir(t, 'helmx-activity-');
   const writer = spawnAlienProcess();
-  t.after(() => cleanupPid(writer));
+  t.onTestFinished(() => cleanupPid(writer));
   const startTime = await readProcessStartTime(writer);
   assert.ok(startTime !== null, 'test requires /proc start times (Linux)');
   await writeActivity(dir, {
@@ -65,13 +63,11 @@ test('a fully bound idle heartbeat passes the gate', {
   assert.deepEqual(gate, { kind: 'idle' });
 });
 
-test('busy counts surface verbatim in the gate verdict', {
-  timeout: 60_000,
-  skip: process.platform !== 'linux' ? 'the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)' : false,
-}, async (t) => {
+test('busy counts surface verbatim in the gate verdict', async (t) => {
+  if (process.platform !== 'linux') t.skip('the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)');
   const dir = useTempDir(t, 'helmx-activity-');
   const writer = spawnAlienProcess();
-  t.after(() => cleanupPid(writer));
+  t.onTestFinished(() => cleanupPid(writer));
   const startTime = await readProcessStartTime(writer);
   assert.ok(startTime !== null);
   await writeActivity(dir, {
@@ -93,15 +89,13 @@ test('busy counts surface verbatim in the gate verdict', {
   );
 });
 
-test('a two-level writer binds through ppid (payload wrapper layout)', {
-  timeout: 60_000,
-  skip: process.platform !== 'linux' ? 'the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)' : false,
-}, async (t) => {
+test('a two-level writer binds through ppid (payload wrapper layout)', async (t) => {
+  if (process.platform !== 'linux') t.skip('the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)');
   const dir = useTempDir(t, 'helmx-activity-');
   const wrapper = spawnAlienProcess();
   const hub = spawnAlienProcess();
-  t.after(() => cleanupPid(wrapper));
-  t.after(() => cleanupPid(hub));
+  t.onTestFinished(() => cleanupPid(wrapper));
+  t.onTestFinished(() => cleanupPid(hub));
   const wrapperStart = await readProcessStartTime(wrapper);
   const hubStart = await readProcessStartTime(hub);
   assert.ok(wrapperStart !== null && hubStart !== null);
@@ -119,15 +113,13 @@ test('a two-level writer binds through ppid (payload wrapper layout)', {
   assert.deepEqual(gate, { kind: 'idle' });
 });
 
-test('every broken link in the chain is unknown, never idle or busy', {
-  timeout: 60_000,
-  skip: process.platform !== 'linux' ? 'the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)' : false,
-}, async (t) => {
+test('every broken link in the chain is unknown, never idle or busy', async (t) => {
+  if (process.platform !== 'linux') t.skip('the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)');
   const dir = useTempDir(t, 'helmx-activity-');
   const writer = spawnAlienProcess();
   const foreign = spawnAlienProcess();
-  t.after(() => cleanupPid(writer));
-  t.after(() => cleanupPid(foreign));
+  t.onTestFinished(() => cleanupPid(writer));
+  t.onTestFinished(() => cleanupPid(foreign));
   const startTime = await readProcessStartTime(writer);
   const foreignStart = await readProcessStartTime(foreign);
   assert.ok(startTime !== null && foreignStart !== null);
@@ -192,7 +184,7 @@ test('every broken link in the chain is unknown, never idle or busy', {
   // Dead writer (two-level topology: the wrapper stays alive, only the heartbeat writer is gone;
   // in the single-level topology writer death is already caught by the wrapper proof above).
   const revived = spawnAlienProcess();
-  t.after(() => cleanupPid(revived));
+  t.onTestFinished(() => cleanupPid(revived));
   const revivedStart = await readProcessStartTime(revived);
   assert.ok(revivedStart !== null);
   const revivedRecord = baseRecord(revived, revivedStart, 3202);
@@ -217,8 +209,7 @@ test('every broken link in the chain is unknown, never idle or busy', {
   assert.ok(noWriterProof.kind === 'unknown' && /no writer start-time proof/.test(noWriterProof.detail));
 });
 
-
-test('a held wrapper can prove the heartbeat launch without /proc', { timeout: 60_000 }, async (t) => {
+test('a held wrapper can prove the heartbeat launch without /proc', async (t) => {
   const dir = useTempDir(t, 'helmx-activity-held-');
   const { io } = captureIo();
   const pid = process.pid;
@@ -235,7 +226,7 @@ test('a held wrapper can prove the heartbeat launch without /proc', { timeout: 6
   assert.equal((await readHubActivityGate(record, dir, io, held)).kind, 'unknown');
 });
 
-test('a detached hub without /proc startTime can verify identity via hub-control.json and still fails closed without it', { timeout: 60_000 }, async (t) => {
+test('a detached hub without /proc startTime can verify identity via hub-control.json and still fails closed without it', async (t) => {
   const dir = useTempDir(t, 'helmx-activity-ctrl-');
   const { io } = captureIo();
   const pid = process.pid;
@@ -260,9 +251,9 @@ test('a detached hub without /proc startTime can verify identity via hub-control
     onStatus: () => ({ pid, state: 'ready', version: '1.0.0' }),
     onStop: async () => {},
   });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server.close();
-  }, { timeout: 60_000 });
+  });
   await server.listening;
   await fsp.writeFile(
     hubControlRecordPath(dir),

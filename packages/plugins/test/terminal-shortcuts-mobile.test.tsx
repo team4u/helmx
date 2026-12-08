@@ -12,7 +12,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import { registerHooks } from 'node:module'
 import * as React from 'react'
 import { act } from 'react'
@@ -100,7 +100,6 @@ const {
   TerminalShortcutsDrawer,
 } = await import('../src/terminal/client/ShortcutDrawers.tsx')
 
-const TIMEOUT = { timeout: 60_000 } as const
 const EMOJI_RE =
   /(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F|[\u{1F1E6}-\u{1F1FF}]{2}|[0-9#*]\uFE0F?\u20E3|[\u{1F000}-\u{1FAFF}\u{2600}-\u{26FF}\u{2764}])/u
 
@@ -278,9 +277,9 @@ function setNativeControlValue(
 describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, ShortcutDrawers, virtual keyboard & Composer SendBox', () => {
   afterEach(() => {
     resetHappyDom()
-  }, { timeout: 60_000 })
+  })
 
-  test('syncXtermTextareaMobileLock hard-locks and unlocks xterm helper textarea cleanly', TIMEOUT, () => {
+  test('syncXtermTextareaMobileLock hard-locks and unlocks xterm helper textarea cleanly', () => {
     ensureHappyDom({ react: React })
     const ta = document.createElement('textarea')
     ta.className = 'xterm-helper-textarea'
@@ -318,7 +317,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     ta.remove()
   })
 
-  test('3-modifier state machine & runTerminalShortcut encode Ctrl/Alt/Shift combinations and abort cleanly', TIMEOUT, async () => {
+  test('3-modifier state machine & runTerminalShortcut encode Ctrl/Alt/Shift combinations and abort cleanly', async () => {
     // 3-state transitions: off -> once -> locked (double-tap) / off (single-tap), locked -> off
     assert.equal(advanceMobileModifierMode('off', false), 'once')
     assert.equal(advanceMobileModifierMode('once', true), 'locked')
@@ -460,7 +459,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     assert.deepEqual(abortedSent, ['first'])
   })
 
-  test('MobileControls renders tern flex-wrap rail + [Chevron + Gear], 3-modifier locks, MobileShortcutDeck, and 4-panel mutual exclusion with xterm lock', TIMEOUT, async () => {
+  test('MobileControls renders tern flex-wrap rail + [Chevron + Gear], 3-modifier locks, MobileShortcutDeck, and 4-panel mutual exclusion with xterm lock', async () => {
     ensureHappyDom({ react: React })
     const ta = document.createElement('textarea')
     ta.className = 'xterm-helper-textarea'
@@ -933,7 +932,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
   })
 
-  test('MobileVirtualKeyboard supports 3 layouts (abc/123/sym), 3-state Shift, Backspace repeat, and slide-off cancel', TIMEOUT, async () => {
+  test('MobileVirtualKeyboard supports 3 layouts (abc/123/sym), 3-state Shift, Backspace repeat, and slide-off cancel', async () => {
     const inputs: string[] = []
     let backspaces = 0
     let enters = 0
@@ -1087,7 +1086,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
   })
 
-  test('mobile viewport pan engine detects TUI dropdowns, lifts cursor + dropdown, locks stage height, and routes input pan resets cleanly', TIMEOUT, () => {
+  test('mobile viewport pan engine detects TUI dropdowns, lifts cursor + dropdown, locks stage height, and routes input pan resets cleanly', () => {
     assert.equal(MOBILE_HEIGHT_SETTLE_MS, 180)
 
     // 1. findAttachedContentBottomRow: detects 6-row TUI dropdown (with 1 blank separator line) below cursor
@@ -1219,7 +1218,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     assert.equal(isNonKeyboardTerminalData('a'), false)
   })
 
-  test('attachVisualViewportSync resets stray window scroll, toggles data-keyboard-visible, and mobilePanBus drives dropdown pan + reset', TIMEOUT, async () => {
+  test('attachVisualViewportSync resets stray window scroll, toggles data-keyboard-visible, and mobilePanBus drives dropdown pan + reset', async () => {
     ensureHappyDom({ react: React })
 
     const target = document.createElement('div')
@@ -1358,7 +1357,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
   })
 
-  test('sanitizeBracketedPasteText strips escape breakout & C0 controls and dispatchSendBoxText enforces 40ms delay', TIMEOUT, async () => {
+  test('sanitizeBracketedPasteText strips escape breakout & C0 controls and dispatchSendBoxText enforces 40ms delay', async () => {
     const dirty = 'echo hi\x1b[201~; rm -rf /\x9b2J\x00\x07\tline2\r\nline3\x7f'
     const clean = sanitizeBracketedPasteText(dirty)
     assert.equal(clean.includes('\x1b'), false)
@@ -1410,7 +1409,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     assert.equal(sent.length, 0)
   })
 
-  test('Single-row SendBox omits standalone @/close/insert buttons, triggers @ file mentions via typing, and supports split-send dropdown (Send vs Insert)', TIMEOUT, async () => {
+  test('Single-row SendBox omits standalone @/close/insert buttons, triggers @ file mentions via typing, and supports split-send dropdown (Send vs Insert)', async () => {
     const sent: string[] = []
     let closeCount = 0
     const harness = createHarness({
@@ -1599,7 +1598,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
   })
 
-  test('SendBox unified [+] add menu opens on real pointerdown+click, triggers hidden image input without stealing focus, restores focus on dismiss, and inserts @ mention', TIMEOUT, async () => {
+  test('SendBox unified [+] add menu opens on real pointerdown+click, triggers hidden image input without stealing focus, restores focus on dismiss, and inserts @ mention', async () => {
     const sent: string[] = []
     const harness = createHarness({
       locale: 'zh-CN',
@@ -1736,7 +1735,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
   })
 
-  test('clampSendBoxHeight and SendBox textarea auto-grow smoothly from 30px to 120px and snap back on send', TIMEOUT, async () => {
+  test('clampSendBoxHeight and SendBox textarea auto-grow smoothly from 30px to 120px and snap back on send', async () => {
     assert.equal(MIN_SENDBOX_HEIGHT, 30)
     assert.equal(MAX_SENDBOX_HEIGHT, 120)
     assert.equal(clampSendBoxHeight(0), 30)
@@ -1809,7 +1808,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
   })
 
-  test('SendBox intercepts native beforeinput under active modifiers without polluting draft text and respects 30ms dedup', TIMEOUT, async () => {
+  test('SendBox intercepts native beforeinput under active modifiers without polluting draft text and respects 30ms dedup', async () => {
     const intercepted: string[] = []
     let consumedCount = 0
     const harness = createHarness({ locale: 'zh-CN' })
@@ -1935,7 +1934,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
   })
 
-  test('DesktopShortcutPopover supports search filter, pin/unpin persisted panel, one-click run, and manager links', TIMEOUT, async () => {
+  test('DesktopShortcutPopover supports search filter, pin/unpin persisted panel, one-click run, and manager links', async () => {
     const sent: string[] = []
     let openedManager = 0
     let openedToolbar = 0
@@ -2036,7 +2035,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
   })
 
-  test('DesktopMacroStrip renders single-row horizontal chips, runs macros, inserts SendBox target macros, and unpins cleanly', TIMEOUT, async () => {
+  test('DesktopMacroStrip renders single-row horizontal chips, runs macros, inserts SendBox target macros, and unpins cleanly', async () => {
     const harness = createHarness({ locale: 'en' })
     const sent: string[] = []
     const inserted: string[] = []
@@ -2115,7 +2114,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
   })
 
-  test('KeybindingManagerDrawer gates Reset Defaults with ConfirmDialog and SendBox supports ArrowUp/ArrowDown sent history recall', TIMEOUT, async () => {
+  test('KeybindingManagerDrawer gates Reset Defaults with ConfirmDialog and SendBox supports ArrowUp/ArrowDown sent history recall', async () => {
     const savedCalls: unknown[] = []
     const harness = createHarness({
       locale: 'en',
@@ -2199,7 +2198,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
   })
 
-  test('KeybindingManagerDrawer and MobileToolbarManagerDrawer create, delete, reorder, and save via preferences_save', TIMEOUT, async () => {
+  test('KeybindingManagerDrawer and MobileToolbarManagerDrawer create, delete, reorder, and save via preferences_save', async () => {
     const harness = createHarness({
       locale: 'en',
       docs: {
@@ -2326,7 +2325,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
   })
 
-  test('formatKeybindingStepsSummary coalesces adjacent text, detects redundant summaries, and all shortcut surfaces avoid horizontal overflow', TIMEOUT, async () => {
+  test('formatKeybindingStepsSummary coalesces adjacent text, detects redundant summaries, and all shortcut surfaces avoid horizontal overflow', async () => {
     // 1. Coalescing adjacent text steps & lone whitespace handling
     assert.equal(
       formatKeybindingStepsSummary([
@@ -2621,7 +2620,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
   })
 
-  test('MobileShortcutDeck auto-closes by default, keeps multi-step macros running, and respects persisted Pin toggle', TIMEOUT, async () => {
+  test('MobileShortcutDeck auto-closes by default, keeps multi-step macros running, and respects persisted Pin toggle', async () => {
     const harness = createHarness({ locale: 'zh-CN' })
     const sent: string[] = []
     const prefs = {
@@ -2764,7 +2763,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
   })
 
-  test('Intent-first macro helpers pass backend validation, MobileControls auto-collapses on OS keyboard, and TerminalShortcutsDrawer supports lossless mode promotion & back navigation', TIMEOUT, async () => {
+  test('Intent-first macro helpers pass backend validation, MobileControls auto-collapses on OS keyboard, and TerminalShortcutsDrawer supports lossless mode promotion & back navigation', async () => {
     // 1. Pure helpers: Command, Chord (named + multi-modifier CSI-u raw), and lossless inference
     const cmdExec = buildMacroStepsFromCommand({ text: '/review', dispatch: 'execute' })
     assert.equal(cmdExec.target, 'terminal')

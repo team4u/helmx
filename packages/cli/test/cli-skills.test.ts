@@ -9,7 +9,7 @@
  * - Boundary validation: malformed scoped catalog / read responses fail explicitly.
  * - Human vs --json rendering for the scoped catalog (scope line, shadowed ids, nodeUnavailable).
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -34,7 +34,7 @@ const CATALOG_OK = {
   shadowedNodeSkillIds: ['demo'],
 }
 
-test('skills list without scope flags keeps Hub global GET semantics', { timeout: 60_000 }, async (t) => {
+test('skills list without scope flags keeps Hub global GET semantics', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-')
   const hub = await startMockHub(
     {
@@ -51,7 +51,7 @@ test('skills list without scope flags keeps Hub global GET semantics', { timeout
   assert.deepEqual(JSON.parse(r.out), [{ id: 'helmx-cli', name: 'Helmx CLI', references: [] }])
 })
 
-test('skills list --current resolves conversation coordinates and requests scoped catalog explicitly', { timeout: 60_000 }, async (t) => {
+test('skills list --current resolves conversation coordinates and requests scoped catalog explicitly', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-')
   const hub = await startMockHub(
     {
@@ -71,7 +71,7 @@ test('skills list --current resolves conversation coordinates and requests scope
   assert.deepEqual(JSON.parse(r.out), CATALOG_OK)
 })
 
-test('skills list --current defaults a missing conversation nodeId to local', { timeout: 60_000 }, async (t) => {
+test('skills list --current defaults a missing conversation nodeId to local', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-')
   const hub = await startMockHub(
     {
@@ -89,7 +89,7 @@ test('skills list --current defaults a missing conversation nodeId to local', { 
   assert.equal(params.get('cwd'), '/home/me/proj')
 })
 
-test('skills list --current fails explicitly when the conversation has no bound cwd', { timeout: 60_000 }, async (t) => {
+test('skills list --current fails explicitly when the conversation has no bound cwd', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-')
   const hub = await startMockHub(
     {
@@ -104,7 +104,7 @@ test('skills list --current fails explicitly when the conversation has no bound 
   assert.equal(hub.hits.filter((h) => h.path.includes('/api/skills/')).length, 0)
 })
 
-test('skills list --current without HELMX_CONVERSATION_ID fails explicitly', { timeout: 60_000 }, async (t) => {
+test('skills list --current without HELMX_CONVERSATION_ID fails explicitly', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-')
   const hub = await startMockHub({}, { autoRegisterCleanup: t })
   const r = await runCliCaptured(['skills', 'list', '--current', '--json'], makeCliEnv(hub.url, dir))
@@ -113,7 +113,7 @@ test('skills list --current without HELMX_CONVERSATION_ID fails explicitly', { t
   assert.equal(hub.hits.length, 0)
 })
 
-test('skills list --node+--cwd sends explicit query coordinates without conversationId', { timeout: 60_000 }, async (t) => {
+test('skills list --node+--cwd sends explicit query coordinates without conversationId', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-')
   const hub = await startMockHub(
     {
@@ -132,7 +132,7 @@ test('skills list --node+--cwd sends explicit query coordinates without conversa
   assert.equal(params.get('conversationId'), null)
 })
 
-test('skills list --node works standalone without --cwd; --cwd alone without --node fails explicitly', { timeout: 60_000 }, async (t) => {
+test('skills list --node works standalone without --cwd; --cwd alone without --node fails explicitly', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-')
   const catalogNodeOnly = {
     nodeId: 'node-a',
@@ -163,7 +163,7 @@ test('skills list --node works standalone without --cwd; --cwd alone without --n
   assert.equal(hub.hits.length, 2, '--cwd without --node never hits the server')
 })
 
-test('skills read --node works standalone without --cwd', { timeout: 60_000 }, async (t) => {
+test('skills read --node works standalone without --cwd', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-')
   const hub = await startMockHub(
     { 'GET /api/skills/node-shared?nodeId=node-a': () => ({ body: { text: '# node machine manual' } }) },
@@ -179,7 +179,7 @@ test('skills read --node works standalone without --cwd', { timeout: 60_000 }, a
   assert.equal(params.get('cwd'), null)
 })
 
-test('skills list --current conflicts with explicit --node/--cwd', { timeout: 60_000 }, async (t) => {
+test('skills list --current conflicts with explicit --node/--cwd', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-')
   const hub = await startMockHub({}, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '7' })
@@ -188,7 +188,7 @@ test('skills list --current conflicts with explicit --node/--cwd', { timeout: 60
   assert.equal(hub.hits.length, 0)
 })
 
-test('skills list rejects empty --node/--cwd values locally', { timeout: 60_000 }, async (t) => {
+test('skills list rejects empty --node/--cwd values locally', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-')
   const hub = await startMockHub({}, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir)
@@ -197,7 +197,7 @@ test('skills list rejects empty --node/--cwd values locally', { timeout: 60_000 
   assert.equal(hub.hits.length, 0)
 })
 
-test('skills list human output renders scope, shadowed ids, and nodeUnavailable diagnostics', { timeout: 60_000 }, async (t) => {
+test('skills list human output renders scope, shadowed ids, and nodeUnavailable diagnostics', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-')
   const hub = await startMockHub(
     {
@@ -217,7 +217,7 @@ test('skills list human output renders scope, shadowed ids, and nodeUnavailable 
   assert.ok(r.out.includes('node skill library unavailable: node node-a is offline'), r.out)
 })
 
-test('skills list fails explicitly on malformed scoped catalog responses', { timeout: 60_000 }, async (t) => {
+test('skills list fails explicitly on malformed scoped catalog responses', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-')
   const hub = await startMockHub(
     {
@@ -234,7 +234,7 @@ test('skills list fails explicitly on malformed scoped catalog responses', { tim
   assert.equal(parseCliError(r).code, 'invalid_response')
 })
 
-test('skills read --current requests GET /api/skills/:id with resolved coordinates and prints text', { timeout: 60_000 }, async (t) => {
+test('skills read --current requests GET /api/skills/:id with resolved coordinates and prints text', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-')
   const hub = await startMockHub(
     {
@@ -253,7 +253,7 @@ test('skills read --current requests GET /api/skills/:id with resolved coordinat
   assert.equal(params.get('cwd'), '/srv/work')
 })
 
-test('skills read --node+--cwd passes path in query params; --json echoes {text}', { timeout: 60_000 }, async (t) => {
+test('skills read --node+--cwd passes path in query params; --json echoes {text}', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-')
   const hub = await startMockHub(
     {
@@ -277,7 +277,7 @@ test('skills read --node+--cwd passes path in query params; --json echoes {text}
   assert.deepEqual(JSON.parse(r.out), { text: 'runbook content' })
 })
 
-test('skills read scoped fails explicitly on malformed responses', { timeout: 60_000 }, async (t) => {
+test('skills read scoped fails explicitly on malformed responses', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-')
   const hub = await startMockHub(
     {
@@ -292,7 +292,7 @@ test('skills read scoped fails explicitly on malformed responses', { timeout: 60
   assert.equal(parseCliError(r).code, 'invalid_response')
 })
 
-test('skills read stays on GET /api/skills/:id when no scope flags are passed', { timeout: 60_000 }, async (t) => {
+test('skills read stays on GET /api/skills/:id when no scope flags are passed', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-')
   const hub = await startMockHub(
     {
@@ -307,7 +307,7 @@ test('skills read stays on GET /api/skills/:id when no scope flags are passed', 
   assert.equal(hub.hits.filter((h) => h.path.includes('/api/actions/')).length, 0)
 })
 
-test('skills save & delete CLI: sends PUT/DELETE /api/skills/:id, loads local files relative to cwd, and rejects bad flags client-side', { timeout: 60_000 }, async (t) => {
+test('skills save & delete CLI: sends PUT/DELETE /api/skills/:id, loads local files relative to cwd, and rejects bad flags client-side', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-skills-crud-')
   const workDir = useTempDir(t, 'helmx-cli-skills-cwd-')
   await fsp.writeFile(path.join(workDir, 'SKILL.md'), '---\nname: local-skill\ndescription: from file\n---\n# Body\n', 'utf8')
@@ -394,7 +394,7 @@ test('skills save & delete CLI: sends PUT/DELETE /api/skills/:id, loads local fi
   assert.equal(hub.hits.length, hitsBeforeBad)
 })
 
-test('skills kits / kits-record / export-kit CLI: queries kits, records baselines, writes exported UTF-8 files atomically, and enforces client-side guards', { timeout: 60_000 }, async (t) => {
+test('skills kits / kits-record / export-kit CLI: queries kits, records baselines, writes exported UTF-8 files atomically, and enforces client-side guards', async (t) => {
   // The CLI still calls `/api/skills/kits*`; the Hub routes delegate through `core:skills.kits_*`.
   // These HTTP fixtures exercise the CLI contract independently of the plugin implementation.
   const dir = useTempDir(t, 'helmx-cli-kits-')
@@ -548,7 +548,7 @@ test('skills kits / kits-record / export-kit CLI: queries kits, records baseline
   assert.equal(hub.hits.length, hitsBeforeBad)
 })
 
-test('skills kits* commands surface the Hub `plugin_disabled` rejection verbatim while builtin:skill-kits is disabled (no ghost success)', { timeout: 60_000 }, async (t) => {
+test('skills kits* commands surface the Hub `plugin_disabled` rejection verbatim while builtin:skill-kits is disabled (no ghost success)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-kits-off-')
   const workDir = useTempDir(t, 'helmx-cli-kits-off-out-')
   const disabledBody = {

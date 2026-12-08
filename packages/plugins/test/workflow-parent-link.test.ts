@@ -23,7 +23,7 @@ import {
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { createHelmx } from '../../hub/src/app.js'
 import { createMemoryKvStore, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
@@ -40,7 +40,7 @@ const SLOW_SCRIPT =
 const FAST_SCRIPT =
   'export const meta = { name: "fast-link", description: "t" }\nreturn 7'
 
-test('工具链精确关联：parentToolCallId 经受信 context 注入 run，双并行不串扰，重启保留', { timeout: 60_000 }, async () => {
+test('工具链精确关联：parentToolCallId 经受信 context 注入 run，双并行不串扰，重启保留', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'helmx-wf-calllink-'))
   const faux = makeFauxProvider()
   const app = await createHelmx({ buildProvider: createPluginBuildProvider(),
@@ -133,7 +133,7 @@ test('工具链精确关联：parentToolCallId 经受信 context 注入 run，�
   }
 })
 
-test('run() 无受信 context（HTTP/CLI 路径事实）：run 无 parentToolCallId；HTTP body 字段被拒', { timeout: 60_000 }, async () => {
+test('run() 无受信 context（HTTP/CLI 路径事实）：run 无 parentToolCallId；HTTP body 字段被拒', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-wf-nolink-'))
   const database = await openHelmxDatabase(dataDir)
   const store = new HelmxStore(database)
@@ -174,7 +174,7 @@ test('run() 无受信 context（HTTP/CLI 路径事实）：run 无 parentToolCal
   }
 })
 
-test('run 动作 inputSchema 不得注入 parentToolCallId（additionalProperties:false 拒绝未知字段）', { timeout: 60_000 }, async (t) => {
+test('run 动作 inputSchema 不得注入 parentToolCallId（additionalProperties:false 拒绝未知字段）', async (t) => {
   // 编排已剥离为插件动作：run 的 inputSchema 不含 parentToolCallId 且
   // additionalProperties:false——语义冒充在动作边界被拒绝，内部元数据仅
   // 受信工具上下文（PluginToolContext.callId）可注入。

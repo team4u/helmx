@@ -13,7 +13,7 @@
  * - `confirmUpgrade`: candidate identity reconciliation (`attemptId`/`version`/`pid`), idempotency,
  *   immediate commit via heartbeat, and continued commit retries after reconnect.
  */
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -47,7 +47,7 @@ const waitFor = (condition: () => boolean | Promise<boolean>, timeoutMs: number,
 // 1. Env server draining gate and active exec counting (guard entry)
 // ---------------------------------------------------------------------------
 
-test('setDraining(true) rejects new envExec synchronously, false restores it, and in-flight execs finish normally', { timeout: 60_000 }, async () => {
+test('setDraining(true) rejects new envExec synchronously, false restores it, and in-flight execs finish normally', async () => {
   const dir = await tempDir('helmx-node-drain-');
   const ready = deferred<void>();
   const server = createNodeEnvRpcServer({
@@ -85,7 +85,7 @@ test('setDraining(true) rejects new envExec synchronously, false restores it, an
   }
 });
 
-test('guard entry registers synchronously before spawn and subsequent setDraining does not cancel accepted calls', { timeout: 60_000 }, async () => {
+test('guard entry registers synchronously before spawn and subsequent setDraining does not cancel accepted calls', async () => {
   const dir = await tempDir('helmx-node-count-');
   const server = createNodeEnvRpcServer({ defaultCwd: dir });
   try {
@@ -249,7 +249,7 @@ async function waitUntilDraining(rpc: BirpcReturn<NodeEnvRpcFunctions, object>, 
 // 3. Without prepareUpgradeReplacement: checkUpgrade works / upgrade -> not_supported
 // ---------------------------------------------------------------------------
 
-test('without replacement host: checkUpgrade still queries real registry while upgrade returns not_supported', { timeout: 60_000 }, async () => {
+test('without replacement host: checkUpgrade still queries real registry while upgrade returns not_supported', async () => {
   const dir = await tempDir('helmx-node-noprep-');
   const hub = await startHubFixture({ expectedToken: 'up-a:secret-a' });
   const stub = await startManagedDaemon({ hubUrl: hub.url, dataDir: dir, withPrepare: false });
@@ -287,7 +287,7 @@ test('without replacement host: checkUpgrade still queries real registry while u
 // 4. register reports actual running version and upgradeAttemptId
 // ---------------------------------------------------------------------------
 
-test('register reports getNodeVersion() and options.upgradeAttemptId', { timeout: 60_000 }, async () => {
+test('register reports getNodeVersion() and options.upgradeAttemptId', async () => {
   const dir = await tempDir('helmx-node-regver-');
   const hub = await startHubFixture({ expectedToken: 'up-a:secret-a' });
   const stub = await startManagedDaemon({
@@ -310,7 +310,7 @@ test('register reports getNodeVersion() and options.upgradeAttemptId', { timeout
   }
 });
 
-test('source mode daemon: registers installMode=source with source package.json version and rejects upgrade RPC without writing current.json', { timeout: 60_000 }, async () => {
+test('source mode daemon: registers installMode=source with source package.json version and rejects upgrade RPC without writing current.json', async () => {
   const dir = await tempDir('helmx-node-src-rpc-');
   const hub = await startHubFixture({ expectedToken: 'up-a:secret-a' });
   // Pre-seed a historical current.json from an older npm release to ensure source mode ignores it completely.
@@ -374,7 +374,7 @@ test('source mode daemon: registers installMode=source with source package.json 
 // 5. RPC input boundaries and registry allowlist
 // ---------------------------------------------------------------------------
 
-test('RPC input validation rejects non-objects, unknown fields, and bad types as invalid; remote only allows trusted registries', { timeout: 60_000 }, async () => {
+test('RPC input validation rejects non-objects, unknown fields, and bad types as invalid; remote only allows trusted registries', async () => {
   const dir = await tempDir('helmx-node-rpcbound-');
   const hub = await startHubFixture({ expectedToken: 'up-a:secret-a' });
   const stub = await startManagedDaemon({ hubUrl: hub.url, dataDir: dir, withPrepare: true });
@@ -429,16 +429,16 @@ test('RPC input validation rejects non-objects, unknown fields, and bad types as
 // 6. Upgrade success: draining -> commit -> onUpgradeReplaced -> reconnect paused
 // ---------------------------------------------------------------------------
 
-test('upgrade success path: draining gate activates, commits once, invokes host callback, and pauses reconnect', { timeout: 60_000 }, async (t) => {
+test('upgrade success path: draining gate activates, commits once, invokes host callback, and pauses reconnect', async (t) => {
   const dir = await tempDir('helmx-node-upok-');
   const hub = await startHubFixture({ expectedToken: 'up-a:secret-a' });
   let activeHub: HubFixture | undefined = hub;
   const stub = await startManagedDaemon({ hubUrl: hub.url, dataDir: dir, withPrepare: true });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await stub.daemon.close().catch(() => undefined);
     await activeHub?.close().catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   assert.equal(await stub.daemon.waitUntilRegistered(10_000), true);
 
   await seedStagedRelease(dir, '9.9.9');
@@ -479,16 +479,16 @@ test('upgrade success path: draining gate activates, commits once, invokes host 
 // 7. Same-version no-op: restores flags/gate/reconnect
 // ---------------------------------------------------------------------------
 
-test('upgrade same-version no-op (upgraded:false) restores flags/gate and stays reconnectable', { timeout: 60_000 }, async (t) => {
+test('upgrade same-version no-op (upgraded:false) restores flags/gate and stays reconnectable', async (t) => {
   const dir = await tempDir('helmx-node-upnoop-');
   const hub = await startHubFixture({ expectedToken: 'up-a:secret-a' });
   let activeHub: HubFixture | undefined = hub;
   const stub = await startManagedDaemon({ hubUrl: hub.url, dataDir: dir, withPrepare: true });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await stub.daemon.close().catch(() => undefined);
     await activeHub?.close().catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   assert.equal(await stub.daemon.waitUntilRegistered(10_000), true);
 
   // Target == current running version without force: engine immediately returns upgraded:false (no staging/network)
@@ -522,15 +522,15 @@ test('upgrade same-version no-op (upgraded:false) restores flags/gate and stays 
 // 8. Upgrade failure: gate and reconnect recovery
 // ---------------------------------------------------------------------------
 
-test('upgrade failure rolls back, clears gate, restores reconnect, and accepts commands afterward', { timeout: 60_000 }, async (t) => {
+test('upgrade failure rolls back, clears gate, restores reconnect, and accepts commands afterward', async (t) => {
   const dir = await tempDir('helmx-node-upfail-');
   let hub: HubFixture | undefined = await startHubFixture({ expectedToken: 'up-a:secret-a' });
   const stub = await startManagedDaemon({ hubUrl: hub.url, dataDir: dir, withPrepare: true });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await stub.daemon.close().catch(() => undefined);
     await hub?.close().catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   assert.equal(await stub.daemon.waitUntilRegistered(10_000), true);
   const port = hub.port;
 
@@ -568,15 +568,15 @@ test('upgrade failure rolls back, clears gate, restores reconnect, and accepts c
 // 9. Unconfirmed commit: stays draining without rollback while host yields
 // ---------------------------------------------------------------------------
 
-test('UpgradeCommitUnconfirmedError (via cause chain): no rollback, stays draining, host yields', { timeout: 60_000 }, async (t) => {
+test('UpgradeCommitUnconfirmedError (via cause chain): no rollback, stays draining, host yields', async (t) => {
   const dir = await tempDir('helmx-node-upunconf-');
   const hub = await startHubFixture({ expectedToken: 'up-a:secret-a' });
   const stub = await startManagedDaemon({ hubUrl: hub.url, dataDir: dir, withPrepare: true });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await stub.daemon.close().catch(() => undefined);
     await hub.close();
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   assert.equal(await stub.daemon.waitUntilRegistered(10_000), true);
 
   await seedStagedRelease(dir, '7.7.7');
@@ -599,15 +599,15 @@ test('UpgradeCommitUnconfirmedError (via cause chain): no rollback, stays draini
 // 10. Concurrent busy / retryable after invalid input / rejects after close
 // ---------------------------------------------------------------------------
 
-test('concurrent upgrade rejects as busy without sharing result; retryable after invalid input; rejects after close', { timeout: 60_000 }, async (t) => {
+test('concurrent upgrade rejects as busy without sharing result; retryable after invalid input; rejects after close', async (t) => {
   const dir = await tempDir('helmx-node-busy-');
   const hub = await startHubFixture({ expectedToken: 'up-a:secret-a' });
   const stub = await startManagedDaemon({ hubUrl: hub.url, dataDir: dir, withPrepare: true });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await stub.daemon.close().catch(() => undefined);
     await hub.close();
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   assert.equal(await stub.daemon.waitUntilRegistered(10_000), true);
   await seedStagedRelease(dir, '9.9.9');
   await seedStagedRelease(dir, '8.8.8');
@@ -663,7 +663,7 @@ test('concurrent upgrade rejects as busy without sharing result; retryable after
 // 11. pendingActivation candidate: draining on creation, confirmUpgrade identity check & release
 // ---------------------------------------------------------------------------
 
-test('pendingActivation candidate rejects new commands until confirmUpgrade reconciles identity and reports commit', { timeout: 60_000 }, async (t) => {
+test('pendingActivation candidate rejects new commands until confirmUpgrade reconciles identity and reports commit', async (t) => {
   const dir = await tempDir('helmx-node-pending-');
   const hub = await startHubFixture({ expectedToken: 'up-a:secret-a', heartbeatMs: 60 });
   const stub = await startManagedDaemon({
@@ -673,11 +673,11 @@ test('pendingActivation candidate rejects new commands until confirmUpgrade reco
     pendingActivation: true,
     upgradeAttemptId: 'att-pend-1',
   });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await stub.daemon.close().catch(() => undefined);
     await hub.close();
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   assert.equal(await stub.daemon.waitUntilRegistered(10_000), true);
   const rpc = hub.nodeRpc()!;
 
@@ -719,16 +719,16 @@ test('pendingActivation candidate rejects new commands until confirmUpgrade reco
 // 12. Commit survives disconnect/reconnect in memory and continues retrying
 // ---------------------------------------------------------------------------
 
-test('commit survives disconnect in memory and retries in heartbeats on new connection', { timeout: 60_000 }, async (t) => {
+test('commit survives disconnect in memory and retries in heartbeats on new connection', async (t) => {
   const dir = await tempDir('helmx-node-commitretry-');
   let hub: HubFixture | undefined = await startHubFixture({ expectedToken: 'up-a:secret-a', heartbeatMs: 60 });
   const port = hub.port;
   const stub = await startManagedDaemon({ hubUrl: hub.url, dataDir: dir, withPrepare: false });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await stub.daemon.close().catch(() => undefined);
     await hub?.close().catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   assert.equal(await stub.daemon.waitUntilRegistered(10_000), true);
 
   // Non-candidate daemon confirmUpgrade skips identity check (ordinary heartbeat reporting path)
@@ -760,7 +760,7 @@ test('commit survives disconnect in memory and retries in heartbeats on new conn
   hub = undefined;
 });
 
-test('pushHeartbeatSoon coordinates with in-flight heartbeat without overlapping and marks commitAcked once acked', { timeout: 60_000 }, async (t) => {
+test('pushHeartbeatSoon coordinates with in-flight heartbeat without overlapping and marks commitAcked once acked', async (t) => {
   const dir = await tempDir('helmx-node-hbcoord-');
   const heartbeatInputs: NodeHeartbeatInput[] = [];
   let inFlightCount = 0;
@@ -797,12 +797,12 @@ test('pushHeartbeatSoon coordinates with in-flight heartbeat without overlapping
     dataDir: dir,
     installMode: 'release',
   });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     releaseFirstHeartbeat?.();
     await daemon.close().catch(() => undefined);
     await hub.close();
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
 
   assert.equal(await daemon.waitUntilRegistered(10_000), true);
   await firstHeartbeatEntered;
@@ -821,16 +821,16 @@ test('pushHeartbeatSoon coordinates with in-flight heartbeat without overlapping
   assert.equal(commitCount, 1, 'once commit is acknowledged, subsequent periodic heartbeats stop resending upgradeCommit');
 });
 
-test('heartbeat racing with abrupt hub disconnect never leaks an unhandled birpc rejection across reconnect cycles', { timeout: 60_000 }, async (t) => {
+test('heartbeat racing with abrupt hub disconnect never leaks an unhandled birpc rejection across reconnect cycles', async (t) => {
   const dir = await tempDir('helmx-node-hbrace-');
   let hub: HubFixture | undefined = await startHubFixture({ expectedToken: 'up-a:secret-a', heartbeatMs: 15 });
   const port = hub.port;
   const stub = await startManagedDaemon({ hubUrl: hub.url, dataDir: dir, withPrepare: false });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await stub.daemon.close().catch(() => undefined);
     await hub?.close().catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
 
   assert.equal(await stub.daemon.waitUntilRegistered(10_000), true);
   // Hammer disconnect right alongside pushHeartbeatSoon() across several cycles to stress the

@@ -1,4 +1,4 @@
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import React from 'react'
 import { renderToString } from 'react-dom/server'
@@ -19,7 +19,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from '../src/prim
 
 const e = React.createElement
 
-test('Dialog SSR (renderToString): in a pure Node environment DialogPortal degrades to inline automatically and never returns an empty string', { timeout: 60_000 }, () => {
+test('Dialog SSR (renderToString): in a pure Node environment DialogPortal degrades to inline automatically and never returns an empty string', () => {
   assert.equal(typeof window, 'undefined', 'the test initially runs in a pure Node / SSR environment')
 
   const html = renderToString(
@@ -65,7 +65,7 @@ test('Dialog SSR (renderToString): in a pure Node environment DialogPortal degra
   assert.ok(html.includes('Body content'), 'must emit the body content verbatim')
 })
 
-test('Dialog compound properties (Dialog.Portal, Dialog.Content, etc.) behave identically under SSR', { timeout: 60_000 }, () => {
+test('Dialog compound properties (Dialog.Portal, Dialog.Content, etc.) behave identically under SSR', () => {
   const html = renderToString(
     e(
       Dialog,
@@ -94,7 +94,7 @@ test('Dialog compound properties (Dialog.Portal, Dialog.Content, etc.) behave id
   assert.ok(html.includes('Compound description'))
 })
 
-test('Pure-Node SSR (window === undefined): ModalDialog, Kbd, TabsList scrollable, SearchBox surface, and DropdownMenuItem slots render cleanly', { timeout: 60_000 }, () => {
+test('Pure-Node SSR (window === undefined): ModalDialog, Kbd, TabsList scrollable, SearchBox surface, and DropdownMenuItem slots render cleanly', () => {
   assert.equal(typeof window, 'undefined', 'pure Node SSR environment must not define window')
 
   const modalHtml = renderToString(

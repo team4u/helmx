@@ -6,15 +6,13 @@
  * lands on the plugin (in-flight delegation blocks disabling it), and the Plan Mode guard runs exactly once with the
  * caller's true surface. No kernel code special-cases any plugin id.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, type PluginActionContext } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { ActionRegistry } from '../src/plugins/capability-registry/action-registry.js'
 import { PluginHost } from '../src/plugins/plugin-host.js'
 import { createPluginHostBackendFixture, MemoryDocStore, useTempDir } from './helpers.js'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 const ECHO_INPUT = { type: 'object', properties: { value: { type: 'number' } }, required: ['value'], additionalProperties: false }
 const ECHO_OUTPUT = { type: 'object', properties: { value: { type: 'number' }, by: { type: 'string' } }, required: ['value', 'by'] }
@@ -40,7 +38,7 @@ async function rejectsCode(fn: () => unknown | Promise<unknown>, code: string, s
   })
 }
 
-test('delegated core actions: identity stays core, execution is the plugin action, catalog follows the delegate lifecycle', TIMEOUT, async (t) => {
+test('delegated core actions: identity stays core, execution is the plugin action, catalog follows the delegate lifecycle', async (t) => {
   const dataDir = useTempDir(t, 'helmx-core-delegate-')
   const seen: Array<{ input: unknown; context: PluginActionContext }> = []
   const guardCalls: unknown[] = []
@@ -50,9 +48,9 @@ test('delegated core actions: identity stays core, execution is the plugin actio
     host: { ...createPluginHostBackendFixture(), onEvent: () => () => {}, emitEvent: () => {} },
     docs: new MemoryDocStore(),
   })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await host.dispose()
-  }, TIMEOUT)
+  })
 
   await host.register(
     {
@@ -147,7 +145,7 @@ test('delegated core actions: identity stays core, execution is the plugin actio
   assert.deepEqual(await host.invokeAction('core:demo', 'echo', { value: 5 }, {}, { surface: 'http' }), { value: 5, by: 'plugin' })
 })
 
-test('delegated core actions: in-flight delegation is the plugin\'s live task and blocks disabling it; registration rejects core targets', TIMEOUT, async (t) => {
+test('delegated core actions: in-flight delegation is the plugin\'s live task and blocks disabling it; registration rejects core targets', async (t) => {
   const dataDir = useTempDir(t, 'helmx-core-delegate-live-')
   let release!: () => void
   const gate = new Promise<void>((resolve) => {
@@ -159,9 +157,9 @@ test('delegated core actions: in-flight delegation is the plugin\'s live task an
     host: { ...createPluginHostBackendFixture(), onEvent: () => () => {}, emitEvent: () => {} },
     docs: new MemoryDocStore(),
   })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await host.dispose()
-  }, TIMEOUT)
+  })
   await host.register(
     {
       id: 'test:slow',
@@ -200,7 +198,7 @@ test('delegated core actions: in-flight delegation is the plugin\'s live task an
   )
 })
 
-test('ActionRegistry rejects a handler plus a delegate without registering either implementation', TIMEOUT, () => {
+test('ActionRegistry rejects a handler plus a delegate without registering either implementation', () => {
   const registry = new ActionRegistry()
   const spec = coreEchoSpec('echo')
   const delegate = { pluginId: 'test:impl', actionId: 'echo' }

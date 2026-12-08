@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { Profile, SkillSummary } from '@helmx/protocol'
@@ -126,7 +126,7 @@ const mockSkills: SkillSummary[] = [
 // 1. Pure model unit tests
 // ---------------------------------------------------------------------------
 
-test('profile-center-model: isSystemProfile classification rules', { timeout: 60_000 }, () => {
+test('profile-center-model: isSystemProfile classification rules', () => {
   assert.equal(isSystemProfile(mockProfiles[0]), true, 'superagent counts as a system profile')
   assert.equal(isSystemProfile(mockProfiles[1]), true, 'watchdog / isSystem=true counts as a system profile')
   assert.equal(isSystemProfile(mockProfiles[4]), true, 'managedByPlugin counts as a protected system profile')
@@ -135,18 +135,18 @@ test('profile-center-model: isSystemProfile classification rules', { timeout: 60
   assert.equal(isSystemProfile(mockProfiles[3]), false, 'code-reviewer is a custom profile')
 })
 
-test('profile-center-model: base category tabs', { timeout: 60_000 }, () => {
+test('profile-center-model: base category tabs', () => {
   const baseTabs = buildProfileCategoryTabs(enT)
   assert.deepEqual(baseTabs.map((t) => t.key), ['all', 'system', 'custom'])
 })
 
-test('profile-center-model: resolveProfileModel prefers defaultModel and falls back to model', { timeout: 60_000 }, () => {
+test('profile-center-model: resolveProfileModel prefers defaultModel and falls back to model', () => {
   assert.equal(resolveProfileModel({ id: 'a', defaultModel: 'm1', model: 'm2' }), 'm1')
   assert.equal(resolveProfileModel({ id: 'b', model: 'm2' }), 'm2')
   assert.equal(resolveProfileModel({ id: 'c' }), undefined)
 })
 
-test('profile-center-model: formatShortModelName strips multi-segment path prefixes and keeps the last segment', { timeout: 60_000 }, () => {
+test('profile-center-model: formatShortModelName strips multi-segment path prefixes and keeps the last segment', () => {
   assert.equal(
     formatShortModelName('openrouter/accounts/fireworks/models/deepseek-r1-0528'),
     'deepseek-r1-0528',
@@ -159,7 +159,7 @@ test('profile-center-model: formatShortModelName strips multi-segment path prefi
   assert.equal(formatShortModelName(undefined), undefined)
 })
 
-test('profile-center-model: filterProfiles category tab filtering', { timeout: 60_000 }, () => {
+test('profile-center-model: filterProfiles category tab filtering', () => {
   const all = filterProfiles(mockProfiles, { query: '', categoryTab: 'all' })
   assert.equal(all.length, 5)
 
@@ -172,7 +172,7 @@ test('profile-center-model: filterProfiles category tab filtering', { timeout: 6
   assert.deepEqual(custom.map((p) => p.id), ['custom-worker', 'code-reviewer'])
 })
 
-test('profile-center-model: filterProfiles multi-dimension fuzzy search', { timeout: 60_000 }, () => {
+test('profile-center-model: filterProfiles multi-dimension fuzzy search', () => {
   // 1. Match by ID
   const resId = filterProfiles(mockProfiles, { query: 'reviewer', categoryTab: 'all' })
   assert.equal(resId.length, 1)
@@ -213,7 +213,7 @@ test('profile-center-model: filterProfiles multi-dimension fuzzy search', { time
   assert.equal(resCross.length, 0, 'searching a custom profile under the system tab must not match')
 })
 
-test('profile-center-model: buildProfileCategoryCounts', { timeout: 60_000 }, () => {
+test('profile-center-model: buildProfileCategoryCounts', () => {
   const baseCounts = buildProfileCategoryCounts(mockProfiles)
   assert.deepEqual(baseCounts, {
     all: 5,
@@ -222,7 +222,7 @@ test('profile-center-model: buildProfileCategoryCounts', { timeout: 60_000 }, ()
   })
 })
 
-test('profile-center-model: profileIdValid rule validation', { timeout: 60_000 }, () => {
+test('profile-center-model: profileIdValid rule validation', () => {
   assert.equal(profileIdValid('code-reviewer'), true)
   assert.equal(profileIdValid('agent-1'), true)
   assert.equal(profileIdValid(''), false)
@@ -242,7 +242,7 @@ function renderCardElement(
   return e(HostStoreProviders, { value: makeTestStore({ uiContributions }) }, props)
 }
 
-test('ProfileCard: SSR structure, badges, skill pills and zero emoji', { timeout: 60_000 }, () => {
+test('ProfileCard: SSR structure, badges, skill pills and zero emoji', () => {
   // 1. System profile card
   const systemHtml = renderToStaticMarkup(
     renderCardElement(
@@ -288,7 +288,7 @@ test('ProfileCard: SSR structure, badges, skill pills and zero emoji', { timeout
 // 3. ProfileDetailDrawer SSR rendering and form assertions
 // ---------------------------------------------------------------------------
 
-test('ProfileDetailDrawer: edit-existing mode rendering and zero emoji', { timeout: 60_000 }, () => {
+test('ProfileDetailDrawer: edit-existing mode rendering and zero emoji', () => {
   const store = makeTestStore({
     models: mockModels,
     skills: mockSkills,
@@ -324,7 +324,7 @@ test('ProfileDetailDrawer: edit-existing mode rendering and zero emoji', { timeo
   assert.doesNotMatch(html, EMOJI_REGEX, 'edit drawer output must contain no emoji')
 })
 
-test('ProfileDetailDrawer: system profiles are protected from deletion', { timeout: 60_000 }, () => {
+test('ProfileDetailDrawer: system profiles are protected from deletion', () => {
   const store = makeTestStore({ models: mockModels, skills: mockSkills })
 
   const html = renderToStaticMarkup(
@@ -347,7 +347,7 @@ test('ProfileDetailDrawer: system profiles are protected from deletion', { timeo
   assert.doesNotMatch(html, EMOJI_REGEX, 'system profile drawer output must contain no emoji')
 })
 
-test('ProfileDetailDrawer: create-new mode with editable ID rendering', { timeout: 60_000 }, () => {
+test('ProfileDetailDrawer: create-new mode with editable ID rendering', () => {
   const store = makeTestStore({ models: mockModels, skills: mockSkills })
 
   const html = renderToStaticMarkup(
@@ -370,7 +370,7 @@ test('ProfileDetailDrawer: create-new mode with editable ID rendering', { timeou
   assert.doesNotMatch(html, EMOJI_REGEX, 'create-new drawer output must contain no emoji')
 })
 
-test('ProfileDetailDrawer: shared model picker resolves a bound model through its per-model thinking default', { timeout: 60_000 }, async () => {
+test('ProfileDetailDrawer: shared model picker resolves a bound model through its per-model thinking default', async () => {
   const { act } = await import('react')
   const ReactDOMClient = await import('react-dom/client')
   const store = makeTestStore({
@@ -415,7 +415,7 @@ test('ProfileDetailDrawer: shared model picker resolves a bound model through it
   }
 })
 
-test('ProfileDetailDrawer: model binding renders the shared SDK ModelPickerControl (no private thinking row)', { timeout: 60_000 }, () => {
+test('ProfileDetailDrawer: model binding renders the shared SDK ModelPickerControl (no private thinking row)', () => {
   // Explicitly bound to claude-3-7-sonnet (thinkingLevels: off/low/medium/high):
   // the unified shared picker trigger carries the model (and effective level);
   // thinking chips live inside the picker popover, not a separate segmented row.
@@ -463,7 +463,7 @@ test('ProfileDetailDrawer: model binding renders the shared SDK ModelPickerContr
   assert.doesNotMatch(unboundBasicHtml, /segmented-control-btn/)
 })
 
-test('ProfileDetailDrawer: default node binding renders existing values with an unknown-node fallback', { timeout: 60_000 }, () => {
+test('ProfileDetailDrawer: default node binding renders existing values with an unknown-node fallback', () => {
   const mockNodes: NodeInfo[] = [
     { id: 'local', kind: 'local', online: true },
     { id: 'dev-box', kind: 'byom', online: true },
@@ -529,7 +529,7 @@ test('ProfileDetailDrawer: default node binding renders existing values with an 
 // 4. ProfileCenter primary full-screen center SSR rendering tests
 // ---------------------------------------------------------------------------
 
-test('ProfileCenter: top bar, search bar, card grid and zero emoji', { timeout: 60_000 }, () => {
+test('ProfileCenter: top bar, search bar, card grid and zero emoji', () => {
   const store = makeTestStore({
     profiles: mockProfiles,
     models: mockModels,
@@ -568,7 +568,7 @@ test('ProfileCenter: top bar, search bar, card grid and zero emoji', { timeout: 
   assert.doesNotMatch(html, EMOJI_REGEX, 'ProfileCenter output must contain no emoji anywhere')
 })
 
-test('ProfileCenter: empty-state rendering', { timeout: 60_000 }, () => {
+test('ProfileCenter: empty-state rendering', () => {
   const store = makeTestStore({
     profiles: [],
     primaryTarget: { kind: 'profiles' },
@@ -592,7 +592,7 @@ test('ProfileCenter: empty-state rendering', { timeout: 60_000 }, () => {
   assert.doesNotMatch(html, EMOJI_REGEX, 'empty state output must contain no emoji')
 })
 
-test('ProfileCenter: zh-CN locale renders the localized center copy', { timeout: 60_000 }, () => {
+test('ProfileCenter: zh-CN locale renders the localized center copy', () => {
   const store = makeTestStore({
     locale: 'zh-CN',
     profiles: mockProfiles,
@@ -628,7 +628,7 @@ test('ProfileCenter: zh-CN locale renders the localized center copy', { timeout:
   assert.doesNotMatch(html, EMOJI_REGEX, 'zh-CN ProfileCenter output must contain no emoji')
 })
 
-test('ProfileCard: locale switches en -> zh-CN -> en immediately via setLocale', { timeout: 60_000 }, async () => {
+test('ProfileCard: locale switches en -> zh-CN -> en immediately via setLocale', async () => {
   const { act } = await import('react')
   const ReactDOMClient = await import('react-dom/client')
 
@@ -676,7 +676,7 @@ test('ProfileCard: locale switches en -> zh-CN -> en immediately via setLocale',
 // builtin:memory slot injection (the ProfileDetailDrawer host hardcodes no memory business logic)
 // ---------------------------------------------------------------------------
 
-test('ProfileDetailDrawer: renders the builtin:memory injected section through PluginSlot', { timeout: 60_000 }, () => {
+test('ProfileDetailDrawer: renders the builtin:memory injected section through PluginSlot', () => {
   function ProfileMemorySectionProbe(props: { profileId: string; isNew: boolean; disabled: boolean }) {
     return React.createElement(
       'section',
@@ -721,7 +721,7 @@ test('ProfileDetailDrawer: renders the builtin:memory injected section through P
   assert.match(html, /启用长期记忆/, 'slot content actually renders (not the fallback)')
 })
 
-test('ProfileDetailDrawer: no memory section without plugin contributions (host hardcodes nothing)', { timeout: 60_000 }, () => {
+test('ProfileDetailDrawer: no memory section without plugin contributions (host hardcodes nothing)', () => {
   const store = makeTestStore({ models: mockModels, skills: mockSkills })
   const html = renderToStaticMarkup(
     e(
@@ -739,7 +739,7 @@ test('ProfileDetailDrawer: no memory section without plugin contributions (host 
   assert.doesNotMatch(html, /长期记忆/, 'no memory section may appear without plugin contributions')
 })
 
-test('profile-center-model: effective model / global inheritance, node cwd and activity summary', { timeout: 60_000 }, () => {
+test('profile-center-model: effective model / global inheritance, node cwd and activity summary', () => {
   const bound = resolveEffectiveProfileModel(
     { ...mockProfiles[3], thinkingLevel: 'high' },
     { defaultModel: 'openai/gpt-4o', defaultThinkingLevel: 'medium' },
@@ -894,7 +894,7 @@ test('profile-center-model: effective model / global inheritance, node cwd and a
   assert.notEqual(coreAssistantActivity.stateKind, 'plugin-disabled')
 })
 
-test('ProfileCard: inherited model, node and cwd, conversation count, bottom-right conversation action with stopPropagation', { timeout: 60_000 }, async () => {
+test('ProfileCard: inherited model, node and cwd, conversation count, bottom-right conversation action with stopPropagation', async () => {
   const { act } = await import('react')
   const ReactDOMClient = await import('react-dom/client')
   const openedTargets: unknown[] = []
@@ -988,7 +988,7 @@ test('ProfileCard: inherited model, node and cwd, conversation count, bottom-rig
   }
 })
 
-test('ProfileCard: long full-path model shows only the short name plus a level suffix; the full path stays in the title', { timeout: 60_000 }, () => {
+test('ProfileCard: long full-path model shows only the short name plus a level suffix; the full path stays in the title', () => {
   const longPathModel = 'openrouter/accounts/fireworks/models/Qwen3-235B-A22B-Instruct-2507'
   const html = renderToStaticMarkup(
     renderCardElement(
@@ -1021,7 +1021,7 @@ test('ProfileCard: long full-path model shows only the short name plus a level s
   assert.match(unsetHtml, /class="profile-card-pill-label">Follow global default<\/span>/)
 })
 
-test('ProfileDetailDrawer: close button uses .btn-icon-sm and shared ModelPickerControl', { timeout: 60_000 }, () => {
+test('ProfileDetailDrawer: close button uses .btn-icon-sm and shared ModelPickerControl', () => {
   const store = makeTestStore({ models: mockModels, skills: mockSkills })
   const html = renderToStaticMarkup(
     e(
@@ -1044,7 +1044,7 @@ test('ProfileDetailDrawer: close button uses .btn-icon-sm and shared ModelPicker
   assert.match(html, /composer-model-button/, 'the shared ModelPickerControl trigger renders')
 })
 
-test('ProfileDetailDrawer: restrict-to-cwd switch renders with localized label and hint', { timeout: 60_000 }, () => {
+test('ProfileDetailDrawer: restrict-to-cwd switch renders with localized label and hint', () => {
   const store = makeTestStore({ models: mockModels, skills: mockSkills })
   const profile: Profile = {
     id: 'restricted-worker',
@@ -1066,7 +1066,7 @@ test('ProfileDetailDrawer: restrict-to-cwd switch renders with localized label a
   assert.doesNotMatch(html, EMOJI_REGEX)
 })
 
-test('ProfileDetailDrawer: same profile.id SSE refresh keeps edits, and typing during async save is never clobbered', { timeout: 60_000 }, async () => {
+test('ProfileDetailDrawer: same profile.id SSE refresh keeps edits, and typing during async save is never clobbered', async () => {
   const { act } = await import('react')
   const ReactDOMClient = await import('react-dom/client')
   const originalFetch = globalThis.fetch
@@ -1190,7 +1190,7 @@ test('ProfileDetailDrawer: same profile.id SSE refresh keeps edits, and typing d
   }
 })
 
-test('ProfileCenter dual tabs (Profiles | Global templates) and TemplateDetailDrawer SSR render with zero emoji and zero native <select>', { timeout: 60_000 }, async () => {
+test('ProfileCenter dual tabs (Profiles | Global templates) and TemplateDetailDrawer SSR render with zero emoji and zero native <select>', async () => {
   const { TemplateDetailDrawer } = await import('../src/profiles/TemplateDetailDrawer.js')
   const {
     buildTemplateSavePayload,

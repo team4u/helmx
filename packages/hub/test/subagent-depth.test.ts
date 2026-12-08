@@ -38,7 +38,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, describe, test } from 'node:test'
+import { afterAll, beforeAll, describe, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { createHelmx } from '../src/app.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -47,13 +47,13 @@ import { createEnvFabric } from '@helmx/envfabric'
 
 let rootDir: string
 
-before(() => {
+beforeAll(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-subagent-depth-test-'))
-}, { timeout: 60_000 })
+})
 
-after(() => {
+afterAll(() => {
   rmSync(rootDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 /** Reads the persisted private depth KV namespace directly from `state.sqlite` after flushing. */
 function readRegistryRaw(dataDir: string): Record<string, unknown> {
@@ -199,14 +199,14 @@ async function spawnChain(
   return created
 }
 
-describe('workflow & swarm subagent depth contract (default ceiling 1)', { timeout: 60_000 }, () => {
+describe('workflow & swarm subagent depth contract (default ceiling 1)', () => {
   const sharedDir = join(tmpdir(), `helmx-subagent-depth-shared-${process.pid}-${Date.now()}`)
   let sharedFaux: FauxProviderHandle
   let sharedApp: Awaited<ReturnType<typeof createHelmx>>
   const observedToolsByConvId = new Map<number, string[]>()
   const observedSectionsByConvId = new Map<number, Record<string, string>>()
 
-  before(async () => {
+  beforeAll(async () => {
     sharedFaux = makeFauxProvider()
     sharedApp = await createHelmx({
       buildProvider: createPluginBuildProvider(),
@@ -236,12 +236,12 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', { timeo
         }, { priority: -200 })
       },
     })
-  }, { timeout: 60_000 })
+  })
 
-  after(async () => {
+  afterAll(async () => {
     await sharedApp?.close().catch(() => {})
     rmSync(sharedDir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   async function createSharedRoot(title: string): Promise<number> {
     const conv = await sharedApp.kernel.conversations.createConversation({
@@ -256,7 +256,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', { timeo
   // 1. Default leaf at depth 1: strips dispatch tools & catalog, rejects nested spawns/runs
   // -------------------------------------------------------------------------
 
-  test('top-level spawn depth=1 defaults to leaf (ceiling=1): strips dispatch tools & catalog, rejects spawnAgent/run with 403', { timeout: 60_000 }, async () => {
+  test('top-level spawn depth=1 defaults to leaf (ceiling=1): strips dispatch tools & catalog, rejects spawnAgent/run with 403', async () => {
     const rootId = await createSharedRoot('depth1-default-leaf')
     sharedFaux.setResponses([
       fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'sub-task', background: false })], { stopReason: 'toolUse' }),
@@ -342,7 +342,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', { timeo
   // 2. Workflow run from top-level spawns engine node at depth=1 (default leaf ceiling=1)
   // -------------------------------------------------------------------------
 
-  test('workflow run from top-level spawns engine node at depth=1 (default ceiling=1) and rejects nested spawns/runs', { timeout: 60_000 }, async () => {
+  test('workflow run from top-level spawns engine node at depth=1 (default ceiling=1) and rejects nested spawns/runs', async () => {
     const rootId = await createSharedRoot('depth1-workflow-node')
     sharedFaux.setResponses([fauxAssistantMessage('engine node subagent answer')])
     const run = (await sharedApp.kernel.plugins.invokeAction('builtin:workflow', 'run', {
@@ -378,7 +378,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', { timeo
   // 3. Explicit maxSubagentDepth=2 from root permits depth-1 -> depth-2; depth-2 becomes leaf
   // -------------------------------------------------------------------------
 
-  test('explicit maxSubagentDepth=2 permits depth-1 -> depth-2 via subagent tool and workflow run; depth-2 strips dispatch tools', { timeout: 60_000 }, async () => {
+  test('explicit maxSubagentDepth=2 permits depth-1 -> depth-2 via subagent tool and workflow run; depth-2 strips dispatch tools', async () => {
     const rootId = await createSharedRoot('depth2-explicit')
     sharedFaux.setResponses([
       fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'one layer task', maxSubagentDepth: 2, background: false })], { stopReason: 'toolUse' }),
@@ -456,7 +456,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', { timeo
   // 4. Human `conversations fork` and direct `createConversation` remain unaffected (depth 0)
   // -------------------------------------------------------------------------
 
-  test('forked conversations and direct createConversation children remain depth 0: spawn and run actions succeed', { timeout: 60_000 }, async () => {
+  test('forked conversations and direct createConversation children remain depth 0: spawn and run actions succeed', async () => {
     const rootId = await createSharedRoot('depth-non-managed')
     sharedFaux.setResponses([fauxAssistantMessage('top-level answer')])
     await sharedApp.kernel.conversations.submitInput(rootId, 'hello')
@@ -500,7 +500,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', { timeo
   // 6. Restart restoration: default depth-1 leaf & explicit depth-2 subtree persist
   // -------------------------------------------------------------------------
 
-  test('restart restoration: depth facts persist across restarts for default depth-1 leaf and explicit depth-2 subtree', { timeout: 60_000 }, async () => {
+  test('restart restoration: depth facts persist across restarts for default depth-1 leaf and explicit depth-2 subtree', async () => {
     const dir = join(rootDir, 'depth-restart')
     let defaultChildId = 0
     let grantedChild1Id = 0
@@ -557,7 +557,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', { timeo
   // 7. Corrupt registry entries fail explicitly without guessing (minimal 2-plugin KernelRuntime)
   // -------------------------------------------------------------------------
 
-  test('corrupt registry entries missing depth facts or non-boolean forked fail explicitly (subagent_record_invalid)', { timeout: 60_000 }, async () => {
+  test('corrupt registry entries missing depth facts or non-boolean forked fail explicitly (subagent_record_invalid)', async () => {
     const dir = join(rootDir, 'depth-corrupt')
     let childId = 0
     {
@@ -601,7 +601,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', { timeo
   // 8. Explicit ceiling grant: `maxSubagentDepth=3` allows depth 3; invalid values reject
   // -------------------------------------------------------------------------
 
-  test('explicit depth grant: maxSubagentDepth=3 permits depth 3 as leaf; descendants inherit ceiling', { timeout: 60_000 }, async () => {
+  test('explicit depth grant: maxSubagentDepth=3 permits depth 3 as leaf; descendants inherit ceiling', async () => {
     const rootId = await createSharedRoot('depth3-explicit')
     await sharedApp.kernel.kvStore.flush()
     const beforeKeys = new Set(Object.keys(readRegistryRaw(sharedDir)))
@@ -663,7 +663,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', { timeo
   // 9. Global config `builtin:workflow.maxSubagentDepth` defaults to 1, persists across restarts
   // -------------------------------------------------------------------------
 
-  test('plugin config builtin:workflow.maxSubagentDepth defaults to 1, persists across restarts, and rejects invalid values', { timeout: 60_000 }, async () => {
+  test('plugin config builtin:workflow.maxSubagentDepth defaults to 1, persists across restarts, and rejects invalid values', async () => {
     const dir = join(rootDir, 'depth-wf-config')
     {
       const faux = makeFauxProvider()
@@ -715,7 +715,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', { timeo
   // 10. Fork default leaf ceiling (even under global maxSubagentDepth=2) + explicit opt-in
   // -------------------------------------------------------------------------
 
-  test('fork: true defaults to leaf (ceiling=1) even when global config is 2; explicit maxSubagentDepth=2 opts in', { timeout: 60_000 }, async () => {
+  test('fork: true defaults to leaf (ceiling=1) even when global config is 2; explicit maxSubagentDepth=2 opts in', async () => {
     const dir = join(rootDir, 'fork-leaf-default')
     let childIdForResume: number | undefined
     let topLevelMeta: ReturnType<typeof captureModelRequest> | undefined

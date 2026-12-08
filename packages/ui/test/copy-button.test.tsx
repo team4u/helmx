@@ -7,7 +7,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import React from 'react'
 
 const { act } = await import('react')
@@ -32,7 +32,7 @@ async function openCopyMenu(trigger: HTMLElement): Promise<void> {
   await flushMicrotasks()
 }
 
-test('CopyButton single text & empty/missing text behavior (SSR + DOM + stopPropagation + failure)', { timeout: 60_000 }, async () => {
+test('CopyButton single text & empty/missing text behavior (SSR + DOM + stopPropagation + failure)', async () => {
   // Missing text + missing options renders null cleanly
   const emptyHtml = renderToString(e(CopyButton, {}))
   assert.equal(emptyHtml, '')
@@ -112,7 +112,7 @@ test('CopyButton single text & empty/missing text behavior (SSR + DOM + stopProp
   }
 })
 
-test('CopyButton collapses 1 option to direct copy and opens Radix menu for >= 2 options', { timeout: 60_000 }, async () => {
+test('CopyButton collapses 1 option to direct copy and opens Radix menu for >= 2 options', async () => {
   const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
   const copiedValues: string[] = []
   Object.defineProperty(navigator, 'clipboard', {

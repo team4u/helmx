@@ -1,4 +1,3 @@
-// @test-pool: node-shared
 // runWorkflow 在内部启动真实 worker_threads / vm realm，分类器不跟随 ../src 导入，故由本文件显式声明后端信号。
 /**
  * workflow-runtime-retry.test.ts — runtime 失败句柄登记、scopeId 命名空间与
@@ -18,7 +17,7 @@
  */
 
 import { strict as assert } from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import type { WorkflowNodeState } from '../src/contracts.js'
 import {
   agentJournalKey,
@@ -30,8 +29,6 @@ import {
   validateAgentCallOptions,
   type WorkflowHost,
 } from '../src/workflow/dsl/index.js'
-
-const timeout = { timeout: 60_000 } as const
 
 const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
 
@@ -60,7 +57,7 @@ function agentEntriesOf(nodes: readonly WorkflowNodeState[]): WorkflowNodeState[
 // ---------------------------------------------------------------------------
 
 describe('workflow runtime failure handle registration', () => {
-  it('registers a resume handle when a failed attempt observed conversationId/executionId via onResolved', timeout, async () => {
+  it('registers a resume handle when a failed attempt observed conversationId/executionId via onResolved', async () => {
     const calls: string[] = []
     const host = baseHost({
       async spawnAgent(request) {
@@ -91,7 +88,7 @@ describe('workflow runtime failure handle registration', () => {
     assert.equal(errorEntry.executionId, 'exec-9')
   })
 
-  it('registers a resume handle from executionInfo returned on the failure branch', timeout, async () => {
+  it('registers a resume handle from executionInfo returned on the failure branch', async () => {
     // §2.3.1：service 失败分支把 executionInfo 放进失败结果回传（不丢弃
     // conversationId）。runtime 必须在失败分支吸收它并登记句柄。
     const host = baseHost({
@@ -115,7 +112,7 @@ describe('workflow runtime failure handle registration', () => {
     assert.equal(result.value, 'recovered')
   })
 
-  it('does not register a handle when the failure carries no execution metadata (old semantics)', timeout, async () => {
+  it('does not register a handle when the failure carries no execution metadata (old semantics)', async () => {
     const host = baseHost({
       async spawnAgent() {
         return { ok: false, error: 'boom' }
@@ -143,7 +140,7 @@ describe('workflow runtime failure handle registration', () => {
 // ---------------------------------------------------------------------------
 
 describe('workflow runtime attempt journal replay', () => {
-  it('journals each attempt and resumes from a persisted conversation handle', timeout, async () => {
+  it('journals each attempt and resumes from a persisted conversation handle', async () => {
     const writes: Array<Record<string, unknown>> = []
     const calls: string[] = []
     const host = baseHost({
@@ -206,7 +203,7 @@ describe('workflow runtime attempt journal replay', () => {
 // ---------------------------------------------------------------------------
 
 describe('workflow gate result exitCode/timedOut', () => {
-  it('host-reported gate failure mentions the exit code and is not re-run', timeout, async () => {
+  it('host-reported gate failure mentions the exit code and is not re-run', async () => {
     const host = baseHost({
       async spawnAgent() {
         return { ok: true, text: 't', gate: { ok: false, output: '', exitCode: 2, timedOut: false } }
@@ -236,7 +233,7 @@ describe('workflow gate result exitCode/timedOut', () => {
     assert.equal(gate.timedOut, false)
   })
 
-  it('runGate fallback timeout failure reports a timeout reason', timeout, async () => {
+  it('runGate fallback timeout failure reports a timeout reason', async () => {
     const host = baseHost()
     host.runGate = async () => ({ ok: false, output: '', exitCode: null, timedOut: true })
     const result = await runWorkflow({
@@ -255,13 +252,13 @@ describe('workflow gate result exitCode/timedOut', () => {
 })
 
 describe('scoped resume keys and retry prompt helpers', () => {
-  it('namespaces labels by workflowRootPath', timeout, () => {
+  it('namespaces labels by workflowRootPath', () => {
     assert.equal(scopedResumeKey('root', 'a'), 'root:a')
     assert.equal(scopedResumeKey('root/w0', 'a'), 'root/w0:a')
     assert.notEqual(scopedResumeKey('root/w0', 'a'), scopedResumeKey('root/w1', 'a'))
   })
 
-  it('appends an incremental failure block to the original prompt', timeout, () => {
+  it('appends an incremental failure block to the original prompt', () => {
     const prompt = agentRetryPrompt('do the task', 1, 'gate failed')
     assert.ok(prompt.startsWith('do the task\n\n[attempt 1 failed]\ngate failed\n'))
     assert.ok(prompt.endsWith('Fix the problem above and complete the original task.'))
@@ -270,7 +267,7 @@ describe('scoped resume keys and retry prompt helpers', () => {
 })
 
 describe('workflow runtime dynamic nodeId pass-through, replay key & host-boundary validation', () => {
-  it('forwards nodeId across agent(), agent.withMeta(), and goal(), and distinguishes replay keys by nodeId', timeout, async () => {
+  it('forwards nodeId across agent(), agent.withMeta(), and goal(), and distinguishes replay keys by nodeId', async () => {
     const seen: Array<{ prompt: string; nodeId?: string; cwd?: string }> = []
     const writes: Array<Record<string, unknown>> = []
     const host = baseHost({
@@ -342,7 +339,7 @@ describe('workflow runtime dynamic nodeId pass-through, replay key & host-bounda
     assert.equal(replayDiffSeen[0]?.nodeId, 'gpu-2')
   })
 
-  it('host boundary rejects invalid nodeId and resume + nodeId', timeout, () => {
+  it('host boundary rejects invalid nodeId and resume + nodeId', () => {
     assert.throws(() => validateAgentCallOptions('hi', { nodeId: '_bad/node' }), /opts\.nodeId/)
     assert.throws(() => validateAgentCallOptions('hi', { nodeId: 123 }), /opts\.nodeId/)
     assert.throws(
@@ -351,7 +348,7 @@ describe('workflow runtime dynamic nodeId pass-through, replay key & host-bounda
     )
   })
 
-  it('host boundary rejects invalid agentType (tier/*, @prefix) while allowing Profile ID and <ns>:<kind> external runtime', timeout, async () => {
+  it('host boundary rejects invalid agentType (tier/*, @prefix) while allowing Profile ID and <ns>:<kind> external runtime', async () => {
     assert.throws(
       () => validateAgentCallOptions('hi', { agentType: 'tier/reviewer' }),
       (err: unknown) =>
@@ -402,7 +399,7 @@ describe('workflow runtime dynamic nodeId pass-through, replay key & host-bounda
     assert.deepEqual(seen, [])
   })
 
-  it('in-place reattach omits nodeId for native conversationId', timeout, async () => {
+  it('in-place reattach omits nodeId for native conversationId', async () => {
     const seen: Array<{ prompt: string; nodeId?: string; reattach?: unknown }> = []
     const host = baseHost({
       async spawnAgent(request) {

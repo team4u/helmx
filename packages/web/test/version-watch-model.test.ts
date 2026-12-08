@@ -8,8 +8,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
-
+import { describe, afterEach, test } from 'vitest'
 
 import { isElementVisibleInDocument } from '../src/lib/dom-visibility.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
@@ -54,7 +53,6 @@ import {
 const enT = createWebTranslator('en')
 describe("version-watch-model", () => {
 
-
   afterEach(() => {
     resetStandbyDrafts()
     for (const key of usedComposerKeys) clearComposerDirty(key)
@@ -84,7 +82,7 @@ describe("version-watch-model", () => {
   // Entry detection (current document)
   // ---------------------------------------------------------------------------
 
-  test('production entry detection: combines unique /assets/ module script with initial CSS and modulepreload links', { timeout: 60_000 }, () => {
+  test('production entry detection: combines unique /assets/ module script with initial CSS and modulepreload links', () => {
     const doc = docOf(builtIndexHtml('/assets/index-BE2B9fA8.js'))
     assert.equal(detectDocumentProductionEntry(doc), '/assets/index-BE2B9fA8.js|/assets/index-CssHash.css')
 
@@ -109,7 +107,7 @@ describe("version-watch-model", () => {
     assert.notEqual(detectDocumentProductionEntry(doc), detectDocumentProductionEntry(cssOnlyUpgrade))
   })
 
-  test('the entry fingerprint ignores src/href query/fragment params: deploy-pipeline cache-busters never change the fingerprint', { timeout: 60_000 }, () => {
+  test('the entry fingerprint ignores src/href query/fragment params: deploy-pipeline cache-busters never change the fingerprint', () => {
     const doc = docOf(
       builtIndexHtml('/assets/index-Q.js?v=2&x=1#frag').replace(
         '/assets/index-CssHash.css',
@@ -131,18 +129,18 @@ describe("version-watch-model", () => {
     assert.equal(detectDocumentProductionEntry(two), '/assets/index-Q.js', 'same-path scripts differing only in query params dedupe into one candidate')
   })
 
-  test('a Vite dev entry (/src/main.tsx) sleeps: returns null, never guesses', { timeout: 60_000 }, () => {
+  test('a Vite dev entry (/src/main.tsx) sleeps: returns null, never guesses', () => {
     const dev = docOf(
       '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>',
     )
     assert.equal(detectDocumentProductionEntry(dev), null)
   })
 
-  test('no module script (unit-test/SSR shapes) and blank documents return null', { timeout: 60_000 }, () => {
+  test('no module script (unit-test/SSR shapes) and blank documents return null', () => {
     assert.equal(detectDocumentProductionEntry(docOf('<!doctype html><html><body><div id="root"></div></body></html>')), null)
   })
 
-  test('ambiguous entry candidates are never guessed: two distinct /assets/ module scripts return null', { timeout: 60_000 }, () => {
+  test('ambiguous entry candidates are never guessed: two distinct /assets/ module scripts return null', () => {
     const ambiguous = docOf(
       '<html><head>' +
         '<script type="module" src="/assets/index-one.js"></script>' +
@@ -153,7 +151,7 @@ describe("version-watch-model", () => {
     assert.equal(parseIndexHtmlProductionEntry(builtIndexHtml('/assets/a.js').replace('</head>', '<script type="module" src="/assets/b.js"></script></head>')), null)
   })
 
-  test('non-/assets/ same-origin paths (CDN absolute URLs, relative paths) and inline scripts never count as candidates', { timeout: 60_000 }, () => {
+  test('non-/assets/ same-origin paths (CDN absolute URLs, relative paths) and inline scripts never count as candidates', () => {
     const doc = docOf(
       '<html><head>' +
         '<script>inline()</script>' +
@@ -195,7 +193,7 @@ describe("version-watch-model", () => {
   const htmlResponse = (html: string, contentType = 'text/html; charset=utf-8'): Response =>
     new Response(html, { status: 200, headers: { 'content-type': contentType } })
 
-  test('probe success: fetches /index.html with a uniquified URL, no-store + Accept: text/html + a unique production entry', { timeout: 60_000 }, async () => {
+  test('probe success: fetches /index.html with a uniquified URL, no-store + Accept: text/html + a unique production entry', async () => {
     const stub = makeProbeStub(() => htmlResponse(builtIndexHtml('/assets/index-NEW.js')))
     const entry = await probeLatestIndexEntry({ ...stub.deps, nonce: () => 'n-1' })
     assert.equal(entry, '/assets/index-NEW.js|/assets/index-CssHash.css')
@@ -206,7 +204,7 @@ describe("version-watch-model", () => {
     assert.equal(buildIndexProbeUrl('zzz'), '/index.html?helmxv=zzz')
   })
 
-  test('the default probe nonce auto-increments: two probes within the same millisecond still differ', { timeout: 60_000 }, async () => {
+  test('the default probe nonce auto-increments: two probes within the same millisecond still differ', async () => {
     const stub = makeProbeStub(() => htmlResponse(builtIndexHtml('/assets/index-A.js')))
     await probeLatestIndexEntry(stub.deps)
     await probeLatestIndexEntry(stub.deps)
@@ -214,7 +212,7 @@ describe("version-watch-model", () => {
     assert.notEqual(stub.calls[0]!.url, stub.calls[1]!.url, 'the default nonce includes a sequence number and is necessarily unique')
   })
 
-  test('probe failure matrix: network error / non-2xx / non-HTML / invalid structure / dev shape all return null without throwing', { timeout: 60_000 }, async () => {
+  test('probe failure matrix: network error / non-2xx / non-HTML / invalid structure / dev shape all return null without throwing', async () => {
     const networkError = makeProbeStub(() => {
       throw new TypeError('network down')
     })
@@ -242,7 +240,7 @@ describe("version-watch-model", () => {
   // Version verdict state machine and throttling
   // ---------------------------------------------------------------------------
 
-  test('version verdict: initially not pending; a change pends; a deploy rollback restores; a probe failure keeps the verdict', { timeout: 60_000 }, () => {
+  test('version verdict: initially not pending; a change pends; a deploy rollback restores; a probe failure keeps the verdict', () => {
     let state = initialVersionWatchState('/assets/index-A.js')
     assert.equal(versionUpdatePending(state), false)
 
@@ -261,7 +259,7 @@ describe("version-watch-model", () => {
     assert.equal(versionUpdatePending(state), false)
   })
 
-  test('refresh trigger verdict: reloads only when pending + clean + not yet triggered; dirty / already triggered / not pending never trigger', { timeout: 60_000 }, () => {
+  test('refresh trigger verdict: reloads only when pending + clean + not yet triggered; dirty / already triggered / not pending never trigger', () => {
     const base = initialVersionWatchState('/assets/index-A.js')
     const pending = applyProbeResult(base, '/assets/index-B.js')
     assert.equal(versionUpdatePending(pending), true)
@@ -272,14 +270,14 @@ describe("version-watch-model", () => {
     assert.equal(versionUpdatePending(base), false)
   })
 
-  test('throttle verdict: no history passes immediately; inside the window denies; after the window passes', { timeout: 60_000 }, () => {
+  test('throttle verdict: no history passes immediately; inside the window denies; after the window passes', () => {
     const now = 1_000_000
     assert.equal(probeAllowed(now, null, 5_000), true)
     assert.equal(probeAllowed(now, now - 4_999, 5_000), false)
     assert.equal(probeAllowed(now, now - 5_000, 5_000), true)
   })
 
-  test('focus-protection verdict: only enabled editable text inputs/textareas count', { timeout: 60_000 }, () => {
+  test('focus-protection verdict: only enabled editable text inputs/textareas count', () => {
     const input = docOf('<html><body><input id="a" /></body></html>').querySelector('input')
     const search = docOf('<html><body><input type="search" /></body></html>').querySelector('input')
     const checkbox = docOf('<html><body><input type="checkbox" /></body></html>').querySelector('input')
@@ -314,7 +312,7 @@ describe("version-watch-model", () => {
     assert.equal(readTextInputValue(ce!), 'hitxt')
   })
 
-  test('element visibility check: disconnected, hidden attr, or display:none ancestor returns false', { timeout: 60_000 }, () => {
+  test('element visibility check: disconnected, hidden attr, or display:none ancestor returns false', () => {
     const wrap = document.createElement('div')
     const input = document.createElement('input')
     wrap.appendChild(input)
@@ -332,7 +330,7 @@ describe("version-watch-model", () => {
     wrap.remove()
   })
 
-  test('defer-reason resolution and copy: foreground draft, background draft, modal, and combinations', { timeout: 60_000 }, () => {
+  test('defer-reason resolution and copy: foreground draft, background draft, modal, and combinations', () => {
     assert.equal(resolveVersionDeferReason({ foregroundDraft: false, backgroundDraft: false, modalOpen: false }), null)
     assert.equal(resolveVersionDeferReason({ foregroundDraft: true, backgroundDraft: true, modalOpen: false }), 'draft')
     assert.equal(resolveVersionDeferReason({ foregroundDraft: false, backgroundDraft: true, modalOpen: false }), 'background-draft')
@@ -381,13 +379,13 @@ describe("version-watch-model", () => {
   // WebView-safe refresh URL construction
   // ---------------------------------------------------------------------------
 
-  test('refresh URL: nonce=null keeps pathname/query/hash for a clean same-URL navigation, introducing no parameters', { timeout: 60_000 }, () => {
+  test('refresh URL: nonce=null keeps pathname/query/hash for a clean same-URL navigation, introducing no parameters', () => {
     assert.equal(buildVersionReloadUrl({ pathname: '/', search: '', hash: '' }, null), '/')
     assert.equal(buildVersionReloadUrl({ pathname: '/', search: '', hash: '#/c/7' }, null), '/#/c/7')
     assert.equal(buildVersionReloadUrl({ pathname: '/', search: '?x=1&y=2', hash: '#/a/p1' }, null), '/?x=1&y=2#/a/p1')
   })
 
-  test('refresh URL cache-buster: appends a unique param replacing the old value each time, never accumulating; the hash stays untouched at the end', { timeout: 60_000 }, () => {
+  test('refresh URL cache-buster: appends a unique param replacing the old value each time, never accumulating; the hash stays untouched at the end', () => {
     const loc = { pathname: '/', search: '', hash: '#/a/p1' }
     assert.equal(buildVersionReloadUrl(loc, 'aaa'), `/?${RELOAD_CACHE_BUSTER_PARAM}=aaa#/a/p1`)
     // building again on an address already carrying an old buster: replaced, not stacked
@@ -411,7 +409,7 @@ describe("version-watch-model", () => {
   // Fingerprint auto-refresh cross-page loop guard
   // ---------------------------------------------------------------------------
 
-  test('fingerprint auto-refresh cross-page loop guard: the same target entry auto-fires once; different entries pass', { timeout: 60_000 }, () => {
+  test('fingerprint auto-refresh cross-page loop guard: the same target entry auto-fires once; different entries pass', () => {
     const storage = memoryStorage()
     assert.equal(claimFingerprintAutoReload(storage, '/assets/index-B.js'), true, 'first attempt at B: allowed and recorded')
     assert.equal(storage.getItem(FINGERPRINT_RELOAD_GUARD_KEY), '/assets/index-B.js')
@@ -420,7 +418,7 @@ describe("version-watch-model", () => {
     assert.equal(claimFingerprintAutoReload(storage, null), true, 'no fingerprint evidence (unreachable defensive branch): passes')
   })
 
-  test('fingerprint loop guard fail-closed: unavailable storage always denies auto refresh (a storage-disabled WebView + stale cache = infinite loop)', { timeout: 60_000 }, () => {
+  test('fingerprint loop guard fail-closed: unavailable storage always denies auto refresh (a storage-disabled WebView + stale cache = infinite loop)', () => {
     assert.equal(claimFingerprintAutoReload(null, '/assets/index-B.js'), false, 'no storage denies')
     assert.equal(claimFingerprintAutoReload(memoryStorage({ getItem: true }), '/assets/index-B.js'), false, 'a throwing read denies')
     assert.equal(claimFingerprintAutoReload(memoryStorage({ setItem: true }), '/assets/index-D.js'), false, 'a throwing write denies (never passes without landing the marker)')
@@ -430,7 +428,7 @@ describe("version-watch-model", () => {
   // Standby-draft dirtiness (defer condition one of version refresh)
   // ---------------------------------------------------------------------------
 
-  test('standby-draft dirtiness: an empty draft is clean; any of text/localFiles/uploaded/sending makes it dirty', { timeout: 60_000 }, () => {
+  test('standby-draft dirtiness: an empty draft is clean; any of text/localFiles/uploaded/sending makes it dirty', () => {
     const key = standbyDraftKey({ panel: 'primary', profileId: 'p1' })
     assert.deepEqual(standbyDirtyDraftKeys(), [])
 
@@ -454,7 +452,7 @@ describe("version-watch-model", () => {
     assert.deepEqual(standbyDirtyDraftKeys(), [key])
   })
 
-  test('standby-draft subscription: notified when the aggregate dirty flag flips', { timeout: 60_000 }, () => {
+  test('standby-draft subscription: notified when the aggregate dirty flag flips', () => {
     const key = standbyDraftKey({ panel: 'split', profileId: 'p2' })
     let notified = 0
     const off = subscribeStandbyDrafts(() => {
@@ -470,7 +468,7 @@ describe("version-watch-model", () => {
   // Composer dirty-state bridge (defer condition two of version refresh)
   // ---------------------------------------------------------------------------
 
-  test('Composer dirty-state bridge: instance-key isolation, aggregation, unmount clearing and subscription', { timeout: 60_000 }, () => {
+  test('Composer dirty-state bridge: instance-key isolation, aggregation, unmount clearing and subscription', () => {
     assert.equal(getComposerDirtySummary().anyDirty, false)
     assert.equal(isComposerDirtySnapshot(CLEAN_COMPOSER), false)
     assert.equal(isComposerDirtySnapshot({ ...CLEAN_COMPOSER, hasDraftText: true }), true)
@@ -501,7 +499,7 @@ describe("version-watch-model", () => {
     off()
   })
 
-  test('Composer dirty-state bridge: busy (in-flight send/upload) also constitutes an unsubmitted scene', { timeout: 60_000 }, () => {
+  test('Composer dirty-state bridge: busy (in-flight send/upload) also constitutes an unsubmitted scene', () => {
     reportComposerDirty('composer-busy', { ...CLEAN_COMPOSER, busy: true }, 42)
     assert.deepEqual(getComposerDirtySummary(), {
       anyDirty: true,
@@ -510,7 +508,7 @@ describe("version-watch-model", () => {
     })
   })
 
-  test('Conversation form dirty bridge: AskCard / non-composer forms aggregate per conversation and clear cleanly', { timeout: 60_000 }, () => {
+  test('Conversation form dirty bridge: AskCard / non-composer forms aggregate per conversation and clear cleanly', () => {
     setConversationFormDirty('ask-card:test-1', true, 17)
     assert.deepEqual(getComposerDirtySummary(), {
       anyDirty: true,

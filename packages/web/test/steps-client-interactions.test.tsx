@@ -17,7 +17,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, describe, test } from 'node:test'
+import { beforeAll, describe, test } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import * as React from 'react'
 import { act } from 'react'
@@ -74,7 +74,7 @@ let rawModule: Record<string, unknown>
 let components: StepsClientComponents
 
 describe('steps-client-interactions', () => {
-  before(
+  beforeAll(
     async () => {
       mountPluginNamespaceGlobals({ ...HelmxPluginClient })
       const mod = await importCompiledPluginClient(STEPS_PLUGIN_ID, STEPS_CLIENT_ROOT, 'index.tsx')
@@ -84,7 +84,6 @@ describe('steps-client-interactions', () => {
         StepsToolRow: mod['StepsToolRow'] as StepsClientComponents['StepsToolRow'],
       }
     },
-    { timeout: 60_000 },
   )
 
   interface ActionCallRecord {
@@ -258,7 +257,7 @@ describe('steps-client-interactions', () => {
     })
   }
 
-  test('locked shared contracts, Fast Refresh exports, CSS, parsers, and zero-Emoji copy', { timeout: 60_000 }, () => {
+  test('locked shared contracts, Fast Refresh exports, CSS, parsers, and zero-Emoji copy', () => {
     assert.equal(STEPS_PLUGIN_ID, 'builtin:steps')
     assert.equal(STEPS_SESSION_DOC, 'steps')
     assert.equal(STEPS_TOOL_UPDATE, 'update_steps')
@@ -310,7 +309,7 @@ describe('steps-client-interactions', () => {
     }
   })
 
-  test('StepsActiveTray: hidden on standby/ineligible/empty, desktop auto-expand & auto-collapse, mobile collapsed', { timeout: 60_000 }, async () => {
+  test('StepsActiveTray: hidden on standby/ineligible/empty, desktop auto-expand & auto-collapse, mobile collapsed', async () => {
     const ctx = makeSpyCtx({ conversationId: undefined })
     const mStandby = await mountWithHost(ctx, e(components.StepsActiveTray, {}))
     try {
@@ -449,7 +448,7 @@ describe('steps-client-interactions', () => {
     })
   })
 
-  test('StepsActiveTray: paused state on idle/aborted & optimistic dismiss reset on next version', { timeout: 60_000 }, async () => {
+  test('StepsActiveTray: paused state on idle/aborted & optimistic dismiss reset on next version', async () => {
     const harness = createSessionDocHarness()
     let returnedView: StepsSessionView = {
       steps: [{ title: 'Patch auth', status: 'in_progress' }],
@@ -521,7 +520,7 @@ describe('steps-client-interactions', () => {
     })
   })
 
-  test('StepsToolRow: renders running, completed, cleared, error, and fallback states strictly from presentationMeta', { timeout: 60_000 }, async () => {
+  test('StepsToolRow: renders running, completed, cleared, error, and fallback states strictly from presentationMeta', async () => {
     const ctx = makeSpyCtx({ locale: 'en' })
     const mount = await mountWithHost(
       ctx,
@@ -595,7 +594,7 @@ describe('steps-client-interactions', () => {
     }
   })
 
-  test('StepsToolRow 结构回归：replaceRow 行完整显示工具名与耗时、仅摘要可省略、disclosure 与按钮永不嵌套', { timeout: 60_000 }, async () => {
+  test('StepsToolRow 结构回归：replaceRow 行完整显示工具名与耗时、仅摘要可省略、disclosure 与按钮永不嵌套', async () => {
     const style = document.createElement('style')
     style.textContent = readHostStyles()
     document.head.appendChild(style)

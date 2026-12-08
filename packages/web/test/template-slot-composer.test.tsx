@@ -15,7 +15,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -191,9 +191,9 @@ function cleanup(): void {
 }
 
 describe('TemplateSlotComposer & starter integration', () => {
-  afterEach(cleanup, { timeout: 60_000 })
+  afterEach(cleanup)
 
-  test('freeform typing in plain textarea never hijacks into template mode (even with {{...}}, ${{...}}, {{ .Values }})', { timeout: 60_000 }, async () => {
+  test('freeform typing in plain textarea never hijacks into template mode (even with {{...}}, ${{...}}, {{ .Values }})', async () => {
     stubMatchMediaFalse()
     const store = makeStore()
     mounted = await mountDomRoot(
@@ -213,7 +213,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     assert.equal(getStandbyDraft(key).templateSession, undefined)
   })
 
-  test('StandbyIntro distinguishes template vs plain starters, activates slot composer, syncs duplicate slots, and persists draft across remount', { timeout: 60_000 }, async () => {
+  test('StandbyIntro distinguishes template vs plain starters, activates slot composer, syncs duplicate slots, and persists draft across remount', async () => {
     stubMatchMediaFalse()
     const store = makeStore()
     mounted = await mountDomRoot(
@@ -277,7 +277,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     assert.equal(restoredInputs[1]!.value, 'auth-guard')
   })
 
-  test('Tab / Shift+Tab cycling, required validation on Enter, Radix Select enum, and valid submit', { timeout: 60_000 }, async () => {
+  test('Tab / Shift+Tab cycling, required validation on Enter, Radix Select enum, and valid submit', async () => {
     stubMatchMediaFalse()
     const submitted: Array<{ id: number; payload: Record<string, unknown> }> = []
     const origCreate = conversationsApi.create
@@ -360,7 +360,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     }
   })
 
-  test('inline <input> upgrades dynamically to multiline <textarea> on paste with newlines or Shift+Enter without dropping newlines', { timeout: 60_000 }, async () => {
+  test('inline <input> upgrades dynamically to multiline <textarea> on paste with newlines or Shift+Enter without dropping newlines', async () => {
     stubMatchMediaFalse()
     const store = makeStore()
     mounted = await mountDomRoot(
@@ -401,7 +401,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     assert.ok(document.activeElement === upgradedNote)
   })
 
-  test('IME composition guards Enter, Tab, and Esc; Esc closes enum dropdown first, clears when untouched, and unwraps preserving text when modified', { timeout: 60_000 }, async () => {
+  test('IME composition guards Enter, Tab, and Esc; Esc closes enum dropdown first, clears when untouched, and unwraps preserving text when modified', async () => {
     stubMatchMediaFalse()
     const origCreate = conversationsApi.create
     const origSubmit = conversationsApi.submitInput
@@ -530,7 +530,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     }
   })
 
-  test('active conversation Composer `+` menu exposes starters, warns on non-empty draft, and supports Mod+Enter queue send', { timeout: 60_000 }, async () => {
+  test('active conversation Composer `+` menu exposes starters, warns on non-empty draft, and supports Mod+Enter queue send', async () => {
     stubMatchMediaFalse()
     const submits: Array<{ id: number; payload: Record<string, unknown> }> = []
     const origSubmit = conversationsApi.submitInput
@@ -611,7 +611,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     }
   })
 
-  test('ConversationWindowStage preserves active template slot session across switching conversations A -> B -> A', { timeout: 60_000 }, async () => {
+  test('ConversationWindowStage preserves active template slot session across switching conversations A -> B -> A', async () => {
     stubMatchMediaFalse()
     const convA = makeConv(21, { title: 'conv-A' })
     const convB = makeConv(22, { title: 'conv-B' })
@@ -658,7 +658,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     assert.equal(paneA.querySelector<HTMLTextAreaElement>('textarea[data-slot-name="原文内容"]')?.value, '重要结论')
   })
 
-  test('ProfileStartersCard renders bilingual interactive slot syntax hint in en and zh-CN with zero Emoji', { timeout: 60_000 }, () => {
+  test('ProfileStartersCard renders bilingual interactive slot syntax hint in en and zh-CN with zero Emoji', () => {
     const enStore = makeStore({ locale: 'en' })
     const enHtml = renderToStaticMarkup(
       e(
@@ -700,7 +700,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     assert.doesNotMatch(zhHtml, EMOJI_REGEX)
   })
 
-  test('TemplateSlotComposer renders SchemaFieldControl for @directory/@file/@model/@node/@profile with browseNodeId forwarding and zero native <select>', { timeout: 60_000 }, async () => {
+  test('TemplateSlotComposer renders SchemaFieldControl for @directory/@file/@model/@node/@profile with browseNodeId forwarding and zero native <select>', async () => {
     stubMatchMediaFalse()
     const origFetch = globalThis.fetch
     const fetchedUrls: string[] = []
@@ -790,7 +790,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     }
   })
 
-  test('Standby + menu exposes merged profile & global templates and stages one-turn model preset on first send', { timeout: 60_000 }, async () => {
+  test('Standby + menu exposes merged profile & global templates and stages one-turn model preset on first send', async () => {
     stubMatchMediaFalse()
     const submitted: Array<{ id: number; payload: Record<string, unknown> }> = []
     const origCreate = conversationsApi.create
@@ -860,7 +860,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     }
   })
 
-  test('Composer `/` slash menu fuzzy-searches templates, activates slot mode + one-turn model preset, and refuses non-empty draft overwrite', { timeout: 60_000 }, async () => {
+  test('Composer `/` slash menu fuzzy-searches templates, activates slot mode + one-turn model preset, and refuses non-empty draft overwrite', async () => {
     stubMatchMediaFalse()
     const submits: Array<{ id: number; payload: Record<string, unknown> }> = []
     const origSubmit = conversationsApi.submitInput
@@ -944,7 +944,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     }
   })
 
-  test('Composer `+` menu wraps templates in .composer-plus-menu-templates-scroll and quick `/` trigger inserts `/` at caret 1 on empty draft', { timeout: 60_000 }, async () => {
+  test('Composer `+` menu wraps templates in .composer-plus-menu-templates-scroll and quick `/` trigger inserts `/` at caret 1 on empty draft', async () => {
     stubMatchMediaFalse()
     const conv = makeConv(52, { status: 'idle' })
     const globalTemplates: PromptTemplate[] = [
@@ -1033,7 +1033,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     assert.equal(readComposerText(ta), 'existing draft', 'clicking non-clickable hint does not mutate draft')
   })
 
-  test('ModelPickerControl presetScopeMode switches [会话 | 临时] immediately without re-picking model and keeps reset button on both tabs', { timeout: 60_000 }, async () => {
+  test('ModelPickerControl presetScopeMode switches [会话 | 临时] immediately without re-picking model and keeps reset button on both tabs', async () => {
     stubMatchMediaFalse()
     const twoModels = [
       ...defaultModels,
@@ -1106,7 +1106,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     assert.equal(resetCount, 1)
   })
 
-  test('Standby session-scoped template sets draft.model/thinkingLevel, clears nextTurnModel, passes session model on create, and restores prior draft model on template clear', { timeout: 60_000 }, async () => {
+  test('Standby session-scoped template sets draft.model/thinkingLevel, clears nextTurnModel, passes session model on create, and restores prior draft model on template clear', async () => {
     stubMatchMediaFalse()
     const twoModels = [
       ...defaultModels,
@@ -1218,7 +1218,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     }
   })
 
-  test('Composer session-scoped template makes zero network calls on pick, sends modelScope: session, and rolls back only fromTemplate presets on clear', { timeout: 60_000 }, async () => {
+  test('Composer session-scoped template makes zero network calls on pick, sends modelScope: session, and rolls back only fromTemplate presets on clear', async () => {
     stubMatchMediaFalse()
     const twoModels = [
       ...defaultModels,
@@ -1355,7 +1355,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     }
   })
 
-  test('ProfileStartersCard renders compact collapsible rows with [会话 | 临时] model scope, and TemplateDetailDrawer saves modelScope', { timeout: 60_000 }, async () => {
+  test('ProfileStartersCard renders compact collapsible rows with [会话 | 临时] model scope, and TemplateDetailDrawer saves modelScope', async () => {
     stubMatchMediaFalse()
     const twoModels = [
       ...defaultModels,
@@ -1496,7 +1496,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     }
   })
 
-  test('Composer and StandbyComposer `+` menus expose Manage templates entry when templates exist and when 0 templates exist', { timeout: 60_000 }, async () => {
+  test('Composer and StandbyComposer `+` menus expose Manage templates entry when templates exist and when 0 templates exist', async () => {
     stubMatchMediaFalse()
     const conv = makeConv(60, { status: 'idle' })
     const opened: Array<{ target: unknown; opts: unknown }> = []
@@ -1597,7 +1597,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     assert.deepEqual(opened[2], { target: { kind: 'profiles', tab: 'templates' }, opts: undefined })
   })
 
-  test('Composer on ownedBy=helmx conversation enables + menu templates, manage entry, / templates, enabled TemplateSlotComposer, and one-turn preset submit', { timeout: 60_000 }, async () => {
+  test('Composer on ownedBy=helmx conversation enables + menu templates, manage entry, / templates, enabled TemplateSlotComposer, and one-turn preset submit', async () => {
     stubMatchMediaFalse()
     const submits: Array<{ id: number; payload: Record<string, unknown> }> = []
     const origSubmit = conversationsApi.submitInput
@@ -1673,7 +1673,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     }
   })
 
-  test('Composer history-edit mode supports plain starters at caret, slotted templates + model presets with attachments preserved, and cancelEdit preset rollback', { timeout: 60_000 }, async () => {
+  test('Composer history-edit mode supports plain starters at caret, slotted templates + model presets with attachments preserved, and cancelEdit preset rollback', async () => {
     stubMatchMediaFalse()
     const submits: Array<{ id: number; payload: Record<string, unknown> }> = []
     const origSubmit = conversationsApi.submitInput

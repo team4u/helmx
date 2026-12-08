@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -254,12 +254,11 @@ function eventFrame(seq: number, event: unknown): Uint8Array {
 }
 describe("conversation-window-keepalive", () => {
 
-
   afterEach(() => {
     reset()
-  }, { timeout: 60_000 })
+  })
 
-  test('keeps timeline scroller instance, reading offset and composer draft across A -> B -> A', { timeout: 60_000 }, async () => {
+  test('keeps timeline scroller instance, reading offset and composer draft across A -> B -> A', async () => {
     await mount('#/c/1')
     const paneA = findPane(1)
     assert.ok(paneA)
@@ -302,7 +301,7 @@ describe("conversation-window-keepalive", () => {
     assert.ok(getComposerDirtySummary().anyDirty === false, '清空草稿后脏判定应恢复干净')
   })
 
-  test('evicts the least-recently-used window beyond the limit and reopens fresh', { timeout: 60_000 }, async () => {
+  test('evicts the least-recently-used window beyond the limit and reopens fresh', async () => {
     await mount('#/c/1', { limit: 2 })
     const paneA = findPane(1)
     assert.ok(paneA)
@@ -328,7 +327,7 @@ describe("conversation-window-keepalive", () => {
     assert.ok(windowCount() === 2, '重开 A 后 LRU 淘汰 B，窗口数仍为 2')
   })
 
-  test('StrictMode double-mount keeps window retention working', { timeout: 60_000 }, async () => {
+  test('StrictMode double-mount keeps window retention working', async () => {
     await mount('#/c/1', { strictMode: true })
     const paneA = findPane(1)
     assert.ok(paneA)
@@ -346,7 +345,7 @@ describe("conversation-window-keepalive", () => {
     assert.ok(readComposerText(paneTextarea(paneA)) === 'strict draft', 'StrictMode 下草稿仍应保留')
   })
 
-  test('survives switching to a non-conversation target and back', { timeout: 60_000 }, async () => {
+  test('survives switching to a non-conversation target and back', async () => {
     await mount('#/c/1')
     const paneA = findPane(1)
     assert.ok(paneA)
@@ -371,7 +370,7 @@ describe("conversation-window-keepalive", () => {
     assert.ok(readComposerText(paneTextarea(paneA)) === 'screen round-trip', '返回后草稿应保留')
   })
 
-  test('split pane instances stay separate from the primary window pool', { timeout: 60_000 }, async () => {
+  test('split pane instances stay separate from the primary window pool', async () => {
     await mount('#/c/1')
     const paneA = findPane(1)
     assert.ok(paneA)
@@ -399,7 +398,7 @@ describe("conversation-window-keepalive", () => {
     assert.ok(findPane(3) !== null, 'primary 已切换到 C 窗口')
   })
 
-  test('deleting a hidden conversation prunes its kept-alive window and dirty report', { timeout: 60_000 }, async () => {
+  test('deleting a hidden conversation prunes its kept-alive window and dirty report', async () => {
     await mount('#/c/1')
     const paneA = findPane(1)
     assert.ok(paneA)
@@ -421,7 +420,7 @@ describe("conversation-window-keepalive", () => {
     assert.ok(windowCount() === 1, '窗口池只剩 B')
   })
 
-  test('logout live-state reset clears the whole window pool and dirty reports', { timeout: 60_000 }, async () => {
+  test('logout live-state reset clears the whole window pool and dirty reports', async () => {
     await mount('#/c/1')
     const paneA = findPane(1)
     assert.ok(paneA)
@@ -441,7 +440,7 @@ describe("conversation-window-keepalive", () => {
     assert.ok(getComposerDirtySummary().anyDirty === false, '登出后脏报告应清空')
   })
 
-  test('typing then switching in the same tick keeps the dirty guard (render-phase sink mirror)', { timeout: 60_000 }, async () => {
+  test('typing then switching in the same tick keeps the dirty guard (render-phase sink mirror)', async () => {
     await mount('#/c/1')
     const paneA = findPane(1)
     assert.ok(paneA)
@@ -459,7 +458,7 @@ describe("conversation-window-keepalive", () => {
     assert.ok(readComposerText(paneTextarea(paneA)) === 'instant switch', '同拍切换不丢草稿')
   })
 
-  test('real App shell keeps conversation windows alive across hash navigation', { timeout: 60_000 }, async () => {
+  test('real App shell keeps conversation windows alive across hash navigation', async () => {
     await mountRealApp('#/c/1')
     const paneA = findPane(1)
     assert.ok(paneA)
@@ -481,7 +480,7 @@ describe("conversation-window-keepalive", () => {
     assert.ok(scrollerA.scrollTop === 240, '设置中心往返后阅读位置应恢复')
   })
 
-  test('consumed edit prefill does not resurrect in composer after sending or clearing across A -> B -> A', { timeout: 60_000 }, async () => {
+  test('consumed edit prefill does not resurrect in composer after sending or clearing across A -> B -> A', async () => {
     detailEntriesOverride = {
       1: [{ id: '42', kind: 'helmx.input', data: { text: 'steer message', origin: 'human' } }],
     }
@@ -525,7 +524,7 @@ describe("conversation-window-keepalive", () => {
     assert.equal(readComposerText(paneTextarea(paneA)), '', '手工清空后切走再切回，旧 prefill 仍不得重复出现')
   })
 
-  test('in-progress history edit mode survives A -> B -> A Activity wake', { timeout: 60_000 }, async () => {
+  test('in-progress history edit mode survives A -> B -> A Activity wake', async () => {
     detailEntriesOverride = {
       1: [{ id: '42', kind: 'helmx.input', data: { text: 'pending edit', origin: 'human' } }],
     }
@@ -547,7 +546,7 @@ describe("conversation-window-keepalive", () => {
     assert.ok(paneA.querySelector('.composer-edit-banner') !== null, '唤醒后历史编辑态横幅应保留')
   })
 
-  test('hidden window clears busy dirty state immediately when in-flight send finishes in the background', { timeout: 60_000 }, async () => {
+  test('hidden window clears busy dirty state immediately when in-flight send finishes in the background', async () => {
     let resolveSubmit!: () => void
     let rejectSubmit!: (err: Error) => void
     let submitAttempt = 0
@@ -604,7 +603,7 @@ describe("conversation-window-keepalive", () => {
     assert.equal(getComposerDirtySummary().anyDirty, true, '后台发送失败回滚草稿后，仍应保持脏保护不丢失草稿')
   })
 
-  test('window eviction prunes store details & artifacts while split protection preserves until closed', { timeout: 60_000 }, async () => {
+  test('window eviction prunes store details & artifacts while split protection preserves until closed', async () => {
     await mount('#/c/1', { limit: 2 })
     assert.ok(storeRef)
     assert.ok(storeRef!.getConversationDetail(1) !== undefined)
@@ -636,7 +635,7 @@ describe("conversation-window-keepalive", () => {
     assert.equal(storeRef!.getConversationArtifacts(1), undefined, '关闭分屏后不受保护的 #1 artifacts 应立即回收')
   })
 
-  test('pendingEntries ignores unloaded idle conversations and clears on detail abort or HTTP failure', { timeout: 60_000 }, async () => {
+  test('pendingEntries ignores unloaded idle conversations and clears on detail abort or HTTP failure', async () => {
     await mount('#/c/1', { limit: 2 })
     assert.ok(storeRef && sendEvent)
 
@@ -733,7 +732,7 @@ describe("conversation-window-keepalive", () => {
     assert.equal(storeRef!.getLiveState().pendingEntries[3], undefined, '失败详情请求不得残留 pendingEntries')
   })
 
-  test('pure conversation-window-model: default limit is 16 and two-tier LRU evicts idle before busy while strictly capping pool size', { timeout: 60_000 }, () => {
+  test('pure conversation-window-model: default limit is 16 and two-tier LRU evicts idle before busy while strictly capping pool size', () => {
     assert.equal(DEFAULT_CONVERSATION_WINDOW_LIMIT, 16)
     let windows = touchConversationWindows([], 1, 2, new Set([1]))
     windows = touchConversationWindows(windows, 2, 2, new Set([1]))

@@ -6,7 +6,7 @@
  * - the release commit subject survives intact (`shell: false`): cmd.exe used to split
  *   `-m "chore(release): v0.1.2"` on spaces/parens and git treated `v0.1.2)` as a pathspec.
  */
-import test, { after } from 'node:test'
+import { test, afterAll } from 'vitest'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -39,12 +39,12 @@ function gitIn(cwd: string, args: readonly string[], env: NodeJS.ProcessEnv): st
 /** 复用初始化好的 Git 模板目录，避免每个用例重复 spawn 7 次 git init/config/add/commit。 */
 const fixtureTemplates = new Map<string, string>()
 
-after(() => {
+afterAll(() => {
   for (const templateDir of fixtureTemplates.values()) {
     rmSync(templateDir, { recursive: true, force: true })
   }
   fixtureTemplates.clear()
-}, { timeout: 60_000 })
+})
 
 function getFixtureTemplate(initialVersion: string, withChangelog: boolean): string {
   const key = `${initialVersion}:${withChangelog ? '1' : '0'}`
@@ -110,7 +110,7 @@ function makeFixtureRepo(dir: string, initialVersion = '0.1.1', opts: { withChan
   }
 }
 
-test('release.mjs: enforces strict SemVer 2.0.0 without build metadata', { timeout: 60_000 }, (t) => {
+test('release.mjs: enforces strict SemVer 2.0.0 without build metadata', (t) => {
   // Full 19-case SemVer + prerelease validation matrix executed directly in-process.
   const invalidVersions = [
     '01.2.3',
@@ -176,7 +176,7 @@ test('release.mjs: enforces strict SemVer 2.0.0 without build metadata', { timeo
   assert.match(validPreId.stdout, /目标版本: 0\.1\.2-rc\.1/)
 })
 
-test('release.mjs: checks existing tag before modifying version files, CHANGELOG.md, or committing', { timeout: 60_000 }, (t) => {
+test('release.mjs: checks existing tag before modifying version files, CHANGELOG.md, or committing', (t) => {
   const fixture = makeFixtureRepo(useTempDir(t, 'helmx-release-script-'), '0.1.1')
   fixture.git(['tag', 'v0.1.2'])
   const headBefore = fixture.git(['rev-parse', 'HEAD']).trim()
@@ -199,7 +199,7 @@ test('release.mjs: checks existing tag before modifying version files, CHANGELOG
   assert.equal(fixture.git(['status', '--porcelain']).trim(), '', 'working tree must remain clean')
 })
 
-test('release.mjs --allow-dirty: commits only release files via --only and preserves user staged changes', { timeout: 60_000 }, (t) => {
+test('release.mjs --allow-dirty: commits only release files via --only and preserves user staged changes', (t) => {
   // Case 1: brand-new untracked CHANGELOG.md + user staged modified file + user staged new file + unstaged dirty file
   const fresh = makeFixtureRepo(useTempDir(t, 'helmx-release-script-'), '0.1.1', { withChangelog: false })
   writeFileSync(path.join(fresh.dir, 'notes.txt'), 'staged-edit\n')
@@ -241,7 +241,7 @@ test('release.mjs --allow-dirty: commits only release files via --only and prese
   assert.match(readFileSync(path.join(tracked.dir, 'CHANGELOG.md'), 'utf8'), /## v0\.1\.2 \(\d{4}-\d{2}-\d{2}\)\n\n- feat\(cli\): add feature/)
 })
 
-test('release.mjs: reuses pre-written CHANGELOG.md section and supports --notes-file cleanly', { timeout: 60_000 }, (t) => {
+test('release.mjs: reuses pre-written CHANGELOG.md section and supports --notes-file cleanly', (t) => {
   // Case 1: pre-written CHANGELOG.md section already committed on main
   const curated = makeFixtureRepo(useTempDir(t, 'helmx-release-curated-'), '0.1.1', { withChangelog: true })
   curated.git(['tag', 'v0.1.1'])
@@ -316,7 +316,7 @@ test('release.mjs: reuses pre-written CHANGELOG.md section and supports --notes-
   assert.doesNotMatch(written, /internal plumbing/)
 })
 
-test('release.mjs auto-summary: merge commits are excluded structurally, whatever their subject', { timeout: 60_000 }, (t) => {
+test('release.mjs auto-summary: merge commits are excluded structurally, whatever their subject', (t) => {
   const fixture = makeFixtureRepo(useTempDir(t, 'helmx-release-merges-'), '0.1.1', { withChangelog: true })
   fixture.git(['tag', 'v0.1.1'])
   const commit = (message: string) => {
@@ -364,7 +364,7 @@ test('release.mjs auto-summary: merge commits are excluded structurally, whateve
   assert.doesNotMatch(body, /Merge branch|merge\(main\)|看起来像普通提交的 merge|chore\(release\)/)
 })
 
-test('release.mjs --dry-run: previews without running the local gate even when --skip-verify is absent', { timeout: 60_000 }, (t) => {
+test('release.mjs --dry-run: previews without running the local gate even when --skip-verify is absent', (t) => {
   const fixture = makeFixtureRepo(useTempDir(t, 'helmx-release-dry-run-'), '0.1.1', { withChangelog: true })
   const payloadBefore = readFileSync(path.join(fixture.dir, 'packages', 'payload', 'package.json'), 'utf8')
   // 不带 --skip-verify：fixture 没有 build 脚本，门禁一旦被触发 pnpm build 必然失败
@@ -382,7 +382,7 @@ test('release.mjs --dry-run: previews without running the local gate even when -
   assert.match(skipped.stdout, /正式运行计划: 跳过本地门禁（--skip-verify）/)
 })
 
-test('assertPnpmArgsShellSafe: pnpm gate arguments stay shell-inert (the .cmd shim must go through cmd.exe)', { timeout: 60_000 }, () => {
+test('assertPnpmArgsShellSafe: pnpm gate arguments stay shell-inert (the .cmd shim must go through cmd.exe)', () => {
   // 门禁实际使用的全部命令名（build / typecheck:only / lint / check:hygiene / test:all:run）必须放行
   assert.doesNotThrow(() => assertPnpmArgsShellSafe(['build']));
   assert.doesNotThrow(() => assertPnpmArgsShellSafe(['typecheck:only']));

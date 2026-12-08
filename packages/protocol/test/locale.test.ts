@@ -8,7 +8,7 @@
  * - resolveLocalizedText fallback chain and createLocaleTranslator binding.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   DEFAULT_HELMX_LOCALE,
   HELMX_LOCALES,
@@ -21,12 +21,12 @@ import {
   resolveLocalizedText,
 } from '../src/index.js'
 
-test('HELMX_LOCALES: supported set and default fallback are stable', { timeout: 60_000 }, () => {
+test('HELMX_LOCALES: supported set and default fallback are stable', () => {
   assert.deepEqual(HELMX_LOCALES, ['en', 'zh-CN'])
   assert.equal(DEFAULT_HELMX_LOCALE, 'en')
 })
 
-test('normalizeLocaleTag: zh-* normalizes to zh-CN and all other values fall back to en', { timeout: 60_000 }, () => {
+test('normalizeLocaleTag: zh-* normalizes to zh-CN and all other values fall back to en', () => {
   // zh family: bare zh and every zh-* variant collapse to zh-CN
   for (const tag of ['zh', 'zh-CN', 'zh-cn', 'zh-TW', 'zh-HK', 'zh-SG', 'zh-Hans', 'zh-Hant', 'ZH', ' zh-CN ']) {
     assert.equal(normalizeLocaleTag(tag), 'zh-CN', `expected zh-CN for ${JSON.stringify(tag)}`)
@@ -42,7 +42,7 @@ test('normalizeLocaleTag: zh-* normalizes to zh-CN and all other values fall bac
   assert.equal(normalizeLocaleTag(42 as unknown as string), 'en', 'non-string input falls back to en')
 })
 
-test('isHelmxLocale: only exact supported locale values match', { timeout: 60_000 }, () => {
+test('isHelmxLocale: only exact supported locale values match', () => {
   assert.equal(isHelmxLocale('en'), true)
   assert.equal(isHelmxLocale('zh-CN'), true)
   for (const value of ['zh-cn', 'ZH-CN', 'EN', 'fr', '', 42, null, undefined, { en: 'x' }]) {
@@ -50,7 +50,7 @@ test('isHelmxLocale: only exact supported locale values match', { timeout: 60_00
   }
 })
 
-test('parseLocalizedText: validates display copy at the boundary', { timeout: 60_000 }, () => {
+test('parseLocalizedText: validates display copy at the boundary', () => {
   // plain strings pass through (backwards compatible with existing string fields)
   assert.equal(parseLocalizedText('hello'), 'hello')
   assert.equal(parseLocalizedText(''), '')
@@ -64,7 +64,7 @@ test('parseLocalizedText: validates display copy at the boundary', { timeout: 60
   }
 })
 
-test('parseNonEmptyLocalizedText: strict display-metadata guard (non-blank copy, supported locale keys only)', { timeout: 60_000 }, () => {
+test('parseNonEmptyLocalizedText: strict display-metadata guard (non-blank copy, supported locale keys only)', () => {
   // plain strings: non-blank passes through untouched; blank/whitespace-only rejected (trim rule)
   assert.equal(parseNonEmptyLocalizedText('hello'), 'hello')
   assert.equal(parseNonEmptyLocalizedText('  padded  '), '  padded  ')
@@ -89,7 +89,7 @@ test('parseNonEmptyLocalizedText: strict display-metadata guard (non-blank copy,
   }
 })
 
-test('LOCALIZED_TEXT_JSON_SCHEMA: reusable fragment locks the string-or-locale-map output shape', { timeout: 60_000 }, () => {
+test('LOCALIZED_TEXT_JSON_SCHEMA: reusable fragment locks the string-or-locale-map output shape', () => {
   // structural lock: action outputs declaring LocalizedText fields accept a non-empty
   // plain string or a supported-locale map (>=1 entry, no other keys), nothing else
   assert.deepEqual(LOCALIZED_TEXT_JSON_SCHEMA, {
@@ -105,7 +105,7 @@ test('LOCALIZED_TEXT_JSON_SCHEMA: reusable fragment locks the string-or-locale-m
   })
 })
 
-test('resolveLocalizedText: uses requested, default, then declaration-order fallbacks', { timeout: 60_000 }, () => {
+test('resolveLocalizedText: uses requested, default, then declaration-order fallbacks', () => {
   // plain string is locale-independent
   assert.equal(resolveLocalizedText('hello', 'zh-CN'), 'hello')
   assert.equal(resolveLocalizedText('hello', 'en'), 'hello')
@@ -119,7 +119,7 @@ test('resolveLocalizedText: uses requested, default, then declaration-order fall
   assert.equal(resolveLocalizedText({ 'zh-CN': '你好' }, 'en'), '你好')
 })
 
-test('createLocaleTranslator: binds a minimal translator to one locale', { timeout: 60_000 }, () => {
+test('createLocaleTranslator: binds a minimal translator to one locale', () => {
   const zh = createLocaleTranslator('zh-CN')
   const en = createLocaleTranslator('en')
   assert.equal(zh('plain'), 'plain', 'plain strings pass through untouched')

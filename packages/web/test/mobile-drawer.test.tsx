@@ -11,7 +11,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -37,7 +37,7 @@ const { applyDocumentTheme, THEME_COLOR_DARK, THEME_COLOR_LIGHT } = await import
 
 const e = React.createElement
 
-test('drawer swipe state machine: opens on right swipe, closes on left swipe, and respects both screen edges', { timeout: 60_000 }, () => {
+test('drawer swipe state machine: opens on right swipe, closes on left swipe, and respects both screen edges', () => {
   // 左右 28px 系统边缘一律拒绝
   assert.equal(beginDrawerSwipe({ x: SWIPE_EDGE_GUARD_PX - 1, y: 300, timeMs: 0, viewportWidth: 390, sidebarOpen: false }), null)
   assert.equal(beginDrawerSwipe({ x: 390 - SWIPE_EDGE_GUARD_PX + 1, y: 300, timeMs: 0, viewportWidth: 390, sidebarOpen: true }), null)
@@ -62,7 +62,7 @@ test('drawer swipe state machine: opens on right swipe, closes on left swipe, an
   assert.equal(endDrawerSwipe(c, { x: 205, y: 264, timeMs: 620, hasNonCollapsedSelection: false }), null)
 })
 
-test('drawer swipe state machine: 12px initial direction lock, long-press 220ms rejection, duration cap, and text selection guard', { timeout: 60_000 }, () => {
+test('drawer swipe state machine: 12px initial direction lock, long-press 220ms rejection, duration cap, and text selection guard', () => {
   // 首段先竖滑 14px，随后向右拖 120px 仍保持永久 canceled
   let verticalFirst = beginDrawerSwipe({ x: 80, y: 300, timeMs: 0, viewportWidth: 390, sidebarOpen: false })!
   verticalFirst = moveDrawerSwipe(verticalFirst, { x: 85, y: 314, timeMs: 40 })
@@ -87,7 +87,7 @@ test('drawer swipe state machine: 12px initial direction lock, long-press 220ms 
   assert.equal(endDrawerSwipe(selected, { x: 170, y: 300, timeMs: 650, hasNonCollapsedSelection: false }), null)
 })
 
-test('DOM guards: Radix overlays block swipe (tooltips do not) and horizontal/interactive containers are unconditionally excluded', { timeout: 60_000 }, () => {
+test('DOM guards: Radix overlays block swipe (tooltips do not) and horizontal/interactive containers are unconditionally excluded', () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   try {
@@ -249,7 +249,7 @@ function dispatchTouch(
   target.dispatchEvent(event as unknown as Event)
 }
 
-test('useMobileDrawerSwipe hook: opens/closes on valid swipes and cancels on multi-touch, code blocks, or open dialogs', { timeout: 60_000 }, async () => {
+test('useMobileDrawerSwipe hook: opens/closes on valid swipes and cancels on multi-touch, code blocks, or open dialogs', async () => {
   const originalWidth = window.innerWidth
   Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
   const container = document.createElement('div')
@@ -331,7 +331,7 @@ test('useMobileDrawerSwipe hook: opens/closes on valid swipes and cancels on mul
   }
 })
 
-test('App mobile shell: hamburger button carries the numberless attention status dot (no standalone overview button) and swipe opens/closes the drawer', { timeout: 60_000 }, async () => {
+test('App mobile shell: hamburger button carries the numberless attention status dot (no standalone overview button) and swipe opens/closes the drawer', async () => {
   const originalFetch = globalThis.fetch
   const originalMatchMedia = window.matchMedia
   const originalWidth = window.innerWidth
@@ -453,7 +453,7 @@ test('App mobile shell: hamburger button carries the numberless attention status
   }
 })
 
-test('mobile sidebar drawer: closed inert/visibility reachability, modal focus entry, Tab trap, Escape/close-button/overlay dismiss, and focus restoration', { timeout: 60_000 }, async () => {
+test('mobile sidebar drawer: closed inert/visibility reachability, modal focus entry, Tab trap, Escape/close-button/overlay dismiss, and focus restoration', async () => {
   const { readFileSync } = await import('node:fs')
   const { dirname, join } = await import('node:path')
   const { fileURLToPath } = await import('node:url')
@@ -720,7 +720,7 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
   }
 })
 
-test('mobile coarse viewport (390x800): passive standby skips focus while all New Topic entries focus standby textarea cleanly', { timeout: 60_000 }, async () => {
+test('mobile coarse viewport (390x800): passive standby skips focus while all New Topic entries focus standby textarea cleanly', async () => {
   const originalFetch = globalThis.fetch
   const originalMatchMedia = window.matchMedia
   const originalWidth = window.innerWidth
@@ -987,7 +987,7 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
   }
 })
 
-test('tablet viewport (760px): keeps drawer swipe active, Composer sets enterKeyHint=send, and applyDocumentTheme syncs theme-color', { timeout: 60_000 }, async () => {
+test('tablet viewport (760px): keeps drawer swipe active, Composer sets enterKeyHint=send, and applyDocumentTheme syncs theme-color', async () => {
   const originalFetch = globalThis.fetch
   const originalMatchMedia = window.matchMedia
   const originalWidth = window.innerWidth
@@ -1127,7 +1127,7 @@ test('tablet viewport (760px): keeps drawer swipe active, Composer sets enterKey
   }
 })
 
-test('App mobile hamburger attention dot: prioritizes unread done over running and excludes currently viewed conversation', { timeout: 60_000 }, async () => {
+test('App mobile hamburger attention dot: prioritizes unread done over running and excludes currently viewed conversation', async () => {
   const originalFetch = globalThis.fetch
   const originalMatchMedia = window.matchMedia
   const originalWidth = window.innerWidth

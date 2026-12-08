@@ -19,7 +19,7 @@
  *   SDK reader does, while open failures keep their `FileError` codes and aborts stay `aborted`.
  */
 
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -37,7 +37,7 @@ const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 // StreamDecoder (delegated to @earendil-works/pi-durable/env)
 // ---------------------------------------------------------------------------
 
-test('StreamDecoder matches single-shot UTF-8 decoding across every byte split point', { timeout: 60_000 }, () => {
+test('StreamDecoder matches single-shot UTF-8 decoding across every byte split point', () => {
   const text = 'héllo wörld Chinese 🚀 trailing';
   const bytes = Buffer.from(text, 'utf8');
   const whole = new TextDecoder('utf8').decode(bytes);
@@ -48,7 +48,7 @@ test('StreamDecoder matches single-shot UTF-8 decoding across every byte split p
   }
 });
 
-test('StreamDecoder strips leading BOM once even when split across chunks and preserves mid-stream U+FEFF', { timeout: 60_000 }, () => {
+test('StreamDecoder strips leading BOM once even when split across chunks and preserves mid-stream U+FEFF', () => {
   const body = 'abc';
   const whole = Buffer.concat([BOM, Buffer.from(body, 'utf8')]);
   // Whole buffer in one chunk
@@ -68,7 +68,7 @@ test('StreamDecoder strips leading BOM once even when split across chunks and pr
 // LineScanner (delegated to @earendil-works/pi-durable/env)
 // ---------------------------------------------------------------------------
 
-test('LineScanner line-range byte offsets (start/end/firstLineEnd/lastLineStart)', { timeout: 60_000 }, () => {
+test('LineScanner line-range byte offsets (start/end/firstLineEnd/lastLineStart)', () => {
   // Pure ASCII so byte offsets are straightforward: "L0\nL1\nL2\nL3" without trailing newline.
   const scanner = new LineScanner(1, 3);
   scanner.push(Buffer.from('L0\nL1\nL2\nL3', 'utf8'));
@@ -83,7 +83,7 @@ test('LineScanner line-range byte offsets (start/end/firstLineEnd/lastLineStart)
   });
 });
 
-test('LineScanner: full-range scan with BOM + multibyte content reports raw byte offsets and decoded byte counts', { timeout: 60_000 }, () => {
+test('LineScanner: full-range scan with BOM + multibyte content reports raw byte offsets and decoded byte counts', () => {
   const text = 'héllo\nwörld\nChinese row\n';
   const bytes = Buffer.concat([BOM, Buffer.from(text, 'utf8')]);
   const bomOffset = 3;
@@ -118,7 +118,7 @@ test('LineScanner: full-range scan with BOM + multibyte content reports raw byte
   });
 });
 
-test('LineScanner gives identical results for byte-by-byte vs single-chunk input', { timeout: 60_000 }, () => {
+test('LineScanner gives identical results for byte-by-byte vs single-chunk input', () => {
   const bytes = Buffer.concat([BOM, Buffer.from('héllo\nwörld\nChinese row\n', 'utf8')]);
   const oneShot = new LineScanner(1);
   oneShot.push(bytes);
@@ -127,7 +127,7 @@ test('LineScanner gives identical results for byte-by-byte vs single-chunk input
   assert.deepEqual(bytewise.finish(), oneShot.finish());
 });
 
-test('LineScanner throws RangeError on invalid line ranges', { timeout: 60_000 }, () => {
+test('LineScanner throws RangeError on invalid line ranges', () => {
   assert.throws(() => new LineScanner(-1), RangeError);
   assert.throws(() => new LineScanner(2, 2), RangeError); // endLine must exceed startLine
   assert.throws(() => new LineScanner(0.5), RangeError);
@@ -150,7 +150,7 @@ const withSystemRoot = (value: string | undefined, fn: () => void): void => {
   }
 };
 
-test('shell probe: System32/Sysnative bash launchers under SystemRoot pass commands via stdin', { timeout: 60_000 }, () => {
+test('shell probe: System32/Sysnative bash launchers under SystemRoot pass commands via stdin', () => {
   withSystemRoot('C:\\Windows', () => {
     for (const legacy of ['C:\\Windows\\System32\\bash.exe', 'C:\\Windows\\Sysnative\\bash.exe']) {
       assert.equal(isLegacyWslBashPath(legacy), true, legacy);
@@ -164,7 +164,7 @@ test('shell probe: System32/Sysnative bash launchers under SystemRoot pass comma
   });
 });
 
-test('shell probe: Git Bash and other paths pass commands via argv (args [-c])', { timeout: 60_000 }, () => {
+test('shell probe: Git Bash and other paths pass commands via argv (args [-c])', () => {
   withSystemRoot('C:\\Windows', () => {
     const gitBash = 'C:\\Program Files\\Git\\bin\\bash.exe';
     assert.equal(isLegacyWslBashPath(gitBash), false);
@@ -182,7 +182,7 @@ test('shell probe: Git Bash and other paths pass commands via argv (args [-c])',
   });
 });
 
-test('shell probe: falls back to conventional regex when SystemRoot is unset', { timeout: 60_000 }, () => {
+test('shell probe: falls back to conventional regex when SystemRoot is unset', () => {
   withSystemRoot(undefined, () => {
     assert.equal(isLegacyWslBashPath('c:\\windows\\system32\\bash.exe'), true);
     assert.equal(isLegacyWslBashPath('C:\\Windows\\Sysnative\\bash.exe'), true);
@@ -190,7 +190,7 @@ test('shell probe: falls back to conventional regex when SystemRoot is unset', {
   });
 });
 
-test('shell probe: missing custom shell explicitly returns shell_unavailable; existing one uses argv', { timeout: 60_000 }, async () => {
+test('shell probe: missing custom shell explicitly returns shell_unavailable; existing one uses argv', async () => {
   const missing = '/nonexistent/helmx-contract/bash';
   const rejected = await getShellConfig(missing);
   assert.equal(rejected.ok, false);
@@ -213,7 +213,7 @@ test('shell probe: missing custom shell explicitly returns shell_unavailable; ex
   }
 });
 
-test('shell probe: host default prefers /bin/bash and falls back to PATH and sh', { timeout: 60_000 }, async () => {
+test('shell probe: host default prefers /bin/bash and falls back to PATH and sh', async () => {
   const config = await getShellConfig(undefined);
   assert.equal(config.ok, true);
   if (!config.ok) return;
@@ -230,7 +230,7 @@ test('shell probe: host default prefers /bin/bash and falls back to PATH and sh'
 // exec exit semantics (delegated to @earendil-works/pi-durable NodeExecutionEnv)
 // ---------------------------------------------------------------------------
 
-test('exec exit semantics: passes through exit codes and executes argv arrays without shell', { timeout: 60_000 }, async () => {
+test('exec exit semantics: passes through exit codes and executes argv arrays without shell', async () => {
   const env = new LocalExecutionEnv({ cwd: os.tmpdir() });
   const viaShell = await env.exec('exit 42', undefined);
   assert.deepEqual(viaShell, { ok: true, value: { exitCode: 42 } });
@@ -244,19 +244,17 @@ test('exec exit semantics: passes through exit codes and executes argv arrays wi
   }
 });
 
-test('exec exit semantics: signal-killed processes map to 128 + signal number (SIGKILL -> 137)', {
-  timeout: 60_000,
+test('exec exit semantics: signal-killed processes map to 128 + signal number (SIGKILL -> 137)', async (t) => {
   // Windows has no POSIX signals: `kill -9 $$` ends the shell via TerminateProcess and Node reports the raw
   // Windows exit code (no `signal`), so the 128 + signo mapping cannot be observed there.
-  skip: process.platform === 'win32' ? 'POSIX signal exit semantics (128 + signo); Windows terminates without a signal' : false,
-}, async () => {
+  if (process.platform === 'win32') t.skip('POSIX signal exit semantics (128 + signo); Windows terminates without a signal');
   const env = new LocalExecutionEnv({ cwd: os.tmpdir() });
   const result = await env.exec('kill -9 $$', undefined);
   assert.ok(result.ok);
   if (result.ok) assert.equal(result.value.exitCode, 137);
 });
 
-test('exec exit semantics: timeout error message matches timeout:<seconds> and pre-aborted signals yield aborted', { timeout: 60_000 }, async () => {
+test('exec exit semantics: timeout error message matches timeout:<seconds> and pre-aborted signals yield aborted', async () => {
   const env = new LocalExecutionEnv({ cwd: os.tmpdir() });
   const timedOut = await env.exec('sleep 5', { timeout: 1 });
   assert.equal(timedOut.ok, false);
@@ -277,7 +275,7 @@ test('exec exit semantics: timeout error message matches timeout:<seconds> and p
 // Output spill backpressure (delegated to pi-durable: full output preserved past threshold)
 // ---------------------------------------------------------------------------
 
-test('spill: oversized output is preserved in full via spillPath while small output produces no spill file', { timeout: 60_000 }, async (t) => {
+test('spill: oversized output is preserved in full via spillPath while small output produces no spill file', async (t) => {
   const workdir = useTempDir(t, 'helmx-spill-');
   const env = new LocalExecutionEnv({ cwd: workdir });
   const big = await env.exec("node -e \"process.stdout.write('a'.repeat(200000))\"", {
@@ -297,7 +295,7 @@ test('spill: oversized output is preserved in full via spillPath while small out
   assert.deepEqual(small, { ok: true, value: { exitCode: 0 } });
 });
 
-test('spill: timed-out commands still preserve full output in spillPath', { timeout: 60_000 }, async (t) => {
+test('spill: timed-out commands still preserve full output in spillPath', async (t) => {
   const workdir = useTempDir(t, 'helmx-spill-timeout-');
   const env = new LocalExecutionEnv({ cwd: workdir });
   const result = await env.exec("node -e \"process.stdout.write('x'.repeat(200000))\"; sleep 5", {
@@ -319,7 +317,7 @@ test('spill: timed-out commands still preserve full output in spillPath', { time
 // Windows WSL hijack protection and case-safe getShellEnv
 // ---------------------------------------------------------------------------
 
-test('LocalExecutionEnv: simulated win32 with only System32\\bash.exe returns shell_unavailable and skips WSL to run fallback shell', { timeout: 60_000 }, async () => {
+test('LocalExecutionEnv: simulated win32 with only System32\\bash.exe returns shell_unavailable and skips WSL to run fallback shell', async () => {
   const wslOnlyIo: ShellProbeIo = {
     platform: 'win32',
     env: {
@@ -367,7 +365,7 @@ test('LocalExecutionEnv: simulated win32 with only System32\\bash.exe returns sh
   assert.equal(output, 'ok');
 });
 
-test('LocalExecutionEnv: listDir/openDirReader skip entries whose lstat fails (EINVAL / EACCES) and still list the rest; open failures and aborts stay mapped', { timeout: 60_000 }, async (t) => {
+test('LocalExecutionEnv: listDir/openDirReader skip entries whose lstat fails (EINVAL / EACCES) and still list the rest; open failures and aborts stay mapped', async (t) => {
   const dir = useTempDir(t, 'helmx-local-env-dirs-');
   await fs.mkdir(path.join(dir, 'alpha'));
   await fs.mkdir(path.join(dir, 'locked'));
@@ -429,7 +427,7 @@ test('LocalExecutionEnv: listDir/openDirReader skip entries whose lstat fails (E
   await reopened.value.close();
 });
 
-test('getShellEnv(win32): overriding baseEnv/extraEnv never creates duplicate Path and PATH keys', { timeout: 60_000 }, () => {
+test('getShellEnv(win32): overriding baseEnv/extraEnv never creates duplicate Path and PATH keys', () => {
   const hasUpper = Object.hasOwn(process.env, 'PATH');
   const savedUpper = process.env['PATH'];
   const hasMixed = Object.hasOwn(process.env, 'Path');

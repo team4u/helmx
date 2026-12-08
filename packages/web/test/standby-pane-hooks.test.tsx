@@ -9,7 +9,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Profile } from '@helmx/protocol'
@@ -134,7 +134,7 @@ afterEach(() => {
   resetHappyDom()
 })
 
-test('buildStandbyAttachmentItems：本地文件待上传中性徽标、已上传 ok 徽标；移除即改草稿', { timeout: 60_000 }, () => {
+test('buildStandbyAttachmentItems：本地文件待上传中性徽标、已上传 ok 徽标；移除即改草稿', () => {
   const draftKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
   updateStandbyDraft(draftKey, {
     localFiles: [{ key: 'lf-1', file: new File(['x'], 'local.txt', { type: 'text/plain' }), name: 'local.txt', size: 1, mimeType: 'text/plain' }],
@@ -159,7 +159,7 @@ test('buildStandbyAttachmentItems：本地文件待上传中性徽标、已上�
   assert.equal(locked.length, 0)
 })
 
-test('useStandbyDraftActions：addFiles 接纳文件进草稿；带附件允许选引导词；applyPinnedStarter 保护非空正文，applyStarter 允许光标插入纯文本', { timeout: 60_000 }, () => {
+test('useStandbyDraftActions：addFiles 接纳文件进草稿；带附件允许选引导词；applyPinnedStarter 保护非空正文，applyStarter 允许光标插入纯文本', () => {
   const h = mountHarness()
   try {
     const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
@@ -182,7 +182,7 @@ test('useStandbyDraftActions：addFiles 接纳文件进草稿；带附件允许�
   }
 })
 
-test('useStandbyPluginCommands：runPluginCommand 身份稳定；执行时乐观清理触发词、调插件 action、完成后回到空闲', { timeout: 60_000 }, async () => {
+test('useStandbyPluginCommands：runPluginCommand 身份稳定；执行时乐观清理触发词、调插件 action、完成后回到空闲', async () => {
   const stub = stubPluginAction()
   const h = mountHarness()
   const draftKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
@@ -207,7 +207,7 @@ test('useStandbyPluginCommands：runPluginCommand 身份稳定；执行时乐观
   }
 })
 
-test('useStandbySend.submitDraft：/new 清空草稿并提示；/clear 与 /compact 提示需要会话；精确命中插件命令走命令路径', { timeout: 60_000 }, async () => {
+test('useStandbySend.submitDraft：/new 清空草稿并提示；/clear 与 /compact 提示需要会话；精确命中插件命令走命令路径', async () => {
   const stub = stubPluginAction()
   const h = mountHarness()
   const draftKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
@@ -242,7 +242,7 @@ test('useStandbySend.submitDraft：/new 清空草稿并提示；/clear 与 /comp
   }
 })
 
-test('useStandbyProfileNavigation：resetEnvToDefault 迁移草稿并导航默认环境；switchProfile 同角色仅关选择器，异角色 replace 导航并登记聚焦请求', { timeout: 60_000 }, () => {
+test('useStandbyProfileNavigation：resetEnvToDefault 迁移草稿并导航默认环境；switchProfile 同角色仅关选择器，异角色 replace 导航并登记聚焦请求', () => {
   const defaultKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
   // 1. 自定义环境草稿：恢复默认时迁移到默认环境键并以 replace 导航
   const custom = mountHarness('assistant', 'remote-1')

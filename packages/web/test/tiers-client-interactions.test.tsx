@@ -11,7 +11,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, describe, test } from 'node:test'
+import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { PluginClientContext as PluginClientContextType } from '@helmx/protocol'
@@ -51,13 +51,13 @@ let TiersManagerScreen: (props: Record<string, unknown>) => React.ReactElement
 let TiersSettingsPanel: () => React.ReactElement
 
 describe('tiers-client-interactions', () => {
-  before(async () => {
+  beforeAll(async () => {
     mountSharedPluginNamespaces()
     const mod = await importBuiltinClientModule('builtin:tiers')
     rawTiersModule = mod
     TiersManagerScreen = mod['TiersManagerScreen'] as (props: Record<string, unknown>) => React.ReactElement
     TiersSettingsPanel = mod['TiersSettingsPanel'] as () => React.ReactElement
-  }, { timeout: 60_000 })
+  })
 
   const TEST_MODELS = [
     { id: 'faux/fast', provider: 'faux', modelId: 'fast', available: true, thinkingLevels: ['off', 'low', 'high'] },
@@ -175,7 +175,7 @@ describe('tiers-client-interactions', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   }
 
-  test('TiersManagerScreen: loading, starter cards, drawer validation/create/edit/delete, search filtering, and template tabs/dialog', { timeout: 60_000 }, async () => {
+  test('TiersManagerScreen: loading, starter cards, drawer validation/create/edit/delete, search filtering, and template tabs/dialog', async () => {
     const ctx = makeSpyCtx()
     // 1. Loading state
     setBuiltinClientStub({ docs: {} })
@@ -452,7 +452,7 @@ describe('tiers-client-interactions', () => {
     }
   })
 
-  test('TiersSettingsPanel: shows summary KV and opens full screen target', { timeout: 60_000 }, async () => {
+  test('TiersSettingsPanel: shows summary KV and opens full screen target', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({
       docs: {
@@ -484,7 +484,7 @@ describe('tiers-client-interactions', () => {
     }
   })
 
-  test('ModelPickerControl: lists available tiers at top, commits tier/<id> on click, and hides tiers when allowTiers=false', { timeout: 60_000 }, async () => {
+  test('ModelPickerControl: lists available tiers at top, commits tier/<id> on click, and hides tiers when allowTiers=false', async () => {
     const applied: Array<{ model: string; level: string | null }> = []
     const mounted = await mountWithHost(
       e(ModelPickerControl, {
@@ -572,7 +572,7 @@ describe('tiers-client-interactions', () => {
     }
   })
 
-  test('tiers client module: Fast Refresh exports, purified CSS, pure parsers, and zero Emoji copy', { timeout: 60_000 }, () => {
+  test('tiers client module: Fast Refresh exports, purified CSS, pure parsers, and zero Emoji copy', () => {
     assert.equal(TIERS_PLUGIN_ID, 'builtin:tiers')
     assert.equal(TIERS_STATE_DOC, 'state')
     assert.equal(TIERS_SCREEN_ID, 'main')
@@ -642,7 +642,7 @@ describe('tiers-client-interactions', () => {
     )
   })
 
-  test('ModelPickerControl: controlled open/onOpenChange, showResetDefault=false, renderTrigger=null anchor, and enableShortcut=false', { timeout: 60_000 }, async () => {
+  test('ModelPickerControl: controlled open/onOpenChange, showResetDefault=false, renderTrigger=null anchor, and enableShortcut=false', async () => {
     const openChanges: boolean[] = []
     const applied: Array<{ model: string; level: string | null }> = []
 
@@ -702,7 +702,7 @@ describe('tiers-client-interactions', () => {
     }
   })
 
-  test('ModelPickerControl auto-focus: focuses .composer-model-popover on coarse touch (avoiding soft keyboard) and search input on desktop', { timeout: 60_000 }, async () => {
+  test('ModelPickerControl auto-focus: focuses .composer-model-popover on coarse touch (avoiding soft keyboard) and search input on desktop', async () => {
     const originalMatchMedia = window.matchMedia
     const stubCoarse = (coarse: boolean): void => {
       window.matchMedia = ((query: string) => ({
@@ -779,7 +779,7 @@ describe('tiers-client-interactions', () => {
     }
   })
 
-  test('TiersManagerScreen: model row click displays per-model thinking default while saving dynamic inheritance', { timeout: 60_000 }, async () => {
+  test('TiersManagerScreen: model row click displays per-model thinking default while saving dynamic inheritance', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({
       docs: { state: { tiers: {}, templates: {} } },
@@ -946,7 +946,7 @@ describe('tiers-client-interactions', () => {
     }
   })
 
-  test('TiersManagerScreen: useScreenDrawer pushes on closed->open, replaces on card switch or close', { timeout: 60_000 }, async () => {
+  test('TiersManagerScreen: useScreenDrawer pushes on closed->open, replaces on card switch or close', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({
       docs: {

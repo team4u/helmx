@@ -7,7 +7,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { SIDEBAR_WORKING_SET_ROVING_SELECTOR, handleSidebarNavKeys } from '../src/shell/sidebar-keyboard.js'
 
 interface FakeEventOptions {
@@ -83,7 +83,7 @@ function buildFixture(): SidebarKeyboardFixture {
   return { root, main, trigger, toggle, other: view, split }
 }
 
-test('sidebar-keyboard: ArrowRight focuses the trailing action trigger, ArrowLeft returns, headers collapse/expand, modifiers and IME are ignored', { timeout: 60_000 }, () => {
+test('sidebar-keyboard: ArrowRight focuses the trailing action trigger, ArrowLeft returns, headers collapse/expand, modifiers and IME are ignored', () => {
   const fx = buildFixture()
   const { split } = fx
   const toggles: boolean[] = []

@@ -15,7 +15,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -128,7 +128,7 @@ describe('plugin-host-bridge', () => {
     }
   })
 
-  test('stable port handle & streaming isolation: conversationLives bursts only re-render the matching useConversation subscriber', { timeout: 60_000 }, () => {
+  test('stable port handle & streaming isolation: conversationLives bursts only re-render the matching useConversation subscriber', () => {
     const conv1 = makeConv(1, { status: 'working' })
     const conv2 = makeConv(2, { status: 'idle' })
     const plugin1: PluginSummary = {
@@ -339,7 +339,7 @@ describe('plugin-host-bridge', () => {
     assert.equal(counts.profiles, baseline.profiles, 'unrelated doc/theme/locale updates do not wake useHostProfiles')
   })
 
-  test('three-state loaded honesty & domain isolation across real bridge: useHostNodes and useHostProfiles', { timeout: 60_000 }, async (t) => {
+  test('three-state loaded honesty & domain isolation across real bridge: useHostNodes and useHostProfiles', async (t) => {
     const localNode: NodeInfo = { id: 'local', kind: 'local', online: true }
     const gpuNode: NodeInfo = { id: 'gpu-1', kind: 'byom', online: true }
     const assistantProfile: Profile = { id: 'assistant', name: 'Assistant' } as Profile
@@ -467,7 +467,7 @@ describe('plugin-host-bridge', () => {
 
     // 7. HTTP refreshNodes() recovers nodesLoaded=true and populates useHostNodes()
     const originalFetch = globalThis.fetch
-    t.after(() => { globalThis.fetch = originalFetch })
+    t.onTestFinished(() => { globalThis.fetch = originalFetch })
     globalThis.fetch = (async () =>
       new Response(JSON.stringify([gpuNode, localNode]), {
         status: 200,
@@ -479,7 +479,7 @@ describe('plugin-host-bridge', () => {
     assert.deepEqual(readNodes()?.map((n) => n.id), ['local', 'gpu-1'], 'refreshNodes marks nodesLoaded=true and sorts local first')
   })
 
-  test('three-state loaded/auth/error honesty across real bridge: useHostModels, usePluginDoc, and useConversation', { timeout: 60_000 }, () => {
+  test('three-state loaded/auth/error honesty across real bridge: useHostModels, usePluginDoc, and useConversation', () => {
     const store = makeTestStore({
       authenticated: false,
       assetsLoaded: false,
@@ -567,7 +567,7 @@ describe('plugin-host-bridge', () => {
     assert.ok(readModels() === undefined, 'logout returns hostModels to unknown (undefined)')
   })
 
-  test('centralized conversationBackground slice: host honest unknown gate and immune to unrelated churn', { timeout: 60_000 }, () => {
+  test('centralized conversationBackground slice: host honest unknown gate and immune to unrelated churn', () => {
     const panelContribution: PluginUiContribution = {
       pluginId: 'builtin:workflow',
       surface: 'workbench.panel',
@@ -646,7 +646,7 @@ describe('plugin-host-bridge', () => {
     assert.ok(hostSlice?.pendingBadgeDocs === pendingBeforeLocale, 'locale switch keeps pendingBadgeDocs reference stable')
   })
 
-  test('PluginClientHostPort.getServerNow injects calibrated serverNow for SDK useSharedNowMs consumers', { timeout: 60_000 }, async () => {
+  test('PluginClientHostPort.getServerNow injects calibrated serverNow for SDK useSharedNowMs consumers', async () => {
     const { useSharedNowMs } = await import('@helmx/plugin-client')
     const { observeServerEpoch, resetServerClock } = await import('../src/lib/server-clock.js')
     resetServerClock()
@@ -675,7 +675,7 @@ describe('plugin-host-bridge', () => {
     }
   })
 
-  test('refreshAssets: failed /api/models must not mark models empty-and-loaded; subsequent success recovers cleanly', { timeout: 60_000 }, async (t) => {
+  test('refreshAssets: failed /api/models must not mark models empty-and-loaded; subsequent success recovers cleanly', async (t) => {
     const store = makeTestStore({
       authenticated: true,
       assetsLoaded: false,
@@ -692,7 +692,7 @@ describe('plugin-host-bridge', () => {
     assert.ok(readHostModels() === undefined, 'pre-load host models slice starts undefined')
 
     const originalFetch = globalThis.fetch
-    t.after(() => { globalThis.fetch = originalFetch })
+    t.onTestFinished(() => { globalThis.fetch = originalFetch })
     let modelResponseMode: 'fail' | 'empty' | 'populated' = 'fail'
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const path = String(input)
@@ -755,9 +755,9 @@ describe('plugin-host-bridge', () => {
     assert.equal(store.getLoadError('assets:models'), 'models backend down')
   })
 
-  test('checkAuth latest-request-wins: stale resolutions, stale rejections, onAuthenticated, logout, and dispose cannot regress auth state', { timeout: 60_000 }, async (t) => {
+  test('checkAuth latest-request-wins: stale resolutions, stale rejections, onAuthenticated, logout, and dispose cannot regress auth state', async (t) => {
     const originalFetch = globalThis.fetch
-    t.after(() => { globalThis.fetch = originalFetch })
+    t.onTestFinished(() => { globalThis.fetch = originalFetch })
 
     interface PendingAuthCall {
       signal: AbortSignal | undefined

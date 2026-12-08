@@ -5,7 +5,7 @@
  * (no esbuild, no IO).
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   collectDynamicImportTargets,
   collectStaticImportClosure,
@@ -34,7 +34,7 @@ function buildGraph(spec: Record<string, NodeSpec>): MutableChunkGraph {
   return graph
 }
 
-test('entry static closure: expands static imports depth-first, including only graph outputs (external/unknown paths stay out of the closure)', { timeout: 60_000 }, () => {
+test('entry static closure: expands static imports depth-first, including only graph outputs (external/unknown paths stay out of the closure)', () => {
   const graph = buildGraph({
     'entry.js': { static: ['./a.js', './b.js'], dynamic: [] },
     'a.js': { static: ['./nested/x.js'] },
@@ -46,7 +46,7 @@ test('entry static closure: expands static imports depth-first, including only g
   assert.deepEqual([...closure], ['entry.js', 'a.js', 'x.js', 'b.js'])
 })
 
-test('reachable dynamic targets: dynamic imports inside the baseClosure and inside each dynamic target\'s static closure are all included; external dynamic imports do not count', { timeout: 60_000 }, () => {
+test('reachable dynamic targets: dynamic imports inside the baseClosure and inside each dynamic target\'s static closure are all included; external dynamic imports do not count', () => {
   const graph = buildGraph({
     'entry.js': { static: ['./b.js'], dynamic: ['./dyn1.js'] },
     'b.js': { dynamic: ['./dyn2.js'] },
@@ -63,7 +63,7 @@ test('reachable dynamic targets: dynamic imports inside the baseClosure and insi
   assert.deepEqual([...targets], ['dyn1.js', 'dyn2.js', 'dyn3.js'])
 })
 
-test('no dynamic imports: the target set is empty (the fast-path decision input)', { timeout: 60_000 }, () => {
+test('no dynamic imports: the target set is empty (the fast-path decision input)', () => {
   const graph = buildGraph({
     'entry.js': { static: ['./a.js'] },
     'a.js': {},
@@ -72,7 +72,7 @@ test('no dynamic imports: the target set is empty (the fast-path decision input)
   assert.equal(collectDynamicImportTargets(graph, baseClosure).size, 0)
 })
 
-test('async unit partitioning: reference count >=2 promotes to a shared chunk, transitive dependencies are shared along; single-reference modules stay in their own units', { timeout: 60_000 }, () => {
+test('async unit partitioning: reference count >=2 promotes to a shared chunk, transitive dependencies are shared along; single-reference modules stay in their own units', () => {
   const graph = buildGraph({
     'entry.js': { static: ['./a.js', './b.js'], dynamic: ['./dyn1.js'] },
     'a.js': { static: ['./x.js'] },
@@ -99,7 +99,7 @@ test('async unit partitioning: reference count >=2 promotes to a shared chunk, t
   assert.equal(plan.sharedAsyncChunks.has('only2.js'), false)
 })
 
-test('chunkDeps topological order: shared chunks come before their consumers, including transitively required shared chunks', { timeout: 60_000 }, () => {
+test('chunkDeps topological order: shared chunks come before their consumers, including transitively required shared chunks', () => {
   const graph = buildGraph({
     'entry.js': { static: [], dynamic: ['./dyn1.js', './dyn2.js'] },
     'dyn1.js': { static: ['./sharedA.js'] },
@@ -115,7 +115,7 @@ test('chunkDeps topological order: shared chunks come before their consumers, in
   assert.deepEqual(plan.chunkDeps['dyn2.js'], ['sharedB.js', 'sharedA.js'])
 })
 
-test('baseClosure members opt out of async partitioning: entry static dependencies are never promoted to shared even when referenced by dynamic units', { timeout: 60_000 }, () => {
+test('baseClosure members opt out of async partitioning: entry static dependencies are never promoted to shared even when referenced by dynamic units', () => {
   const graph = buildGraph({
     'entry.js': { static: ['./base.js'], dynamic: ['./dyn1.js', './dyn2.js'] },
     'base.js': {},

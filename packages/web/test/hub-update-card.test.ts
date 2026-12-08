@@ -4,7 +4,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { ensureHappyDom, waitForCondition } from '../test/helpers/dom-harness.js'
 ensureHappyDom()
 
@@ -49,13 +49,13 @@ async function renderCard(): Promise<{ container: HTMLElement; rerender: () => P
   }
 }
 
-test('HubUpdateCard stays absent without a staged update and renders the ready line when one exists', { timeout: 60_000 }, async (t) => {
+test('HubUpdateCard stays absent without a staged update and renders the ready line when one exists', async (t) => {
   const env = makeEnv([{ match: (l) => l.path === '/api/hub-update/status', status: 200, body: { active: true, currentVersion: '1.0.0', readyVersion: null, lastError: null, blocked: null } }])
   const originalFetch = globalThis.fetch
   globalThis.fetch = env.impl as typeof fetch
   try {
     const { container, rerender, unmount } = await renderCard()
-    t.after(unmount, { timeout: 60_000 })
+    t.onTestFinished(unmount)
     assert.ok(container.firstElementChild === null, 'no ready update -> nothing rendered')
 
     // A staged update appears on the next poll cycle.
@@ -73,7 +73,7 @@ test('HubUpdateCard stays absent without a staged update and renders the ready l
   }
 })
 
-test('apply posts to /api/hub-update/apply and hub_busy surfaces counts with a force path', { timeout: 60_000 }, async (t) => {
+test('apply posts to /api/hub-update/apply and hub_busy surfaces counts with a force path', async (t) => {
   const env = makeEnv([
     { match: (l) => l.path === '/api/hub-update/status', status: 200, body: { active: true, currentVersion: '1.0.0', readyVersion: '1.1.0', lastError: null, blocked: null } },
     { match: (l) => l.path === '/api/hub-update/apply' && l.body?.force !== true, status: 409, body: { error: { code: 'hub_busy', message: 'busy', details: { counts: { activeConversations: 2 } } } } },
@@ -83,7 +83,7 @@ test('apply posts to /api/hub-update/apply and hub_busy surfaces counts with a f
   globalThis.fetch = env.impl as typeof fetch
   try {
     const { container, rerender, unmount } = await renderCard()
-    t.after(unmount, { timeout: 60_000 })
+    t.onTestFinished(unmount)
     const card = container.querySelector('.hub-update-card') as HTMLElement
     assert.ok(card !== null)
     const apply = card.querySelector('.hub-update-card-action') as HTMLButtonElement
@@ -109,7 +109,7 @@ test('apply posts to /api/hub-update/apply and hub_busy surfaces counts with a f
   }
 })
 
-test('HubUpgradedNotice appears once per version and opens the sliced changelog', { timeout: 60_000 }, async (t) => {
+test('HubUpgradedNotice appears once per version and opens the sliced changelog', async (t) => {
   const { HubUpgradedNotice } = await import('../src/shell/HubUpgradedNotice.js'
   ) as typeof import('../src/shell/HubUpgradedNotice.js')
   const { act } = await import('react') as typeof import('react')
@@ -127,7 +127,7 @@ test('HubUpgradedNotice appears once per version and opens the sliced changelog'
     return Response.json({})
   }) as typeof fetch
   const storage = globalThis.localStorage
-  t.after(() => {
+  t.onTestFinished(() => {
     globalThis.fetch = originalFetch
     storage?.removeItem('helmx:hub-changelog-seen')
   })
@@ -139,7 +139,7 @@ test('HubUpgradedNotice appears once per version and opens the sliced changelog'
       React.createElement(HubUpgradedNotice, { pollMs: 20 }),
     )
   const mounted = await mountDomRoot(element())
-  t.after(mounted.unmount, { timeout: 60_000 })
+  t.onTestFinished(mounted.unmount)
 
   const notice = mounted.host.querySelector('.hub-upgraded-notice') as HTMLElement | null
   assert.ok(notice !== null, 'notice renders when an upgrade is pending')
@@ -164,7 +164,7 @@ test('HubUpgradedNotice appears once per version and opens the sliced changelog'
   assert.equal(next.querySelectorAll('button').length, 1, 'without a changelog only the dismiss action remains')
 })
 
-test('HubChangelogModal renders sliced sections and honest absent states', { timeout: 60_000 }, async (t) => {
+test('HubChangelogModal renders sliced sections and honest absent states', async (t) => {
   const { HubChangelogModal } = await import('../src/modals/HubChangelogModal.js')
   const { mountDomRoot } = await import('./helpers/dom-harness.js')
   const { HelmxExternalStoreContext } = await import('./helpers/store.js')
@@ -187,7 +187,7 @@ test('HubChangelogModal renders sliced sections and honest absent states', { tim
     }
     return Response.json({})
   }) as typeof fetch
-  t.after(() => {
+  t.onTestFinished(() => {
     globalThis.fetch = originalFetch
   })
 
@@ -199,7 +199,7 @@ test('HubChangelogModal renders sliced sections and honest absent states', { tim
       React.createElement(HubChangelogModal, { from: '0.1.1', onClose: () => {}, inline: true }),
     ) satisfies React.ReactElement as React.ReactElement,
   )
-  t.after(mounted.unmount, { timeout: 60_000 })
+  t.onTestFinished(mounted.unmount)
   assert.deepEqual(calls, ['/api/hub-update/changelog?from=0.1.1'])
   const host = mounted.host
   await waitForCondition(() => host.querySelector('.hub-changelog-version') !== null)
@@ -218,12 +218,12 @@ test('HubChangelogModal renders sliced sections and honest absent states', { tim
       React.createElement(HubChangelogModal, { onClose: () => {}, inline: true }),
     ) satisfies React.ReactElement as React.ReactElement,
   )
-  t.after(absentMounted.unmount, { timeout: 60_000 })
+  t.onTestFinished(absentMounted.unmount)
   await waitForCondition(() => /未随附变更日志|did not ship a changelog/.test(absentMounted.host.textContent ?? ''))
   assert.match(absentMounted.host.textContent ?? '', /未随附变更日志|did not ship a changelog/)
 })
 
-test('sidebar footer carries the changelog entry', { timeout: 60_000 }, async (t) => {
+test('sidebar footer carries the changelog entry', async (t) => {
   const { Sidebar } = await import('../src/shell/Sidebar.js')
   const { mountDomRoot } = await import('./helpers/dom-harness.js')
   const { makeTestStore, HelmxExternalStoreContext } = await import('./helpers/store.js')
@@ -235,7 +235,7 @@ test('sidebar footer carries the changelog entry', { timeout: 60_000 }, async (t
       React.createElement(Sidebar),
     ) satisfies React.ReactElement as React.ReactElement,
   )
-  t.after(mounted.unmount, { timeout: 60_000 })
+  t.onTestFinished(mounted.unmount)
   const railButton = mounted.host.querySelector('.sidebar-changelog-toggle') as HTMLElement | null
   assert.ok(railButton !== null, 'rail changelog entry exists below the theme toggle')
   assert.match(railButton.getAttribute('aria-label') ?? '', /版本与更新|Version & updates/)
@@ -243,7 +243,7 @@ test('sidebar footer carries the changelog entry', { timeout: 60_000 }, async (t
   assert.ok(mounted.host.querySelector('.sidebar-footer') === null, 'the bottom-row footer is gone')
 })
 
-test('HubUpdateCard keeps polling across transient network errors during switch and renders switched state when readyVersion clears', { timeout: 60_000 }, async (t) => {
+test('HubUpdateCard keeps polling across transient network errors during switch and renders switched state when readyVersion clears', async (t) => {
   const { mountDomRoot } = await import('./helpers/dom-harness.js')
   let stage: 'staged' | 'offline' | 'online' = 'staged'
   let offlineCount = 0
@@ -267,14 +267,14 @@ test('HubUpdateCard keeps polling across transient network errors during switch 
     }
     return Response.json({})
   }) as typeof fetch
-  t.after(() => {
+  t.onTestFinished(() => {
     globalThis.fetch = originalFetch
   })
 
   const mounted = await mountDomRoot(
     React.createElement(HubUpdateCard, { pollMs: 5_000, switchPollMs: 15, switchTimeoutMs: 5_000 }),
   )
-  t.after(mounted.unmount, { timeout: 60_000 })
+  t.onTestFinished(mounted.unmount)
   await waitForCondition(() => mounted.host.querySelector('.hub-update-card-action') !== null)
 
   const applyBtn = mounted.host.querySelector('.hub-update-card-action') as HTMLButtonElement
@@ -289,7 +289,7 @@ test('HubUpdateCard keeps polling across transient network errors during switch 
   assert.match(mounted.host.textContent ?? '', /1\.2\.0/)
 })
 
-test('HubUpdateCard triggers version probe on switched, uses WebView-safe reloadNow, and yields when VersionBannerSlot is active', { timeout: 60_000 }, async (t) => {
+test('HubUpdateCard triggers version probe on switched, uses WebView-safe reloadNow, and yields when VersionBannerSlot is active', async (t) => {
   const { mountDomRoot } = await import('./helpers/dom-harness.js')
   const { createVersionBannerBus, VersionBannerContext } = await import('../src/shell/version-banner-bus.js')
 
@@ -309,7 +309,7 @@ test('HubUpdateCard triggers version probe on switched, uses WebView-safe reload
     }
     return Response.json({})
   }) as typeof fetch
-  t.after(() => {
+  t.onTestFinished(() => {
     globalThis.fetch = originalFetch
   })
 
@@ -334,7 +334,7 @@ test('HubUpdateCard triggers version probe on switched, uses WebView-safe reload
       React.createElement(HubUpdateCard, { pollMs: 5_000, switchPollMs: 10, switchTimeoutMs: 5_000 }),
     ),
   )
-  t.after(mounted.unmount, { timeout: 60_000 })
+  t.onTestFinished(mounted.unmount)
   await waitForCondition(() => mounted.host.querySelector('.hub-update-card-action') !== null)
 
   const applyBtn = mounted.host.querySelector('.hub-update-card-action') as HTMLButtonElement
@@ -365,7 +365,7 @@ test('HubUpdateCard triggers version probe on switched, uses WebView-safe reload
   assert.ok(mounted.host.querySelector('.hub-update-card-switched') === null, 'yields when VersionBannerSlot already renders')
 })
 
-test('HubUpgradedNotice dismiss hides immediately without waiting for parent rerender and shares status polling with HubUpdateCard', { timeout: 60_000 }, async (t) => {
+test('HubUpgradedNotice dismiss hides immediately without waiting for parent rerender and shares status polling with HubUpdateCard', async (t) => {
   const { HubUpgradedNotice } = await import('../src/shell/HubUpgradedNotice.js')
   const { mountDomRoot } = await import('./helpers/dom-harness.js')
   const { makeTestStore, HelmxExternalStoreContext } = await import('./helpers/store.js')
@@ -388,7 +388,7 @@ test('HubUpgradedNotice dismiss hides immediately without waiting for parent rer
     return Response.json({})
   }) as typeof fetch
   const storage = globalThis.localStorage
-  t.after(() => {
+  t.onTestFinished(() => {
     globalThis.fetch = originalFetch
     storage?.removeItem('helmx:hub-changelog-seen')
   })
@@ -406,7 +406,7 @@ test('HubUpgradedNotice dismiss hides immediately without waiting for parent rer
       ),
     ) satisfies React.ReactElement as React.ReactElement,
   )
-  t.after(mounted.unmount, { timeout: 60_000 })
+  t.onTestFinished(mounted.unmount)
 
   await waitForCondition(() => mounted.host.querySelector('.hub-upgraded-notice') !== null)
   assert.equal(statusFetches, 1, 'initial status poll is shared across HubUpgradedNotice and HubUpdateCard')
@@ -419,7 +419,7 @@ test('HubUpgradedNotice dismiss hides immediately without waiting for parent rer
   assert.ok(mounted.host.querySelector('.hub-upgraded-notice') === null, 'dismiss hides notice immediately')
 })
 
-test('HubUpdateCard times out honestly across continuous transient network failures during switch', { timeout: 60_000 }, async (t) => {
+test('HubUpdateCard times out honestly across continuous transient network failures during switch', async (t) => {
   const { mountDomRoot } = await import('./helpers/dom-harness.js')
   let stage: 'staged' | 'offline' = 'staged'
   let offlineAttempts = 0
@@ -439,14 +439,14 @@ test('HubUpdateCard times out honestly across continuous transient network failu
     }
     return Response.json({})
   }) as typeof fetch
-  t.after(() => {
+  t.onTestFinished(() => {
     globalThis.fetch = originalFetch
   })
 
   const mounted = await mountDomRoot(
     React.createElement(HubUpdateCard, { pollMs: 5_000, switchPollMs: 10, switchTimeoutMs: 45 }),
   )
-  t.after(mounted.unmount, { timeout: 60_000 })
+  t.onTestFinished(mounted.unmount)
   await waitForCondition(() => mounted.host.querySelector('.hub-update-card-action') !== null)
 
   const applyBtn = mounted.host.querySelector('.hub-update-card-action') as HTMLButtonElement
@@ -460,7 +460,7 @@ test('HubUpdateCard times out honestly across continuous transient network failu
   assert.match(mounted.host.querySelector('.hub-update-card-error')?.textContent ?? '', /1\.3\.0/)
 })
 
-test('App main stage mounts HubUpgradedNotice and HubUpdateCard globally across non-overview routes', { timeout: 60_000 }, async (t) => {
+test('App main stage mounts HubUpgradedNotice and HubUpdateCard globally across non-overview routes', async (t) => {
   const { App } = await import('../src/App.js')
   const { mountDomRoot } = await import('./helpers/dom-harness.js')
   const { hangingEventStream } = await import('./helpers/sse-stream.js')
@@ -515,14 +515,14 @@ test('App main stage mounts HubUpgradedNotice and HubUpdateCard globally across 
     return Response.json([])
   }) as typeof fetch
 
-  t.after(() => {
+  t.onTestFinished(() => {
     globalThis.fetch = originalFetch
     storage?.removeItem('helmx:hub-changelog-seen')
     window.history.replaceState(null, '', originalHash || '#')
   })
 
   const mounted = await mountDomRoot(React.createElement(App))
-  t.after(mounted.unmount, { timeout: 60_000 })
+  t.onTestFinished(mounted.unmount)
 
   await waitForCondition(
     () =>

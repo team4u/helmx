@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import {
   AUTH_CORE_OPERATIONS,
   CORE_CLI_COMMAND_PATHS,
@@ -40,7 +40,7 @@ function assertOperationsValid(ops: readonly CoreOperationSpec[], label: string)
   }
 }
 
-test('core-ops/profiles: declarative PROFILE_CORE_OPERATIONS stay valid with 405 policy and PUT/action update split', { timeout: 60_000 }, () => {
+test('core-ops/profiles: declarative PROFILE_CORE_OPERATIONS stay valid with 405 policy and PUT/action update split', () => {
   assert.equal(PROFILE_CORE_OPERATIONS.length, 5)
   assertOperationsValid(PROFILE_CORE_OPERATIONS, 'profiles')
 
@@ -59,7 +59,7 @@ test('core-ops/profiles: declarative PROFILE_CORE_OPERATIONS stay valid with 405
   assert.deepEqual(update.action.inputSchema.required, ['id'])
 })
 
-test('core-ops/models-providers-credentials-auth: security red lines keep credentials/providers/auth at action:false', { timeout: 60_000 }, () => {
+test('core-ops/models-providers-credentials-auth: security red lines keep credentials/providers/auth at action:false', () => {
   assert.equal(MODEL_CORE_OPERATIONS.length, 6)
   assert.equal(PROVIDER_CORE_OPERATIONS.length, 2)
   assert.equal(CREDENTIAL_CORE_OPERATIONS.length, 3)

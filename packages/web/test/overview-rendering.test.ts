@@ -3,7 +3,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -36,9 +36,9 @@ const { Sidebar } = await import('../src/shell/Sidebar.js')
 
 afterEach(() => {
   disposeOverviewTestEnv()
-}, { timeout: 60_000 })
+})
 
-test('ConversationOverview card light matches the sidebar row verdict: idle root with background in-flight renders the hollow ring', { timeout: 60_000 }, async () => {
+test('ConversationOverview card light matches the sidebar row verdict: idle root with background in-flight renders the hollow ring', async () => {
   const workflowPanel = {
     pluginId: 'builtin:workflow',
     surface: 'workbench.panel' as const,
@@ -93,7 +93,7 @@ test('ConversationOverview card light matches the sidebar row verdict: idle root
   }
 })
 
-test('ConversationOverview renders the card grid with honest facts and directly opens conversations in the main view', { timeout: 60_000 }, async () => {
+test('ConversationOverview renders the card grid with honest facts and directly opens conversations in the main view', async () => {
   const store = overviewScenarioStore()
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -193,7 +193,7 @@ test('ConversationOverview renders the card grid with honest facts and directly 
   }
 })
 
-test('ConversationOverview clears the unread completion light and bucket count immediately when the conversation becomes viewed', { timeout: 60_000 }, async () => {
+test('ConversationOverview clears the unread completion light and bucket count immediately when the conversation becomes viewed', async () => {
   const store = overviewStore({
     conversations: [
       conv({ id: 8, status: 'done', unread: true }),
@@ -227,7 +227,7 @@ test('ConversationOverview clears the unread completion light and bucket count i
   }
 })
 
-test('ConversationOverview bucket filter narrows the grid (segmented control) and rides the URL hash model', { timeout: 60_000 }, async () => {
+test('ConversationOverview bucket filter narrows the grid (segmented control) and rides the URL hash model', async () => {
   const store = overviewScenarioStore()
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -288,7 +288,7 @@ test('ConversationOverview bucket filter narrows the grid (segmented control) an
   }
 })
 
-test('ConversationOverview restores filter state from a deep-linked #/overview?sp.* location and repairs invalid params', { timeout: 60_000 }, async () => {
+test('ConversationOverview restores filter state from a deep-linked #/overview?sp.* location and repairs invalid params', async () => {
   const store = overviewStore({
     conversations: [
       conv({ id: 1, title: '出错的重构', profileId: 'assistant', status: 'error', createdAt: 9000, updatedAt: 9000 }),
@@ -318,7 +318,7 @@ test('ConversationOverview restores filter state from a deep-linked #/overview?s
   }
 })
 
-test('ConversationOverview source filter: hidden when no automated trees exist; default view separates automated runs and banners automated failures', { timeout: 60_000 }, async () => {
+test('ConversationOverview source filter: hidden when no automated trees exist; default view separates automated runs and banners automated failures', async () => {
   const regularOnly = overviewStore({
     conversations: [
       conv({ id: 2, title: '在跑的调研', profileId: 'coder', status: 'working', createdAt: 8000, updatedAt: 8000 }),
@@ -414,7 +414,7 @@ test('ConversationOverview source filter: hidden when no automated trees exist; 
   }
 })
 
-test('ConversationOverview card meta slot: contributions render with tree props; no contribution leaves zero residue', { timeout: 60_000 }, async () => {
+test('ConversationOverview card meta slot: contributions render with tree props; no contribution leaves zero residue', async () => {
   const received: Array<Record<string, unknown>> = []
   seedPluginClientModule('demo-desk', 'overview-meta.tsx', {
     AppOverviewCardMeta: (props: Record<string, unknown>) => {
@@ -495,7 +495,7 @@ test('ConversationOverview card meta slot: contributions render with tree props;
   }
 })
 
-test('Sidebar overview & rail dot contract: no topbar overview button, archived footer entry opens #/overview?sp.bucket=archived, and rail icon shows numberless status dot across spaces or when collapsed', { timeout: 60_000 }, async () => {
+test('Sidebar overview & rail dot contract: no topbar overview button, archived footer entry opens #/overview?sp.bucket=archived, and rail icon shows numberless status dot across spaces or when collapsed', async () => {
   const store = overviewStore({
     conversations: [
       conv({ id: 2, title: '在跑的调研', profileId: 'coder', status: 'working', createdAt: 8000, updatedAt: 8000 }),
@@ -584,7 +584,7 @@ test('Sidebar overview & rail dot contract: no topbar overview button, archived 
   assert.ok(!html.includes('rail-space-dot'), 'no rail space dot without any signal')
 })
 
-test('ConversationOverview archived view: archived is a lifecycle/filter bucket, so no section header ever lights a status light for it', { timeout: 60_000 }, async () => {
+test('ConversationOverview archived view: archived is a lifecycle/filter bucket, so no section header ever lights a status light for it', async () => {
   const store = overviewStore({
     conversations: [
       conv({ id: 1, title: '在跑的调研', profileId: 'coder', status: 'working', createdAt: 9000 }),
@@ -618,7 +618,7 @@ test('ConversationOverview archived view: archived is a lifecycle/filter bucket,
   }
 })
 
-test('ConversationOverview data-ready gate: loading state before the first snapshot, honest empty only when truly synced', { timeout: 60_000 }, async () => {
+test('ConversationOverview data-ready gate: loading state before the first snapshot, honest empty only when truly synced', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   let root: Root | undefined
@@ -660,7 +660,7 @@ test('ConversationOverview data-ready gate: loading state before the first snaps
   }
 })
 
-test('ConversationOverview empty semantics: filtered no-match offers clear filters; a truly empty system stays distinct', { timeout: 60_000 }, async () => {
+test('ConversationOverview empty semantics: filtered no-match offers clear filters; a truly empty system stays distinct', async () => {
   const store = overviewScenarioStore()
   const mount = await mountOverview(store)
   try {
@@ -684,7 +684,7 @@ test('ConversationOverview empty semantics: filtered no-match offers clear filte
   }
 })
 
-test('ConversationOverview +N more is a real entry: expanding reveals the remaining descendants in the same deterministic order', { timeout: 60_000 }, async () => {
+test('ConversationOverview +N more is a real entry: expanding reveals the remaining descendants in the same deterministic order', async () => {
   const conversations = [
     conv({ id: 1, title: '多子代理任务', profileId: 'assistant', status: 'working', createdAt: 9000, updatedAt: 9000 }),
     ...Array.from({ length: 7 }, (_, index) =>
@@ -723,7 +723,7 @@ test('ConversationOverview +N more is a real entry: expanding reveals the remain
   }
 })
 
-test('ConversationOverview card semantics: #id sits left of title, status light trails like sidebar rows, keyboard focus works, and batch mode preserves status slot', { timeout: 60_000 }, async () => {
+test('ConversationOverview card semantics: #id sits left of title, status light trails like sidebar rows, keyboard focus works, and batch mode preserves status slot', async () => {
   const store = overviewScenarioStore()
   const mount = await mountOverview(store)
   try {
@@ -798,7 +798,7 @@ test('ConversationOverview card semantics: #id sits left of title, status light 
   }
 })
 
-test('ConversationOverview compact meta line: profile, remote node and summary share one row', { timeout: 60_000 }, async () => {
+test('ConversationOverview compact meta line: profile, remote node and summary share one row', async () => {
   const store = overviewStore({
     conversations: [
       conv({
@@ -830,7 +830,7 @@ test('ConversationOverview compact meta line: profile, remote node and summary s
   }
 })
 
-test('ConversationOverview split instance navigates conversations into the same split pane', { timeout: 60_000 }, async () => {
+test('ConversationOverview split instance navigates conversations into the same split pane', async () => {
   const store = overviewStore({
     profiles: [{ id: 'assistant', name: '个人助理' }],
     conversations: [conv({ id: 1, title: '出错的重构', profileId: 'assistant', createdAt: 9000, updatedAt: 9000 })],
@@ -877,7 +877,7 @@ test('ConversationOverview split instance navigates conversations into the same 
   }
 })
 
-test('ConversationOverview quiet cards collapse descendants by default into a single summary pill and expand in-card', { timeout: 60_000 }, async () => {
+test('ConversationOverview quiet cards collapse descendants by default into a single summary pill and expand in-card', async () => {
   const conversations = [
     conv({ id: 1, title: '已完成重构', profileId: 'assistant', status: 'idle', createdAt: 9000, updatedAt: 9000 }),
     ...Array.from({ length: 7 }, (_, index) =>
@@ -920,7 +920,7 @@ test('ConversationOverview quiet cards collapse descendants by default into a si
   }
 })
 
-test('ConversationOverview grouped stage renders non-empty status sections, flattens single-bucket view, and supports Group by via sp.group', { timeout: 60_000 }, async () => {
+test('ConversationOverview grouped stage renders non-empty status sections, flattens single-bucket view, and supports Group by via sp.group', async () => {
   const store = overviewStore({
     conversations: [
       conv({ id: 1, title: '出错的重构', profileId: 'assistant', status: 'blocked', createdAt: 9000 }),
@@ -1012,7 +1012,7 @@ test('ConversationOverview grouped stage renders non-empty status sections, flat
   }
 })
 
-test('ConversationOverview DOM: renders live waiting/running stopwatches, settled totals, active chip stopwatches, and uses 0 timers when quiet / 1 shared timer when active', { timeout: 60_000 }, async () => {
+test('ConversationOverview DOM: renders live waiting/running stopwatches, settled totals, active chip stopwatches, and uses 0 timers when quiet / 1 shared timer when active', async () => {
   const { resetServerClock } = await import('../src/lib/server-clock.js')
   resetServerClock()
   const origSetInterval = globalThis.setInterval

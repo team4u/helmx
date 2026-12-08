@@ -7,7 +7,7 @@
  * - 100% 字节恒定的 <active_swarm_group> 提示词段构造；
  * - 防哑巴退场单次自愈（nudge -> fallback_blocker）与 6 条件 0-Token [stall] 三类根因判定。
  */
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { HelmxError, NODE_ID_PATTERN, validateOrThrow } from '@helmx/protocol'
 import {
@@ -153,7 +153,7 @@ function makePost(seq: number, over: Partial<BoardPost> = {}): BoardPost {
   }
 }
 
-test('swarm-unit1: plugin definition contract, tags/scopes, config bounds, and single-source validators', { timeout: 60_000 }, () => {
+test('swarm-unit1: plugin definition contract, tags/scopes, config bounds, and single-source validators', () => {
   const def = createSwarmPlugin()
   assert.equal(def.id, SWARM_PLUGIN_ID)
   assert.equal(def.id, 'builtin:swarm')
@@ -247,7 +247,7 @@ test('swarm-unit1: plugin definition contract, tags/scopes, config bounds, and s
   )
 })
 
-test('swarm-unit2: default wake derivation and Fail-Closed target resolution', { timeout: 60_000 }, () => {
+test('swarm-unit2: default wake derivation and Fail-Closed target resolution', () => {
   assert.equal(resolveDefaultWake('comment', ['author']), false)
   assert.equal(resolveDefaultWake('handoff', ['verifier']), true)
   assert.equal(resolveDefaultWake('brief', ['author']), true)
@@ -321,7 +321,7 @@ test('swarm-unit2: default wake derivation and Fail-Closed target resolution', {
   )
 })
 
-test('swarm-unit3: synthesizeBoardView, fingerprint deduplication, and byte-constant <active_swarm_group> sections', { timeout: 60_000 }, () => {
+test('swarm-unit3: synthesizeBoardView, fingerprint deduplication, and byte-constant <active_swarm_group> sections', () => {
   const group = makeGroup({ headSeq: 2 })
   const posts: BoardPost[] = [
     makePost(1, { from: 'coordinator', to: ['author'], resolvedTargets: ['author'], kind: 'brief' }),
@@ -396,7 +396,7 @@ test('swarm-unit3: synthesizeBoardView, fingerprint deduplication, and byte-cons
   assert.equal(/[\u4e00-\u9fff]/.test(`${coordSec}\n${workerSec}\n${wtReadonlySec}\n${promptDesc}\n${toDesc}`), false)
 })
 
-test('swarm-unit4: At-Most-Once Silent-Exit Nudge and 6-condition 0-Token [stall] 3 root causes', { timeout: 60_000 }, () => {
+test('swarm-unit4: At-Most-Once Silent-Exit Nudge and 6-condition 0-Token [stall] 3 root causes', () => {
   const group = makeGroup({ headSeq: 1 })
   const unpostedMember = makeMember({
     name: 'author',
@@ -509,7 +509,7 @@ test('swarm-unit4: At-Most-Once Silent-Exit Nudge and 6-condition 0-Token [stall
   assert.match(diag3.body, /#3/)
 })
 
-test('swarm-unit5: checkCoordinatorEligibility rejects child, worker, archived-worker, and non-human conversations', { timeout: 60_000 }, () => {
+test('swarm-unit5: checkCoordinatorEligibility rejects child, worker, archived-worker, and non-human conversations', () => {
   const baseConv = {
     id: 1,
     title: 'Top Chat',
@@ -545,7 +545,7 @@ test('swarm-unit5: checkCoordinatorEligibility rejects child, worker, archived-w
 // lastAssistantText：结算摘要只取 assistant 角色文本（回归：曾把 toolResult/user 文本当成员回复）
 // ---------------------------------------------------------------------------
 
-test('lastAssistantText skips toolResult and user text blocks, walking back to the newest assistant text', { timeout: 60_000 }, () => {
+test('lastAssistantText skips toolResult and user text blocks, walking back to the newest assistant text', () => {
   const toolResultEntry = {
     kind: 'pi.tool-result',
     model: [{ role: 'toolResult', content: [{ type: 'text', text: '/root/code/helm\ntotal 388\ndrwxr-xr-x ...' }] }],
@@ -586,7 +586,7 @@ test('lastAssistantText skips toolResult and user text blocks, walking back to t
   )
 })
 
-test('swarm-unit6: board noise isolation, XML escape, schema from removal, skill whitelist gating, and quiescence lastWakeCompletionSeq', { timeout: 60_000 }, () => {
+test('swarm-unit6: board noise isolation, XML escape, schema from removal, skill whitelist gating, and quiescence lastWakeCompletionSeq', () => {
   // 1) selectPostsForMemberWakeup excludes other members' coordinator reports and unrelated peer briefs
   const group = makeGroup({
     headSeq: 5,
@@ -688,7 +688,7 @@ test('swarm-unit6: board noise isolation, XML escape, schema from removal, skill
 // unit7 / unit8: WAL 提交点回滚、在途意图契约校验与重启前成员回合终态归因
 // ---------------------------------------------------------------------------
 
-test('swarm-unit7: inspectBoardWalLines trims single uncommitted tail or truncated JSON, while rejecting multi-line or prefix corruption', { timeout: 60_000 }, () => {
+test('swarm-unit7: inspectBoardWalLines trims single uncommitted tail or truncated JSON, while rejecting multi-line or prefix corruption', () => {
   const p1 = JSON.stringify(makePost(1))
   const p2 = JSON.stringify(makePost(2, { from: 'author', to: ['coordinator'], resolvedTargets: ['coordinator'], kind: 'done' }))
   const p3 = JSON.stringify(makePost(3, { body: 'uncommitted seq 3' }))
@@ -740,7 +740,7 @@ test('swarm-unit7: inspectBoardWalLines trims single uncommitted tail or truncat
   )
 })
 
-test('swarm-unit8: recovery metadata validation, authoritative classifyInflightIntent, and classifyMemberDetailOutcome', { timeout: 60_000 }, async () => {
+test('swarm-unit8: recovery metadata validation, authoritative classifyInflightIntent, and classifyMemberDetailOutcome', async () => {
   const validWithInflight = makeGroup({
     headSeq: 1,
     createKey: '1:call-create-1',
@@ -1017,7 +1017,7 @@ test('swarm-unit8: recovery metadata validation, authoritative classifyInflightI
   )
 })
 
-test('swarm-unit9: orthogonal coordinator flush gating, done sender-settle wait, unwoken done stall fallback, and idle catch-up anchor past comments', { timeout: 60_000 }, () => {
+test('swarm-unit9: orthogonal coordinator flush gating, done sender-settle wait, unwoken done stall fallback, and idle catch-up anchor past comments', () => {
   const twoMembers = [
     makeMember({ name: 'fast', conversationId: 11, readCursorSeq: 2, pendingWakeupSeq: 1, lastPostSeq: 2 }),
     makeMember({ name: 'slow', conversationId: 12, readCursorSeq: 1, pendingWakeupSeq: 1 }),
@@ -1204,7 +1204,7 @@ test('swarm-unit9: orthogonal coordinator flush gating, done sender-settle wait,
   )
 })
 
-test('swarm-unit10: swarmToolPresentationMetaSchema bounds UI metadata and model-tool-view reads presentationMeta without JSON.parse(props.result)', { timeout: 60_000 }, () => {
+test('swarm-unit10: swarmToolPresentationMetaSchema bounds UI metadata and model-tool-view reads presentationMeta without JSON.parse(props.result)', () => {
   // 1) Valid lightweight presentationMeta projections pass schema; heavy nested arrays/bodies fail explicitly
   const validMetas: Array<Record<string, unknown>> = [
     { groupId: 'grp_1', groupTitle: 'Auth Squad' },
@@ -1301,7 +1301,7 @@ test('swarm-unit10: swarmToolPresentationMetaSchema bounds UI metadata and model
   )
 })
 
-test('swarm hooks：isSwarmSkillAllowed 按统一 active 谓词判定（enabled=true, status=failed 视作不可用）', { timeout: 60_000 }, async () => {
+test('swarm hooks：isSwarmSkillAllowed 按统一 active 谓词判定（enabled=true, status=failed 视作不可用）', async () => {
   type InputFn = (payload: { conversationId: number; input: { text: string; origin?: string } }) => Promise<{ action: string; reason?: string } | undefined>
   type BeforeTurnFn = (turn: { conversation: { id: number; profileId: string; tags: string[] }; sections: Array<{ id: string; text: string }>; tools: Array<{ name: string }> }) => Promise<{ action: string; value?: { sections: Array<{ id: string; text: string }> } } | undefined>
   let onInputHandler: InputFn | undefined
@@ -1374,7 +1374,7 @@ test('swarm hooks：isSwarmSkillAllowed 按统一 active 谓词判定（enabled=
   assert.ok(activeSection.includes(`call load_skill({ skillId: "${SWARM_SKILL_ID}" })`), 'active 时应恢复 swarm 技能引导')
 })
 
-test('swarm-unit11: member timing validation, snapshotMemberTiming solidification, board-view projection, and zero streaming write amplification', { timeout: 60_000 }, () => {
+test('swarm-unit11: member timing validation, snapshotMemberTiming solidification, board-view projection, and zero streaming write amplification', () => {
   // 1) assertCollabGroupRecord validates persisted runDurationMs (isFiniteTime) & turnCount (isNonNegInt)
   const validTimedGroup = makeGroup({
     members: [
@@ -1497,7 +1497,7 @@ test('swarm-unit11: member timing validation, snapshotMemberTiming solidificatio
   assert.equal(setCalls.length, 3, 'turn settlement timing update triggers board-view update')
 })
 
-test('swarm-unit12: assertWorkerNodeId unifies validation with @helmx/protocol NODE_ID_PATTERN', { timeout: 60_000 }, () => {
+test('swarm-unit12: assertWorkerNodeId unifies validation with @helmx/protocol NODE_ID_PATTERN', () => {
   assert.equal(assertWorkerNodeId('local'), 'local')
   assert.equal(assertWorkerNodeId('  gpu-node.01_a  '), 'gpu-node.01_a')
   assert.equal(assertWorkerNodeId('a'.repeat(128)), 'a'.repeat(128))
@@ -1510,7 +1510,7 @@ test('swarm-unit12: assertWorkerNodeId unifies validation with @helmx/protocol N
   }
 })
 
-test('swarm-unit13: dispatch_worker dynamic nodeId forwarding, offline preflight, peer forkFrom base, and restrictToCwd guard', { timeout: 60_000 }, async () => {
+test('swarm-unit13: dispatch_worker dynamic nodeId forwarding, offline preflight, peer forkFrom base, and restrictToCwd guard', async () => {
   const buildHarness = (opts: {
     onlineNodes?: ReadonlySet<string>
     coordProfile?: { id: string; restrictToCwd?: boolean; nodeId?: string }
@@ -1810,7 +1810,7 @@ test('swarm-unit13: dispatch_worker dynamic nodeId forwarding, offline preflight
   }
 })
 
-test('swarm-unit14: RetainedWorktreeInfo.nodeId strict contract across validators, schemas, board-model, archive_worker & close_group', { timeout: 60_000 }, async () => {
+test('swarm-unit14: RetainedWorktreeInfo.nodeId strict contract across validators, schemas, board-model, archive_worker & close_group', async () => {
   // 1) assertCollabGroupRecord requires non-empty nodeId on retainedWorktrees
   const validRetained = {
     memberName: 'author',
@@ -1957,7 +1957,7 @@ test('swarm-unit14: RetainedWorktreeInfo.nodeId strict contract across validator
   )
 })
 
-test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-check, board.jsonl truncate rollback on meta failure, BoardViewDoc <2MiB budget, projection decoupling, and postsByGroup eviction', { timeout: 60_000 }, async () => {
+test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-check, board.jsonl truncate rollback on meta failure, BoardViewDoc <2MiB budget, projection decoupling, and postsByGroup eviction', async () => {
   const { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { dirname, join } = await import('node:path')
@@ -2215,7 +2215,7 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
   }
 })
 
-test('swarm-unit15b: commit boundary — pre-commit protection refusal and meta write failure roll back WAL and compensate holds, post-commit release failure keeps committed state, with idempotent dedup, blocked side effects and clean restart', { timeout: 60_000 }, async () => {
+test('swarm-unit15b: commit boundary — pre-commit protection refusal and meta write failure roll back WAL and compensate holds, post-commit release failure keeps committed state, with idempotent dedup, blocked side effects and clean restart', async () => {
   const { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { dirname, join } = await import('node:path')
@@ -2462,7 +2462,7 @@ test('swarm-unit15b: commit boundary — pre-commit protection refusal and meta 
   }
 })
 
-test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct requestId, stops on exhaustion with visible failure, and enforces 3-phase boot reconciliation order', { timeout: 60_000 }, async (t) => {
+test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct requestId, stops on exhaustion with visible failure, and enforces 3-phase boot reconciliation order', async (t) => {
   const { mkdirSync, writeFileSync } = await import('node:fs')
   const { dirname, join } = await import('node:path')
   const { useTempDir, waitFor } = await import('./helpers/plugin-test-env.js')
@@ -2841,7 +2841,7 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
   await rtD.stopAndClear()
 })
 
-test('swarm-unit17: listGroups returns bounded newest-first summaries, filters by status/coordinatorConversationId, and reuses live worker busy checks', { timeout: 60_000 }, () => {
+test('swarm-unit17: listGroups returns bounded newest-first summaries, filters by status/coordinatorConversationId, and reuses live worker busy checks', () => {
   const activeGroup = makeGroup({
     id: 'grp_active_newest',
     title: 'Active Squad',
@@ -2967,7 +2967,7 @@ test('swarm-unit17: listGroups returns bounded newest-first summaries, filters b
   )
 })
 
-test('swarm-unit18: concurrent createGroup serializes per coordinatorConversationId (TOCTOU fix)', { timeout: 60_000 }, async () => {
+test('swarm-unit18: concurrent createGroup serializes per coordinatorConversationId (TOCTOU fix)', async () => {
   const { mkdtempSync, rmSync, writeFileSync, mkdirSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { dirname, join } = await import('node:path')
@@ -3076,7 +3076,7 @@ test('swarm-unit18: concurrent createGroup serializes per coordinatorConversatio
   }
 })
 
-test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, isReceiptDefaultOpen, resolveNonDefaultWakeBadge & receipt meta parsers', { timeout: 60_000 }, () => {
+test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, isReceiptDefaultOpen, resolveNonDefaultWakeBadge & receipt meta parsers', () => {
   // 1) buildReceiptPostSnapshots: strips internal fields, truncates long body & worktree changedFilesPreview, keeps latest 20 posts
   const manyPosts: BoardPost[] = Array.from({ length: 25 }, (_, i) => {
     const seq = i + 1
@@ -3236,7 +3236,7 @@ test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, isReceiptD
   assert.equal(parsedWakeup.posts.length, 1)
 })
 
-test('swarm-unit15: dispatch_worker passes ownedBy=helmx atomically (no post-create patch) and forwards explicit model/effort cleanly', { timeout: 60_000 }, async () => {
+test('swarm-unit15: dispatch_worker passes ownedBy=helmx atomically (no post-create patch) and forwards explicit model/effort cleanly', async () => {
   const buildOwnershipAndModelHarness = () => {
     const profiles = new Map<string, Record<string, unknown>>([
       ['assistant', { id: 'assistant', name: 'Assistant' }],
@@ -3359,7 +3359,7 @@ test('swarm-unit15: dispatch_worker passes ownedBy=helmx atomically (no post-cre
   }
 })
 
-test('swarm-unit21: active coordinator strips external helmx.dispatch-tools in before_turn and blocks agent_spawn with 409 swarm_coordinator_active', { timeout: 60_000 }, async () => {
+test('swarm-unit21: active coordinator strips external helmx.dispatch-tools in before_turn and blocks agent_spawn with 409 swarm_coordinator_active', async () => {
   type BeforeTurnFn = (turn: {
     conversation: { id: number; profileId: string; tags: string[] }
     sections: Array<{ id: string; text: string }>
@@ -3480,7 +3480,7 @@ test('swarm-unit21: active coordinator strips external helmx.dispatch-tools in b
   assert.deepEqual(onAgentSpawnHandler!({ parentConversationId: 1, prompt: 'inactive plugin' }), { action: 'continue' })
 })
 
-test('swarm-unit22: member.model persists across dispatch, switch_worker_model, archive_worker, and survives missing conversation in synthesizeBoardView', { timeout: 60_000 }, async () => {
+test('swarm-unit22: member.model persists across dispatch, switch_worker_model, archive_worker, and survives missing conversation in synthesizeBoardView', async () => {
   // 1) assertCollabGroupRecord allows member.model and synthesizeBoardView falls back to member.model when live conversation is missing
   const parsedGroup = assertCollabGroupRecord(
     makeGroup({
@@ -3580,7 +3580,7 @@ test('swarm-unit22: member.model persists across dispatch, switch_worker_model, 
   assert.equal(group.members[0]!.model, 'google/gemini-2.5-pro')
 })
 
-test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_conflict 时重调度且不误标恢复耗尽', { timeout: 60_000 }, async () => {
+test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_conflict 时重调度且不误标恢复耗尽', async () => {
   const { createWakeDispatcher } = await import('../src/swarm/wake-dispatcher.js')
   const { createMemberHealing } = await import('../src/swarm/member-healing.js')
 
@@ -3812,7 +3812,7 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
   assert.deepEqual(abortOut, { aborted: true, settled: true, workerConversationId: 13, name: 'w3' })
 })
 
-test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq without dropping unread posts, restore swept lastWakeTaskSeq, handle CAS abort boundaries, and format pausedWakeups', { timeout: 60_000 }, async () => {
+test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq without dropping unread posts, restore swept lastWakeTaskSeq, handle CAS abort boundaries, and format pausedWakeups', async () => {
   const { createWakeDispatcher } = await import('../src/swarm/wake-dispatcher.js')
   const { createMemberHealing } = await import('../src/swarm/member-healing.js')
   const { registerSwarmActions } = await import('../src/swarm/actions.js')
@@ -4088,7 +4088,7 @@ test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq without droppin
   assert.match(abortWorkerSpec.exposeAsTool!.formatOutput!({}, timedOut), /still settling or blocked/)
 })
 
-test('swarm-unit25: live hot-switch, restart:true, blocked ask_pending guard, thinkingLevel projection, and maxWorkersPerGroup disclosure', { timeout: 60_000 }, async () => {
+test('swarm-unit25: live hot-switch, restart:true, blocked ask_pending guard, thinkingLevel projection, and maxWorkersPerGroup disclosure', async () => {
   // 1) Static coordinator section carries maxWorkers while remaining byte-constant across dispatches
   const sec6a = activeSwarmGroupCoordinatorSection('grp_cap', { skillAvailable: true, maxWorkers: 6 })
   const sec6b = activeSwarmGroupCoordinatorSection('grp_cap', { skillAvailable: true, maxWorkers: 6 })

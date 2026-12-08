@@ -10,7 +10,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -49,7 +49,7 @@ const DOMAIN_TABLES: Array<[name: string, table: MessageTable]> = [
   ['modals', modalsMessages],
 ]
 
-test('catalog completeness: non-empty en and zh-CN for every message', { timeout: 60_000 }, () => {
+test('catalog completeness: non-empty en and zh-CN for every message', () => {
   const entries = Object.entries(webMessages)
   assert.ok(entries.length >= 20, 'catalog must be seeded with the common table')
   for (const [key, entry] of entries) {
@@ -60,7 +60,7 @@ test('catalog completeness: non-empty en and zh-CN for every message', { timeout
   }
 })
 
-test('catalog uniqueness: no key is declared by two domain tables', { timeout: 60_000 }, () => {
+test('catalog uniqueness: no key is declared by two domain tables', () => {
   const owners = new Map<string, string>()
   const collisions: string[] = []
   for (const [name, table] of DOMAIN_TABLES) {
@@ -74,7 +74,7 @@ test('catalog uniqueness: no key is declared by two domain tables', { timeout: 6
   assert.equal(Object.keys(webMessages).length, owners.size, 'merged catalog keys must equal the union of domain tables')
 })
 
-test('translator: locale resolution, memoized identity, interpolation, missing-key echo', { timeout: 60_000 }, () => {
+test('translator: locale resolution, memoized identity, interpolation, missing-key echo', () => {
   const en = createWebTranslator('en')
   const zh = createWebTranslator('zh-CN')
   assert.equal(en('ui.split.maximizeRight'), 'Expand right panel')
@@ -89,7 +89,7 @@ test('translator: locale resolution, memoized identity, interpolation, missing-k
   assert.equal(translateMessage(handMade, 'en', 'not.a.key'), 'not.a.key', 'missing keys echo the key instead of an empty string')
 })
 
-test('useWebLocale consumers switch en -> zh-CN -> en immediately via setLocale', { timeout: 60_000 }, async () => {
+test('useWebLocale consumers switch en -> zh-CN -> en immediately via setLocale', async () => {
   const { MaximizeRightStageButton } = await import('../src/ui/SplitControls.js')
 
   // 真实 store.setLocale 驱动 prefs 领域订阅：useWebLocale 消费方原位切换（与生产同链路）。

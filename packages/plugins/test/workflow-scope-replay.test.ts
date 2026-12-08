@@ -1,10 +1,8 @@
-// @test-pool: node-shared
 // runWorkflow 在内部启动真实 worker_threads / vm realm，分类器不跟随 ../src 导入，故由本文件显式声明后端信号。
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { runWorkflow, type JournalWriteInput, type WorkflowHost, type WorkflowJournalEntry } from '../src/workflow/dsl/index.js'
 
-const timeout = { timeout: 60_000 } as const
 const source = (name: string, body: string) => `export const meta = { name: ${JSON.stringify(name)}, description: 'test' }\n${body}`
 function ledger() {
   const entries: WorkflowJournalEntry[] = []
@@ -28,7 +26,7 @@ if (pair.some(value => value === null)) throw new Error('module failed')
 return pair
 `)
 
-test('a failed concurrent module leaves sibling agents and non-idempotent actions cached across repeated resumes', timeout, async () => {
+test('a failed concurrent module leaves sibling agents and non-idempotent actions cached across repeated resumes', async () => {
   const scripts: Record<string, string> = {
     alpha: source('alpha', `await agent('alpha', { label: 'plan' }); return await action('charge', {})`),
     beta: source('beta', `
@@ -85,7 +83,7 @@ return [plan, await agent('verify', { resume: 'plan' })]
   assert.equal(charges, 1)
 })
 
-test('scope paths survive reversed nested-workflow load completion order', timeout, async () => {
+test('scope paths survive reversed nested-workflow load completion order', async () => {
   const run = async (blocked: string, entries?: WorkflowJournalEntry[]) => {
     let release!: () => void
     const ready = new Promise<void>(resolve => { release = resolve })
@@ -115,7 +113,7 @@ test('scope paths survive reversed nested-workflow load completion order', timeo
   assert.equal(recovered.spawns, 0)
 })
 
-test('changing a parent agent cannot replay descendant non-idempotent actions under changed upstream state', timeout, async () => {
+test('changing a parent agent cannot replay descendant non-idempotent actions under changed upstream state', async () => {
   let spawns = 0
   let effects = 0
   const host = makeHost({
@@ -133,7 +131,7 @@ test('changing a parent agent cannot replay descendant non-idempotent actions un
   assert.equal(effects, 1)
 })
 
-test('pipeline item histories remain replayable when cache hits reverse stage completion order', timeout, async () => {
+test('pipeline item histories remain replayable when cache hits reverse stage completion order', async () => {
   let releaseSlow!: () => void
   const fastEffect = new Promise<void>(resolve => { releaseSlow = resolve })
   const effects: string[] = []
@@ -161,7 +159,7 @@ test('pipeline item histories remain replayable when cache hits reverse stage co
   assert.deepEqual(effects, ['fast', 'slow'])
 })
 
-test('moving a nested call past an empty workflow cannot repeat an old non-idempotent action', timeout, async () => {
+test('moving a nested call past an empty workflow cannot repeat an old non-idempotent action', async () => {
   let effects = 0
   const host = makeHost({
     loadWorkflow: ref => ({ ok: true, script: source(ref.name!, ref.name === 'empty' ? 'return null' : `return await action('charge', {})`) }),

@@ -4,7 +4,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import React, { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationEntry, ConversationLive, ConversationSummary, PluginSummary } from '@helmx/protocol'
@@ -24,7 +24,7 @@ const EMOJI_REGEX = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u
 
 afterEach(() => {
   resetHappyDom()
-}, { timeout: 60_000 })
+})
 
 function makeSummary(over: Partial<ConversationSummary> = {}): ConversationSummary {
   return {
@@ -49,7 +49,7 @@ function makeSummary(over: Partial<ConversationSummary> = {}): ConversationSumma
   }
 }
 
-test('parseHelmxInputData and buildTimelineItems preserve channel provenance on committed and queued inputs', { timeout: 60_000 }, () => {
+test('parseHelmxInputData and buildTimelineItems preserve channel provenance on committed and queued inputs', () => {
   const valid = parseHelmxInputData({
     id: 'in-1',
     text: 'hello from wechat',
@@ -120,7 +120,7 @@ test('parseHelmxInputData and buildTimelineItems preserve channel provenance on 
   }
 })
 
-test('TimelineHumanMessage renders channel badge with known plugin label/sender, uninstalled fallback, and queued coexistence (0 Emoji)', { timeout: 60_000 }, async () => {
+test('TimelineHumanMessage renders channel badge with known plugin label/sender, uninstalled fallback, and queued coexistence (0 Emoji)', async () => {
   const wechatPlugin: PluginSummary = {
     id: 'ext:wechat',
     name: { en: 'WeChat Bridge', 'zh-CN': '微信桥接' },
@@ -210,7 +210,7 @@ test('TimelineHumanMessage renders channel badge with known plugin label/sender,
   })
 })
 
-test('PluginCard and PluginCapabilitiesCard surface humanChannel capability even while disabled (0 Emoji)', { timeout: 60_000 }, () => {
+test('PluginCard and PluginCapabilitiesCard surface humanChannel capability even while disabled (0 Emoji)', () => {
   const disabledChannelPlugin: PluginSummary = {
     id: 'ext:wechat-bridge',
     name: { en: 'WeChat Bridge', 'zh-CN': '微信桥接' },

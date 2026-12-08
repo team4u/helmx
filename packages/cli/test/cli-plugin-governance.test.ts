@@ -3,7 +3,7 @@
  * and `plugins config --unset` (null reset and same-key --set/--unset conflict rejection).
  * Uses real runCli + mock Hub HTTP contract (real fetch boundary).
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   makeCliEnv,
@@ -26,7 +26,7 @@ const inUseResponse = (usages: Array<{ kind: string; id: string; label: string }
   },
 })
 
-test('plugins disable: without --force sends no request body', { timeout: 60_000 }, async (t) => {
+test('plugins disable: without --force sends no request body', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-gov-')
   const hub = await startMockHub(
     {
@@ -44,7 +44,7 @@ test('plugins disable: without --force sends no request body', { timeout: 60_000
   assert.equal(JSON.parse(r.out)[0]?.id, 'builtin:triggers')
 })
 
-test('plugins disable --force: sends { force: true } in request body', { timeout: 60_000 }, async (t) => {
+test('plugins disable --force: sends { force: true } in request body', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-gov-')
   let sawForce: unknown
   const hub = await startMockHub(
@@ -64,7 +64,7 @@ test('plugins disable --force: sends { force: true } in request body', { timeout
   assert.equal(sawForce, true)
 })
 
-test('plugins disable: 409 plugin_in_use prints usage list and --force hint in human mode; --json keeps raw envelope', { timeout: 60_000 }, async (t) => {
+test('plugins disable: 409 plugin_in_use prints usage list and --force hint in human mode; --json keeps raw envelope', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-gov-')
   const usages = [
     { kind: 'cron_job', id: 'rule-1', label: 'Daily check (cron 0 9 * * *)' },
@@ -98,7 +98,7 @@ test('plugins disable: 409 plugin_in_use prints usage list and --force hint in h
   assert.equal(err.details?.usages.length, 2)
 })
 
-test('plugins config --unset: PUT sends { values: { [key]: null } } and combines with --set', { timeout: 60_000 }, async (t) => {
+test('plugins config --unset: PUT sends { values: { [key]: null } } and combines with --set', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-gov-')
   let lastBody: unknown
   const hub = await startMockHub(
@@ -131,7 +131,7 @@ test('plugins config --unset: PUT sends { values: { [key]: null } } and combines
   assert.deepEqual(hub.hits[1]!.body, { values: { retries: 5, socketPath: null, verbose: null } })
 })
 
-test('plugins config: same key in --set and --unset rejects with conflicting_flags', { timeout: 60_000 }, async (t) => {
+test('plugins config: same key in --set and --unset rejects with conflicting_flags', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-gov-')
   const hub = await startMockHub(
     {
@@ -151,7 +151,7 @@ test('plugins config: same key in --set and --unset rejects with conflicting_fla
   assert.equal(hub.hits.length, 0)
 })
 
-test('plugins config: prototype-chain & __proto__ keys can be set/unset safely without false conflicts', { timeout: 60_000 }, async (t) => {
+test('plugins config: prototype-chain & __proto__ keys can be set/unset safely without false conflicts', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-gov-')
   const rawBodies: string[] = []
   const hub = await startMockHub(
@@ -195,7 +195,7 @@ test('plugins config: prototype-chain & __proto__ keys can be set/unset safely w
   assert.match(rawBodies[1]!, /"__proto__":"safe"/)
 })
 
-test('plugins config --unset: rejects empty key or key containing = (invalid_flag_value)', { timeout: 60_000 }, async (t) => {
+test('plugins config --unset: rejects empty key or key containing = (invalid_flag_value)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-gov-')
   const hub = await startMockHub({}, { autoRegisterCleanup: t })
   const bad = await runCliCaptured(['plugins', 'config', 'p1', '--unset', 'a=b', '--json'], makeCliEnv(hub.url, dir))
@@ -203,7 +203,7 @@ test('plugins config --unset: rejects empty key or key containing = (invalid_fla
   assert.equal(parseCliError(bad).code, 'invalid_flag_value')
 })
 
-test('plugins list: passes through PluginSummary with status/error', { timeout: 60_000 }, async (t) => {
+test('plugins list: passes through PluginSummary with status/error', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-gov-')
   const summary = [
     makePluginSummary({ id: 'builtin:mentions', name: 'Role Mentions', status: 'active' }),
@@ -227,7 +227,7 @@ test('plugins list: passes through PluginSummary with status/error', { timeout: 
   assert.ok(rh.out.includes('plugin_load_failed'))
 })
 
-test('plugins list: human table resolves LocalizedText display copy; --json keeps raw maps', { timeout: 60_000 }, async (t) => {
+test('plugins list: human table resolves LocalizedText display copy; --json keeps raw maps', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-gov-')
   const summary = [
     makePluginSummary({
@@ -253,7 +253,7 @@ test('plugins list: human table resolves LocalizedText display copy; --json keep
   assert.ok(!rh.out.includes('"zh-CN"'), `raw localized map must not leak into human table:\n${rh.out}`)
 })
 
-test('plugins manifest: GET /api/plugins/:id/manifest with URI encoding, --json passthrough, and human display copy resolution', { timeout: 60_000 }, async (t) => {
+test('plugins manifest: GET /api/plugins/:id/manifest with URI encoding, --json passthrough, and human display copy resolution', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-gov-')
   const projection = {
     id: 'builtin:triggers',
@@ -298,7 +298,7 @@ test('plugins manifest: GET /api/plugins/:id/manifest with URI encoding, --json 
   assert.notEqual(extra.code, 0)
 })
 
-test('plugins list and manifest surface humanChannel metadata with LocalizedText resolution', { timeout: 60_000 }, async (t) => {
+test('plugins list and manifest surface humanChannel metadata with LocalizedText resolution', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-hc-')
   const summary = [
     makePluginSummary({
@@ -359,7 +359,7 @@ test('plugins list and manifest surface humanChannel metadata with LocalizedText
   assert.ok(!mh.out.includes('"zh-CN"'), `raw localized map must not leak into human output:\n${mh.out}`)
 })
 
-test('plugins config-catalog: GET /api/plugins/config-catalog with --json passthrough and human table formatting', { timeout: 60_000 }, async (t) => {
+test('plugins config-catalog: GET /api/plugins/config-catalog with --json passthrough and human table formatting', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-gov-')
   const catalog = [
     {
@@ -394,7 +394,7 @@ test('plugins config-catalog: GET /api/plugins/config-catalog with --json passth
   assert.ok(!rh.out.includes('"zh-CN"'), `raw localized map must not leak into human output:\n${rh.out}`)
 })
 
-test('omnibox search: GET /api/omnibox/search supports --limit/--locale/--conversation/--current/--json and surfaces degraded warnings', { timeout: 60_000 }, async (t) => {
+test('omnibox search: GET /api/omnibox/search supports --limit/--locale/--conversation/--current/--json and surfaces degraded warnings', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-gov-')
   const response = {
     query: 'nebula deploy',
@@ -448,7 +448,7 @@ test('omnibox search: GET /api/omnibox/search supports --limit/--locale/--conver
   assert.ok(bad.err.includes('mutually exclusive'), bad.err)
 })
 
-test('omnibox search context flags & omnibox suggest: forwards surface context, validates client-side, and renders human/json output', { timeout: 60_000 }, async (t) => {
+test('omnibox search context flags & omnibox suggest: forwards surface context, validates client-side, and renders human/json output', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-omnibox-ctx-')
   const searchResponse = {
     query: 'alpha',

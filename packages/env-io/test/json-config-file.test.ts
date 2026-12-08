@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test'
+import { describe, it, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
@@ -64,7 +64,7 @@ function collectRacer(
 
 /** Release `count` children together through a barrier directory and collect one outcome per child. */
 async function raceConfigChildren(
-  t: { after: (fn: () => Promise<void>, options: { timeout: number }) => void },
+  t: { onTestFinished: (fn: () => Promise<void>) => void },
   targets: string[],
   updates: number,
 ): Promise<RacerOutcome[]> {
@@ -88,7 +88,7 @@ async function raceConfigChildren(
     for (const child of children) {
       if (child.exitCode === null) child.kill()
     }
-    t.after(() => fsp.rm(barrierDir, { recursive: true, force: true }).catch(() => {}), { timeout: 60_000 })
+    t.onTestFinished(() => fsp.rm(barrierDir, { recursive: true, force: true }).catch(() => {}))
   }
 }
 
@@ -106,7 +106,7 @@ function configFile(dir: string): JsonConfigFile {
 }
 
 describe('env-io json-config-file: locked JSON config file mechanism (read / atomic update / write generations)', () => {
-  it('get returns {} for a missing file, update persists a 0600 2-space JSON object atomically, and no tmp file is left behind', { timeout: 60_000 }, async () => {
+  it('get returns {} for a missing file, update persists a 0600 2-space JSON object atomically, and no tmp file is left behind', async () => {
     const dir = makeTempDir('helmx-json-config-basic-')
     try {
       const file = configFile(dir)
@@ -126,7 +126,7 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
     }
   })
 
-  it('creates missing parent directories on first write and resolves the canonical path only once the directory exists', { timeout: 60_000 }, async () => {
+  it('creates missing parent directories on first write and resolves the canonical path only once the directory exists', async () => {
     const dir = makeTempDir('helmx-json-config-mkdir-')
     try {
       const file = new JsonConfigFile(join(dir, 'deep', 'nested', 'config.json'))
@@ -148,7 +148,7 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
     }
   })
 
-  it('corrupt JSON and non-object roots throw FileParseError explicitly and are never reset to {}', { timeout: 60_000 }, async () => {
+  it('corrupt JSON and non-object roots throw FileParseError explicitly and are never reset to {}', async () => {
     const dir = makeTempDir('helmx-json-config-corrupt-')
     try {
       const file = configFile(dir)
@@ -172,7 +172,7 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
     }
   })
 
-  it('a failing mutate callback propagates the error and writes nothing', { timeout: 60_000 }, async () => {
+  it('a failing mutate callback propagates the error and writes nothing', async () => {
     const dir = makeTempDir('helmx-json-config-fail-')
     try {
       const file = configFile(dir)
@@ -193,7 +193,7 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
     }
   })
 
-  it('updateBy beforeRename guard: a veto at the commit keeps the file untouched, the generation unchanged and the cross-process lock released', { timeout: 60_000 }, async () => {
+  it('updateBy beforeRename guard: a veto at the commit keeps the file untouched, the generation unchanged and the cross-process lock released', async () => {
     const dir = makeTempDir('helmx-json-config-guard-')
     try {
       const file = configFile(dir)
@@ -218,7 +218,7 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
     }
   })
 
-  it('updateBy rejects a mutate result that is not a non-null, non-array object before writing: file untouched, generation not advanced', { timeout: 60_000 }, async () => {
+  it('updateBy rejects a mutate result that is not a non-null, non-array object before writing: file untouched, generation not advanced', async () => {
     const dir = makeTempDir('helmx-json-config-root-')
     try {
       const file = configFile(dir)
@@ -266,7 +266,7 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
     }
   })
 
-  it('update dispatches object patches (shallow merge, other keys preserved) and function callbacks (latest in-lock value) explicitly', { timeout: 60_000 }, async () => {
+  it('update dispatches object patches (shallow merge, other keys preserved) and function callbacks (latest in-lock value) explicitly', async () => {
     const dir = makeTempDir('helmx-json-config-patch-')
     try {
       const a = configFile(dir)
@@ -287,7 +287,7 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
     }
   })
 
-  it('concurrency regression: separate instances for the same file (real path or symlinked directory alias) preserve every updated key', { timeout: 60_000 }, async () => {
+  it('concurrency regression: separate instances for the same file (real path or symlinked directory alias) preserve every updated key', async () => {
     const root = makeTempDir('helmx-json-config-concurrent-')
     try {
       const dataDir = join(root, 'data')
@@ -318,7 +318,7 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
     }
   })
 
-  it('get and update share the in-process file lock: a read launched inside a write\'s rename window queues and observes the new value', { timeout: 60_000 }, async (t) => {
+  it('get and update share the in-process file lock: a read launched inside a write\'s rename window queues and observes the new value', async () => {
     const realRename = fsp.rename.bind(fsp)
     const realReadFile = fsp.readFile.bind(fsp)
     let inRename = false
@@ -327,7 +327,7 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
     const renameEntered = new Promise<void>((resolve) => {
       notifyRenameEntered = resolve
     })
-    const renameStub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+    const renameStub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
       if (String(args[1]).endsWith('config.json')) {
         inRename = true
         notifyRenameEntered?.()
@@ -340,10 +340,10 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
       }
       return realRename(...args)
     })
-    const readStub = t.mock.method(fsp, 'readFile', async (...args: Parameters<typeof fsp.readFile>) => {
+    const readStub = vi.spyOn(fsp, 'readFile').mockImplementation((async (...args: Parameters<typeof fsp.readFile>) => {
       if (String(args[0]).endsWith('config.json') && inRename) overlapDetected = true
       return realReadFile(...args)
-    })
+    }) as typeof fsp.readFile)
     try {
       const dir = makeTempDir('helmx-json-config-rw-lock-')
       try {
@@ -360,12 +360,12 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
         await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
       }
     } finally {
-      readStub.mock.restore()
-      renameStub.mock.restore()
+      readStub.mockRestore()
+      renameStub.mockRestore()
     }
   })
 
-  it('writes and invalidateCache bump the canonical-path generation while a plain read never does', { timeout: 60_000 }, async () => {
+  it('writes and invalidateCache bump the canonical-path generation while a plain read never does', async () => {
     const dir = makeTempDir('helmx-json-config-generation-')
     try {
       const file = configFile(dir)
@@ -391,7 +391,7 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
     }
   })
 
-  it('invalidateCache re-resolves the canonical path and bumps both the stale and the current keys when a symlinked directory is retargeted', { timeout: 60_000 }, async () => {
+  it('invalidateCache re-resolves the canonical path and bumps both the stale and the current keys when a symlinked directory is retargeted', async () => {
     const root = makeTempDir('helmx-json-config-retarget-')
     try {
       const real1 = join(root, 'real-1')
@@ -419,7 +419,7 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
       await fsp.rm(root, { recursive: true, force: true }).catch(() => {})
     }
   })
-  it('cross-process read-modify-write: independent OS processes (real path and symlinked directory alias) racing updateBy keep every key and release the canonical lock', { timeout: 60_000 }, async (t) => {
+  it('cross-process read-modify-write: independent OS processes (real path and symlinked directory alias) racing updateBy keep every key and release the canonical lock', async (t) => {
     const root = makeTempDir('helmx-json-config-xprocess-')
     try {
       const dataDir = join(root, 'data')
@@ -454,7 +454,7 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
     }
   })
 
-  it('withProcessFileLock keys the lock file by canonical path: a live holder on the real directory blocks a caller through a symlinked alias', { timeout: 60_000 }, async () => {
+  it('withProcessFileLock keys the lock file by canonical path: a live holder on the real directory blocks a caller through a symlinked alias', async () => {
     const root = makeTempDir('helmx-json-config-lock-alias-')
     let child: ChildProcess | undefined
     try {

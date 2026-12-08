@@ -9,7 +9,7 @@
  * - Manifest/import symlink escape guards and non-bundle directory overwrite protection.
  */
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, test } from 'node:test'
+import { afterEach, beforeEach, test } from 'vitest'
 import {
   existsSync,
   mkdirSync,
@@ -42,11 +42,11 @@ let workDir: string
 
 beforeEach(() => {
   workDir = mkdtempSync(join(tmpdir(), 'helmx-standalone-bundle-'))
-}, { timeout: 60_000 })
+})
 
 afterEach(() => {
   rmSync(workDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 function listFilesRecursive(root: string, prefix = ''): string[] {
   const out: string[] = []
@@ -61,7 +61,7 @@ function listFilesRecursive(root: string, prefix = ''): string[] {
   return out.sort()
 }
 
-test('buildPluginStandaloneBundle: bundles TS backend + pure-JS ESM/CJS deps + plaintext dist-client and strips clientRoot/npmDependencies', { timeout: 60_000 }, async () => {
+test('buildPluginStandaloneBundle: bundles TS backend + pure-JS ESM/CJS deps + plaintext dist-client and strips clientRoot/npmDependencies', async () => {
   const pluginDir = join(workDir, 'rich-plugin')
   const outDir = join(workDir, 'rich-bundle')
   mkdirSync(join(pluginDir, 'client'), { recursive: true })
@@ -257,7 +257,7 @@ test('buildPluginStandaloneBundle: bundles TS backend + pure-JS ESM/CJS deps + p
   assert.deepEqual([...rebuilt.files].sort(), listFilesRecursive(outDir))
 })
 
-test('buildPluginStandaloneBundle: supports backend-only plugins and cleanly copies already-prebuilt plugins without .gz', { timeout: 60_000 }, async () => {
+test('buildPluginStandaloneBundle: supports backend-only plugins and cleanly copies already-prebuilt plugins without .gz', async () => {
   // 1. Backend-only plugin
   const backendOnlyDir = join(workDir, 'backend-only')
   const backendOnlyOut = join(workDir, 'backend-only-out')
@@ -337,7 +337,7 @@ test('buildPluginStandaloneBundle: supports backend-only plugins and cleanly cop
   assert.equal(importedNamed.default.prebuiltClientDir, './dist-client')
 })
 
-test('buildPluginStandaloneBundle: rejects .node native binaries, dynamic native loaders, and private @helmx/* with 422 plugin_bundle_unsupported', { timeout: 60_000 }, async () => {
+test('buildPluginStandaloneBundle: rejects .node native binaries, dynamic native loaders, and private @helmx/* with 422 plugin_bundle_unsupported', async () => {
   // 1. Direct .node import
   const directNativeDir = join(workDir, 'native-direct')
   mkdirSync(directNativeDir, { recursive: true })
@@ -403,7 +403,7 @@ test('buildPluginStandaloneBundle: rejects .node native binaries, dynamic native
   )
 })
 
-test('buildPluginStandaloneBundle: emits sizeWarning when bundle exceeds 512 KiB', { timeout: 60_000 }, async () => {
+test('buildPluginStandaloneBundle: emits sizeWarning when bundle exceeds 512 KiB', async () => {
   const bigDir = join(workDir, 'big-plugin')
   const bigOut = join(workDir, 'big-plugin-out')
   mkdirSync(bigDir, { recursive: true })
@@ -420,7 +420,7 @@ test('buildPluginStandaloneBundle: emits sizeWarning when bundle exceeds 512 KiB
   assert.ok(typeof res.sizeWarning === 'string' && res.sizeWarning.includes('512 KiB'))
 })
 
-test('buildPluginStandaloneBundle: verifyDir failure throws 422 plugin_bundle_doctor_failed and preserves existing outDir atomically', { timeout: 60_000 }, async () => {
+test('buildPluginStandaloneBundle: verifyDir failure throws 422 plugin_bundle_doctor_failed and preserves existing outDir atomically', async () => {
   const pluginDir = join(workDir, 'verify-pl')
   const outDir = join(workDir, 'verify-out')
   mkdirSync(pluginDir, { recursive: true })
@@ -458,7 +458,7 @@ test('buildPluginStandaloneBundle: verifyDir failure throws 422 plugin_bundle_do
   assert.equal(readFileSync(join(outDir, 'plugin.json'), 'utf8'), v1Manifest)
 })
 
-test('buildPluginStandaloneBundle: guards against manifest escapes, symlink escapes, and non-bundle outDir overwrite', { timeout: 60_000 }, async () => {
+test('buildPluginStandaloneBundle: guards against manifest escapes, symlink escapes, and non-bundle outDir overwrite', async () => {
   const outsideFile = join(workDir, 'outside.ts')
   writeFileSync(outsideFile, 'export default { id: "esc", definePlugin() {} }\n')
 

@@ -8,7 +8,7 @@
  *   reconcileOrphanedSessions, and stopAll.
  */
 import assert from 'node:assert/strict'
-import { describe, test } from 'node:test'
+import { describe, test } from 'vitest'
 import {
   HelmxError,
   type ConversationEntry,
@@ -51,8 +51,6 @@ import {
   shouldShowBtwParentTray,
 } from '../src/btw/client/models.ts'
 import { BTW_COPY, btwActionFailedNotice, btwTrayOpenAria } from '../src/btw/client/copy.ts'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 function makeConv(id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary {
   return {
@@ -109,7 +107,7 @@ function createFakeTimers() {
 }
 
 describe('btw-plugin pure helpers & client models', () => {
-  test('normalizers, title promotion, and disallowed side-effect tool set', TIMEOUT, () => {
+  test('normalizers, title promotion, and disallowed side-effect tool set', () => {
     assert.equal(normalizeBtwTimeoutMs(undefined, 90_000), 90_000)
     assert.equal(normalizeBtwTimeoutMs(100), BTW_MIN_TIMEOUT_MS)
     assert.equal(normalizeBtwTimeoutMs(999_999), BTW_MAX_TIMEOUT_MS)
@@ -144,7 +142,7 @@ describe('btw-plugin pure helpers & client models', () => {
     }
   })
 
-  test('sliceEntriesAfterBaseline and extractBtwTurnSnapshot redact secrets & aggregate tools/usage', TIMEOUT, () => {
+  test('sliceEntriesAfterBaseline and extractBtwTurnSnapshot redact secrets & aggregate tools/usage', () => {
     const entries: ConversationEntry[] = [
       { id: 'e1', kind: 'helmx.input' },
       { id: 'e2', kind: 'pi.assistant' },
@@ -221,7 +219,7 @@ describe('btw-plugin pure helpers & client models', () => {
     assert.deepEqual(mergeToolCalls(step1, step2), snap.toolCalls)
   })
 
-  test('client models: pointer parser, attention gating, snippets, and zero Emoji copy', TIMEOUT, () => {
+  test('client models: pointer parser, attention gating, snippets, and zero Emoji copy', () => {
     assert.equal(parseBtwSessionState(null), null)
     assert.equal(parseBtwSessionState({ id: 'bad' }), null)
 
@@ -430,7 +428,7 @@ describe('BtwRunner lifecycle & guards', () => {
     }
   }
 
-  test('clean zero-XML prompt, anti-nested fork, replace old #btw, and CLI keepOpen:false reap', TIMEOUT, async () => {
+  test('clean zero-XML prompt, anti-nested fork, replace old #btw, and CLI keepOpen:false reap', async () => {
     const h = createRunnerHarness()
 
     // 1. CLI default keepOpen:false submits raw trimmed question (no XML wrapper) and reaps on settle
@@ -471,7 +469,7 @@ describe('BtwRunner lifecycle & guards', () => {
     assert.equal(h.docMap.get(10)?.btwConversationId, secondBtwId)
   })
 
-  test('keep promotes in-place (strips prefix or preserves edited title) and lifts guards; dismiss deletes #btw', TIMEOUT, async () => {
+  test('keep promotes in-place (strips prefix or preserves edited title) and lifts guards; dismiss deletes #btw', async () => {
     const h = createRunnerHarness({ idleTtlMs: 30_000 })
 
     // Case A: default temp title gets 'btw: ' stripped on keep
@@ -516,7 +514,7 @@ describe('BtwRunner lifecycle & guards', () => {
     assert.equal(h.kvMap.size, 0)
   })
 
-  test('idle TTL auto-reaps idle #btw, resets on activity, and enforces multi-turn Plan Mode guard', TIMEOUT, async () => {
+  test('idle TTL auto-reaps idle #btw, resets on activity, and enforces multi-turn Plan Mode guard', async () => {
     const h = createRunnerHarness({ parentReadOnly: false, idleTtlMs: 30_000 })
 
     const r = await h.runner.ask(10, { question: 'idle test', keepOpen: true, wait: false })
@@ -563,7 +561,7 @@ describe('BtwRunner lifecycle & guards', () => {
     assert.equal(h.kvMap.size, 0)
   })
 
-  test('reconcileOrphanedSessions cleans crash-left KV records and stopAll cleans idle kept sessions', TIMEOUT, async () => {
+  test('reconcileOrphanedSessions cleans crash-left KV records and stopAll cleans idle kept sessions', async () => {
     const h = createRunnerHarness({ idleTtlMs: 30_000 })
     h.convs.set(801, makeConv(801, { ownedBy: 'helmx', tags: [BTW_TAG] }))
     h.kvMap.set('801', {

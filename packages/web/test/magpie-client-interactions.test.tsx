@@ -10,7 +10,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, before, test } from 'node:test'
+import { describe, beforeAll, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ComposerStatusSlotProps, ConversationSummary, PluginClientContext as PluginClientContextType } from '@helmx/protocol'
@@ -40,8 +40,7 @@ let MagpieSettingsPanel: () => React.ReactElement
 let MagpieComposerQuotaStatus: (props: ComposerStatusSlotProps) => React.ReactElement | null
 describe("magpie-client-interactions", () => {
 
-
-  before(async () => {
+  beforeAll(async () => {
     mountSharedPluginNamespaces()
     const [settingsMod, quotaMod] = await Promise.all([
       importBuiltinClientModule('builtin:magpie', 'settings.tsx'),
@@ -49,7 +48,7 @@ describe("magpie-client-interactions", () => {
     ])
     MagpieSettingsPanel = settingsMod['MagpieSettingsPanel'] as () => React.ReactElement
     MagpieComposerQuotaStatus = quotaMod['MagpieComposerQuotaStatus'] as (props: ComposerStatusSlotProps) => React.ReactElement | null
-  }, { timeout: 60_000 })
+  })
 
   interface SpyCtx extends PluginClientContextType {
     actionCalls: Array<{ actionId: string; input: unknown }>
@@ -197,11 +196,11 @@ describe("magpie-client-interactions", () => {
     ],
   }
 
-  before(() => {
+  beforeAll(() => {
     setBuiltinClientStub({ docs: { status: STATUS_DOC } })
   })
 
-  test('前台自动刷新：默认 5s 生效、分屏双实例单飞去重不重复发请求', { timeout: 60_000 }, async () => {
+  test('前台自动刷新：默认 5s 生效、分屏双实例单飞去重不重复发请求', async () => {
     setBuiltinClientStub({
       docs: { status: MULTI_ACCOUNT_DOC },
       config: { refreshIntervalSec: 5 },
@@ -233,7 +232,7 @@ describe("magpie-client-interactions", () => {
     }
   })
 
-  test('状态概览：KV 网关地址 / 可达 / 模型数 / 自动刷新间隔 / 最近刷新（无路由组项、无多余 screen-header）', { timeout: 60_000 }, async () => {
+  test('状态概览：KV 网关地址 / 可达 / 模型数 / 自动刷新间隔 / 最近刷新（无路由组项、无多余 screen-header）', async () => {
     const spy = makeSpyCtx()
     const { host, unmount } = await mount(spy)
     try {
@@ -255,7 +254,7 @@ describe("magpie-client-interactions", () => {
     }
   })
 
-  test('诊断与配额紧凑列表渲染（窗口 / 剩余 / 重置，无窄屏宽表与路由轨迹区）', { timeout: 60_000 }, async () => {
+  test('诊断与配额紧凑列表渲染（窗口 / 剩余 / 重置，无窄屏宽表与路由轨迹区）', async () => {
     const spy = makeSpyCtx()
     const { host, unmount } = await mount(spy)
     try {
@@ -276,7 +275,7 @@ describe("magpie-client-interactions", () => {
     }
   })
 
-  test('reachable=false 时模型数标注缓存、lastError 与诊断如实展示', { timeout: 60_000 }, async () => {
+  test('reachable=false 时模型数标注缓存、lastError 与诊断如实展示', async () => {
     setBuiltinClientStub({
       docs: {
         status: {
@@ -308,7 +307,7 @@ describe("magpie-client-interactions", () => {
     }
   })
 
-  test('刷新按钮触发 refresh 动作；失败显式展示错误', { timeout: 60_000 }, async () => {
+  test('刷新按钮触发 refresh 动作；失败显式展示错误', async () => {
     const spy = makeSpyCtx()
     const { host, unmount } = await mount(spy)
     try {
@@ -344,7 +343,7 @@ describe("magpie-client-interactions", () => {
     }
   })
 
-  test('doc 未到达展示加载态、空 doc 展示空表', { timeout: 60_000 }, async () => {
+  test('doc 未到达展示加载态、空 doc 展示空表', async () => {
     setBuiltinClientStub({ docs: { status: undefined } })
     try {
       const spy = makeSpyCtx()
@@ -369,7 +368,7 @@ describe("magpie-client-interactions", () => {
     }
   })
 
-  test('zh-CN locale：Magpie 设置面板切为中文表头与 KV 文案', { timeout: 60_000 }, async () => {
+  test('zh-CN locale：Magpie 设置面板切为中文表头与 KV 文案', async () => {
     const { host, unmount } = await mount(makeSpyCtx('zh-CN'))
     try {
       assert.match(host.textContent ?? '', /Magpie 网关/)
@@ -385,7 +384,7 @@ describe("magpie-client-interactions", () => {
     }
   })
 
-  test('showQuotaStatus 配置开关：默认开启；关闭后隐藏状态栏与设置面板配额并停止前台轮询', { timeout: 60_000 }, async () => {
+  test('showQuotaStatus 配置开关：默认开启；关闭后隐藏状态栏与设置面板配额并停止前台轮询', async () => {
     assert.equal(resolveShowQuotaStatus(undefined), true, '缺省默认显示配额')
     assert.equal(resolveShowQuotaStatus({}), true, '未显式配置时默认显示配额')
     assert.equal(resolveShowQuotaStatus({ showQuotaStatus: true }), true)
@@ -421,7 +420,7 @@ describe("magpie-client-interactions", () => {
     }
   })
 
-  test('Composer 状态栏：非 Magpie 模型返回 null 且不触发刷新', { timeout: 60_000 }, async () => {
+  test('Composer 状态栏：非 Magpie 模型返回 null 且不触发刷新', async () => {
     setBuiltinClientStub({ docs: { status: MULTI_ACCOUNT_DOC }, config: { refreshIntervalSec: 0 } })
     try {
       const spy = makeSpyCtx()
@@ -439,7 +438,7 @@ describe("magpie-client-interactions", () => {
     }
   })
 
-  test('Composer 状态栏单账号模型：直接平铺当前模型窗口，剔除 MCP 辅窗口与生图窗口，不显示多账号角标', { timeout: 60_000 }, async () => {
+  test('Composer 状态栏单账号模型：直接平铺当前模型窗口，剔除 MCP 辅窗口与生图窗口，不显示多账号角标', async () => {
     setBuiltinClientStub({ docs: { status: MULTI_ACCOUNT_DOC }, config: { refreshIntervalSec: 0 } })
     try {
       const spy = makeSpyCtx('zh-CN')
@@ -474,7 +473,7 @@ describe("magpie-client-interactions", () => {
     }
   })
 
-  test('Composer 状态栏多账号模型：外层仅展示主账号单账号额度 + (+1) 角标；点开列表仅展示当前模型相关账号与池子窗口', { timeout: 60_000 }, async () => {
+  test('Composer 状态栏多账号模型：外层仅展示主账号单账号额度 + (+1) 角标；点开列表仅展示当前模型相关账号与池子窗口', async () => {
     setBuiltinClientStub({ docs: { status: MULTI_ACCOUNT_DOC }, config: { refreshIntervalSec: 0 } })
     try {
       const spy = makeSpyCtx('zh-CN')
@@ -538,7 +537,7 @@ describe("magpie-client-interactions", () => {
     }
   })
 
-  test('Composer 状态栏：支持待命页 effectiveModel 的 tier/<id> 解引用、原始单位与报错诚实展示', { timeout: 60_000 }, async () => {
+  test('Composer 状态栏：支持待命页 effectiveModel 的 tier/<id> 解引用、原始单位与报错诚实展示', async () => {
     setBuiltinClientStub({
       docs: { status: MULTI_ACCOUNT_DOC },
       config: { refreshIntervalSec: 0 },
@@ -598,7 +597,7 @@ describe("magpie-client-interactions", () => {
     }
   })
 
-  test('quota-model 与 auto-refresh 纯逻辑：版本专属池优先、刷新间隔钳位、定时触发与单飞抑制', { timeout: 60_000 }, async () => {
+  test('quota-model 与 auto-refresh 纯逻辑：版本专属池优先、刷新间隔钳位、定时触发与单飞抑制', async () => {
     assert.equal(resolveRefreshIntervalSec(undefined), 5)
     assert.equal(resolveRefreshIntervalSec({ refreshIntervalSec: 0 }), 0)
     assert.equal(resolveRefreshIntervalSec({ refreshIntervalSec: 12 }), 12)
@@ -647,7 +646,7 @@ describe("magpie-client-interactions", () => {
     }
   })
 
-  test('Composer 状态栏多账号优先策略：已耗尽账号（含 order 靠前或 last: true）让位给仍有余量的账号', { timeout: 60_000 }, async () => {
+  test('Composer 状态栏多账号优先策略：已耗尽账号（含 order 靠前或 last: true）让位给仍有余量的账号', async () => {
     // 1) 真实场景：newapi 首账号 blue 已 0%，次账号 fjay 仍有 78% → 折叠状态栏优先展示 fjay，弹窗将 fjay 排第一并保留 blue
     const exhaustedFirstDoc = {
       ...MULTI_ACCOUNT_DOC,
@@ -828,7 +827,7 @@ describe("magpie-client-interactions", () => {
     )
   })
 
-  test('inlineSummaryWindows 与状态栏紧凑摘要：上限 2 窗、加法积分池优先总额度、Popover 仍保留完整窗口', { timeout: 60_000 }, async () => {
+  test('inlineSummaryWindows 与状态栏紧凑摘要：上限 2 窗、加法积分池优先总额度、Popover 仍保留完整窗口', async () => {
     // 1) 2 个窗口全部展示，hiddenCount === 0
     const twoWinSummary = inlineSummaryWindows({
       key: 'codex\0dev',

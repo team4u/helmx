@@ -25,7 +25,7 @@ import { HelmxError } from '@helmx/protocol'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
@@ -33,11 +33,11 @@ import { createEnvFabric } from '@helmx/envfabric'
 
 let rootDir: string
 
-before(() => {
+beforeAll(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-kernel-text-port-'))
 })
 
-after(() => {
+afterAll(() => {
   rmSync(rootDir, { recursive: true, force: true })
 })
 
@@ -117,7 +117,7 @@ async function openEnv(options: { model?: string } = {}): Promise<Env> {
 }
 
 describe('completeConversationText (generic kernel model port)', () => {
-  it('passes maxTokens in request options; transcript omits maxTokens/tools; systemPrompt and text reach model input', { timeout: 60_000 }, async () => {
+  it('passes maxTokens in request options; transcript omits maxTokens/tools; systemPrompt and text reach model input', async () => {
     const env = await openEnv()
     try {
       env.fauxA.setResponses([fauxAssistantMessage('plain output')])
@@ -145,7 +145,7 @@ describe('completeConversationText (generic kernel model port)', () => {
     }
   })
 
-  it('input/output redaction: secrets in systemPrompt/text never enter model; output secrets are redacted', { timeout: 60_000 }, async () => {
+  it('input/output redaction: secrets in systemPrompt/text never enter model; output secrets are redacted', async () => {
     const env = await openEnv()
     try {
       env.kernel.stash.addRedaction('SECRET-INPUT-42')
@@ -166,7 +166,7 @@ describe('completeConversationText (generic kernel model port)', () => {
     }
   })
 
-  it('conversation model override takes precedence over global model and routes to override provider', { timeout: 60_000 }, async () => {
+  it('conversation model override takes precedence over global model and routes to override provider', async () => {
     const env = await openEnv()
     try {
       const conv = await env.kernel.conversations.createConversation({ title: 'override' })
@@ -187,7 +187,7 @@ describe('completeConversationText (generic kernel model port)', () => {
     }
   })
 
-  it('rejects stopReason=error explicitly without returning partial text', { timeout: 60_000 }, async () => {
+  it('rejects stopReason=error explicitly without returning partial text', async () => {
     const env = await openEnv()
     try {
       env.fauxA.setResponses([fauxAssistantMessage('partial text', { stopReason: 'error' })])
@@ -205,7 +205,7 @@ describe('completeConversationText (generic kernel model port)', () => {
     }
   })
 
-  it('rejects stopReason=length identically', { timeout: 60_000 }, async () => {
+  it('rejects stopReason=length identically', async () => {
     const env = await openEnv()
     try {
       env.fauxA.setResponses([fauxAssistantMessage('truncated text', { stopReason: 'length' })])
@@ -222,7 +222,7 @@ describe('completeConversationText (generic kernel model port)', () => {
     }
   })
 
-  it('missing conversation returns 404; pre-aborted signal rejects immediately without sending request', { timeout: 60_000 }, async () => {
+  it('missing conversation returns 404; pre-aborted signal rejects immediately without sending request', async () => {
     const env = await openEnv()
     try {
       await assert.rejects(
@@ -245,7 +245,7 @@ describe('completeConversationText (generic kernel model port)', () => {
     }
   })
 
-  it('explicit model parameter overrides conversation/Profile/global model and enforces model lookup/disabled checks', { timeout: 60_000 }, async () => {
+  it('explicit model parameter overrides conversation/Profile/global model and enforces model lookup/disabled checks', async () => {
     const env = await openEnv()
     try {
       env.fauxB.setResponses([fauxAssistantMessage('from explicit model')])
@@ -277,7 +277,7 @@ describe('completeConversationText (generic kernel model port)', () => {
     }
   })
 
-  it('throws as expected when global model is unconfigured without silently switching to another registered model', { timeout: 60_000 }, async () => {
+  it('throws as expected when global model is unconfigured without silently switching to another registered model', async () => {
     const models = createModels()
     const fauxB = fauxProvider({ provider: 'faux-b', models: [{ id: 'other' }] })
     models.setProvider(fauxB.provider)

@@ -10,7 +10,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import test, { describe } from 'node:test'
+import { test, describe } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -25,7 +25,6 @@ const { makeTestStore } = await import('./helpers/store.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 
 const e = React.createElement
-const TIMEOUT = { timeout: 60_000 } as const
 
 type ResolveResult = Awaited<ReturnType<NonNullable<MarkdownViewProps['resolveImage']>>>
 
@@ -63,8 +62,8 @@ function mount(element: React.ReactElement): { host: HTMLElement; root: Root; un
   }
 }
 
-describe('MarkdownView generic resolveImage port', TIMEOUT, () => {
-  test('renders loading chip, resolves relative image into clickable thumbnail + ImageLightboxModal without .timeline-scroll, and disposes on unmount', TIMEOUT, async () => {
+describe('MarkdownView generic resolveImage port', () => {
+  test('renders loading chip, resolves relative image into clickable thumbnail + ImageLightboxModal without .timeline-scroll, and disposes on unmount', async () => {
     resetBody()
     const store = makeTestStore()
     const gate = deferred<ResolveResult>()
@@ -145,7 +144,7 @@ describe('MarkdownView generic resolveImage port', TIMEOUT, () => {
     assert.equal(disposeCount, 1, 'dispose() called exactly once on unmount')
   })
 
-  test('InsideMarkdownLinkContext: linked resolved image renders bare <img> without nested <button>', TIMEOUT, async () => {
+  test('InsideMarkdownLinkContext: linked resolved image renders bare <img> without nested <button>', async () => {
     resetBody()
     const store = makeTestStore()
     let disposeCount = 0
@@ -186,7 +185,7 @@ describe('MarkdownView generic resolveImage port', TIMEOUT, () => {
     assert.equal(disposeCount, 1, 'linked image still disposes cleanly on unmount')
   })
 
-  test('aborts in-flight resolution on unmount and disposes late-arriving result, and cleans up on src change', TIMEOUT, async () => {
+  test('aborts in-flight resolution on unmount and disposes late-arriving result, and cleans up on src change', async () => {
     resetBody()
     const store = makeTestStore()
     const firstGate = deferred<ResolveResult>()
@@ -287,7 +286,7 @@ describe('MarkdownView generic resolveImage port', TIMEOUT, () => {
     assert.deepEqual(disposed, ['../assets/2026-12/one.png', '../assets/2026-12/two.png'])
   })
 
-  test('renders subtle fallback chip on null result, rejected promise, unsafe URL, or <img> load error', TIMEOUT, async () => {
+  test('renders subtle fallback chip on null result, rejected promise, unsafe URL, or <img> load error', async () => {
     resetBody()
     const store = makeTestStore()
     let unsafeDisposed = 0
@@ -351,7 +350,7 @@ describe('MarkdownView generic resolveImage port', TIMEOUT, () => {
     }
   })
 
-  test('bypasses resolveImage for external/data/blob/protocol-relative/file URLs and preserves streaming block stability with inline resolveImage callbacks', TIMEOUT, async () => {
+  test('bypasses resolveImage for external/data/blob/protocol-relative/file URLs and preserves streaming block stability with inline resolveImage callbacks', async () => {
     resetBody()
     const store = makeTestStore()
     const resolvedSrcs: string[] = []

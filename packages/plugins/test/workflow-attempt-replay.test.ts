@@ -1,10 +1,8 @@
-// @test-pool: node-shared
 // runWorkflow 在内部启动真实 worker_threads / vm realm，分类器不跟随 ../src 导入，故由本文件显式声明后端信号。
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { runWorkflow, type JournalWriteInput, type WorkflowHost, type WorkflowJournalEntry } from '../src/workflow/dsl/index.js'
 
-const timeout = { timeout: 60_000 } as const
 const script = (body: string) => `export const meta = { name: 'attempt-replay', description: 'test' }\n${body}`
 function journal() {
   const entries: WorkflowJournalEntry[] = []
@@ -25,7 +23,7 @@ function host(overrides: Partial<WorkflowHost> = {}): WorkflowHost {
 
 const objective = script('return await goal({ label: "worker", objective: "build", maxAttempts: 3 })')
 
-test('two failed attempts replay before resuming the third with the persisted handle and redacted reason', timeout, async () => {
+test('two failed attempts replay before resuming the third with the persisted handle and redacted reason', async () => {
   const original = journal()
   let resumes = 0
   const initial = await runWorkflow({
@@ -70,7 +68,7 @@ test('two failed attempts replay before resuming the third with the persisted ha
   assert.deepEqual(cached.value, initial.value)
 })
 
-test('exhausted goal replays its failed result and later action without spawning or repeating the action', timeout, async () => {
+test('exhausted goal replays its failed result and later action without spawning or repeating the action', async () => {
   const log = journal()
   const source = script('const value = await goal({ objective: "fail", maxAttempts: 2 }); const actionResult = await action("effect", {}); return { value, actionResult }')
   const initial = await runWorkflow({
@@ -89,7 +87,7 @@ test('exhausted goal replays its failed result and later action without spawning
   assert.equal(replay.nodes.some((node) => node.kind === 'agent' && node.status === 'failed' && node.error === 'last'), true)
 })
 
-test('a failed source run grants its terminal goal a fresh bounded budget using the persisted conversation', timeout, async () => {
+test('a failed source run grants its terminal goal a fresh bounded budget using the persisted conversation', async () => {
   const log = journal()
   const source = script('const r = await goal({ objective: "build", maxAttempts: 2 }); if (!r.ok) throw new Error("exhausted"); return r')
   const failed = await runWorkflow({ script: source, journal: log, host: host({
@@ -114,7 +112,7 @@ test('a failed source run grants its terminal goal a fresh bounded budget using 
   assert.deepEqual(nextLog.entries.map(entry => entry.type === 'agent' ? entry.attempt : null), [1, 2, 3, 4])
 })
 
-test('lowering maxAttempts cannot skip a historical attempt and replay a later non-idempotent action', timeout, async () => {
+test('lowering maxAttempts cannot skip a historical attempt and replay a later non-idempotent action', async () => {
   const log = journal()
   const source = (maxAttempts: number) => script(`const result = await goal({ objective: "build", maxAttempts: ${maxAttempts} }); return [result, await action("effect", {})]`)
   let resumes = 0
@@ -132,7 +130,7 @@ test('lowering maxAttempts cannot skip a historical attempt and replay a later n
   assert.match(replay.error ?? '', /workflow_action_uncertain/)
 })
 
-test('parallel agent retries retain their journal slots while the following non-idempotent action replays', timeout, async () => {
+test('parallel agent retries retain their journal slots while the following non-idempotent action replays', async () => {
   const log = journal()
   const source = script('const first = agent("first", { maxAttempts: 2 }); const second = agent("second"); const values = await Promise.all([first, second]); return [values, await action("effect", {})]')
   let releaseFirst!: () => void
@@ -162,7 +160,7 @@ test('parallel agent retries retain their journal slots while the following non-
   assert.deepEqual(cached.value, initial.value)
 })
 
-test('fallback gate returns timeout details in the actual execution cwd', timeout, async () => {
+test('fallback gate returns timeout details in the actual execution cwd', async () => {
   const result = await runWorkflow({
     script: script('return await agent.withMeta("gate", { gate: "test", gateTimeoutMs: 1500 })'),
     host: host({

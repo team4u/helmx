@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import test from 'node:test'
+import { test } from 'vitest'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { PluginHost, type PluginHostBackend } from '../src/plugins/index.js'
 import { UiRegistry } from '../src/plugins/ui-registry.js'
@@ -24,7 +24,7 @@ function createHostBackend(): PluginHostBackend {
 }
 
 // Suspend both persistence calls before releasing so the preflight -> await -> commit window overlaps deterministically.
-test('concurrent enable with duplicate slash publishes only one plugin, rolls back loser toggle, and leaves zero UI contribution', { timeout: 60_000 }, async (t) => {
+test('concurrent enable with duplicate slash publishes only one plugin, rolls back loser toggle, and leaves zero UI contribution', async (t) => {
   const dataDir = useTempDir(t, 'helmx-ui-activation-')
   const enabled = new Map<string, boolean>()
   let arrived = 0
@@ -76,7 +76,7 @@ test('concurrent enable with duplicate slash publishes only one plugin, rolls ba
   }
 })
 
-test('UiRegistry: precompileClientModules caches hashes, updates on tracked recompile, and clears on clear/removePlugin', { timeout: 60_000 }, async (t) => {
+test('UiRegistry: precompileClientModules caches hashes, updates on tracked recompile, and clears on clear/removePlugin', async (t) => {
   const dataDir = useTempDir(t, 'helmx-ui-hashes-')
   const clientRoot = join(dataDir, 'client')
   mkdirSync(clientRoot, { recursive: true })

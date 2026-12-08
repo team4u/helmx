@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import type {
@@ -44,7 +44,6 @@ import { buildArchivedOverviewCards } from '../src/overview/overview-model.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore as makeHostTestStore, type TestStoreOverrides } from './helpers/store.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
-
 
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).React = React
@@ -134,7 +133,7 @@ function standingsInput(overrides?: Partial<Parameters<typeof buildAgentStanding
 // Agent 站位：每个 Agent 一个固定站位 + 下挂各自历史对话
 // ---------------------------------------------------------------------------
 
-test('buildAgentStandings 生成独立的一级 Agent 站位（个人助理 / 中枢 / 看门狗 / 专家）', { timeout: 60_000 }, () => {
+test('buildAgentStandings 生成独立的一级 Agent 站位（个人助理 / 中枢 / 看门狗 / 专家）', () => {
   const standings = buildAgentStandings(standingsInput())
   assert.deepEqual(
     standings.map((s) => s.profileId),
@@ -155,14 +154,14 @@ test('buildAgentStandings 生成独立的一级 Agent 站位（个人助理 / �
   assert.equal(coder.canCreateConversation, true)
 })
 
-test('buildAgentStandings：人类在 assistant 下新建的对话归集到其站位，#1 置顶其余倒序', { timeout: 60_000 }, () => {
+test('buildAgentStandings：人类在 assistant 下新建的对话归集到其站位，#1 置顶其余倒序', () => {
   const standings = buildAgentStandings(standingsInput())
   const assistant = standings.find((s) => s.profileId === 'assistant')!
   assert.deepEqual(assistant.conversations.map((c) => c.id), [1, 11, 10])
   assert.equal(assistant.primaryConversation?.id, 1)
 })
 
-test('buildAgentStandings：中枢/看门狗常驻会话（ownedBy=helmx）挂在各自单例站位下', { timeout: 60_000 }, () => {
+test('buildAgentStandings：中枢/看门狗常驻会话（ownedBy=helmx）挂在各自单例站位下', () => {
   const standings = buildAgentStandings(standingsInput())
   assert.deepEqual(
     standings.find((s) => s.profileId === 'superagent')!.conversations.map((c) => c.id),
@@ -174,20 +173,20 @@ test('buildAgentStandings：中枢/看门狗常驻会话（ownedBy=helmx）挂�
   )
 })
 
-test('buildAgentStandings：ownedBy=helmx 后台会话不混入普通 Agent 站位', { timeout: 60_000 }, () => {
+test('buildAgentStandings：ownedBy=helmx 后台会话不混入普通 Agent 站位', () => {
   const standings = buildAgentStandings(standingsInput())
   const coder = standings.find((s) => s.profileId === 'coder')!
   // #20/#21/#30 为 ownedBy='helmx'：不混入 coder 人类对话列表；仅人类自由会话 #40 挂载。
   assert.deepEqual(coder.conversations.map((c) => c.id), [40])
 })
 
-test('buildAgentStandings：screen: 类型 sidebar.item 不混入 Agent 站位', { timeout: 60_000 }, () => {
+test('buildAgentStandings：screen: 类型 sidebar.item 不混入 Agent 站位', () => {
   const standings = buildAgentStandings(standingsInput())
   assert.equal(standings.some((s) => s.label === '记忆与订阅图谱'), false)
   assert.equal(standings.some((s) => s.label === '触发器'), false)
 })
 
-test('buildAgentStandings：插件停用后其 managedByPlugin 站位与 ownedBy=helmx 会话自动隐藏', { timeout: 60_000 }, () => {
+test('buildAgentStandings：插件停用后其 managedByPlugin 站位与 ownedBy=helmx 会话自动隐藏', () => {
   const standings = buildAgentStandings(
     standingsInput({
       plugins: [
@@ -206,7 +205,7 @@ test('buildAgentStandings：插件停用后其 managedByPlugin 站位与 ownedBy
   assert.equal(standings.some((s) => s.conversations.some((c) => c.tags.includes('worker'))), false)
 })
 
-test('buildAgentStandings：Profile 已删的人类历史对话生成孤儿兜底站位，绝不丢失', { timeout: 60_000 }, () => {
+test('buildAgentStandings：Profile 已删的人类历史对话生成孤儿兜底站位，绝不丢失', () => {
   const standings = buildAgentStandings(
     standingsInput({
       conversations: [
@@ -224,7 +223,7 @@ test('buildAgentStandings：Profile 已删的人类历史对话生成孤儿兜�
   assert.equal(orphan.primaryConversation?.id, 70)
 })
 
-test('buildAgentStandings：资产未加载时按真实会话的 profileId 展示，不编造默认 Profile', { timeout: 60_000 }, () => {
+test('buildAgentStandings：资产未加载时按真实会话的 profileId 展示，不编造默认 Profile', () => {
   const input = { profiles: [], plugins: [], sidebarItems: [], locale: 'en' as const }
   const standings = buildAgentStandings({
     ...input,
@@ -238,7 +237,7 @@ test('buildAgentStandings：资产未加载时按真实会话的 profileId 展�
   assert.deepEqual(buildAgentStandings({ ...input, conversations: [] }), [])
 })
 
-test('buildAgentStandings：assistant 站位排序由 sidebar.item pinMeta 驱动（order:0）', { timeout: 60_000 }, () => {
+test('buildAgentStandings：assistant 站位排序由 sidebar.item pinMeta 驱动（order:0）', () => {
   const standings = buildAgentStandings({
     locale: 'en',
     profiles: [],
@@ -254,7 +253,7 @@ test('buildAgentStandings：assistant 站位排序由 sidebar.item pinMeta 驱�
   assert.equal('icon' in standings[0]!, false)
 })
 
-test('buildAgentStandings：默认 assistant（core:profiles）无 sidebar.item 仍排在 order:0 且支持双语展示', { timeout: 60_000 }, () => {
+test('buildAgentStandings：默认 assistant（core:profiles）无 sidebar.item 仍排在 order:0 且支持双语展示', () => {
   const list: Profile[] = [
     { id: 'coder', name: '编码专员' },
     { id: 'assistant', name: 'Personal Assistant', managedByPlugin: 'core:profiles' },
@@ -280,7 +279,7 @@ test('buildAgentStandings：默认 assistant（core:profiles）无 sidebar.item 
   assert.equal(en[0]!.label, 'Personal Assistant')
 })
 
-test('buildAgentStandings：子代理派生会话（有父链）不挂 Agent 站位', { timeout: 60_000 }, () => {
+test('buildAgentStandings：子代理派生会话（有父链）不挂 Agent 站位', () => {
   const standings = buildAgentStandings(
     standingsInput({
       conversations: [
@@ -297,7 +296,7 @@ test('buildAgentStandings：子代理派生会话（有父链）不挂 Agent 站
   assert.equal(assistant.conversations.some((c) => c.id === 22), false)
 })
 
-test('人工归档 tags 幂等保留其他标签，恢复只移除 archived', { timeout: 60_000 }, () => {
+test('人工归档 tags 幂等保留其他标签，恢复只移除 archived', () => {
   const tags = ['important', 'worker-note']
   assert.equal(ARCHIVED_TAG, 'helmx:archived')
   assert.deepEqual(archiveConversationTags(tags), [...tags, ARCHIVED_TAG])
@@ -309,7 +308,7 @@ test('人工归档 tags 幂等保留其他标签，恢复只移除 archived', { 
   assert.equal(isConversationArchivable(conv({ id: 3, ownedBy: 'helmx' })), false)
 })
 
-test('批量管理勾选口径：人类根会话全放开，空闲自动化根会话仅放开删除', { timeout: 60_000 }, () => {
+test('批量管理勾选口径：人类根会话全放开，空闲自动化根会话仅放开删除', () => {
   // 人类根会话：归档与删除都放开（含 working 态——单行删除同款语义）
   assert.equal(isConversationArchivable(conv({ id: 1, status: 'working' })), true)
   assert.equal(isConversationBulkDeletable(conv({ id: 1, status: 'working' })), true)
@@ -327,7 +326,7 @@ test('批量管理勾选口径：人类根会话全放开，空闲自动化根�
   assert.equal(isConversationBulkSelectable(conv({ id: 9, parentConversationId: 1 })), false)
 })
 
-test('buildArchivedOverviewCards 只展示人类已归档根会话并按创建时间稳定排序', { timeout: 60_000 }, () => {
+test('buildArchivedOverviewCards 只展示人类已归档根会话并按创建时间稳定排序', () => {
   const archived = [
     conv({ id: 1, profileId: 'assistant', tags: [ARCHIVED_TAG], createdAt: 100 }),
     conv({ id: 2, profileId: 'assistant', tags: [ARCHIVED_TAG], createdAt: 300 }),
@@ -352,7 +351,7 @@ test('buildArchivedOverviewCards 只展示人类已归档根会话并按创建�
   })[0]?.conversations.some((item) => item.id === 1), false)
 })
 
-test('buildAgentStandings：按 createdAt 倒序（updatedAt 推进不重排）；被 sidebar.item 指向的会话置顶', { timeout: 60_000 }, () => {
+test('buildAgentStandings：按 createdAt 倒序（updatedAt 推进不重排）；被 sidebar.item 指向的会话置顶', () => {
   const sameTime: ConversationSummary[] = [
     conv({ id: 1, profileId: 'assistant' }),
     conv({ id: 10, profileId: 'assistant', createdAt: 5000, updatedAt: 5000 }),
@@ -376,7 +375,7 @@ test('buildAgentStandings：按 createdAt 倒序（updatedAt 推进不重排）�
 // 视图分流：extractSidebarViews
 // ---------------------------------------------------------------------------
 
-test('extractSidebarViews 提取 screen: 导航项并按 order 排序，不混入 Agent 站位', { timeout: 60_000 }, () => {
+test('extractSidebarViews 提取 screen: 导航项并按 order 排序，不混入 Agent 站位', () => {
   const views = extractSidebarViews(sidebarItems, conversations, 'en')
   assert.deepEqual(
     views.map((v) => v.key),
@@ -391,7 +390,7 @@ test('extractSidebarViews 提取 screen: 导航项并按 order 排序，不混�
   assert.deepEqual(triggers.target, { kind: 'screen', pluginId: 'builtin:triggers', screenId: 'overview' })
 })
 
-test('extractSidebarViews：无 icon 的视图项兜底 panel-right 图标', { timeout: 60_000 }, () => {
+test('extractSidebarViews：无 icon 的视图项兜底 panel-right 图标', () => {
   const views = extractSidebarViews(
     [{ pluginId: 'p', spec: { id: 'x', label: 'X', target: 'screen:p/home' } }],
     [],
@@ -400,7 +399,7 @@ test('extractSidebarViews：无 icon 的视图项兜底 panel-right 图标', { t
   assert.equal(views[0]!.icon, 'panel-right')
 })
 
-test('extractSidebarViews 排除 quickEntry 及指向活跃 quickEntry 屏幕的重复导航项', { timeout: 60_000 }, () => {
+test('extractSidebarViews 排除 quickEntry 及指向活跃 quickEntry 屏幕的重复导航项', () => {
   const items = [
     { pluginId: 'builtin:notes', spec: { id: 'notes-lib', label: '笔记库', target: 'screen:builtin:notes/library', order: 5, quickEntry: true } },
     { pluginId: 'builtin:notes', spec: { id: 'notes-dup', label: '笔记库副本', target: 'screen:builtin:notes/library', order: 6 } },
@@ -422,7 +421,7 @@ test('extractSidebarViews 排除 quickEntry 及指向活跃 quickEntry 屏幕的
   )
 })
 
-test('LocalizedText 侧栏显示名：站位 pin label 与视图 label 均按 locale 解析', { timeout: 60_000 }, () => {
+test('LocalizedText 侧栏显示名：站位 pin label 与视图 label 均按 locale 解析', () => {
   const items = [
     // 会话指向型 sidebar.item：pin label 覆盖站位默认展示名（LocalizedText 地图）
     {
@@ -456,13 +455,13 @@ test('LocalizedText 侧栏显示名：站位 pin label 与视图 label 均按 lo
   assert.equal(enViews.find((v) => v.key === 'builtin:superagent/recall')?.label, 'Recall graph')
 })
 
-test('partitionSidebarUi 提取 profile / 会话置顶去重规则', { timeout: 60_000 }, () => {
+test('partitionSidebarUi 提取 profile / 会话置顶去重规则', () => {
   const partition = partitionSidebarUi(sidebarItems)
   assert.deepEqual([...partition.pinnedProfileIds].sort(), ['superagent', 'watchdog'])
   assert.deepEqual([...partition.pinnedConversationIds], [1])
 })
 
-test('partitionSidebarUi 跳过 conversation:tag: 前缀目标', { timeout: 60_000 }, () => {
+test('partitionSidebarUi 跳过 conversation:tag: 前缀目标', () => {
   const partition = partitionSidebarUi([
     { pluginId: 'p', spec: { id: 'x', label: 'X', target: 'conversation:tag:worker' } },
   ])
@@ -470,7 +469,7 @@ test('partitionSidebarUi 跳过 conversation:tag: 前缀目标', { timeout: 60_0
   assert.equal(partition.pinnedProfileIds.size, 0)
 })
 
-test('conversationStatusLabel 覆盖五态', { timeout: 60_000 }, () => {
+test('conversationStatusLabel 覆盖五态', () => {
   assert.equal(conversationStatusLabel('working', enT), 'Running')
   assert.equal(conversationStatusLabel('blocked', enT), 'Awaiting confirmation')
   assert.equal(conversationStatusLabel('done', enT), 'Completed')
@@ -478,7 +477,7 @@ test('conversationStatusLabel 覆盖五态', { timeout: 60_000 }, () => {
   assert.equal(conversationStatusLabel('error', enT), 'Error')
 })
 
-test('conversationStatusTooltip 生成准确悬停提示', { timeout: 60_000 }, () => {
+test('conversationStatusTooltip 生成准确悬停提示', () => {
   assert.equal(conversationStatusTooltip('idle', undefined, undefined, enT), 'Idle')
   assert.equal(conversationStatusTooltip('blocked', undefined, undefined, enT), 'Awaiting confirmation')
   assert.equal(conversationStatusTooltip('done', undefined, undefined, enT), 'Completed')
@@ -487,7 +486,7 @@ test('conversationStatusTooltip 生成准确悬停提示', { timeout: 60_000 }, 
   assert.equal(conversationStatusTooltip('working', '正在分析代码', undefined, enT), 'Running: 正在分析代码')
 })
 
-test('resolveTargetString conversation:profile: 优先无父链常驻会话，不做标签硬编码', { timeout: 60_000 }, () => {
+test('resolveTargetString conversation:profile: 优先无父链常驻会话，不做标签硬编码', () => {
   const convs: ConversationSummary[] = [
     conv({ id: 2, title: 'SuperAgent 中枢', profileId: 'superagent' }),
     // 同 profile 的派生 Worker（有 parentConversationId），不应被常驻指向命中
@@ -514,13 +513,11 @@ test('resolveTargetString conversation:profile: 优先无父链常驻会话，�
   )
 })
 
-
-
 // ---------------------------------------------------------------------------
 // 插件痕迹清理：ownedBy / parentConversationId 归一 + 插件自举资产可见性
 // ---------------------------------------------------------------------------
 
-test('isProfileVisible：仅依据 managedByPlugin 字段过滤（不按 id 猜归属），任意插件 id 同样生效', { timeout: 60_000 }, () => {
+test('isProfileVisible：仅依据 managedByPlugin 字段过滤（不按 id 猜归属），任意插件 id 同样生效', () => {
   const disabled = new Set<string>(['builtin:mentions'])
   const plain: Profile = { id: 'coder', name: '编码' }
   // 无字段的同名 Profile 不猜隐藏（用户自建同 id 资产）
@@ -541,7 +538,7 @@ test('isProfileVisible：仅依据 managedByPlugin 字段过滤（不按 id 猜�
   assert.equal(isProfileVisible(herdrManaged, enabled), true)
 })
 
-test('isHumanSelectableProfile：与 isProfileVisible 一致，启用插件的托管与普通 Profile 均可选', { timeout: 60_000 }, () => {
+test('isHumanSelectableProfile：与 isProfileVisible 一致，启用插件的托管与普通 Profile 均可选', () => {
   const enabled = new Set<string>(['builtin:mentions', 'builtin:superagent', 'community:reporter'])
   const assistant: Profile = { id: 'assistant', name: '个人助理', managedByPlugin: 'core:profiles' }
   const hub: Profile = { id: 'superagent', name: 'SuperAgent 中枢', managedByPlugin: 'builtin:superagent' }
@@ -556,7 +553,7 @@ test('isHumanSelectableProfile：与 isProfileVisible 一致，启用插件的�
   assert.equal(isHumanSelectableProfile(hub, disabled), false, '停用插件的托管 Profile 不可选')
 })
 
-test('isSkillVisible：仅依据 managedByPlugin 字段过滤（任意插件 id），不按 skill id 猜', { timeout: 60_000 }, () => {
+test('isSkillVisible：仅依据 managedByPlugin 字段过滤（任意插件 id），不按 skill id 猜', () => {
   const disabled = new Set<string>(['builtin:mentions'])
   const plain: SkillSummary = { id: 'weekly-report', name: '周报', references: [] }
   // 无字段同名 skill 不猜隐藏（用户自建）
@@ -573,7 +570,7 @@ test('isSkillVisible：仅依据 managedByPlugin 字段过滤（任意插件 id�
   assert.equal(isSkillVisible(herdrManaged, enabled), true)
 })
 
-test('collectEnabledPluginIds 仅收集处于活跃运行态的插件（排除 disabled 与 enabled=true 但 status=failed/带 error）', { timeout: 60_000 }, () => {
+test('collectEnabledPluginIds 仅收集处于活跃运行态的插件（排除 disabled 与 enabled=true 但 status=failed/带 error）', () => {
   const ids = collectEnabledPluginIds([
     { id: 'builtin:mentions', enabled: true },
     { id: 'builtin:herdr', enabled: false },
@@ -600,7 +597,7 @@ test('collectEnabledPluginIds 仅收集处于活跃运行态的插件（排除 d
 // 会话可删除性判断：isConversationDeletable
 // ---------------------------------------------------------------------------
 
-test('isConversationDeletable 正确判定会话是否允许人类删除', { timeout: 60_000 }, () => {
+test('isConversationDeletable 正确判定会话是否允许人类删除', () => {
   // 初始会话（#1）无 id 级豁免：与普通人类会话同样可删
   assert.equal(isConversationDeletable({ id: 1 }), true)
   assert.equal(isConversationDeletable({ id: 1, ownedBy: 'human' }), true)
@@ -622,7 +619,7 @@ test('isConversationDeletable 正确判定会话是否允许人类删除', { tim
 // 侧栏分屏在场/焦点推导纯函数
 // ---------------------------------------------------------------------------
 
-test('resolveSidebarTargetPresence / getConversationPresence 覆盖单屏、分屏双开、焦点切换与同目标双开', { timeout: 60_000 }, () => {
+test('resolveSidebarTargetPresence / getConversationPresence 覆盖单屏、分屏双开、焦点切换与同目标双开', () => {
   // 1) 单屏模式（rightTarget === null）
   const singleStore = {
     primaryTarget: { kind: 'conversation' as const, conversationId: 1 },
@@ -745,7 +742,7 @@ test('resolveSidebarTargetPresence / getConversationPresence 覆盖单屏、分�
   )
 })
 
-test('activeConversationIdsOf 收集主分屏活跃会话 ID', { timeout: 60_000 }, () => {
+test('activeConversationIdsOf 收集主分屏活跃会话 ID', () => {
   assert.deepEqual(
     Array.from(activeConversationIdsOf({ primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: null })),
     [1],
@@ -801,7 +798,7 @@ function makeTestStore(partial: TestStoreOverrides = {}): HelmxExternalStore {
   })
 }
 
-test('批量选择状态计算：全选、反选与单选切换', { timeout: 60_000 }, () => {
+test('批量选择状态计算：全选、反选与单选切换', () => {
   const standings = buildAgentStandings({
     locale: 'en',
     profiles: [
@@ -850,7 +847,7 @@ test('批量选择状态计算：全选、反选与单选切换', { timeout: 60_
   assert.equal(selectedIds.size, 0)
 })
 
-test('SSR 渲染回归：Sidebar 顶栏极简收敛、分组栏新话题/工作集与无 Emoji 验证', { timeout: 60_000 }, () => {
+test('SSR 渲染回归：Sidebar 顶栏极简收敛、分组栏新话题/工作集与无 Emoji 验证', () => {
   const store = makeTestStore()
   const html = renderToString(e(HostStoreProviders, { value: store }, e(Sidebar)))
 
@@ -869,7 +866,7 @@ test('SSR 渲染回归：Sidebar 顶栏极简收敛、分组栏新话题/工作�
   assert.ok(!html.includes('✓') && !html.includes('✗') && !html.includes('▸'), '不得使用勾叉箭头类特殊字符')
 })
 
-test('Sidebar 状态圆点渲染验证：工作集各态圆点与提示', { timeout: 60_000 }, () => {
+test('Sidebar 状态圆点渲染验证：工作集各态圆点与提示', () => {
   const store = makeTestStore({
     conversations: [
       conv({ id: 1, title: '个人助理', profileId: 'assistant' }),
@@ -913,7 +910,7 @@ test('Sidebar 状态圆点渲染验证：工作集各态圆点与提示', { time
 // 双层导航：Activity Rail + Context Sidebar
 // ---------------------------------------------------------------------------
 
-test('Sidebar 双层导航：Activity Rail 空间切换与系统中心直达（SSR）', { timeout: 60_000 }, () => {
+test('Sidebar 双层导航：Activity Rail 空间切换与系统中心直达（SSR）', () => {
   const store = makeTestStore()
   const html = renderToString(e(HostStoreProviders, { value: store }, e(Sidebar)))
 
@@ -944,7 +941,7 @@ test('Sidebar 双层导航：Activity Rail 空间切换与系统中心直达（S
   assert.ok(html.includes('sidebar-changelog-toggle'), 'Rail 底部存在 changelog 入口')
 })
 
-test('Sidebar 设置空间：系统中心纵向列表与激活高亮（SSR）', { timeout: 60_000 }, () => {
+test('Sidebar 设置空间：系统中心纵向列表与激活高亮（SSR）', () => {
   const store = makeTestStore({ primaryTarget: { kind: 'models' } })
   const html = renderToString(e(HostStoreProviders, { value: store }, e(Sidebar)))
 
@@ -957,7 +954,7 @@ test('Sidebar 设置空间：系统中心纵向列表与激活高亮（SSR）', 
   assert.ok(!html.includes('sidebar-overview-group'), '设置空间不渲染工作集分组')
 })
 
-test('Sidebar 会话态 vs 待命态高亮（SSR）', { timeout: 60_000 }, () => {
+test('Sidebar 会话态 vs 待命态高亮（SSR）', () => {
   const conversations = [
     conv({ id: 1, title: '个人助理', profileId: 'assistant' }),
     conv({ id: 10, title: '周末计划', profileId: 'assistant' }),
@@ -982,7 +979,7 @@ test('Sidebar 会话态 vs 待命态高亮（SSR）', { timeout: 60_000 }, () =>
   assert.ok(!standbyHtml.includes('sidebar-overview-item-quiet nav-item-active'), '待命态任何会话行均不点亮')
 })
 
-test('Sidebar 分屏混开 SSR 回归：主屏会话 + 分屏待命且聚焦分屏时高亮与主/分微标准确呈现', { timeout: 60_000 }, () => {
+test('Sidebar 分屏混开 SSR 回归：主屏会话 + 分屏待命且聚焦分屏时高亮与主/分微标准确呈现', () => {
   const store = makeTestStore({
     conversations: [
       conv({ id: 1, title: '主屏会话', profileId: 'assistant' }),
@@ -1006,7 +1003,7 @@ test('Sidebar 分屏混开 SSR 回归：主屏会话 + 分屏待命且聚焦分�
   assert.ok(newTopicBtnHtml.includes('aria-current="page"'), '分屏聚焦的待命新话题按钮带 aria-current="page"')
 })
 
-test('ToastOverlay：悬停或聚焦暂停自动关闭计时器，移开后恢复自动关闭', { timeout: 60_000 }, async () => {
+test('ToastOverlay：悬停或聚焦暂停自动关闭计时器，移开后恢复自动关闭', async () => {
   const { act } = await import('react')
   const ReactDOMClient = await import('react-dom/client')
   const { HelmxExternalStore } = await import('../src/lib/helmx-store.js')
@@ -1051,7 +1048,7 @@ test('ToastOverlay：悬停或聚焦暂停自动关闭计时器，移开后恢�
   }
 })
 
-test('ToastOverlay：在 Radix DetailDrawer 打开时点击关闭 Toast 不触发抽屉关闭', { timeout: 60_000 }, async () => {
+test('ToastOverlay：在 Radix DetailDrawer 打开时点击关闭 Toast 不触发抽屉关闭', async () => {
   const { act } = await import('react')
   const ReactDOMClient = await import('react-dom/client')
   const { DetailDrawer } = await import('@helmx/ui')
@@ -1115,7 +1112,7 @@ test('ToastOverlay：在 Radix DetailDrawer 打开时点击关闭 Toast 不触�
   }
 })
 
-test('SplitResizeHandle & split-ratio-model：拖拽、双击重置、键盘步进与持久化夹逼', { timeout: 60_000 }, async () => {
+test('SplitResizeHandle & split-ratio-model：拖拽、双击重置、键盘步进与持久化夹逼', async () => {
   const { act, useRef, useState } = await import('react')
   const ReactDOMClient = await import('react-dom/client')
   const {
@@ -1232,6 +1229,4 @@ test('SplitResizeHandle & split-ratio-model：拖拽、双击重置、键盘步�
     container.remove()
   }
 })
-
-
 

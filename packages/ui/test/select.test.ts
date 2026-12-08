@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import React, { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { HelmxLocale } from '@helmx/protocol'
@@ -15,13 +15,13 @@ const e = React.createElement
 
 afterEach(() => {
   resetHappyDom()
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // 1. SSR 渲染与 DOM 契约测试
 // ---------------------------------------------------------------------------
 
-test('Select：基础触发器渲染符合无障碍与项目极简视觉规范', { timeout: 60_000 }, () => {
+test('Select：基础触发器渲染符合无障碍与项目极简视觉规范', () => {
   const options: SelectOption<string>[] = [
     { value: 'local', label: 'local (本机)', icon: 'monitor' },
     { value: 'node-1', label: 'node-1', icon: 'network', meta: '在线' },
@@ -47,7 +47,7 @@ test('Select：基础触发器渲染符合无障碍与项目极简视觉规范',
   assert.equal(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/u.test(html), false)
 })
 
-test('Select：支持前缀图标与禁用态', { timeout: 60_000 }, () => {
+test('Select：支持前缀图标与禁用态', () => {
   const options: SelectOption<string>[] = [{ value: 'a', label: '选项 A' }]
   const html = renderToString(
     e(Select, {
@@ -63,7 +63,7 @@ test('Select：支持前缀图标与禁用态', { timeout: 60_000 }, () => {
   assert.match(html, /helmx-select-prefix/)
 })
 
-test('Select：支持 placeholder 与自定义 size 类名', { timeout: 60_000 }, () => {
+test('Select：支持 placeholder 与自定义 size 类名', () => {
   const options: SelectOption<string>[] = [{ value: 'a', label: '选项 A' }]
   const html = renderToString(
     e(Select, {
@@ -79,7 +79,7 @@ test('Select：支持 placeholder 与自定义 size 类名', { timeout: 60_000 }
   assert.match(html, /<span class="helmx-select-label helmx-select-placeholder">请选择节点…<\/span>/)
 })
 
-test('Select：空字符串作为合法选项值（如跟随全局默认）正常呈现与选中', { timeout: 60_000 }, () => {
+test('Select：空字符串作为合法选项值（如跟随全局默认）正常呈现与选中', () => {
   const options: SelectOption<string>[] = [
     { value: '', label: '跟随全局默认节点' },
     { value: 'node-worker', label: 'node-worker' },
@@ -101,7 +101,7 @@ test('Select：空字符串作为合法选项值（如跟随全局默认）正�
 // 2. Radix UI 无障碍属性、状态机与 DOM 交互契约测试
 // ---------------------------------------------------------------------------
 
-test('Select：无障碍角色（role="combobox" / role="listbox"）与状态机契约', { timeout: 60_000 }, () => {
+test('Select：无障碍角色（role="combobox" / role="listbox"）与状态机契约', () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -155,7 +155,7 @@ test('Select：无障碍角色（role="combobox" / role="listbox"）与状态机
   container.remove()
 })
 
-test('Select：键盘首字母跳转（Typeahead Search）与 Enter 键选择触发 onChange', { timeout: 60_000 }, async () => {
+test('Select：键盘首字母跳转（Typeahead Search）与 Enter 键选择触发 onChange', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -209,7 +209,7 @@ test('Select：键盘首字母跳转（Typeahead Search）与 Enter 键选择触
   container.remove()
 })
 
-test('Select multiple: 渲染多选触发器、全选与清空操作栏及复选框，且零 Emoji', { timeout: 60_000 }, () => {
+test('Select multiple: 渲染多选触发器、全选与清空操作栏及复选框，且零 Emoji', () => {
   const options: SelectOption<string>[] = [
     { value: 'm1', label: 'Model 1', meta: '200K' },
     { value: 'm2', label: 'Model 2', meta: '128K' },
@@ -239,7 +239,7 @@ test('Select multiple: 渲染多选触发器、全选与清空操作栏及复选
   assert.equal(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/u.test(html), false)
 })
 
-test('Select multiple: 全选时触发器显示已全选摘要文案', { timeout: 60_000 }, () => {
+test('Select multiple: 全选时触发器显示已全选摘要文案', () => {
   const options: SelectOption<string>[] = [
     { value: 'm1', label: 'Model 1' },
     { value: 'm2', label: 'Model 2' },
@@ -257,7 +257,7 @@ test('Select multiple: 全选时触发器显示已全选摘要文案', { timeout
   assert.match(html, /All selected \(2\)/)
 })
 
-test('Select multiple: 点击复选框仅触发一次 onChange，支持键盘导航与多语言空态', { timeout: 60_000 }, async () => {
+test('Select multiple: 点击复选框仅触发一次 onChange，支持键盘导航与多语言空态', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -393,7 +393,7 @@ test('Select multiple: 点击复选框仅触发一次 onChange，支持键盘导
 //    选中该包裹层并允许其收缩，标签才有机会省略；这里锁定该选择子所依赖的结构。
 // ---------------------------------------------------------------------------
 
-test('Select：单选触发器的值包裹层是唯一直接 span 子元素且触发器 title 为选中标签', { timeout: 60_000 }, () => {
+test('Select：单选触发器的值包裹层是唯一直接 span 子元素且触发器 title 为选中标签', () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)

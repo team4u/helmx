@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { test, type TestContext } from 'node:test'
+import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type HelmxHostApi, type NodeDirectoryListing } from '@helmx/protocol'
 import { createEnvFabric } from '@helmx/envfabric'
@@ -39,12 +39,11 @@ interface KernelTempDir {
  */
 async function useKernelTempDir(t: TestContext, prefix: string): Promise<KernelTempDir> {
   const holder: KernelTempDir = { base: await makeTempDir(prefix) }
-  t.after(
+  t.onTestFinished(
     async () => {
       await holder.runtime?.close()
       await cleanupDir(holder.base)
     },
-    { timeout: 60_000 },
   )
   return holder
 }
@@ -65,7 +64,7 @@ async function createTestKernel(
   })
 }
 
-test('core:nodes.dirs: unrestricted Agent has full parity, while Profile.restrictToCwd enforces same-node & lexical/canonical cwd containment', { timeout: 60_000 }, async (t) => {
+test('core:nodes.dirs: unrestricted Agent has full parity, while Profile.restrictToCwd enforces same-node & lexical/canonical cwd containment', async (t) => {
   const temp = await useKernelTempDir(t, 'helmx-core-nodes-dirs-')
   const base = temp.base
   const dataDir = path.join(base, 'data')
@@ -162,7 +161,7 @@ test('core:nodes.dirs: unrestricted Agent has full parity, while Profile.restric
   }
 })
 
-test('ctx.host cross-node FS, tree scan, target lock, and readOnlyGitHistory work end-to-end and enforce plugin epoch', { timeout: 60_000 }, async (t) => {
+test('ctx.host cross-node FS, tree scan, target lock, and readOnlyGitHistory work end-to-end and enforce plugin epoch', async (t) => {
   const temp = await useKernelTempDir(t, 'helmx-host-cross-node-')
   const base = temp.base
   const dataDir = path.join(base, 'data')
@@ -225,7 +224,7 @@ test('ctx.host cross-node FS, tree scan, target lock, and readOnlyGitHistory wor
   )
 })
 
-test('ctx.host.completeText: supports stateless completion without conversationId (explicit model, global defaultModel, and 409 when unconfigured)', { timeout: 60_000 }, async (t) => {
+test('ctx.host.completeText: supports stateless completion without conversationId (explicit model, global defaultModel, and 409 when unconfigured)', async (t) => {
   const temp = await useKernelTempDir(t, 'helmx-stateless-complete-')
   const base = temp.base
   const dataDir = path.join(base, 'data')

@@ -19,10 +19,9 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
-
 
 const {
   browserNotificationClient,
@@ -185,14 +184,14 @@ const flushMicrotasks = async () => {
   await Promise.resolve()
 }
 
-test('宿主无 Notification API：权限读取与请求均如实返回 unsupported', { timeout: 60_000 }, async () => {
+test('宿主无 Notification API：权限读取与请求均如实返回 unsupported', async () => {
   uninstallNotification()
   assert.equal(readBrowserNotificationPermission(), 'unsupported')
   assert.equal(await requestBrowserNotificationPermission(), 'unsupported')
   assert.equal(showBrowserNotification({ title: 'x' }), false)
 })
 
-test('权限读取与请求：default 态请求授予后返回 granted；拒绝返回 denied', { timeout: 60_000 }, async () => {
+test('权限读取与请求：default 态请求授予后返回 granted；拒绝返回 denied', async () => {
   const instances = installFakeNotification({ permission: 'default', requestOutcome: 'granted' })
   assert.equal(readBrowserNotificationPermission(), 'default')
   assert.equal(await requestBrowserNotificationPermission(), 'granted')
@@ -203,20 +202,20 @@ test('权限读取与请求：default 态请求授予后返回 granted；拒绝�
   uninstallNotification()
 })
 
-test('请求抛出（旧回调形态返回 undefined / 宿主异常）：回退读取当前权限，不抛出', { timeout: 60_000 }, async () => {
+test('请求抛出（旧回调形态返回 undefined / 宿主异常）：回退读取当前权限，不抛出', async () => {
   installFakeNotification({ permission: 'granted', requestOutcome: 'throw' })
   assert.equal(await requestBrowserNotificationPermission(), 'granted')
   uninstallNotification()
 })
 
-test('权限未授予时投递返回 false 且不构造通知', { timeout: 60_000 }, () => {
+test('权限未授予时投递返回 false 且不构造通知', () => {
   const instances = installFakeNotification({ permission: 'denied' })
   assert.equal(showBrowserNotification({ title: 'Helmx conversation completed' }), false)
   assert.equal(instances.length, 0)
   uninstallNotification()
 })
 
-test('权限授予后无 SW 时回退 new Notification：透传 title/body/tag/icon，onclick 先聚焦窗口再回调', { timeout: 60_000 }, () => {
+test('权限授予后无 SW 时回退 new Notification：透传 title/body/tag/icon，onclick 先聚焦窗口再回调', () => {
   browserNotificationClient.reset()
   const instances = installFakeNotification({ permission: 'granted' })
   const clicked: string[] = []
@@ -249,14 +248,14 @@ test('权限授予后无 SW 时回退 new Notification：透传 title/body/tag/i
   }
 })
 
-test('通知构造异常且无 SW：返回 false 不抛出（不伪造成功）', { timeout: 60_000 }, () => {
+test('通知构造异常且无 SW：返回 false 不抛出（不伪造成功）', () => {
   browserNotificationClient.reset()
   installFakeNotification({ permission: 'granted', constructThrows: true })
   assert.equal(showBrowserNotification({ title: 'x' }), false)
   uninstallNotification()
 })
 
-test('Service Worker 幂等注册、并发去重、消息监听去重与测试复位', { timeout: 60_000 }, async () => {
+test('Service Worker 幂等注册、并发去重、消息监听去重与测试复位', async () => {
   browserNotificationClient.reset()
   assert.equal(await registerBrowserNotificationServiceWorker(), null)
 
@@ -283,7 +282,7 @@ test('Service Worker 幂等注册、并发去重、消息监听去重与测试�
   }
 })
 
-test('Service Worker 注册失败（非安全上下文 / 网络错误）：静默降级返回 null 且允许后续重试', { timeout: 60_000 }, async () => {
+test('Service Worker 注册失败（非安全上下文 / 网络错误）：静默降级返回 null 且允许后续重试', async () => {
   const failingSw = installFakeServiceWorker({ registerError: new DOMException('Insecure context', 'SecurityError') })
   try {
     const reg = await registerBrowserNotificationServiceWorker()
@@ -302,7 +301,7 @@ test('Service Worker 注册失败（非安全上下文 / 网络错误）：静�
   }
 })
 
-test('SW 激活态通过 registration.showNotification 投递（兼容 Android Chrome 禁止 new Notification），点击消息触发一次 onClick 后清理', { timeout: 60_000 }, async () => {
+test('SW 激活态通过 registration.showNotification 投递（兼容 Android Chrome 禁止 new Notification），点击消息触发一次 onClick 后清理', async () => {
   const sw = installFakeServiceWorker({ active: true })
   installFakeNotification({
     permission: 'granted',
@@ -347,7 +346,7 @@ test('SW 激活态通过 registration.showNotification 投递（兼容 Android C
   }
 })
 
-test('helmx:notification-click 无匹配回调时：仅对 /# 开头相对路径回调注入的 navigator，不直接改写 location.hash', { timeout: 60_000 }, async () => {
+test('helmx:notification-click 无匹配回调时：仅对 /# 开头相对路径回调注入的 navigator，不直接改写 location.hash', async () => {
   const sw = installFakeServiceWorker({ active: true })
   const originalHash = window.location.hash
   const navigated: string[] = []
@@ -378,7 +377,7 @@ test('helmx:notification-click 无匹配回调时：仅对 /# 开头相对路径
   }
 })
 
-test('SW showNotification 异常或异步失败时清理 handler；超上限按 FIFO 淘汰最旧 handler', { timeout: 60_000 }, async () => {
+test('SW showNotification 异常或异步失败时清理 handler；超上限按 FIFO 淘汰最旧 handler', async () => {
   // 1) 同步抛出返回 false 且不残留 handler
   const throwingSw = installFakeServiceWorker({ active: true, showNotificationBehavior: 'throw' })
   installFakeNotification({ permission: 'granted', constructThrows: true })
@@ -446,7 +445,7 @@ test('SW showNotification 异常或异步失败时清理 handler；超上限按 
   }
 })
 
-test('Android Chrome 首载未缓存 SW 时 new Notification 抛 TypeError：诚实返回 false，并异步探测 getRegistration("/") 补发', { timeout: 60_000 }, async () => {
+test('Android Chrome 首载未缓存 SW 时 new Notification 抛 TypeError：诚实返回 false，并异步探测 getRegistration("/") 补发', async () => {
   browserNotificationClient.reset()
   const sw = installFakeServiceWorker({ active: true })
   installFakeNotification({
@@ -491,7 +490,7 @@ test('Android Chrome 首载未缓存 SW 时 new Notification 抛 TypeError：诚
   }
 })
 
-test('requestBrowserNotificationPermission 在拿到 granted 时自动触发非阻塞 SW 注册', { timeout: 60_000 }, async () => {
+test('requestBrowserNotificationPermission 在拿到 granted 时自动触发非阻塞 SW 注册', async () => {
   const sw = installFakeServiceWorker({ active: true })
   installFakeNotification({ permission: 'default', requestOutcome: 'granted' })
   try {
@@ -506,7 +505,7 @@ test('requestBrowserNotificationPermission 在拿到 granted 时自动触发非�
   }
 })
 
-test('public/sw.js 沙箱运行时：生命周期接管、优先聚焦同源窗口并 postMessage、无窗口 openWindow 与跨源拦截', { timeout: 60_000 }, async () => {
+test('public/sw.js 沙箱运行时：生命周期接管、优先聚焦同源窗口并 postMessage、无窗口 openWindow 与跨源拦截', async () => {
   const swCode = readFileSync(SW_PATH, 'utf8')
   const listeners = new Map<string, Array<(event: unknown) => void>>()
   let skipWaitingCalls = 0
@@ -650,7 +649,7 @@ test('public/sw.js 沙箱运行时：生命周期接管、优先聚焦同源窗�
   assert.deepEqual(openWindowCalls, ['https://helmx.example/#/c/55'])
 })
 
-test('isPageActive：仅在页面可见且窗口聚焦时返回 true；无 document 或缺 hasFocus 返回 false', { timeout: 60_000 }, () => {
+test('isPageActive：仅在页面可见且窗口聚焦时返回 true；无 document 或缺 hasFocus 返回 false', () => {
   const originalHiddenDescriptor = Object.getOwnPropertyDescriptor(document, 'hidden')
   const originalHasFocus = document.hasFocus
   const setHidden = (hidden: boolean) => {

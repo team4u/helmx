@@ -11,7 +11,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -45,7 +45,7 @@ function hangingReader(): ReadableStreamDefaultReader<Uint8Array> {
   return new ReadableStream<Uint8Array>({ start() {} }).getReader()
 }
 
-test('Deadline 内 chunk 依次到达：不误杀活跃连接，耗尽后读到 done', { timeout: 60_000 }, async () => {
+test('Deadline 内 chunk 依次到达：不误杀活跃连接，耗尽后读到 done', async () => {
   // 块间隔 20ms、Deadline 60ms：持续活跃的连接每轮都重置 Deadline，绝不判 idle。
   const reader = readerOfChunks(['a', 'b', 'c', 'd', 'e'], 20)
   const received: string[] = []
@@ -60,7 +60,7 @@ test('Deadline 内 chunk 依次到达：不误杀活跃连接，耗尽后读到 
   assert.ok(end.kind === 'chunk' && end.chunk.done === true, '流耗尽后正常读到 done')
 })
 
-test('持续无任何字节：在 Deadline 处判 idle，且超时后取消不留未处理 rejection', { timeout: 60_000 }, async () => {
+test('持续无任何字节：在 Deadline 处判 idle，且超时后取消不留未处理 rejection', async () => {
   const reader = hangingReader()
   const start = Date.now()
   const read = await readSseChunkWithDeadline(reader, 40)
@@ -72,7 +72,7 @@ test('持续无任何字节：在 Deadline 处判 idle，且超时后取消不�
   await new Promise((resolve) => setTimeout(resolve, 30))
 })
 
-test('signal 取消立即 reject 并清理长空闲定时器（不挂住事件循环）', { timeout: 60_000 }, async () => {
+test('signal 取消立即 reject 并清理长空闲定时器（不挂住事件循环）', async () => {
   const reader = hangingReader()
   const controller = new AbortController()
   setTimeout(() => controller.abort(), 15)
@@ -113,7 +113,7 @@ function hangingEventStream(): ReadableStream<Uint8Array> {
   })
 }
 
-test('挂起流idle timeout中止并重连，重连 401 必须登出且不再无限重连', { timeout: 60_000 }, async () => {
+test('挂起流idle timeout中止并重连，重连 401 必须登出且不再无限重连', async () => {
   assert.equal(sseClientTimings.idleTimeoutMs, 30_000, '默认 SSE 空闲超时必须收敛至 30_000ms')
   const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
   const { useHelmxStore } = await import('../src/lib/store-context.js')
@@ -190,7 +190,7 @@ test('挂起流idle timeout中止并重连，重连 401 必须登出且不再无
   }
 })
 
-test('online 与 visibilitychange 秒醒：取消退避立即重连、陈旧流重连、健康流不误杀', { timeout: 60_000 }, async () => {
+test('online 与 visibilitychange 秒醒：取消退避立即重连、陈旧流重连、健康流不误杀', async () => {
   const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
   const { useHelmxStore } = await import('../src/lib/store-context.js')
   const originalFetch = globalThis.fetch

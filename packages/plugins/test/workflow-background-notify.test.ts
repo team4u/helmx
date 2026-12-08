@@ -23,7 +23,7 @@ import { strict as assert } from 'node:assert'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { HelmxError, type AgentExecutionInfo } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import {
@@ -34,8 +34,6 @@ import {
   type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
 import { createBackgroundReporter, type BackgroundReporterDeps } from '../src/workflow/background.js'
-
-const timeout = { timeout: 60_000 } as const
 
 function makeStateStore(): WorkflowKvStore<RunHeader> {
   return createMemoryKvStore<RunHeader>()
@@ -114,9 +112,9 @@ const AGENT_SCRIPT =
 
 describe('后台 workflow run 通知与恢复', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-bgnotify-'))
-  after(() => rmSync(dataDir, { recursive: true, force: true }))
+  afterAll(() => rmSync(dataDir, { recursive: true, force: true }))
 
-  it('notifyParentOnSettle：结算后恰一次通知（kind=workflow、无 agentType/execution），notifiedAt 持久，重开不补发', timeout, async () => {
+  it('notifyParentOnSettle：结算后恰一次通知（kind=workflow、无 agentType/execution），notifiedAt 持久，重开不补发', async () => {
     const host = makeHost()
     const kv = makeStateStore()
     const service = new WorkflowService({ dataDir, host, kv })
@@ -145,7 +143,7 @@ describe('后台 workflow run 通知与恢复', () => {
     await reopened.close()
   })
 
-  it('同步 run（无 notify）：不创建通知义务，onBackgroundAgentSettled 绝不触发', timeout, async () => {
+  it('同步 run（无 notify）：不创建通知义务，onBackgroundAgentSettled 绝不触发', async () => {
     const host = makeHost()
     const kv = makeStateStore()
     const service = new WorkflowService({ dataDir, host, kv })
@@ -160,7 +158,7 @@ describe('后台 workflow run 通知与恢复', () => {
     assert.equal(host.settledCalls.length, 0)
   })
 
-  it('通知失败不推翻终态：notifiedAt 不置位，重启 init 按 outbox 补发恰一次', timeout, async () => {
+  it('通知失败不推翻终态：notifiedAt 不置位，重启 init 按 outbox 补发恰一次', async () => {
     const host = makeHost()
     host.notifyFailTimes = 1
     const kv = makeStateStore()
@@ -188,7 +186,7 @@ describe('后台 workflow run 通知与恢复', () => {
     await again.close()
   })
 
-  it('重启恢复（后台 workflow running）：prepareRecovery 标记子会话、init 守卫中止、failed(interrupted) 保留 resume 提示并补发通知', timeout, async () => {
+  it('重启恢复（后台 workflow running）：prepareRecovery 标记子会话、init 守卫中止、failed(interrupted) 保留 resume 提示并补发通知', async () => {
     const host = makeHost()
     const kv = makeStateStore()
     const journalPath = join(dataDir, 'runs', 'wf_bgdead000001.jsonl')
@@ -229,7 +227,7 @@ describe('后台 workflow run 通知与恢复', () => {
     await service.close()
   })
 
-  it('真实启动崩溃恢复：onResolved 子会话即时持久，第二服务按权威 IDs 标记/守卫中止/补发通知', timeout, async () => {
+  it('真实启动崩溃恢复：onResolved 子会话即时持久，第二服务按权威 IDs 标记/守卫中止/补发通知', async () => {
     const host = makeHost()
     const kv = makeStateStore()
     let resolveSpawned: () => void = () => {}
@@ -282,7 +280,7 @@ describe('后台 workflow run 通知与恢复', () => {
     await service.close()
   })
 
-  it('重启恢复（同步 workflow running）：同样守卫中止遗留子会话以防孤儿，但绝不通知父会话', timeout, async () => {
+  it('重启恢复（同步 workflow running）：同样守卫中止遗留子会话以防孤儿，但绝不通知父会话', async () => {
     const host = makeHost()
     const kv = makeStateStore()
     const journalPath = join(dataDir, 'runs', 'wf_syncdead0001.jsonl')
@@ -335,9 +333,9 @@ function seedTwoChildren(kv: WorkflowKvStore<RunHeader>, runId: string): void {
   })
 }
 
-it('prepareRecovery 屏障：意外错误上抛且 recoveryPrepared 不置位（重试可恢复），绝不带未落标记启动', timeout, async () => {
+it('prepareRecovery 屏障：意外错误上抛且 recoveryPrepared 不置位（重试可恢复），绝不带未落标记启动', async () => {
   const barrierDir = mkdtempSync(join(tmpdir(), 'wf-barrier-io-'))
-  after(() => rmSync(barrierDir, { recursive: true, force: true }))
+  afterAll(() => rmSync(barrierDir, { recursive: true, force: true }))
   const kv = makeStateStore()
   seedTwoChildren(kv, 'wf_barrier_io')
   const host = makeHost()
@@ -357,9 +355,9 @@ it('prepareRecovery 屏障：意外错误上抛且 recoveryPrepared 不置位（
   assert.deepEqual(host.guardedAborts, [31, 32], '重试必须完整覆盖全部遗留子会话（不含错误期间未落标记的半程）')
 })
 
-it('prepareRecovery 容忍边界：ownership_conflict（human 接管）与 not_found 诊断跳过，其余子会话仍落标记', timeout, async () => {
+it('prepareRecovery 容忍边界：ownership_conflict（human 接管）与 not_found 诊断跳过，其余子会话仍落标记', async () => {
   const barrierDir = mkdtempSync(join(tmpdir(), 'wf-barrier-human-'))
-  after(() => rmSync(barrierDir, { recursive: true, force: true }))
+  afterAll(() => rmSync(barrierDir, { recursive: true, force: true }))
   const kv = makeStateStore()
   seedTwoChildren(kv, 'wf_barrier_human')
   const host = makeHost()
@@ -379,7 +377,7 @@ it('prepareRecovery 容忍边界：ownership_conflict（human 接管）与 not_f
 // Background reports interject for every run kind and terminal status.
 // ---------------------------------------------------------------------------
 
-it('createBackgroundReporter 契约矩阵：kind × 终态（completed/failed/aborted）投递均 whenBusy=steer，requestId/meta 不变且交由内核锁定 origin', timeout, async () => {
+it('createBackgroundReporter 契约矩阵：kind × 终态（completed/failed/aborted）投递均 whenBusy=steer，requestId/meta 不变且交由内核锁定 origin', async () => {
   interface RecordedSubmit {
     conversationId: number
     text: string
@@ -441,7 +439,7 @@ it('createBackgroundReporter 契约矩阵：kind × 终态（completed/failed/ab
   assert.equal(submits.filter((s) => s.opts.meta['kind'] === 'workflow_report').length, statuses.length)
 })
 
-it('createBackgroundReporter 忙时策略：parent working 且 runtimeModelOverride=true 时降级 followUp，其余仍 steer', timeout, async () => {
+it('createBackgroundReporter 忙时策略：parent working 且 runtimeModelOverride=true 时降级 followUp，其余仍 steer', async () => {
   interface RecordedSubmit {
     conversationId: number
     opts: { whenBusy?: 'steer' | 'followUp'; requestId: string; meta: Record<string, unknown> }

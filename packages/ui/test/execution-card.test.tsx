@@ -11,7 +11,7 @@ import './helpers/register-happy-dom.js'
 import { resetHappyDom } from './helpers/dom-harness.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import React from 'react'
 
 const { act } = await import('react')
@@ -41,7 +41,7 @@ async function mount(element: React.ReactElement): Promise<{ host: HTMLElement; 
   }
 }
 
-test('ModelBadge renders short name with thinkingLevel, omits off/empty level, and returns null on empty model', { timeout: 60_000 }, () => {
+test('ModelBadge renders short name with thinkingLevel, omits off/empty level, and returns null on empty model', () => {
   assert.equal(renderToString(e(ModelBadge, {})), '')
   assert.equal(renderToString(e(ModelBadge, { model: '   ' })), '')
 
@@ -56,7 +56,7 @@ test('ModelBadge renders short name with thinkingLevel, omits off/empty level, a
   assert.match(offLevel, /title="openai\/gpt-5"/)
 })
 
-test('ExecutionCard: display-only renders static group without buttons and applies tone/containerHeader/nested attributes', { timeout: 60_000 }, () => {
+test('ExecutionCard: display-only renders static group without buttons and applies tone/containerHeader/nested attributes', () => {
   const html = renderToString(
     e(ExecutionCard, {
       tone: 'error',
@@ -86,7 +86,7 @@ test('ExecutionCard: display-only renders static group without buttons and appli
   )
 })
 
-test('ExecutionCard: split disclosure + navigation renders two sibling buttons (zero nested buttons) and independent actions', { timeout: 60_000 }, async () => {
+test('ExecutionCard: split disclosure + navigation renders two sibling buttons (zero nested buttons) and independent actions', async () => {
   let toggles = 0
   let opens = 0
   let diffClicks = 0
@@ -167,7 +167,7 @@ function ruleDecls(css: string, selector: string): Record<string, string> {
   return decls
 }
 
-test('ExecutionCard CSS: header right rhythm — light → ↗ → action icons edge-to-edge, ↗ shares the ghost icon color, expanded chevron stays gray', { timeout: 60_000 }, () => {
+test('ExecutionCard CSS: header right rhythm — light → ↗ → action icons edge-to-edge, ↗ shares the ghost icon color, expanded chevron stays gray', () => {
   const css = cardCss()
   const root = ruleDecls(css, '.helmx-exec-card')
   assert.equal(root['--exec-card-trailing-gap'], '8px', 'right rhythm token is 8px on desktop')

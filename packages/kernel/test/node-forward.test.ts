@@ -4,7 +4,7 @@
  * Covers: start/stop lifecycle (listeners and tunnels destroyed on stop), explicit listen conflict failure,
  * event stream (started/connection), and lease/lifecycle behavior.
  */
-import { test, before, after } from 'node:test'
+import { test, beforeAll, afterAll } from 'vitest'
 import assert from 'node:assert/strict'
 import net from 'node:net'
 import http from 'node:http'
@@ -19,13 +19,13 @@ import { testRegistryOf } from '@helmx/envfabric/testing'
 
 let rootDir: string
 
-before(async () => {
+beforeAll(async () => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-forward-'))
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   rmSync(rootDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 async function startStack(leaseTimeoutMs?: number) {
   const fabric = createEnvFabric({
@@ -95,7 +95,7 @@ function tcRequest(port: number, payload: Buffer): Promise<Buffer> {
   })
 }
 
-test('port forwarding: start/list/get/event + tears down listeners and tunnels after stop', { timeout: 60_000 }, async () => {
+test('port forwarding: start/list/get/event + tears down listeners and tunnels after stop', async () => {
   const echo = await startEcho()
   const stack = await startStack()
   try {
@@ -134,7 +134,7 @@ test('port forwarding: start/list/get/event + tears down listeners and tunnels a
   }
 })
 
-test('port forwarding: listen conflict fails explicitly; stopping unknown forwardId throws 404', { timeout: 60_000 }, async () => {
+test('port forwarding: listen conflict fails explicitly; stopping unknown forwardId throws 404', async () => {
   const echo = await startEcho()
   const stack = await startStack()
   const port = await freePort()
@@ -156,7 +156,7 @@ test('port forwarding: listen conflict fails explicitly; stopping unknown forwar
   }
 })
 
-test('port forwarding: close() destroys all sessions (host shutdown semantics)', { timeout: 60_000 }, async () => {
+test('port forwarding: close() destroys all sessions (host shutdown semantics)', async () => {
   const echo = await startEcho()
   const stack = await startStack()
   try {
@@ -179,7 +179,7 @@ test('port forwarding: close() destroys all sessions (host shutdown semantics)',
   }
 })
 
-test('port forwarding: client disconnect mid-handshake cancels tunnel establishment with zero leaked registrations', { timeout: 60_000 }, async () => {
+test('port forwarding: client disconnect mid-handshake cancels tunnel establishment with zero leaked registrations', async () => {
   const echo = await startEcho()
   const stack = await startStack()
   try {
@@ -215,7 +215,7 @@ test('port forwarding: client disconnect mid-handshake cancels tunnel establishm
   }
 })
 
-test('port forwarding: stop emits terminal stopped frame and resolves event listeners cleanly without hanging', { timeout: 60_000 }, async () => {
+test('port forwarding: stop emits terminal stopped frame and resolves event listeners cleanly without hanging', async () => {
   const echo = await startEcho()
   const stack = await startStack()
   try {
@@ -286,7 +286,7 @@ async function tcConcurrent(port: number, payloads: Buffer[]): Promise<Buffer[]>
   ))
 }
 
-test('port forwarding: closing multiple concurrent connections decrements activeConnections exactly once per connection', { timeout: 60_000 }, async () => {
+test('port forwarding: closing multiple concurrent connections decrements activeConnections exactly once per connection', async () => {
   const echo = await startEcho()
   const stack = await startStack()
   try {
@@ -324,7 +324,7 @@ test('port forwarding: closing multiple concurrent connections decrements active
   }
 })
 
-test('port forwarding: stop is idempotent and concurrent calls await the same close Promise', { timeout: 60_000 }, async () => {
+test('port forwarding: stop is idempotent and concurrent calls await the same close Promise', async () => {
   const echo = await startEcho()
   const stack = await startStack()
   try {
@@ -352,7 +352,7 @@ test('port forwarding: stop is idempotent and concurrent calls await the same cl
   }
 })
 
-test('port forwarding: foreground lease expires cleanly if unattached, and holds open until final lease releases', { timeout: 60_000 }, async () => {
+test('port forwarding: foreground lease expires cleanly if unattached, and holds open until final lease releases', async () => {
   const echo = await startEcho()
   const stack = await startStack(80) // Short 80ms lease timeout
   try {

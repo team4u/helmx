@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import test, { describe } from 'node:test'
+import { test, describe } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -126,8 +126,8 @@ function spyActiveModal(store: HelmxExternalStore, opened: ActiveModal[]): void 
   }
 }
 
-describe('MarkdownView workspace file links and inline images', { timeout: 60_000 }, () => {
-  test('clicking a relative workspace link opens workspace-file modal with line range', { timeout: 60_000 }, async () => {
+describe('MarkdownView workspace file links and inline images', () => {
+  test('clicking a relative workspace link opens workspace-file modal with line range', async () => {
     const opened: ActiveModal[] = []
     const store = makeTestStore({
       conversations: [conv(12, '/repo')],
@@ -174,7 +174,7 @@ describe('MarkdownView workspace file links and inline images', { timeout: 60_00
     }
   })
 
-  test('clicking a bare absolute link inside conversationCwd opens workspace-file modal while outside paths stay safe', { timeout: 60_000 }, async () => {
+  test('clicking a bare absolute link inside conversationCwd opens workspace-file modal while outside paths stay safe', async () => {
     const opened: ActiveModal[] = []
     const store = makeTestStore({
       conversations: [conv(15, '/root/code/helm')],
@@ -225,7 +225,7 @@ describe('MarkdownView workspace file links and inline images', { timeout: 60_00
     }
   })
 
-  test('non-streaming relative image fetches with auth header and renders thumbnail; disallowed file:// emits no <a> or fetch', { timeout: 60_000 }, async () => {
+  test('non-streaming relative image fetches with auth header and renders thumbnail; disallowed file:// emits no <a> or fetch', async () => {
     const requests: Array<{ url: string; auth: string | null }> = []
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
@@ -294,7 +294,7 @@ describe('MarkdownView workspace file links and inline images', { timeout: 60_00
     }
   })
 
-  test('streaming tail block defers workspace image fetch until block settles or streaming ends', { timeout: 60_000 }, async () => {
+  test('streaming tail block defers workspace image fetch until block settles or streaming ends', async () => {
     const requests: string[] = []
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
@@ -353,7 +353,7 @@ describe('MarkdownView workspace file links and inline images', { timeout: 60_00
     }
   })
 
-  test('resolves same-tree worktree absolute paths from parent & reviewer sibling while rejecting unrelated trees', { timeout: 60_000 }, async () => {
+  test('resolves same-tree worktree absolute paths from parent & reviewer sibling while rejecting unrelated trees', async () => {
     const opened: ActiveModal[] = []
     const store = makeTestStore({
       conversations: [
@@ -422,7 +422,7 @@ describe('MarkdownView workspace file links and inline images', { timeout: 60_00
     }
   })
 
-  test('supports className merging on single .msg-ai-body root and onLinkClick for hash links without target=_blank', { timeout: 60_000 }, async () => {
+  test('supports className merging on single .msg-ai-body root and onLinkClick for hash links without target=_blank', async () => {
     const store = makeTestStore({
       conversations: [conv(1, '/root/code/helm')],
     })
@@ -469,7 +469,7 @@ describe('MarkdownView workspace file links and inline images', { timeout: 60_00
     }
   })
 
-  test('isolates MarkdownView from status/updatedAt churn while refreshing on workspace topology changes', { timeout: 60_000 }, async () => {
+  test('isolates MarkdownView from status/updatedAt churn while refreshing on workspace topology changes', async () => {
     const opened: ActiveModal[] = []
     const store = makeTestStore({
       conversations: [
@@ -541,7 +541,7 @@ describe('MarkdownView workspace file links and inline images', { timeout: 60_00
     }
   })
 
-  test('renders colon line ranges, file:// URLs, and Windows backslash links as workspace chips while blocking outside/unsafe links', { timeout: 60_000 }, async () => {
+  test('renders colon line ranges, file:// URLs, and Windows backslash links as workspace chips while blocking outside/unsafe links', async () => {
     const opened: ActiveModal[] = []
     const store = makeTestStore({
       conversations: [conv(21, '/repo'), conv(22, 'C:\\repo')],
@@ -610,7 +610,7 @@ describe('MarkdownView workspace file links and inline images', { timeout: 60_00
     }
   })
 
-  test('degrades unresolved colon links, bare port hosts, unsafe schemes, and unsafe images to inert spans/chips with zero <a> or <img>', { timeout: 60_000 }, () => {
+  test('degrades unresolved colon links, bare port hosts, unsafe schemes, and unsafe images to inert spans/chips with zero <a> or <img>', () => {
     const store = makeTestStore({
       conversations: [conv(23, '/repo')],
     })
@@ -666,8 +666,8 @@ describe('MarkdownView workspace file links and inline images', { timeout: 60_00
   })
 })
 
-describe('WorkspaceFilePreviewModal', { timeout: 60_000 }, () => {
-  test('renders Markdown with workspaceBaseDir so nested relative links resolve recursively', { timeout: 60_000 }, async () => {
+describe('WorkspaceFilePreviewModal', () => {
+  test('renders Markdown with workspaceBaseDir so nested relative links resolve recursively', async () => {
     const opened: ActiveModal[] = []
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
@@ -732,7 +732,7 @@ describe('WorkspaceFilePreviewModal', { timeout: 60_000 }, () => {
     }
   })
 
-  test('renders code file with octet-stream mime fallback and highlights target line range', { timeout: 60_000 }, async () => {
+  test('renders code file with octet-stream mime fallback and highlights target line range', async () => {
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     globalThis.fetch = (async () =>
@@ -775,7 +775,7 @@ describe('WorkspaceFilePreviewModal', { timeout: 60_000 }, () => {
     }
   })
 
-  test('renders explicit error callout when file fetch fails', { timeout: 60_000 }, async () => {
+  test('renders explicit error callout when file fetch fails', async () => {
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     globalThis.fetch = (async () =>
@@ -812,7 +812,7 @@ describe('WorkspaceFilePreviewModal', { timeout: 60_000 }, () => {
     }
   })
 
-  test('Escape closes a nested outline popover first without closing PreviewModalShell', { timeout: 60_000 }, async () => {
+  test('Escape closes a nested outline popover first without closing PreviewModalShell', async () => {
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     globalThis.fetch = (async () =>
@@ -868,7 +868,7 @@ describe('WorkspaceFilePreviewModal', { timeout: 60_000 }, () => {
     }
   })
 
-  test('defaults CHANGELOG.md with startLine=3 to source mode with L3 badge and line 3 highlight, then switches cleanly to rich view', { timeout: 60_000 }, async () => {
+  test('defaults CHANGELOG.md with startLine=3 to source mode with L3 badge and line 3 highlight, then switches cleanly to rich view', async () => {
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     globalThis.fetch = (async () =>
@@ -965,7 +965,7 @@ describe('WorkspaceFilePreviewModal', { timeout: 60_000 }, () => {
     }
   })
 
-  test('in-place refreshes Markdown on manual button, window focus, visibilitychange, and turn settlement while preserving DOM & scrollTop', { timeout: 60_000 }, async () => {
+  test('in-place refreshes Markdown on manual button, window focus, visibilitychange, and turn settlement while preserving DOM & scrollTop', async () => {
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     let currentContent = '# Version 1\n\nInitial body'
@@ -1067,7 +1067,7 @@ describe('WorkspaceFilePreviewModal', { timeout: 60_000 }, () => {
     }
   })
 
-  test('background refresh error keeps body visible with warn stale badge; manual refresh error notifies; subsequent refresh clears badge', { timeout: 60_000 }, async () => {
+  test('background refresh error keeps body visible with warn stale badge; manual refresh error notifies; subsequent refresh clears badge', async () => {
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     let failNext = false
@@ -1137,7 +1137,7 @@ describe('WorkspaceFilePreviewModal', { timeout: 60_000 }, () => {
     }
   })
 
-  test('suppresses auto-refresh while minimized and automatically revalidates upon restore', { timeout: 60_000 }, async () => {
+  test('suppresses auto-refresh while minimized and automatically revalidates upon restore', async () => {
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     let fetchCount = 0

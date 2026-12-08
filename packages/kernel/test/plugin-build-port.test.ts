@@ -16,7 +16,7 @@
  * - KernelRuntime: registering client-referenced plugins without buildProvider rejects explicitly
  *   (production injects a default via hub composition root; kernel supplies no built-in default).
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import { createPlatform } from '@helmx/platform'
 import assert from 'node:assert/strict'
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -33,11 +33,11 @@ let dataDir: string
 
 beforeEach(async () => {
   dataDir = await makeTempDir('helmx-build-port-')
-}, { timeout: 60_000 })
+})
 
 afterEach(async () => {
   await cleanupDir(dataDir)
-}, { timeout: 60_000 })
+})
 
 function makeHost(buildProvider?: ReturnType<typeof createPluginBuildProvider>): PluginHost {
   return new PluginHost({
@@ -48,7 +48,7 @@ function makeHost(buildProvider?: ReturnType<typeof createPluginBuildProvider>):
   })
 }
 
-test('UiRegistry: client-referenced declaration without provider rejects with unsupported_client_build', { timeout: 60_000 }, () => {
+test('UiRegistry: client-referenced declaration without provider rejects with unsupported_client_build', () => {
   const ui = new UiRegistry()
   const clientRoot = join(dataDir, 'client')
   mkdirSync(clientRoot, { recursive: true })
@@ -72,7 +72,7 @@ test('UiRegistry: client-referenced declaration without provider rejects with un
   )
 })
 
-test('PluginHost.getClientModule: serving without provider fails with identical code', { timeout: 60_000 }, async () => {
+test('PluginHost.getClientModule: serving without provider fails with identical code', async () => {
   const clientRoot = join(dataDir, 'client2')
   mkdirSync(clientRoot, { recursive: true })
   writeFileSync(join(clientRoot, 'index.tsx'), 'export const X = 1\n')
@@ -86,7 +86,7 @@ test('PluginHost.getClientModule: serving without provider fails with identical 
   await host.dispose()
 })
 
-test('backend-ts-loader: TS load without transform rejects with unsupported_backend_ts_build; succeeds after injection', { timeout: 60_000 }, async (t) => {
+test('backend-ts-loader: TS load without transform rejects with unsupported_backend_ts_build; succeeds after injection', async (t) => {
   const dirPath = join(dataDir, 'ts-plugin')
   mkdirSync(dirPath, { recursive: true })
   const tsFile = join(dirPath, 'mod.ts')
@@ -119,7 +119,7 @@ console.log('CHILD_OK')
 `
   const childPath = join(dirPath, 'child.mjs')
   writeFileSync(childPath, childSrc)
-  t.after(() => {
+  t.onTestFinished(() => {
     try {
       unlinkSync(childPath)
     } catch {
@@ -136,7 +136,7 @@ console.log('CHILD_OK')
   assert.ok(out.includes('CHILD_OK'), `child process should pass all contracts, output: ${out}`)
 })
 
-test('doctor: client plugin check fails as expected without provider; passes once injected', { timeout: 60_000 }, async () => {
+test('doctor: client plugin check fails as expected without provider; passes once injected', async () => {
   const dirPath = join(dataDir, 'installed-plugins', 'port-client')
   mkdirSync(join(dirPath, 'client'), { recursive: true })
   writeFileSync(join(dirPath, 'plugin.json'), JSON.stringify({ id: 'port-client', main: 'index.mjs', clientRoot: './client' }))
@@ -161,7 +161,7 @@ test('doctor: client plugin check fails as expected without provider; passes onc
   assert.equal(withProvider.ok, true, `should pass once provider is injected: ${JSON.stringify(withProvider.checks)}`)
 })
 
-test('doctor: JS-only plugins pass even without provider (no gratuitous coupling)', { timeout: 60_000 }, async () => {
+test('doctor: JS-only plugins pass even without provider (no gratuitous coupling)', async () => {
   const dirPath = join(dataDir, 'installed-plugins', 'port-js')
   mkdirSync(dirPath, { recursive: true })
   writeFileSync(join(dirPath, 'plugin.json'), JSON.stringify({ id: 'port-js', main: 'index.mjs' }))
@@ -173,7 +173,7 @@ test('doctor: JS-only plugins pass even without provider (no gratuitous coupling
   assert.equal(report.ok, true, `plugins without client modules need no build port: ${JSON.stringify(report.checks)}`)
 })
 
-test('KernelRuntime: registering client-referenced plugin without buildProvider rejects explicitly (hub provides default in production)', { timeout: 60_000 }, async () => {
+test('KernelRuntime: registering client-referenced plugin without buildProvider rejects explicitly (hub provides default in production)', async () => {
   const { KernelRuntime } = await import('../src/runtime/index.js')
   const { fauxProvider } = await import('@earendil-works/pi-ai/providers/faux')
   const { createModels } = await import('@earendil-works/pi-ai/models')

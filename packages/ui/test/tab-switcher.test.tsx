@@ -13,7 +13,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import React, { Activity } from 'react'
 import { UI_SHARED_EXPORTS } from '@helmx/protocol'
 
@@ -77,7 +77,7 @@ function mockViewport(options: { coarse: boolean; width: number }): () => void {
   }
 }
 
-test('TabCountButton SSR and DOM: count formatting (0, 1..99, 99+), corner StatusLight, active state, and click', { timeout: 60_000 }, async () => {
+test('TabCountButton SSR and DOM: count formatting (0, 1..99, 99+), corner StatusLight, active state, and click', async () => {
   const ssrHtml = renderToString(
     e(TabCountButton, {
       count: 142,
@@ -157,7 +157,7 @@ test('TabCountButton SSR and DOM: count formatting (0, 1..99, 99+), corner Statu
   }
 })
 
-test('TabSwitcherDialog SSR inline renders rows, metadata, headerActions, and header actions menu cleanly', { timeout: 60_000 }, () => {
+test('TabSwitcherDialog SSR inline renders rows, metadata, headerActions, and header actions menu cleanly', () => {
   const items: TabStripItem[] = [
     { key: 'recent', label: 'Recent', icon: 'clock', fixed: true },
     { key: 't1', label: 'Draft Spec', icon: 'file-text', preview: true, subtitle: 'docs/spec.md' },
@@ -228,7 +228,7 @@ test('TabSwitcherDialog SSR inline renders rows, metadata, headerActions, and he
   assert.ok(t3Row.querySelector('.helmx-tab-switcher-trailing .helmx-tab-switcher-dirty') !== null, 'dirty-only dot renders right-aligned in trailing')
 })
 
-test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, desktop autoFocus, filtering, keyboard nav, close/pin without nested buttons, and focus return', { timeout: 60_000 }, async () => {
+test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, desktop autoFocus, filtering, keyboard nav, close/pin without nested buttons, and focus return', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -411,7 +411,7 @@ test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, deskto
   }
 })
 
-test('TabSwitcherDialog auto-closes on popstate and hashchange while open, tracks latest onOpenChange, and unbinds when closed', { timeout: 60_000 }, async () => {
+test('TabSwitcherDialog auto-closes on popstate and hashchange while open, tracks latest onOpenChange, and unbinds when closed', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -478,7 +478,7 @@ test('TabSwitcherDialog auto-closes on popstate and hashchange while open, track
   }
 })
 
-test('ScreenFrame renders ScreenTopbarTrailingContext control in .pane-actions and allows explicit suppression', { timeout: 60_000 }, () => {
+test('ScreenFrame renders ScreenTopbarTrailingContext control in .pane-actions and allows explicit suppression', () => {
   // Even when ScreenFrame has zero actions and zero topbarEnd, inherited topbarTrailing renders in .pane-actions.
   const html = renderToString(
     e(
@@ -513,7 +513,7 @@ test('ScreenFrame renders ScreenTopbarTrailingContext control in .pane-actions a
   assert.doesNotMatch(suppressedHtml, /pane-actions/)
 })
 
-test('Screen tab bridge: useScreenTabHost, dynamic tab meta & beforeClose survive <Activity mode="hidden"> while sidebar claim releases', { timeout: 60_000 }, async () => {
+test('Screen tab bridge: useScreenTabHost, dynamic tab meta & beforeClose survive <Activity mode="hidden"> while sidebar claim releases', async () => {
   assert.ok(
     (UI_SHARED_EXPORTS as readonly string[]).includes('useScreenTabHost'),
     'UI_SHARED_EXPORTS must include useScreenTabHost',
@@ -693,7 +693,7 @@ test('Screen tab bridge: useScreenTabHost, dynamic tab meta & beforeClose surviv
   }
 })
 
-test('<Screen> forwards tabStatusTone/tabStatusLabel, clears via null, and pushes background updates while hidden in <Activity mode="hidden">', { timeout: 60_000 }, async () => {
+test('<Screen> forwards tabStatusTone/tabStatusLabel, clears via null, and pushes background updates while hidden in <Activity mode="hidden">', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -781,7 +781,7 @@ test('<Screen> forwards tabStatusTone/tabStatusLabel, clears via null, and pushe
   }
 })
 
-test('TabSwitcherDialog adaptive semantic groups: threshold gating, deduplicated subtitles, directory/close-group actions, search hiding close-group, and cross-group keyboard nav', { timeout: 60_000 }, async () => {
+test('TabSwitcherDialog adaptive semantic groups: threshold gating, deduplicated subtitles, directory/close-group actions, search hiding close-group, and cross-group keyboard nav', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)

@@ -11,7 +11,7 @@
  * - `HelmxStore` session document persistence and cascade cleanup on conversation deletion (real sqlite).
  * runner: tsx --test; every test has explicit timeout: 60_000 to guard against deadlocks.
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -144,17 +144,17 @@ beforeEach(async () => {
   docs = new MemoryDocStore()
   sessionDocs = new MemorySessionDocStore()
   hostApi = makeHostApi()
-}, { timeout: 60_000 })
+})
 
 afterEach(async () => {
   await cleanupDir(dataDir)
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // UI extension point registration validation
 // ---------------------------------------------------------------------------
 
-test('slot registration succeeds and validates safe integer order', { timeout: 60_000 }, async () => {
+test('slot registration succeeds and validates safe integer order', async () => {
   const clientRoot = join(dataDir, 'p-ui-client')
   mkdirSync(clientRoot, { recursive: true })
   writeFileSync(join(clientRoot, 'index.tsx'), 'export function ToolbarSlot() { return null }\n')
@@ -171,7 +171,7 @@ test('slot registration succeeds and validates safe integer order', { timeout: 6
   assert.deepEqual(ui.map((u) => u.surface), ['plugin.slot'])
 })
 
-test('invalid shapes reject explicitly: non-integer priority, reserved slash, multi-slash slot target, missing slot client', { timeout: 60_000 }, async () => {
+test('invalid shapes reject explicitly: non-integer priority, reserved slash, multi-slash slot target, missing slot client', async () => {
   const clientRoot = join(dataDir, 'p-invalid-client')
   mkdirSync(clientRoot, { recursive: true })
   writeFileSync(join(clientRoot, 'index.tsx'), 'export function X() { return null }\n')
@@ -225,7 +225,7 @@ test('invalid shapes reject explicitly: non-integer priority, reserved slash, mu
   )
 })
 
-test('sessionDocs declaration removed with declarative track: specs no longer carry that field', { timeout: 60_000 }, async () => {
+test('sessionDocs declaration removed with declarative track: specs no longer carry that field', async () => {
   const host = makeHost()
   // sessionDoc itself can still be declared (client.tsx subscribes via usePluginSessionDoc)
   await host.register({
@@ -241,7 +241,7 @@ test('sessionDocs declaration removed with declarative track: specs no longer ca
   assert.equal('sessionDocs' in (tool.spec as Record<string, unknown>), false, 'spec must omit sessionDocs field (declarative JSON track removed)')
 })
 
-test('cross-plugin slash conflict rejects in both define phase and commit point', { timeout: 60_000 }, async () => {
+test('cross-plugin slash conflict rejects in both define phase and commit point', async () => {
   const host = makeHost()
   await host.register({
     id: 'p:a',
@@ -271,7 +271,7 @@ test('cross-plugin slash conflict rejects in both define phase and commit point'
 // ctx.sessionDoc lifecycle
 // ---------------------------------------------------------------------------
 
-test('sessionDoc read/write deep cloning, initial-value fallback, listConversationIds, and delete events', { timeout: 60_000 }, async () => {
+test('sessionDoc read/write deep cloning, initial-value fallback, listConversationIds, and delete events', async () => {
   const host = makeHost()
   let handle!: {
     get(id: number): { tokens: number }
@@ -306,7 +306,7 @@ test('sessionDoc read/write deep cloning, initial-value fallback, listConversati
   assert.deepEqual(deleted.doc.value, { tokens: 0 })
 })
 
-test('sessionDoc read/write validation rejects invalid IDs and missing conversations', { timeout: 60_000 }, async () => {
+test('sessionDoc read/write validation rejects invalid IDs and missing conversations', async () => {
   const host = makeHost()
   let handle!: { get(id: number): unknown; set(id: number, v: unknown): void }
   await host.register({
@@ -322,7 +322,7 @@ test('sessionDoc read/write validation rejects invalid IDs and missing conversat
   assert.deepEqual(handle.get(1), { a: 1 })
 })
 
-test('doc and sessionDoc share namespace against duplicate names; sessionDoc returns 501 without persistence store', { timeout: 60_000 }, async () => {
+test('doc and sessionDoc share namespace against duplicate names; sessionDoc returns 501 without persistence store', async () => {
   const host = makeHost()
   await assert.rejects(
     host.register({
@@ -346,7 +346,7 @@ test('doc and sessionDoc share namespace against duplicate names; sessionDoc ret
   )
 })
 
-test('getPublicSessionDoc enforces public/private/disabled/missing semantics and global doc mismatch hint', { timeout: 60_000 }, async () => {
+test('getPublicSessionDoc enforces public/private/disabled/missing semantics and global doc mismatch hint', async () => {
   const host = makeHost()
   await host.register({
     id: 'p:pub',
@@ -373,7 +373,7 @@ test('getPublicSessionDoc enforces public/private/disabled/missing semantics and
   throwsCode(() => host.getPublicSessionDoc('p:pub', 'pub', 1), 'plugin_doc_not_found', 404)
 })
 
-test('sessionDoc writes reject after conversation deletion to prevent orphan records', { timeout: 60_000 }, async () => {
+test('sessionDoc writes reject after conversation deletion to prevent orphan records', async () => {
   const existing = new Set([1, 2])
   hostApi = makeHostApi({ existing })
   const host = makeHost()
@@ -392,7 +392,7 @@ test('sessionDoc writes reject after conversation deletion to prevent orphan rec
   assert.deepEqual(handle.get(1), { a: 1 })
 })
 
-test('disabling plugin expires sessionDoc handle while re-enabling preserves persistent data', { timeout: 60_000 }, async () => {
+test('disabling plugin expires sessionDoc handle while re-enabling preserves persistent data', async () => {
   const host = makeHost()
   let handle!: { get(id: number): { n: number }; set(id: number, v: { n: number }): void }
   await host.register({
@@ -413,7 +413,7 @@ test('disabling plugin expires sessionDoc handle while re-enabling preserves per
 // SessionDocEventHub dedicated stream
 // ---------------------------------------------------------------------------
 
-test('SessionDocEventHub: dispatch only notifies matching triple listeners and rejects invalid payloads without TypeError', { timeout: 60_000 }, () => {
+test('SessionDocEventHub: dispatch only notifies matching triple listeners and rejects invalid payloads without TypeError', () => {
   const hub = new SessionDocEventHub()
   const frames: HelmxEventFrame[] = []
   const other: HelmxEventFrame[] = []
@@ -449,7 +449,7 @@ test('SessionDocEventHub: dispatch only notifies matching triple listeners and r
   assert.equal(hub.subscriberCount, 0)
 })
 
-test('SessionDocEventHub: multiple subscribers on same triple increment subscriberCount and close ends streams cleanly', { timeout: 60_000 }, () => {
+test('SessionDocEventHub: multiple subscribers on same triple increment subscriberCount and close ends streams cleanly', () => {
   const hub = new SessionDocEventHub()
   const target = { pluginId: 'p:a', name: 'm', conversationId: 1 }
   const first = new RecordingEventSink()
@@ -469,7 +469,7 @@ test('SessionDocEventHub: multiple subscribers on same triple increment subscrib
   assert.deepEqual(second.names(), ['snapshot'])
 })
 
-test('SessionDocEventHub: closeForPlugin and closeForConversation only terminate matching streams', { timeout: 60_000 }, () => {
+test('SessionDocEventHub: closeForPlugin and closeForConversation only terminate matching streams', () => {
   const hub = new SessionDocEventHub()
   const t1 = { pluginId: 'p:a', name: 'm', conversationId: 1 }
   const t2 = { pluginId: 'p:b', name: 'm', conversationId: 2 }
@@ -493,7 +493,7 @@ test('SessionDocEventHub: closeForPlugin and closeForConversation only terminate
   assert.equal(sinks[1]!.closed, true)
 })
 
-test('SessionDocEventHub.openStream: re-publishing inside snapshot provider drops covered seqs without dropping or duplicating frames', { timeout: 60_000 }, () => {
+test('SessionDocEventHub.openStream: re-publishing inside snapshot provider drops covered seqs without dropping or duplicating frames', () => {
   const hub = new SessionDocEventHub()
   const target = { pluginId: 'p:a', name: 'm', conversationId: 1 }
   let providerSeq = 0
@@ -522,7 +522,7 @@ test('SessionDocEventHub.openStream: re-publishing inside snapshot provider drop
   assert.equal(hub.subscriberCount, 0)
 })
 
-test('SessionDocEventHub.openStream: synchronous snapshot provider failure cleans up without leaking subscription', { timeout: 60_000 }, () => {
+test('SessionDocEventHub.openStream: synchronous snapshot provider failure cleans up without leaking subscription', () => {
   const hub = new SessionDocEventHub()
   const target = { pluginId: 'p:a', name: 'm', conversationId: 1 }
   const sink = new RecordingEventSink()
@@ -540,7 +540,7 @@ test('SessionDocEventHub.openStream: synchronous snapshot provider failure clean
   assert.equal(sink.closed, true, 'sink closed so the transport never opens a stream')
 })
 
-test('SessionDocEventHub.openStream: buffer overflow during snapshot closes the stream cleanly while preserving thrown errors', { timeout: 60_000 }, () => {
+test('SessionDocEventHub.openStream: buffer overflow during snapshot closes the stream cleanly while preserving thrown errors', () => {
   const target = { pluginId: 'p:overflow', name: 'metrics', conversationId: 1 }
   for (const shouldThrow of [false, true]) {
     const hub = new SessionDocEventHub()
@@ -566,7 +566,7 @@ test('SessionDocEventHub.openStream: buffer overflow during snapshot closes the 
   }
 })
 
-test('SessionDocEventHub.openStream: emits initial snapshot followed by updates and cleans up on close from either side', { timeout: 60_000 }, () => {
+test('SessionDocEventHub.openStream: emits initial snapshot followed by updates and cleans up on close from either side', () => {
   const hub = new SessionDocEventHub()
   const target = { pluginId: 'p:a', name: 'm', conversationId: 1 }
   const sink = new RecordingEventSink()
@@ -593,7 +593,7 @@ test('SessionDocEventHub.openStream: emits initial snapshot followed by updates 
 // HelmxStore durable layer (real sqlite)
 // ---------------------------------------------------------------------------
 
-test('HelmxStore session document CRUD + cascade cleanup on conversation deletion (real sqlite)', { timeout: 60_000 }, async () => {
+test('HelmxStore session document CRUD + cascade cleanup on conversation deletion (real sqlite)', async () => {
   const dir = await makeTempDir('helmx-store-sd-')
   try {
     const db = await openHelmxDatabase(dir)
@@ -646,7 +646,7 @@ test('HelmxStore session document CRUD + cascade cleanup on conversation deletio
   }
 })
 
-test('HelmxStore restores session documents after restart (real sqlite)', { timeout: 60_000 }, async () => {
+test('HelmxStore restores session documents after restart (real sqlite)', async () => {
   const dir = await makeTempDir('helmx-store-sd2-')
   try {
     {
@@ -693,7 +693,7 @@ test('HelmxStore restores session documents after restart (real sqlite)', { time
 // SessionDocEventHub dedicated & multiplexed stream ports (SSE framing/keepalive/byte budgets: @helmx/hub-http)
 // ---------------------------------------------------------------------------
 
-test('SessionDocEventHub.openMultiplexStream validates subscriptions, emits snapshots + isolated updates/deletes, and dedupes atomic window', { timeout: 60_000 }, () => {
+test('SessionDocEventHub.openMultiplexStream validates subscriptions, emits snapshots + isolated updates/deletes, and dedupes atomic window', () => {
   const hub = new SessionDocEventHub()
   const subA: SessionDocSubscription = { pluginId: 'p:a', name: 'runs', conversationId: 1 }
   const subB: SessionDocSubscription = { pluginId: 'p:b', name: 'state', conversationId: 2 }
@@ -767,7 +767,7 @@ test('SessionDocEventHub.openMultiplexStream validates subscriptions, emits snap
   assert.equal(hub.subscriberCount, 0)
 })
 
-test('SessionDocEventHub.openMultiplexStream: snapshot failure on a later target cleans up earlier subscriptions; closeForPlugin/closeForConversation close matching streams', { timeout: 60_000 }, () => {
+test('SessionDocEventHub.openMultiplexStream: snapshot failure on a later target cleans up earlier subscriptions; closeForPlugin/closeForConversation close matching streams', () => {
   const subA: SessionDocSubscription = { pluginId: 'p:a', name: 'runs', conversationId: 1 }
   const subB: SessionDocSubscription = { pluginId: 'p:b', name: 'state', conversationId: 2 }
 
@@ -814,7 +814,7 @@ test('SessionDocEventHub.openMultiplexStream: snapshot failure on a later target
 // Transient in-memory plugin docs (`durable: false`)
 // ---------------------------------------------------------------------------
 
-test('durable: false on ctx.doc performs zero store I/O, broadcasts SSE, appears in public snapshots, enforces byte cap, and clears on disable', { timeout: 60_000 }, async () => {
+test('durable: false on ctx.doc performs zero store I/O, broadcasts SSE, appears in public snapshots, enforces byte cap, and clears on disable', async () => {
   let storeCalls = 0
   const spyDocStore: PluginDocStore = {
     get() {
@@ -880,7 +880,7 @@ test('durable: false on ctx.doc performs zero store I/O, broadcasts SSE, appears
   assert.equal(storeCalls, 0)
 })
 
-test('durable: false on ctx.sessionDoc works without sessionStore, performs zero SQLite/store writes, broadcasts SSE, enforces byte limit, and clears on conversation delete / plugin stop', { timeout: 60_000 }, async () => {
+test('durable: false on ctx.sessionDoc works without sessionStore, performs zero SQLite/store writes, broadcasts SSE, enforces byte limit, and clears on conversation delete / plugin stop', async () => {
   const existing = new Set([1, 2, 3])
   hostApi = makeHostApi({ existing })
 

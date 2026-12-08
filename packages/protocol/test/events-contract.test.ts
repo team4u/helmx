@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import {
   HelmxError,
   applyConversationLiveDelta,
@@ -63,7 +63,7 @@ function assertValidationError(fn: () => unknown, leakedSecrets: readonly string
   }
 }
 
-test('encodeSessionDocSubParam and parseSessionDocSubParam round-trip valid subscriptions', { timeout: 60_000 }, () => {
+test('encodeSessionDocSubParam and parseSessionDocSubParam round-trip valid subscriptions', () => {
   const cases: SessionDocSubscription[] = [
     { pluginId: 'builtin:token-speed', name: 'speed', conversationId: 42 },
     { pluginId: 'acme.plugin_v1-alpha', name: 'doc.state_1-a', conversationId: 1 },
@@ -91,7 +91,7 @@ test('encodeSessionDocSubParam and parseSessionDocSubParam round-trip valid subs
   }
 })
 
-test('encodeSessionDocSubParam ignores extra fields and never leaks stray properties', { timeout: 60_000 }, () => {
+test('encodeSessionDocSubParam ignores extra fields and never leaks stray properties', () => {
   const secret = 'tok_super_secret_98765'
   const input = {
     pluginId: 'builtin:workflow',
@@ -105,7 +105,7 @@ test('encodeSessionDocSubParam ignores extra fields and never leaks stray proper
   assert.ok(!encoded.includes(secret))
 })
 
-test('parseSessionDocSubParam rejects invalid inputs with HelmxError(400) and no token echo', { timeout: 60_000 }, () => {
+test('parseSessionDocSubParam rejects invalid inputs with HelmxError(400) and no token echo', () => {
   const secret = 'secret_bearer_token_xyz'
   const badRawStrings = [
     '',
@@ -151,7 +151,7 @@ test('parseSessionDocSubParam rejects invalid inputs with HelmxError(400) and no
   }
 })
 
-test('encodeSessionDocSubParam rejects invalid subscription payloads without echoing tokens', { timeout: 60_000 }, () => {
+test('encodeSessionDocSubParam rejects invalid subscription payloads without echoing tokens', () => {
   const secret = 'secret_payload_token_456'
 
   for (const nonObject of [null, undefined, 'p/n/1', 42, []]) {
@@ -183,7 +183,7 @@ test('encodeSessionDocSubParam rejects invalid subscription payloads without ech
   }
 })
 
-test('Stage 0 protocol contracts lock transient live, clientHashes, lastEntryId, and multiplex frames', { timeout: 60_000 }, () => {
+test('Stage 0 protocol contracts lock transient live, clientHashes, lastEntryId, and multiplex frames', () => {
   // Compile-time guard: 'conversation.live', 'conversation.stream', and 'conversation.turn_context' must stay excluded from durable HelmxEventType / HelmxEvent.
   type LiveExcludedFromEventType = Extract<HelmxEventType, 'conversation.live'> extends never ? true : false
   type LiveExcludedFromHelmxEvent = Extract<HelmxEvent, { type: 'conversation.live' }> extends never ? true : false
@@ -292,7 +292,7 @@ test('Stage 0 protocol contracts lock transient live, clientHashes, lastEntryId,
   assert.equal(frames[2]?.doc.deleted, true)
 })
 
-test('HostEventMap, typed onEvent/emitEvent overloads, and plugin/client contract additions typecheck cleanly', { timeout: 60_000 }, () => {
+test('HostEventMap, typed onEvent/emitEvent overloads, and plugin/client contract additions typecheck cleanly', () => {
   // Compile-time lock: HostEventMap covers every durable HelmxEventType plus transient conversation.live,
   // and is exported identically from both root and @helmx/protocol/browser.
   type AllCoreMapped = Exclude<HelmxEventType, keyof HostEventMap> extends never ? true : false
@@ -415,7 +415,7 @@ test('HostEventMap, typed onEvent/emitEvent overloads, and plugin/client contrac
   assert.equal(nodeIpc.listNodes?.()[0]?.id, 'local')
 })
 
-test('live-delta: diffTextPrefix / applyTextPrefix handle append, cross-chunk redaction rewind, retry reset, and bounds rejection', { timeout: 60_000 }, () => {
+test('live-delta: diffTextPrefix / applyTextPrefix handle append, cross-chunk redaction rewind, retry reset, and bounds rejection', () => {
   // Pure append fast path
   const appendPatch = diffTextPrefix('hello', 'hello world')
   assert.deepEqual(appendPatch, [5, ' world'])
@@ -439,7 +439,7 @@ test('live-delta: diffTextPrefix / applyTextPrefix handle append, cross-chunk re
   assert.throws(() => applyTextPrefix('abc', 'bad', 'text'), /format/)
 })
 
-test('live-delta: diffConversationLive / applyConversationLiveDelta round-trip multi-block generation and reject mismatches', { timeout: 60_000 }, () => {
+test('live-delta: diffConversationLive / applyConversationLiveDelta round-trip multi-block generation and reject mismatches', () => {
   const base: ConversationLive = {
     conversationId: 42,
     text: 'Hello',

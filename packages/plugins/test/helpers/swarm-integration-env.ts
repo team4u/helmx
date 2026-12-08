@@ -6,7 +6,6 @@
  * 供拆分后的多个领域集成测试文件复用；
  * `createGitTemplate` 由每个测试文件在各自的 `describe` 作用域内创建并清理，避免跨文件共享状态。
  */
-import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, writeFileSync } from 'node:fs'
@@ -19,7 +18,7 @@ import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { HelmxError } from '@helmx/protocol'
 import { KernelRuntime } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
-import { isForcedKillExit } from '@helmx/test-kit/node'
+import { isForcedKillExit, type CleanupRegistrar } from '@helmx/test-kit/node'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createHelmx } from '../../../hub/src/app.js'
 import { createMentionsPlugin } from '../../src/mentions.js'
@@ -140,7 +139,7 @@ async function openSwarmApp({ dataDir, cwd, model, providers }) {
  * exit was the kill; the seeder must print it immediately before `process.kill`.
  */
 export async function spawnSigkillSeeder(
-  t: TestContext,
+  t: CleanupRegistrar,
   root: string,
   scriptName: string,
   scriptBody: string,
@@ -153,11 +152,11 @@ export async function spawnSigkillSeeder(
   const scriptPath = join(root, effectiveName)
   writeFileSync(scriptPath, scriptBody, 'utf8')
   let child: ChildProcess | undefined
-  t.after(() => {
+  t.onTestFinished(() => {
     if (child && child.exitCode === null && !child.killed) {
       child.kill('SIGKILL')
     }
-  }, { timeout: 60_000 })
+  })
   const spawnArgs = SEEDER_USE_DIST ? [scriptPath] : [...tsxDirectArgs(), scriptPath]
   const spawnEnv = SEEDER_USE_DIST
     ? sanitizedHostEnv({ ...extraEnv })

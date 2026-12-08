@@ -18,7 +18,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { act } from 'react'
@@ -113,7 +113,7 @@ function buildIndicator(
 // 纯函数：三桶归属与根树聚合
 // ---------------------------------------------------------------------------
 
-test('tree aggregation: descendants roll up to the root tree; pendingAskCount counts as waiting; working child outranks the unread-done root', { timeout: 60_000 }, () => {
+test('tree aggregation: descendants roll up to the root tree; pendingAskCount counts as waiting; working child outranks the unread-done root', () => {
   const trees = aggregate([
     conv({ id: 1, status: 'done', unread: true, createdAt: 9000, updatedAt: 9000 }),
     conv({ id: 11, parentConversationId: 1, status: 'blocked', updatedAt: 9100 }),
@@ -137,7 +137,7 @@ test('tree aggregation: descendants roll up to the root tree; pendingAskCount co
   assert.deepEqual(quiet.map((tree) => tree.bucket), [null, null], 'silent trees surface with a null bucket for the overview')
 })
 
-test('exposure boundaries: archived roots and disabled-plugin-managed profiles stay out; sidebarSection-tagged active conversations stay in', { timeout: 60_000 }, () => {
+test('exposure boundaries: archived roots and disabled-plugin-managed profiles stay out; sidebarSection-tagged active conversations stay in', () => {
   const archived = aggregate([
     conv({ id: 1, tags: [ARCHIVED_TAG], status: 'working' }),
     conv({ id: 11, parentConversationId: 1, status: 'blocked' }),
@@ -168,7 +168,7 @@ test('exposure boundaries: archived roots and disabled-plugin-managed profiles s
   assert.equal(sectionTagged.length, 1, 'conversations taken over by sidebar sections still surface in attention')
 })
 
-test('honest summaries: lastError / doing / background summary / descendant count, in that priority; nothing is fabricated', { timeout: 60_000 }, () => {
+test('honest summaries: lastError / doing / background summary / descendant count, in that priority; nothing is fabricated', () => {
   const summarize = (partial: Partial<ConversationSummary> & { id: number }): string =>
     composeHonestTreeSummary({
       representative: conv(partial),
@@ -211,7 +211,7 @@ test('honest summaries: lastError / doing / background summary / descendant coun
   assert.equal(backgroundTree.backgroundSummary, '2 Running')
 })
 
-test('representative and target selection are deterministic on recency ties', { timeout: 60_000 }, () => {
+test('representative and target selection are deterministic on recency ties', () => {
   const trees = aggregate([
     conv({ id: 1, status: 'idle', createdAt: 9000, updatedAt: 9000 }),
     conv({ id: 11, parentConversationId: 1, status: 'blocked', createdAt: 9100, updatedAt: 9500 }),
@@ -226,7 +226,7 @@ test('representative and target selection are deterministic on recency ties', { 
 // 纯函数：indicator（微标聚合）与摘要
 // ---------------------------------------------------------------------------
 
-test('collectViewedConversationIds: collects primary, active rightStage frame, and conversation-scoped modal ids', { timeout: 60_000 }, () => {
+test('collectViewedConversationIds: collects primary, active rightStage frame, and conversation-scoped modal ids', () => {
   const viewed = collectViewedConversationIds({
     primaryTarget: { kind: 'conversation', conversationId: 11 },
     rightTarget: { kind: 'conversation', conversationId: 2 },
@@ -248,7 +248,7 @@ test('collectViewedConversationIds: collects primary, active rightStage frame, a
   assert.equal(nonConversation.size, 0, 'agent/screen targets mark no conversation as viewed')
 })
 
-test('buildAttentionModel: excludes viewed members at member granularity while overview buckets stay full-scope, and prioritizes failed > blocked > done > working/background', { timeout: 60_000 }, () => {
+test('buildAttentionModel: excludes viewed members at member granularity while overview buckets stay full-scope, and prioritizes failed > blocked > done > working/background', () => {
   // Root #555 is working itself, while root #332 is idle with working child #502.
   // Overview running bucket always stays 2; the entry indicator excludes viewed members
   // at member granularity (viewing root #332 keeps unviewed working child #502 visible).
@@ -362,7 +362,7 @@ test('buildAttentionModel: excludes viewed members at member granularity while o
   assert.equal(buildIndicator([]).tone, null)
 })
 
-test('automated helmx top-level trees stay quiet on working/done and only alert on error/blocked', { timeout: 60_000 }, () => {
+test('automated helmx top-level trees stay quiet on working/done and only alert on error/blocked', () => {
   const conversations = [
     conv({ id: 1, ownedBy: 'helmx', status: 'done', unread: true, createdAt: 9000, updatedAt: 9000 }),
     conv({ id: 2, ownedBy: 'helmx', status: 'working', createdAt: 8000, updatedAt: 8000 }),
@@ -391,7 +391,7 @@ test('automated helmx top-level trees stay quiet on working/done and only alert 
   assert.equal(alertingAuto.tone, 'failed')
 })
 
-test('composeAttentionSummary lists only non-zero buckets in priority order (needs attention, unread completed, running)', { timeout: 60_000 }, () => {
+test('composeAttentionSummary lists only non-zero buckets in priority order (needs attention, unread completed, running)', () => {
   assert.equal(composeAttentionSummary({ needsAttentionCount: 2, runningCount: 1, unreadDoneCount: 3, totalCount: 6, tone: 'failed' }, enT), '2 need attention · 3 unread completed · 1 running')
   assert.equal(composeAttentionSummary({ needsAttentionCount: 2, runningCount: 0, unreadDoneCount: 3, totalCount: 5, tone: 'failed' }, enT), '2 need attention · 3 unread completed')
   assert.equal(composeAttentionSummary({ needsAttentionCount: 0, runningCount: 0, unreadDoneCount: 0, totalCount: 0, tone: null }, enT), '')
@@ -401,7 +401,7 @@ test('composeAttentionSummary lists only non-zero buckets in priority order (nee
 // 命令面板态势优先排序（纯函数）
 // ---------------------------------------------------------------------------
 
-test('selectRecentConversationsForPalette: attention tiers first (error/blocked > done+unread > working/background), the rest stay updatedAt-descending', { timeout: 60_000 }, () => {
+test('selectRecentConversationsForPalette: attention tiers first (error/blocked > done+unread > working/background), the rest stay updatedAt-descending', () => {
   const conversations = [
     conv({ id: 1, status: 'idle', updatedAt: 9000 }),
     conv({ id: 2, status: 'done', unread: true, updatedAt: 8900 }),
@@ -492,7 +492,7 @@ function attentionScenarioStore(): HelmxExternalStore {
   })
 }
 
-test('Sidebar omits the topbar overview button and renders the numberless attention StatusLight on the conversations rail icon (other space or collapsed)', { timeout: 60_000 }, () => {
+test('Sidebar omits the topbar overview button and renders the numberless attention StatusLight on the conversations rail icon (other space or collapsed)', () => {
   const expandedConvHtml = renderSidebar(attentionScenarioStore())
   assert.ok(!expandedConvHtml.includes('sidebar-conv-primary-nav'), 'the legacy top overview nav row block is gone')
   assert.ok(!expandedConvHtml.includes('sidebar-overview-open-btn'), 'the topbar overview button is removed')
@@ -541,7 +541,7 @@ test('Sidebar omits the topbar overview button and renders the numberless attent
   assert.ok(!expandedConvHtml.includes('attention-row'), 'no legacy attention row residue')
 })
 
-test('interaction: conversations rail icon shows numberless dot outside conversations space and restores open #/overview tab on click', { timeout: 60_000 }, async () => {
+test('interaction: conversations rail icon shows numberless dot outside conversations space and restores open #/overview tab on click', async () => {
   const store = attentionScenarioStore()
   store.actions.openTarget({ kind: 'overview' }, { tabMode: 'pinned' })
   store.actions.openSpace('settings')
@@ -576,7 +576,7 @@ test('interaction: conversations rail icon shows numberless dot outside conversa
 // 挂载路径：useGlobalAttention 自洽发现并按需加载 badge doc
 // ---------------------------------------------------------------------------
 
-test('Sidebar mount path: the attention hook discovers workbench badge docs and loads them on demand', { timeout: 60_000 }, async () => {
+test('Sidebar mount path: the attention hook discovers workbench badge docs and loads them on demand', async () => {
   const WORKFLOW_PANEL_SPEC: WorkbenchPanelSpec = {
     id: 'tasks',
     label: '工作流与子代理',
@@ -628,7 +628,7 @@ test('Sidebar mount path: the attention hook discovers workbench badge docs and 
 // 命令面板渲染：会话行行首灯槽对齐展示状态点
 // ---------------------------------------------------------------------------
 
-test('CommandPaletteModal: recent conversation rows render leading icon and trailing status light, ordering attention first', { timeout: 60_000 }, async () => {
+test('CommandPaletteModal: recent conversation rows render leading icon and trailing status light, ordering attention first', async () => {
   const store = sidebarStore({
     conversations: [
       conv({ id: 1, title: '报错的会话', profileId: 'assistant', status: 'error', lastError: 'model_error: boom', createdAt: 9000, updatedAt: 9000 }),
@@ -713,7 +713,7 @@ function screenContribution(overrides: { pluginId?: string; spec?: Record<string
   }
 }
 
-test('extractRailQuickEntries: only screen-backed quickEntry items pass; missing screens and non-quick items never leak', { timeout: 60_000 }, () => {
+test('extractRailQuickEntries: only screen-backed quickEntry items pass; missing screens and non-quick items never leak', () => {
   const conversations = [conv({ id: 1 })]
   const items = [
     sidebarItemContribution(),
@@ -738,7 +738,7 @@ test('extractRailQuickEntries: only screen-backed quickEntry items pass; missing
   assert.equal(zhEntries[0]!.label, '应用中心', 'labels resolve per locale')
 })
 
-test('Sidebar renders rail quick entries and disables with the plugin contributions (store.live SSE path)', { timeout: 60_000 }, async () => {
+test('Sidebar renders rail quick entries and disables with the plugin contributions (store.live SSE path)', async () => {
   const store = sidebarStore({
     plugins: [{ id: 'demo-desk', name: 'Apps', version: '0.0.0', enabled: true, hooks: [], actions: [], tools: [] }],
     conversations: [conv({ id: 50, title: '当前查看', profileId: 'coder' })],
@@ -798,7 +798,7 @@ function stubMobileMatchMedia(): () => void {
   }
 }
 
-test('conversations rail StatusLight mounts in non-conversations spaces (mobile drawer included) and stays absent when expanded in conversations space', { timeout: 60_000 }, () => {
+test('conversations rail StatusLight mounts in non-conversations spaces (mobile drawer included) and stays absent when expanded in conversations space', () => {
   const htmlInViewsSpace = (mobile: boolean): string => {
     const restore = mobile ? stubMobileMatchMedia() : undefined
     try {
@@ -842,7 +842,7 @@ test('conversations rail StatusLight mounts in non-conversations spaces (mobile 
 // 命令面板：全部插件视图可搜、可直达
 // ---------------------------------------------------------------------------
 
-test('CommandPaletteModal: all plugin views are searchable rows and open via the standard routing', { timeout: 60_000 }, async () => {
+test('CommandPaletteModal: all plugin views are searchable rows and open via the standard routing', async () => {
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async () =>
     new Response(JSON.stringify({ query: 'board', messages: [], pluginItems: [] }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch
@@ -924,7 +924,7 @@ function viewItem(overrides: Partial<SidebarViewItem> = {}): SidebarViewItem {
   }
 }
 
-test('resolveSidebarItemBadge: count badge, tone fallback, quiet dot, LocalizedText summary, zero-noise null', { timeout: 60_000 }, () => {
+test('resolveSidebarItemBadge: count badge, tone fallback, quiet dot, LocalizedText summary, zero-noise null', () => {
   // 计数 > 0：count 徽标，tone 用 doc 提供的合法值
   assert.deepEqual(resolveSidebarItemBadge(TASK_BADGE_SPEC, { attentionCount: 3, badgeTone: 'error', badgeSummary: '2 awaiting review' }, 'en'), {
     count: 3,
@@ -980,7 +980,7 @@ test('resolveSidebarItemBadge: count badge, tone fallback, quiet dot, LocalizedT
   assert.equal(composeSidebarBadgeLabel('App Center', { count: 0, tone: 'accent', dot: true, summary: '' }), 'App Center')
 })
 
-test('collectSidebarBadgeDocs: dedupes plugin/doc refs and skips badge-less items', { timeout: 60_000 }, () => {
+test('collectSidebarBadgeDocs: dedupes plugin/doc refs and skips badge-less items', () => {
   const refs = collectSidebarBadgeDocs([
     viewItem(),
     viewItem({ key: 'demo-desk/app-center-2' }), // 同插件同 doc：去重
@@ -1029,7 +1029,7 @@ function badgeScenarioStore(overrides: { doc?: Record<string, unknown>; specBadg
   })
 }
 
-test('Sidebar renders sidebar.item badge on the rail quick entry and the views row with honest summary', { timeout: 60_000 }, () => {
+test('Sidebar renders sidebar.item badge on the rail quick entry and the views row with honest summary', () => {
   const html = renderSidebar(
     badgeScenarioStore({ doc: { attentionCount: 3, badgeTone: 'error', badgeSummary: '2 awaiting review · 1 needs attention' } }),
   )
@@ -1048,7 +1048,7 @@ test('Sidebar renders sidebar.item badge on the rail quick entry and the views r
   assert.ok(html.includes('badge badge-err tabular-nums sidebar-view-badge'), 'the views row renders the compact semantic badge pill')
 })
 
-test('Sidebar renders the quiet StatusLight dot when the count is zero and hasRunning is true; zero noise when the badge is silent', { timeout: 60_000 }, () => {
+test('Sidebar renders the quiet StatusLight dot when the count is zero and hasRunning is true; zero noise when the badge is silent', () => {
   const dotHtml = renderSidebar(badgeScenarioStore({ doc: { attentionCount: 0, hasRunning: true, badgeTone: 'accent' } }))
   assert.ok(
     dotHtml.includes('class="helmx-status-light helmx-status-light-sm helmx-status-light-working rail-quick-dot" data-tone="working" aria-hidden="true"'),
@@ -1070,7 +1070,7 @@ test('Sidebar renders the quiet StatusLight dot when the count is zero and hasRu
   assert.ok(!noBadgeHtml.includes('sidebar-view-badge'), 'a badge-less item renders no badge residue')
 })
 
-test('useSidebarBadges discovers and loads the badge doc itself; plugin disable zeroes the residue', { timeout: 60_000 }, async () => {
+test('useSidebarBadges discovers and loads the badge doc itself; plugin disable zeroes the residue', async () => {
   const docUrls: string[] = []
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -1113,7 +1113,7 @@ test('useSidebarBadges discovers and loads the badge doc itself; plugin disable 
 // 灯色口径：只有后台在途 → background 空心蓝环；统一聚合优先级（需处理 > 有新结果 > 运行中）
 // ---------------------------------------------------------------------------
 
-test('buildAttentionModel: a tree whose only unviewed activity is background in flight lights the hollow background ring; a working member keeps working', { timeout: 60_000 }, () => {
+test('buildAttentionModel: a tree whose only unviewed activity is background in flight lights the hollow background ring; a working member keeps working', () => {
   const background: ConversationBackgroundIndex = new Map([[1, { active: true, summary: '2 Running' }]])
   const backgroundOnly = buildIndicator([conv({ id: 1, status: 'idle' })], new Set(), background)
   assert.deepEqual(backgroundOnly, { needsAttentionCount: 0, runningCount: 1, unreadDoneCount: 0, totalCount: 1, tone: 'background' })
@@ -1139,7 +1139,7 @@ test('buildAttentionModel: a tree whose only unviewed activity is background in 
   assert.equal(mixed.runningCount, 2, 'count semantics are unchanged: both trees count as running')
 })
 
-test('unified priority: STATUS_LIGHT_PRIORITY drives both background tab lights and the global attention tone (failed > blocked > done > working > background)', { timeout: 60_000 }, () => {
+test('unified priority: STATUS_LIGHT_PRIORITY drives both background tab lights and the global attention tone (failed > blocked > done > working > background)', () => {
   assert.ok(STATUS_LIGHT_PRIORITY.done > STATUS_LIGHT_PRIORITY.working, 'a fresh result outranks an in-flight run')
   assert.ok(STATUS_LIGHT_PRIORITY.working > STATUS_LIGHT_PRIORITY.background)
   assert.ok(STATUS_LIGHT_PRIORITY.failed > STATUS_LIGHT_PRIORITY.blocked && STATUS_LIGHT_PRIORITY.blocked > STATUS_LIGHT_PRIORITY.done)
@@ -1168,7 +1168,7 @@ test('unified priority: STATUS_LIGHT_PRIORITY drives both background tab lights 
   )
 })
 
-test('buildMobileNavAttention: merges conversations + itemStatus (member-level out-of-view exclusion) + single-page badge without polluting conversation space', { timeout: 60_000 }, () => {
+test('buildMobileNavAttention: merges conversations + itemStatus (member-level out-of-view exclusion) + single-page badge without polluting conversation space', () => {
   const calmConv: GlobalAttentionIndicator = {
     needsAttentionCount: 0,
     runningCount: 0,
@@ -1330,7 +1330,7 @@ test('buildMobileNavAttention: merges conversations + itemStatus (member-level o
   assert.deepEqual(singlePageViewed, { tone: null, summary: '' })
 })
 
-test('useMobileNavAttention loads itemStatus doc on demand without Sidebar mounted and keeps Activity Rail conversations icon unpolluted', { timeout: 60_000 }, async () => {
+test('useMobileNavAttention loads itemStatus doc on demand without Sidebar mounted and keeps Activity Rail conversations icon unpolluted', async () => {
   const docUrls: string[] = []
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async (input: RequestInfo | URL) => {

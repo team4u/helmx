@@ -17,7 +17,7 @@
  *
  * Runner: tsx --test; every test specifies timeout: 60_000 against deadlocks.
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -49,11 +49,11 @@ let workDir: string
 
 beforeEach(async () => {
   workDir = await makeTempDir('helmx-client-deps-')
-}, { timeout: 60_000 })
+})
 
 afterEach(async () => {
   await cleanupDir(workDir)
-}, { timeout: 60_000 })
+})
 
 function writeJson(path: string, value: unknown): void {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
@@ -139,7 +139,7 @@ function throwsCode(fn: () => unknown, code: string): HelmxError {
 // Manifest parsing and normalization
 // ---------------------------------------------------------------------------
 
-test('plugin.json and package.json helmx.clientDependencies merge and deduplicate; invalid specifiers reject explicitly', { timeout: 60_000 }, async () => {
+test('plugin.json and package.json helmx.clientDependencies merge and deduplicate; invalid specifiers reject explicitly', async () => {
   const dir = makePluginDir({ clientDeps: ['fake-chart-lib'] })
   writeJson(join(dir, 'package.json'), {
     name: 'chart-plugin-pkg',
@@ -160,7 +160,7 @@ test('plugin.json and package.json helmx.clientDependencies merge and deduplicat
   throwsCode(() => readHelmxClientDependencies(badName), 'plugin_manifest_invalid')
 })
 
-test('normalizeDefinition maps manifest specifiers to npmDependencies (plugin dir) and strips code-level declarations', { timeout: 60_000 }, async () => {
+test('normalizeDefinition maps manifest specifiers to npmDependencies (plugin dir) and strips code-level declarations', async () => {
   const dir = makePluginDir({ clientDeps: ['fake-chart-lib'] })
   const entry = await resolvePluginEntry(dir)
   assert.ok(entry)
@@ -177,7 +177,7 @@ test('normalizeDefinition maps manifest specifiers to npmDependencies (plugin di
   )
 })
 
-test('inter-plugin dependencies: manifest declarations merge into definition; top-level package.json dependencies are ignored', { timeout: 60_000 }, async () => {
+test('inter-plugin dependencies: manifest declarations merge into definition; top-level package.json dependencies are ignored', async () => {
   const dir = makePluginDir()
   writeJson(join(dir, 'package.json'), {
     name: 'chart-plugin-pkg',
@@ -213,7 +213,7 @@ test('inter-plugin dependencies: manifest declarations merge into definition; to
   )
 })
 
-test('assertExternalDefinition: display-copy name follows the LocalizedText rule at the import boundary', { timeout: 60_000 }, () => {
+test('assertExternalDefinition: display-copy name follows the LocalizedText rule at the import boundary', () => {
   // Pure-function drive on purpose: real module imports in this file share the
   // process-wide ESM cache (per-test workDirs differ, but same-name fixtures would
   // collide), so shape validation is asserted directly without fixture files.
@@ -250,7 +250,7 @@ test('assertExternalDefinition: display-copy name follows the LocalizedText rule
 // Real compile pipeline
 // ---------------------------------------------------------------------------
 
-test('compile pipeline: bundles declared specifiers from plugin node_modules; rejects undeclared imports; diagnoses uninstalled', { timeout: 60_000 }, async () => {
+test('compile pipeline: bundles declared specifiers from plugin node_modules; rejects undeclared imports; diagnoses uninstalled', async () => {
   const dir = makePluginDir({ clientDeps: ['fake-chart-lib'] })
   const normalized = await importNormalized(dir)
   const npmRoots = clientNpmRootsOf(normalized.npmDependencies)
@@ -293,7 +293,7 @@ test('compile pipeline: bundles declared specifiers from plugin node_modules; re
   )
 })
 
-test('disk cache reuses across memory isolation boundary and invalidates stale bundles when client deps change', { timeout: 60_000 }, async () => {
+test('disk cache reuses across memory isolation boundary and invalidates stale bundles when client deps change', async () => {
   const dir = makePluginDir({ clientDeps: ['fake-chart-lib'] })
   const normalized = await importNormalized(dir)
   const roots = clientNpmRootsOf(normalized.npmDependencies)
@@ -333,7 +333,7 @@ test('disk cache reuses across memory isolation boundary and invalidates stale b
   )
 })
 
-test('doctor uses production compiler path end-to-end: passes when ready, fails structurally on client check when missing', { timeout: 60_000 }, async () => {
+test('doctor uses production compiler path end-to-end: passes when ready, fails structurally on client check when missing', async () => {
   const okDir = makePluginDir({ name: 'chart-plugin-ok', clientDeps: ['fake-chart-lib'] })
   await importNormalized(okDir) // warm module cache (doctor uses isolated loader, mutually independent)
   const report = await doctorPluginDir(okDir, { buildProvider: createPluginBuildProvider(), createDoctorHost: makeStubDoctorHost })
@@ -391,7 +391,7 @@ function makeTestPackageManager(dataDir: string, runner: PackageRunner): PluginP
   })
 }
 
-test('managed install installs declared frontend deps with --no-save using package.json ranges; preserves default cmd otherwise', { timeout: 60_000 }, async (t) => {
+test('managed install installs declared frontend deps with --no-save using package.json ranges; preserves default cmd otherwise', async (t) => {
   const calls: NpmCall[] = []
   const runner: PackageRunner = async (cmd, args, opts) => {
     calls.push({ cmd, args, cwd: opts.cwd })
@@ -425,7 +425,7 @@ test('managed install installs declared frontend deps with --no-save using packa
   assert.ok(installCall.args.includes('client-extra'), 'subpath specifier installs by package name rather than subpath string')
 })
 
-test('without frontend dependency declaration, install keeps original command (--omit=dev, no --no-save/specifiers)', { timeout: 60_000 }, async (t) => {
+test('without frontend dependency declaration, install keeps original command (--omit=dev, no --no-save/specifiers)', async (t) => {
   const calls: NpmCall[] = []
   const runner: PackageRunner = async (cmd, args, opts) => {
     calls.push({ cmd, args, cwd: opts.cwd })
@@ -447,7 +447,7 @@ test('without frontend dependency declaration, install keeps original command (-
   assert.equal(installCall.args.some((a) => a.startsWith('leftmost')), false)
 })
 
-test('managed install with valid prebuilt dist-client skips clientDependencies (both without and with backend dependencies)', { timeout: 60_000 }, async (t) => {
+test('managed install with valid prebuilt dist-client skips clientDependencies (both without and with backend dependencies)', async (t) => {
   const buildPluginWithPrebuilt = async (name: string, backendDeps?: Record<string, string>): Promise<string> => {
     const srcDir = join(workDir, name)
     mkdirSync(join(srcDir, 'client'), { recursive: true })
@@ -517,7 +517,7 @@ test('managed install with valid prebuilt dist-client skips clientDependencies (
   }
 })
 
-test('managed install rejects corrupt prebuilt dist-client explicitly without silently falling back to clientDependencies', { timeout: 60_000 }, async (t) => {
+test('managed install rejects corrupt prebuilt dist-client explicitly without silently falling back to clientDependencies', async (t) => {
   const calls: NpmCall[] = []
   const runner: PackageRunner = async (cmd, args, opts) => {
     calls.push({ cmd, args, cwd: opts.cwd })
@@ -542,7 +542,7 @@ test('managed install rejects corrupt prebuilt dist-client explicitly without si
   assert.equal(calls.length, 0, 'corrupt prebuilt bundle must reject before invoking npm install')
 })
 
-test('external-loader allows alias/symlinked plugin parent paths (e.g. Windows 8.3 short paths) while rejecting nested symlink escapes', { timeout: 60_000 }, async (t) => {
+test('external-loader allows alias/symlinked plugin parent paths (e.g. Windows 8.3 short paths) while rejecting nested symlink escapes', async (t) => {
   const realRoot = join(workDir, 'real-root')
   const aliasRoot = join(workDir, 'alias-root')
   mkdirSync(realRoot, { recursive: true })

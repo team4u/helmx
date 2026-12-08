@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict'
 import net from 'node:net'
 import { PassThrough } from 'node:stream'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { HelmxError, parseSkillFrontmatter, type PluginSkillAsset } from '@helmx/protocol'
 import { PluginHost } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -45,8 +45,6 @@ import {
   makeTempDir,
   waitFor,
 } from './helpers/plugin-test-env.js'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 function reserveFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -208,7 +206,7 @@ async function openPortForwardHost(opts: {
   }
 }
 
-test('validation: port bounds, reserved Hub ports, host syntax, allowPublicBind policy, and wildcard conflicts', TIMEOUT, () => {
+test('validation: port bounds, reserved Hub ports, host syntax, allowPublicBind policy, and wildcard conflicts', () => {
   assert.equal(normalizePort(8080, 'listenPort'), 8080)
   assert.throws(() => normalizePort(0, 'listenPort'), (e: unknown) => e instanceof HelmxError && e.code === 'validation_error')
   assert.throws(() => normalizePort(65536, 'listenPort'), (e: unknown) => e instanceof HelmxError && e.code === 'validation_error')
@@ -258,7 +256,7 @@ test('validation: port bounds, reserved Hub ports, host syntax, allowPublicBind 
   )
 })
 
-test('forwarding: real TCP round-trip, durable rules vs non-durable runtime doc, and connection counts', TIMEOUT, async () => {
+test('forwarding: real TCP round-trip, durable rules vs non-durable runtime doc, and connection counts', async () => {
   const echo = await startEchoServer()
   const listenPort = await reserveFreePort()
   const env = await openPortForwardHost()
@@ -315,7 +313,7 @@ test('forwarding: real TCP round-trip, durable rules vs non-durable runtime doc,
   }
 })
 
-test('error handling: EADDRINUSE rolls back create/update cleanly and offline remote node stays bound while redacting errors', TIMEOUT, async () => {
+test('error handling: EADDRINUSE rolls back create/update cleanly and offline remote node stays bound while redacting errors', async () => {
   const occupied = await startEchoServer()
   const freePort = await reserveFreePort()
   const env = await openPortForwardHost({
@@ -401,7 +399,7 @@ test('error handling: EADDRINUSE rolls back create/update cleanly and offline re
   }
 })
 
-test('governance & lifecycle: inUse/liveTasks guards, pause_runtime preserves enabled for reload/reconcile, and stop cleans up without rejections', TIMEOUT, async () => {
+test('governance & lifecycle: inUse/liveTasks guards, pause_runtime preserves enabled for reload/reconcile, and stop cleans up without rejections', async () => {
   await assertNoUnhandledRejection(async () => {
     const echo = await startEchoServer()
     const listenPort = await reserveFreePort()
@@ -473,7 +471,7 @@ test('governance & lifecycle: inUse/liveTasks guards, pause_runtime preserves en
   })
 })
 
-test('config policy: allowPublicBind enforces 403 default deny and permits non-loopback once enabled in config', TIMEOUT, async () => {
+test('config policy: allowPublicBind enforces 403 default deny and permits non-loopback once enabled in config', async () => {
   const freePort = await reserveFreePort()
   const echo = await startEchoServer()
   const env = await openPortForwardHost()
@@ -509,7 +507,7 @@ test('config policy: allowPublicBind enforces 403 default deny and permits non-l
   }
 })
 
-test('managed skill: builtin:port-forward bootstraps port-forward SKILL.md covering all public actions', TIMEOUT, async () => {
+test('managed skill: builtin:port-forward bootstraps port-forward SKILL.md covering all public actions', async () => {
   const env = await openPortForwardHost()
   try {
     await env.start()

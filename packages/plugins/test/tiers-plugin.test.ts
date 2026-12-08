@@ -13,7 +13,7 @@
  *   - `inUse()` disable protection (`409 plugin_in_use`) + clean unmount on disable (managed skill vanishes, frozen convs keep working).
  */
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type ModelCatalog, type Profile } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -78,13 +78,13 @@ async function openHelmxEnv(options: { defaultModel?: string } = {}) {
 
 let sharedEnv!: Awaited<ReturnType<typeof openHelmxEnv>>
 
-before(async () => {
+beforeAll(async () => {
   sharedEnv = await openHelmxEnv()
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await sharedEnv?.close()
-}, { timeout: 60_000 })
+})
 
 async function openColdRestartTiersKernel(
   dataDir: string,
@@ -112,7 +112,7 @@ async function openColdRestartTiersKernel(
   }
 }
 
-test('validation: rejects malformed IDs, recursive tier targets, invalid thinking levels, and overlong descriptions', { timeout: 60_000 }, () => {
+test('validation: rejects malformed IDs, recursive tier targets, invalid thinking levels, and overlong descriptions', () => {
   assert.equal(assertTierId('coder'), 'coder')
   assert.equal(assertTierId('senior_2-a'), 'senior_2-a')
   assert.throws(() => assertTierId('BadUpper'), (e: unknown) => e instanceof HelmxError && e.code === 'validation_error')
@@ -141,7 +141,7 @@ test('validation: rejects malformed IDs, recursive tier targets, invalid thinkin
   assert.equal(renderModelTiersCatalogSection([{ id: 'x', model: 'faux/fast', available: false }]), undefined)
 })
 
-test('integration: default enabled, managed skill, reserved namespace, CRUD actions, templates, and before_turn catalog', { timeout: 60_000 }, async () => {
+test('integration: default enabled, managed skill, reserved namespace, CRUD actions, templates, and before_turn catalog', async () => {
   const env = sharedEnv
   const { kernel } = env.app
     // 1. Default enabled & managed skill bootstrapped
@@ -311,7 +311,7 @@ test('integration: default enabled, managed skill, reserved namespace, CRUD acti
     await kernel.plugins.setConfig(TIERS_PLUGIN_ID, { autoInjectCatalog: true })
 })
 
-test('integration: freeze-on-create, thinking precedence, symbolic inheritance, spawnAgent/fork, completeText, compaction, and inUse disable guard', { timeout: 60_000 }, async () => {
+test('integration: freeze-on-create, thinking precedence, symbolic inheritance, spawnAgent/fork, completeText, compaction, and inUse disable guard', async () => {
   const env = sharedEnv
   const { kernel } = env.app
     // Set per-model thinking default on faux/workhorse to 'low' so we prove tier.thinkingLevel ('medium') outranks it,
@@ -530,7 +530,7 @@ test('integration: freeze-on-create, thinking precedence, symbolic inheritance, 
     await kernel.plugins.enable(TIERS_PLUGIN_ID)
 })
 
-test('integration: two-phase cold restart with defaultModel/compactionModel/Profile.model targeting tier/* recovers cleanly (live #1, tombstoned #1, and force-disabled builtin:tiers)', { timeout: 60_000 }, async () => {
+test('integration: two-phase cold restart with defaultModel/compactionModel/Profile.model targeting tier/* recovers cleanly (live #1, tombstoned #1, and force-disabled builtin:tiers)', async () => {
   const dataDir = await makeTempDir('helmx-tiers-cold-boot-')
   const waitTurnSettle = async (
     kernel: KernelRuntime,
@@ -657,7 +657,7 @@ test('integration: two-phase cold restart with defaultModel/compactionModel/Prof
   }
 })
 
-test('integration: KernelRuntime.start() aligns initial & recovered tier conversations even when a custom tier plugin mounts in prepare() without notifyChanged()', { timeout: 60_000 }, async () => {
+test('integration: KernelRuntime.start() aligns initial & recovered tier conversations even when a custom tier plugin mounts in prepare() without notifyChanged()', async () => {
   const dataDir = await makeTempDir('helmx-tiers-custom-prepare-')
   const faux = makeMultiModelFaux()
   let kernel: KernelRuntime | undefined
@@ -700,7 +700,7 @@ test('integration: KernelRuntime.start() aligns initial & recovered tier convers
   }
 })
 
-test('plugin factory sanity: metadata and icons contain no emoji', { timeout: 60_000 }, () => {
+test('plugin factory sanity: metadata and icons contain no emoji', () => {
   const def = createTiersPlugin()
   assert.equal(def.id, TIERS_PLUGIN_ID)
   assert.equal(def.icon, 'layers')
@@ -709,7 +709,7 @@ test('plugin factory sanity: metadata and icons contain no emoji', { timeout: 60
   assert.ok(catalogCheck && profilesCheck)
 })
 
-test('performance: tiers write actions reuse a single ModelCatalog fetch per set/replace/remove', { timeout: 60_000 }, async () => {
+test('performance: tiers write actions reuse a single ModelCatalog fetch per set/replace/remove', async () => {
   const env = sharedEnv
   const { kernel } = env.app
   let listModelsCalls = 0
@@ -744,7 +744,7 @@ test('performance: tiers write actions reuse a single ModelCatalog fetch per set
   }
 })
 
-test('performance: tiers readState caches sanitized TiersStateDoc across getTiers/before_turn and invalidates on mutation', { timeout: 60_000 }, async () => {
+test('performance: tiers readState caches sanitized TiersStateDoc across getTiers/before_turn and invalidates on mutation', async () => {
   const { PluginHost } = await import('@helmx/kernel')
   const { createPluginHostBackendFixture } = await import('@helmx/kernel/testing')
   const docs = new MemoryDocStore()
@@ -814,7 +814,7 @@ test('performance: tiers readState caches sanitized TiersStateDoc across getTier
   }
 })
 
-test('purification: tiers rejects unsupported fields and client bundle exposes only TiersManagerScreen & TiersSettingsPanel', { timeout: 60_000 }, async () => {
+test('purification: tiers rejects unsupported fields and client bundle exposes only TiersManagerScreen & TiersSettingsPanel', async () => {
   assert.throws(
     () => normalizeTierSpec({ model: 'faux/flagship', extraField: 'unsupported' }),
     (e: unknown) => e instanceof HelmxError && e.code === 'validation_error',
@@ -832,5 +832,4 @@ test('purification: tiers rejects unsupported fields and client bundle exposes o
   assert.match(indexMod.code, /TiersManagerScreen/)
   assert.match(indexMod.code, /TiersSettingsPanel/)
 })
-
 

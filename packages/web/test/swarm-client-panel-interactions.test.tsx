@@ -4,7 +4,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { after, before, describe, test } from 'node:test'
+import { afterAll, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { ensureHappyDom, flushMacrotask } from './helpers/dom-harness.js'
@@ -24,15 +24,15 @@ const e = React.createElement
 let h: SwarmDomHarness
 
 describe('swarm-client-panel-interactions', () => {
-  before(async () => {
+  beforeAll(async () => {
     h = await createSwarmDomHarness()
-  }, { timeout: 60_000 })
+  })
 
-  after(() => {
+  afterAll(() => {
     h?.dispose()
-  }, { timeout: 60_000 })
+  })
 
-  test('SwarmWorkbenchPanel：实时 board-view 编排卡（成员行开抽屉、自然 kind、worktree 事实），Worker 会话同视图', { timeout: 60_000 }, async () => {
+  test('SwarmWorkbenchPanel：实时 board-view 编排卡（成员行开抽屉、自然 kind、worktree 事实），Worker 会话同视图', async () => {
     h.setStubState({
       docs: { index: coordinatorIndexFixture(), 'board-badges': { byConversation: {} } },
       sessionDocs: { 'builtin:swarm/board-view/50': boardViewFixture() },
@@ -102,7 +102,7 @@ describe('swarm-client-panel-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmWorkbenchPanel：看板帖子正文按 Markdown 渲染，长帖折叠预览切片同样渲染且展开显示全文', { timeout: 60_000 }, async () => {
+  test('SwarmWorkbenchPanel：看板帖子正文按 Markdown 渲染，长帖折叠预览切片同样渲染且展开显示全文', async () => {
     const board = boardViewFixture()
     const posts = board.posts as Array<{ body: string }>
     posts[0]!.body = 'Implement **token refresh** in `src/auth.ts`.'
@@ -157,7 +157,7 @@ describe('swarm-client-panel-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmWorkbenchPanel：无实时投影时显式 board_status 回退（含错误重试与完整记录 board_read），空态只读引导', { timeout: 60_000 }, async () => {
+  test('SwarmWorkbenchPanel：无实时投影时显式 board_status 回退（含错误重试与完整记录 board_read），空态只读引导', async () => {
     const closedIndex = coordinatorIndexFixture()
     ;((closedIndex.groups as Array<{ status: string }>)[0]!).status = 'closed'
     const closedBoard = boardViewFixture()
@@ -244,7 +244,7 @@ describe('swarm-client-panel-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmWorkbenchPanel & SwarmPostPeekPopover：帖子头对偏离默认 wake 展示轻标签，默认 wake 不显示多余标签', { timeout: 60_000 }, async () => {
+  test('SwarmWorkbenchPanel & SwarmPostPeekPopover：帖子头对偏离默认 wake 展示轻标签，默认 wake 不显示多余标签', async () => {
     const wakeBoard = boardViewFixture({
       group: {
         id: 'grp-live',
@@ -349,7 +349,7 @@ describe('swarm-client-panel-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmWorkbenchPanel & SwarmToolView：中文态势本地化、成员短模型徽章、可点击 #seq 引用与主控结单弹窗（卡头零误触中止）', { timeout: 60_000 }, async () => {
+  test('SwarmWorkbenchPanel & SwarmToolView：中文态势本地化、成员短模型徽章、可点击 #seq 引用与主控结单弹窗（卡头零误触中止）', async () => {
     const tvSpy = h.makeSpyCtx({ conversationId: 50, locale: 'zh-CN' })
     const swMount = await h.mount(
       tvSpy,
@@ -498,7 +498,7 @@ describe('swarm-client-panel-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmWorkbenchPanel：正文内联 #seq 速览、浮卡内多层引用前进/后退、早期截断帖按需 board_read 与缺帖如实提示', { timeout: 60_000 }, async () => {
+  test('SwarmWorkbenchPanel：正文内联 #seq 速览、浮卡内多层引用前进/后退、早期截断帖按需 board_read 与缺帖如实提示', async () => {
     const longEarlyBody = Array.from({ length: 12 }, (_, i) => `Early constraint line ${i + 1}`).join('\n')
     const truncatedBoard = boardViewFixture({
       group: {
@@ -750,7 +750,7 @@ describe('swarm-client-panel-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmActiveTray & SwarmWorkbenchPanel 时间观测 DOM 渲染：共享时钟、阻塞 warn、首轮去重、多轮累计、黑板偏移与结单冻结', { timeout: 60_000 }, async () => {
+  test('SwarmActiveTray & SwarmWorkbenchPanel 时间观测 DOM 渲染：共享时钟、阻塞 warn、首轮去重、多轮累计、黑板偏移与结单冻结', async () => {
     const T0 = 1_700_000_000_000
     const NOW = T0 + 185_000
 
@@ -1032,7 +1032,7 @@ describe('swarm-client-panel-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmWorkbenchPanel：接收 openWorkbench params.postSeq 时自动高亮对应黑板帖并在超出折叠尾窗时展开历史', { timeout: 60_000 }, async () => {
+  test('SwarmWorkbenchPanel：接收 openWorkbench params.postSeq 时自动高亮对应黑板帖并在超出折叠尾窗时展开历史', async () => {
     const eightPosts = Array.from({ length: 8 }, (_, idx) => ({
       seq: idx + 1,
       groupId: 'grp-live',
@@ -1084,7 +1084,7 @@ describe('swarm-client-panel-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmWorkbenchPanel：close_group 返回 uncleanedWorktrees 时关闭弹窗并触发 warning 通知', { timeout: 60_000 }, async () => {
+  test('SwarmWorkbenchPanel：close_group 返回 uncleanedWorktrees 时关闭弹窗并触发 warning 通知', async () => {
     const board = boardViewFixture({
       group: {
         id: 'grp-live',
@@ -1168,7 +1168,7 @@ describe('swarm-client-panel-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmWorkbenchPanel 与 SwarmPostPeekPopover 向 MarkdownView 传入发帖者 conversationId（worker 传成员会话、coordinator 传主控会话）并保留 #seq 预览', { timeout: 60_000 }, async () => {
+  test('SwarmWorkbenchPanel 与 SwarmPostPeekPopover 向 MarkdownView 传入发帖者 conversationId（worker 传成员会话、coordinator 传主控会话）并保留 #seq 预览', async () => {
     const board = boardViewFixture()
     const posts = board.posts as Array<Record<string, unknown>>
     posts[0]!['body'] = 'Coordinator brief referencing #2 and [file](/repo/README.md).'
@@ -1203,7 +1203,7 @@ describe('swarm-client-panel-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmWorkbenchPanel：成员缺省 board.model 时回退 conversation.model，空白模型不渲染空徽章', { timeout: 60_000 }, async () => {
+  test('SwarmWorkbenchPanel：成员缺省 board.model 时回退 conversation.model，空白模型不渲染空徽章', async () => {
     const base = boardViewFixture()
     const members = (base.members as Array<Record<string, unknown>>).map((m) => {
       const next = { ...m }
@@ -1242,7 +1242,7 @@ describe('swarm-client-panel-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmWorkbenchPanel：主控多组切换、同名时间消歧、闭组切组清旧态与历史组 board_read/peek 不串组', { timeout: 60_000 }, async () => {
+  test('SwarmWorkbenchPanel：主控多组切换、同名时间消歧、闭组切组清旧态与历史组 board_read/peek 不串组', async () => {
     const T0 = 1_700_000_000_000
     const liveBoard = boardViewFixture({
       group: {
@@ -1463,7 +1463,7 @@ describe('swarm-client-panel-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmWorkbenchPanel：消费 params.groupId 跨组延迟聚焦 postSeq、无 postSeq 切组、手动切组取消待聚焦与 404 可切回恢复', { timeout: 60_000 }, async () => {
+  test('SwarmWorkbenchPanel：消费 params.groupId 跨组延迟聚焦 postSeq、无 postSeq 切组、手动切组取消待聚焦与 404 可切回恢复', async () => {
     const liveBoard = boardViewFixture({
       group: {
         id: 'grp-live',
@@ -1626,7 +1626,7 @@ describe('swarm-client-panel-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmWorkbenchPanel：全局结单组达 50 上限时按需调 list_groups 补全被挤出历史组，归档 Worker 不触发 list_groups', { timeout: 60_000 }, async () => {
+  test('SwarmWorkbenchPanel：全局结单组达 50 上限时按需调 list_groups 补全被挤出历史组，归档 Worker 不触发 list_groups', async () => {
     const fiftyClosed = Array.from({ length: 50 }, (_, idx) => ({
       id: `grp-other-${idx + 1}`,
       title: `Other ${idx + 1}`,

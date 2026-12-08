@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import {
   assertSchemaCompilable,
@@ -92,16 +92,16 @@ async function invokeRunActionTool(
 
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-core-actions-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
-describe('Core actions (core:*) parity, discovery, and security invariants', { timeout: 60_000 }, () => {
-  it('registers all 7 core domains cleanly, excludes core:* from /api/plugins, and enforces discovery/CLI hiding invariants', { timeout: 60_000 }, async () => {
+describe('Core actions (core:*) parity, discovery, and security invariants', () => {
+  it('registers all 7 core domains cleanly, excludes core:* from /api/plugins, and enforces discovery/CLI hiding invariants', async () => {
     const kernel = await openRuntime(join(root, 'catalog'))
     try {
       // GET /api/plugins & PluginHost.list() must NEVER include `core:*`.
@@ -296,7 +296,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('core:conversations end-to-end lifecycle + FTS maxPerConversation (1..20) via HTTP and run_action', { timeout: 60_000 }, async () => {
+  it('core:conversations end-to-end lifecycle + FTS maxPerConversation (1..20) via HTTP and run_action', async () => {
     const kernel = await openRuntime(join(root, 'conversations'))
     try {
       // Create a second conversation via core:conversations.create
@@ -534,7 +534,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('core:conversations.search -> core:conversations.entry resolves queued inbox and rewind resend via integer entryId', { timeout: 60_000 }, async () => {
+  it('core:conversations.search -> core:conversations.entry resolves queued inbox and rewind resend via integer entryId', async () => {
     const kernel = await openRuntime(join(root, 'conv-search-entry-e2e'))
     try {
       const conv = await kernel.conversations.createConversation({ title: 'Search Entry E2E' })
@@ -613,7 +613,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('allows helmx sessions to mutate human targets while enforcing self-mutation guard (409) and honest origin="agent" on core:conversations', { timeout: 60_000 }, async () => {
+  it('allows helmx sessions to mutate human targets while enforcing self-mutation guard (409) and honest origin="agent" on core:conversations', async () => {
     const kernel = await openRuntime(join(root, 'conv-security'))
     try {
       const humanTarget = await kernel.conversations.createConversation({
@@ -791,7 +791,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('core:profiles, core:models, core:nodes, core:plugins, core:asks, and core:skills end-to-end + secret/scope enforcement', { timeout: 60_000 }, async () => {
+  it('core:profiles, core:models, core:nodes, core:plugins, core:asks, and core:skills end-to-end + secret/scope enforcement', async () => {
     const dir = join(root, 'all-domains')
     const kernel = await openRuntime(dir)
     try {
@@ -1175,7 +1175,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('enforces optional expectedStateSeq CAS on core:conversations.send/abort and closes mid-await state_seq TOCTOU races', { timeout: 60_000 }, async () => {
+  it('enforces optional expectedStateSeq CAS on core:conversations.send/abort and closes mid-await state_seq TOCTOU races', async () => {
     const kernel = await openRuntime(join(root, 'conv-guarded-cas'))
     try {
       const helmxCaller = await kernel.conversations.createConversation({
@@ -1339,7 +1339,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('honors create defaults, fork source ownership inheritance, explicit ownedBy overrides, and forkedFrom lineage across all callers', { timeout: 60_000 }, async () => {
+  it('honors create defaults, fork source ownership inheritance, explicit ownedBy overrides, and forkedFrom lineage across all callers', async () => {
     const kernel = await openRuntime(join(root, 'conv-create-fork-ownership'))
     try {
       const helmxCaller = await kernel.conversations.createConversation({
@@ -1464,7 +1464,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('closes mid-await expectedStateSeq CAS races across all core:conversations mutations', { timeout: 60_000 }, async () => {
+  it('closes mid-await expectedStateSeq CAS races across all core:conversations mutations', async () => {
     const dir = join(root, 'conv-guarded-races')
     const kernel = await openRuntime(dir)
     const harness = (kernel as unknown as {
@@ -1709,7 +1709,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('core:conversations mutations without expectedStateSeq forward an absent commit guard and succeed like unguarded calls', { timeout: 60_000 }, async () => {
+  it('core:conversations mutations without expectedStateSeq forward an absent commit guard and succeed like unguarded calls', async () => {
     // `core-actions/conversation.ts` forwards `{ assertBeforeCommit: undefined }` unconditionally instead of forking
     // each handler on whether a CAS watermark was asserted, so ConversationService must keep treating an explicit
     // `undefined` guard exactly like an omitted argument (same contract `runtime-host-backend` relies on).
@@ -1742,7 +1742,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('single-source domain parity between HTTP routes, core:* actions, and kernel services', { timeout: 60_000 }, async () => {
+  it('single-source domain parity between HTTP routes, core:* actions, and kernel services', async () => {
     const dir = join(root, 'domain-single-source-parity')
     const kernel = await openRuntime(dir)
     try {
@@ -1963,7 +1963,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('core:conversations mutations keep their shared target request schema, registration order, CLI mapping, prompt hiding and output schemas', { timeout: 60_000 }, async () => {
+  it('core:conversations mutations keep their shared target request schema, registration order, CLI mapping, prompt hiding and output schemas', async () => {
     const kernel = await openRuntime(join(root, 'mutation-manifests'))
     try {
       const manifests = kernel.plugins.listActions().filter((m) => m.pluginId === 'core:conversations')
@@ -2097,7 +2097,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('core:plugins & core:skills preserve exact registration order, exclude install/update/remove, and expose doctor target', { timeout: 60_000 }, async () => {
+  it('core:plugins & core:skills preserve exact registration order, exclude install/update/remove, and expose doctor target', async () => {
     const kernel = await openRuntime(join(root, 'plugins-skills-manifests'))
     try {
       const pluginActions = kernel.plugins.listActions().filter((m) => m.pluginId === 'core:plugins')
@@ -2129,7 +2129,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('conversations.runtime_model & conversations.bulk_delete enforce parity, self-delete, ask_pending, and CAS invariants', { timeout: 60_000 }, async () => {
+  it('conversations.runtime_model & conversations.bulk_delete enforce parity, self-delete, ask_pending, and CAS invariants', async () => {
     const kernel = await openRuntime(join(root, 'runtime-model-and-bulk-delete'))
     try {
       const humanTarget = await kernel.conversations.createConversation({ title: 'human-target', ownedBy: 'human' })
@@ -2284,7 +2284,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('skills.save & skills.delete work across all sessions and process tokens while preserving managed/external protections', { timeout: 60_000 }, async () => {
+  it('skills.save & skills.delete work across all sessions and process tokens while preserving managed/external protections', async () => {
     const kernel = await openRuntime(join(root, 'skills-crud-governance'))
     try {
       const childConv = await kernel.conversations.createConversation({

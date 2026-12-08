@@ -17,7 +17,7 @@
  *
  * runner: tsx --test；每项显式 timeout: 60_000。
  */
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -117,7 +117,7 @@ async function makeWfEnv(): Promise<WfEnv> {
 // 1. agent(schema,gate) 真链路 + resume 前缀命中不重跑副作用
 // ---------------------------------------------------------------------------
 
-test('工作流1: agent schema/gate 真链路——原生 spawn + StructuredOutput 自愈 + gate shell 只跑一次 + resume 前缀命中不重跑', { timeout: 60_000 }, async () => {
+test('工作流1: agent schema/gate 真链路——原生 spawn + StructuredOutput 自愈 + gate shell 只跑一次 + resume 前缀命中不重跑', async () => {
   const env = await makeWfEnv()
   try {
     // gate 在子代理 cwd（= 会话 cwd = dataDir）真实执行：用相对路径写计数哨兵，既证明执行目录又避免把
@@ -178,7 +178,7 @@ test('工作流1: agent schema/gate 真链路——原生 spawn + StructuredOutp
 // 2. workflow action() -> ctx.action 共享校验器；resume 不重复 handler
 // ---------------------------------------------------------------------------
 
-test('工作流2: action() 经 PluginHost 动作总线共享 Schema 校验——合法执行/非法显式失败/重放不重复 handler', { timeout: 60_000 }, async () => {
+test('工作流2: action() 经 PluginHost 动作总线共享 Schema 校验——合法执行/非法显式失败/重放不重复 handler', async () => {
   const env = await makeWfEnv()
   try {
     const script =
@@ -243,7 +243,7 @@ test('工作流2: action() 经 PluginHost 动作总线共享 Schema 校验——
 // 3. turn_settled 三态 + origins 精确断言（真实钩子载荷，非模糊 idle/error）
 // ---------------------------------------------------------------------------
 
-test('工作流3: turn_settled 钩子收集 completed/failed/aborted 三态各一次，inputs origin 精确记录', { timeout: 60_000 }, async () => {
+test('工作流3: turn_settled 钩子收集 completed/failed/aborted 三态各一次，inputs origin 精确记录', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-wf-e2e-'))
   const faux = makeFauxProvider()
   const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider] })
@@ -352,7 +352,7 @@ test('工作流3: turn_settled 钩子收集 completed/failed/aborted 三态各�
 // 4. SubagentWorkflow 模型工具 -> kernel.runWorkflow 真实挂接（HTTP 触发全链路）
 // ---------------------------------------------------------------------------
 
-test('工作流4: HTTP workflows run/inspect/abort 与 SubagentWorkflow 工具共享同一真实引擎', { timeout: 60_000 }, async () => {
+test('工作流4: HTTP workflows run/inspect/abort 与 SubagentWorkflow 工具共享同一真实引擎', async () => {
   const env = await makeWfEnv()
   let hub: Awaited<ReturnType<typeof startHub>> | undefined
   try {

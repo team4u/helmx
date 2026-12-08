@@ -8,7 +8,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -39,7 +39,7 @@ function storeWithScreens(plugins: HelmxStoreValue['plugins'], ui: UiContributio
   })
 }
 
-test('usePlugins：plugins 返回 store.plugins 同一引用（实时数据源非拷贝）', { timeout: 60_000 }, () => {
+test('usePlugins：plugins 返回 store.plugins 同一引用（实时数据源非拷贝）', () => {
   const plugins = [{ id: 'todo-app', name: '待办应用', enabled: true, hooks: [], actions: [], tools: [] }]
   const store = storeWithScreens(plugins, [])
   let captured: ReturnType<typeof usePlugins> | undefined
@@ -51,7 +51,7 @@ test('usePlugins：plugins 返回 store.plugins 同一引用（实时数据源�
   assert.equal(captured!.plugins, plugins, '必须返回 store.plugins 的同一引用')
 })
 
-test('usePlugins：screens 返回 groupedUi.screens 同一引用（含 pluginId 限定）', { timeout: 60_000 }, () => {
+test('usePlugins：screens 返回 groupedUi.screens 同一引用（含 pluginId 限定）', () => {
   const ui: UiContributionLike[] = [
     {
       pluginId: 'todo-app',
@@ -84,7 +84,7 @@ test('usePlugins：screens 返回 groupedUi.screens 同一引用（含 pluginId 
   )
 })
 
-test('usePlugins：无 PluginClientContext（全屏视图无会话槽位）时同样可用', { timeout: 60_000 }, () => {
+test('usePlugins：无 PluginClientContext（全屏视图无会话槽位）时同样可用', () => {
   const store = storeWithScreens(
     [{ id: 'a', name: 'A', enabled: true, hooks: [], actions: [], tools: [] }],
     [],
@@ -99,7 +99,7 @@ test('usePlugins：无 PluginClientContext（全屏视图无会话槽位）时�
   assert.match(html, /1/)
 })
 
-test('usePlugins：store 快照更新后响应式返回新值（无缓存旧引用）', { timeout: 60_000 }, () => {
+test('usePlugins：store 快照更新后响应式返回新值（无缓存旧引用）', () => {
   const firstPlugins = [{ id: 'a', name: 'A', enabled: true, hooks: [], actions: [], tools: [] }]
   const secondPlugins = [...firstPlugins, { id: 'b', name: 'B', enabled: true, hooks: [], actions: [], tools: [] }]
   let store = storeWithScreens(firstPlugins, [])
@@ -124,7 +124,7 @@ test('usePlugins：store 快照更新后响应式返回新值（无缓存旧引�
   act(() => root?.unmount())
 })
 
-test('usePlugins 已加入 @helmx/plugin-client 共享 SDK 与 protocol 导出锁定清单', { timeout: 60_000 }, async () => {
+test('usePlugins 已加入 @helmx/plugin-client 共享 SDK 与 protocol 导出锁定清单', async () => {
   assert.ok(
     (PLUGIN_CLIENT_SHARED_EXPORTS as readonly string[]).includes('usePlugins'),
     'PLUGIN_CLIENT_SHARED_EXPORTS 必须包含 usePlugins',
@@ -137,7 +137,7 @@ test('usePlugins 已加入 @helmx/plugin-client 共享 SDK 与 protocol 导出�
   assert.equal(typeof HelmxPluginClient.usePluginConfig, 'function', '共享 SDK 必须真实导出 usePluginConfig 函数')
 })
 
-test('usePluginConfig：在 PluginClientContext + HostStoreProviders 下实时读取 publicConfig 且不泄漏 secret', { timeout: 60_000 }, () => {
+test('usePluginConfig：在 PluginClientContext + HostStoreProviders 下实时读取 publicConfig 且不泄漏 secret', () => {
   const plugins = [
     {
       id: 'speed-test',

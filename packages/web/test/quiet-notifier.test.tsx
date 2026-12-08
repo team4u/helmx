@@ -16,7 +16,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -204,7 +204,7 @@ function shrinkTimings(settleMs: number, blockedSettleMs = settleMs): () => void
   }
 }
 
-test('主回合忙碌 → 完成：防抖满窗投递一次（tag=helmx-conv-5），点击聚焦并跳转根会话', { timeout: 60_000 }, async () => {
+test('主回合忙碌 → 完成：防抖满窗投递一次（tag=helmx-conv-5），点击聚焦并跳转根会话', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(5, 3)
@@ -237,7 +237,7 @@ test('主回合忙碌 → 完成：防抖满窗投递一次（tag=helmx-conv-5�
   }
 })
 
-test('多根树并行隔离：树 A 仍在 working / 后台跑，树 B 结束后按时独立通知且 tag 互不覆盖', { timeout: 60_000 }, async () => {
+test('多根树并行隔离：树 A 仍在 working / 后台跑，树 B 结束后按时独立通知且 tag 互不覆盖', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(5, 3)
@@ -300,7 +300,7 @@ test('多根树并行隔离：树 A 仍在 working / 后台跑，树 B 结束后
   }
 })
 
-test('后台在途结束（父会话全程 idle，accent 角标归零）同样投递', { timeout: 60_000 }, async () => {
+test('后台在途结束（父会话全程 idle，accent 角标归零）同样投递', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(5, 3)
@@ -326,7 +326,7 @@ test('后台在途结束（父会话全程 idle，accent 角标归零）同样�
   }
 })
 
-test('防抖窗口内同树活动恢复即取消；再次安静重新计窗投递', { timeout: 60_000 }, async () => {
+test('防抖窗口内同树活动恢复即取消；再次安静重新计窗投递', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(15, 8)
@@ -351,7 +351,7 @@ test('防抖窗口内同树活动恢复即取消；再次安静重新计窗投�
   }
 })
 
-test('同树多阶段收尾：子代理唤醒父会话取消防抖并保留早期失败参与者，最终报「已结束 · 有失败」', { timeout: 60_000 }, async () => {
+test('同树多阶段收尾：子代理唤醒父会话取消防抖并保留早期失败参与者，最终报「已结束 · 有失败」', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(15, 8)
@@ -400,7 +400,7 @@ test('同树多阶段收尾：子代理唤醒父会话取消防抖并保留早�
   }
 })
 
-test('派生子会话归并：子会话活动不污染正文、不抢跳转，通知只列根会话', { timeout: 60_000 }, async () => {
+test('派生子会话归并：子会话活动不污染正文、不抢跳转，通知只列根会话', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(5, 3)
@@ -436,7 +436,7 @@ test('派生子会话归并：子会话活动不污染正文、不抢跳转，�
   }
 })
 
-test('新进入 blocked：经 blockedSettleMs 投递「等待你的处理」（tag=helmx-conv-3）并跳转该会话', { timeout: 60_000 }, async () => {
+test('新进入 blocked：经 blockedSettleMs 投递「等待你的处理」（tag=helmx-conv-3）并跳转该会话', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(40, 5)
@@ -464,7 +464,7 @@ test('新进入 blocked：经 blockedSettleMs 投递「等待你的处理」（t
   }
 })
 
-test('同树仍有并行后台任务且 badge doc 未知时，子会话 blocked 仍经 blockedSettleMs 立即弹出「等待你的处理」', { timeout: 60_000 }, async () => {
+test('同树仍有并行后台任务且 badge doc 未知时，子会话 blocked 仍经 blockedSettleMs 立即弹出「等待你的处理」', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(50, 5)
@@ -500,7 +500,7 @@ test('同树仍有并行后台任务且 badge doc 未知时，子会话 blocked 
   }
 })
 
-test('同树完成防抖窗口内新出现 blocked：取消完成计时改发「等待你的处理」；跨树互相独立', { timeout: 60_000 }, async () => {
+test('同树完成防抖窗口内新出现 blocked：取消完成计时改发「等待你的处理」；跨树互相独立', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(20, 6)
@@ -549,7 +549,7 @@ test('同树完成防抖窗口内新出现 blocked：取消完成计时改发「
   }
 })
 
-test('blocked 水位防重与推进：同水位不重复；推进再提醒；前台已处理切后台不滞后补弹', { timeout: 60_000 }, async () => {
+test('blocked 水位防重与推进：同水位不重复；推进再提醒；前台已处理切后台不滞后补弹', async () => {
   const focus = setPageFocus(true)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(20, 6)
@@ -598,7 +598,7 @@ test('blocked 水位防重与推进：同水位不重复；推进再提醒；前
   }
 })
 
-test('blocked 基线与短时撤销：打开页面/重新开启时已 blocked 不误报；短于防抖撤销不误报', { timeout: 60_000 }, async () => {
+test('blocked 基线与短时撤销：打开页面/重新开启时已 blocked 不误报；短于防抖撤销不误报', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(20, 8)
@@ -650,7 +650,7 @@ test('blocked 基线与短时撤销：打开页面/重新开启时已 blocked �
   }
 })
 
-test('blocked 结算后清空完成累计：直接取消不误报完成；人类回答再 working → done 正常发完成通知', { timeout: 60_000 }, async () => {
+test('blocked 结算后清空完成累计：直接取消不误报完成；人类回答再 working → done 正常发完成通知', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(10, 5)
@@ -697,7 +697,7 @@ test('blocked 结算后清空完成累计：直接取消不误报完成；人类
   }
 })
 
-test('badge doc 未加载时保持未知：不弹假「已完成」；ensure 加载后在途 accent 阻止完成通知，归零后才结算', { timeout: 60_000 }, async () => {
+test('badge doc 未加载时保持未知：不弹假「已完成」；ensure 加载后在途 accent 阻止完成通知，归零后才结算', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(6, 5)
@@ -730,7 +730,7 @@ test('badge doc 未加载时保持未知：不弹假「已完成」；ensure 加
   }
 })
 
-test('SSE 断流时完成防抖到期不按陈旧状态投递；重连后按最新事实结算一次', { timeout: 60_000 }, async () => {
+test('SSE 断流时完成防抖到期不按陈旧状态投递；重连后按最新事实结算一次', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(10, 6)
@@ -756,7 +756,7 @@ test('SSE 断流时完成防抖到期不按陈旧状态投递；重连后按最�
   }
 })
 
-test('blocked 断流挂起：到期时断流不投递，重连仍 blocked 补发一次，重连已解决则不误报等待', { timeout: 60_000 }, async () => {
+test('blocked 断流挂起：到期时断流不投递，重连仍 blocked 补发一次，重连已解决则不误报等待', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(15, 8)
@@ -823,7 +823,7 @@ test('blocked 断流挂起：到期时断流不投递，重连仍 blocked 补发
   }
 })
 
-test('断流挂起期间同树活动恢复：丢弃待结算、周期继续，下次停机完整结算', { timeout: 60_000 }, async () => {
+test('断流挂起期间同树活动恢复：丢弃待结算、周期继续，下次停机完整结算', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(12, 6)
@@ -875,7 +875,7 @@ test('断流挂起期间同树活动恢复：丢弃待结算、周期继续，�
   }
 })
 
-test('页面聚焦（用户正看着页面）不投递', { timeout: 60_000 }, async () => {
+test('页面聚焦（用户正看着页面）不投递', async () => {
   const focus = setPageFocus(true)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(6, 5)
@@ -892,7 +892,7 @@ test('页面聚焦（用户正看着页面）不投递', { timeout: 60_000 }, as
   }
 })
 
-test('偏好关闭、打开页面即安静、偏好中途关闭放弃周期：均不投递', { timeout: 60_000 }, async () => {
+test('偏好关闭、打开页面即安静、偏好中途关闭放弃周期：均不投递', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(6, 5)
@@ -922,7 +922,7 @@ test('偏好关闭、打开页面即安静、偏好中途关闭放弃周期：�
   }
 })
 
-test('卸载清理：防抖窗口内卸载不投递', { timeout: 60_000 }, async () => {
+test('卸载清理：防抖窗口内卸载不投递', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(10, 6)
@@ -939,7 +939,7 @@ test('卸载清理：防抖窗口内卸载不投递', { timeout: 60_000 }, async
   }
 })
 
-test('插件热重载清空已加载 badge doc 时重新保持未知，直到新 doc 到达再结算', { timeout: 60_000 }, async () => {
+test('插件热重载清空已加载 badge doc 时重新保持未知，直到新 doc 到达再结算', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(6, 5)
@@ -969,7 +969,7 @@ test('插件热重载清空已加载 badge doc 时重新保持未知，直到新
   }
 })
 
-test('SW 激活时 completion 与 blocked 通知透传目标会话 url（/#/c/<id>）并可经点击消息跳转', { timeout: 60_000 }, async () => {
+test('SW 激活时 completion 与 blocked 通知透传目标会话 url（/#/c/<id>）并可经点击消息跳转', async () => {
   const focus = setPageFocus(false)
   const { restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(5, 3)
@@ -1059,7 +1059,7 @@ test('SW 激活时 completion 与 blocked 通知透传目标会话 url（/#/c/<i
 // 通知展示文案双语（en/zh-CN）：title/body 投递时刻随当前 locale
 // ---------------------------------------------------------------------------
 
-test('通知文案纯函数：composeTree* 直接走 shell.quiet.* i18n 词条，零英文二次解析', { timeout: 60_000 }, () => {
+test('通知文案纯函数：composeTree* 直接走 shell.quiet.* i18n 词条，零英文二次解析', () => {
   const okConv = conv({ id: 5, title: '修复构建失败', status: 'done' })
   const errConv = conv({ id: 1, title: '父会话', status: 'error' })
 
@@ -1101,7 +1101,7 @@ test('通知文案纯函数：composeTree* 直接走 shell.quiet.* i18n 词条�
   )
 })
 
-test('通知投递双语：zh-CN locale 下完成/失败/等待处理的 title 与 body 均随 locale', { timeout: 60_000 }, async () => {
+test('通知投递双语：zh-CN locale 下完成/失败/等待处理的 title 与 body 均随 locale', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(5, 3)
@@ -1156,7 +1156,7 @@ test('通知投递双语：zh-CN locale 下完成/失败/等待处理的 title �
   }
 })
 
-test('通知投递无陈旧闭包：活动开始后切换语言，防抖到期的投递用切换后的 locale', { timeout: 60_000 }, async () => {
+test('通知投递无陈旧闭包：活动开始后切换语言，防抖到期的投递用切换后的 locale', async () => {
   const focus = setPageFocus(false)
   const { notifications, restore } = installGrantedNotification()
   const restoreTimings = shrinkTimings(5, 3)

@@ -8,7 +8,7 @@
  * 4. 故障态判定：status === failed 或 error 标记。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { PluginSummary } from '@helmx/protocol'
 import {
   filterPlugins,
@@ -36,7 +36,7 @@ function makePlugin(overrides: Partial<PluginSummary> & { id: string }): PluginS
   }
 }
 
-test('filterPlugins: 空 query 返回全量克隆列表', { timeout: 60_000 }, () => {
+test('filterPlugins: 空 query 返回全量克隆列表', () => {
   const plugins: PluginSummary[] = [
     makePlugin({ id: 'builtin:mentions', name: '角色点名' }),
     makePlugin({ id: 'builtin:workflow', name: '工作流引擎' }),
@@ -46,7 +46,7 @@ test('filterPlugins: 空 query 返回全量克隆列表', { timeout: 60_000 }, (
   assert.notEqual(result, plugins)
 })
 
-test('filterPlugins: 按名称检索匹配且不区分大小写', { timeout: 60_000 }, () => {
+test('filterPlugins: 按名称检索匹配且不区分大小写', () => {
   const plugins: PluginSummary[] = [
     makePlugin({ id: 'builtin:mentions', name: '角色点名' }),
     makePlugin({ id: 'builtin:workflow', name: '工作流引擎' }),
@@ -61,7 +61,7 @@ test('filterPlugins: 按名称检索匹配且不区分大小写', { timeout: 60_
   assert.equal(upperResult[0]?.id, 'community:slack')
 })
 
-test('filterPlugins: 按插件 ID 模糊匹配', { timeout: 60_000 }, () => {
+test('filterPlugins: 按插件 ID 模糊匹配', () => {
   const plugins: PluginSummary[] = [
     makePlugin({ id: 'builtin:mentions', name: '角色点名' }),
     makePlugin({ id: 'builtin:workflow', name: '工作流引擎' }),
@@ -72,7 +72,7 @@ test('filterPlugins: 按插件 ID 模糊匹配', { timeout: 60_000 }, () => {
   assert.equal(result[0]?.id, 'builtin:workflow')
 })
 
-test('filterPlugins: 按暴露的 tools 列表项匹配', { timeout: 60_000 }, () => {
+test('filterPlugins: 按暴露的 tools 列表项匹配', () => {
   const plugins: PluginSummary[] = [
     makePlugin({ id: 'builtin:memory', name: '长期记忆', tools: ['update_memory'] }),
     makePlugin({ id: 'builtin:workflow', name: '工作流引擎', tools: ['subagent', 'cleanup_worktree'] }),
@@ -86,7 +86,7 @@ test('filterPlugins: 按暴露的 tools 列表项匹配', { timeout: 60_000 }, (
   assert.equal(partialResult[0]?.id, 'builtin:memory')
 })
 
-test('filterPlugins: 按暴露的 actions 列表项匹配', { timeout: 60_000 }, () => {
+test('filterPlugins: 按暴露的 actions 列表项匹配', () => {
   const plugins: PluginSummary[] = [
     makePlugin({ id: 'builtin:workflow', name: '工作流引擎', actions: ['run', 'runs', 'inspect', 'abort'] }),
     makePlugin({ id: 'builtin:herdr', name: 'Herdr 控制台', actions: ['bridge_status', 'resume'] }),
@@ -96,7 +96,7 @@ test('filterPlugins: 按暴露的 actions 列表项匹配', { timeout: 60_000 },
   assert.equal(result[0]?.id, 'builtin:workflow')
 })
 
-test('filterPlugins: 状态筛选 enabled 与 disabled', { timeout: 60_000 }, () => {
+test('filterPlugins: 状态筛选 enabled 与 disabled', () => {
   const plugins: PluginSummary[] = [
     makePlugin({ id: 'builtin:mentions', enabled: true }),
     makePlugin({ id: 'builtin:workflow', enabled: true }),
@@ -111,7 +111,7 @@ test('filterPlugins: 状态筛选 enabled 与 disabled', { timeout: 60_000 }, ()
   assert.equal(disabledOnly[0]?.id, 'builtin:herdr')
 })
 
-test('filterPlugins: 多条件组合筛选及无匹配回退', { timeout: 60_000 }, () => {
+test('filterPlugins: 多条件组合筛选及无匹配回退', () => {
   const plugins: PluginSummary[] = [
     makePlugin({ id: 'builtin:memory', name: '长期记忆', enabled: true, tools: ['update_memory'] }),
     makePlugin({ id: 'builtin:workflow', name: '工作流引擎', enabled: false, tools: ['subagent'] }),
@@ -127,7 +127,7 @@ test('filterPlugins: 多条件组合筛选及无匹配回退', { timeout: 60_000
   assert.equal(empty.length, 0)
 })
 
-test('filterPlugins: LocalizedText 地图名按当前 locale 解析后匹配（机器 ID 匹配不受 locale 影响）', { timeout: 60_000 }, () => {
+test('filterPlugins: LocalizedText 地图名按当前 locale 解析后匹配（机器 ID 匹配不受 locale 影响）', () => {
   const plugins: PluginSummary[] = [
     makePlugin({ id: 'community:glossary', name: { en: 'Glossary', 'zh-CN': '术语表' } }),
     makePlugin({ id: 'community:logger', name: 'Logger' }),
@@ -155,7 +155,7 @@ test('filterPlugins: LocalizedText 地图名按当前 locale 解析后匹配（�
   )
 })
 
-test('summarizePlugins: 空数组统计全零', { timeout: 60_000 }, () => {
+test('summarizePlugins: 空数组统计全零', () => {
   const stats = summarizePlugins([])
   assert.deepEqual(stats, {
     total: 0,
@@ -168,7 +168,7 @@ test('summarizePlugins: 空数组统计全零', { timeout: 60_000 }, () => {
   })
 })
 
-test('summarizePlugins: 正确统计总数、应用视图数、启停数、工具数与动作数', { timeout: 60_000 }, () => {
+test('summarizePlugins: 正确统计总数、应用视图数、启停数、工具数与动作数', () => {
   const plugins: PluginSummary[] = [
     makePlugin({
       id: 'builtin:mentions',
@@ -201,7 +201,7 @@ test('summarizePlugins: 正确统计总数、应用视图数、启停数、工�
   })
 })
 
-test('filterPlugins & summarizePlugins: views 筛选与 withViews 统计仅计入活跃且声明 ctx.ui.screen 的插件', { timeout: 60_000 }, () => {
+test('filterPlugins & summarizePlugins: views 筛选与 withViews 统计仅计入活跃且声明 ctx.ui.screen 的插件', () => {
   const plugins: PluginSummary[] = [
     makePlugin({ id: 'desk-app', name: 'Desk App', enabled: true }),
     makePlugin({ id: 'builtin:triggers', name: 'Triggers', enabled: true }),
@@ -237,13 +237,13 @@ test('filterPlugins & summarizePlugins: views 筛选与 withViews 统计仅计�
   assert.deepEqual(filterPlugins(plugins, { status: 'views' }, 'en'), [])
 })
 
-test('isPluginFailed: 仅 status === failed 为故障态（内核只在 failed 时附带 error）', { timeout: 60_000 }, () => {
+test('isPluginFailed: 仅 status === failed 为故障态（内核只在 failed 时附带 error）', () => {
   assert.equal(isPluginFailed(makePlugin({ id: 'a', status: 'active' })), false)
   assert.equal(isPluginFailed(makePlugin({ id: 'b', status: 'disabled' })), false)
   assert.equal(isPluginFailed(makePlugin({ id: 'c', status: 'failed' })), true)
 })
 
-test('summarizePlugins: 正确统计 failed 数量（enabled=true 但 status=failed 归入未激活）', { timeout: 60_000 }, () => {
+test('summarizePlugins: 正确统计 failed 数量（enabled=true 但 status=failed 归入未激活）', () => {
   const plugins = [
     makePlugin({ id: 'ok-1', enabled: true }),
     makePlugin({ id: 'ok-2', enabled: false }),
@@ -293,7 +293,7 @@ test('summarizePlugins: 正确统计 failed 数量（enabled=true 但 status=fai
   )
 })
 
-test('pluginStatusTabLabel: en 与 zh-CN 状态筛选标签映射', { timeout: 60_000 }, () => {
+test('pluginStatusTabLabel: en 与 zh-CN 状态筛选标签映射', () => {
   const en = createWebTranslator('en')
   const zh = createWebTranslator('zh-CN')
 
@@ -308,7 +308,7 @@ test('pluginStatusTabLabel: en 与 zh-CN 状态筛选标签映射', { timeout: 6
   assert.equal(pluginStatusTabLabel('disabled', zh), '已停用')
 })
 
-test('pluginsCenterTab: core 保留段或 coreOwner 即 Core 页签，其余（含 pluginId 选中）为插件列表', { timeout: 60_000 }, () => {
+test('pluginsCenterTab: core 保留段或 coreOwner 即 Core 页签，其余（含 pluginId 选中）为插件列表', () => {
   assert.equal(pluginsCenterTab({ kind: 'plugins' }), 'plugins')
   assert.equal(pluginsCenterTab({ kind: 'plugins', pluginId: 'builtin:workflow' }), 'plugins')
   assert.equal(pluginsCenterTab({ kind: 'plugins', tab: 'core' }), 'core')

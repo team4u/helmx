@@ -10,7 +10,7 @@
  * (packages/kernel/test/...).
  */
 import { strict as assert } from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import {
   agentTypeSyntaxError,
   assertAgentTypeSyntax,
@@ -23,7 +23,6 @@ import {
   sanitizeAgentNamespacedMeta,
 } from '../src/index.js'
 
-const timeout = { timeout: 60_000 } as const
 const ctx = { agentId: 'agent-x' }
 
 function rejects(value: unknown, reasonPart: string, code = 'execution_info_invalid'): void {
@@ -39,7 +38,7 @@ function rejects(value: unknown, reasonPart: string, code = 'execution_info_inva
 }
 
 describe('sanitizeAgentExecutionInfo.meta envelope', () => {
-  it('valid JSON-safe namespaces pass and are deep-cloned (including nested array values)', timeout, () => {
+  it('valid JSON-safe namespaces pass and are deep-cloned (including nested array values)', () => {
     const source: Record<string, unknown> = {
       nodeId: 'local',
       executionId: 'ws:p1',
@@ -62,18 +61,18 @@ describe('sanitizeAgentExecutionInfo.meta envelope', () => {
     assert.equal((info.meta?.['builtin:workflow']?.['flags'] as unknown[])[0], 1)
   })
 
-  it('unknown top-level fields rejected', timeout, () => {
+  it('unknown top-level fields rejected', () => {
     rejects({ executionId: 'e', controls: {} }, 'unknown field "controls"')
     rejects({ executionId: 'e', worktree: { path: '/w' } }, 'unknown field "worktree"')
     rejects({ conversationId: 5, workflowRunId: 'r1' }, 'unknown field "workflowRunId"')
   })
 
-  it('missing both conversationId and executionId rejected', timeout, () => {
+  it('missing both conversationId and executionId rejected', () => {
     rejects({ nodeId: 'local' }, 'at least one of conversationId or executionId')
     rejects({}, 'at least one of conversationId or executionId')
   })
 
-  it('non-object meta / non-object namespace value rejected', timeout, () => {
+  it('non-object meta / non-object namespace value rejected', () => {
     rejects({ executionId: 'e', meta: [] }, 'must be a map from namespaces to plain objects', 'meta_invalid')
     rejects({ executionId: 'e', meta: 'x' }, 'must be a map from namespaces to plain objects', 'meta_invalid')
     rejects({ executionId: 'e', meta: null }, 'must be a map from namespaces to plain objects', 'meta_invalid')
@@ -83,7 +82,7 @@ describe('sanitizeAgentExecutionInfo.meta envelope', () => {
     rejects({ executionId: 'e', meta: { '  ': {} } }, 'namespace keys must be non-empty', 'meta_invalid')
   })
 
-  it('non-JSON values rejected: function / Symbol / NaN / Infinity / class instance', timeout, () => {
+  it('non-JSON values rejected: function / Symbol / NaN / Infinity / class instance', () => {
     rejects({ executionId: 'e', meta: { p: { fn: () => 1 } } }, 'non-JSON-safe value', 'meta_invalid')
     rejects({ executionId: 'e', meta: { p: { sym: Symbol('s') } } }, 'non-JSON-safe value', 'meta_invalid')
     rejects({ executionId: 'e', meta: { p: { nan: Number.NaN } } }, 'must be finite', 'meta_invalid')
@@ -93,7 +92,7 @@ describe('sanitizeAgentExecutionInfo.meta envelope', () => {
     rejects({ executionId: 'e', meta: { p: { arr: [new Date(0)] } } }, 'must be a plain object', 'meta_invalid')
   })
 
-  it('array elements reject undefined and sparse holes (explicit undefined object keys dropped as absent)', timeout, () => {
+  it('array elements reject undefined and sparse holes (explicit undefined object keys dropped as absent)', () => {
     rejects({ executionId: 'e', meta: { p: { arr: [1, undefined] } } }, 'must not be undefined', 'meta_invalid')
     rejects({ executionId: 'e', meta: { p: { arr: [1, , 3] } } }, 'must not be undefined', 'meta_invalid')
     // Explicit undefined object keys follow JSON.stringify semantics: dropped as absent during cloning, no error.
@@ -101,7 +100,7 @@ describe('sanitizeAgentExecutionInfo.meta envelope', () => {
     assert.deepEqual(info.meta, { p: { keep: 1 } })
   })
 
-  it('circular references rejected (foreclosed by depth limit)', timeout, () => {
+  it('circular references rejected (foreclosed by depth limit)', () => {
     const cyclic: Record<string, unknown> = {}
     cyclic['self'] = cyclic
     rejects({ executionId: 'e', meta: { p: cyclic } }, 'nesting depth exceeds', 'meta_invalid')
@@ -110,7 +109,7 @@ describe('sanitizeAgentExecutionInfo.meta envelope', () => {
     rejects({ executionId: 'e', meta: { p: { arr: cyclicArray } } }, 'nesting depth exceeds', 'meta_invalid')
   })
 
-  it('depth / count / length limits', timeout, () => {
+  it('depth / count / length limits', () => {
     // Nesting 12 levels deep (limit 8) rejected.
     let deep: Record<string, unknown> = { leaf: true }
     for (let i = 0; i < 12; i += 1) deep = { nested: deep }
@@ -133,7 +132,7 @@ describe('sanitizeAgentExecutionInfo.meta envelope', () => {
     rejects({ executionId: 'e', meta: { p: { many } } }, 'total meta node limit', 'meta_invalid')
   })
 
-  it('exactly 8 levels of nesting accepted (no false positives within limits)', timeout, () => {
+  it('exactly 8 levels of nesting accepted (no false positives within limits)', () => {
     // The namespace slot's direct value is level 1: { a: { a: ... } } is 8 object levels total; leaf primitives consume no depth.
     let value: unknown = { leaf: true }
     for (let i = 0; i < 7; i += 1) value = { a: value }
@@ -141,7 +140,7 @@ describe('sanitizeAgentExecutionInfo.meta envelope', () => {
     assert.ok(info.meta?.['p'])
   })
 
-  it('existing top-level field validation preserved (nodeId/conversationId/executionId/effectiveCwd)', timeout, () => {
+  it('existing top-level field validation preserved (nodeId/conversationId/executionId/effectiveCwd)', () => {
     rejects('str', 'callback payload must be an object')
     rejects({ conversationId: 0 }, 'conversationId must be a positive integer')
     rejects({ conversationId: 1.5 }, 'conversationId must be a positive integer')
@@ -157,12 +156,12 @@ describe('sanitizeAgentExecutionInfo.meta envelope', () => {
 })
 
 describe('sanitizeAgentGateResult (gate result contract)', () => {
-  it('minimal valid payload passes without optional fields (compatible with older reporters)', timeout, () => {
+  it('minimal valid payload passes without optional fields (compatible with older reporters)', () => {
     const out = sanitizeAgentGateResult({ ok: true, output: 'done' }, ctx)
     assert.deepEqual(out, { ok: true, output: 'done' })
   })
 
-  it('full structure passes, preserving exitCode (including null) and timedOut verbatim', timeout, () => {
+  it('full structure passes, preserving exitCode (including null) and timedOut verbatim', () => {
     const failed = sanitizeAgentGateResult(
       { ok: false, output: 'oops', exitCode: 3, timedOut: false },
       ctx,
@@ -178,7 +177,7 @@ describe('sanitizeAgentGateResult (gate result contract)', () => {
     assert.equal(signalled.exitCode, -1)
   })
 
-  it('non-object / missing ok / non-string output rejected', timeout, () => {
+  it('non-object / missing ok / non-string output rejected', () => {
     for (const bad of ['str', null, [], 42, { output: 'x' }, { ok: 1, output: 'x' }, { ok: true }]) {
       assert.throws(
         () => sanitizeAgentGateResult(bad, ctx),
@@ -187,7 +186,7 @@ describe('sanitizeAgentGateResult (gate result contract)', () => {
     }
   })
 
-  it('unknown fields rejected (injection protection)', timeout, () => {
+  it('unknown fields rejected (injection protection)', () => {
     assert.throws(
       () => sanitizeAgentGateResult({ ok: true, output: 'x', signal: 'SIGKILL' }, ctx),
       (error: unknown) =>
@@ -197,7 +196,7 @@ describe('sanitizeAgentGateResult (gate result contract)', () => {
     )
   })
 
-  it('exitCode non-integer or non-null rejected; timedOut non-boolean rejected', timeout, () => {
+  it('exitCode non-integer or non-null rejected; timedOut non-boolean rejected', () => {
     for (const badExit of [1.5, '3', true, {}, Number.NaN]) {
       assert.throws(
         () => sanitizeAgentGateResult({ ok: false, output: '', exitCode: badExit as never }, ctx),
@@ -219,14 +218,14 @@ describe('sanitizeAgentGateResult (gate result contract)', () => {
 })
 
 describe('sanitizeAgentNamespacedMeta (standalone entry, same contract)', () => {
-  it('undefined returns an empty object; valid values share the boundary with sanitizeAgentExecutionInfo', timeout, () => {
+  it('undefined returns an empty object; valid values share the boundary with sanitizeAgentExecutionInfo', () => {
     const metaCtx = { ...ctx, field: 'meta' }
     assert.deepEqual(sanitizeAgentNamespacedMeta(undefined, metaCtx), {})
     const out = sanitizeAgentNamespacedMeta({ p: { a: [1, { b: null }] } }, metaCtx)
     assert.deepEqual(out, { p: { a: [1, { b: null }] } })
   })
 
-  it('rejects prototype-pollution keys, symbols, accessors (without invoking), non-enumerables, and namespace count bombs', timeout, () => {
+  it('rejects prototype-pollution keys, symbols, accessors (without invoking), non-enumerables, and namespace count bombs', () => {
     const metaCtx = { ...ctx, field: 'meta' }
     for (const protoKey of ['__proto__', 'constructor', 'prototype']) {
       const topProto = Object.defineProperty({}, protoKey, {
@@ -323,7 +322,7 @@ describe('sanitizeAgentNamespacedMeta (standalone entry, same contract)', () => 
 })
 
 describe('NODE_ID_PATTERN / NODE_ID_REGEX / isValidNodeId (authoritative compute node ID contract)', () => {
-  it('exports aligned pattern/regex constants and accepts valid node IDs including local and max length 128', timeout, () => {
+  it('exports aligned pattern/regex constants and accepts valid node IDs including local and max length 128', () => {
     assert.equal(NODE_ID_PATTERN, '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
     assert.equal(NODE_ID_REGEX.source, NODE_ID_PATTERN)
     const schemaRegex = new RegExp(NODE_ID_PATTERN)
@@ -334,7 +333,7 @@ describe('NODE_ID_PATTERN / NODE_ID_REGEX / isValidNodeId (authoritative compute
     }
   })
 
-  it('rejects empty strings, leading punctuation, invalid chars, >128 length, and non-strings', timeout, () => {
+  it('rejects empty strings, leading punctuation, invalid chars, >128 length, and non-strings', () => {
     const invalid: unknown[] = [
       '',
       ' ',
@@ -362,7 +361,7 @@ describe('NODE_ID_PATTERN / NODE_ID_REGEX / isValidNodeId (authoritative compute
 })
 
 describe('agentTypeSyntaxError / assertAgentTypeSyntax (agentType union domain contract)', () => {
-  it('accepts undefined (assert only), empty string, valid Profile IDs, and <namespace>:<kind> external runtimes', timeout, () => {
+  it('accepts undefined (assert only), empty string, valid Profile IDs, and <namespace>:<kind> external runtimes', () => {
     assert.doesNotThrow(() => assertAgentTypeSyntax(undefined))
     for (const valid of ['', 'assistant', 'a', '0', 'code-2', `p${'x'.repeat(63)}`, 'herdr:agy', 'herdr:agy@lx', 'external:agent', 'test:unclaimed']) {
       assert.equal(agentTypeSyntaxError(valid), undefined, `expected valid agentType: ${valid}`)
@@ -370,7 +369,7 @@ describe('agentTypeSyntaxError / assertAgentTypeSyntax (agentType union domain c
     }
   })
 
-  it('diagnoses tier/<id> model tier references with model-parameter guidance (never illegal profile id)', timeout, () => {
+  it('diagnoses tier/<id> model tier references with model-parameter guidance (never illegal profile id)', () => {
     for (const tierRef of ['tier/reviewer', 'tier/coder', 'tier/scout']) {
       const msg = agentTypeSyntaxError(tierRef)
       assert.ok(msg, `expected diagnostic for ${tierRef}`)
@@ -391,7 +390,7 @@ describe('agentTypeSyntaxError / assertAgentTypeSyntax (agentType union domain c
     }
   })
 
-  it('diagnoses @<profileId> mention prefix and suggests bare Profile ID', timeout, () => {
+  it('diagnoses @<profileId> mention prefix and suggests bare Profile ID', () => {
     for (const [raw, bare] of [
       ['@lx', 'lx'],
       ['@assistant', 'assistant'],
@@ -410,7 +409,7 @@ describe('agentTypeSyntaxError / assertAgentTypeSyntax (agentType union domain c
     }
   })
 
-  it('diagnoses other invalid non-empty strings (provider/model, whitespace, uppercase, malformed colon) with union contract', timeout, () => {
+  it('diagnoses other invalid non-empty strings (provider/model, whitespace, uppercase, malformed colon) with union contract', () => {
     const invalid = ['openai/gpt-5', 'tier/', ':agy', 'herdr:', 'herdr: agy', 'a b', '   ', 'UPPER', '../etc', '@UPPER', `p${'x'.repeat(64)}`]
     for (const bad of invalid) {
       const msg = agentTypeSyntaxError(bad)
@@ -430,7 +429,7 @@ describe('agentTypeSyntaxError / assertAgentTypeSyntax (agentType union domain c
     }
   })
 
-  it('rejects non-string inputs with 400 validation_error', timeout, () => {
+  it('rejects non-string inputs with 400 validation_error', () => {
     for (const bad of [null, 123, true, false, {}, ['assistant']]) {
       assert.throws(
         () => assertAgentTypeSyntax(bad),

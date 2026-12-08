@@ -16,7 +16,7 @@
  *
  * Runner: tsx --test; every test has explicit timeout: 60_000 to guard against deadlocks.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { HookPipeline } from '../src/plugins/hooks.js'
 import { HelmxError, type AgentSpawnRequest } from '@helmx/protocol'
@@ -29,7 +29,7 @@ function spawnRequest(overrides: Partial<AgentSpawnRequest> = {}): AgentSpawnReq
   }
 }
 
-test('runAround basic: plugin wraps before/after, defaultRun runs once and returns result', { timeout: 60_000 }, async () => {
+test('runAround basic: plugin wraps before/after, defaultRun runs once and returns result', async () => {
   const pipeline = new HookPipeline<'agent_spawn'>('agent_spawn')
   const order: string[] = []
   let defaultRuns = 0
@@ -52,7 +52,7 @@ test('runAround basic: plugin wraps before/after, defaultRun runs once and retur
   assert.deepEqual(order, ['before', 'after'])
 })
 
-test('runAround nested double plugins: higher priority runs outermost, defaultRun runs once, both after hooks run', { timeout: 60_000 }, async () => {
+test('runAround nested double plugins: higher priority runs outermost, defaultRun runs once, both after hooks run', async () => {
   const pipeline = new HookPipeline<'agent_spawn'>('agent_spawn')
   const order: string[] = []
   let defaultRuns = 0
@@ -81,7 +81,7 @@ test('runAround nested double plugins: higher priority runs outermost, defaultRu
   assert.deepEqual(order, ['outer-before', 'inner-before', 'inner-after', 'outer-after'])
 })
 
-test('runAround handled short-circuit (without calling next): defaultRun does not execute', { timeout: 60_000 }, async () => {
+test('runAround handled short-circuit (without calling next): defaultRun does not execute', async () => {
   const pipeline = new HookPipeline<'agent_spawn'>('agent_spawn')
   let defaultRuns = 0
   pipeline.add('test:taker', async () => ({ action: 'handled' as const, result: 'taken-over' }))
@@ -96,7 +96,7 @@ test('runAround handled short-circuit (without calling next): defaultRun does no
   assert.equal(defaultRuns, 0)
 })
 
-test('runAround duplicate next invocation explicitly rejects (invalid_hook_result) while first chain completes once', { timeout: 60_000 }, async () => {
+test('runAround duplicate next invocation explicitly rejects (invalid_hook_result) while first chain completes once', async () => {
   const pipeline = new HookPipeline<'agent_spawn'>('agent_spawn')
   let defaultRuns = 0
   let secondCallError: unknown
@@ -123,7 +123,7 @@ test('runAround duplicate next invocation explicitly rejects (invalid_hook_resul
   assert.ok((secondCallError as HelmxError).message.includes('duplicate invoke next'))
 })
 
-test('runAround returning handled after calling next explicitly rejects', { timeout: 60_000 }, async () => {
+test('runAround returning handled after calling next explicitly rejects', async () => {
   const pipeline = new HookPipeline<'agent_spawn'>('agent_spawn')
   pipeline.add('test:mixed', async (request, next) => {
     void next(request).catch(() => {})
@@ -140,7 +140,7 @@ test('runAround returning handled after calling next explicitly rejects', { time
   )
 })
 
-test('runAround unawaited next (early return after async trigger): defaultRun runs once and propagates result', { timeout: 60_000 }, async () => {
+test('runAround unawaited next (early return after async trigger): defaultRun runs once and propagates result', async () => {
   const pipeline = new HookPipeline<'agent_spawn'>('agent_spawn')
   let defaultRuns = 0
   const events: string[] = []
@@ -169,7 +169,7 @@ test('runAround unawaited next (early return after async trigger): defaultRun ru
   assert.deepEqual(events, ['handler-returning'])
 })
 
-test('runAround handler throws after triggering next: error propagates as thrown and background chain drains via join', { timeout: 60_000 }, async () => {
+test('runAround handler throws after triggering next: error propagates as thrown and background chain drains via join', async () => {
   const pipeline = new HookPipeline<'agent_spawn'>('agent_spawn')
   let defaultRuns = 0
   let defaultSettled = false
@@ -198,13 +198,13 @@ test('runAround handler throws after triggering next: error propagates as thrown
   assert.ok(defaultSettled, 'background chain should settle cleanly via join')
 })
 
-test('runAround without plugins: defaultRun runs directly', { timeout: 60_000 }, async () => {
+test('runAround without plugins: defaultRun runs directly', async () => {
   const pipeline = new HookPipeline<'agent_spawn'>('agent_spawn')
   const outcome = await pipeline.runAround(spawnRequest(), async (final) => `native:${final.prompt}`)
   assert.equal(outcome, 'native:test spawn')
 })
 
-test('runAround mixed transform and continuation: transform rewrite applies before continuation', { timeout: 60_000 }, async () => {
+test('runAround mixed transform and continuation: transform rewrite applies before continuation', async () => {
   const pipeline = new HookPipeline<'agent_spawn'>('agent_spawn')
   let defaultRuns = 0
   pipeline.add('test:transformer', async (request) => ({ action: 'transform' as const, value: { ...request, cwd: '/transformed' } }), 300)
@@ -224,7 +224,7 @@ test('runAround mixed transform and continuation: transform rewrite applies befo
   assert.equal(defaultRuns, 1)
 })
 
-test('runAround rejects late next() called after handler settles with invalid_hook_result', { timeout: 60_000 }, async () => {
+test('runAround rejects late next() called after handler settles with invalid_hook_result', async () => {
   const pipeline = new HookPipeline<'agent_spawn'>('agent_spawn')
   let capturedNext!: (req: AgentSpawnRequest) => Promise<unknown>
   pipeline.add('test:late-next', async (_request, next) => {
@@ -239,7 +239,7 @@ test('runAround rejects late next() called after handler settles with invalid_ho
   )
 })
 
-test('runAround only supports agent_spawn: other hooks explicitly reject', { timeout: 60_000 }, async () => {
+test('runAround only supports agent_spawn: other hooks explicitly reject', async () => {
   const pipeline = new HookPipeline<'input'>('input')
   await assert.rejects(
     () => pipeline.runAround({ conversationId: 1, input: { text: 't' } } as never, async () => undefined as never),

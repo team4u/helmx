@@ -3,7 +3,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import { act } from 'react'
 import { flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import { readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
@@ -31,9 +31,9 @@ describe('conversation-right-stage-nav', () => {
   afterEach(() => {
     reset()
     window.matchMedia = originalMatchMedia
-  }, { timeout: 60_000 })
+  })
 
-  test('窄屏覆盖右舞台标签组：TabStrip 打开、激活、关闭单项、[收起] 无损折叠与桌面斜体预览', { timeout: 60_000 }, async () => {
+  test('窄屏覆盖右舞台标签组：TabStrip 打开、激活、关闭单项、[收起] 无损折叠与桌面斜体预览', async () => {
     mockViewportWidth(false)
     await mount('#/c/1?right=wb/artifacts')
     assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }])
@@ -171,7 +171,7 @@ describe('conversation-right-stage-nav', () => {
     })
   })
 
-  test('浏览器后退同主屏切换激活右侧帧时保留同行背景页签', { timeout: 60_000 }, async () => {
+  test('浏览器后退同主屏切换激活右侧帧时保留同行背景页签', async () => {
     mockViewportWidth(false)
     await mount('#/c/1?right=wb/artifacts')
     assert.equal(observed?.workbenchOpen, true)
@@ -199,7 +199,7 @@ describe('conversation-right-stage-nav', () => {
     assert.equal(observed?.workbenchOpen, true)
   })
 
-  test('下层帧通过 <Activity> 保活：切换同行标签再切回，草稿输入不丢失', { timeout: 60_000 }, async () => {
+  test('下层帧通过 <Activity> 保活：切换同行标签再切回，草稿输入不丢失', async () => {
     mockViewportWidth(true)
     await mount('#/c/1?right=c/11')
     const frame11 = document.querySelector<HTMLElement>('.right-stage-frame[data-right-frame-visible="true"] .right-stage-conv-frame')
@@ -229,7 +229,7 @@ describe('conversation-right-stage-nav', () => {
     assert.equal(readComposerText(restoredEditor), '保留草稿内容', '切回同行页签时输入框草稿应经 <Activity> 完整保留')
   })
 
-  test('右舞台平级标签（c:11 与 #11 · 工作台）、草稿保活、零嵌套条与 [Move to main]', { timeout: 60_000 }, async () => {
+  test('右舞台平级标签（c:11 与 #11 · 工作台）、草稿保活、零嵌套条与 [Move to main]', async () => {
     mockViewportWidth(true)
     await mount('#/c/1?right=c/11', rightWorkbenchFixture())
 
@@ -301,7 +301,7 @@ describe('conversation-right-stage-nav', () => {
     ])
   })
 
-  test('顶层预览弹窗（文件预览）与右舞台正交：打开与关闭预览不破坏右舞台标签组', { timeout: 60_000 }, async () => {
+  test('顶层预览弹窗（文件预览）与右舞台正交：打开与关闭预览不破坏右舞台标签组', async () => {
     mockViewportWidth(false)
     await mountReal('#/c/1?right=wb/artifacts')
     window.history.replaceState(null, '', '#/c/1?right=c/11')
@@ -333,7 +333,7 @@ describe('conversation-right-stage-nav', () => {
     assert.equal(document.querySelector('.right-stage-overlay-dialog')?.getAttribute('data-right-tab-count'), '2')
   })
 
-  test('右舞台 aria-label 展示有意义的会话标题，占位标题与空白回退标准文案', { timeout: 60_000 }, async () => {
+  test('右舞台 aria-label 展示有意义的会话标题，占位标题与空白回退标准文案', async () => {
     mockViewportWidth(false)
     await mount('#/c/1?right=c/11', {
       list: [
@@ -373,7 +373,7 @@ describe('conversation-right-stage-nav', () => {
     )
   })
 
-  test('每会话独立记忆右侧标签组与折叠状态，主屏往返切换无损恢复', { timeout: 60_000 }, async () => {
+  test('每会话独立记忆右侧标签组与折叠状态，主屏往返切换无损恢复', async () => {
     mockViewportWidth(true)
     await mount('#/c/1?right=wb/artifacts')
     await act(async () => {

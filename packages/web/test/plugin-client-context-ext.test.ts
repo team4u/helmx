@@ -9,7 +9,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -58,7 +58,7 @@ function mountProbe<T>(store: HelmxExternalStore, ctxValue: ReturnType<typeof cr
   }
 }
 
-test('usePluginDoc：省略 pluginId 用 ctx 插件，显式 pluginId 跨插件订阅', { timeout: 60_000 }, () => {
+test('usePluginDoc：省略 pluginId 用 ctx 插件，显式 pluginId 跨插件订阅', () => {
   const ensured: Array<[string, string]> = []
   const store = makeTestStore({
     pluginDocs: { 'test:plugin/status': { ok: 1 }, 'other:plugin/status': { ok: 2 } },
@@ -75,7 +75,7 @@ test('usePluginDoc：省略 pluginId 用 ctx 插件，显式 pluginId 跨插件�
   p1.unmount(); p2.unmount(); p3.unmount()
 })
 
-test('usePluginSessionDoc：继承 ctx 插件与会话；显式覆写；无会话不开流', { timeout: 60_000 }, async () => {
+test('usePluginSessionDoc：继承 ctx 插件与会话；显式覆写；无会话不开流', async () => {
   resetSessionDocSubscriptions()
   const opened: SessionDocKey[] = []
   const store = makeTestStore({})
@@ -98,7 +98,7 @@ test('usePluginSessionDoc：继承 ctx 插件与会话；显式覆写；无会�
   p2.unmount()
 })
 
-test('callAction 第三参：跨插件寻址与显式会话', { timeout: 60_000 }, async () => {
+test('callAction 第三参：跨插件寻址与显式会话', async () => {
   const calls: Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number }> = []
   const store = makeTestStore({})
   spyAction(store, 'invokePluginAction', async (pluginId, actionId, input, conversationId) => {
@@ -115,14 +115,14 @@ test('callAction 第三参：跨插件寻址与显式会话', { timeout: 60_000 
   await assert.rejects(async () => ctx.callAction('ping', {}, { conversationId: -3 }), /must be a positive integer/)
 })
 
-test('submitInput：真实 conversationsApi（origin agent）；无会话显式 reject', { timeout: 60_000 }, async (t) => {
+test('submitInput：真实 conversationsApi（origin agent）；无会话显式 reject', async (t) => {
   const captured: Array<{ path: string; body: unknown }> = []
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     captured.push({ path: String(input), body: init?.body !== undefined ? JSON.parse(String(init.body)) : undefined })
     return new Response(JSON.stringify({ submissionId: 's1' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
   }) as typeof fetch
-  t.after(() => { globalThis.fetch = originalFetch })
+  t.onTestFinished(() => { globalThis.fetch = originalFetch })
 
   const store = makeTestStore()
   const ctx = createPluginClientContext(createPluginClientHostPort(store), 'test:plugin', 42)
@@ -140,7 +140,7 @@ test('submitInput：真实 conversationsApi（origin agent）；无会话显式 
   await assert.rejects(() => ctxNone.submitInput('x'), /submitInput has no target conversation/)
 })
 
-test('getPluginDoc/getPluginSessionDoc：第二参与会话路径（真实 pluginsApi fetch）', { timeout: 60_000 }, async (t) => {
+test('getPluginDoc/getPluginSessionDoc：第二参与会话路径（真实 pluginsApi fetch）', async (t) => {
   const paths: Array<{ path: string; qs: string | undefined }> = []
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -149,7 +149,7 @@ test('getPluginDoc/getPluginSessionDoc：第二参与会话路径（真实 plugi
     paths.push({ path: qAt < 0 ? raw : raw.slice(0, qAt), qs: qAt < 0 ? undefined : raw.slice(qAt + 1) })
     return new Response(JSON.stringify({ pluginId: 'p', name: 'd', conversationId: 9, value: { v: 1 } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
   }) as typeof fetch
-  t.after(() => { globalThis.fetch = originalFetch })
+  t.onTestFinished(() => { globalThis.fetch = originalFetch })
 
   // 真实 store 动作本身就绑真实 pluginsApi（fetch 拦截观察请求）
   const realStore = makeTestStore()
@@ -167,7 +167,7 @@ test('getPluginDoc/getPluginSessionDoc：第二参与会话路径（真实 plugi
   await assert.rejects(() => ctxNone.getPluginSessionDoc('runs'), /getPluginSessionDoc has no target conversation/)
 })
 
-test('composer：仅显式提供时存在于 ctx；透传同一实例', { timeout: 60_000 }, () => {
+test('composer：仅显式提供时存在于 ctx；透传同一实例', () => {
   const store = makeTestStore()
   const controller: ComposerController = {
     draft: '',
@@ -183,7 +183,7 @@ test('composer：仅显式提供时存在于 ctx；透传同一实例', { timeou
   assert.equal(without.composer, undefined, '未提供时省略键（非 undefined 赋值）')
 })
 
-test('locale/translate：宿主端口按 store locale 注入并可解析显示文案', { timeout: 60_000 }, () => {
+test('locale/translate：宿主端口按 store locale 注入并可解析显示文案', () => {
   const storeEn = makeTestStore({ locale: 'en' })
   const ctxEn = createPluginClientContext(createPluginClientHostPort(storeEn), 'test:plugin', 1)
   assert.equal(ctxEn.locale, 'en')
@@ -197,7 +197,7 @@ test('locale/translate：宿主端口按 store locale 注入并可解析显示�
   assert.equal(ctxZh.translate({ en: 'Hi', 'zh-CN': '你好' }), '你好')
 })
 
-test('usePluginDocState：真实 store 驱动 loading -> error -> retry() -> ready 全链路', { timeout: 60_000 }, async (t) => {
+test('usePluginDocState：真实 store 驱动 loading -> error -> retry() -> ready 全链路', async (t) => {
   let attempt = 0
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async () => {
@@ -213,7 +213,7 @@ test('usePluginDocState：真实 store 驱动 loading -> error -> retry() -> rea
       headers: { 'Content-Type': 'application/json' },
     })
   }) as typeof fetch
-  t.after(() => { globalThis.fetch = originalFetch })
+  t.onTestFinished(() => { globalThis.fetch = originalFetch })
 
   const store = makeTestStore({
     plugins: [{ id: 'test:plugin', name: 'Test', version: '1.0.0', enabled: true, hooks: [], actions: [], tools: [] }],
@@ -239,7 +239,7 @@ test('usePluginDocState：真实 store 驱动 loading -> error -> retry() -> rea
   }
 })
 
-test('ctx.openWorkbench(panelId, params)：自动补全短面板 ID、写入 workbenchParams 并在切页/关闭时清空', { timeout: 60_000 }, () => {
+test('ctx.openWorkbench(panelId, params)：自动补全短面板 ID、写入 workbenchParams 并在切页/关闭时清空', () => {
   const store = makeTestStore({})
   const ctx = createPluginClientContext(createPluginClientHostPort(store), 'builtin:workflow', 1)
 
@@ -268,10 +268,10 @@ test('ctx.openWorkbench(panelId, params)：自动补全短面板 ID、写入 wor
   assert.equal(store.getWorkbenchSlice().workbenchParams, null)
 })
 
-test('ctx.fetchRoute：宿主命名空间拼装、权威 Bearer 注入与覆写、二进制/流透传及路径越界拒绝', { timeout: 60_000 }, async (t) => {
+test('ctx.fetchRoute：宿主命名空间拼装、权威 Bearer 注入与覆写、二进制/流透传及路径越界拒绝', async (t) => {
   const captured: Array<{ url: string; method?: string; headers: Headers; body: BodyInit | null | undefined }> = []
   const originalFetch = globalThis.fetch
-  t.after(() => {
+  t.onTestFinished(() => {
     globalThis.fetch = originalFetch
     setStoredToken(null)
   })
@@ -376,7 +376,7 @@ test('ctx.fetchRoute：宿主命名空间拼装、权威 Bearer 注入与覆写�
   assert.equal(captured.length, beforeInvalid, 'rejected paths must never issue a fetch request')
 })
 
-test('ctx.fetchRoute：401 派发统一 helmx:unauthorized（不重复通知、保留原始响应且隔离过期/未登录态）', { timeout: 60_000 }, async (t) => {
+test('ctx.fetchRoute：401 派发统一 helmx:unauthorized（不重复通知、保留原始响应且隔离过期/未登录态）', async (t) => {
   const originalFetch = globalThis.fetch
   let unauthorizedCount = 0
   let autoLogoutOnEvent = true
@@ -392,7 +392,7 @@ test('ctx.fetchRoute：401 派发统一 helmx:unauthorized（不重复通知、�
   }
   window.addEventListener('helmx:unauthorized', onUnauthorized)
 
-  t.after(() => {
+  t.onTestFinished(() => {
     window.removeEventListener('helmx:unauthorized', onUnauthorized)
     globalThis.fetch = originalFetch
     setStoredToken(null)

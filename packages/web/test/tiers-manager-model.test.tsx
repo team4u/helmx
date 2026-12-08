@@ -11,7 +11,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, describe, test } from 'node:test'
+import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -33,8 +33,6 @@ import { flushMacrotask } from './helpers/dom-harness.js'
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 ;(globalThis as Record<string, unknown>).React = React
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 interface Scope {
   readonly params: Record<string, string>
@@ -206,7 +204,7 @@ function useDocs(): void {
 }
 
 describe('tiers-manager-model', () => {
-  before(async () => {
+  beforeAll(async () => {
     mountSharedPluginNamespaces()
     const [modelMod, listMod] = await Promise.all([
       importBuiltinClientModule('builtin:tiers', 'useTiersManagerModel.ts'),
@@ -219,9 +217,9 @@ describe('tiers-manager-model', () => {
       TiersRoster: listMod['TiersRoster'] as LoadedModules['TiersRoster'],
       TierTemplatesRoster: listMod['TierTemplatesRoster'] as LoadedModules['TierTemplatesRoster'],
     }
-  }, TIMEOUT)
+  })
 
-  test('model: loading gate, tier synthesis against the host catalog, URL-backed tab (host) and local fallback, search filtering', TIMEOUT, async () => {
+  test('model: loading gate, tier synthesis against the host catalog, URL-backed tab (host) and local fallback, search filtering', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({ docs: {}, hostModels: undefined })
     const loading = await mountModel(ctx)
@@ -283,7 +281,7 @@ describe('tiers-manager-model', () => {
     }
   })
 
-  test('model: create drawer seeds starter presets, saveTier is validation-gated (model required / duplicate id) then sets and closes with { tab: undefined }', TIMEOUT, async () => {
+  test('model: create drawer seeds starter presets, saveTier is validation-gated (model required / duplicate id) then sets and closes with { tab: undefined }', async () => {
     const ctx = makeSpyCtx()
     useDocs()
     const mounted = await mountModel(ctx)
@@ -357,7 +355,7 @@ describe('tiers-manager-model', () => {
     }
   })
 
-  test('model: edit drawer hydrates from the saved spec, dirty gates the update payload, remove closes the open drawer, and closing clears staged state', TIMEOUT, async () => {
+  test('model: edit drawer hydrates from the saved spec, dirty gates the update payload, remove closes the open drawer, and closing clears staged state', async () => {
     const ctx = makeSpyCtx()
     useDocs()
     const mounted = await mountModel(ctx, { edit: 'coder' })
@@ -425,7 +423,7 @@ describe('tiers-manager-model', () => {
     }
   })
 
-  test('model: template save / apply / delete and tier delete run real actions; failures land in the matching error slot without notices', TIMEOUT, async () => {
+  test('model: template save / apply / delete and tier delete run real actions; failures land in the matching error slot without notices', async () => {
     const ctx = makeSpyCtx({ failAction: 'save_template' })
     useDocs()
     const mounted = await mountModel(ctx)
@@ -489,7 +487,7 @@ describe('tiers-manager-model', () => {
     }
   })
 
-  test('TiersRoster: starter quick-start empty state, filter-empty state, tier rows (status lights / levels / badges) and callbacks with busy gating', TIMEOUT, async () => {
+  test('TiersRoster: starter quick-start empty state, filter-empty state, tier rows (status lights / levels / badges) and callbacks with busy gating', async () => {
     const ctx = makeSpyCtx()
     useDocs()
     const source = await mountModel(ctx)
@@ -616,7 +614,7 @@ describe('tiers-manager-model', () => {
     }
   })
 
-  test('TierTemplatesRoster: empty state CTA depends on saved tiers; rows show Active badge + tier chips and wire apply / delete with busy gating', TIMEOUT, async () => {
+  test('TierTemplatesRoster: empty state CTA depends on saved tiers; rows show Active badge + tier chips and wire apply / delete with busy gating', async () => {
     const ctx = makeSpyCtx()
     useDocs()
     const source = await mountModel(ctx)

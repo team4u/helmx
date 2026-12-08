@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import React, { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { PluginSummary } from '@helmx/protocol'
@@ -41,7 +41,7 @@ function makePlugin(partial: Partial<PluginSummary> = {}): PluginSummary {
 // 1. SSR 渲染测试：卡片包含图标、名称、版本、Tools/Actions 胶囊徽章
 // ---------------------------------------------------------------------------
 
-test('PluginCard：优先展示插件定义自带的 description，不做 ID 特判', { timeout: 60_000 }, () => {
+test('PluginCard：优先展示插件定义自带的 description，不做 ID 特判', () => {
   const html = renderToString(
     e(PluginCard, {
       plugin: makePlugin({
@@ -61,7 +61,7 @@ test('PluginCard：优先展示插件定义自带的 description，不做 ID 特
   assert.doesNotMatch(html, /系统扩展Plugin component/)
 })
 
-test('PluginCard：未声明 description 时回退能力透视而非 ID 特判', { timeout: 60_000 }, () => {
+test('PluginCard：未声明 description 时回退能力透视而非 ID 特判', () => {
   const html = renderToString(
     e(PluginCard, {
       plugin: makePlugin({
@@ -82,7 +82,7 @@ test('PluginCard：未声明 description 时回退能力透视而非 ID 特判',
   assert.doesNotMatch(html, /常驻角色与技能底座/)
 })
 
-test('PluginCard：SSR 渲染包含图标、名称、版本与能力胶囊徽章', { timeout: 60_000 }, () => {
+test('PluginCard：SSR 渲染包含图标、名称、版本与能力胶囊徽章', () => {
   const plugin = makePlugin({
     id: 'builtin:workflow',
     name: '工作流引擎',
@@ -137,7 +137,7 @@ test('PluginCard：SSR 渲染包含图标、名称、版本与能力胶囊徽章
 // 2. 交互测试：点击卡片主体与键盘导航触发 onSelect
 // ---------------------------------------------------------------------------
 
-test('PluginCard：点击卡片主体及按键触发 onSelect 回调', { timeout: 60_000 }, () => {
+test('PluginCard：点击卡片主体及按键触发 onSelect 回调', () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -186,7 +186,7 @@ test('PluginCard：点击卡片主体及按键触发 onSelect 回调', { timeout
 // 3. 交互测试：Switch 启停切换与点击防冒泡
 // ---------------------------------------------------------------------------
 
-test('PluginCard：切换 Switch 开关触发 onToggle 且阻止冒泡到 onSelect', { timeout: 60_000 }, () => {
+test('PluginCard：切换 Switch 开关触发 onToggle 且阻止冒泡到 onSelect', () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -235,7 +235,7 @@ test('PluginCard：切换 Switch 开关触发 onToggle 且阻止冒泡到 onSele
 // 4. toggling 态禁用约束
 // ---------------------------------------------------------------------------
 
-test('PluginCard：toggling 态禁用 Switch', { timeout: 60_000 }, () => {
+test('PluginCard：toggling 态禁用 Switch', () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -273,7 +273,7 @@ test('PluginCard：toggling 态禁用 Switch', { timeout: 60_000 }, () => {
 // 5. 选中状态与停用状态样式类
 // ---------------------------------------------------------------------------
 
-test('PluginCard：selected 与 enabled 状态正交映射到样式类', { timeout: 60_000 }, () => {
+test('PluginCard：selected 与 enabled 状态正交映射到样式类', () => {
   // 1. selected: true
   const selectedHtml = renderToString(
     e(PluginCard, {
@@ -303,7 +303,7 @@ test('PluginCard：selected 与 enabled 状态正交映射到样式类', { timeo
 // 6. 静态源码与渲染输出零 Emoji 契约
 // ---------------------------------------------------------------------------
 
-test('PluginCard：渲染输出全程 0 Emoji', { timeout: 60_000 }, () => {
+test('PluginCard：渲染输出全程 0 Emoji', () => {
   const emojiRegex = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u
 
   const html = renderToString(
@@ -321,7 +321,7 @@ test('PluginCard：渲染输出全程 0 Emoji', { timeout: 60_000 }, () => {
 // 8. 故障态（failed）展示：异常徽章、错误摘要与快捷开关禁用
 // ---------------------------------------------------------------------------
 
-test('PluginCard：status === failed 时渲染异常徽章与错误摘要并标记 is-failed', { timeout: 60_000 }, () => {
+test('PluginCard：status === failed 时渲染异常徽章与错误摘要并标记 is-failed', () => {
   const plugin = makePlugin({
     id: 'external:broken',
     name: '损坏插件',
@@ -354,7 +354,7 @@ test('PluginCard：status === failed 时渲染异常徽章与错误摘要并标�
   assert.match(html, /入口文件 index\.ts 缺失/, '错误摘要保留在卡片正文（不依赖 hover）')
 })
 
-test('PluginCard：scan/load 阶段失败禁用快捷开关并提示查看错误详情', { timeout: 60_000 }, () => {
+test('PluginCard：scan/load 阶段失败禁用快捷开关并提示查看错误详情', () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -392,7 +392,7 @@ test('PluginCard：scan/load 阶段失败禁用快捷开关并提示查看错误
   container.remove()
 })
 
-test('PluginCard：enable/define 阶段失败不禁用快捷开关（模块已加载可重试）', { timeout: 60_000 }, () => {
+test('PluginCard：enable/define 阶段失败不禁用快捷开关（模块已加载可重试）', () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -436,7 +436,7 @@ test('PluginCard：enable/define 阶段失败不禁用快捷开关（模块已�
   container.remove()
 })
 
-test('PluginCard：enabled === true 且 status === failed（强停依赖故障）时仍展示异常灯与错误摘要，并允许开关停用', { timeout: 60_000 }, () => {
+test('PluginCard：enabled === true 且 status === failed（强停依赖故障）时仍展示异常灯与错误摘要，并允许开关停用', () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -489,7 +489,7 @@ test('PluginCard：enabled === true 且 status === failed（强停依赖故障�
   container.remove()
 })
 
-test('PluginCard：完全不渲染卡片图标容器，名称与 ID 靠左对齐', { timeout: 60_000 }, () => {
+test('PluginCard：完全不渲染卡片图标容器，名称与 ID 靠左对齐', () => {
   const html = renderToString(
     e(PluginCard, {
       plugin: makePlugin({ id: 'test:no-icon', name: '无图标插件' }),
@@ -507,7 +507,7 @@ test('PluginCard：完全不渲染卡片图标容器，名称与 ID 靠左对齐
 // 3. LocalizedText 显示元数据：name/description 按 store 权威 locale 解析
 // ---------------------------------------------------------------------------
 
-test('getPluginDescription：LocalizedText 地图按 locale 解析，纯字符串透传，未声明回退能力透视', { timeout: 60_000 }, () => {
+test('getPluginDescription：LocalizedText 地图按 locale 解析，纯字符串透传，未声明回退能力透视', () => {
   const localized = makePlugin({
     name: { en: 'Workflow Engine', 'zh-CN': '工作流引擎' },
     description: { en: 'Orchestrates sub-agents.', 'zh-CN': '编排子代理执行任务。' },
@@ -532,7 +532,7 @@ test('getPluginDescription：LocalizedText 地图按 locale 解析，纯字符�
   )
 })
 
-test('PluginCard：插件名与描述按 store locale 解析，切换 en -> zh-CN 即时重渲染', { timeout: 60_000 }, () => {
+test('PluginCard：插件名与描述按 store locale 解析，切换 en -> zh-CN 即时重渲染', () => {
   const plugin = makePlugin({
     id: 'community:glossary',
     name: { en: 'Glossary', 'zh-CN': '术语表' },
@@ -580,7 +580,7 @@ test('PluginCard：插件名与描述按 store locale 解析，切换 en -> zh-C
   }
 })
 
-test('plugin-card-model & PluginCard：en / zh-CN 双语描述、故障阶段标签与卡片 UI 切换', { timeout: 60_000 }, async () => {
+test('plugin-card-model & PluginCard：en / zh-CN 双语描述、故障阶段标签与卡片 UI 切换', async () => {
   const en = createWebTranslator('en')
   const zh = createWebTranslator('zh-CN')
 

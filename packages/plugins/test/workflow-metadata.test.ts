@@ -18,7 +18,7 @@
  */
 
 import { strict as assert } from 'node:assert'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -30,8 +30,6 @@ import {
   WorkflowService,
   type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
-
-const timeout = { timeout: 60_000 } as const
 
 const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
 
@@ -133,7 +131,7 @@ function makeExternalSpawnHost(
 // ---------------------------------------------------------------------------
 
 describe('engine external spawn metadata', () => {
-  it('passes gate through spawn request; engine skips second execution when gate reported', timeout, async () => {
+  it('passes gate through spawn request; engine skips second execution when gate reported', async () => {
     let engineGateRuns = 0
     const host: WorkflowHost = {
       async spawnAgent(request) {
@@ -166,7 +164,7 @@ describe('engine external spawn metadata', () => {
     assert.equal(agent.gate?.output, 'verified')
   })
 
-  it('failed external gate fails the agent with gate output as error', timeout, async () => {
+  it('failed external gate fails the agent with gate output as error', async () => {
     const host: WorkflowHost = {
       async spawnAgent(request) {
         request.onResolved?.({ conversationId: 42 })
@@ -198,7 +196,7 @@ describe('engine external spawn metadata', () => {
     )
   })
 
-  it('metadata (executionId/worktree/prompt/schema) lands in node entries, not the return value', timeout, async () => {
+  it('metadata (executionId/worktree/prompt/schema) lands in node entries, not the return value', async () => {
     const host: WorkflowHost = {
       async spawnAgent(request) {
         request.onResolved?.({
@@ -240,7 +238,7 @@ describe('engine external spawn metadata', () => {
 describe('WorkflowService external spawn integration', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-meta-'))
 
-  it('external executionId without gate report fails explicitly (gate_result_missing)', timeout, async () => {
+  it('external executionId without gate report fails explicitly (gate_result_missing)', async () => {
     const host = makeExternalSpawnHost({
       executionInfo: { executionId: 'herdr-tab-3', effectiveCwd: '/srv/remote' },
       suppressGateReport: true,
@@ -262,7 +260,7 @@ describe('WorkflowService external spawn integration', () => {
     await service.close()
   })
 
-  it('invalid onResolved payload (relative cwd) fails the spawn explicitly', timeout, async () => {
+  it('invalid onResolved payload (relative cwd) fails the spawn explicitly', async () => {
     const host = makeServiceHostWithSpawn((request) => {
       request.onResolved?.({ conversationId: 5, effectiveCwd: 'relative/path' })
       return 'text'
@@ -277,7 +275,7 @@ describe('WorkflowService external spawn integration', () => {
     await service.close()
   })
 
-  it('invalid onGateResult payload (missing output) fails the spawn explicitly', timeout, async () => {
+  it('invalid onGateResult payload (missing output) fails the spawn explicitly', async () => {
     const host = makeServiceHostWithSpawn((request) => {
       request.onResolved?.({ conversationId: 5 })
       request.onGateResult?.({ ok: true } as { ok: boolean; output: string })
@@ -296,7 +294,7 @@ describe('WorkflowService external spawn integration', () => {
     await service.close()
   })
 
-  it('onResolved is idempotent: repeated callbacks keep latest metadata, runId namespace preserved', timeout, async () => {
+  it('onResolved is idempotent: repeated callbacks keep latest metadata, runId namespace preserved', async () => {
     const host = makeExternalSpawnHost({
       resolvedCalls: 3,
       executionInfo: { conversationId: 101, effectiveCwd: '/tmp/child' },
@@ -313,7 +311,7 @@ describe('WorkflowService external spawn integration', () => {
     await service.close()
   })
 
-  it('workflow runId rides every spawn request meta', timeout, async () => {
+  it('workflow runId rides every spawn request meta', async () => {
     const host = makeExternalSpawnHost()
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     const summary = await service.run({ conversationId: 1, script: META('wfid') + 'return await agent("x")' })
@@ -353,7 +351,7 @@ describe('WorkflowService external spawn integration', () => {
 describe('WorkflowService listRuns and settlement', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-list-'))
 
-  it('listRuns returns every persisted run (active with live nodes, settled incl. unsaved scripts)', timeout, async () => {
+  it('listRuns returns every persisted run (active with live nodes, settled incl. unsaved scripts)', async () => {
     const state = makeStateStore()
     const host = makeExternalSpawnHost()
     const service = new WorkflowService({ dataDir, host, kv: state })
@@ -405,7 +403,7 @@ describe('WorkflowService listRuns and settlement', () => {
     }
   })
 
-  it('getRun/toSummary carry replayedFrom; resume replays without second gate execution', timeout, async () => {
+  it('getRun/toSummary carry replayedFrom; resume replays without second gate execution', async () => {
     const state = makeStateStore()
     const host = makeExternalSpawnHost({ externalGate: { ok: true, output: 'checked' } })
     const service = new WorkflowService({ dataDir, host, kv: state })
@@ -426,7 +424,7 @@ describe('WorkflowService listRuns and settlement', () => {
     await service.close()
   })
 
-  it('onRunSettled fires exactly once per run; wait/close await it; failures surface as diagnostics', timeout, async () => {
+  it('onRunSettled fires exactly once per run; wait/close await it; failures surface as diagnostics', async () => {
     const state = makeStateStore()
     const settled: string[] = []
     let failNext = false
@@ -450,7 +448,7 @@ describe('WorkflowService listRuns and settlement', () => {
     await service.close()
   })
 
-  it('node metadata (label/gate/tokens/duration/worktree/prompt) is complete in nodes; secrets redacted', timeout, async () => {
+  it('node metadata (label/gate/tokens/duration/worktree/prompt) is complete in nodes; secrets redacted', async () => {
     const SECRET = '{{SECRET_qq11ww}}'
     const state = makeStateStore()
     const host = makeExternalSpawnHost({
@@ -494,7 +492,7 @@ describe('WorkflowService listRuns and settlement', () => {
 })
 
 describe('extractMeta inputSchema validation', () => {
-  it('accepts valid literal object inputSchema', timeout, () => {
+  it('accepts valid literal object inputSchema', () => {
     const script = [
       'export const meta = {',
       '  name: "typed-wf",',
@@ -512,7 +510,7 @@ describe('extractMeta inputSchema validation', () => {
     assert.equal(meta.inputSchema?.['type'], 'object')
   })
 
-  it('rejects non-object inputSchema, oversized >64KiB schema, dynamic interpolation, and invalid regex pattern', timeout, () => {
+  it('rejects non-object inputSchema, oversized >64KiB schema, dynamic interpolation, and invalid regex pattern', () => {
     assert.throws(
       () => extractMeta('export const meta = { name: "x", description: "d", inputSchema: { type: "string" } }\nreturn 1'),
       (err: unknown) => err instanceof WorkflowMetaError,

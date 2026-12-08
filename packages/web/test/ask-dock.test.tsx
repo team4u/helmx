@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -151,10 +151,9 @@ function reset(): void {
 }
 describe("ask-dock", () => {
 
+  afterEach(reset)
 
-  afterEach(reset, { timeout: 60_000 })
-
-  test('AskDock aggregates pending asks of the current conversation and all descendants; unrelated ones never show', { timeout: 60_000 }, async () => {
+  test('AskDock aggregates pending asks of the current conversation and all descendants; unrelated ones never show', async () => {
     installFetch()
     await renderAskDock(makeStore(), 1)
     assert.deepEqual(cardTitles(), ['审批 ask-root', '审批 ask-child', '审批 ask-grand'], 'shows own + child + grandchild asks')
@@ -165,7 +164,7 @@ describe("ask-dock", () => {
     assert.deepEqual(cardTitles(), ['审批 ask-grand'], 'a descendant viewpoint aggregates only its own subtree')
   })
 
-  test('descendant asks carry a source badge; the current conversation own card carries none', { timeout: 60_000 }, async () => {
+  test('descendant asks carry a source badge; the current conversation own card carries none', async () => {
     installFetch()
     await renderAskDock(makeStore(), 1)
     const labels = sourceButtons().map((b) => b.textContent ?? '')
@@ -175,7 +174,7 @@ describe("ask-dock", () => {
     assert.equal((titled!.getAttribute('title') ?? '').includes('会话 11'), true, 'the source button tooltip contains the source conversation title')
   })
 
-  test('minimalist header omits ownerPluginId, seq, and metadata info popover chrome', { timeout: 60_000 }, async () => {
+  test('minimalist header omits ownerPluginId, seq, and metadata info popover chrome', async () => {
     installFetch()
     const ownerAsks = [
       { ...ask('ask-meta', 1, 7), ownerPluginId: 'builtin:triggers' },
@@ -189,7 +188,7 @@ describe("ask-dock", () => {
     assert.ok(header.querySelector('.ask-dock-meta-btn') === null, 'metadata info popover button removed')
   })
 
-  test('clicking the source badge opens the corresponding child conversation drawer', { timeout: 60_000 }, async () => {
+  test('clicking the source badge opens the corresponding child conversation drawer', async () => {
     installFetch()
     const store = makeStore()
     await renderAskDock(store, 1)
@@ -203,7 +202,7 @@ describe("ask-dock", () => {
     )
   })
 
-  test('submitting a descendant ask answer goes through the original asksApi with the CAS watermark', { timeout: 60_000 }, async () => {
+  test('submitting a descendant ask answer goes through the original asksApi with the CAS watermark', async () => {
     installFetch()
     await renderAskDock(makeStore(), 1)
     // The second card is #11 child conversation's ask-child (expectedStateSeq = 42)
@@ -225,7 +224,7 @@ describe("ask-dock", () => {
     assert.deepEqual(answerPost.body, { answers: { word: 'yes' }, expectedStateSeq: 42 }, 'the CAS watermark rides along with the answer')
   })
 
-  test('cancelling a descendant ask goes through the original asksApi cancel', { timeout: 60_000 }, async () => {
+  test('cancelling a descendant ask goes through the original asksApi cancel', async () => {
     installFetch()
     await renderAskDock(makeStore(), 1)
     const cards = [...document.querySelectorAll('.ask-dock')]
@@ -241,7 +240,7 @@ describe("ask-dock", () => {
     assert.equal(cancelPost.url, '/api/asks/ask-grand/cancel', 'cancelling the grandchild ask targets its conversation-scoped askId')
   })
 
-  test('the same approval in an ancestor panel and a child drawer keeps form labels per instance', { timeout: 60_000 }, async () => {
+  test('the same approval in an ancestor panel and a child drawer keeps form labels per instance', async () => {
     installFetch()
     const store = makeStore({ pendingAsks: [ask('shared-ask', 11, 42)] })
     await renderAskDock(store, 1)
@@ -258,7 +257,7 @@ describe("ask-dock", () => {
     }
   })
 
-  test('a card disappears immediately once its ask leaves the pending state', { timeout: 60_000 }, async () => {
+  test('a card disappears immediately once its ask leaves the pending state', async () => {
     installFetch()
     const store = makeStore()
     await renderAskDock(store, 1)
@@ -273,7 +272,7 @@ describe("ask-dock", () => {
     assert.deepEqual(cardTitles(), ['审批 ask-root', '审批 ask-grand'])
   })
 
-  test('zh-CN locale: AskDock renders the Chinese catalog copy', { timeout: 60_000 }, async () => {
+  test('zh-CN locale: AskDock renders the Chinese catalog copy', async () => {
     installFetch()
     await renderAskDock(makeStore({ locale: 'zh-CN' }), 1)
     const buttons = [...document.querySelectorAll('.ask-dock-actions button')].map((b) => b.textContent)
@@ -283,7 +282,7 @@ describe("ask-dock", () => {
     assert.ok(badges.some((text) => text === '来自 #11'), 'the source badge shows the zh-CN copy')
   })
 
-  test('setLocale switches AskDock copy en -> zh-CN -> en immediately in place', { timeout: 60_000 }, async () => {
+  test('setLocale switches AskDock copy en -> zh-CN -> en immediately in place', async () => {
     installFetch()
     const host2 = document.createElement('div')
     document.body.appendChild(host2)
@@ -319,7 +318,7 @@ describe("ask-dock", () => {
     }
   })
 
-  test('description stays visible with context terminalSnapshot, fenced snapshot strips delimiters, and single-confirm supports 1-click Approve/Reject', { timeout: 60_000 }, async () => {
+  test('description stays visible with context terminalSnapshot, fenced snapshot strips delimiters, and single-confirm supports 1-click Approve/Reject', async () => {
     installFetch()
     const richAsks: AskSpec[] = [
       {
@@ -398,7 +397,7 @@ describe("ask-dock", () => {
     assert.deepEqual(posts[1]!.body, { answers: { note: 'looks good' } })
   })
 
-  test('LocalizedText AskSpec renders zh-CN title/description/labels/select options/input placeholder and switches live to en across AskDock', { timeout: 60_000 }, async () => {
+  test('LocalizedText AskSpec renders zh-CN title/description/labels/select options/input placeholder and switches live to en across AskDock', async () => {
     installFetch()
     const bilingualAsk: AskSpec = {
       id: 'ask-plan-i18n',
@@ -490,7 +489,7 @@ describe("ask-dock", () => {
     }
   })
 
-  test('choice radio group, model picker field, defaultValue prefill, and hint rendering work together cleanly', { timeout: 60_000 }, async () => {
+  test('choice radio group, model picker field, defaultValue prefill, and hint rendering work together cleanly', async () => {
     installFetch()
     const choiceAsk: AskSpec = {
       id: 'ask-rich-fields',
@@ -574,7 +573,7 @@ describe("ask-dock", () => {
     })
   })
 
-  test('choice radiogroup implements WAI-ARIA roving tabIndex and Arrow/Home/End keyboard navigation', { timeout: 60_000 }, async () => {
+  test('choice radiogroup implements WAI-ARIA roving tabIndex and Arrow/Home/End keyboard navigation', async () => {
     installFetch()
     const multiChoiceAsk: AskSpec = {
       id: 'ask-choice-kbd',
@@ -673,7 +672,7 @@ describe("ask-dock", () => {
     assert.deepEqual(posts[0]?.body, { answers: { mode: 'gamma' } })
   })
 
-  test('choice radiogroup pre-selected defaultValue gets initial tabIndex=0 and ignores arrow keys while submitting (disabled)', { timeout: 60_000 }, async () => {
+  test('choice radiogroup pre-selected defaultValue gets initial tabIndex=0 and ignores arrow keys while submitting (disabled)', async () => {
     let releaseAnswer!: () => void
     const gate = new Promise<void>((resolve) => { releaseAnswer = resolve })
     posts = []
@@ -732,7 +731,7 @@ describe("ask-dock", () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
   })
 
-  test('model field with thinkingLevelField shows thinking chips, updates both answers atomically, and resets both', { timeout: 60_000 }, async () => {
+  test('model field with thinkingLevelField shows thinking chips, updates both answers atomically, and resets both', async () => {
     installFetch()
     const thinkingAsk: AskSpec = {
       id: 'ask-model-thinking',
@@ -834,7 +833,7 @@ describe("ask-dock", () => {
     })
   })
 
-  test('minimalist question AskDock hides empty radio circles, promotes generic single-question label, and submits immediately on click', { timeout: 60_000 }, async () => {
+  test('minimalist question AskDock hides empty radio circles, promotes generic single-question label, and submits immediately on click', async () => {
     installFetch()
     const genericSingleAsk: AskSpec = {
       id: 'ask-q-generic',
@@ -891,7 +890,7 @@ describe("ask-dock", () => {
     assert.deepEqual(posts[0]?.body, { answers: { framework: 'vue' } })
   })
 
-  test('multi-select choice uses role=checkbox, supports inline Other custom input + IME Enter guard, and submits string[]', { timeout: 60_000 }, async () => {
+  test('multi-select choice uses role=checkbox, supports inline Other custom input + IME Enter guard, and submits string[]', async () => {
     installFetch()
     const multiAsk: AskSpec = {
       id: 'ask-q-multi',
@@ -968,7 +967,7 @@ describe("ask-dock", () => {
     })
   })
 
-  test('digit shortcuts 1-9 select preset or activate Other without stealing focus inside inputs', { timeout: 60_000 }, async () => {
+  test('digit shortcuts 1-9 select preset or activate Other without stealing focus inside inputs', async () => {
     installFetch()
     const customSingleAsk: AskSpec = {
       id: 'ask-q-digits',
@@ -1027,7 +1026,7 @@ describe("ask-dock", () => {
     assert.deepEqual(posts[0]?.body, { answers: { runtime: 'bun' } })
   })
 
-  test('multi-question prompt renders 1/N stepper, hides inactive steps, auto-advances on single-select click, and submits via Confirm', { timeout: 60_000 }, async () => {
+  test('multi-question prompt renders 1/N stepper, hides inactive steps, auto-advances on single-select click, and submits via Confirm', async () => {
     installFetch()
     const stepperAsk: AskSpec = {
       id: 'ask-q-stepper',
@@ -1139,7 +1138,7 @@ describe("ask-dock", () => {
     })
   })
 
-  test('TraceRow renders chronological ask_user prompts (running, answered inline summary + clean Q&A without Raw JSON, skipped, superseded)', { timeout: 60_000 }, async () => {
+  test('TraceRow renders chronological ask_user prompts (running, answered inline summary + clean Q&A without Raw JSON, skipped, superseded)', async () => {
     host = document.createElement('div')
     document.body.appendChild(host)
     await act(async () => {
@@ -1264,7 +1263,7 @@ describe("ask-dock", () => {
     assert.match(toolHead, /Answered/)
   })
 
-  test('auto-focuses primary control on mount from body or empty managed composer (Source & WYSIWYG), without stealing focus from non-empty draft', { timeout: 60_000 }, async () => {
+  test('auto-focuses primary control on mount from body or empty managed composer (Source & WYSIWYG), without stealing focus from non-empty draft', async () => {
     installFetch()
     const qAsk: AskSpec = {
       id: 'ask-autofocus-1',
@@ -1364,7 +1363,7 @@ describe("ask-dock", () => {
     draftWysiwyg.remove()
   })
 
-  test('window-level keyboard navigation operates AskDock when focus is outside card, and yields when modal or unfocused split is active', { timeout: 60_000 }, async () => {
+  test('window-level keyboard navigation operates AskDock when focus is outside card, and yields when modal or unfocused split is active', async () => {
     installFetch()
     const winAsk: AskSpec = {
       id: 'ask-win-kbd',
@@ -1450,7 +1449,7 @@ describe("ask-dock", () => {
     outside.remove()
   })
 
-  test('single-select ArrowDown selects option and Enter on focused option submits immediately', { timeout: 60_000 }, async () => {
+  test('single-select ArrowDown selects option and Enter on focused option submits immediately', async () => {
     installFetch()
     const singleAsk: AskSpec = {
       id: 'ask-single-enter',
@@ -1492,7 +1491,7 @@ describe("ask-dock", () => {
     assert.deepEqual(posts[0]?.body, { answers: { choice: 'second' } })
   })
 
-  test('multi-select supports ArrowUp/Down/Home/End focus movement without toggling and Enter confirms string[]', { timeout: 60_000 }, async () => {
+  test('multi-select supports ArrowUp/Down/Home/End focus movement without toggling and Enter confirms string[]', async () => {
     installFetch()
     const multiAsk: AskSpec = {
       id: 'ask-multi-kbd',
@@ -1556,7 +1555,7 @@ describe("ask-dock", () => {
     assert.deepEqual(posts[0]?.body, { answers: { items: ['beta', 'gamma'] } })
   })
 
-  test('stepper end-to-end pure keyboard flow advances across steps, keeps focus on active control, supports PgUp/PgDn, and submits on final Enter', { timeout: 60_000 }, async () => {
+  test('stepper end-to-end pure keyboard flow advances across steps, keeps focus on active control, supports PgUp/PgDn, and submits on final Enter', async () => {
     installFetch()
     const wizardAsk: AskSpec = {
       id: 'ask-wizard-kbd',
@@ -1660,7 +1659,7 @@ describe("ask-dock", () => {
     })
   })
 
-  test('digit shortcut opening Other on single-select clears prior preset and Escape returns focus to Other option button', { timeout: 60_000 }, async () => {
+  test('digit shortcut opening Other on single-select clears prior preset and Escape returns focus to Other option button', async () => {
     installFetch()
     const askOther: AskSpec = {
       id: 'ask-other-esc',
@@ -1711,7 +1710,7 @@ describe("ask-dock", () => {
     assert.ok(document.activeElement === radios[2], 'Escape returns focus from custom input to Other option button')
   })
 
-  test('Escape moves focus to Skip/Cancel button safely, and second Escape on Skip yields to global abort', { timeout: 60_000 }, async () => {
+  test('Escape moves focus to Skip/Cancel button safely, and second Escape on Skip yields to global abort', async () => {
     installFetch()
     const skipAsk: AskSpec = {
       id: 'ask-esc-skip',
@@ -1764,7 +1763,7 @@ describe("ask-dock", () => {
     assert.equal(posts[0]?.url, '/api/asks/ask-esc-skip/cancel')
   })
 
-  test('ArrowUp/ArrowDown navigate smoothly out of Other custom input without trapping focus', { timeout: 60_000 }, async () => {
+  test('ArrowUp/ArrowDown navigate smoothly out of Other custom input without trapping focus', async () => {
     installFetch()
     const customAsk: AskSpec = {
       id: 'ask-other-arrows',
@@ -1836,7 +1835,7 @@ describe("ask-dock", () => {
     assert.equal(radios[0]?.getAttribute('aria-checked'), 'true')
   })
 
-  test('multi-question stepper switches questions via ArrowLeft/ArrowRight', { timeout: 60_000 }, async () => {
+  test('multi-question stepper switches questions via ArrowLeft/ArrowRight', async () => {
     installFetch()
     const stepAsk: AskSpec = {
       id: 'ask-stepper-lr',
@@ -1896,7 +1895,7 @@ describe("ask-dock", () => {
     assert.ok(document.activeElement === step1Radios[0])
   })
 
-  test('non-choice confirm Ask supports window ArrowDown entry, ArrowLeft/Right wrap, and 1/2 focus before activation', { timeout: 60_000 }, async () => {
+  test('non-choice confirm Ask supports window ArrowDown entry, ArrowLeft/Right wrap, and 1/2 focus before activation', async () => {
     installFetch()
     const confirmAsk: AskSpec = {
       id: 'ask-confirm-kbd',
@@ -1953,7 +1952,7 @@ describe("ask-dock", () => {
     outside.remove()
   })
 
-  test('resolving last Ask invokes onFocusReturn; when stacked, resolving first auto-focuses second Ask instead', { timeout: 60_000 }, async () => {
+  test('resolving last Ask invokes onFocusReturn; when stacked, resolving first auto-focuses second Ask instead', async () => {
     installFetch()
     const makeChoiceAsk = (id: string): AskSpec => ({
       id,
@@ -2011,7 +2010,7 @@ describe("ask-dock", () => {
     assert.equal(focusReturnCount, 1, 'onFocusReturn called once final ask resolves')
   })
 
-  test('Escape focuses only Cancel/Skip button even when source badge and terminal snapshot are rendered; IME composition ignores Enter/Escape', { timeout: 60_000 }, async () => {
+  test('Escape focuses only Cancel/Skip button even when source badge and terminal snapshot are rendered; IME composition ignores Enter/Escape', async () => {
     const childAskWithSnapshot: AskSpec = {
       id: 'ask-child-snap',
       conversationId: 11,
@@ -2054,7 +2053,7 @@ describe("ask-dock", () => {
     assert.ok(document.activeElement !== snapshotBtn)
   })
 
-  test('AskCard reports dirty state to conversation form bridge on unsubmitted edits and clears on unmount', { timeout: 60_000 }, async () => {
+  test('AskCard reports dirty state to conversation form bridge on unsubmitted edits and clears on unmount', async () => {
     const { getComposerDirtySummary } = await import('../src/conversation/composer-dirty.js')
     const draftAsk: AskSpec = {
       id: 'ask-dirty-bridge',

@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -296,7 +296,6 @@ async function mountApp(
 import { modInit, dispatchWindowKey } from './helpers/shortcuts-harness.js'
 describe("helmx-store-shortcuts", () => {
 
-
   afterEach(() => {
     if (root !== undefined) {
       act(() => root?.unmount())
@@ -313,9 +312,9 @@ describe("helmx-store-shortcuts", () => {
     artifactRequests = []
     resetStandbyDrafts()
     window.localStorage.removeItem(SIDEBAR_COLLAPSED_STORAGE_KEY)
-  }, { timeout: 60_000 })
+  })
 
-  test('shortcuts-model DOM and localStorage helpers: persistence, editable targets, overlay and inline-input guards', { timeout: 60_000 }, () => {
+  test('shortcuts-model DOM and localStorage helpers: persistence, editable targets, overlay and inline-input guards', () => {
     persistSidebarCollapsed(true)
     assert.equal(window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY), '1')
     assert.equal(getStoredSidebarCollapsed(), true)
@@ -533,7 +532,7 @@ describe("helmx-store-shortcuts", () => {
     assert.equal(isInlineInputEscapeTarget(bareInput), false)
   })
 
-  test('HelmxStoreProvider ignores global shortcuts while unauthenticated', { timeout: 60_000 }, async () => {
+  test('HelmxStoreProvider ignores global shortcuts while unauthenticated', async () => {
     await mountProvider('#/c/1', { authenticated: false })
 
     const fired: HelmxShortcutDetail[] = []
@@ -569,7 +568,7 @@ describe("helmx-store-shortcuts", () => {
     }
   })
 
-  test('HelmxStoreProvider split-focus routing and global single-key shortcut dispatch (Ctrl+L/O, Mod+K/B/J)', { timeout: 60_000 }, async () => {
+  test('HelmxStoreProvider split-focus routing and global single-key shortcut dispatch (Ctrl+L/O, Mod+K/B/J)', async () => {
     const store = await mountProvider('#/c/1', {
       ui: [
         {
@@ -781,7 +780,7 @@ describe("helmx-store-shortcuts", () => {
     assert.equal(window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY), '0')
   })
 
-  test('HelmxStoreProvider double-Esc misfire-protection state machine (overlay interception / non-running skip / 1.5s timeout reset / double-tap abort)', { timeout: 60_000 }, async () => {
+  test('HelmxStoreProvider double-Esc misfire-protection state machine (overlay interception / non-running skip / 1.5s timeout reset / double-tap abort)', async () => {
     const escWindowMs = 30
     await mountProvider('#/c/1', { escAbortWindowMs: escWindowMs })
 
@@ -867,7 +866,7 @@ describe("helmx-store-shortcuts", () => {
     assert.equal(capturedStore?.pendingEscAbortConversationId, 2)
   })
 
-  test('App right-stage containers with data-helmx-panel capture focus and coordinate workbench and sidebar-collapsed', { timeout: 60_000 }, async () => {
+  test('App right-stage containers with data-helmx-panel capture focus and coordinate workbench and sidebar-collapsed', async () => {
     window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1')
     await mountApp(
       '#/c/1?right=wb/artifacts',
@@ -922,7 +921,7 @@ describe("helmx-store-shortcuts", () => {
     assert.match(document.querySelector('.right-stage-frame[data-right-frame-visible="true"] .helmx-workbench-view')?.textContent ?? '', /split-artifact\.md/)
   })
 
-  test('Mod+/ toggles ShortcutsModal (including IME Slash fallback and open-shortcuts event), and Mod+Shift+O resolves new topic or focuses standby composer', { timeout: 60_000 }, async () => {
+  test('Mod+/ toggles ShortcutsModal (including IME Slash fallback and open-shortcuts event), and Mod+Shift+O resolves new topic or focuses standby composer', async () => {
     const profiles: Profile[] = [
       { id: 'assistant', name: 'Assistant' },
       { id: 'coder', name: 'Coder' },
@@ -1065,7 +1064,7 @@ describe("helmx-store-shortcuts", () => {
     }
   })
 
-  test('App renders ShortcutsModal on Mod+/ with plugin-declared shortcuts and keeps URL hash clean', { timeout: 60_000 }, async () => {
+  test('App renders ShortcutsModal on Mod+/ with plugin-declared shortcuts and keeps URL hash clean', async () => {
     await mountApp(
       '#/overview',
       () => host?.querySelector('.overview-card') !== null,
@@ -1110,7 +1109,7 @@ describe("helmx-store-shortcuts", () => {
     assert.equal(window.location.hash.includes('modal='), false, 'ShortcutsModal must remain transient and never enter URL hash')
   })
 
-  test('App end-to-end: AgentStandbyPane All shortcuts opens ShortcutsModal (with/without builtin:plan Ctrl+.) and Mod+Shift+O refocuses without wiping draft', { timeout: 60_000 }, async () => {
+  test('App end-to-end: AgentStandbyPane All shortcuts opens ShortcutsModal (with/without builtin:plan Ctrl+.) and Mod+Shift+O refocuses without wiping draft', async () => {
     const planCommandUi: PluginUiContribution[] = [
       {
         pluginId: 'builtin:plan',
@@ -1189,7 +1188,7 @@ describe("helmx-store-shortcuts", () => {
     assert.equal(modalTextNoPlan.includes('Toggle Plan mode'), false)
   })
 
-  test('in-flow workbench [role="listbox"] and hidden <Activity> frames do not block Escape un-maximize or Ctrl+;', { timeout: 60_000 }, async () => {
+  test('in-flow workbench [role="listbox"] and hidden <Activity> frames do not block Escape un-maximize or Ctrl+;', async () => {
     await mountApp(
       '#/c/1?right=wb/artifacts',
       () =>
@@ -1280,7 +1279,7 @@ describe("helmx-store-shortcuts", () => {
     }
   })
 
-  test('Ctrl+; and Mod+I route to primary composer when right pane workbench is focused', { timeout: 60_000 }, async () => {
+  test('Ctrl+; and Mod+I route to primary composer when right pane workbench is focused', async () => {
     await mountApp(
       '#/c/1?right=wb/artifacts',
       () =>

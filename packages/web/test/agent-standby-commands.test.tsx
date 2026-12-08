@@ -7,7 +7,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import {
@@ -43,13 +43,13 @@ const e = React.createElement
 describe('agent-standby-commands', () => {
   afterEach(() => {
     resetStandbyHarness(true)
-  }, { timeout: 60_000 })
+  })
 
   // ---------------------------------------------------------------------------
   // Builtin management commands (/new, /clear)
   // ---------------------------------------------------------------------------
 
-  test('real-conversation Composer /new: enters standby inheriting the environment, no reset, no create', { timeout: 60_000 }, async () => {
+  test('real-conversation Composer /new: enters standby inheriting the environment, no reset, no create', async () => {
     await mountStandbyApp('#/c/1')
     const composerInput = await waitForComposerEditor(document, 'textarea.composer-textarea[aria-label="Type a message"]')
     assert.ok(composerInput, 'the conversation input exists')
@@ -63,7 +63,7 @@ describe('agent-standby-commands', () => {
     assert.equal(state.createCalls.length, 0, '/new pre-creates nothing')
   })
 
-  test('standby management commands: /new clears the draft; /clear notices that a conversation must exist first; neither persists anything', { timeout: 60_000 }, async () => {
+  test('standby management commands: /new clears the draft; /clear notices that a conversation must exist first; neither persists anything', async () => {
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     const input = textarea(MAIN_LABEL)
     act(() => { typeInto(input, '/new') })
@@ -87,7 +87,7 @@ describe('agent-standby-commands', () => {
   // A. Full-coordinate draft identity / B. anchored configuration locking / C. logout epoch release
   // ---------------------------------------------------------------------------
 
-  test('same Profile at different remote coordinates: drafts isolate per coordinate; first sends use their own; old coordinates are preserved', { timeout: 60_000 }, async () => {
+  test('same Profile at different remote coordinates: drafts isolate per coordinate; first sends use their own; old coordinates are preserved', async () => {
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
     act(() => { typeInto(textarea(MAIN_LABEL), 'r1 草稿') })
     await act(async () => {
@@ -112,7 +112,7 @@ describe('agent-standby-commands', () => {
     assert.equal(readInputText(textarea(MAIN_LABEL)), 'r1 草稿', 'the old-coordinate draft is preserved')
   })
 
-  test('switching to another environment of the same Profile mid-send: no navigation hijack, no draft cross-talk; the response becomes a background notice', { timeout: 60_000 }, async () => {
+  test('switching to another environment of the same Profile mid-send: no navigation hijack, no draft cross-talk; the response becomes a background notice', async () => {
     state.createGate = makeGate()
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
     const r1 = textarea(MAIN_LABEL)
@@ -138,7 +138,7 @@ describe('agent-standby-commands', () => {
     assert.ok(hasNotice(store, 'Sent and conversation created'), 'becomes a background notice')
   })
 
-  test('restore defaults (no conflict): the text moves with the coordinate to the default environment and URL inheritance params are removed', { timeout: 60_000 }, async () => {
+  test('restore defaults (no conflict): the text moves with the coordinate to the default environment and URL inheritance params are removed', async () => {
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
     act(() => { typeInto(textarea(MAIN_LABEL), '跟随正文') })
     const resetBtn = [...document.querySelectorAll<HTMLButtonElement>('button')]
@@ -156,7 +156,7 @@ describe('agent-standby-commands', () => {
     assert.ok(document.body.textContent?.includes('Execution environment follows the profile default'), 'the environment returns to the default state')
   })
 
-  test('restore defaults (target holds a draft): never overwrites it and says so; the source draft is preserved', { timeout: 60_000 }, async () => {
+  test('restore defaults (target holds a draft): never overwrites it and says so; the source draft is preserved', async () => {
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     act(() => { typeInto(textarea(MAIN_LABEL), '默认坐标已有草稿') })
     await act(async () => {
@@ -182,7 +182,7 @@ describe('agent-standby-commands', () => {
     assert.equal(readInputText(textarea(MAIN_LABEL)), 'r1 正文', 'the source draft stays at its original coordinate')
   })
 
-  test('anchored configuration locking: model/environment immutable with a banner about the bound conversation; text and attachments stay editable for retry', { timeout: 60_000 }, async () => {
+  test('anchored configuration locking: model/environment immutable with a banner about the bound conversation; text and attachments stay editable for retry', async () => {
     state.submitFailures = 1
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     const input = textarea(MAIN_LABEL)
@@ -202,7 +202,7 @@ describe('agent-standby-commands', () => {
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
   })
 
-  test('logout during the create wait: releases the draft and voids the in-flight response — no revival, no submit, no notice', { timeout: 60_000 }, async () => {
+  test('logout during the create wait: releases the draft and voids the in-flight response — no revival, no submit, no notice', async () => {
     state.createGate = makeGate()
     await mountStandbyApp('#/a/assistant')
     act(() => { typeInto(textarea(MAIN_LABEL), '将被释放') })
@@ -221,7 +221,7 @@ describe('agent-standby-commands', () => {
     assert.ok(!document.body.textContent?.includes('Sent and conversation created'), 'no notice sent')
   })
 
-  test('logout during the upload wait: no further submit, no attachment revival; the same coordinate is draft-empty after re-login', { timeout: 60_000 }, async () => {
+  test('logout during the upload wait: no further submit, no attachment revival; the same coordinate is draft-empty after re-login', async () => {
     state.uploadGate = makeGate()
     await mountStandbyApp('#/a/assistant')
     const box = document.querySelector<HTMLElement>('.agent-standby-pane .composer-box')!
@@ -241,7 +241,7 @@ describe('agent-standby-commands', () => {
     assert.equal(getStandbyDraft(key).text, '', 'no old text at the same coordinate after re-login')
   })
 
-  test('fake-File injection rejected at the boundary: plain objects enter no draft and render no chip; sending is never cut in half', { timeout: 60_000 }, async () => {
+  test('fake-File injection rejected at the boundary: plain objects enter no draft and render no chip; sending is never cut in half', async () => {
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     const fileInput = document.querySelector<HTMLInputElement>('.agent-standby-pane input[type=file]')
     assert.ok(fileInput, 'the hidden file input exists')
@@ -263,7 +263,7 @@ describe('agent-standby-commands', () => {
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
   })
 
-  test('real File through the input change event path: full first-send chain (create -> upload -> submit -> navigate)', { timeout: 60_000 }, async () => {
+  test('real File through the input change event path: full first-send chain (create -> upload -> submit -> navigate)', async () => {
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     const fileInput = document.querySelector<HTMLInputElement>('.agent-standby-pane input[type=file]')
     assert.ok(fileInput)
@@ -288,7 +288,7 @@ describe('agent-standby-commands', () => {
   // Standby pane (draft state) '/' slash skill & command popover
   // ---------------------------------------------------------------------------
 
-  test('draft-state /: pops builtin commands, Profile-filtered skills and global plugin commands; excludes conversation-scoped and disabled-plugin items', { timeout: 60_000 }, async () => {
+  test('draft-state /: pops builtin commands, Profile-filtered skills and global plugin commands; excludes conversation-scoped and disabled-plugin items', async () => {
     state.profiles = [
       { id: 'assistant', name: '个人助理', skills: ['review', 'herdr-tool'] },
       { id: 'coder', name: '编码专员', skills: [] },
@@ -351,7 +351,7 @@ describe('agent-standby-commands', () => {
     assert.doesNotMatch(coderPopover!.textContent ?? '', /skill:/, 'with skills=[] no skills are shown')
   })
 
-  test('draft-state / filter and skill write-back: replaces only the trigger token; only the later send creates and submits the full text', { timeout: 60_000 }, async () => {
+  test('draft-state / filter and skill write-back: replaces only the trigger token; only the later send creates and submits the full text', async () => {
     state.skills = [
       { id: 'review', name: '代码审查', references: [] },
       { id: 'tally', name: '记账汇总', references: [] },
@@ -392,7 +392,7 @@ describe('agent-standby-commands', () => {
     assert.equal(state.submitCalls[0]!.body.text, '请执行 /skill:review 检查变更')
   })
 
-  test('draft-state plugin slash commands: popover picks execute and close; failures keep the draft; none create a conversation', { timeout: 60_000 }, async () => {
+  test('draft-state plugin slash commands: popover picks execute and close; failures keep the draft; none create a conversation', async () => {
     state.plugins = [
       { id: 'p1', name: 'p1', enabled: true, hooks: [], actions: ['ping'], tools: [] },
     ]
@@ -434,7 +434,7 @@ describe('agent-standby-commands', () => {
     assert.equal(state.createCalls.length, 0)
   })
 
-  test('draft-state plugin slash commands: optimistic clear, in-flight banner + spinner, and rollback on untouched failure', { timeout: 60_000 }, async () => {
+  test('draft-state plugin slash commands: optimistic clear, in-flight banner + spinner, and rollback on untouched failure', async () => {
     state.plugins = [
       { id: 'p1', name: 'p1', enabled: true, hooks: [], actions: ['ping'], tools: [] },
     ]
@@ -487,7 +487,7 @@ describe('agent-standby-commands', () => {
   // Standby pane (draft state) '@ / # / :' composerCompleter popovers
   // ---------------------------------------------------------------------------
 
-  test('draft-state @: pops mentionable profile candidates (carrying profileId), filters and inserts on pick; only the later send creates and submits', { timeout: 60_000 }, async () => {
+  test('draft-state @: pops mentionable profile candidates (carrying profileId), filters and inserts on pick; only the later send creates and submits', async () => {
     patchCompletionQueryDebounceMs(5)
     state.plugins = [
       { id: 'builtin:mentions', name: '角色点名', enabled: true, hooks: [], actions: ['list_mentionable'], tools: [] },
@@ -568,7 +568,7 @@ describe('agent-standby-commands', () => {
     assert.equal(state.submitCalls[0]!.body.text, '请帮我找 @coder 看下代码')
   })
 
-  test('draft-state # / :: global doc completion sources work with proper replacement; sessionDoc sources explicitly require an existing conversation', { timeout: 60_000 }, async () => {
+  test('draft-state # / :: global doc completion sources work with proper replacement; sessionDoc sources explicitly require an existing conversation', async () => {
     patchCompletionQueryDebounceMs(5)
     state.plugins = [
       { id: 'p1', name: 'p1', enabled: true, hooks: [], actions: [], tools: [] },
@@ -613,7 +613,7 @@ describe('agent-standby-commands', () => {
     assert.ok(document.querySelector('.composer-completion-popover') === null, 'Escape closes the completion popover')
   })
 
-  test('draft-state /plan with useComposerCommand: visible in / menu (while server-only /title stays hidden), toggles local draftMeta cleanly, and preserves /plan <task> first send', { timeout: 60_000 }, async () => {
+  test('draft-state /plan with useComposerCommand: visible in / menu (while server-only /title stays hidden), toggles local draftMeta cleanly, and preserves /plan <task> first send', async () => {
     function StandbyPlanToolbarProbe(props: ComposerToolbarSlotProps) {
       const armed =
         typeof props.draftMeta?.['builtin:plan'] === 'object' &&

@@ -16,7 +16,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import WebSocket from 'ws'
 import {
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
@@ -49,8 +49,6 @@ import {
   waitFor,
   type HubHttpTestEnv,
 } from './helpers/hub-test-env.js'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 function hasRealTmux(): boolean {
   if (process.platform === 'win32') return false
@@ -207,11 +205,8 @@ const TMUX_AVAILABLE = hasRealTmux()
 
 test(
   'builtin:terminal full-stack E2E: local tmux + agy, remote @helmx/node /ws/node-pipe, WS ticket/Origin, Hook wait, SecretStash redaction, --force disable & restart reconcile',
-  {
-    timeout: 60_000,
-    ...(TMUX_AVAILABLE ? {} : { skip: 'requires POSIX host with tmux >= 3.0 installed' }),
-  },
   async (t) => {
+    if (!TMUX_AVAILABLE) t.skip('requires POSIX host with tmux >= 3.0 installed')
     const root = await makeTempDir('helmx-terminal-e2e-')
     const hubDir = join(root, 'hub')
     const nodeDir = join(root, 'node')
@@ -232,7 +227,7 @@ test(
     const ownerIds = new Set<string>()
     const openWsClients: ConnectedTerminalWs[] = []
 
-    t.after(async () => {
+    t.onTestFinished(async () => {
       for (const client of openWsClients) client.close()
       if (daemon !== undefined) {
         await daemon.close().catch(() => undefined)
@@ -247,7 +242,7 @@ test(
         killTmuxServerBestEffort(ownerId)
       }
       await cleanupDir(root)
-    }, { timeout: 60_000 })
+    })
 
     hubEnv = await openHubHttpEnv({
       dataDir: hubDir,

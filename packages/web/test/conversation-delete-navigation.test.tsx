@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -183,7 +183,6 @@ function reset(): void {
 }
 describe("conversation-delete-navigation", () => {
 
-
   afterEach(() => {
     restoreHistorySpies()
     reset()
@@ -212,7 +211,7 @@ describe("conversation-delete-navigation", () => {
     originalReplaceState = undefined
   }
 
-  test('删除右舞台会话只关闭右舞台，主屏会话保持不变', { timeout: 60_000 }, async () => {
+  test('删除右舞台会话只关闭右舞台，主屏会话保持不变', async () => {
     await mount('#/c/1?right=c/2')
     assert.equal(observed?.primary.kind, 'conversation')
     assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'conversation', conversationId: 2 }])
@@ -224,7 +223,7 @@ describe("conversation-delete-navigation", () => {
     assert.deepEqual(observed?.rightStage.tabs, [])
   })
 
-  test('删除本机主屏会话 replace 回该智能体待命态（不选其他会话）', { timeout: 60_000 }, async () => {
+  test('删除本机主屏会话 replace 回该智能体待命态（不选其他会话）', async () => {
     spyHistory()
     await mount('#/c/1')
     await clickDelete(0)
@@ -240,7 +239,7 @@ describe("conversation-delete-navigation", () => {
     assert.equal(window.location.hash, `#/a/assistant?cwd=${encodeURIComponent('/tmp')}`)
   })
 
-  test('删除远端主屏会话：待命目标继承节点与目录，不悄悄切回本机', { timeout: 60_000 }, async () => {
+  test('删除远端主屏会话：待命目标继承节点与目录，不悄悄切回本机', async () => {
     spyHistory()
     await mount('#/c/3')
     await clickDelete(0)
@@ -255,7 +254,7 @@ describe("conversation-delete-navigation", () => {
     assert.equal(window.location.hash, `#/a/assistant?node=remote-node&cwd=${encodeURIComponent('/remote/work')}`)
   })
 
-  test('删除请求等待期间用户切换会话，迟到的删除事件不覆盖新导航', { timeout: 60_000 }, async () => {
+  test('删除请求等待期间用户切换会话，迟到的删除事件不覆盖新导航', async () => {
     await mount('#/c/1')
     await clickDelete(0)
     await act(async () => {

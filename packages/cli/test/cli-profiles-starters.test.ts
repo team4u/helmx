@@ -4,7 +4,7 @@
  * - [] clears starters explicitly (writes empty array rather than deleting key);
  * - invalid values (non-array / wrong shape / over limit) reject locally before sending HTTP requests.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   makeCliEnv,
@@ -13,7 +13,7 @@ import {
   useTempDir,
 } from './helpers/cli-harness.js'
 
-test('profiles create --starters: writes array to body and prints JSON', { timeout: 60_000 }, async (t) => {
+test('profiles create --starters: writes array to body and prints JSON', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-starters-')
   const hub = await startMockHub({ 'POST /api/profiles': (body) => ({ body }) }, { autoRegisterCleanup: t })
   const r = await runCliCaptured(
@@ -30,7 +30,7 @@ test('profiles create --starters: writes array to body and prints JSON', { timeo
   assert.equal(posted.name, 'Assistant')
 })
 
-test('profiles update --starters: GET-merges while keeping runtime/nodeId/tags; [] clears explicitly', { timeout: 60_000 }, async (t) => {
+test('profiles update --starters: GET-merges while keeping runtime/nodeId/tags; [] clears explicitly', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-starters-')
   const existing = {
     id: 'worker',
@@ -79,7 +79,7 @@ test('profiles update --starters: GET-merges while keeping runtime/nodeId/tags; 
   assert.equal(putRename.name, 'New Name')
 })
 
-test('profiles --starters: invalid values reject locally before any HTTP calls', { timeout: 60_000 }, async (t) => {
+test('profiles --starters: invalid values reject locally before any HTTP calls', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-starters-')
   const hub = await startMockHub(
     {
@@ -118,7 +118,7 @@ test('profiles --starters: invalid values reject locally before any HTTP calls',
   assert.equal(hub.hits.length, 0, `validation should run before HTTP, got ${JSON.stringify(hub.hits)}`)
 })
 
-test('profiles --starters: body carries the normalized starters the Hub would persist (trimmed label, empty presets dropped)', { timeout: 60_000 }, async (t) => {
+test('profiles --starters: body carries the normalized starters the Hub would persist (trimmed label, empty presets dropped)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-starters-normalize-')
   const hub = await startMockHub({ 'POST /api/profiles': (body) => ({ body }) }, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir)
@@ -135,7 +135,7 @@ test('profiles --starters: body carries the normalized starters the Hub would pe
   assert.deepEqual(posted.starters, [{ label: 'Padded', prompt: 'Do it', pinToEmpty: false }])
 })
 
-test('profiles create --starters supports pinToEmpty, model, thinkingLevel, modelScope and up to 20 items; helmx templates list/save/delete work end-to-end', { timeout: 60_000 }, async (t) => {
+test('profiles create --starters supports pinToEmpty, model, thinkingLevel, modelScope and up to 20 items; helmx templates list/save/delete work end-to-end', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-templates-')
   const savedTemplates = [
     { id: 'code-review', label: 'Code Review', prompt: 'Review {{目录@directory}}', model: 'tier/reviewer', thinkingLevel: 'high', modelScope: 'session' },

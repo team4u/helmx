@@ -20,7 +20,7 @@
  * 不伪造 complete=true、不静默跳过）。
  */
 
-import { describe, it, before, after } from 'node:test'
+import { describe, it, beforeAll, afterAll } from 'vitest'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { execFileSync } from 'node:child_process'
@@ -40,16 +40,16 @@ let rootDir: string
 let gitTemplate: GitTemplate
 let sharedRepo: string
 
-before(() => {
+beforeAll(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-wt-procusage-'))
   gitTemplate = createGitTemplate('helmx-wt-procusage-template-')
   sharedRepo = gitTemplate.cloneTo(join(rootDir, 'shared-repo'))
-}, { timeout: 60_000 })
+})
 
-after(() => {
+afterAll(() => {
   gitTemplate.cleanup()
   rmSync(rootDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 /** 真实临时 Git 仓库（由 suite 级 Git 模板克隆）。 */
 function makeGitRepo(dir: string): string {
@@ -138,8 +138,8 @@ async function allocateCleanWorktree(_name: string): Promise<{ repo: string; rec
   return { repo: sharedRepo, record, allocator, fabric, kvStore }
 }
 
-describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { timeout: 60_000 }, () => {
-  it('子进程 cwd 占用：cleanup 显式 worktree_process_in_use（details 含 pid/进程名/引用路径；force 不可绕过）', { timeout: 60_000 }, async () => {
+describe('worktree 清理进程占用保护（真实进程 + 真实 git）', () => {
+  it('子进程 cwd 占用：cleanup 显式 worktree_process_in_use（details 含 pid/进程名/引用路径；force 不可绕过）', async () => {
     const { record, allocator } = await allocateCleanWorktree('t1')
     if (!PROCESS_SCAN_SUPPORTED) {
       // 非 Linux：扫描显式不支持 → cleanup 拒绝（501 worktree_usage_unverifiable）。
@@ -185,7 +185,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     await expectCleanupOkOrFailClosed(() => allocator.cleanup({ worktreeId: record.id, deleteBranch: true }))
   })
 
-  it('本进程打开 worktree 内文件的 fd：fd 占用命中；关闭 fd 后可清理', { timeout: 60_000 }, async () => {
+  it('本进程打开 worktree 内文件的 fd：fd 占用命中；关闭 fd 后可清理', async () => {
     const { record, allocator } = await allocateCleanWorktree('t2')
     if (!PROCESS_SCAN_SUPPORTED) {
       await assert.rejects(
@@ -221,7 +221,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     await expectCleanupOkOrFailClosed(() => allocator.cleanup({ worktreeId: record.id, force: true }))
   })
 
-  it('脏保护先于进程检查：未跟踪文件使非 force 清理仍 worktree_dirty（进程检查不削弱脏保护）', { timeout: 60_000 }, async () => {
+  it('脏保护先于进程检查：未跟踪文件使非 force 清理仍 worktree_dirty（进程检查不削弱脏保护）', async () => {
     const repo = makeGitRepo(join(rootDir, 't3', 'repo'))
     writeFileSync(join(repo, '.gitignore'), '.env\n')
     execFileSync('git', ['add', '.gitignore'], { cwd: repo })
@@ -266,7 +266,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     assert.equal(existsSync(record.path), false)
   })
 
-  it('探测端口失败（节点离线）：worktree_process_check_failed（fail-closed，force 也不绕过）', { timeout: 60_000 }, async () => {
+  it('探测端口失败（节点离线）：worktree_process_check_failed（fail-closed，force 也不绕过）', async () => {
     const { record, kvStore } = await allocateCleanWorktree('t4')
     // 直接对 allocator 注入离线探测（远程节点离线在 fabric 层即抛 node_offline，
     // allocator 将其映射为 worktree_process_check_failed；此处用假 fabric 同构验证）。
@@ -309,7 +309,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     assert.equal((await healthy.cleanup({ worktreeId: record.id })).removed, true)
   })
 
-  it('快照不完整（complete=false）：worktree_process_check_failed 并携带 diagnostics', { timeout: 60_000 }, async () => {
+  it('快照不完整（complete=false）：worktree_process_check_failed 并携带 diagnostics', async () => {
     const { record, kvStore } = await allocateCleanWorktree('t5')
     const incomplete = new WorktreeAllocator({
       ...localPorts(),
@@ -354,7 +354,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     assert.equal((await healthy.cleanup({ worktreeId: record.id })).removed, true)
   })
 
-  it('非 Linux Hub 平台（注入 hubPlatform=win32）：默认 501 worktree_usage_unverifiable；allowUnverifiedUsage: true 放行并留痕', { timeout: 60_000 }, async () => {
+  it('非 Linux Hub 平台（注入 hubPlatform=win32）：默认 501 worktree_usage_unverifiable；allowUnverifiedUsage: true 放行并留痕', async () => {
     const fabric = createEnvFabric({ hubPlatform: () => 'win32' })
     const kvStore = new MemoryKvStore()
     const allocator = makeAllocator(fabric, kvStore)
@@ -411,7 +411,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     assert.equal(again.processUsage, undefined)
   })
 
-  it('aborted (499) 与 validation_error (400) 探测异常原样透传（不被包成 502）', { timeout: 60_000 }, async () => {
+  it('aborted (499) 与 validation_error (400) 探测异常原样透传（不被包成 502）', async () => {
     for (const [code, status] of [['aborted', 499], ['validation_error', 400]] as const) {
       const kvStore = new MemoryKvStore()
       const seedAllocator = makeAllocator(createEnvFabric({}), kvStore)
@@ -431,7 +431,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     }
   })
 
-  it('注入瞬时拒读：最多复查两次，取得完整零占用快照后才清理', { timeout: 60_000 }, async () => {
+  it('注入瞬时拒读：最多复查两次，取得完整零占用快照后才清理', async () => {
     const { record, allocator, fabric } = await allocateCleanWorktree('recheck-cleared')
     let calls = 0
     fabric.execution.inspectPathUsage = async (_nodeId, path) => {
@@ -452,7 +452,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     assert.equal(existsSync(record.path), false)
   })
 
-  it('注入持续权限盲区：复查有上限，force 仍拒绝并保留工作树', { timeout: 60_000 }, async () => {
+  it('注入持续权限盲区：复查有上限，force 仍拒绝并保留工作树', async () => {
     const { record, allocator, fabric } = await allocateCleanWorktree('recheck-denied')
     let calls = 0
     fabric.execution.inspectPathUsage = async (_nodeId, path) => {
@@ -475,7 +475,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     assert.equal(existsSync(record.path), true)
   })
 
-  it('注入占用事实：即使快照不完整也立即拒绝，不用复查掩盖占用', { timeout: 60_000 }, async () => {
+  it('注入占用事实：即使快照不完整也立即拒绝，不用复查掩盖占用', async () => {
     const { record, allocator, fabric } = await allocateCleanWorktree('recheck-occupied')
     let calls = 0
     fabric.execution.inspectPathUsage = async (_nodeId, path) => {
@@ -503,7 +503,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     assert.equal(existsSync(record.path), true)
   })
 
-  it('占用快照错误消息对路径执行 redact 脱敏且绝不附带 cmdline/argv', { timeout: 60_000 }, async () => {
+  it('占用快照错误消息对路径执行 redact 脱敏且绝不附带 cmdline/argv', async () => {
     const repo = makeGitRepo(join(rootDir, 't-redact', 'repo'))
     const kvStore = new MemoryKvStore()
     const secretSeg = 'TOPSECRET_TOKEN_XYZ'
@@ -534,7 +534,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     )
   })
 
-  it('fabric 入参校验：相对路径 / NUL 拒绝（validation_error）先于平台能力判定；远程未知节点离线显式 node_offline', { timeout: 60_000 }, async () => {
+  it('fabric 入参校验：相对路径 / NUL 拒绝（validation_error）先于平台能力判定；远程未知节点离线显式 node_offline', async () => {
     const fabric = createEnvFabric({})
     await assert.rejects(
       () => fabric.execution.inspectPathUsage('local', 'relative/x'),
@@ -583,9 +583,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     }
   })
 
-  it('ManagedWorktreeHold 优先拦截：持锁活跃工作树即使传 force:true 也先返 409 worktree_in_use（含 hold.label）；释放锁后进程占用保护继续生效', {
-    timeout: 60_000,
-  }, async () => {
+  it('ManagedWorktreeHold 优先拦截：持锁活跃工作树即使传 force:true 也先返 409 worktree_in_use（含 hold.label）；释放锁后进程占用保护继续生效', async () => {
     const { record, allocator, fabric } = await allocateCleanWorktree('hold-then-proc')
     allocator.setHold(record.id, {
       pluginId: 'builtin:swarm',

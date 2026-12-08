@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { WebSocket } from 'ws'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import { createEnvFabric, NodeRegistry, type HubConnectionLocal } from '../src/index.js'
@@ -13,7 +13,7 @@ class RegistrySocket extends EventEmitter {
   close() { this.readyState = 3; this.emit('close') }
 }
 
-test('local ScopedEnv never inherits host or per-call forged HELMX_TOKEN', { timeout: 60_000 }, async () => {
+test('local ScopedEnv never inherits host or per-call forged HELMX_TOKEN', async () => {
   const previous = process.env.HELMX_TOKEN
   process.env.HELMX_TOKEN = 'host-private-credential'
   const fabric = createEnvFabric({ envOptions: () => ({ HELMX_CONVERSATION_ID: '8' }) })
@@ -32,7 +32,7 @@ test('local ScopedEnv never inherits host or per-call forged HELMX_TOKEN', { tim
   }
 })
 
-test('local ScopedEnv without composer strips all host-managed HELMX_* variables (fail-closed)', { timeout: 60_000 }, async () => {
+test('local ScopedEnv without composer strips all host-managed HELMX_* variables (fail-closed)', async () => {
   const saved: Record<string, string | undefined> = {}
   // Save and clear all pre-existing host HELMX_* vars first: when running under a Helmx-hosted bash session,
   // external host wrappers inject node control vars like HELMX_NODE_INSTANCE_ID / HELMX_NODE_CONTROL_ENDPOINT.
@@ -80,7 +80,7 @@ test('local ScopedEnv without composer strips all host-managed HELMX_* variables
   }
 })
 
-test('composer-supplied managed variables still take effect (bound keys unaffected by host stripping)', { timeout: 60_000 }, async () => {
+test('composer-supplied managed variables still take effect (bound keys unaffected by host stripping)', async () => {
   const fabric = createEnvFabric({
     envOptions: ({ conversationId, cwd }) => ({
       HELMX_CONVERSATION_ID: String(conversationId ?? 0),
@@ -103,7 +103,7 @@ test('composer-supplied managed variables still take effect (bound keys unaffect
   }
 })
 
-test('per-invocation managed identity env vars cannot be overridden by caller case variants', { timeout: 60_000 }, async () => {
+test('per-invocation managed identity env vars cannot be overridden by caller case variants', async () => {
   const fabric = createEnvFabric({ envOptions: () => ({ HELMX_TOKEN: 'managed', HELMX_CONVERSATION_ID: '7' }) })
   try {
     const env = fabric.execution.envForTarget({ nodeId: 'local', cwd: process.cwd(), conversationId: 7 })
@@ -119,7 +119,7 @@ test('per-invocation managed identity env vars cannot be overridden by caller ca
   }
 })
 
-test('newer connection supersedes old connection without routing stale callbacks through old binding', { timeout: 60_000 }, async () => {
+test('newer connection supersedes old connection without routing stale callbacks through old binding', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   const sockets = [new RegistrySocket(), new RegistrySocket()]
   const bindings: HubConnectionLocal[] = []
@@ -140,7 +140,7 @@ test('newer connection supersedes old connection without routing stale callbacks
   } finally { await registry.close() }
 })
 
-test('aborted offline wait and closed registry never hang callers', { timeout: 60_000 }, async () => {
+test('aborted offline wait and closed registry never hang callers', async () => {
   const registry = new NodeRegistry({ authenticate: () => false })
   const cancel = new AbortController()
   cancel.abort()

@@ -3,7 +3,7 @@
  *
  * runner: tsx --test; every test requires explicit timeout: 60_000 to guard against deadlocks.
  */
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { HelmxError } from '@helmx/protocol';
 import { PluginHostGate } from '../src/plugins/plugin-host-gate.js';
@@ -47,7 +47,7 @@ function makeState(
 // PluginHostGate: per-plugin serialization + writer-preferred rw barrier
 // ---------------------------------------------------------------------------
 
-test('enqueue is strictly serialized per plugin while running concurrently across plugins', { timeout: 60_000 }, async () => {
+test('enqueue is strictly serialized per plugin while running concurrently across plugins', async () => {
   const gate = new PluginHostGate();
   const events: string[] = [];
   const a1Gate = deferred<void>();
@@ -86,7 +86,7 @@ test('enqueue is strictly serialized per plugin while running concurrently acros
   assert.equal(gate.queuedPluginCount, 0, 'queue map entry cleans up automatically upon settling');
 });
 
-test('writer preference prevents starvation: new readers yield to waiting writers (including queued writers)', { timeout: 60_000 }, async () => {
+test('writer preference prevents starvation: new readers yield to waiting writers (including queued writers)', async () => {
   const gate = new PluginHostGate();
   const order: string[] = [];
   const r1Hold = deferred<void>();
@@ -138,7 +138,7 @@ test('writer preference prevents starvation: new readers yield to waiting writer
   void r1Hold;
 });
 
-test('exception release never deadlocks: gate locks recover cleanly after enqueue or withWriteLock throws', { timeout: 60_000 }, async () => {
+test('exception release never deadlocks: gate locks recover cleanly after enqueue or withWriteLock throws', async () => {
   const gate = new PluginHostGate();
 
   await assert.rejects(
@@ -168,7 +168,7 @@ test('exception release never deadlocks: gate locks recover cleanly after enqueu
   assert.throws(() => gate.releaseGateWrite(), /without active writer/);
 });
 
-test('drain waits for all queued tasks to settle and clears queue map', { timeout: 60_000 }, async () => {
+test('drain waits for all queued tasks to settle and clears queue map', async () => {
   const gate = new PluginHostGate();
   const hold = deferred<void>();
   let settledCount = 0;
@@ -200,7 +200,7 @@ test('drain waits for all queued tasks to settle and clears queue map', { timeou
 // plugin-host-deps: cycle detection, satisfaction checks, reverse dependents protection, topological order
 // ---------------------------------------------------------------------------
 
-test('assertNoDependencyCycle allows acyclic graphs and explicitly rejects multi-hop cycles', { timeout: 60_000 }, () => {
+test('assertNoDependencyCycle allows acyclic graphs and explicitly rejects multi-hop cycles', () => {
   const plugins = new Map<string, PluginState>([
     ['a', makeState('a', { dependencies: ['b'] })],
     ['b', makeState('b', { dependencies: ['c'] })],
@@ -221,7 +221,7 @@ test('assertNoDependencyCycle allows acyclic graphs and explicitly rejects multi
   );
 });
 
-test('assertDependenciesSatisfied distinguishes missing, disabled, and transitioning states', { timeout: 60_000 }, () => {
+test('assertDependenciesSatisfied distinguishes missing, disabled, and transitioning states', () => {
   const plugins = new Map<string, PluginState>([
     ['ok', makeState('ok', { enabled: true, phase: 'idle' })],
     ['off', makeState('off', { enabled: false, phase: 'idle' })],
@@ -246,7 +246,7 @@ test('assertDependenciesSatisfied distinguishes missing, disabled, and transitio
   }
 });
 
-test('collectDependents / assertNoEnabledDependents / markDependentsBroken handle transitive dependents', { timeout: 60_000 }, () => {
+test('collectDependents / assertNoEnabledDependents / markDependentsBroken handle transitive dependents', () => {
   const base = makeState('base', { enabled: true, phase: 'idle' });
   const mid = makeState('mid', { dependencies: ['base'], enabled: true, phase: 'idle' });
   const top = makeState('top', { dependencies: ['mid'], enabled: true, phase: 'idle' });
@@ -282,7 +282,7 @@ test('collectDependents / assertNoEnabledDependents / markDependentsBroken handl
   assert.equal(disabled.lastError, undefined);
 });
 
-test('enabledStatesInDependencyOrder filters disabled plugins and preserves topological + same-tier registration order', { timeout: 60_000 }, () => {
+test('enabledStatesInDependencyOrder filters disabled plugins and preserves topological + same-tier registration order', () => {
   const plugins = new Map<string, PluginState>([
     ['top', makeState('top', { dependencies: ['mid'], enabled: true })],
     ['peer-1', makeState('peer-1', { enabled: true })],

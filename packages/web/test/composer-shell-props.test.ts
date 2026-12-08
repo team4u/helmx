@@ -6,7 +6,7 @@
  * - plusMenu：fileInputRef / 打开选择器 / change 绑定来自附件 hook，标签与其余菜单项来自调用方；
  * - completions：补全 hook 的状态与 pick / close 动作按 shell 的属性名一一映射（同一引用）。
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   buildComposerCompletionGroup,
@@ -66,7 +66,7 @@ const completions: UseComposerCompletionsResult = {
 const textareaRef = { current: null }
 const onKeyDown = (): void => {}
 
-test('draft group: a text change writes the draft first and then re-detects popovers with the caret; handlers pass through by identity', { timeout: 60_000 }, () => {
+test('draft group: a text change writes the draft first and then re-detects popovers with the caret; handlers pass through by identity', () => {
   const calls: string[] = []
   const draft = buildComposerDraftGroup({
     textareaRef,
@@ -114,7 +114,7 @@ test('draft group: a text change writes the draft first and then re-detects popo
   assert.equal(readOnlyDraft.readOnly, true)
 })
 
-test('dnd group: the five drag attributes are the attachment hook handlers themselves', { timeout: 60_000 }, () => {
+test('dnd group: the five drag attributes are the attachment hook handlers themselves', () => {
   const dnd = buildComposerDndGroup(fileHandlers)
   assert.equal(dnd.dragging, true)
   assert.ok(dnd.onDragEnter === onDragEnter)
@@ -123,7 +123,7 @@ test('dnd group: the five drag attributes are the attachment hook handlers thems
   assert.ok(dnd.onDrop === onDrop)
 })
 
-test('plus menu: the file binding comes from the attachment hook while label, flags and menu content come from the caller', { timeout: 60_000 }, () => {
+test('plus menu: the file binding comes from the attachment hook while label, flags and menu content come from the caller', () => {
   const renderSlot = (): null => null
   const commands: [] = []
   const onRunCommand = (): void => {}
@@ -150,7 +150,7 @@ test('plus menu: the file binding comes from the attachment hook while label, fl
   assert.equal('uploadDisabled' in standbyMenu, false)
 })
 
-test('completion group: hook state and pick / close actions map one-to-one onto the shell prop names', { timeout: 60_000 }, () => {
+test('completion group: hook state and pick / close actions map one-to-one onto the shell prop names', () => {
   const group = buildComposerCompletionGroup(completions)
   assert.equal(group.slashOpen, true)
   assert.equal(group.popoverQuery, 'sk')

@@ -8,7 +8,7 @@
  * - parity between `@helmx/protocol` and `@helmx/protocol/browser` entrypoints.
  */
 import assert from 'node:assert/strict'
-import { describe, test } from 'node:test'
+import { describe, test } from 'vitest'
 import * as ProtocolRoot from '../src/index.js'
 import * as ProtocolBrowser from '../src/browser.js'
 import {
@@ -26,10 +26,8 @@ import {
   updateTemplateSessionValue,
 } from '../src/template-slots.js'
 
-const TIMEOUT = { timeout: 60_000 } as const
-
 describe('protocol template-slots', () => {
-  test('re-exports identical runtime helpers from both index.ts and browser.ts', TIMEOUT, () => {
+  test('re-exports identical runtime helpers from both index.ts and browser.ts', () => {
     const names = [
       'TEMPLATE_SLOT_FORMATS',
       'parsePromptTemplate',
@@ -56,7 +54,7 @@ describe('protocol template-slots', () => {
     assert.deepEqual(TEMPLATE_SLOT_FORMATS, ['directory', 'file', 'model', 'node', 'profile'])
   })
 
-  test('parses all 5 slot syntaxes, renders via renderPromptTemplate & renderTemplateText, and tracks sessions', TIMEOUT, () => {
+  test('parses all 5 slot syntaxes, renders via renderPromptTemplate & renderTemplateText, and tracks sessions', () => {
     const raw =
       '分析 {{目标}}，范围 {{范围:7天|14天|30天|14天}}，关注 {{方向=全部主题}}，目录 {{目录@directory?}}，模型 {{模型@model=tier/reviewer}}，补充 {{备注?}}'
     const parsed = parsePromptTemplate(raw)
@@ -129,7 +127,7 @@ describe('protocol template-slots', () => {
     assert.ok(updated.text.startsWith('分析 渲染管线，'))
   })
 
-  test('strictly rejects GitHub Actions, Go/Helm/Mustache, nested braces, newlines, prototype keys, and unknown @formats', TIMEOUT, () => {
+  test('strictly rejects GitHub Actions, Go/Helm/Mustache, nested braces, newlines, prototype keys, and unknown @formats', () => {
     const falsePositives = [
       'Run with ${{ secrets.API_KEY }} and ${{env.NODE_ENV}}',
       'Helm value: {{ .Values.image.tag }}',
@@ -150,7 +148,7 @@ describe('protocol template-slots', () => {
     }
   })
 
-  test('findTemplateSlotOccurrences returns exact [from, to) ranges while skipping surrounding false positives', TIMEOUT, () => {
+  test('findTemplateSlotOccurrences returns exact [from, to) ranges while skipping surrounding false positives', () => {
     const sample =
       'Deploy ${{ secrets.TOKEN }} to {{env:staging|prod}} in {{dir@directory?}} ({{ .Values.tag }}) with {{model@model=openai/gpt-5}}!'
     const occurrences = findTemplateSlotOccurrences(sample)
@@ -189,7 +187,7 @@ describe('protocol template-slots', () => {
     })
   })
 
-  test('formatTemplateSlotToken builds canonical tokens for all valid presets and returns null on invalid specs', TIMEOUT, () => {
+  test('formatTemplateSlotToken builds canonical tokens for all valid presets and returns null on invalid specs', () => {
     assert.equal(formatTemplateSlotToken({ name: 'topic', kind: 'required' }), '{{topic}}')
     assert.equal(formatTemplateSlotToken({ name: 'lang', kind: 'default', defaultValue: 'zh-CN' }), '{{lang=zh-CN}}')
     assert.equal(

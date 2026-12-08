@@ -4,7 +4,7 @@
  * （helmx:send 求值测试已迁 packages/plugins/test/json-render-send-target.test.ts）
  */
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationEntry, ConversationLive, ConversationStatus, ConversationSummary } from '@helmx/protocol'
@@ -77,7 +77,7 @@ const transitionQueued: NonNullable<ConversationLive['queuedInputs']>[number] = 
 }
 const transitionEntry: ConversationEntry = { id: '11', kind: 'helmx.input', data: { ...transitionQueued } }
 
-test('实时回复后跟排队胶囊时只显示一次响应等待，不给队列制造第二个模型回合', { timeout: 60_000 }, () => {
+test('实时回复后跟排队胶囊时只显示一次响应等待，不给队列制造第二个模型回合', () => {
   const html = renderTimeline('working', {
     live: { conversationId: 1, text: '当前回复', tools: [], queuedInputs: [transitionQueued], updatedAt: 1 },
   })
@@ -86,7 +86,7 @@ test('实时回复后跟排队胶囊时只显示一次响应等待，不给队�
   assert.match(html, /Withdraw queue and edit/)
 })
 
-test('只有排队项尚无正文时仍显示一次执行等待', { timeout: 60_000 }, () => {
+test('只有排队项尚无正文时仍显示一次执行等待', () => {
   const html = renderTimeline('working', {
     live: { conversationId: 1, text: '', tools: [], queuedInputs: [transitionQueued], updatedAt: 1 },
   })
@@ -94,7 +94,7 @@ test('只有排队项尚无正文时仍显示一次执行等待', { timeout: 60_
   assert.doesNotMatch(html, /正在等待响应…/)
 })
 
-test('输入被插件时间线接管后，同身份队列快照不重复显示', { timeout: 60_000 }, () => {
+test('输入被插件时间线接管后，同身份队列快照不重复显示', () => {
   const items = buildTimelineItems([transitionEntry], {
     live: { conversationId: 1, text: '', tools: [], queuedInputs: [transitionQueued], updatedAt: 1 },
     timelineRenderers: [{ pluginId: 'test:render', spec: { id: 'input-card', kinds: ['helmx.input'], client: { module: 'index.tsx', export: 'InputCard' } } }],
@@ -103,7 +103,7 @@ test('输入被插件时间线接管后，同身份队列快照不重复显示',
   assert.equal(items.filter((item) => item.kind === 'human').length, 0)
 })
 
-test('失败回合保留队列快照时不复活历史助手执行态', { timeout: 60_000 }, () => {
+test('失败回合保留队列快照时不复活历史助手执行态', () => {
   const history: ConversationEntry[] = [{
     id: '9', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '此前回答' }] }],
   }]
@@ -116,7 +116,7 @@ test('失败回合保留队列快照时不复活历史助手执行态', { timeou
   assert.equal(items.filter((item) => item.kind === 'human').length, 1)
 })
 
-test('队列转为正式输入时稳定 key 相同，且保留两条文字相同但身份不同的输入', { timeout: 60_000 }, () => {
+test('队列转为正式输入时稳定 key 相同，且保留两条文字相同但身份不同的输入', () => {
   const live: ConversationLive = { conversationId: 1, text: '', tools: [], queuedInputs: [transitionQueued], updatedAt: 1 }
   const before = buildTimelineItems([], { live })
   const during = buildTimelineItems([transitionEntry], { live })
@@ -134,7 +134,7 @@ test('队列转为正式输入时稳定 key 相同，且保留两条文字相同
 // 2. 发送响应等待反馈（原 sending-feedback.test.ts）
 // ---------------------------------------------------------------------------
 
-test('shows one wait indicator while the first input request is in flight and hides the empty-conversation intro', { timeout: 60_000 }, () => {
+test('shows one wait indicator while the first input request is in flight and hides the empty-conversation intro', () => {
   const html = renderTimeline('idle', { sending: true })
   assert.equal(waitingCount(html), 1)
   assert.match(html, /role="status"/)
@@ -148,19 +148,19 @@ test('shows one wait indicator while the first input request is in flight and hi
   assert.doesNotMatch(html, /msg-human-pill/)
 })
 
-test('keeps only the running feedback once the server takes over; no response wait during approvals', { timeout: 60_000 }, () => {
+test('keeps only the running feedback once the server takes over; no response wait during approvals', () => {
   assert.equal(waitingCount(renderTimeline('working', { sending: true })), 1)
   assert.equal(waitingCount(renderTimeline('working', { sending: false })), 1)
   assert.equal(waitingCount(renderTimeline('blocked', { sending: true })), 0)
 })
 
-test('no wait hint lingers after a failed send or a finished turn', { timeout: 60_000 }, () => {
+test('no wait hint lingers after a failed send or a finished turn', () => {
   for (const status of ['idle', 'done', 'error'] as const) {
     assert.equal(waitingCount(renderTimeline(status, { sending: false })), 0, status)
   }
 })
 
-test('wait hint persists between a tool end and the next response, gone once the turn ends', { timeout: 60_000 }, () => {
+test('wait hint persists between a tool end and the next response, gone once the turn ends', () => {
   const entries: ConversationEntry[] = [
     { id: '1', kind: 'pi.assistant', model: [{ role: 'assistant', content: [
       { type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pwd' } },
@@ -172,7 +172,7 @@ test('wait hint persists between a tool end and the next response, gone once the
   assert.equal(waitingCount(renderTimeline('done', { sending: false, entries })), 0)
 })
 
-test('streamed body shows the full received text; running feedback is not duplicated', { timeout: 60_000 }, () => {
+test('streamed body shows the full received text; running feedback is not duplicated', () => {
   const html = renderTimeline('working', {
     sending: true,
     live: { conversationId: 1, text: '已收到的完整流式正文', tools: [], updatedAt: 1 },
@@ -189,7 +189,7 @@ test('streamed body shows the full received text; running feedback is not duplic
 // 3. 排队胶囊样式与外部来源（原 queued-pill.test.ts）
 // ---------------------------------------------------------------------------
 
-test('buildTimelineItems: live.queuedInputs 渲染为尾部胶囊（queuedMode 透传）', { timeout: 60_000 }, () => {
+test('buildTimelineItems: live.queuedInputs 渲染为尾部胶囊（queuedMode 透传）', () => {
   const live: ConversationLive = {
     conversationId: 1,
     text: '',
@@ -212,7 +212,7 @@ test('buildTimelineItems: live.queuedInputs 渲染为尾部胶囊（queuedMode �
   assert.equal(queued[1]!.origin, 'trigger')
 })
 
-test('buildTimelineItems: 排队项落入正式 entries 后按 input.id 去重（原地转正不重复）', { timeout: 60_000 }, () => {
+test('buildTimelineItems: 排队项落入正式 entries 后按 input.id 去重（原地转正不重复）', () => {
   const entries: ConversationEntry[] = [
     {
       id: '41',
@@ -237,7 +237,7 @@ test('buildTimelineItems: 排队项落入正式 entries 后按 input.id 去重�
   assert.equal(humans[0]!.entryId, '41')
 })
 
-test('buildTimelineItems: 无 data.id 的历史 helmx.input 仍用 entry.id 作 key', { timeout: 60_000 }, () => {
+test('buildTimelineItems: 无 data.id 的历史 helmx.input 仍用 entry.id 作 key', () => {
   const entries: ConversationEntry[] = [
     { id: '7', kind: 'helmx.input', data: { text: '旧输入', origin: 'human' } },
   ]
@@ -248,7 +248,7 @@ test('buildTimelineItems: 无 data.id 的历史 helmx.input 仍用 entry.id 作 
   assert.equal(humans[0]!.inputId, undefined)
 })
 
-test('ConversationTimeline: steer 与 followUp 胶囊文案、状态标记与统一待处理样式类', { timeout: 60_000 }, () => {
+test('ConversationTimeline: steer 与 followUp 胶囊文案、状态标记与统一待处理样式类', () => {
   const live: ConversationLive = {
     conversationId: 1,
     text: '流式中',
@@ -268,7 +268,7 @@ test('ConversationTimeline: steer 与 followUp 胶囊文案、状态标记与统
   assert.doesNotMatch(html, /Fork a new conversation from this message/)
 })
 
-test('ConversationTimeline: 正式消息无 queued 样式，分叉按钮保留', { timeout: 60_000 }, () => {
+test('ConversationTimeline: 正式消息无 queued 样式，分叉按钮保留', () => {
   const entries: ConversationEntry[] = [
     { id: '9', kind: 'helmx.input', data: { id: 'k-1', text: '正式消息', origin: 'human', createdAt: 1 } },
   ]
@@ -279,7 +279,7 @@ test('ConversationTimeline: 正式消息无 queued 样式，分叉按钮保留',
   assert.match(html, /Fork a new conversation from this message/)
 })
 
-test('ConversationTimeline: 外部来源（agent / trigger）行附加 msg-human-row-external 且保留胶囊与脚部类', { timeout: 60_000 }, () => {
+test('ConversationTimeline: 外部来源（agent / trigger）行附加 msg-human-row-external 且保留胶囊与脚部类', () => {
   const entries: ConversationEntry[] = [
     { id: '10', kind: 'helmx.input', data: { id: 't-1', text: '定时任务触发', origin: 'trigger', createdAt: 1 } },
     { id: '11', kind: 'helmx.input', data: { id: 'a-1', text: '智能体汇报内容', origin: 'agent', createdAt: 2 } },
@@ -293,7 +293,7 @@ test('ConversationTimeline: 外部来源（agent / trigger）行附加 msg-human
   assert.match(html, /msg-origin-tag/)
 })
 
-test('ConversationTimeline: 空闲保留队列渲染暂停横幅、立即发送按钮，human 与 agent 排队胶囊均支持编辑与丢弃', { timeout: 60_000 }, () => {
+test('ConversationTimeline: 空闲保留队列渲染暂停横幅、立即发送按钮，human 与 agent 排队胶囊均支持编辑与丢弃', () => {
   const live: ConversationLive = {
     conversationId: 1,
     text: '',

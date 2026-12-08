@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import {
   fauxAssistantMessage,
   fauxToolCall,
@@ -54,8 +54,6 @@ import {
   type Deferred,
   type FauxProviderHandle,
 } from './helpers/plugin-test-env.js'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 interface BtwIntegrationEnv {
   dataDir: string
@@ -170,13 +168,13 @@ async function openBtwIntegrationEnv(): Promise<BtwIntegrationEnv> {
 
 let env: BtwIntegrationEnv
 
-before(async () => {
+beforeAll(async () => {
   env = await openBtwIntegrationEnv()
-}, TIMEOUT)
+})
 
-after(async () => {
+afterAll(async () => {
   await env?.close()
-}, TIMEOUT)
+})
 
 function readBtwDoc(conversationId: number): BtwSessionState | null {
   return (
@@ -185,7 +183,7 @@ function readBtwDoc(conversationId: number): BtwSessionState | null {
   )
 }
 
-test('builtin:btw integration: keepOpen multi-turn cache reuse, zero XML prompt, agent_spawn block, and keep promotion', TIMEOUT, async () => {
+test('builtin:btw integration: keepOpen multi-turn cache reuse, zero XML prompt, agent_spawn block, and keep promotion', async () => {
   const { kernel } = env.app
   const summary = kernel.plugins.get(BTW_PLUGIN_ID)
   assert.ok(summary && summary.enabled, 'builtin:btw must be registered and enabled by default')
@@ -278,7 +276,7 @@ test('builtin:btw integration: keepOpen multi-turn cache reuse, zero XML prompt,
   assert.equal(readBtwDoc(parent.id), null)
 })
 
-test('builtin:btw integration: dismiss destroys #btw with zero FTS5 residue and ask on #btw replaces from parent', TIMEOUT, async () => {
+test('builtin:btw integration: dismiss destroys #btw with zero FTS5 residue and ask on #btw replaces from parent', async () => {
   const { kernel } = env.app
   const parent = await kernel.conversations.createConversation({ title: 'Dismissible parent' })
 
@@ -322,7 +320,7 @@ test('builtin:btw integration: dismiss destroys #btw with zero FTS5 residue and 
   assert.equal(hits.length, 0, 'FTS5 search must not retain deleted btw messages')
 })
 
-test('builtin:btw integration: CLI default keepOpen:false reaps immediately, works while parent busy, and handles empty/reset parents', TIMEOUT, async () => {
+test('builtin:btw integration: CLI default keepOpen:false reaps immediately, works while parent busy, and handles empty/reset parents', async () => {
   const { kernel } = env.app
   const parent = await kernel.conversations.createConversation({ title: 'Busy parent' })
   const hold = deferred<string>()
@@ -377,7 +375,7 @@ test('builtin:btw integration: CLI default keepOpen:false reaps immediately, wor
   assert.equal(afterReset.answer, 'Fallback after reset')
 })
 
-test('builtin:btw integration: Plan Mode enforces read-only tools and blocks non-idempotent run_action across turns 1 & 2', TIMEOUT, async () => {
+test('builtin:btw integration: Plan Mode enforces read-only tools and blocks non-idempotent run_action across turns 1 & 2', async () => {
   const { kernel } = env.app
   const conv = await kernel.conversations.createConversation({ title: 'Planned parent' })
 
@@ -463,7 +461,7 @@ test('builtin:btw integration: Plan Mode enforces read-only tools and blocks non
   await kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_DISMISS, { conversationId: btwId })
 })
 
-test('builtin:btw integration: stop respects keepOpen, and disabling plugin removes surfaces immediately', TIMEOUT, async () => {
+test('builtin:btw integration: stop respects keepOpen, and disabling plugin removes surfaces immediately', async () => {
   const { kernel } = env.app
   const conv = await kernel.conversations.createConversation({ title: 'Stoppable btw' })
 

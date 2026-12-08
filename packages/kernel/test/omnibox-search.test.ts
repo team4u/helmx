@@ -11,7 +11,7 @@
  */
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import test, { type TestContext } from 'node:test'
+import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import {
   HELMX_SEARCH_CAPABILITY_ID,
@@ -82,7 +82,7 @@ async function apiJson<T = unknown>(
   return { status: response.status, body }
 }
 
-test('GET /api/plugins/config-catalog: projects secret-stripped schemas across enabled & disabled plugins without bloating PluginSummary', { timeout: 60_000 }, async (t) => {
+test('GET /api/plugins/config-catalog: projects secret-stripped schemas across enabled & disabled plugins without bloating PluginSummary', async (t) => {
   const kernel = await openRuntime(t, 'helmx-config-catalog-')
 
   kernel.stash.addRedaction('SUPER_SECRET_STASH_VALUE')
@@ -208,7 +208,7 @@ test('GET /api/plugins/config-catalog: projects secret-stripped schemas across e
   assert.equal(extraRes.status, 404)
 })
 
-test('GET /api/omnibox/search: aggregates FTS5 + multiple helmx.search providers, respects disable lifecycle, keeps /api/search pure', { timeout: 60_000 }, async (t) => {
+test('GET /api/omnibox/search: aggregates FTS5 + multiple helmx.search providers, respects disable lifecycle, keeps /api/search pure', async (t) => {
   const kernel = await openRuntime(t, 'helmx-omnibox-e2e-')
 
   // Seed a real conversation with searchable FTS content
@@ -319,7 +319,7 @@ test('GET /api/omnibox/search: aggregates FTS5 + multiple helmx.search providers
   assert.equal(afterEnable.body.pluginItems.length, 2)
 })
 
-test('runOmniboxSearch: timeout/error isolation, shape validation, per-plugin 8-item cap, redaction, and messagesUnavailable', { timeout: 60_000 }, async () => {
+test('runOmniboxSearch: timeout/error isolation, shape validation, per-plugin 8-item cap, redaction, and messagesUnavailable', async () => {
   const SECRET = 'sk-live-secret-token-42'
   const redact = (text: string): string => text.replaceAll(SECRET, '[REDACTED]')
   let slowAborted = false
@@ -466,7 +466,7 @@ test('runOmniboxSearch: timeout/error isolation, shape validation, per-plugin 8-
   assert.deepEqual(limited.messages[0]!.highlights, [], 'redacted snippet must clear shifted highlight spans')
 })
 
-test('GET /api/omnibox/search: validates query params strictly and rejects unsupported methods/routes', { timeout: 60_000 }, async (t) => {
+test('GET /api/omnibox/search: validates query params strictly and rejects unsupported methods/routes', async (t) => {
   const kernel = await openRuntime(t, 'helmx-omnibox-http-val-')
 
   const badUrls = [
@@ -499,7 +499,7 @@ test('GET /api/omnibox/search: validates query params strictly and rejects unsup
   assert.equal(extraRes.status, 404)
 })
 
-test('HTTP routes return honest 501 not_supported when listConfigCatalog or consumeCapability is unwired', { timeout: 60_000 }, async () => {
+test('HTTP routes return honest 501 not_supported when listConfigCatalog or consumeCapability is unwired', async () => {
   const minimalStub = {
     conversations: { search: () => [] },
     plugins: { list: () => [] },
@@ -517,7 +517,7 @@ test('HTTP routes return honest 501 not_supported when listConfigCatalog or cons
   assert.equal(((await suggestRes.json()) as { error: { code: string } }).error.code, 'not_supported')
 })
 
-test('matchProviderSurfaceAffinity & runOmniboxSearch: primary/domain affinity, boosted caps, contextOnly, and current-conversation FTS boost', { timeout: 60_000 }, async () => {
+test('matchProviderSurfaceAffinity & runOmniboxSearch: primary/domain affinity, boosted caps, contextOnly, and current-conversation FTS boost', async () => {
   // 1. Generic zero-hardcoded affinity rules
   const pPrimary = {
     pluginId: 'ext:notes',
@@ -723,7 +723,7 @@ test('matchProviderSurfaceAffinity & runOmniboxSearch: primary/domain affinity, 
   assert.equal(ftsCalls[0]!.options?.profileId, 'architect')
 })
 
-test('GET /api/omnibox/search: guarantees current-conversation FTS recall even when global limit truncates older conversations', { timeout: 60_000 }, async (t) => {
+test('GET /api/omnibox/search: guarantees current-conversation FTS recall even when global limit truncates older conversations', async (t) => {
   const kernel = await openRuntime(t, 'helmx-omnibox-cur-fts-')
 
   // Create target conversation first, then create 4 newer conversations matching the exact same needle
@@ -805,7 +805,7 @@ test('GET /api/omnibox/search: guarantees current-conversation FTS recall even w
   )
 })
 
-test('runOmniboxSuggest & GET /api/omnibox/suggest: surface affinity filtering, sorting, timeout/error isolation, redaction, disable lifecycle, and strict validation', { timeout: 60_000 }, async (t) => {
+test('runOmniboxSuggest & GET /api/omnibox/suggest: surface affinity filtering, sorting, timeout/error isolation, redaction, disable lifecycle, and strict validation', async (t) => {
   const SECRET = 'sk-suggest-secret-999'
   const redact = (text: string): string => text.replaceAll(SECRET, '[REDACTED]')
   let slowAborted = false

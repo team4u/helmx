@@ -12,7 +12,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import React from 'react'
 import { UI_SHARED_EXPORTS } from '@helmx/protocol'
 
@@ -59,7 +59,7 @@ async function settleContextMenuClose(): Promise<void> {
   })
 }
 
-test('TabStrip and tab-strip-model helpers are registered in UI_SHARED_EXPORTS', { timeout: 60_000 }, () => {
+test('TabStrip and tab-strip-model helpers are registered in UI_SHARED_EXPORTS', () => {
   const shared = UI_SHARED_EXPORTS as readonly string[]
   for (const symbol of [
     'TabStrip',
@@ -79,7 +79,7 @@ test('TabStrip and tab-strip-model helpers are registered in UI_SHARED_EXPORTS',
   }
 })
 
-test('tab-strip-model: openTab preview slot replacement, dirty preview promotion, and fixed-tab boundary', { timeout: 60_000 }, () => {
+test('tab-strip-model: openTab preview slot replacement, dirty preview promotion, and fixed-tab boundary', () => {
   const initial: TabStripState = {
     tabs: [
       { key: 'recent', label: 'Recent', fixed: true },
@@ -172,7 +172,7 @@ test('tab-strip-model: openTab preview slot replacement, dirty preview promotion
   )
 })
 
-test('tab-strip-model: pinTab, activateTab, closeTab neighbor reconciliation, batch close, and pruneTabs', { timeout: 60_000 }, () => {
+test('tab-strip-model: pinTab, activateTab, closeTab neighbor reconciliation, batch close, and pruneTabs', () => {
   const base: TabStripState = {
     tabs: [
       { key: 'recent', label: 'Recent', fixed: true },
@@ -252,7 +252,7 @@ test('tab-strip-model: pinTab, activateTab, closeTab neighbor reconciliation, ba
   assert.equal(prunedStrict.activeKey, 'a')
 })
 
-test('tab-strip-model: updateTabMeta auto-promotes dirty preview and computeKeptAliveKeys bounds clean MRU', { timeout: 60_000 }, () => {
+test('tab-strip-model: updateTabMeta auto-promotes dirty preview and computeKeptAliveKeys bounds clean MRU', () => {
   const initial: TabStripState = {
     tabs: [
       { key: 'recent', label: 'Recent', fixed: true },
@@ -295,7 +295,7 @@ test('tab-strip-model: updateTabMeta auto-promotes dirty preview and computeKept
   assert.deepEqual([...keptZero].sort(), ['a', 'b', 'e', 'recent'])
 })
 
-test('TabStrip SSR renderToString renders both workspace and panel variants cleanly', { timeout: 60_000 }, () => {
+test('TabStrip SSR renderToString renders both workspace and panel variants cleanly', () => {
   const items: TabStripItem[] = [
     { key: 'recent', label: 'Recent', icon: 'clock', fixed: true },
     { key: 'n1', label: 'Architecture', icon: 'file-text', preview: true, statusTone: 'background', statusLabel: 'Background running' },
@@ -379,7 +379,7 @@ test('TabStrip SSR renderToString renders both workspace and panel variants clea
   assert.ok(labelIdx >= 0 && statusIdx > labelIdx, 'non-closable tab places status dot after label')
 })
 
-test('TabStrip DOM: zero nested buttons, roving keyboard nav, Mod+W ignored, click/dblclick/close/middle-click, and auto-scroll', { timeout: 60_000 }, async () => {
+test('TabStrip DOM: zero nested buttons, roving keyboard nav, Mod+W ignored, click/dblclick/close/middle-click, and auto-scroll', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -562,7 +562,7 @@ test('TabStrip DOM: zero nested buttons, roving keyboard nav, Mod+W ignored, cli
   }
 })
 
-test('TabStrip DOM: contextmenu is not intercepted, active-tab "..." actions menu and overflow "All open tabs" popover work with custom labels', { timeout: 60_000 }, async () => {
+test('TabStrip DOM: contextmenu is not intercepted, active-tab "..." actions menu and overflow "All open tabs" popover work with custom labels', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -723,7 +723,7 @@ test('TabStrip DOM: contextmenu is not intercepted, active-tab "..." actions men
   }
 })
 
-test('TabStrip DOM: renderMenuItems renders custom items in active-tab actions menu with separator semantics', { timeout: 60_000 }, async () => {
+test('TabStrip DOM: renderMenuItems renders custom items in active-tab actions menu with separator semantics', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -865,7 +865,7 @@ test('TabStrip DOM: renderMenuItems renders custom items in active-tab actions m
   }
 })
 
-test('TabStrip leading slot renders before tablist in SSR and DOM without breaking roving keyboard nav', { timeout: 60_000 }, async () => {
+test('TabStrip leading slot renders before tablist in SSR and DOM without breaking roving keyboard nav', async () => {
   const items: TabStripItem[] = [
     { key: 'a', label: 'Alpha', fixed: true },
     { key: 'b', label: 'Beta' },
@@ -919,7 +919,7 @@ test('TabStrip leading slot renders before tablist in SSR and DOM without breaki
   }
 })
 
-test('TabStrip with empty activeKey exposes Close All only and never invokes renderMenuItems on background tab 0', { timeout: 60_000 }, async () => {
+test('TabStrip with empty activeKey exposes Close All only and never invokes renderMenuItems on background tab 0', async () => {
   const items: TabStripItem[] = [
     { key: 'a', label: 'Alpha' },
     { key: 'b', label: 'Beta' },
@@ -977,7 +977,7 @@ test('TabStrip with empty activeKey exposes Close All only and never invokes ren
   }
 })
 
-test('TabStrip mobile compact trigger: ←firstFixed back button, active label/dirty/preview, unmatched activeKey count fallback, and opens TabSwitcherDialog', { timeout: 60_000 }, async () => {
+test('TabStrip mobile compact trigger: ←firstFixed back button, active label/dirty/preview, unmatched activeKey count fallback, and opens TabSwitcherDialog', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -1112,7 +1112,7 @@ test('TabStrip mobile compact trigger: ←firstFixed back button, active label/d
   }
 })
 
-test('tab-strip-model: openTab and updateTabMeta preserve and clear optional subtitle', { timeout: 60_000 }, () => {
+test('tab-strip-model: openTab and updateTabMeta preserve and clear optional subtitle', () => {
   const s0: TabStripState = { tabs: [], activeKey: '', mru: [] }
   const s1 = openTab(s0, { key: 'doc-1', label: 'Spec', subtitle: 'docs/spec.md' })
   assert.equal(s1.tabs[0]?.subtitle, 'docs/spec.md')
@@ -1125,7 +1125,7 @@ test('tab-strip-model: openTab and updateTabMeta preserve and clear optional sub
   assert.equal(updateTabMeta(s3, 'doc-1', { subtitle: undefined }), s3)
 })
 
-test('TabStrip compactSections: renders extra sections in TabSwitcherDialog with trailing badges, click selection, cross-section keyboard nav, and unified search filtering', { timeout: 60_000 }, async () => {
+test('TabStrip compactSections: renders extra sections in TabSwitcherDialog with trailing badges, click selection, cross-section keyboard nav, and unified search filtering', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -1318,7 +1318,7 @@ test('TabStrip compactSections: renders extra sections in TabSwitcherDialog with
   }
 })
 
-test('TabStrip dismisses compact TabSwitcherDialog, overflow Popover, and actions DropdownMenu on popstate, hashchange, and visible=false', { timeout: 60_000 }, async () => {
+test('TabStrip dismisses compact TabSwitcherDialog, overflow Popover, and actions DropdownMenu on popstate, hashchange, and visible=false', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -1452,7 +1452,7 @@ test('TabStrip dismisses compact TabSwitcherDialog, overflow Popover, and action
   }
 })
 
-test('TabStrip overflow Popover renders read-only group headers only when >= threshold and >= 2 groups', { timeout: 60_000 }, async () => {
+test('TabStrip overflow Popover renders read-only group headers only when >= threshold and >= 2 groups', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -1502,7 +1502,7 @@ test('TabStrip overflow Popover renders read-only group headers only when >= thr
   }
 })
 
-test('TabStrip closeShortcut: active tab close tooltip & menu Close show shortcut, inactive tab omits shortcut and aria-label stays clean', { timeout: 60_000 }, async () => {
+test('TabStrip closeShortcut: active tab close tooltip & menu Close show shortcut, inactive tab omits shortcut and aria-label stays clean', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -1574,7 +1574,7 @@ test('TabStrip closeShortcut: active tab close tooltip & menu Close show shortcu
   }
 })
 
-test('tab-strip-model: reorderTab moves non-fixed tabs, guards fixed boundary, and preserves activeKey/mru/preview', { timeout: 60_000 }, () => {
+test('tab-strip-model: reorderTab moves non-fixed tabs, guards fixed boundary, and preserves activeKey/mru/preview', () => {
   const initial: TabStripState = {
     tabs: [
       { key: 'fixed-1', label: 'Fixed 1', fixed: true },
@@ -1610,7 +1610,7 @@ test('tab-strip-model: reorderTab moves non-fixed tabs, guards fixed boundary, a
   assert.equal(reorderTab(s3, 'a', Number.POSITIVE_INFINITY), s3)
 })
 
-test('tab-strip-reorder geometry: unequal widths cross cleanly without oscillation and conserve pixel space', { timeout: 60_000 }, () => {
+test('tab-strip-reorder geometry: unequal widths cross cleanly without oscillation and conserve pixel space', () => {
   // Variable-width panel tabs: A(0..80), B(82..282), C(284..364), gap = 2
   const movable: TabReorderSnapshotItem[] = [
     { key: 'a', index: 0, left: 0, width: 80 },
@@ -1655,7 +1655,7 @@ test('tab-strip-reorder geometry: unequal widths cross cleanly without oscillati
   assert.equal(computeAutoScrollStep(150, 0, 300, 50, 200), 0)
 })
 
-test('TabStrip pointer reorder: mouse drag commits once with scrollLeft compensation, suppresses trailing click, ignores touch/fixed/close, and survives live metadata updates', { timeout: 60_000 }, async () => {
+test('TabStrip pointer reorder: mouse drag commits once with scrollLeft compensation, suppresses trailing click, ignores touch/fixed/close, and survives live metadata updates', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -1810,7 +1810,7 @@ test('TabStrip pointer reorder: mouse drag commits once with scrollLeft compensa
   }
 })
 
-test('TabStrip keyboard reorder: Alt+Shift+ArrowLeft/Right reorders non-fixed tabs, guards fixed boundary, and keeps focus on moved tab', { timeout: 60_000 }, async () => {
+test('TabStrip keyboard reorder: Alt+Shift+ArrowLeft/Right reorders non-fixed tabs, guards fixed boundary, and keeps focus on moved tab', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)

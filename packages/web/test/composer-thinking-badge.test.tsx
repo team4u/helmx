@@ -12,7 +12,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
@@ -91,7 +91,7 @@ function badgeOf(host: HTMLElement): string | null {
   return host.querySelector('.composer-model-level')?.textContent ?? null
 }
 
-test('DOM: B=high, override=max, effective=high -> badge and control selection both high', { timeout: 60_000 }, async () => {
+test('DOM: B=high, override=max, effective=high -> badge and control selection both high', async () => {
   const { host, unmount } = await mountComposer(conv({ thinkingLevel: 'high', thinkingLevelOverride: 'max' }))
   try {
     // The badge is authoritative on the effective level; the override's max never shows.
@@ -107,7 +107,7 @@ test('DOM: B=high, override=max, effective=high -> badge and control selection b
   }
 })
 
-test('DOM: without an override the control highlights the effective high and the badge shows high', { timeout: 60_000 }, async () => {
+test('DOM: without an override the control highlights the effective high and the badge shows high', async () => {
   const { host, unmount } = await mountComposer(conv({ thinkingLevel: 'high' }))
   try {
     assert.equal(badgeOf(host), '· high')
@@ -118,7 +118,7 @@ test('DOM: without an override the control highlights the effective high and the
   }
 })
 
-test('DOM: when the catalog rejects the effective level (max), clamp to the nearest supported level like the kernel (high)', { timeout: 60_000 }, async () => {
+test('DOM: when the catalog rejects the effective level (max), clamp to the nearest supported level like the kernel (high)', async () => {
   const { host, unmount } = await mountComposer(conv({ thinkingLevel: 'max' }))
   try {
     // Kernel parity: max on a model capped at high runs at high (search upward first, then downward),
@@ -131,14 +131,14 @@ test('DOM: when the catalog rejects the effective level (max), clamp to the near
   }
 })
 
-test('model picker display helper: formatModelShortName extracts short model name cleanly', { timeout: 60_000 }, () => {
+test('model picker display helper: formatModelShortName extracts short model name cleanly', () => {
   assert.equal(formatModelShortName('magpie/auto/deepseek-v4.1-flash'), 'deepseek-v4.1-flash')
   assert.equal(formatModelShortName('anthropic/claude-3-7-sonnet'), 'claude-3-7-sonnet')
   assert.equal(formatModelShortName(''), '')
   assert.equal(formatModelShortName(undefined), '')
 })
 
-test('DOM: popover rows display the short model name consistent with the trigger button and keep provider/route in source', { timeout: 60_000 }, async () => {
+test('DOM: popover rows display the short model name consistent with the trigger button and keep provider/route in source', async () => {
   const { host, unmount } = await mountComposer(
     conv({ model: 'magpie/auto/deepseek-v4.1-flash', thinkingLevel: 'high' }),
     [

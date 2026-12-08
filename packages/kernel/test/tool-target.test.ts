@@ -7,7 +7,7 @@
  * - Remote online: the fabric env for `(nodeId, base)`; the SDK-injected `api.env` wins when present;
  * - Local: `api.env` when injected, else the port's `envFor('local', base)`.
  */
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type { ExecutionTargetPort } from '../src/runtime/execution-ports.js'
@@ -40,7 +40,7 @@ function makeDeps(online: boolean): { deps: HelmxToolDeps; envForCalls: Array<[s
 }
 
 describe('acquireNodeFileEnv: env selection without ownership', () => {
-  it('remote offline node: explicit node_offline error and envFor is never consulted (no local fallback)', { timeout: 60_000 }, () => {
+  it('remote offline node: explicit node_offline error and envFor is never consulted (no local fallback)', () => {
     const { deps, envForCalls } = makeDeps(false)
     const acquired = acquireNodeFileEnv(deps, { env: sdkEnv }, 'remote-x', '/cwd', 'read')
     assert.ok('error' in acquired)
@@ -48,7 +48,7 @@ describe('acquireNodeFileEnv: env selection without ownership', () => {
     assert.deepEqual(envForCalls, [], 'the offline guard must reject before any env lookup, even with api.env injected')
   })
 
-  it('remote online node: the fabric env for (nodeId, base); the SDK-injected api.env wins when present', { timeout: 60_000 }, () => {
+  it('remote online node: the fabric env for (nodeId, base); the SDK-injected api.env wins when present', () => {
     const { deps, envForCalls } = makeDeps(true)
     const fromFabric = acquireNodeFileEnv(deps, {}, 'remote-x', '/cwd', 'write')
     assert.ok(!('error' in fromFabric))
@@ -60,7 +60,7 @@ describe('acquireNodeFileEnv: env selection without ownership', () => {
     assert.ok(fromApi.env === sdkEnv, 'api.env is the tool execution substrate whenever the SDK injects one')
   })
 
-  it('local: prefers the SDK api.env, else envFor(local, base)', { timeout: 60_000 }, () => {
+  it('local: prefers the SDK api.env, else envFor(local, base)', () => {
     const { deps, envForCalls } = makeDeps(true)
     const fromApi = acquireNodeFileEnv(deps, { env: sdkEnv }, 'local', '/cwd', 'edit')
     assert.ok(!('error' in fromApi))

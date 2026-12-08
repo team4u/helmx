@@ -4,7 +4,7 @@
  * MultiSelect / Button / SelectCard / Field / Switch / Checkbox / Screen / ListRow).
  */
 import './helpers/register-happy-dom.js'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import React from 'react'
 
@@ -45,7 +45,7 @@ const { ConfirmDialog } = await import('../src/primitives/AlertDialog.js')
 
 const e = React.createElement
 
-test('SearchBox SSR: compact default container, type="text", no clear button when empty', { timeout: 60_000 }, () => {
+test('SearchBox SSR: compact default container, type="text", no clear button when empty', () => {
   const html = renderToString(
     e(SearchBox, { value: '', onChange: () => {}, placeholder: 'Search models', ariaLabel: 'Search models' }),
   )
@@ -56,7 +56,7 @@ test('SearchBox SSR: compact default container, type="text", no clear button whe
   assert.ok(!html.includes('<button'))
 })
 
-test('SearchBox SSR: toolbar variant renders search-box-toolbar and standard search-box-clear', { timeout: 60_000 }, () => {
+test('SearchBox SSR: toolbar variant renders search-box-toolbar and standard search-box-clear', () => {
   const html = renderToString(
     e(SearchBox, { variant: 'toolbar', value: 'magpie', onChange: () => {}, clearLabel: 'Clear search' }),
   )
@@ -91,7 +91,7 @@ test('SearchBox SSR: toolbar variant renders search-box-toolbar and standard sea
   assert.ok(compactToolbar.includes('width="13"'))
 })
 
-test('SearchBox DOM: typing emits unwrapped values and the clear button resets to empty string', { timeout: 60_000 }, async () => {
+test('SearchBox DOM: typing emits unwrapped values and the clear button resets to empty string', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -138,7 +138,7 @@ test('SearchBox DOM: typing emits unwrapped values and the clear button resets t
   container.remove()
 })
 
-test('SearchBox SSR: clearable=false hides the clear button; style lands on the container', { timeout: 60_000 }, () => {
+test('SearchBox SSR: clearable=false hides the clear button; style lands on the container', () => {
   const html = renderToString(
     e(SearchBox, { value: 'query', onChange: () => {}, clearable: false, style: { flex: '1 1 0%' } }),
   )
@@ -159,7 +159,7 @@ test('SearchBox SSR: clearable=false hides the clear button; style lands on the 
   assert.ok(screenToolbarSsr.includes('screen-toolbar') && screenToolbarSsr.includes('search-box'))
 })
 
-test('SearchBox DOM: toolbar, ScreenToolbar, and opt-in clearOnEscape clear non-empty query then blur on Escape while forwarding inputRef', { timeout: 60_000 }, async () => {
+test('SearchBox DOM: toolbar, ScreenToolbar, and opt-in clearOnEscape clear non-empty query then blur on Escape while forwarding inputRef', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -324,7 +324,7 @@ test('SearchBox DOM: toolbar, ScreenToolbar, and opt-in clearOnEscape clear non-
   }
 })
 
-test('EmptyState SSR: host vocabulary with optional icon/title/hint and compact density', { timeout: 60_000 }, () => {
+test('EmptyState SSR: host vocabulary with optional icon/title/hint and compact density', () => {
   const html = renderToString(
     e(
       EmptyState,
@@ -344,7 +344,7 @@ test('EmptyState SSR: host vocabulary with optional icon/title/hint and compact 
   assert.ok(plain.includes('nothing selected'))
 })
 
-test('EmptyState SSR: string icon renders HelmxIcon, prominent stage density, hintSubtle, and action slot', { timeout: 60_000 }, () => {
+test('EmptyState SSR: string icon renders HelmxIcon, prominent stage density, hintSubtle, and action slot', () => {
   const html = renderToString(
     e(EmptyState, {
       prominent: true,
@@ -370,7 +370,7 @@ test('EmptyState SSR: string icon renders HelmxIcon, prominent stage density, hi
   assert.ok(!defaultProminentIcon.includes('empty-state-action'))
 })
 
-test('Tabs SSR: variant="pills" renders helmx-tabs-pills, tabs-pills, tabs-pill, and active ARIA state', { timeout: 60_000 }, () => {
+test('Tabs SSR: variant="pills" renders helmx-tabs-pills, tabs-pills, tabs-pill, and active ARIA state', () => {
   const html = renderToString(
     e(
       Tabs,
@@ -395,7 +395,7 @@ test('Tabs SSR: variant="pills" renders helmx-tabs-pills, tabs-pills, tabs-pill,
   assert.ok(html.includes('aria-selected="false"'))
 })
 
-test('DockTray SSR & DOM: renders shared .dock-tray vocabulary, optional classPrefix, and collapsible list', { timeout: 60_000 }, async () => {
+test('DockTray SSR & DOM: renders shared .dock-tray vocabulary, optional classPrefix, and collapsible list', async () => {
   const html = renderToString(
     e(
       DockTray,
@@ -491,7 +491,7 @@ test('DockTray SSR & DOM: renders shared .dock-tray vocabulary, optional classPr
   container.remove()
 })
 
-test('dock-tray-freeze helpers: locks row order, updates in place, retains finished rows, appends new rows, and skips touch/no-hover', { timeout: 60_000 }, () => {
+test('dock-tray-freeze helpers: locks row order, updates in place, retains finished rows, appends new rows, and skips touch/no-hover', () => {
   const initial = extractKeyedTrayChildren([
     e(DockTrayRow, { key: 'a', status: 'running', statusLabel: 'Running', title: 'alpha' }),
     e(DockTrayRow, { key: 'b', status: 'running', statusLabel: 'Running', title: 'beta' }),
@@ -534,13 +534,13 @@ test('dock-tray-freeze helpers: locks row order, updates in place, retains finis
   }
 })
 
-test('DockTray freeze lock: stabilizes row order & height on hover/focus, cancels on re-enter, and converges after unfreezeDelayMs', { timeout: 60_000 }, async (t) => {
+test('DockTray freeze lock: stabilizes row order & height on hover/focus, cancels on re-enter, and converges after unfreezeDelayMs', async (t) => {
   const container = document.createElement('div')
   const outsideBtn = document.createElement('button')
   document.body.appendChild(container)
   document.body.appendChild(outsideBtn)
   const root = createRoot(container)
-  t.after(
+  t.onTestFinished(
     async () => {
       await act(async () => {
         root.unmount()
@@ -548,7 +548,6 @@ test('DockTray freeze lock: stabilizes row order & height on hover/focus, cancel
       container.remove()
       outsideBtn.remove()
     },
-    { timeout: 60_000 },
   )
 
   type RowSpec = { key: string; title: string; status: string }
@@ -671,7 +670,7 @@ test('DockTray freeze lock: stabilizes row order & height on hover/focus, cancel
   assert.deepEqual(rowTitles(), ['worker-b (done soon)', 'worker-c'])
 })
 
-test('ConfirmDialog SSR: alertdialog semantics, locale-default buttons and the danger variant', { timeout: 60_000 }, () => {
+test('ConfirmDialog SSR: alertdialog semantics, locale-default buttons and the danger variant', () => {
   const html = renderToString(
     e(ConfirmDialog, {
       open: true,
@@ -694,7 +693,7 @@ test('ConfirmDialog SSR: alertdialog semantics, locale-default buttons and the d
   assert.ok(html.includes('>Cancel<'))
 })
 
-test('ConfirmDialog SSR: non-danger primary confirm and closed state renders nothing', { timeout: 60_000 }, () => {
+test('ConfirmDialog SSR: non-danger primary confirm and closed state renders nothing', () => {
   const html = renderToString(
     e(ConfirmDialog, {
       open: true,
@@ -713,7 +712,7 @@ test('ConfirmDialog SSR: non-danger primary confirm and closed state renders not
   assert.ok(closed === '')
 })
 
-test('ConfirmDialog DOM: cancel and confirm buttons invoke their handlers and close the dialog', { timeout: 60_000 }, async () => {
+test('ConfirmDialog DOM: cancel and confirm buttons invoke their handlers and close the dialog', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -756,7 +755,7 @@ test('ConfirmDialog DOM: cancel and confirm buttons invoke their handlers and cl
   container.remove()
 })
 
-test('ConfirmDialog SSR: pending=true disables both cancel and confirm buttons', { timeout: 60_000 }, () => {
+test('ConfirmDialog SSR: pending=true disables both cancel and confirm buttons', () => {
   const html = renderToString(
     e(ConfirmDialog, {
       open: true,
@@ -772,7 +771,7 @@ test('ConfirmDialog SSR: pending=true disables both cancel and confirm buttons',
   assert.equal(disabledMatches.length, 2)
 })
 
-test('LoadingState SSR: renders unified .loading-state with spinning loader and locale default copy', { timeout: 60_000 }, () => {
+test('LoadingState SSR: renders unified .loading-state with spinning loader and locale default copy', () => {
   const defaultHtml = renderToString(e(LoadingState, {}))
   assert.match(defaultHtml, /class="loading-state"/)
   assert.match(defaultHtml, /role="status"/)
@@ -784,7 +783,7 @@ test('LoadingState SSR: renders unified .loading-state with spinning loader and 
   assert.match(customHtml, /Fetching quotas…/)
 })
 
-test('Tooltip SSR: renders trigger directly when disabled/empty and stamps data-plugin-id only inside UiScope', { timeout: 60_000 }, () => {
+test('Tooltip SSR: renders trigger directly when disabled/empty and stamps data-plugin-id only inside UiScope', () => {
   const disabledHtml = renderToString(
     e(Tooltip, { content: 'Help', disabled: true }, e('button', { type: 'button' }, 'Info')),
   )
@@ -808,7 +807,7 @@ test('Tooltip SSR: renders trigger directly when disabled/empty and stamps data-
   assert.match(scopedHtml, /data-plugin-id="builtin:demo"/)
 })
 
-test('Tooltip DOM: reuses ancestor TooltipProvider (inherits delayDuration and shares skipDelayDuration across sibling tooltips)', { timeout: 60_000 }, async () => {
+test('Tooltip DOM: reuses ancestor TooltipProvider (inherits delayDuration and shares skipDelayDuration across sibling tooltips)', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -882,7 +881,7 @@ test('Tooltip DOM: reuses ancestor TooltipProvider (inherits delayDuration and s
   }
 })
 
-test('Tooltip DOM: strips native title when active to prevent double tooltips and preserves title when disabled', { timeout: 60_000 }, async () => {
+test('Tooltip DOM: strips native title when active to prevent double tooltips and preserves title when disabled', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -918,7 +917,7 @@ test('Tooltip DOM: strips native title when active to prevent double tooltips an
   }
 })
 
-test('Tooltip DOM: suppresses focus-triggered tooltip on touch devices and non-focus-visible focus, while mouse hover still opens', { timeout: 60_000 }, async () => {
+test('Tooltip DOM: suppresses focus-triggered tooltip on touch devices and non-focus-visible focus, while mouse hover still opens', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -996,7 +995,7 @@ test('Tooltip DOM: suppresses focus-triggered tooltip on touch devices and non-f
   }
 })
 
-test('DropdownMenu SSR: renders host overlay classes and stamps data-plugin-id inside UiScope', { timeout: 60_000 }, () => {
+test('DropdownMenu SSR: renders host overlay classes and stamps data-plugin-id inside UiScope', () => {
   const html = renderToString(
     e(
       UiScope,
@@ -1023,7 +1022,7 @@ test('DropdownMenu SSR: renders host overlay classes and stamps data-plugin-id i
   assert.match(html, /helmx-dropdown-separator/)
 })
 
-test('MultiSelect DOM: exposes aria-activedescendant, aria-controls, and stable option IDs during keyboard navigation', { timeout: 60_000 }, async () => {
+test('MultiSelect DOM: exposes aria-activedescendant, aria-controls, and stable option IDs during keyboard navigation', async () => {
   const { MultiSelect } = await import('../src/primitives/Select.js')
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -1079,7 +1078,7 @@ test('MultiSelect DOM: exposes aria-activedescendant, aria-controls, and stable 
   }
 })
 
-test('Button and IconButton: forwardRef and event merging work inside Radix PopoverTrigger, DialogClose, and TooltipTrigger asChild', { timeout: 60_000 }, async () => {
+test('Button and IconButton: forwardRef and event merging work inside Radix PopoverTrigger, DialogClose, and TooltipTrigger asChild', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -1165,7 +1164,7 @@ test('Button and IconButton: forwardRef and event merging work inside Radix Popo
   }
 })
 
-test('Button variant="inline" and IconButton active: inline compact icon sizing and aria-pressed / is-active contract', { timeout: 60_000 }, async () => {
+test('Button variant="inline" and IconButton active: inline compact icon sizing and aria-pressed / is-active contract', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -1231,7 +1230,7 @@ test('Button variant="inline" and IconButton active: inline compact icon sizing 
   }
 })
 
-test('SelectCard: card body and trigger fire onSelect once while sibling actions, interactive children, and disabled state remain isolated', { timeout: 60_000 }, async () => {
+test('SelectCard: card body and trigger fire onSelect once while sibling actions, interactive children, and disabled state remain isolated', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -1367,7 +1366,7 @@ test('SelectCard: card body and trigger fire onSelect once while sibling actions
   }
 })
 
-test('Field: label htmlFor resolves to the exact nested Input DOM element', { timeout: 60_000 }, async () => {
+test('Field: label htmlFor resolves to the exact nested Input DOM element', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -1393,7 +1392,7 @@ test('Field: label htmlFor resolves to the exact nested Input DOM element', { ti
   }
 })
 
-test('Switch / Checkbox: Space and Enter toggle once with preventDefault, other keys pass through, disabled blocks click and keys, and a string label backs aria-label', { timeout: 60_000 }, async () => {
+test('Switch / Checkbox: Space and Enter toggle once with preventDefault, other keys pass through, disabled blocks click and keys, and a string label backs aria-label', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -1457,7 +1456,7 @@ test('Switch / Checkbox: Space and Enter toggle once with preventDefault, other 
   }
 })
 
-test('Screen DOM: hosted with a header actions slot portals actions into the slot (zero inline duplicate); without a slot actions stay inline', { timeout: 60_000 }, async () => {
+test('Screen DOM: hosted with a header actions slot portals actions into the slot (zero inline duplicate); without a slot actions stay inline', async () => {
   const { Screen } = await import('../src/primitives.js')
   const { ScreenHostContext } = await import('../src/screen-host.js')
   const slot = document.createElement('div')
@@ -1516,7 +1515,7 @@ test('Screen DOM: hosted with a header actions slot portals actions into the slo
   }
 })
 
-test('Screen DOM: hosted toolbarSlot portals sticky hairline toolbar bar above scroll body; unhosted renders inline sticky bar', { timeout: 60_000 }, async () => {
+test('Screen DOM: hosted toolbarSlot portals sticky hairline toolbar bar above scroll body; unhosted renders inline sticky bar', async () => {
   const { Screen } = await import('../src/primitives.js')
   const { ScreenHostContext } = await import('../src/screen-host.js')
   const toolbarSlot = document.createElement('div')
@@ -1560,7 +1559,7 @@ test('Screen DOM: hosted toolbarSlot portals sticky hairline toolbar bar above s
   }
 })
 
-test('Screen DOM: sidebar prop portals into sidebarSlot with data-plugin-id, notifies claim lifecycle, and exposes useScreenSidebarHosted', { timeout: 60_000 }, async () => {
+test('Screen DOM: sidebar prop portals into sidebarSlot with data-plugin-id, notifies claim lifecycle, and exposes useScreenSidebarHosted', async () => {
   const { Screen } = await import('../src/primitives.js')
   const { ScreenHostContext, useScreenSidebarHosted } = await import('../src/screen-host.js')
   const sidebarSlot = document.createElement('div')
@@ -1663,7 +1662,7 @@ test('Screen DOM: sidebar prop portals into sidebarSlot with data-plugin-id, not
   }
 })
 
-test('ListRow DOM: surface and trigger clicks invoke onSelect once; sibling trailing/actions clicks and disabled rows never invoke onSelect', { timeout: 60_000 }, async () => {
+test('ListRow DOM: surface and trigger clicks invoke onSelect once; sibling trailing/actions clicks and disabled rows never invoke onSelect', async () => {
   const { List, ListRow } = await import('../src/primitives/List.js')
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -1731,7 +1730,7 @@ test('ListRow DOM: surface and trigger clicks invoke onSelect once; sibling trai
   }
 })
 
-test('MultiSelect DOM: keyboard navigation scrolls highlighted option into view while mouse hover does not', { timeout: 60_000 }, async () => {
+test('MultiSelect DOM: keyboard navigation scrolls highlighted option into view while mouse hover does not', async () => {
   const { MultiSelect } = await import('../src/primitives/Select.js')
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -1790,7 +1789,7 @@ test('MultiSelect DOM: keyboard navigation scrolls highlighted option into view 
   }
 })
 
-test('overlay-stack: getOpenOverlayCount, subscribeOverlayStack, and useHasOpenOverlay track Dialog, DetailDrawer, and AlertDialog cleanly through unmount', { timeout: 60_000 }, async () => {
+test('overlay-stack: getOpenOverlayCount, subscribeOverlayStack, and useHasOpenOverlay track Dialog, DetailDrawer, and AlertDialog cleanly through unmount', async () => {
   const {
     DetailDrawer,
     subscribeOverlayStack,

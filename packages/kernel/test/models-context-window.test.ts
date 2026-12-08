@@ -10,7 +10,7 @@
  *    here models mirror builtin:magpie toPiModel output (known windows carry no marker; unknown windows
  *    carry helmxContextWindowKnown: false + defensive 128k default).
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import type { Model, Provider } from '@earendil-works/pi-ai'
 import type { ConversationSummary } from '@helmx/protocol'
@@ -52,7 +52,7 @@ async function waitForUpsertWindow(
   }
 }
 
-test('catalog contextWindow projection and models.changed backfill: unknown -> known -> cleared, keeping stateChangeSeq unchanged', { timeout: 60_000 }, async (t) => {
+test('catalog contextWindow projection and models.changed backfill: unknown -> known -> cleared, keeping stateChangeSeq unchanged', async (t) => {
   const dataDir = useTempDir(t, 'helmx-models-window-')
   let hub: Awaited<ReturnType<typeof startHub>> | undefined
   let kernel: KernelRuntime | undefined

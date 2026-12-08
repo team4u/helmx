@@ -21,7 +21,7 @@ import {
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { openMinimalRuntime } from './helpers/plugin-test-env.js'
@@ -91,20 +91,20 @@ async function until(predicate: () => Promise<boolean> | boolean, what: string, 
 let rootDir: string
 let sharedEnv: MinimalEnv
 
-before(async () => {
+beforeAll(async () => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-bg-defaults-'))
   sharedEnv = await openMinimalRuntime([createWorkflowPlugin()], {
     dataDir: join(rootDir, 'shared'),
   })
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await sharedEnv?.close().catch(() => {})
   rmSync(rootDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
-describe('subagent 工具 background 缺省（权威 ownership 判定）', { timeout: 60_000 }, () => {
-  it('人类交互会话缺省后台：立即返回 runId/running；后台完成后父会话恰收一次 subagent_report 汇报', { timeout: 60_000 }, async () => {
+describe('subagent 工具 background 缺省（权威 ownership 判定）', () => {
+  it('人类交互会话缺省后台：立即返回 runId/running；后台完成后父会话恰收一次 subagent_report 汇报', async () => {
     const conv = await sharedEnv.kernel.conversations.createConversation({ title: 'bg1' })
     const cid = conv.id
     sharedEnv.faux.setResponses([
@@ -147,7 +147,7 @@ describe('subagent 工具 background 缺省（权威 ownership 判定）', { tim
     await sharedEnv.kernel.conversations.waitForIdle(cid).catch(() => {})
   })
 
-  it('人类交互会话显式 background:false：同步直调 spawnAgent 携带业务结果，不创建 WorkflowRun', { timeout: 60_000 }, async () => {
+  it('人类交互会话显式 background:false：同步直调 spawnAgent 携带业务结果，不创建 WorkflowRun', async () => {
     const conv = await sharedEnv.kernel.conversations.createConversation({ title: 'bg2' })
     const cid = conv.id
     sharedEnv.faux.setResponses([
@@ -171,7 +171,7 @@ describe('subagent 工具 background 缺省（权威 ownership 判定）', { tim
     assert.ok(sharedEnv.kernel.conversations.listConversations().some((c) => c.parentConversationId === cid), '同步派生应创建子会话')
   })
 
-  it('helmx-owned 会话缺省同步；显式 background:true 显式拒绝（不派生、不建 run、不静默改写）', { timeout: 60_000 }, async () => {
+  it('helmx-owned 会话缺省同步；显式 background:true 显式拒绝（不派生、不建 run、不静默改写）', async () => {
     const conv = await sharedEnv.kernel.conversations.createConversation({ title: 'bg3' })
     const cid = conv.id
     sharedEnv.kernel.ownership.markOwnership(cid, 'helmx')
@@ -216,11 +216,11 @@ describe('subagent 工具 background 缺省（权威 ownership 判定）', { tim
   })
 })
 
-describe('SubagentWorkflow 工具 background 缺省', { timeout: 60_000 }, () => {
+describe('SubagentWorkflow 工具 background 缺省', () => {
   const AGENT_SCRIPT =
     'export const meta = { name: "bg-default-wf", description: "t" }\nconst a = await agent("工作流子任务"); return { done: a }'
 
-  it('人类交互会话缺省后台：立即返回 background:true + running summary；结算后父会话恰收一次 workflow_report', { timeout: 60_000 }, async () => {
+  it('人类交互会话缺省后台：立即返回 background:true + running summary；结算后父会话恰收一次 workflow_report', async () => {
     const conv = await sharedEnv.kernel.conversations.createConversation({ title: 'wfbg1' })
     const cid = conv.id
     sharedEnv.faux.setResponses([
@@ -257,7 +257,7 @@ describe('SubagentWorkflow 工具 background 缺省', { timeout: 60_000 }, () =>
     await sharedEnv.kernel.conversations.waitForIdle(cid).catch(() => {})
   })
 
-  it('helmx-owned 会话缺省同步：等待终态返回 summary（status completed + result）；显式 background:true 显式拒绝', { timeout: 60_000 }, async () => {
+  it('helmx-owned 会话缺省同步：等待终态返回 summary（status completed + result）；显式 background:true 显式拒绝', async () => {
     const conv = await sharedEnv.kernel.conversations.createConversation({ title: 'wfbg2' })
     const cid = conv.id
     sharedEnv.kernel.ownership.markOwnership(cid, 'helmx')
