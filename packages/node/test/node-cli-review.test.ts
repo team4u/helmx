@@ -385,7 +385,12 @@ test('start -d reports state=starting truthfully when Hub is unreachable without
   // Nothing listens on 127.0.0.1:1 (daemon keeps backing off and retrying)
   await bindIdentityFromJoinToken(dir, 'rev-off:s', 'http://127.0.0.1:1');
 
-  const r = await runCli(['start', '-d', '--data-dir', dir, '--json'], { readyTimeoutMs: 2_000 });
+  // Why 10s: the daemon reports `starting` only after its first Hub connection attempt fails, and Windows takes ~2s
+  // to refuse a TCP connect to a closed port; combined with a cold start on a saturated Windows runner the former 2s
+  // cap timed out spuriously (CI run 47978909436: "background process did not report ready (helmx-node.ready)
+  // within 2000ms"). The passing path is bounded by the refused connect, not by this cap, so only a genuine failure
+  // ever waits the full timeout.
+  const r = await runCli(['start', '-d', '--data-dir', dir, '--json'], { readyTimeoutMs: 10_000 });
   assert.equal(r.code, 0, r.err);
   const payload = JSON.parse(r.out) as { ok: boolean; pid: number; state: string; message: string };
   assert.equal(payload.ok, true);
