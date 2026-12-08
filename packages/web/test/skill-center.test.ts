@@ -57,6 +57,7 @@ import type { NodeInfo } from '@helmx/protocol'
 // GlobalRegistrator.register() (same convention as select.test.ts);
 // otherwise Radix Select popovers cannot open in a pre-registered environment.
 const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { mountWithTestStore } = await import('./helpers/center-harness.js')
 // SkillCard statically imports HelmxIcon via @helmx/plugin-client (Radix dependency graph): dynamically loaded after register, same convention
 const { SkillCard } = await import('../src/skills/SkillCard.js')
 const { SkillDetailDrawer } = await import('../src/skills/SkillDetailDrawer.js')
@@ -1964,16 +1965,7 @@ test('skill-center-model & sidebar-model: core:* 技能归属 Core 分类（绝�
 })
 
 test('SkillDetailDrawer: core:* 与插件受管技能支持双向导航回插件中心对应详情', async () => {
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
   const opened: unknown[] = []
-  const store = makeTestStore({ primaryTarget: { kind: 'skills', skillId: 'helmx-cli' } })
-  ;(store.actions as unknown as { openTarget: (target: unknown) => void }).openTarget = (target) => {
-    opened.push(target)
-  }
-
   const coreSkill = makeSkill({
     id: 'helmx-cli',
     name: 'Helmx CLI',
@@ -1985,24 +1977,23 @@ test('SkillDetailDrawer: core:* 与插件受管技能支持双向导航回插件
     managedByPlugin: 'builtin:workflow',
   })
 
-  try {
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(SkillDetailDrawer, {
-            skill: coreSkill,
-            open: true,
-            inline: true,
-            initialContent: '# Helmx CLI',
-            readSkill: async () => ({ text: '# Helmx CLI' }),
-            onClose: () => {},
-          }),
-        ),
-      )
-    })
+  const mounted = await mountWithTestStore(
+    e(SkillDetailDrawer, {
+      skill: coreSkill,
+      open: true,
+      inline: true,
+      initialContent: '# Helmx CLI',
+      readSkill: async () => ({ text: '# Helmx CLI' }),
+      onClose: () => {},
+    }),
+    { primaryTarget: { kind: 'skills', skillId: 'helmx-cli' } },
+  )
+  const { container: host, store } = mounted
+  ;(store.actions as unknown as { openTarget: (target: unknown) => void }).openTarget = (target) => {
+    opened.push(target)
+  }
 
+  try {
     const coreBtn = Array.from(host.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Inspect core capability'),
     )
@@ -2012,22 +2003,16 @@ test('SkillDetailDrawer: core:* 与插件受管技能支持双向导航回插件
     })
     assert.deepEqual(opened.at(-1), { kind: 'plugins', tab: 'core', coreOwner: 'core:host' })
 
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(SkillDetailDrawer, {
-            skill: pluginSkill,
-            open: true,
-            inline: true,
-            initialContent: '# Workflow',
-            readSkill: async () => ({ text: '# Workflow' }),
-            onClose: () => {},
-          }),
-        ),
-      )
-    })
+    await mounted.rerender(
+      e(SkillDetailDrawer, {
+        skill: pluginSkill,
+        open: true,
+        inline: true,
+        initialContent: '# Workflow',
+        readSkill: async () => ({ text: '# Workflow' }),
+        onClose: () => {},
+      }),
+    )
 
     const pluginBtn = Array.from(host.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Inspect plugin'),
@@ -2038,10 +2023,7 @@ test('SkillDetailDrawer: core:* 与插件受管技能支持双向导航回插件
     })
     assert.deepEqual(opened.at(-1), { kind: 'plugins', pluginId: 'builtin:workflow' })
   } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    host.remove()
+    await mounted.unmount()
   }
 })
 

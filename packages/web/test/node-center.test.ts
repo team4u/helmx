@@ -5,9 +5,9 @@ import React, { act } from 'react'
 import { renderToStaticMarkup, renderToString } from 'react-dom/server'
 import { buildNodeConnectGuide, type HelmxLocale, type HubAccessInfo } from '@helmx/protocol/browser'
 import { ensureHappyDom, resetHappyDom, typeIntoControl } from './helpers/dom-harness.js'
+import { mountWithTestStore } from './helpers/center-harness.js'
 
 ensureHappyDom()
-const ReactDOMClient = await import('react-dom/client')
 
 const e = React.createElement
 
@@ -290,53 +290,42 @@ test('NodeCard: SSR renders node name, architecture badge, online indicator with
   assert.doesNotMatch(offlineHtml, EMOJI_REGEX)
 })
 
-test('NodeCard: click and Enter/Space keyboard interaction activate onSelect', () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
-
+test('NodeCard: click and Enter/Space keyboard interaction activate onSelect', async () => {
   let selectCount = 0
   const node = mockNodes()[0]!
+  const mounted = await mountWithTestStore(
+    e(NodeCard, {
+      node,
+      selected: false,
+      onSelect: () => {
+        selectCount++
+      },
+    }),
+  )
+  const { container } = mounted
 
-  act(() => {
-    root.render(
-      e(
-        HostStoreProviders,
-        { value: makeTestStore() },
-        e(NodeCard, {
-          node,
-          selected: false,
-          onSelect: () => {
-            selectCount++
-          },
-        }),
-      ),
-    )
-  })
+  try {
+    const card = container.querySelector('.helmx-select-card') as HTMLElement
+    assert.ok(card, 'must render .helmx-select-card')
+    assert.equal(card.tagName, 'ARTICLE', 'NodeCard renders semantic article container via SelectCard')
+    const trigger = card.querySelector('.helmx-select-card-trigger') as HTMLButtonElement
+    assert.ok(trigger, 'SelectCard exposes a native trigger button for keyboard accessibility')
+    assert.equal(trigger.tagName, 'BUTTON')
+    assert.equal(trigger.getAttribute('type'), 'button')
+    assert.equal(trigger.getAttribute('aria-pressed'), 'false')
 
-  const card = container.querySelector('.helmx-select-card') as HTMLElement
-  assert.ok(card, 'must render .helmx-select-card')
-  assert.equal(card.tagName, 'ARTICLE', 'NodeCard renders semantic article container via SelectCard')
-  const trigger = card.querySelector('.helmx-select-card-trigger') as HTMLButtonElement
-  assert.ok(trigger, 'SelectCard exposes a native trigger button for keyboard accessibility')
-  assert.equal(trigger.tagName, 'BUTTON')
-  assert.equal(trigger.getAttribute('type'), 'button')
-  assert.equal(trigger.getAttribute('aria-pressed'), 'false')
+    await act(async () => {
+      trigger.click()
+    })
+    assert.equal(selectCount, 1)
 
-  act(() => {
-    trigger.click()
-  })
-  assert.equal(selectCount, 1)
-
-  act(() => {
-    card.click()
-  })
-  assert.equal(selectCount, 2)
-
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
+    await act(async () => {
+      card.click()
+    })
+    assert.equal(selectCount, 2)
+  } finally {
+    await mounted.unmount()
+  }
 })
 
 // ---------------------------------------------------------------------------
@@ -544,30 +533,21 @@ test('NodeCard & NodeDetailDrawer: fixed top-right .btn-icon-sm and unified .cal
   assert.match(cardHtml, /helmx-select-card-icon/)
   assert.ok(!cardHtml.includes('helmx-select-card-desc'), 'NodeCard status badges must not be wrapped by the 2-line clamp container')
 
-  const store = makeTestStore({ nodes: mockNodes() as never })
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async () =>
     new Response(JSON.stringify({ error: '节点内核离线' }), { status: 503 })) as typeof fetch
+  const mounted = await mountWithTestStore(
+    e(NodeDetailDrawer, {
+      node: mockNodes()[1]!,
+      open: true,
+      inline: true,
+      onClose: () => {},
+    }),
+    { nodes: mockNodes() as never },
+  )
+  const { container } = mounted
 
   try {
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(NodeDetailDrawer, {
-            node: mockNodes()[1]!,
-            open: true,
-            inline: true,
-            onClose: () => {},
-          }),
-        ),
-      )
-    })
-
     assert.ok(container.querySelector('.btn-icon-sm'), 'NodeDetailDrawer close button must use .btn-icon-sm')
     const healthBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Health check'),
@@ -581,10 +561,7 @@ test('NodeCard & NodeDetailDrawer: fixed top-right .btn-icon-sm and unified .cal
     assert.ok(errCallout, 'a failed health check must surface the unified .callout-error')
   } finally {
     globalThis.fetch = originalFetch
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    await mounted.unmount()
   }
 })
 
@@ -595,7 +572,7 @@ test('NodeCard & NodeDetailDrawer: fixed top-right .btn-icon-sm and unified .cal
 test('NodeCenter zh-CN: renders center chrome, category pills and NodeDetailDrawer copy in Chinese', () => {
   const store = makeTestStore({
     locale: 'zh-CN',
-    nodes: mockNodes() as any,
+    nodes: mockNodes() as never,
     primaryTarget: { kind: 'nodes', nodeId: 'worker-gpu-1' },
   })
 
@@ -607,19 +584,14 @@ test('NodeCenter zh-CN: renders center chrome, category pills and NodeDetailDraw
     ),
   )
 
-  // Center chrome and search placeholder
   assert.match(html, /计算节点中心/)
   assert.match(html, /接入节点/)
   assert.match(html, /搜索节点 ID、名称、平台架构、版本或操作系统…/)
-
-  // Category pills (shared common.* plus domain copy) follow the locale
   assert.match(html, /全部/)
   assert.match(html, /本机/)
   assert.match(html, /远端/)
   assert.match(html, /在线/)
   assert.match(html, /离线/)
-
-  // Drawer copy localized (system overview labels + tools section)
   assert.match(html, /系统概览/)
   assert.match(html, /操作系统/)
   assert.match(html, /注册工具能力/)
@@ -627,20 +599,14 @@ test('NodeCenter zh-CN: renders center chrome, category pills and NodeDetailDraw
 })
 
 test('NodeCenter locale switch: setLocale re-renders en -> zh-CN -> en in place', async () => {
-  // 真实 store.setLocale 驱动 prefs 领域订阅：消费方原位切换（与生产同链路）。
-  const store = makeTestStore({ locale: 'en', nodes: mockNodes() as any, primaryTarget: { kind: 'nodes' } })
-  function LocaleSwitchHarness(): React.JSX.Element {
-    return e(HostStoreProviders, { value: store }, e(NodeCenter, { inlineDrawer: true }))
-  }
-
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
+  const mounted = await mountWithTestStore(e(NodeCenter, { inlineDrawer: true }), {
+    locale: 'en',
+    nodes: mockNodes() as never,
+    primaryTarget: { kind: 'nodes' },
+  })
+  const { container, store } = mounted
 
   try {
-    await act(async () => {
-      root.render(e(LocaleSwitchHarness))
-    })
     assert.match(container.textContent ?? '', /Compute Nodes Center/)
     assert.match(container.textContent ?? '', /Remote/, 'en category pill label')
 
@@ -657,39 +623,41 @@ test('NodeCenter locale switch: setLocale re-renders en -> zh-CN -> en in place'
     assert.match(container.textContent ?? '', /Remote/)
   } finally {
     localStorage.removeItem('helmx:locale')
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    await mounted.unmount()
   }
 })
 
 test('NodeDetailDrawer: binds one-time token to nodeId, clears on switch/close/id edit, and discards late responses', async () => {
   const originalIssueToken = nodesApi.issueToken
   const originalCheckUpgrade = nodesApi.checkUpgrade
-  const store = makeTestStore({ locale: 'en' })
 
   const nodeA: NodeInfo = { id: 'node-alpha', kind: 'byom', online: true, os: 'linux', arch: 'x64' }
   const nodeB: NodeInfo = { id: 'node-beta', kind: 'byom', online: true, os: 'linux', arch: 'arm64' }
-
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
   const issuedCallbacks: string[] = []
 
-  const renderDrawer = (props: { node: NodeInfo | null; open: boolean; isNew?: boolean }) =>
-    e(
-      HostStoreProviders,
-      { value: store },
-      e(NodeDetailDrawer, {
-        node: props.node,
-        open: props.open,
-        isNew: props.isNew ?? false,
-        inline: true,
-        onClose: () => {},
-        onTokenIssued: (tok: string) => issuedCallbacks.push(tok),
-      }),
-    )
+  const drawerEl = (props: { node: NodeInfo | null; open: boolean; isNew?: boolean; hubAccess?: HubAccessInfo }) =>
+    e(NodeDetailDrawer, {
+      node: props.node,
+      open: props.open,
+      isNew: props.isNew ?? false,
+      inline: true,
+      ...(props.hubAccess !== undefined ? { hubAccess: props.hubAccess } : {}),
+      onClose: () => {},
+      onTokenIssued: (tok: string) => issuedCallbacks.push(tok),
+    })
+
+  const localWithAccess: HubAccessInfo = {
+    listenHost: '0.0.0.0',
+    listenPort: 3202,
+    wildcard: true,
+    loopbackOnly: false,
+    endpoints: [{ url: 'http://192.168.1.42:3202', host: '192.168.1.42', kind: 'lan', interface: 'eth0' }],
+  }
+  const mounted = await mountWithTestStore(
+    drawerEl({ node: nodeA, open: true, hubAccess: localWithAccess }),
+    { locale: 'en' },
+  )
+  const { container } = mounted
 
   try {
     // 1. Issue token for nodeA -> passes valid non-placeholder hubUrl, consumes server connectGuide, clears on switch to nodeB
@@ -710,30 +678,6 @@ test('NodeDetailDrawer: binds one-time token to nodeId, clears on switch/close/i
           : {}),
       }
     }
-    const localWithAccess: HubAccessInfo = {
-      listenHost: '0.0.0.0',
-      listenPort: 3202,
-      wildcard: true,
-      loopbackOnly: false,
-      endpoints: [{ url: 'http://192.168.1.42:3202', host: '192.168.1.42', kind: 'lan', interface: 'eth0' }],
-    }
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(NodeDetailDrawer, {
-            node: nodeA,
-            open: true,
-            isNew: false,
-            inline: true,
-            hubAccess: localWithAccess,
-            onClose: () => {},
-            onTokenIssued: (tok: string) => issuedCallbacks.push(tok),
-          }),
-        ),
-      )
-    })
     const findIssueBtn = () =>
       Array.from(container.querySelectorAll('button')).find((b) =>
         /Issue access token|Reissue token/i.test(b.textContent ?? ''),
@@ -747,9 +691,7 @@ test('NodeDetailDrawer: binds one-time token to nodeId, clears on switch/close/i
     assert.deepEqual(issueCalls[0], { nodeId: 'node-alpha', hubUrl: 'http://192.168.1.42:3202' })
 
     // Switch to nodeB -> nodeA token must NOT leak into nodeB or its connect command
-    await act(async () => {
-      root.render(renderDrawer({ node: nodeB, open: true }))
-    })
+    await mounted.rerender(drawerEl({ node: nodeB, open: true }))
     assert.equal(container.textContent?.includes('tok-for-node-alpha'), false, 'nodeA token must clear on switch to nodeB')
     assert.ok(container.textContent?.includes('<TOKEN>'), 'nodeB guide falls back to placeholder token')
 
@@ -761,12 +703,8 @@ test('NodeDetailDrawer: binds one-time token to nodeId, clears on switch/close/i
     assert.ok(container.textContent?.includes('tok-for-node-beta'))
 
     // Close and reopen nodeA -> previously issued one-time token stays cleared
-    await act(async () => {
-      root.render(renderDrawer({ node: nodeA, open: false }))
-    })
-    await act(async () => {
-      root.render(renderDrawer({ node: nodeA, open: true }))
-    })
+    await mounted.rerender(drawerEl({ node: nodeA, open: false }))
+    await mounted.rerender(drawerEl({ node: nodeA, open: true }))
     assert.equal(container.textContent?.includes('tok-for-node-alpha'), false, 'closing drawer clears one-time token')
 
     // 2. Late issueToken & checkUpgrade responses from nodeA arriving after switching to nodeB must be discarded
@@ -794,9 +732,7 @@ test('NodeDetailDrawer: binds one-time token to nodeId, clears on switch/close/i
     assert.ok(resolveLateToken !== undefined && resolveLateHealth !== undefined)
 
     // Switch to nodeB before nodeA requests settle
-    await act(async () => {
-      root.render(renderDrawer({ node: nodeB, open: true }))
-    })
+    await mounted.rerender(drawerEl({ node: nodeB, open: true }))
     assert.equal(findIssueBtn()!.disabled, false, 'switching nodes resets issuing spinner so nodeB is immediately actionable')
 
     await act(async () => {
@@ -819,9 +755,7 @@ test('NodeDetailDrawer: binds one-time token to nodeId, clears on switch/close/i
 
     // 3. In isNew mode, editing newNodeId clears previously issued token
     nodesApi.issueToken = async (nodeId: string) => ({ nodeId, token: `new-tok-${nodeId}`, createdAt: 3000 })
-    await act(async () => {
-      root.render(renderDrawer({ node: null, open: true, isNew: true }))
-    })
+    await mounted.rerender(drawerEl({ node: null, open: true, isNew: true }))
     const idInput = container.querySelector<HTMLInputElement>('#new-node-id-input')
     assert.ok(idInput !== null)
     const setInputValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
@@ -844,10 +778,7 @@ test('NodeDetailDrawer: binds one-time token to nodeId, clears on switch/close/i
   } finally {
     nodesApi.issueToken = originalIssueToken
     nodesApi.checkUpgrade = originalCheckUpgrade
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    await mounted.unmount()
   }
 })
 
@@ -931,36 +862,26 @@ test('NodeDetailDrawer: interactive Hub address chips, More toggle, Custom URL i
       { url: 'http://127.0.0.1:3202', host: '127.0.0.1', kind: 'loopback' },
     ],
   }
-  const store = makeTestStore({
+  const remoteNode: NodeInfo = { id: 'worker-gpu-1', kind: 'byom', online: true, os: 'linux', arch: 'arm64' }
+  const drawerEl = (hubAccessOverride?: HubAccessInfo) =>
+    e(NodeDetailDrawer, {
+      node: remoteNode,
+      open: true,
+      inline: true,
+      onClose: () => {},
+      ...(hubAccessOverride !== undefined ? { hubAccess: hubAccessOverride } : {}),
+    })
+
+  const mounted = await mountWithTestStore(drawerEl(), {
     locale: 'en',
     nodes: [
       { id: 'local', kind: 'local', online: true, hubAccess: wildcardAccess },
       { id: 'worker-gpu-1', kind: 'byom', online: true, platform: 'linux' },
     ],
   })
-  const remoteNode: NodeInfo = { id: 'worker-gpu-1', kind: 'byom', online: true, os: 'linux', arch: 'arm64' }
-
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
-
-  const renderWith = (hubAccessOverride?: HubAccessInfo) =>
-    e(
-      HostStoreProviders,
-      { value: store },
-      e(NodeDetailDrawer, {
-        node: remoteNode,
-        open: true,
-        inline: true,
-        onClose: () => {},
-        ...(hubAccessOverride !== undefined ? { hubAccess: hubAccessOverride } : {}),
-      }),
-    )
+  const { container } = mounted
 
   try {
-    await act(async () => {
-      root.render(renderWith())
-    })
 
     // Primary chips visible; LAN selected by default; virtual/loopback hidden until expanded
     assert.ok(container.textContent?.includes('listening on 0.0.0.0:3202'))
@@ -1022,17 +943,15 @@ test('NodeDetailDrawer: interactive Hub address chips, More toggle, Custom URL i
     assert.equal(container.textContent?.includes('Loopback address is selected'), false)
 
     // Loopback-only hubAccess displays loopback-only warning
-    await act(async () => {
-      root.render(
-        renderWith({
-          listenHost: '127.0.0.1',
-          listenPort: 3202,
-          wildcard: false,
-          loopbackOnly: true,
-          endpoints: [{ url: 'http://127.0.0.1:3202', host: '127.0.0.1', kind: 'loopback' }],
-        }),
-      )
-    })
+    await mounted.rerender(
+      drawerEl({
+        listenHost: '127.0.0.1',
+        listenPort: 3202,
+        wildcard: false,
+        loopbackOnly: true,
+        endpoints: [{ url: 'http://127.0.0.1:3202', host: '127.0.0.1', kind: 'loopback' }],
+      }),
+    )
     // Wait/reset: customMode stays active only until node/open changes; toggle off custom or check via fresh node switch
     const loOnlyChip = Array.from(container.querySelectorAll<HTMLButtonElement>('button.helmx-toggle-chip')).find((b) =>
       b.textContent?.includes('127.0.0.1:3202'),
@@ -1044,10 +963,7 @@ test('NodeDetailDrawer: interactive Hub address chips, More toggle, Custom URL i
     assert.ok(container.textContent?.includes('Hub is listening on loopback only'))
     assert.doesNotMatch(container.textContent ?? '', EMOJI_REGEX)
   } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    await mounted.unmount()
   }
 })
 
@@ -1109,11 +1025,21 @@ test('NodeDetailDrawer: delete confirms via ConfirmDialog, surfaces failures cle
   let closeCount = 0
   let refreshCount = 0
   const remoteNode = mockNodes()[1]!
-  const store = makeTestStore({ locale: 'en', nodes: mockNodes() as any })
-
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
+  const mounted = await mountWithTestStore(
+    e(NodeDetailDrawer, {
+      node: remoteNode,
+      open: true,
+      inline: true,
+      onClose: () => {
+        closeCount += 1
+      },
+      onRefresh: async () => {
+        refreshCount += 1
+      },
+    }),
+    { locale: 'en', nodes: mockNodes() as never },
+  )
+  const { container } = mounted
 
   const findButton = (pattern: RegExp, rootEl: ParentNode = container) =>
     Array.from(rootEl.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
@@ -1121,25 +1047,6 @@ test('NodeDetailDrawer: delete confirms via ConfirmDialog, surfaces failures cle
     )
 
   try {
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(NodeDetailDrawer, {
-            node: remoteNode,
-            open: true,
-            inline: true,
-            onClose: () => {
-              closeCount += 1
-            },
-            onRefresh: async () => {
-              refreshCount += 1
-            },
-          }),
-        ),
-      )
-    })
 
     // 1. Clicking Delete opens ConfirmDialog; Cancel aborts without invoking nodesApi.remove
     nodesApi.remove = async (nodeId: string) => {
@@ -1205,10 +1112,7 @@ test('NodeDetailDrawer: delete confirms via ConfirmDialog, surfaces failures cle
     assert.equal(refreshCount, 1)
   } finally {
     nodesApi.remove = originalRemove
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    await mounted.unmount()
   }
 })
 
@@ -1256,60 +1160,16 @@ test('describeNodeAutoUpgrade: projects all autoUpgrade states into localized to
   assert.match(deferredZeroAttempts.title, /暂缓/)
   assert.doesNotMatch(deferredZeroAttempts.title, /0 次/)
 
-  assert.equal(
-    canRetryNodeAutoUpgrade({
-      id: 'mac-1',
-      kind: 'byom',
-      online: true,
-      autoUpgrade: { status: 'failed', targetVersion: '0.6.0', attempts: 3, exhausted: true, updatedAt: 1 },
-    }),
-    true,
-  )
-  assert.equal(
-    canRetryNodeAutoUpgrade({
-      id: 'mac-1',
-      kind: 'byom',
-      online: true,
-      autoUpgrade: { status: 'failed', targetVersion: '0.6.0', attempts: 1, updatedAt: 1 },
-    }),
-    true,
-  )
-  assert.equal(
-    canRetryNodeAutoUpgrade({
-      id: 'mac-1',
-      kind: 'byom',
-      online: false,
-      autoUpgrade: { status: 'failed', targetVersion: '0.6.0', attempts: 3, exhausted: true, updatedAt: 1 },
-    }),
-    false,
-  )
-  assert.equal(
-    canRetryNodeAutoUpgrade({
-      id: 'mac-1',
-      kind: 'byom',
-      online: true,
-      autoUpgrade: { status: 'pending', targetVersion: '0.6.0', attempts: 0, updatedAt: 1 },
-    }),
-    false,
-  )
-  assert.equal(
-    canRetryNodeAutoUpgrade({
-      id: 'mac-1',
-      kind: 'byom',
-      online: true,
-      autoUpgrade: { status: 'unknown_mode', targetVersion: '0.6.0', attempts: 0, updatedAt: 1 },
-    }),
-    false,
-  )
-  assert.equal(
-    canRetryNodeAutoUpgrade({
-      id: 'local',
-      kind: 'local',
-      online: true,
-      autoUpgrade: { status: 'failed', targetVersion: '0.6.0', attempts: 1, updatedAt: 1 },
-    }),
-    false,
-  )
+  for (const [node, expected] of [
+    [{ id: 'mac-1', kind: 'byom', online: true, autoUpgrade: { status: 'failed', targetVersion: '0.6.0', attempts: 3, exhausted: true, updatedAt: 1 } }, true],
+    [{ id: 'mac-1', kind: 'byom', online: true, autoUpgrade: { status: 'failed', targetVersion: '0.6.0', attempts: 1, updatedAt: 1 } }, true],
+    [{ id: 'mac-1', kind: 'byom', online: false, autoUpgrade: { status: 'failed', targetVersion: '0.6.0', attempts: 3, exhausted: true, updatedAt: 1 } }, false],
+    [{ id: 'mac-1', kind: 'byom', online: true, autoUpgrade: { status: 'pending', targetVersion: '0.6.0', attempts: 0, updatedAt: 1 } }, false],
+    [{ id: 'mac-1', kind: 'byom', online: true, autoUpgrade: { status: 'unknown_mode', targetVersion: '0.6.0', attempts: 0, updatedAt: 1 } }, false],
+    [{ id: 'local', kind: 'local', online: true, autoUpgrade: { status: 'failed', targetVersion: '0.6.0', attempts: 1, updatedAt: 1 } }, false],
+  ] as const) {
+    assert.equal(canRetryNodeAutoUpgrade(node as NodeInfo), expected)
+  }
 
   const exhausted = describeNodeAutoUpgrade(
     {
@@ -1481,34 +1341,27 @@ test('NodeDetailDrawer: retries failed auto-upgrade via nodesApi.retryAutoUpgrad
       reason: 'waiting for connection',
     },
   }
-  const store = makeTestStore({ locale: 'en', nodes: [mockNodes()[0]!, failedOnlineNode, otherNode] as any })
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
+  const drawerFor = (node: NodeInfo) =>
+    e(NodeDetailDrawer, {
+      node,
+      open: true,
+      inline: true,
+      onClose: () => {},
+      onRefresh: async () => {
+        refreshCount += 1
+      },
+    })
+  const mounted = await mountWithTestStore(drawerFor(failedOnlineNode), {
+    locale: 'en',
+    nodes: [mockNodes()[0]!, failedOnlineNode, otherNode] as never,
+  })
+  const { container } = mounted
   const findRetryButton = () =>
     Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
       /Retry upgrade/.test(b.textContent ?? ''),
     )
 
   try {
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(NodeDetailDrawer, {
-            node: failedOnlineNode,
-            open: true,
-            inline: true,
-            onClose: () => {},
-            onRefresh: async () => {
-              refreshCount += 1
-            },
-          }),
-        ),
-      )
-    })
-
     const retryBtn = findRetryButton()
     assert.ok(retryBtn !== undefined, 'Retry upgrade button renders for online failed node')
     assert.ok(!retryBtn.classList.contains('btn-primary'), 'Retry upgrade button must not use primary variant')
@@ -1538,23 +1391,7 @@ test('NodeDetailDrawer: retries failed auto-upgrade via nodesApi.retryAutoUpgrad
     await act(async () => {
       findRetryButton()!.click()
     })
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(NodeDetailDrawer, {
-            node: otherNode,
-            open: true,
-            inline: true,
-            onClose: () => {},
-            onRefresh: async () => {
-              refreshCount += 1
-            },
-          }),
-        ),
-      )
-    })
+    await mounted.rerender(drawerFor(otherNode))
     assert.ok(findRetryButton() === undefined, 'pending node must not show Retry upgrade button')
     await act(async () => {
       rejectLate(new Error('stale retry error'))
@@ -1569,33 +1406,14 @@ test('NodeDetailDrawer: retries failed auto-upgrade via nodesApi.retryAutoUpgrad
         autoUpgrade: { status: 'upgrading', targetVersion: '0.6.0', attempts: 1, updatedAt: 2 },
       }
     }
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(NodeDetailDrawer, {
-            node: failedOnlineNode,
-            open: true,
-            inline: true,
-            onClose: () => {},
-            onRefresh: async () => {
-              refreshCount += 1
-            },
-          }),
-        ),
-      )
-    })
+    await mounted.rerender(drawerFor(failedOnlineNode))
     await act(async () => {
       findRetryButton()!.click()
     })
     assert.equal(refreshCount, 1)
   } finally {
     nodesApi.retryAutoUpgrade = originalRetry
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    await mounted.unmount()
   }
 })
 

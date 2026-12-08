@@ -1,10 +1,11 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import React from 'react'
+import React, { act } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { Profile, SkillSummary } from '@helmx/protocol'
 import { ensureHappyDom, typeIntoControl, waitForCondition } from './helpers/dom-harness.js'
+import { mountWithTestStore } from './helpers/center-harness.js'
 import {
   buildProfileCategoryCounts,
   buildProfileCategoryTabs,
@@ -371,47 +372,33 @@ test('ProfileDetailDrawer: create-new mode with editable ID rendering', () => {
 })
 
 test('ProfileDetailDrawer: shared model picker resolves a bound model through its per-model thinking default', async () => {
-  const { act } = await import('react')
-  const ReactDOMClient = await import('react-dom/client')
-  const store = makeTestStore({
-    models: mockModels,
-    modelDefaults: { modelThinkingLevels: { 'claude-3-7-sonnet': 'high' } },
-    skills: mockSkills,
-  })
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
+  const mounted = await mountWithTestStore(
+    e(ProfileDetailDrawer, {
+      profile: {
+        ...mockProfiles[3]!,
+        model: 'claude-3-7-sonnet',
+        defaultModel: 'claude-3-7-sonnet',
+        thinkingLevel: 'low',
+      },
+      isNew: false,
+      open: true,
+      inline: true,
+      onClose: () => {},
+    }),
+    {
+      models: mockModels,
+      modelDefaults: { modelThinkingLevels: { 'claude-3-7-sonnet': 'high' } },
+      skills: mockSkills,
+    },
+  )
   try {
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(ProfileDetailDrawer, {
-            profile: {
-              ...mockProfiles[3]!,
-              model: 'claude-3-7-sonnet',
-              defaultModel: 'claude-3-7-sonnet',
-              thinkingLevel: 'low',
-            },
-            isNew: false,
-            open: true,
-            inline: true,
-            onClose: () => {},
-          }),
-        ),
-      )
-    })
-    const trigger = host.querySelector<HTMLButtonElement>('#profile-form-model')
+    const trigger = mounted.container.querySelector<HTMLButtonElement>('#profile-form-model')
     assert.ok(trigger)
     assert.match(trigger.textContent ?? '', /claude-3-7-sonnet/)
     assert.match(trigger.textContent ?? '', /· high/)
     assert.doesNotMatch(trigger.textContent ?? '', /· low/)
   } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    host.remove()
+    await mounted.unmount()
   }
 })
 
@@ -629,25 +616,12 @@ test('ProfileCenter: zh-CN locale renders the localized center copy', () => {
 })
 
 test('ProfileCard: locale switches en -> zh-CN -> en immediately via setLocale', async () => {
-  const { act } = await import('react')
-  const ReactDOMClient = await import('react-dom/client')
-
-  // 真实 store.setLocale 驱动 prefs 领域订阅：消费方原位切换（与生产同链路）。
-  const store = makeTestStore({ locale: 'en' })
-
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
+  const mounted = await mountWithTestStore(
+    React.createElement(ProfileCard, { profile: mockProfiles[0], onSelect: () => {} }),
+    { locale: 'en' },
+  )
+  const { container: host, store } = mounted
   try {
-    await act(async () => {
-      root.render(
-        React.createElement(
-          HostStoreProviders,
-          { value: store },
-          React.createElement(ProfileCard, { profile: mockProfiles[0], onSelect: () => {} }),
-        ),
-      )
-    })
     assert.match(host.textContent ?? '', /2 skills/)
     assert.match(host.textContent ?? '', /System/)
 
@@ -665,10 +639,7 @@ test('ProfileCard: locale switches en -> zh-CN -> en immediately via setLocale',
     assert.match(host.textContent ?? '', /System/)
   } finally {
     localStorage.removeItem('helmx:locale')
-    await act(async () => {
-      root.unmount()
-    })
-    host.remove()
+    await mounted.unmount()
   }
 })
 

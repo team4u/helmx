@@ -1,12 +1,13 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import React from 'react'
+import React, { act } from 'react'
 import { renderToStaticMarkup, renderToString } from 'react-dom/server'
 import type { ProviderConfig } from '@helmx/protocol'
 import type { ModelProviderSummary } from '@helmx/protocol'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { ensureHappyDom, typeIntoControl, waitForCondition } from './helpers/dom-harness.js'
+import { clickCategoryTab, mountWithTestStore } from './helpers/center-harness.js'
 import type { ModelDescriptor } from '../src/lib/api.js'
 import { ModelCard } from '../src/models/ModelCard.js'
 import { ModelCenter } from '../src/models/ModelCenter.js'
@@ -658,22 +659,6 @@ test('ModelCenter SSR: target with tab=defaults inlines the global-default form'
 })
 
 test('ModelCenter: GlobalDefaultsPanel reuses ModelPickerControl (model · level) and saves compactionModel + compactionThinkingLevel via PUT /api/models/default', async () => {
-  const { act } = await import('react')
-  const { createRoot } = await import('react-dom/client')
-  const store = makeTestStore({
-    primaryTarget: { kind: 'models', tab: 'defaults' },
-    models: [
-      { id: 'anthropic/claude-3-7-sonnet', provider: 'anthropic', modelId: 'claude-3-7-sonnet', available: true, thinkingLevels: ['off', 'low', 'high'] },
-      { id: 'openai/gpt-4o-mini', provider: 'openai', modelId: 'gpt-4o-mini', available: true, thinkingLevels: ['off', 'low', 'medium'] },
-    ],
-    modelDefaults: {
-      defaultModel: 'anthropic/claude-3-7-sonnet',
-      defaultThinkingLevel: 'high',
-      defaultCompactionModel: 'openai/gpt-4o-mini',
-      defaultCompactionThinkingLevel: 'low',
-    },
-  })
-
   const putBodies: Array<Record<string, unknown>> = []
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -686,7 +671,6 @@ test('ModelCenter: GlobalDefaultsPanel reuses ModelPickerControl (model · level
     ) {
       return new Response(JSON.stringify([]), { status: 200 })
     }
-    if (path === '/api/actions') return new Response(JSON.stringify([]), { status: 200 })
     if (path === '/api/models/default' && init?.method === 'PUT') {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>
       putBodies.push(body)
@@ -716,15 +700,22 @@ test('ModelCenter: GlobalDefaultsPanel reuses ModelPickerControl (model · level
     return new Response(JSON.stringify({ ok: true }), { status: 200 })
   }) as typeof fetch
 
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
+  const mounted = await mountWithTestStore(e(ModelCenter, { inlineDrawer: true }), {
+    primaryTarget: { kind: 'models', tab: 'defaults' },
+    models: [
+      { id: 'anthropic/claude-3-7-sonnet', provider: 'anthropic', modelId: 'claude-3-7-sonnet', available: true, thinkingLevels: ['off', 'low', 'high'] },
+      { id: 'openai/gpt-4o-mini', provider: 'openai', modelId: 'gpt-4o-mini', available: true, thinkingLevels: ['off', 'low', 'medium'] },
+    ],
+    modelDefaults: {
+      defaultModel: 'anthropic/claude-3-7-sonnet',
+      defaultThinkingLevel: 'high',
+      defaultCompactionModel: 'openai/gpt-4o-mini',
+      defaultCompactionThinkingLevel: 'low',
+    },
+  })
+  const { container } = mounted
 
   try {
-    await act(async () => {
-      root.render(e(HostStoreProviders, { value: store }, e(ModelCenter, { inlineDrawer: true })))
-    })
-
     // Status row and single-row picker buttons show model · thinkingLevel
     assert.match(container.textContent ?? '', /Compaction:/)
     assert.match(container.textContent ?? '', /openai\/gpt-4o-mini/)
@@ -754,10 +745,7 @@ test('ModelCenter: GlobalDefaultsPanel reuses ModelPickerControl (model · level
   } finally {
     localStorage.removeItem('helmx:locale')
     globalThis.fetch = originalFetch
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    await mounted.unmount()
   }
 })
 
@@ -833,8 +821,6 @@ test('buildMergedProviders: zero-model dynamic catalog providers stay in the lis
 // ---------------------------------------------------------------------------
 
 test('ModelCenter: custom gateway endpoint save goes through PUT /api/providers and changes only that baseUrl (other gateways untouched)', async () => {
-  const { act } = await import('react')
-  const { createRoot } = await import('react-dom/client')
   const gateways: ProviderConfig[] = [
     {
       id: 'my-gateway',
@@ -853,13 +839,6 @@ test('ModelCenter: custom gateway endpoint save goes through PUT /api/providers 
     },
   ]
 
-  // Deep link straight into the custom gateway drawer; the real handleSave
-  // chain (save -> saveProviders -> PUT)
-  const store = makeTestStore({
-    providers: gateways,
-    primaryTarget: { kind: 'models', providerId: 'my-gateway' },
-  })
-
   const putBodies: Array<unknown> = []
   const mountFetches = new Set<string>()
   const originalFetch = globalThis.fetch
@@ -873,36 +852,30 @@ test('ModelCenter: custom gateway endpoint save goes through PUT /api/providers 
       return new Response(JSON.stringify([]), { status: 200 })
     }
     if (path === '/api/models/default' && init?.method !== 'PUT') mountFetches.add(path)
-    // 真实 refreshAssets 会重拉资产端点：数组响应保持目录切片形状合法
     if (
       path === '/api/credentials' || path === '/api/skills' || path === '/api/profiles' ||
       path === '/api/models' || path === '/api/providers' || path === '/api/actions'
     ) {
       return new Response(JSON.stringify([]), { status: 200 })
     }
-    if (path === '/api/actions') return new Response(JSON.stringify([]), { status: 200 })
     if (path === '/api/models/default') return new Response(JSON.stringify({}), { status: 200 })
     return new Response(JSON.stringify({ ok: true }), { status: 200 })
   }) as typeof fetch
 
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
+  // Deep link straight into the custom gateway drawer; the real handleSave chain (save -> saveProviders -> PUT)
+  const mounted = await mountWithTestStore(e(ModelCenter, { inlineDrawer: true }), {
+    providers: gateways,
+    primaryTarget: { kind: 'models', providerId: 'my-gateway' },
+  })
+  const { container } = mounted
 
   try {
-    await act(async () => {
-      root.render(e(HostStoreProviders, { value: store }, e(ModelCenter, { inlineDrawer: true })))
-    })
-
-    // 挂载期的远端目录请求先行落地，避免其迟到回包在编辑后重置抽屉草稿
     await waitForCondition(() => mountFetches.has('/api/models/providers'))
     await act(async () => {})
-    // Custom gateway merged from store.providers: endpoint editable
     const endpointInput = container.querySelector('input#model-drawer-base-url') as HTMLInputElement
     assert.ok(endpointInput, 'custom gateway must render an editable endpoint input')
     assert.equal(endpointInput.value, 'http://10.0.0.8:8000/v1')
 
-    // Change the endpoint and save: goes through the real ModelCenter.handleSave -> assetsApi.saveProviders
     typeIntoControl(endpointInput, 'http://192.168.1.5:9000/v1')
     const saveBtn = Array.from(container.querySelectorAll('button')).find(
       (btn) => (btn.textContent ?? '').includes('Save configuration'),
@@ -922,16 +895,11 @@ test('ModelCenter: custom gateway endpoint save goes through PUT /api/providers 
   } finally {
     localStorage.removeItem('helmx:locale')
     globalThis.fetch = originalFetch
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    await mounted.unmount()
   }
 })
 
 test('ModelCenter: plugin gateway save triggers zero providers writes (endpoints are owned by the plugin configuration)', async () => {
-  const { act } = await import('react')
-  const { createRoot } = await import('react-dom/client')
   const catalog: ModelProviderSummary[] = [
     {
       id: 'magpie',
@@ -943,12 +911,8 @@ test('ModelCenter: plugin gateway save triggers zero providers writes (endpoints
       authMethods: [{ type: 'api_key', label: 'Magpie gateway' }],
     },
   ]
-  const store = makeTestStore({
-    primaryTarget: { kind: 'models', providerId: 'magpie' },
-  })
   const merged = buildMergedProviders(DEFAULT_PROVIDERS, [], [], [], catalog, enT)
-  const magpie = merged.find((p) => p.id === 'magpie')
-  assert.equal(magpie?.pluginId, 'builtin:magpie')
+  assert.equal(merged.find((p) => p.id === 'magpie')?.pluginId, 'builtin:magpie')
 
   const writes: string[] = []
   const originalFetch = globalThis.fetch
@@ -960,23 +924,12 @@ test('ModelCenter: plugin gateway save triggers zero providers writes (endpoints
     return new Response(JSON.stringify({ ok: true }), { status: 200 })
   }) as typeof fetch
 
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
+  const mounted = await mountWithTestStore(e(ModelCenter, { providers: merged, inlineDrawer: true }), {
+    primaryTarget: { kind: 'models', providerId: 'magpie' },
+  })
+  const { container } = mounted
 
   try {
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(ModelCenter, { providers: merged, inlineDrawer: true }),
-        ),
-      )
-    })
-
-    // Plugin gateway endpoint read-only: no editable input, saving produces no
-    // providers write (the model-filter write is legitimate and unrelated)
     assert.ok(container.querySelector('input#model-drawer-base-url') === null)
     assert.match(container.textContent ?? '', /This endpoint is managed by the configuration of plugin builtin:magpie/)
     const saveBtn = Array.from(container.querySelectorAll('button')).find(
@@ -993,17 +946,11 @@ test('ModelCenter: plugin gateway save triggers zero providers writes (endpoints
   } finally {
     localStorage.removeItem('helmx:locale')
     globalThis.fetch = originalFetch
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    await mounted.unmount()
   }
 })
 
 test('ModelCenter: All/Configured filter pills, configured-card first-3 model preview and unified callout', async () => {
-  const { act } = await import('react')
-  const { createRoot } = await import('react-dom/client')
-
   const customList: ProviderItem[] = [
     {
       id: 'unconfigured-first',
@@ -1037,7 +984,6 @@ test('ModelCenter: All/Configured filter pills, configured-card first-3 model pr
   })
   assert.equal(sortProvidersConfiguredFirst(customList)[0]?.id, 'anthropic', 'configured providers must sort first')
 
-  // ModelCard renders the first 3 model short names + +1 and no inline style
   const cardHtml = renderToStaticMarkup(
     e(
       HostStoreProviders,
@@ -1052,31 +998,18 @@ test('ModelCenter: All/Configured filter pills, configured-card first-3 model pr
   assert.match(cardHtml, /\+1/)
   assert.ok(!cardHtml.includes('style='), 'ModelCard must not keep inline styles')
 
-  // ModelCenter interaction: click the Configured filter pill
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async () => new Response(JSON.stringify({}), { status: 200 })) as typeof fetch
-  const store = makeTestStore({ primaryTarget: { kind: 'models' } })
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
+  const mounted = await mountWithTestStore(e(ModelCenter, { providers: customList, inlineDrawer: true }), {
+    primaryTarget: { kind: 'models' },
+  })
+  const { container, store } = mounted
 
   try {
-    await act(async () => {
-      root.render(
-        e(HostStoreProviders, { value: store }, e(ModelCenter, { providers: customList, inlineDrawer: true })),
-      )
-    })
-
     const cardsBefore = Array.from(container.querySelectorAll('.helmx-select-card'))
     assert.equal(cardsBefore.length, 2)
     assert.match(cardsBefore[0]?.textContent ?? '', /Anthropic/, 'configured cards render first')
 
-    const configuredTab = Array.from(container.querySelectorAll('[role="tab"]')).find((el) =>
-      el.textContent?.includes('Configured'),
-    ) as HTMLElement | undefined
-    assert.ok(configuredTab, 'ModelCenter must render the Configured filter pill')
-
-    // Every filter pill tab's aria-controls must resolve to a real role="tabpanel" in DOM
     const filterPills = Array.from(container.querySelectorAll('.tabs-pills [role="tab"]'))
     assert.ok(filterPills.length > 0, 'ModelCenter must render filter pill tabs')
     for (const pill of filterPills) {
@@ -1087,14 +1020,11 @@ test('ModelCenter: All/Configured filter pills, configured-card first-3 model pr
       assert.equal(panel.getAttribute('role'), 'tabpanel')
     }
 
-    await act(async () => {
-      configuredTab.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
+    await clickCategoryTab(container, 'Configured')
     const cardsAfter = Array.from(container.querySelectorAll('.helmx-select-card'))
     assert.equal(cardsAfter.length, 1)
     assert.match(cardsAfter[0]?.textContent ?? '', /Anthropic/)
 
-    // Verify ModelDetailDrawer uses the unified .callout-error and .btn-icon-sm
     const drawerHtml = renderToStaticMarkup(
       e(
         HostStoreProviders,
@@ -1112,10 +1042,7 @@ test('ModelCenter: All/Configured filter pills, configured-card first-3 model pr
   } finally {
     localStorage.removeItem('helmx:locale')
     globalThis.fetch = originalFetch
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    await mounted.unmount()
   }
 })
 
@@ -1158,25 +1085,15 @@ test('ModelCenter zh-CN: renders center chrome, preset cards, drawer copy and in
 })
 
 test('ModelCenter locale switch: setLocale re-renders en -> zh-CN -> en in place', async () => {
-  const { act } = await import('react')
-  const { createRoot } = await import('react-dom/client')
-
-  // 真实 store.setLocale 驱动 prefs 领域订阅：消费方原位切换（与生产同链路）。
-  const store = makeTestStore({ locale: 'en', primaryTarget: { kind: 'models' } })
-  function LocaleSwitchHarness(): React.JSX.Element {
-    return e(HostStoreProviders, { value: store }, e(ModelCenter, { inlineDrawer: true }))
-  }
-
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async () => new Response(JSON.stringify([]), { status: 200 })) as typeof fetch
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
+  const mounted = await mountWithTestStore(e(ModelCenter, { inlineDrawer: true }), {
+    locale: 'en',
+    primaryTarget: { kind: 'models' },
+  })
+  const { container, store } = mounted
 
   try {
-    await act(async () => {
-      root.render(e(LocaleSwitchHarness))
-    })
     assert.match(container.textContent ?? '', /Models & Credentials Center/)
     assert.match(container.textContent ?? '', /Global default/)
 
@@ -1193,9 +1110,6 @@ test('ModelCenter locale switch: setLocale re-renders en -> zh-CN -> en in place
   } finally {
     localStorage.removeItem('helmx:locale')
     globalThis.fetch = originalFetch
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    await mounted.unmount()
   }
 })

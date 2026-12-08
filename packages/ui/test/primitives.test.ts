@@ -350,13 +350,22 @@ test('StatusLight: without a label the raw status word becomes the accessible-na
   assert.equal(statusLightDotClass('failed'), 'status-dot status-dot-error')
 })
 
-test('normalizeStatusLightTone: alias families collapse into the eight honest tones', () => {
-  assert.equal(normalizeStatusLightTone('RUNNING'), 'working')
-  assert.equal(normalizeStatusLightTone('background'), 'background')
-  assert.equal(normalizeStatusLightTone('superseded'), 'aborted')
-  assert.equal(normalizeStatusLightTone('queued'), 'pending')
-  assert.equal(normalizeStatusLightTone(undefined), 'pending')
-  assert.equal(normalizeStatusLightTone(''), 'pending')
+test.each([
+  ['RUNNING', 'working'],
+  ['background', 'background'],
+  ['superseded', 'aborted'],
+  ['queued', 'pending'],
+  [undefined, 'pending'],
+  ['', 'pending'],
+  ['connected', 'done'],
+  ['disconnected', 'idle'],
+  ['constructor', 'pending'],
+  ['toString', 'pending'],
+] as const)('normalizeStatusLightTone(%s) -> %s', (raw, expected) => {
+  assert.equal(normalizeStatusLightTone(raw), expected)
+})
+
+test('statusLightDotClass maps background tone honestly', () => {
   assert.equal(statusLightDotClass('background'), 'status-dot status-dot-background')
 })
 
@@ -397,17 +406,17 @@ test('StatusLight: explicit tone mode, connection aliases, pure exports, and pro
   )
   for (const tone of STATUS_LIGHT_TONES) assert.equal(typeof STATUS_LIGHT_PRIORITY[tone], 'number')
 
-  assert.equal(normalizeStatusLightTone('connected'), 'done')
-  assert.equal(normalizeStatusLightTone('disconnected'), 'idle')
-  assert.equal(normalizeStatusLightTone('constructor'), 'pending')
-  assert.equal(normalizeStatusLightTone('toString'), 'pending')
-  assert.equal(isKnownStatusLightStatus('connected'), true)
-  assert.equal(isKnownStatusLightStatus('RUNNING'), true)
-  assert.equal(isKnownStatusLightStatus('background'), true)
-  assert.equal(isKnownStatusLightStatus('weird-state'), false)
-  assert.equal(isKnownStatusLightStatus('constructor'), false)
-  assert.equal(isKnownStatusLightStatus(''), false)
-  assert.equal(isKnownStatusLightStatus(undefined), false)
+  for (const [raw, known] of [
+    ['connected', true],
+    ['RUNNING', true],
+    ['background', true],
+    ['weird-state', false],
+    ['constructor', false],
+    ['', false],
+    [undefined, false],
+  ] as const) {
+    assert.equal(isKnownStatusLightStatus(raw), known)
+  }
 
   const bgStatusHtml = renderToString(
     e(StatusLight, {

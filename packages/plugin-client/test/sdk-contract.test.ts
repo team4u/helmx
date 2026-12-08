@@ -158,6 +158,10 @@ interface ReactiveTestPort {
   setPluginDoc: (docKey: string, next: unknown) => void
 }
 
+function makePortLog(): PortLog {
+  return { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+}
+
 const EMPTY_TEST_ASKS: AskSpec[] = Object.freeze([]) as unknown as AskSpec[]
 
 function createReactivePort(log: PortLog, init: PortStateInit = {}): ReactiveTestPort {
@@ -408,7 +412,7 @@ function mount(tree: React.ReactNode): { host: HTMLElement; root: Root } {
 // ---------------------------------------------------------------------------
 
 test('usePluginDoc / useConversations / usePlugins fetch through the port; first access auto-triggers ensurePluginDoc', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const port = makePort(log)
   let docValue: unknown = 'unset'
   let conversations: unknown[] | undefined
@@ -472,7 +476,7 @@ test('useScreenParams: null outside a provided scope; inside it forwards params 
 })
 
 test('useHostModels: throws explicitly without host context; absent capability reports unknown (undefined, never fabricated)', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   function Probe(): React.ReactNode {
     void SDK.useHostModels()
     return null
@@ -496,7 +500,7 @@ test('useHostModels: throws explicitly without host context; absent capability r
 })
 
 test('useHostModels: catalog revisions re-render exactly once; three-state semantics honest', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const entries: ReadonlyArray<SDK.HostModelEntry> = [
     { id: 'openai/gpt-4o', provider: 'openai', modelId: 'gpt-4o', available: true, thinkingLevels: ['off', 'high'] },
     { id: 'anthropic/claude', provider: 'anthropic', modelId: 'claude', available: false, disabled: true, label: 'Claude', thinkingLevels: ['off'] },
@@ -549,7 +553,7 @@ test('useHostModels: catalog revisions re-render exactly once; three-state seman
 })
 
 test('useHostNodes & useHostProfiles: throw without host context, report undefined when absent/unloaded/SSR, and stay isolated from unrelated domain updates', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   assert.throws(
     () => renderToString(e(function OutsideNodes() { void SDK.useHostNodes(); return null })),
     /usePluginClientHost must be called inside <PluginClientHostContext\.Provider>/,
@@ -697,7 +701,7 @@ test('useHostNodes & useHostProfiles: throw without host context, report undefin
 })
 
 test('usePluginDoc auto-triggers ensurePluginDoc for a missing key (port forwarding)', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const port = makePort(log)
   function Probe(): React.ReactNode {
     const value = SDK.usePluginDoc('missing')
@@ -715,7 +719,7 @@ test('usePluginDoc auto-triggers ensurePluginDoc for a missing key (port forward
 
 test('usePluginSessionDoc: inherits the ctx conversation; explicit override wins; no conversation returns undefined', () => {
   const seen: string[] = []
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const port = makePort(log)
   const states = new Map<string, unknown>()
   port.getSessionDocState = (key) => {
@@ -897,7 +901,7 @@ test('createPluginClientContext: actions / input / navigation / notifications / 
 })
 
 test('createPluginClientContext: submitInput without conversation context rejects explicitly; invalid conversation IDs throw', async () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const port = makePort(log)
   const ctx = SDK.createPluginClientContext(port, 'p1', undefined)
   // The host and context implementations reject these cases explicitly.
@@ -908,7 +912,7 @@ test('createPluginClientContext: submitInput without conversation context reject
 })
 
 test('createPluginClientContext.fetchRoute: strictly validates paths, delegates to port.fetchPluginRoute, returns raw Response, and rejects when unwired', async () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const routeCalls: Array<{ pluginId: string; path: string; init?: RequestInit }> = []
   const streamBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
   const port = makePort(log, {
@@ -989,7 +993,7 @@ test('createPluginClientContext.fetchRoute: strictly validates paths, delegates 
 })
 
 test('createPluginClientContext.openWorkbench: resolves short local panelId, preserves host/explicit tabs, and forwards params atomically to port.openWorkbench', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const openCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> } | undefined> = []
   const port = makePort(log, {
     overrides: {
@@ -1016,7 +1020,7 @@ test('createPluginClientContext.openWorkbench: resolves short local panelId, pre
 })
 
 test('usePluginDocState & usePluginSessionDocState: loading / ready / error transitions and manual retry', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const retriedPublic: Array<{ pluginId: string; docName: string }> = []
   const retriedSession: SDK.PluginSessionDocKey[] = []
   let sessionSnapshot: SDK.PluginSessionDocState = { hasValue: false, deleted: false, connected: false }
@@ -1131,7 +1135,7 @@ test('usePluginDocState & usePluginSessionDocState: loading / ready / error tran
 // ---------------------------------------------------------------------------
 
 test('createPluginClientContext: missing port locale falls back to the default locale and derives a translator', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const port = makePort(log, { locale: null, translate: null })
   const ctx = SDK.createPluginClientContext(port, 'p1', 7)
   assert.equal(ctx.locale, 'en', 'missing port locale falls back to DEFAULT_HELMX_LOCALE')
@@ -1140,7 +1144,7 @@ test('createPluginClientContext: missing port locale falls back to the default l
 })
 
 test('usePluginLocale / usePluginTranslator: context takes precedence over port, then default', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const port = makePort(log)
   const seen: Array<{ locale: string; translated: string }> = []
 
@@ -1173,7 +1177,7 @@ test('usePluginLocale / usePluginTranslator: context takes precedence over port,
 })
 
 test('ToolCallDetails: bootstraps artifact trigger via @helmx/ui Button variant="inline" (SSR)', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const port = makePort(log, { locale: 'en' })
   const pluginCtx = SDK.createPluginClientContext(port, 'builtin:workflow', 7)
 
@@ -1202,7 +1206,7 @@ test('ToolCallDetails: bootstraps artifact trigger via @helmx/ui Button variant=
 })
 
 test('PluginSlot: short names qualify, lists render all matches, singles render the first, fallbacks render when empty, and missing owners warn', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const portEn = makePort(log, { locale: 'en' })
   const portZh = makePort(log, { locale: 'zh-CN' })
   const tree = (name: string, extra: Record<string, unknown> = {}, fallback?: React.ReactNode, port = portEn) =>
@@ -1258,7 +1262,7 @@ test('PluginSlot: short names qualify, lists render all matches, singles render 
 })
 
 test('PluginSlot: reappearing contribution on the render chain warns of a cycle and nesting beyond depth 16 aborts', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const portEn = makePort(log, { locale: 'en' })
   const portZh = makePort(log, { locale: 'zh-CN' })
   // The host render implementation renders the same slot again (equivalent to
@@ -1334,7 +1338,7 @@ test('PluginSlot: reappearing contribution on the render chain warns of a cycle 
 // ---------------------------------------------------------------------------
 
 test('MarkdownView / CodeBlockView render the host-port injected implementations (SSR safe) and forward className/onLinkClick', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const port = makePort(log)
   const html = renderToString(
     e(SDK.PluginClientHostContext.Provider, { value: port },
@@ -1420,7 +1424,7 @@ test('MarkdownText enforces strict standard URL filtering without leaking artifa
 
 test('useConversation: includeDetail defaults to true, skips auto-load when false while preserving cached detail and manual reload', () => {
   const loadCalls: Array<{ id: number; force?: boolean }> = []
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const cachedDetail = { id: 8, entries: [] } as unknown as ConversationDetail
   const port = makePort(log, {
     conversations: [
@@ -1475,7 +1479,7 @@ test('useConversation: includeDetail defaults to true, skips auto-load when fals
 
 test('useConversation: includeLive: false skips live subscription and keeps live undefined', () => {
   const liveSubscriptions: number[] = []
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const port = makePort(log, {
     conversations: [{ id: 7, title: 'c7', tags: [], profileId: 'p' } as unknown as ConversationSummary],
     conversationLives: { 7: { conversationId: 7, text: 'streaming...' } as unknown as ConversationLive },
@@ -1603,7 +1607,7 @@ test('useSharedNowMs: SSR returns undefined, 20 concurrent active consumers shar
 })
 
 test('useSharedNowMs: consumes optional host port.getServerNow(), preserves this-binding and shared ticks, and falls back safely without Provider or on error', async () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   let fakeServerNow = 1_700_000_000_000
   let serverNowCalls = 0
   const basePort = makePort(log)
@@ -1686,7 +1690,7 @@ test('useSharedNowMs: consumes optional host port.getServerNow(), preserves this
 // ---------------------------------------------------------------------------
 
 test('usePluginConfig: returns current plugin publicConfig, falls back to stable empty object when absent, and updates reactively', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const initialPlugins: PluginSummary[] = [
     {
       id: 'p1',
@@ -1762,7 +1766,7 @@ test('usePluginConfig: returns current plugin publicConfig, falls back to stable
 })
 
 test('usePluginConfig: throws explicitly when called outside <PluginUiView>', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const port = makePort(log)
   function OutsideProbe(): React.ReactNode {
     SDK.usePluginConfig()
@@ -1780,7 +1784,7 @@ test('usePluginConfig: throws explicitly when called outside <PluginUiView>', ()
 // ---------------------------------------------------------------------------
 
 test('ToolCallDetails: renders raw input/output with host trace classes; the artifact button forwards ctx.openArtifact and labels localize', async () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const reactive = createReactivePort(log, { locale: 'zh-CN' })
   const ctx = SDK.createPluginClientContext(reactive.port, 'p1', 7)
   const { host, root } = mount(
@@ -1822,7 +1826,7 @@ test('ToolCallDetails: renders raw input/output with host trace classes; the art
 })
 
 test('ToolCallDetails: defaultOpen=true renders expanded on first mount without requiring a second click', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const port = makePort(log)
   const { host, root } = mount(
     e(SDK.PluginClientHostContext.Provider, { value: port },
@@ -1843,7 +1847,7 @@ test('ToolCallDetails: defaultOpen=true renders expanded on first mount without 
 // ---------------------------------------------------------------------------
 
 test('streaming conversationLives frames only re-render the matching useConversation subscriber and never unrelated SDK hooks or controls', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const reactive = createReactivePort(log, {
     authenticated: false,
     theme: 'dark',
@@ -1988,7 +1992,7 @@ test('streaming conversationLives frames only re-render the matching useConversa
 })
 
 test('ToolCallDetails: omitted facts render no section and no artifact button (never fabricates empty blocks)', () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log = makePortLog()
   const port = makePort(log)
   const { host, root } = mount(
     e(SDK.PluginClientHostContext.Provider, { value: port },

@@ -19,6 +19,7 @@ const e = React.createElement
 
 // 动态导入待测组件与携带 Radix 的 Provider（必须晚于 ensureHappyDom()）
 const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { mountWithTestStore } = await import('./helpers/center-harness.js')
 const { PluginDetailDrawer, PluginConfigForm } = await import('../src/plugins/PluginDetailDrawer.js')
 
 afterEach(() => {
@@ -1064,17 +1065,6 @@ test('PluginDetailDrawer & PluginConfigForm：zh-CN locale 渲染中文状态、
 })
 
 test('PluginConfigForm：format="model" 渲染宿主模型目录 Select 下拉，过滤不可用/禁用项并提交所选模型 ID', async () => {
-  const store = makeTestStore({
-    models: [
-      { id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', label: 'GPT-5', available: true, thinkingLevels: ['off'] },
-      { id: 'anthropic/claude-disabled', provider: 'anthropic', modelId: 'claude-disabled', available: true, disabled: true, thinkingLevels: ['off'] },
-      { id: 'google/gemini-unconfigured', provider: 'google', modelId: 'gemini-unconfigured', available: false, thinkingLevels: ['off'] },
-    ],
-  })
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
-
   const originalSetConfig = pluginsApi.setConfig
   const savedPayloads: Array<Record<string, unknown>> = []
   pluginsApi.setConfig = async (_id: string, values: Record<string, unknown>) => {
@@ -1082,33 +1072,36 @@ test('PluginConfigForm：format="model" 渲染宿主模型目录 Select 下拉�
     return { ok: true }
   }
 
+  const mounted = await mountWithTestStore(
+    e(PluginConfigForm, {
+      pluginId: 'builtin:memory',
+      locale: 'zh-CN',
+      inline: true,
+      config: {
+        values: { dreamModel: '' },
+        sources: { dreamModel: 'default' },
+        schema: {
+          dreamModel: {
+            type: 'string',
+            format: 'model',
+            default: '',
+            label: { en: 'Dream model', 'zh-CN': 'Dream 整理模型' },
+          },
+        },
+      },
+      onSaved: () => {},
+    }),
+    {
+      models: [
+        { id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', label: 'GPT-5', available: true, thinkingLevels: ['off'] },
+        { id: 'anthropic/claude-disabled', provider: 'anthropic', modelId: 'claude-disabled', available: true, disabled: true, thinkingLevels: ['off'] },
+        { id: 'google/gemini-unconfigured', provider: 'google', modelId: 'gemini-unconfigured', available: false, thinkingLevels: ['off'] },
+      ],
+    },
+  )
+  const { container } = mounted
+
   try {
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(PluginConfigForm, {
-            pluginId: 'builtin:memory',
-            locale: 'zh-CN',
-            inline: true,
-            config: {
-              values: { dreamModel: '' },
-              sources: { dreamModel: 'default' },
-              schema: {
-                dreamModel: {
-                  type: 'string',
-                  format: 'model',
-                  default: '',
-                  label: { en: 'Dream model', 'zh-CN': 'Dream 整理模型' },
-                },
-              },
-            },
-            onSaved: () => {},
-          }),
-        ),
-      )
-    })
 
     // 1. 不再渲染普通文本输入框，而是共享 ModelPickerControl 触发按钮（无思考档位 chips）
     assert.ok(container.querySelector('input[type="text"]') === null, 'format="model" 不应渲染普通文本输入')
@@ -1150,28 +1143,11 @@ test('PluginConfigForm：format="model" 渲染宿主模型目录 Select 下拉�
     assert.deepEqual(savedPayloads[0], { dreamModel: 'openai/gpt-5' })
   } finally {
     pluginsApi.setConfig = originalSetConfig
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    await mounted.unmount()
   }
 })
 
 test('PluginConfigForm：format="node"/"profile" 渲染宿主节点与 Profile 目录 Select，离线/缺失引用如实标注并提交所选 ID', async () => {
-  const store = makeTestStore({
-    nodes: [
-      { id: 'local', kind: 'local', online: true },
-      { id: 'remote-1', kind: 'byom', online: false },
-    ],
-    profiles: [
-      { id: 'assistant', name: 'person assist' },
-      { id: 'ops' },
-    ],
-  })
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
-
   const originalSetConfig = pluginsApi.setConfig
   const savedPayloads: Array<Record<string, unknown>> = []
   pluginsApi.setConfig = async (_id: string, values: Record<string, unknown>) => {
@@ -1179,37 +1155,43 @@ test('PluginConfigForm：format="node"/"profile" 渲染宿主节点与 Profile �
     return { ok: true }
   }
 
+  const mounted = await mountWithTestStore(
+    e(PluginConfigForm, {
+      pluginId: 'community:relay',
+      locale: 'zh-CN',
+      inline: true,
+      config: {
+        values: { targetNode: 'gone-node', targetProfile: 'assistant' },
+        sources: { targetNode: 'configured', targetProfile: 'configured' },
+        schema: {
+          targetNode: {
+            type: 'string',
+            format: 'node',
+            label: { en: 'Target node', 'zh-CN': '目标节点' },
+          },
+          targetProfile: {
+            type: 'string',
+            format: 'profile',
+            label: { en: 'Target profile', 'zh-CN': '目标 Profile' },
+          },
+        },
+      },
+      onSaved: () => {},
+    }),
+    {
+      nodes: [
+        { id: 'local', kind: 'local', online: true },
+        { id: 'remote-1', kind: 'byom', online: false },
+      ],
+      profiles: [
+        { id: 'assistant', name: 'person assist' },
+        { id: 'ops' },
+      ],
+    },
+  )
+  const { container } = mounted
+
   try {
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(PluginConfigForm, {
-            pluginId: 'community:relay',
-            locale: 'zh-CN',
-            inline: true,
-            config: {
-              values: { targetNode: 'gone-node', targetProfile: 'assistant' },
-              sources: { targetNode: 'configured', targetProfile: 'configured' },
-              schema: {
-                targetNode: {
-                  type: 'string',
-                  format: 'node',
-                  label: { en: 'Target node', 'zh-CN': '目标节点' },
-                },
-                targetProfile: {
-                  type: 'string',
-                  format: 'profile',
-                  label: { en: 'Target profile', 'zh-CN': '目标 Profile' },
-                },
-              },
-            },
-            onSaved: () => {},
-          }),
-        ),
-      )
-    })
 
     // 1. 两个语义字段均渲染 Select 触发按钮而非普通文本输入
     assert.ok(container.querySelector('input[type="text"]') === null, 'format="node"/"profile" 不应渲染普通文本输入')
@@ -1260,10 +1242,7 @@ test('PluginConfigForm：format="node"/"profile" 渲染宿主节点与 Profile �
     assert.deepEqual(savedPayloads[0], { targetNode: 'remote-1', targetProfile: '' })
   } finally {
     pluginsApi.setConfig = originalSetConfig
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    await mounted.unmount()
   }
 })
 
@@ -1293,26 +1272,17 @@ test('PluginConfigForm：支持 string[]（自由多行与 enum MultiSelect）�
     },
   }
 
-  const store = makeTestStore({})
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
+  const mounted = await mountWithTestStore(
+    e(PluginConfigForm, {
+      pluginId: 'test:array-enum',
+      locale: 'zh-CN',
+      config,
+      inline: true,
+      onSaved: () => {},
+    }),
+  )
+  const { container } = mounted
   try {
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(PluginConfigForm, {
-            pluginId: 'test:array-enum',
-            locale: 'zh-CN',
-            config,
-            inline: true,
-            onSaved: () => {},
-          }),
-        ),
-      )
-    })
 
     // 1. 自由 string[] 渲染为 textarea 且按行回显
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement | null
@@ -1360,10 +1330,7 @@ test('PluginConfigForm：支持 string[]（自由多行与 enum MultiSelect）�
     })
   } finally {
     pluginsApi.setConfig = originalSetConfig
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    await mounted.unmount()
   }
 })
 
@@ -1493,37 +1460,27 @@ test('PluginDetailDrawer：切换插件清空占用确认与错误、丢弃迟�
 })
 
 test('PluginConfigForm：保存、重置与清除密钥均推送统一悬浮通知且不改写按钮为 Saved', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
-
   const originalSetConfig = pluginsApi.setConfig
   pluginsApi.setConfig = async () => ({ ok: true })
-  const store = makeTestStore()
+  const mounted = await mountWithTestStore(
+    e(PluginConfigForm, {
+      pluginId: 'test:custom',
+      pluginName: 'My Plugin',
+      locale: 'en',
+      config: {
+        values: { endpoint: 'http://10.0.0.1:9000', apiKey: '******' },
+        sources: { endpoint: 'configured', apiKey: 'configured' },
+        schema: {
+          endpoint: { type: 'string', label: 'Endpoint', default: 'http://127.0.0.1:3425' },
+          apiKey: { type: 'string', label: 'Access token', secret: true },
+        },
+      },
+      onSaved: () => {},
+    }),
+  )
+  const { container, store } = mounted
 
   try {
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(PluginConfigForm, {
-            pluginId: 'test:custom',
-            pluginName: 'My Plugin',
-            locale: 'en',
-            config: {
-              values: { endpoint: 'http://10.0.0.1:9000', apiKey: '******' },
-              sources: { endpoint: 'configured', apiKey: 'configured' },
-              schema: {
-                endpoint: { type: 'string', label: 'Endpoint', default: 'http://127.0.0.1:3425' },
-                apiKey: { type: 'string', label: 'Access token', secret: true },
-              },
-            },
-            onSaved: () => {},
-          }),
-        ),
-      )
-    })
 
     const saveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Save configuration'),
@@ -1563,18 +1520,11 @@ test('PluginConfigForm：保存、重置与清除密钥均推送统一悬浮通�
     assert.equal(store.getNotices()[2]?.body, 'Access token cleared')
   } finally {
     pluginsApi.setConfig = originalSetConfig
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    await mounted.unmount()
   }
 })
 
 test('PluginConfigForm：format: directory / file 渲染选择框、透传 placeholder 与 local browse，并提交纯字符串路径', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
-
   const originalSetConfig = pluginsApi.setConfig
   const originalListDirs = nodesApi.listDirs
   const listCalls: Array<{ nodeId: string; path?: string; includeFiles?: boolean }> = []
@@ -1606,44 +1556,37 @@ test('PluginConfigForm：format: directory / file 渲染选择框、透传 place
     }
   }
 
-  const store = makeTestStore({
-    nodes: [{ id: 'local', kind: 'local', online: true }],
-  })
+  const mounted = await mountWithTestStore(
+    e(PluginConfigForm, {
+      pluginId: 'ext:paths',
+      pluginName: 'Path Plugin',
+      locale: 'en',
+      inline: true,
+      config: {
+        values: { workDir: '/srv', configFile: '/srv/app.json' },
+        sources: { workDir: 'configured', configFile: 'configured' },
+        schema: {
+          workDir: {
+            type: 'string',
+            label: 'Workspace directory',
+            description: '/srv/workspace',
+            format: 'directory',
+          },
+          configFile: {
+            type: 'string',
+            label: 'Config file',
+            description: '/srv/app.json',
+            format: 'file',
+          },
+        },
+      },
+      onSaved: () => {},
+    }),
+    { nodes: [{ id: 'local', kind: 'local', online: true }] },
+  )
+  const { container } = mounted
 
   try {
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(PluginConfigForm, {
-            pluginId: 'ext:paths',
-            pluginName: 'Path Plugin',
-            locale: 'en',
-            inline: true,
-            config: {
-              values: { workDir: '/srv', configFile: '/srv/app.json' },
-              sources: { workDir: 'configured', configFile: 'configured' },
-              schema: {
-                workDir: {
-                  type: 'string',
-                  label: 'Workspace directory',
-                  description: '/srv/workspace',
-                  format: 'directory',
-                },
-                configFile: {
-                  type: 'string',
-                  label: 'Config file',
-                  description: '/srv/app.json',
-                  format: 'file',
-                },
-              },
-            },
-            onSaved: () => {},
-          }),
-        ),
-      )
-    })
 
     const inputs = [...container.querySelectorAll('input.cwd-picker-input')] as HTMLInputElement[]
     const browseBtns = [...container.querySelectorAll('button.cwd-picker-trigger')] as HTMLButtonElement[]
@@ -1710,9 +1653,6 @@ test('PluginConfigForm：format: directory / file 渲染选择框、透传 place
   } finally {
     nodesApi.listDirs = originalListDirs
     pluginsApi.setConfig = originalSetConfig
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    await mounted.unmount()
   }
 })
