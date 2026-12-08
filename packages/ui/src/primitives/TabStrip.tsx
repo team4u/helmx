@@ -332,6 +332,7 @@ export function TabStrip({
   } = useTabStripReorder({
     items,
     visible,
+    onActivate,
     onReorder,
     listRef,
     itemRefs,

@@ -138,6 +138,14 @@ interface SidebarListProps {
   onOpenCreate: (nodeId?: string) => void
 }
 
+function shouldSkipTerminalRowClick(target: EventTarget | null, rowEl: HTMLElement): boolean {
+  if (!(target instanceof Element)) return false
+  const interactive = target.closest(
+    'button, a, input, select, textarea, [role="button"], [role="menuitem"], .term-sidebar-row-actions',
+  )
+  return interactive !== null && interactive !== rowEl
+}
+
 function resolveCollapsedGroupTone(groupItems: readonly TerminalListItem[]): StatusLightTone | null {
   let hasUnread = false
   for (const item of groupItems) {
@@ -311,7 +319,12 @@ function TerminalSidebar({
                         <div
                           key={item.id}
                           role="listitem"
+                          data-sidebar-nav-close="true"
                           className={`term-sidebar-row${isActive ? ' term-sidebar-row--active' : ''}`}
+                          onClick={(e) => {
+                            if (shouldSkipTerminalRowClick(e.target, e.currentTarget)) return
+                            onSelectTerminal(item.id)
+                          }}
                         >
                           <button
                             type="button"
@@ -343,7 +356,11 @@ function TerminalSidebar({
                                 />
                               </span>
                             ) : null}
-                            <div className="term-sidebar-row-actions">
+                            <div
+                              className="term-sidebar-row-actions"
+                              data-sidebar-nav-close="false"
+                              onClick={(e) => e.stopPropagation()}
+                            >
                               {item.processState === 'exited' ? (
                                 <IconButton
                                   variant="ghost"

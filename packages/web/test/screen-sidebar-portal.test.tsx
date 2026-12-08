@@ -1164,4 +1164,311 @@ describe('screen-sidebar-portal', () => {
     assert.deepEqual(order, ['ephemeral-click', 'drawer-close'])
     assert.equal(host!.querySelector('[data-testid="drawer-state"]')?.textContent, 'closed')
   })
+
+  test('mobile drawer ignores Radix pointerdown-outside dismissal for portalled plugin sidebar and interactive poppers, while closing on true outside clicks', async () => {
+    let chevronClicks = 0
+    let leafClicks = 0
+    let popperClicks = 0
+    let onCloseCount = 0
+    let navCloseCount = 0
+    const order: string[] = []
+
+    seedPluginClientModule(
+      'ext:notes',
+      'index.tsx',
+      {
+        NotesScreen: () => (
+          <Screen
+            title="Notes"
+            sidebarTitle="Notes"
+            sidebar={
+              <div className="mobile-pointer-tree">
+                <button
+                  type="button"
+                  className="tree-chevron-btn"
+                  onClick={() => {
+                    chevronClicks += 1
+                  }}
+                >
+                  Toggle Group
+                </button>
+                <button
+                  type="button"
+                  className="tree-leaf-btn"
+                  data-sidebar-nav-close="true"
+                  onClick={() => {
+                    leafClicks += 1
+                    order.push('leaf-click')
+                  }}
+                >
+                  Open Note
+                </button>
+              </div>
+            }
+          >
+            <div data-testid="pointer-stage">Body</div>
+          </Screen>
+        ),
+      },
+      'notes-pointer-hash',
+    )
+    globalThis.fetch = makeClientFetch({ 'ext:notes': 'notes-pointer-hash' })
+
+    const mobileStore = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' },
+      uiContributions: UI_CONTRIBUTIONS,
+    })
+    activeStore = mobileStore
+
+    function PointerHarness(): React.JSX.Element {
+      const [drawerOpen, setDrawerOpen] = useState(true)
+      return (
+        <div>
+          <button type="button" data-testid="reopen-drawer" onClick={() => setDrawerOpen(true)}>
+            Open
+          </button>
+          <div data-testid="drawer-state">{drawerOpen ? 'open' : 'closed'}</div>
+          <TestShellStage
+            drawerMode
+            drawerOpen={drawerOpen}
+            onClose={() => {
+              onCloseCount += 1
+              setDrawerOpen(false)
+            }}
+            onNavigateClose={() => {
+              navCloseCount += 1
+              order.push('drawer-close')
+              setDrawerOpen(false)
+            }}
+          />
+        </div>
+      )
+    }
+
+    const tapElement = async (el: HTMLElement): Promise<void> => {
+      await act(async () => {
+        el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'touch', isPrimary: true }))
+        el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerType: 'touch', isPrimary: true }))
+        el.click()
+      })
+    }
+
+    mount(
+      <HostStoreProviders value={mobileStore}>
+        <PointerHarness />
+      </HostStoreProviders>,
+    )
+    await settle()
+
+    const getActiveSlot = (): HTMLElement =>
+      host!.querySelector<HTMLElement>('.helmx-sidebar:not([inert]) .sidebar-plugin-slot')!
+
+    // 1) Real pointerdown -> pointerup -> click on non-closing control inside portalled plugin sidebar
+    //    must NOT trigger Radix Dialog outside dismissal.
+    await tapElement(getActiveSlot().querySelector<HTMLButtonElement>('.tree-chevron-btn')!)
+    assert.equal(chevronClicks, 1)
+    assert.equal(onCloseCount, 0)
+    assert.equal(navCloseCount, 0)
+    assert.equal(host!.querySelector('[data-testid="drawer-state"]')?.textContent, 'open')
+
+    // 2) Real tap on an interactive Radix popper menu mounted on document.body must NOT dismiss the drawer.
+    const popperWrap = document.createElement('div')
+    popperWrap.setAttribute('data-radix-popper-content-wrapper', '')
+    const menuEl = document.createElement('div')
+    menuEl.setAttribute('role', 'menu')
+    const menuItem = document.createElement('button')
+    menuItem.type = 'button'
+    menuItem.textContent = 'Rename'
+    menuItem.addEventListener('click', () => {
+      popperClicks += 1
+    })
+    menuEl.appendChild(menuItem)
+    popperWrap.appendChild(menuEl)
+    document.body.appendChild(popperWrap)
+    try {
+      await tapElement(menuItem)
+      assert.equal(popperClicks, 1)
+      assert.equal(onCloseCount, 0)
+      assert.equal(host!.querySelector('[data-testid="drawer-state"]')?.textContent, 'open')
+    } finally {
+      popperWrap.remove()
+    }
+
+    // 3) Single tap on [data-sidebar-nav-close="true"] runs onClick once and closes drawer via onNavigateClose (not outside-dismiss).
+    await tapElement(getActiveSlot().querySelector<HTMLButtonElement>('.tree-leaf-btn')!)
+    assert.equal(leafClicks, 1)
+    assert.equal(navCloseCount, 1)
+    assert.equal(onCloseCount, 0)
+    assert.deepEqual(order, ['leaf-click', 'drawer-close'])
+    assert.equal(host!.querySelector('[data-testid="drawer-state"]')?.textContent, 'closed')
+
+    // 4) Re-opening drawer and tapping truly outside the dialog still dismisses via onClose.
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>('[data-testid="reopen-drawer"]')!.click()
+    })
+    await settle()
+    assert.equal(host!.querySelector('[data-testid="drawer-state"]')?.textContent, 'open')
+    const outsideTarget = host!.querySelector<HTMLElement>('.helmx-main-stage')!
+    await tapElement(outsideTarget)
+    assert.equal(onCloseCount, 1)
+    assert.equal(host!.querySelector('[data-testid="drawer-state"]')?.textContent, 'closed')
+  })
+
+  test('mobile drawer stays open when switching from another space into a multi-doc quickEntry and closes for non-multi-doc quickEntry', async () => {
+    const mobileQuickUi: PluginUiContribution[] = [
+      {
+        pluginId: 'ext:multi',
+        surface: 'screen',
+        spec: {
+          id: 'workspace',
+          label: { en: 'Terminals', 'zh-CN': '终端' },
+          icon: 'terminal',
+          client: { module: 'index.tsx', export: 'MultiScreen' },
+          workspaceTabs: {
+            keyParams: ['id'],
+          },
+        },
+      },
+      {
+        pluginId: 'ext:multi',
+        surface: 'sidebar.item',
+        spec: {
+          id: 'multi-nav',
+          label: { en: 'Terminals', 'zh-CN': '终端' },
+          icon: 'terminal',
+          target: 'screen:ext:multi/workspace',
+          order: 1,
+          quickEntry: true,
+        },
+      },
+      {
+        pluginId: 'ext:single',
+        surface: 'screen',
+        spec: {
+          id: 'panel',
+          label: { en: 'Single Panel', 'zh-CN': '单页' },
+          icon: 'layout-grid',
+          client: { module: 'index.tsx', export: 'SingleScreen' },
+        },
+      },
+      {
+        pluginId: 'ext:single',
+        surface: 'sidebar.item',
+        spec: {
+          id: 'single-nav',
+          label: { en: 'Single Panel', 'zh-CN': '单页' },
+          icon: 'layout-grid',
+          target: 'screen:ext:single/panel',
+          order: 2,
+          quickEntry: true,
+        },
+      },
+    ]
+
+    seedPluginClientModule(
+      'ext:multi',
+      'index.tsx',
+      {
+        MultiScreen: () => (
+          <Screen title="Terminals" sidebarTitle="Terminals" sidebar={<div className="multi-sidebar-list">List</div>}>
+            <div data-testid="multi-stage">Multi Stage</div>
+          </Screen>
+        ),
+      },
+      'multi-hash',
+    )
+    seedPluginClientModule(
+      'ext:single',
+      'index.tsx',
+      {
+        SingleScreen: () => (
+          <Screen title="Single Panel">
+            <div data-testid="single-stage">Single Stage</div>
+          </Screen>
+        ),
+      },
+      'single-hash',
+    )
+    globalThis.fetch = makeClientFetch({ 'ext:multi': 'multi-hash', 'ext:single': 'single-hash' })
+
+    const mobileStore = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      uiContributions: mobileQuickUi,
+    })
+    activeStore = mobileStore
+
+    let navCloseCount = 0
+    function QuickEntryHarness(): React.JSX.Element {
+      const [drawerOpen, setDrawerOpen] = useState(true)
+      return (
+        <div>
+          <button type="button" data-testid="reopen-drawer" onClick={() => setDrawerOpen(true)}>
+            Open
+          </button>
+          <div data-testid="drawer-state">{drawerOpen ? 'open' : 'closed'}</div>
+          <TestShellStage
+            drawerMode
+            drawerOpen={drawerOpen}
+            onClose={() => setDrawerOpen(false)}
+            onNavigateClose={() => {
+              navCloseCount += 1
+              setDrawerOpen(false)
+            }}
+          />
+        </div>
+      )
+    }
+
+    mount(
+      <HostStoreProviders value={mobileStore}>
+        <QuickEntryHarness />
+      </HostStoreProviders>,
+    )
+    await settle()
+
+    const getSidebar = (): HTMLElement => host!.querySelector<HTMLElement>('.helmx-sidebar:not([inert])')!
+
+    // 1) Switching from Conversations space into a multi-doc quickEntry keeps the mobile drawer open
+    //    so the user immediately sees the portalled item list.
+    const multiQuickBtn = getSidebar().querySelector<HTMLButtonElement>('button[aria-label="Terminals"]')!
+    assert.ok(multiQuickBtn !== null)
+    await act(async () => {
+      multiQuickBtn.click()
+    })
+    await settle()
+    assert.deepEqual(mobileStore.getPrimaryTarget(), { kind: 'screen', pluginId: 'ext:multi', screenId: 'workspace' })
+    assert.equal(navCloseCount, 0)
+    assert.equal(host!.querySelector('[data-testid="drawer-state"]')?.textContent, 'open')
+    assert.ok(getSidebar().querySelector('.multi-sidebar-list') !== null)
+
+    // 2) Re-clicking the already-active multi-doc quickEntry while on a child doc returns to overview and closes drawer.
+    await act(async () => {
+      mobileStore.actions.openTarget({ kind: 'screen', pluginId: 'ext:multi', screenId: 'workspace', params: { id: 't-1' } })
+    })
+    await settle()
+    await act(async () => {
+      getSidebar().querySelector<HTMLButtonElement>('button[aria-label="Terminals"]')!.click()
+    })
+    await settle()
+    assert.deepEqual(mobileStore.getPrimaryTarget(), { kind: 'screen', pluginId: 'ext:multi', screenId: 'workspace' })
+    assert.equal(navCloseCount, 1)
+    assert.equal(host!.querySelector('[data-testid="drawer-state"]')?.textContent, 'closed')
+
+    // 3) Switching to a non-multi-doc quickEntry closes the mobile drawer immediately.
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>('[data-testid="reopen-drawer"]')!.click()
+    })
+    await settle()
+    const singleQuickBtn = getSidebar().querySelector<HTMLButtonElement>('button[aria-label="Single Panel"]')!
+    assert.ok(singleQuickBtn !== null)
+    await act(async () => {
+      singleQuickBtn.click()
+    })
+    await settle()
+    assert.deepEqual(mobileStore.getPrimaryTarget(), { kind: 'screen', pluginId: 'ext:single', screenId: 'panel' })
+    assert.equal(navCloseCount, 2)
+    assert.equal(host!.querySelector('[data-testid="drawer-state"]')?.textContent, 'closed')
+  })
 })

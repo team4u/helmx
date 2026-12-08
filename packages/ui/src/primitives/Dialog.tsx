@@ -101,6 +101,31 @@ function isInsideToastOverlay(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest('[data-helmx-toast-overlay]') !== null
 }
 
+function isInsideElement(container: HTMLElement | null, target: EventTarget | null): boolean {
+  return container !== null && target instanceof Node && container.contains(target)
+}
+
+function isInsideInteractivePopper(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  const popper = target.closest('[data-radix-popper-content-wrapper]')
+  return popper !== null && popper.querySelector('[role="tooltip"]') === null
+}
+
+function shouldExemptDialogOutsideEvent(
+  container: HTMLElement | null,
+  event: { target: EventTarget | null; detail: { originalEvent: Event } },
+): boolean {
+  const originalTarget = event.detail.originalEvent.target
+  return (
+    isInsideToastOverlay(event.target) ||
+    isInsideToastOverlay(originalTarget) ||
+    isInsideElement(container, event.target) ||
+    isInsideElement(container, originalTarget) ||
+    isInsideInteractivePopper(event.target) ||
+    isInsideInteractivePopper(originalTarget)
+  )
+}
+
 /**
  * Dialog main content container:
  * binds the canonical .helmx-modal style by default; supports the
@@ -153,13 +178,13 @@ export const DialogContent = React.forwardRef<
       onOpenAutoFocus={focusReturn.onOpenAutoFocus}
       onCloseAutoFocus={focusReturn.onCloseAutoFocus}
       onPointerDownOutside={(event) => {
-        if (isInsideToastOverlay(event.target) || isInsideToastOverlay(event.detail.originalEvent.target)) {
+        if (shouldExemptDialogOutsideEvent(contentRef.current, event)) {
           event.preventDefault()
         }
         onPointerDownOutside?.(event)
       }}
       onInteractOutside={(event) => {
-        if (isInsideToastOverlay(event.target) || isInsideToastOverlay(event.detail.originalEvent.target)) {
+        if (shouldExemptDialogOutsideEvent(contentRef.current, event)) {
           event.preventDefault()
         }
         onInteractOutside?.(event)
