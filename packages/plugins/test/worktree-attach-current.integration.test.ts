@@ -179,10 +179,10 @@ describe('worktree_attach_current / worktree_detach_current (real kernel + faux 
     assert.ok(requests[0]!.toolNames.includes('worktree_detach_current'))
 
     // 请求 1（attach 前）：runtime-env 指向源仓库，无 worktree 上下文段。
-    assert.match(requests[0]!.sections['profile.runtime-env'] ?? '', new RegExp(`cwd="${repoDir.replaceAll('/', '\\/')}"`))
+    assert.ok((requests[0]!.sections['profile.runtime-env'] ?? '').includes(`cwd="${repoDir}"`), 'runtime-env cwd 必须指向源仓库')
     assert.equal('builtin:worktree.context' in requests[0]!.sections, false)
     // 请求 2（同回合 attach 之后的下一轮模型请求）：runtime_env 与 <worktree_context> 都已切到工作树。
-    assert.match(requests[1]!.sections['profile.runtime-env'] ?? '', new RegExp(`cwd="${worktreePath.replaceAll('/', '\\/')}"`))
+    assert.ok((requests[1]!.sections['profile.runtime-env'] ?? '').includes(`cwd="${worktreePath}"`), 'attach 后 runtime-env cwd 必须指向工作树')
     assert.match(requests[1]!.sections['builtin:worktree.context'] ?? '', /<worktree_context>/)
     assert.ok((requests[1]!.sections['builtin:worktree.context'] ?? '').includes(worktreePath))
     // 同回合后续工具调用真实落在工作树：pwd 输出 = 工作树路径，write 写进了工作树而不是源仓库。
@@ -278,7 +278,7 @@ describe('worktree_attach_current / worktree_detach_current (real kernel + faux 
     await kernel.conversations.submitInput(conv.id, '继续')
     await kernel.conversations.waitForIdle(conv.id)
     assert.equal('builtin:worktree.context' in sections, false)
-    assert.match(sections['profile.runtime-env'] ?? '', new RegExp(`cwd="${repoDir.replaceAll('/', '\\/')}"`))
+    assert.ok((sections['profile.runtime-env'] ?? '').includes(`cwd="${repoDir}"`), 'detach 后 runtime-env cwd 必须恢复源仓库')
 
     // 再次 attach：复用同一棵树并把目录对齐回去（reused + switched）。
     const again = await attach(kernel, conv.id)
@@ -422,14 +422,36 @@ describe('worktree_attach_current 补偿与边界（真实 PluginHost + 本机�
       } catch (error) {
         caught = error
       }
-      assert.equal(caught, injected, '补偿成功后原样抛出原始切换失败')
-      const records = (await host.invokeAction(WORKTREE_PLUGIN_ID, 'list_worktrees', {})) as { worktrees: ManagedWorktreeRecord[] }
-      assert.equal(records.worktrees.length, 1, '登记保留为审计记录')
-      assert.equal(records.worktrees[0]!.status, 'removed')
-      assert.equal(records.worktrees[0]!.conversationId, undefined, '补偿解绑后不再绑定会话')
-      assert.equal(records.worktrees[0]!.attachOrigin?.cwd, repoDir)
-      assert.equal(worktreeDirs(root).length, 0, '补偿必须移除工作树目录')
-      assert.equal(git(repoDir, ['worktree', 'list', '--porcelain']).includes('.helmx-worktrees'), false)
+      if (process.platform === 'win32') {
+        // win32 没有进程占用扫描（仅 Linux /proc），补偿回收按 cleanup 规则必被 worktree_usage_unverifiable 拒绝：
+        // 与下方「回收被拒」同一语义（登记 active 但已解绑、目录保留），这是非 Linux 节点的既定保守行为。
+        assert.ok(caught instanceof HelmxError && caught.code === 'worktree_attach_failed', `win32 补偿被拒应抛 worktree_attach_failed，实际：${String(caught)}`)
+        const details = caught.details as { compensationError: string }
+        assert.ok(details.compensationError.includes('worktree_usage_unverifiable'), `应携带占用不可核验原因：${details.compensationError}`)
+        const records = (await host.invokeAction(WORKTREE_PLUGIN_ID, 'list_worktrees', {})) as { worktrees: ManagedWorktreeRecord[] }
+        const orphan = records.worktrees.find((r) => r.parentConversationId === 7)
+        assert.ok(orphan !== undefined && orphan.status === 'active', '补偿被拒时登记保留')
+        assert.equal(orphan.conversationId, undefined, '补偿先解绑，工作树不再阻塞会话')
+        assert.equal(existsSync(orphan.path), true, '回收被拒时目录如实保留')
+        // 与下方「回收被拒」一致：用户显式承担风险后按常规清理规则回收；同时让 root 恢复干净，
+        // 本用例第 2 部分在同一 root 下再分配时目录计数仍为 1。
+        const reclaimed = (await host.invokeAction(WORKTREE_PLUGIN_ID, 'cleanup_worktree', {
+          worktreeId: orphan.id,
+          force: true,
+          allowUnverifiedUsage: true,
+        })) as { removed: boolean }
+        assert.equal(reclaimed.removed, true)
+        assert.equal(existsSync(orphan.path), false)
+      } else {
+        assert.equal(caught, injected, '补偿成功后原样抛出原始切换失败')
+        const records = (await host.invokeAction(WORKTREE_PLUGIN_ID, 'list_worktrees', {})) as { worktrees: ManagedWorktreeRecord[] }
+        assert.equal(records.worktrees.length, 1, '登记保留为审计记录')
+        assert.equal(records.worktrees[0]!.status, 'removed')
+        assert.equal(records.worktrees[0]!.conversationId, undefined, '补偿解绑后不再绑定会话')
+        assert.equal(records.worktrees[0]!.attachOrigin?.cwd, repoDir)
+        assert.equal(worktreeDirs(root).length, 0, '补偿必须移除工作树目录')
+        assert.equal(git(repoDir, ['worktree', 'list', '--porcelain']).includes('.helmx-worktrees'), false)
+      }
     } finally {
       await close()
     }
