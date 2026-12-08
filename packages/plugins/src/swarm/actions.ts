@@ -131,7 +131,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     toolDescription:
       'Start a peer swarm collaboration board on the current top-level human conversation (unlocks swarm_* tools; default cap is 12 concurrent active workers per group—check maxWorkersPerGroup in the output and batch/archive finished idle workers when coordinating larger workloads). Use for concurrent role division, live peer handoffs, or writer/reviewer loops.',
     promptGuidelines: [
-      'Use swarm_create_group upfront in top-level human conversations when dynamic multi-role division, live peer handoffs, or writer/reviewer verification warrants a peer squad (skip for single subtasks or fixed deterministic pipelines).',
+      'Open a peer group only for open-ended multi-round peer collaboration (live handoffs, writer/reviewer loops, or reshaping the squad mid-flight) and create it upfront before any subagent call; otherwise work directly in the current turn, use subagent for one self-contained subtask, or SubagentWorkflow for a fixed graph.',
       'Once active, call load_skill({ skillId: "swarm" }) when available before dispatching workers via swarm_dispatch_worker.',
     ],
     inputSchema: Schemas.createGroupInputSchema, outputSchema: Schemas.createGroupOutputSchema,

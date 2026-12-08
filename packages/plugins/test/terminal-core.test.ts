@@ -3057,7 +3057,9 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     assert.ok(manager.liveTasks()[0]!.startsWith(`terminal-send:${shellTerm.id}:`))
     await multiStepPromise
     assert.equal(manager.liveTasks().length, 0)
-    const stepCmds = shellRec.pipe.writtenCommands.slice(stepBeforeCount)
+    // Background metadata refreshes (display-message) scheduled by earlier sends may land on slow hosts;
+    // only the send-keys step sequence is under test.
+    const stepCmds = shellRec.pipe.writtenCommands.slice(stepBeforeCount).filter((c) => c.startsWith('send-keys'))
     assert.equal(stepCmds[0], 'send-keys -t %0 Down')
     assert.equal(stepCmds[1], 'send-keys -t %0 -H 79')
     assert.equal(stepCmds[2], 'send-keys -t %0 Enter')
@@ -3080,7 +3082,9 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       (err: unknown) => err instanceof HelmxError && err.code === 'aborted' && err.status === 499,
     )
     assert.equal(manager.liveTasks().length, 0)
-    const afterAbortCmds = shellRec.pipe.writtenCommands.slice(beforeAbortCount)
+    const afterAbortCmds = shellRec.pipe.writtenCommands
+      .slice(beforeAbortCount)
+      .filter((c) => c.startsWith('send-keys'))
     assert.deepEqual(afterAbortCmds, ['send-keys -t %0 Up'])
 
     // 5. Validation bounds

@@ -20,7 +20,7 @@ import { createBirpc } from 'birpc';
 import { WebSocketServer } from 'ws';
 import { NODE_PIPE_FRAME, type NodeEnvRpcFunctions, type NodeRegisterInput } from '@helmx/protocol';
 import { waitFor } from '@helmx/test-kit';
-import { makeTempDir } from '@helmx/test-kit/node';
+import { cleanupDir, makeTempDir } from '@helmx/test-kit/node';
 import { createDaemonConnectionManager } from '../src/daemon/connection.js';
 import { createNodeEnvRpcServer } from '../src/daemon/env-rpc-server.js';
 import { decodeWsRawData } from '../src/daemon/env-rpc-shared.js';
@@ -70,7 +70,7 @@ test('nodePipeOpen validates parameters strictly', async () => {
     assert.equal(server.getBlockingPipeCount(), 0);
   } finally {
     await server.dispose();
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
 
@@ -96,7 +96,7 @@ test('nodePipeOpen NEVER spawns child process if /ws/node-pipe handshake fails (
     assert.equal(server.getActivePipeCount(), 0);
   } finally {
     await server.dispose();
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
 
@@ -265,7 +265,7 @@ test('draining tears down detachable pipes immediately, excludes them from block
     await waitFor(() => server.getActivePipeCount() === 0, { timeoutMs: 5_000 });
   } finally {
     await server.dispose();
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
 
@@ -393,6 +393,6 @@ test('DaemonConnectionManager advertises capabilities.pipeProcess, excludes deta
     await new Promise<void>((resolve) => nodeWss.close(() => resolve()));
     await new Promise<void>((resolve) => pipeWss.close(() => resolve()));
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });

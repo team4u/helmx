@@ -319,9 +319,11 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
   ctx.tool({
     name: SUBAGENT_TOOL_NAME,
     replay: 'safe',
+    // 默认「自己做」必须留在每回合可见的指引里：技能手册按需加载，抵不过三个派工工具各自的无条件推荐。
+    // background 操作细则由 background 参数描述与技能手册承载，不在此重复。
     promptGuidelines: [
-      'Use subagent for one self-contained delegated subtask (use SubagentWorkflow for fixed multi-step/parallel graphs, or a peer collaboration board when available for open-ended multi-round peer collaboration).',
-      'Always omit background by default: human conversations auto-run in background and auto-report results (never poll/sleep), while automated/worker conversations auto-run synchronously and multiple parallel calls in one turn already execute concurrently. Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries (never for isolation: "worktree", gate, or multi-step work).',
+      'Work directly in the current turn by default. Delegate only when parallel execution clearly shortens the job, a fresh context clearly improves the result (blind review, or unrelated code that would bloat this conversation), or a long-running task should not block the conversation; do not delegate just because a task is large, multi-step, or splittable.',
+      'Use subagent for one self-contained subtask that returns a single result; use SubagentWorkflow for a fixed multi-step/parallel graph, or a peer collaboration board when available for open-ended multi-round peer collaboration.',
     ],
     description:
       'Spawn a subagent for one self-contained task (use SubagentWorkflow for fixed multi-step/parallel graphs). Omit background by default: human conversations auto-run in background and auto-report; automated sessions run synchronously (and parallel calls in one turn run concurrently); never pass background: true. Concurrent identical calls are rejected (pass distinct label values for parallel probes). See load_skill({ skillId: "workflow", path: "references/subagents.md" }).',
@@ -738,8 +740,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
     name: SUBAGENT_WORKFLOW_TOOL_NAME,
     replay: 'safe',
     promptGuidelines: [
-      'Use SubagentWorkflow for fixed multi-step/parallel graphs, shell gates, or replayable scripts (not open-ended peer negotiation); read load_skill({ skillId: "workflow", path: "references/dsl.md" }) before writing non-trivial scripts.',
-      'Omit background by default (human conversations auto-run in background and auto-report; automated/worker sessions run synchronously and parallel calls in one turn already execute concurrently); never pass background: true, and reserve background: false strictly for seconds-long read-only queries in top-level human conversations.',
+      'Reserve SubagentWorkflow for a fixed graph written up front: parallel branches, staged pipelines, shell gates, or replayable runs; not for a single self-contained subtask (subagent) or open-ended peer negotiation. Read load_skill({ skillId: "workflow", path: "references/dsl.md" }) before writing non-trivial scripts.',
     ],
     description:
       'Run a deterministic SubagentWorkflow JS script when the execution graph is fixed upfront. Provide exactly one of script, scriptPath, name, or skill ({ skillId, path }) (or only resumeFromRunId to replay). Omit background by default: human conversations auto-run in background and auto-report; automated sessions run synchronously (and parallel calls in one turn run concurrently); never pass background: true.',
