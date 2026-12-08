@@ -1,18 +1,11 @@
 /**
  * ui-spec-validators.ts: per-surface `registerUi` validation behind one descriptor-driven dispatch.
  *
- * Mechanical shape/type/pattern/unknown-key rules compile directly from `@helmx/protocol`'s
- * single-source `UI_SPEC_SCHEMAS` (keyed by surface) and `UI_SPEC_PATTERNS` (zero schema
- * duplication with `protocol/src/ui.ts`); cross-field semantics (commandPalette slash
- * reservations/duplicates, slot two-segment split, completer exclusion, and unsafe prototype
- * keys) remain explicit. `SURFACE_VALIDATORS` is exhaustive over the protocol's `UI_SURFACES`
- * surface set and the early/late phase of each entry comes from the same descriptor — there is
- * no second hand-maintained phase table. Two-phase dispatch (`validateUiSpecEarly` before the
- * shared scope/client checks, `validateUiSpecLate` after) preserves original error precedence.
+ * Mechanical shape/type/pattern/unknown-key rules compile from `@helmx/protocol`'s `UI_SPEC_SCHEMAS`
+ * via `compileValidator` with declarative path-prefix diagnostic tables; cross-field semantics
+ * (commandPalette slash/shortcut reservations & duplicates, slot two-segment split, completer
+ * exclusion, workspaceTabs subset checks, and unsafe prototype keys) remain explicit.
  */
-import type { TObject, TProperties } from 'typebox';
-import { Compile, type Validator } from 'typebox/compile';
-import type { TLocalizedValidationError } from 'typebox/error';
 import {
   HelmxError,
   OMNIBOX_SURFACE_KINDS,
@@ -22,27 +15,26 @@ import {
   UI_SPEC_SCHEMAS,
   UI_SURFACES,
   WORKBENCH_PANEL_BADGE_FIELDS,
+  compileValidator,
+  findIssueByPathPrefix,
   isPlainObject,
   isReservedPluginCommandShortcut,
   parseNonEmptyLocalizedText,
   parsePluginCommandShortcut,
   pluginShortcutConflictKey,
+  type CompiledSchemaValidator,
   type PluginUiContribution,
   type UiSurfaceMethodName,
   type UiSurfaceName,
   type UiSurfacePhase,
 } from '@helmx/protocol';
 
-/** Host-reserved command slash triggers (`skill:` prefix is also reserved). */
 const RESERVED_COMMAND_SLASH: ReadonlySet<string> = new Set(RESERVED_SLASH_COMMANDS);
-
 const UNSAFE_TOP_LEVEL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface UiSpecContext {
   pluginId: string;
-  /** Wire surface name (key of protocol `UI_SURFACES`). */
   surface: UiSurfaceName;
-  /** `ctx.ui` method bound to `surface` by `UI_SURFACES` (diagnostic label only). */
   fnName: UiSurfaceMethodName;
   clientRoot?: string;
   hasBuildProvider: boolean;
@@ -50,727 +42,360 @@ export interface UiSpecContext {
 }
 
 type UiSpecValidator = (spec: Record<string, unknown>, id: string, ctx: UiSpecContext) => void;
+type PathRule = readonly [
+  prefix: string,
+  suffix: string | ((spec: Record<string, unknown>) => string),
+  details?: ((ctx: UiSpecContext, id: string, spec: Record<string, unknown>) => Record<string, unknown> | undefined) | null,
+];
 
-// ---------------------------------------------------------------------------
-// Compiled validator helper
-// ---------------------------------------------------------------------------
+const SURFACE_VALIDATOR_CACHE = Object.fromEntries(
+  (Object.keys(UI_SPEC_SCHEMAS) as UiSurfaceName[]).map((surface) => [
+    surface,
+    compileValidator(UI_SPEC_SCHEMAS[surface]),
+  ]),
+) as Record<UiSurfaceName, CompiledSchemaValidator>;
 
-interface DiagnosticError {
-  message: string;
-  details?: Record<string, unknown>;
-}
-
-type DiagnosticResolver = (
-  errors: readonly TLocalizedValidationError[],
-  spec: Record<string, unknown>,
-  id: string,
-  ctx: UiSpecContext,
-) => DiagnosticError;
-
-function runCompiledUiSchema<T extends TProperties>(
-  validator: Validator<TProperties, TObject<T>>,
-  spec: Record<string, unknown>,
-  id: string,
-  ctx: UiSpecContext,
-  resolveError: DiagnosticResolver,
-): void {
-  if (validator.Check(spec)) return;
-  const { message, details } = resolveError(validator.Errors(spec), spec, id, ctx);
+function failUi(message: string, details?: Record<string, unknown>): never {
   throw new HelmxError('invalid_ui_spec', message, 400, details);
 }
 
-/** Picks the first matching error path according to an explicit precedence list. */
-function findErrorByPathPrefix(
-  errors: readonly TLocalizedValidationError[],
-  prefixes: readonly string[],
-): TLocalizedValidationError | undefined {
-  for (const prefix of prefixes) {
-    const match = errors.find((e) => e.instancePath === prefix || e.instancePath.startsWith(`${prefix}/`));
-    if (match) return match;
-  }
-  return errors[0];
+function failCtx(ctx: UiSpecContext, suffix: string, details?: Record<string, unknown>): never {
+  failUi(`plugin ${ctx.pluginId} ui.${ctx.fnName} ${suffix}`, details);
 }
 
-function assertUniqueStrings(
-  values: readonly string[],
-  pluginId: string,
-  message: string,
-  details: Record<string, unknown>,
-): void {
-  if (new Set(values).size !== values.length) {
-    throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ${message}`, 400, details);
-  }
-}
-
-function validateOptionalDescription(
+function validateWithRules(
+  surface: UiSurfaceName,
   spec: Record<string, unknown>,
   id: string,
   ctx: UiSpecContext,
+  rules: readonly PathRule[],
+  fallbackSuffix: string | ((spec: Record<string, unknown>) => { suffix: string; details?: Record<string, unknown> }),
+  fallbackHasDetails = true,
 ): void {
+  const validator = SURFACE_VALIDATOR_CACHE[surface];
+  if (validator.check(spec)) return;
+  const issues = validator.errors(spec);
+  const hit = findIssueByPathPrefix(issues, rules.map(([p]) => p));
+  const matched = hit
+    ? rules.find(([p]) => hit.instancePath === p || (hit.instancePath?.startsWith(`${p}/`) ?? false))
+    : undefined;
+  if (matched) {
+    const [, suffixOrFn, detailsOpt] = matched;
+    const suffix = typeof suffixOrFn === 'function' ? suffixOrFn(spec) : suffixOrFn;
+    const details =
+      detailsOpt === null ? undefined : detailsOpt !== undefined ? detailsOpt(ctx, id, spec) : { pluginId: ctx.pluginId, id };
+    failCtx(ctx, suffix, details);
+  }
+  if (typeof fallbackSuffix === 'function') {
+    const { suffix, details } = fallbackSuffix(spec);
+    failCtx(ctx, suffix, details);
+  }
+  failCtx(ctx, fallbackSuffix, fallbackHasDetails ? { pluginId: ctx.pluginId, id } : undefined);
+}
+
+const assertUnique = (values: readonly string[], ctx: UiSpecContext, id: string, field: string): void => {
+  if (new Set(values).size !== values.length) failCtx(ctx, `${field} contains duplicate items`, { pluginId: ctx.pluginId, id });
+};
+
+const assertSafeKey = (value: string, ctx: UiSpecContext, suffix: string, details: Record<string, unknown>): void => {
+  if (UNSAFE_TOP_LEVEL_KEYS.has(value)) failCtx(ctx, suffix, details);
+};
+
+const validateOptionalDescription = (spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void => {
   const value = spec['description'];
   if (value !== undefined && parseNonEmptyLocalizedText(value) === undefined) {
-    throw new HelmxError(
-      'invalid_ui_spec',
-      `plugin ${ctx.pluginId} ui.${ctx.fnName} description must be display copy (non-empty string or { en, 'zh-CN' } map with non-blank values)`,
-      400,
+    failCtx(
+      ctx,
+      "description must be display copy (non-empty string or { en, 'zh-CN' } map with non-blank values)",
       { pluginId: ctx.pluginId, id, field: 'description' },
     );
   }
-}
+};
 
 // ---------------------------------------------------------------------------
 // Early-phase surfaces (commandPalette / plugin.slot)
 // ---------------------------------------------------------------------------
 
-const COMMAND_PALETTE_CHECKER = Compile(UI_SPEC_SCHEMAS.commandPalette);
+const COMMAND_PALETTE_RULES: readonly PathRule[] = [
+  ['/slash', 'slash must match /^[a-z0-9][a-z0-9:_-]{0,63}$/ (without leading /)', (c, id, s) => ({ pluginId: c.pluginId, id, slash: String(s['slash']) })],
+  ['/acceptsArgs', 'acceptsArgs must be a boolean'],
+  ['/argField', 'argField must be a non-empty trimmed string'],
+  ['/actionId', 'actionId must be a valid action identifier', null],
+  ['/actionPluginId', 'actionPluginId must be a non-empty plugin ID'],
+  ['/shortcut', 'shortcut must be a trimmed non-empty string (max 32 chars)', (c, id, s) => ({ pluginId: c.pluginId, id, shortcut: String(s['shortcut']) })],
+  ['/target', 'target must be a trimmed non-empty string (max 512 chars)', (c, id, s) => ({ pluginId: c.pluginId, id, target: String(s['target']) })],
+  ['/keywords', 'keywords must be an array of non-empty trimmed strings'],
+  ['/surfaces', `surfaces must be a non-empty array of valid Omnibox surface kinds (${OMNIBOX_SURFACE_KINDS.join(' | ')})`],
+  ['/screenIds', 'screenIds must be a non-empty array of non-empty trimmed strings'],
+];
 
 function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
   validateOptionalDescription(spec, id, ctx);
-  runCompiledUiSchema(COMMAND_PALETTE_CHECKER, spec, id, ctx, (errors) => {
-    const err = findErrorByPathPrefix(errors, [
-      '/slash',
-      '/acceptsArgs',
-      '/argField',
-      '/actionId',
-      '/actionPluginId',
-      '/shortcut',
-      '/target',
-      '/keywords',
-      '/surfaces',
-      '/screenIds',
-    ]);
-    if (err?.instancePath.startsWith('/slash')) {
-      return {
-        message: `plugin ${pluginId} ui.command slash must match /^[a-z0-9][a-z0-9:_-]{0,63}$/ (without leading /)`,
-        details: { pluginId, id, slash: String(spec['slash']) },
-      };
-    }
-    if (err?.instancePath.startsWith('/acceptsArgs')) {
-      return {
-        message: `plugin ${pluginId} ui.command acceptsArgs must be a boolean`,
-        details: { pluginId, id },
-      };
-    }
-    if (err?.instancePath.startsWith('/argField')) {
-      return {
-        message: `plugin ${pluginId} ui.command argField must be a non-empty trimmed string`,
-        details: { pluginId, id },
-      };
-    }
-    if (err?.instancePath.startsWith('/actionId')) {
-      return { message: `plugin ${pluginId} ui.command actionId must be a valid action identifier` };
-    }
-    if (err?.instancePath.startsWith('/shortcut')) {
-      return {
-        message: `plugin ${pluginId} ui.command shortcut must be a trimmed non-empty string (max 32 chars)`,
-        details: { pluginId, id, shortcut: String(spec['shortcut']) },
-      };
-    }
-    if (err?.instancePath.startsWith('/target')) {
-      return {
-        message: `plugin ${pluginId} ui.command target must be a trimmed non-empty string (max 512 chars)`,
-        details: { pluginId, id, target: String(spec['target']) },
-      };
-    }
-    if (err?.instancePath.startsWith('/keywords')) {
-      return {
-        message: `plugin ${pluginId} ui.command keywords must be an array of non-empty trimmed strings`,
-        details: { pluginId, id },
-      };
-    }
-    if (err?.instancePath.startsWith('/surfaces')) {
-      return {
-        message: `plugin ${pluginId} ui.command surfaces must be a non-empty array of valid Omnibox surface kinds (${OMNIBOX_SURFACE_KINDS.join(' | ')})`,
-        details: { pluginId, id },
-      };
-    }
-    if (err?.instancePath.startsWith('/screenIds')) {
-      return {
-        message: `plugin ${pluginId} ui.command screenIds must be a non-empty array of non-empty trimmed strings`,
-        details: { pluginId, id },
-      };
-    }
-    return { message: `plugin ${pluginId} ui.command actionPluginId must be a non-empty plugin ID`, details: { pluginId, id } };
-  });
+  validateWithRules('commandPalette', spec, id, ctx, COMMAND_PALETTE_RULES, 'actionPluginId must be a non-empty plugin ID');
   const surfaces = spec['surfaces'] as string[] | undefined;
-  if (surfaces !== undefined) {
-    assertUniqueStrings(surfaces, pluginId, 'ui.command surfaces contains duplicate items', {
-      pluginId,
-      id,
-    });
-  }
+  if (surfaces !== undefined) assertUnique(surfaces, ctx, id, 'surfaces');
   const screenIds = spec['screenIds'] as string[] | undefined;
-  if (screenIds !== undefined) {
-    assertUniqueStrings(screenIds, pluginId, 'ui.command screenIds contains duplicate items', {
-      pluginId,
-      id,
-    });
-  }
+  if (screenIds !== undefined) assertUnique(screenIds, ctx, id, 'screenIds');
+
   const shortcut = spec['shortcut'] as string | undefined;
   if (shortcut !== undefined) {
-    const parsedShortcut = parsePluginCommandShortcut(shortcut);
-    if (parsedShortcut === null) {
-      throw new HelmxError(
-        'invalid_ui_spec',
-        `plugin ${pluginId} ui.command shortcut "${shortcut}" must be a valid single chord (<Mod|Ctrl>[+Alt][+Shift]+<A-Z|0-9|punctuation>)`,
-        400,
-        { pluginId, id, shortcut },
-      );
+    const parsed = parsePluginCommandShortcut(shortcut);
+    if (parsed === null) {
+      failCtx(ctx, `shortcut "${shortcut}" must be a valid single chord (<Mod|Ctrl>[+Alt][+Shift]+<A-Z|0-9|punctuation>)`, { pluginId, id, shortcut });
     }
-    if (isReservedPluginCommandShortcut(parsedShortcut)) {
-      throw new HelmxError(
-        'invalid_ui_spec',
-        `plugin ${pluginId} ui.command shortcut "${shortcut}" conflicts with a host reserved shortcut`,
-        400,
-        { pluginId, id, shortcut },
-      );
+    if (isReservedPluginCommandShortcut(parsed)) {
+      failCtx(ctx, `shortcut "${shortcut}" conflicts with a host reserved shortcut`, { pluginId, id, shortcut });
     }
-    const candidateKey = pluginShortcutConflictKey(parsedShortcut);
+    const key = pluginShortcutConflictKey(parsed);
     for (const u of ctx.siblings) {
-      if (u.surface !== 'commandPalette') continue;
-      const existing = (u.spec as { shortcut?: unknown }).shortcut;
-      if (typeof existing === 'string' && pluginShortcutConflictKey(existing) === candidateKey) {
-        throw new HelmxError('duplicate_command_shortcut', `plugin ${pluginId} duplicate declaration shortcut ${shortcut}`, 409, {
-          pluginId,
-          shortcut,
-        });
+      const existing = u.surface === 'commandPalette' ? (u.spec as { shortcut?: unknown }).shortcut : undefined;
+      if (typeof existing === 'string' && pluginShortcutConflictKey(existing) === key) {
+        throw new HelmxError('duplicate_command_shortcut', `plugin ${pluginId} duplicate declaration shortcut ${shortcut}`, 409, { pluginId, shortcut });
       }
     }
   }
   const slash = spec['slash'] as string | undefined;
   if (slash !== undefined) {
     if (RESERVED_COMMAND_SLASH.has(slash) || slash.startsWith('skill:')) {
-      throw new HelmxError(
-        'invalid_ui_spec',
-        `plugin ${pluginId} ui.command slash "${slash}" conflicts with a host reserved command (new/clear/compact or skill: prefix)`,
-        400,
-        { pluginId, id, slash },
-      );
+      failCtx(ctx, `slash "${slash}" conflicts with a host reserved command (new/clear/compact or skill: prefix)`, { pluginId, id, slash });
     }
     for (const u of ctx.siblings) {
       if (u.surface === 'commandPalette' && (u.spec as { slash?: unknown }).slash === slash) {
-        throw new HelmxError('duplicate_command_slash', `plugin ${pluginId} duplicate declaration slash trigger term /${slash}`, 409, {
-          pluginId,
-          slash,
-        });
+        throw new HelmxError('duplicate_command_slash', `plugin ${pluginId} duplicate declaration slash trigger term /${slash}`, 409, { pluginId, slash });
       }
     }
   }
   const actionId = spec['actionId'];
-  if (slash !== undefined && actionId === undefined) {
-    throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ui.command must bind actionId when declaring slash`, 400);
-  }
-  const acceptsArgs = spec['acceptsArgs'];
-  if (acceptsArgs === true && slash === undefined) {
-    throw new HelmxError(
-      'invalid_ui_spec',
-      `plugin ${pluginId} ui.command acceptsArgs requires slash to be declared`,
-      400,
-      { pluginId, id },
-    );
-  }
+  if (slash !== undefined && actionId === undefined) failCtx(ctx, 'must bind actionId when declaring slash');
+  if (spec['acceptsArgs'] === true && slash === undefined) failCtx(ctx, 'acceptsArgs requires slash to be declared', { pluginId, id });
   const argField = spec['argField'] as string | undefined;
   if (argField !== undefined) {
-    if (acceptsArgs !== true) {
-      throw new HelmxError(
-        'invalid_ui_spec',
-        `plugin ${pluginId} ui.command argField requires acceptsArgs: true`,
-        400,
-        { pluginId, id, argField },
-      );
-    }
-    if (UNSAFE_TOP_LEVEL_KEYS.has(argField)) {
-      throw new HelmxError(
-        'invalid_ui_spec',
-        `plugin ${pluginId} ui.command argField "${argField}" is forbidden (prototype key)`,
-        400,
-        { pluginId, id, argField },
-      );
-    }
+    if (spec['acceptsArgs'] !== true) failCtx(ctx, 'argField requires acceptsArgs: true', { pluginId, id, argField });
+    assertSafeKey(argField, ctx, `argField "${argField}" is forbidden (prototype key)`, { pluginId, id, argField });
   }
   if (actionId === undefined && spec['client'] === undefined && spec['target'] === undefined) {
-    throw new HelmxError(
-      'invalid_ui_spec',
-      `plugin ${pluginId} ui.command must provide at least one of actionId, client, or target (command must be triggerable)`,
-      400,
-      { pluginId, id },
-    );
+    failCtx(ctx, 'must provide at least one of actionId, client, or target (command must be triggerable)', { pluginId, id });
   }
 }
 
-const PLUGIN_SLOT_CHECKER = Compile(UI_SPEC_SCHEMAS['plugin.slot']);
-
 function validateSlotSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
-  runCompiledUiSchema(PLUGIN_SLOT_CHECKER, spec, id, ctx, () => ({
-    message: `plugin ${pluginId} ui.slot  target must be non-empty string (<ownerPluginId>/<slotName>)`,
-    details: { pluginId, id },
-  }));
+  validateWithRules('plugin.slot', spec, id, ctx, [], ' target must be non-empty string (<ownerPluginId>/<slotName>)');
   const target = spec['target'] as string;
   const slash = target.indexOf('/');
   if (slash <= 0 || slash !== target.lastIndexOf('/')) {
-    throw new HelmxError(
-      'invalid_ui_spec',
-      `plugin ${pluginId} ui.slot  target "${target}" must exactly contains a '/'(<ownerPluginId>/<slotName>)`,
-      400,
-      { pluginId, id, target },
-    );
+    failCtx(ctx, ` target "${target}" must exactly contains a '/'(<ownerPluginId>/<slotName>)`, { pluginId, id, target });
   }
-  const owner = target.slice(0, slash);
-  const slotName = target.slice(slash + 1);
-  if (!UI_SPEC_PATTERNS.slotOwnerPluginId.test(owner) || !UI_SPEC_PATTERNS.slotName.test(slotName)) {
-    throw new HelmxError(
-      'invalid_ui_spec',
-      `plugin ${pluginId} ui.slot  target "${target}" segment identifier illegal (ownerPluginId allows : _ -,slotName allows . _ -)`,
-      400,
-      { pluginId, id, target },
-    );
+  if (!UI_SPEC_PATTERNS.slotOwnerPluginId.test(target.slice(0, slash)) || !UI_SPEC_PATTERNS.slotName.test(target.slice(slash + 1))) {
+    failCtx(ctx, ` target "${target}" segment identifier illegal (ownerPluginId allows : _ -,slotName allows . _ -)`, { pluginId, id, target });
   }
-  if (spec['client'] === undefined) {
-    throw new HelmxError(
-      'invalid_ui_spec',
-      `plugin ${pluginId} ui.slot must declare client component reference`,
-      400,
-      { pluginId, id, target },
-    );
-  }
+  if (spec['client'] === undefined) failCtx(ctx, 'must declare client component reference', { pluginId, id, target });
 }
 
 // ---------------------------------------------------------------------------
 // Late-phase surfaces
 // ---------------------------------------------------------------------------
 
-const TIMELINE_RENDERER_CHECKER = Compile(UI_SPEC_SCHEMAS['timeline.renderer']);
-
 function validateTimelineRendererSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
-  const { pluginId } = ctx;
   if (spec['coalesceAdjacent'] !== undefined && typeof spec['coalesceAdjacent'] !== 'boolean') {
-    throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ui.timelineRenderer  coalesceAdjacent must be a boolean`, 400);
+    failCtx(ctx, ' coalesceAdjacent must be a boolean');
   }
   if (spec['matchMeta'] !== undefined && !isPlainObject(spec['matchMeta'])) {
-    throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ui.timelineRenderer  matchMeta only allows { renderer: non-empty string }`, 400);
+    failCtx(ctx, ' matchMeta only allows { renderer: non-empty string }');
   }
-  runCompiledUiSchema(TIMELINE_RENDERER_CHECKER, spec, id, ctx, () => ({
-    message: `plugin ${pluginId} ui.timelineRenderer  matchMeta only allows { renderer: non-empty string }`,
-  }));
+  validateWithRules('timeline.renderer', spec, id, ctx, [], ' matchMeta only allows { renderer: non-empty string }', false);
 }
-
-const MARKDOWN_CODE_BLOCK_CHECKER = Compile(UI_SPEC_SCHEMAS['markdown.codeBlock']);
 
 function validateMarkdownCodeBlockSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
-  runCompiledUiSchema(MARKDOWN_CODE_BLOCK_CHECKER, spec, id, ctx, () => ({
-    message: `plugin ${pluginId} ui.markdownCodeBlock languages must be a non-empty string array of lowercase language identifiers matching /^[a-z0-9][a-z0-9-]{0,31}$/`,
-    details: { pluginId, id },
-  }));
-  assertUniqueStrings(spec['languages'] as string[], pluginId, 'ui.markdownCodeBlock languages contains duplicate items', {
-    pluginId,
+  validateWithRules(
+    'markdown.codeBlock',
+    spec,
     id,
-  });
-  if (spec['client'] === undefined) {
-    throw new HelmxError(
-      'invalid_ui_spec',
-      `plugin ${pluginId} ui.markdownCodeBlock must declare a client component reference`,
-      400,
-      { pluginId, id },
-    );
-  }
+    ctx,
+    [],
+    'languages must be a non-empty string array of lowercase language identifiers matching /^[a-z0-9][a-z0-9-]{0,31}$/',
+  );
+  assertUnique(spec['languages'] as string[], ctx, id, 'languages');
+  if (spec['client'] === undefined) failCtx(ctx, 'must declare a client component reference', { pluginId, id });
 }
 
-const TOOL_VIEW_CHECKER = Compile(UI_SPEC_SCHEMAS['tool.view']);
+const TOOL_VIEW_RULES: readonly PathRule[] = [
+  ['/replaceRow', (s) => ` replaceRow must be boolean value (actual:${typeof s['replaceRow']})`],
+  ['/foldable', (s) => `foldable must be boolean value (actual:${typeof s['foldable']})`],
+  ['/toolNames', ' toolNames must be non-empty string array'],
+];
 
 function validateToolViewSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
-  const { pluginId } = ctx;
-  runCompiledUiSchema(TOOL_VIEW_CHECKER, spec, id, ctx, (errors) => {
-    const err = findErrorByPathPrefix(errors, ['/replaceRow', '/foldable', '/toolNames']);
-    if (err?.instancePath.startsWith('/replaceRow')) {
-      return {
-        message: `plugin ${pluginId} ui.toolView  replaceRow must be boolean value (actual:${typeof spec['replaceRow']})`,
-        details: { pluginId, id },
-      };
-    }
-    if (err?.instancePath.startsWith('/foldable')) {
-      return {
-        message: `plugin ${pluginId} ui.toolView foldable must be boolean value (actual:${typeof spec['foldable']})`,
-        details: { pluginId, id },
-      };
-    }
-    return { message: `plugin ${pluginId} ui.toolView  toolNames must be non-empty string array`, details: { pluginId, id } };
-  });
+  validateWithRules('tool.view', spec, id, ctx, TOOL_VIEW_RULES, ' toolNames must be non-empty string array');
 }
 
-const COMPLETER_TRIGGER_AND_SOURCE_CHECKER = Compile(UI_SPEC_SCHEMAS['composer.completer']);
+const COMPOSER_COMPLETER_RULES: readonly PathRule[] = [
+  [
+    '/trigger',
+    "trigger only allows '@' | '#' | ':' ('/' is reserved for commands and skills)",
+    (c, id, s) => ({ pluginId: c.pluginId, id, trigger: String(s['trigger']) }),
+  ],
+];
+
+function diagnoseCompleterSource(source: unknown, id: string, pluginId: string): { suffix: string; details: Record<string, unknown> } {
+  const base = { pluginId, id };
+  if (!isPlainObject(source)) return { suffix: "requires source ({ kind: 'action' | 'doc' | 'sessionDoc', ... })", details: base };
+  const kind = source['kind'];
+  if (kind === 'action') {
+    if (Object.keys(source).some((k) => k !== 'kind' && k !== 'actionId' && k !== 'actionPluginId')) {
+      return { suffix: 'action source only allows { kind, actionId, actionPluginId? }', details: base };
+    }
+    if (typeof source['actionId'] !== 'string' || source['actionId'].length === 0 || source['actionId'].includes('.')) {
+      return { suffix: 'actionId must be a non-empty action ID without dots (use actionPluginId for cross-plugin actions)', details: base };
+    }
+    return { suffix: 'actionPluginId must be a non-empty plugin ID', details: base };
+  }
+  if (kind === 'doc' || kind === 'sessionDoc') {
+    if (Object.keys(source).some((k) => k !== 'kind' && k !== 'name' && k !== 'itemsField')) {
+      return { suffix: `${kind} source only allows { kind, name, itemsField }`, details: base };
+    }
+    if (typeof source['name'] !== 'string' || !UI_SPEC_PATTERNS.completerDocName.test(source['name'])) {
+      return { suffix: `${kind} source name must be a valid public doc name (A-Za-z0-9._-)`, details: { ...base, name: String(source['name']) } };
+    }
+    return {
+      suffix: 'itemsField must be a safe top-level key (rejecting __proto__/constructor/prototype and control characters)',
+      details: { ...base, itemsField: String(source['itemsField']) },
+    };
+  }
+  return { suffix: "source.kind only allows 'action' | 'doc' | 'sessionDoc'", details: { ...base, kind: String(kind) } };
+}
 
 function validateComposerCompleterSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
-  if (parseNonEmptyLocalizedText(spec['label']) === undefined) {
-    throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ui.composerCompleter need to non-empty display label`, 400, {
-      pluginId,
-      id,
-    });
-  }
-  // '/' is reserved for host command and skill completion; completer renders uniformly without client track.
+  if (parseNonEmptyLocalizedText(spec['label']) === undefined) failCtx(ctx, 'need to non-empty display label', { pluginId, id });
   if (spec['client'] !== undefined) {
-    throw new HelmxError(
-      'invalid_ui_spec',
-      `plugin ${pluginId} ui.composerCompleter disallows declaring client (completions render uniformly via host data sources)`,
-      400,
-      { pluginId, id, field: 'client' },
-    );
+    failCtx(ctx, 'disallows declaring client (completions render uniformly via host data sources)', { pluginId, id, field: 'client' });
   }
-  runCompiledUiSchema(COMPLETER_TRIGGER_AND_SOURCE_CHECKER, spec, id, ctx, (errors) => {
-    const triggerErr = findErrorByPathPrefix(errors, ['/trigger']);
-    if (triggerErr?.instancePath.startsWith('/trigger')) {
-      return {
-        message: `plugin ${pluginId} ui.composerCompleter trigger only allows '@' | '#' | ':' ('/' is reserved for commands and skills)`,
-        details: { pluginId, id, trigger: String(spec['trigger']) },
-      };
-    }
-    const source = spec['source'];
-    if (!isPlainObject(source)) {
-      return {
-        message: `plugin ${pluginId} ui.composerCompleter requires source ({ kind: 'action' | 'doc' | 'sessionDoc', ... })`,
-        details: { pluginId, id },
-      };
-    }
-    const kind = source['kind'];
-    if (kind === 'action') {
-      if (Object.keys(source).some((k) => k !== 'kind' && k !== 'actionId' && k !== 'actionPluginId')) {
-        return {
-          message: `plugin ${pluginId} ui.composerCompleter action source only allows { kind, actionId, actionPluginId? }`,
-          details: { pluginId, id },
-        };
-      }
-      if (typeof source['actionId'] !== 'string' || source['actionId'].length === 0 || source['actionId'].includes('.')) {
-        return {
-          message: `plugin ${pluginId} ui.composerCompleter actionId must be a non-empty action ID without dots (use actionPluginId for cross-plugin actions)`,
-          details: { pluginId, id },
-        };
-      }
-      return {
-        message: `plugin ${pluginId} ui.composerCompleter actionPluginId must be a non-empty plugin ID`,
-        details: { pluginId, id },
-      };
-    }
-    if (kind === 'doc' || kind === 'sessionDoc') {
-      if (Object.keys(source).some((k) => k !== 'kind' && k !== 'name' && k !== 'itemsField')) {
-        return {
-          message: `plugin ${pluginId} ui.composerCompleter ${kind} source only allows { kind, name, itemsField }`,
-          details: { pluginId, id },
-        };
-      }
-      if (typeof source['name'] !== 'string' || !UI_SPEC_PATTERNS.completerDocName.test(source['name'])) {
-        return {
-          message: `plugin ${pluginId} ui.composerCompleter ${kind} source name must be a valid public doc name (A-Za-z0-9._-)`,
-          details: { pluginId, id, name: String(source['name']) },
-        };
-      }
-      return {
-        message: `plugin ${pluginId} ui.composerCompleter itemsField must be a safe top-level key (rejecting __proto__/constructor/prototype and control characters)`,
-        details: { pluginId, id, itemsField: String(source['itemsField']) },
-      };
-    }
-    return {
-      message: `plugin ${pluginId} ui.composerCompleter source.kind only allows 'action' | 'doc' | 'sessionDoc'`,
-      details: { pluginId, id, kind: String(kind) },
-    };
-  });
+  validateWithRules('composer.completer', spec, id, ctx, COMPOSER_COMPLETER_RULES, (s) =>
+    diagnoseCompleterSource(s['source'], id, pluginId),
+  );
   const source = spec['source'] as Record<string, unknown>;
-  if (!isPlainObject(source)) {
-    throw new HelmxError(
-      'invalid_ui_spec',
-      `plugin ${pluginId} ui.composerCompleter requires source ({ kind: 'action' | 'doc' | 'sessionDoc', ... })`,
-      400,
-      { pluginId, id },
-    );
-  }
-  if (
-    (source['kind'] === 'doc' || source['kind'] === 'sessionDoc') &&
-    UNSAFE_TOP_LEVEL_KEYS.has(source['itemsField'] as string)
-  ) {
-    throw new HelmxError(
-      'invalid_ui_spec',
-      `plugin ${pluginId} ui.composerCompleter itemsField must be a safe top-level key (rejecting __proto__/constructor/prototype and control characters)`,
-      400,
-      { pluginId, id, itemsField: String(source['itemsField']) },
+  if ((source['kind'] === 'doc' || source['kind'] === 'sessionDoc') && typeof source['itemsField'] === 'string') {
+    assertSafeKey(
+      source['itemsField'],
+      ctx,
+      'itemsField must be a safe top-level key (rejecting __proto__/constructor/prototype and control characters)',
+      { pluginId, id, itemsField: source['itemsField'] },
     );
   }
 }
 
-const WORKBENCH_PANEL_CHECKER = Compile(UI_SPEC_SCHEMAS['workbench.panel']);
+const WORKBENCH_PANEL_RULES: readonly PathRule[] = [
+  ['/layout', "layout must be 'padded' | 'full-bleed'", (c, id, s) => ({ pluginId: c.pluginId, id, layout: s['layout'] })],
+  ['/preferredWidth', "preferredWidth must be 'compact' | 'wide'", (c, id, s) => ({ pluginId: c.pluginId, id, preferredWidth: s['preferredWidth'] })],
+  ...WORKBENCH_PANEL_BADGE_FIELDS.map<PathRule>((field) =>
+    field === 'doc'
+      ? ['/badge/doc', ' badge.doc must be non-empty string (subscribe this plugin public doc name)']
+      : [`/badge/${field}`, ` badge.${field} must be non-empty string field name`, (c, id) => ({ pluginId: c.pluginId, id, field })],
+  ),
+];
 
 function validateWorkbenchPanelSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
-  const { pluginId } = ctx;
-  if (spec['badge'] !== undefined && !isPlainObject(spec['badge'])) {
-    throw new HelmxError(
-      'invalid_ui_spec',
-      `plugin ${pluginId} ui.workbenchPanel  badge only allows { doc, countField?, toneField?, byConversationField? }`,
-      400,
-    );
-  }
-  runCompiledUiSchema(WORKBENCH_PANEL_CHECKER, spec, id, ctx, (errors) => {
-    const err = findErrorByPathPrefix(
-      errors,
-      ['/layout', '/preferredWidth', ...WORKBENCH_PANEL_BADGE_FIELDS.map((field) => `/badge/${field}`), '/badge'],
-    );
-    const p = err?.instancePath ?? '';
-    if (p === '/layout') {
-      return {
-        message: `plugin ${pluginId} ui.workbenchPanel layout must be 'padded' | 'full-bleed'`,
-        details: { pluginId, id, layout: spec['layout'] },
-      };
-    }
-    if (p === '/preferredWidth') {
-      return {
-        message: `plugin ${pluginId} ui.workbenchPanel preferredWidth must be 'compact' | 'wide'`,
-        details: { pluginId, id, preferredWidth: spec['preferredWidth'] },
-      };
-    }
-    if (p === '/badge/doc') {
-      return {
-        message: `plugin ${pluginId} ui.workbenchPanel  badge.doc must be non-empty string (subscribe this plugin public doc name)`,
-        details: { pluginId, id },
-      };
-    }
-    for (const field of WORKBENCH_PANEL_BADGE_FIELDS) {
-      if (field !== 'doc' && p === `/badge/${field}`) {
-        return {
-          message: `plugin ${pluginId} ui.workbenchPanel  badge.${field} must be non-empty string field name`,
-          details: { pluginId, id, field },
-        };
-      }
-    }
-    return {
-      message: `plugin ${pluginId} ui.workbenchPanel  badge only allows { doc, countField?, toneField?, byConversationField? }`,
-    };
-  });
+  const badgeFallback = ' badge only allows { doc, countField?, toneField?, byConversationField? }';
+  if (spec['badge'] !== undefined && !isPlainObject(spec['badge'])) failCtx(ctx, badgeFallback);
+  validateWithRules('workbench.panel', spec, id, ctx, WORKBENCH_PANEL_RULES, badgeFallback, false);
 }
 
-const SIDEBAR_ITEM_CHECKER = Compile(UI_SPEC_SCHEMAS['sidebar.item']);
+const SIDEBAR_ITEM_RULES: readonly PathRule[] = SIDEBAR_ITEM_BADGE_FIELDS.map<PathRule>((field) => [
+  `/badge/${field}`,
+  `badge.${field} must be non-empty string field name`,
+  (c, id) => ({ pluginId: c.pluginId, id, field }),
+]);
 
 function validateSidebarItemSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
   if (spec['badge'] !== undefined && !isPlainObject(spec['badge'])) {
-    throw new HelmxError(
-      'invalid_ui_spec',
-      `plugin ${pluginId} ui.sidebarItem badge must be a plain object { doc, countField, toneField?, dotField?, summaryField? }`,
-      400,
-      { pluginId, id },
-    );
+    failCtx(ctx, 'badge must be a plain object { doc, countField, toneField?, dotField?, summaryField? }', { pluginId, id });
   }
-  runCompiledUiSchema(SIDEBAR_ITEM_CHECKER, spec, id, ctx, (errors) => {
-    const err = findErrorByPathPrefix(
-      errors,
-      [...SIDEBAR_ITEM_BADGE_FIELDS.map((field) => `/badge/${field}`), '/badge'],
-    );
-    const p = err?.instancePath ?? '';
-    for (const field of SIDEBAR_ITEM_BADGE_FIELDS) {
-      if (p === `/badge/${field}`) {
-        return {
-          message: `plugin ${pluginId} ui.sidebarItem badge.${field} must be non-empty string field name`,
-          details: { pluginId, id, field },
-        };
-      }
-    }
-    return {
-      message: `plugin ${pluginId} ui.sidebarItem badge only allows { doc, countField, toneField?, dotField?, summaryField? }`,
-      details: { pluginId, id },
-    };
-  });
-  // Field names become doc-key reads on the host; unsafe prototype keys must never pass.
+  validateWithRules('sidebar.item', spec, id, ctx, SIDEBAR_ITEM_RULES, 'badge only allows { doc, countField, toneField?, dotField?, summaryField? }');
   const badge = spec['badge'] as Record<string, unknown> | undefined;
   if (badge !== undefined) {
     for (const field of SIDEBAR_ITEM_BADGE_FIELDS) {
       const value = badge[field];
-      if (typeof value === 'string' && UNSAFE_TOP_LEVEL_KEYS.has(value)) {
-        throw new HelmxError(
-          'invalid_ui_spec',
-          `plugin ${pluginId} ui.sidebarItem badge.${field} must be a safe top-level doc key (rejecting __proto__/constructor/prototype)`,
-          400,
-          { pluginId, id, field, value },
-        );
+      if (typeof value === 'string') {
+        assertSafeKey(value, ctx, `badge.${field} must be a safe top-level doc key (rejecting __proto__/constructor/prototype)`, {
+          pluginId,
+          id,
+          field,
+          value,
+        });
       }
     }
   }
 }
 
-const SCREEN_CHECKER = Compile(UI_SPEC_SCHEMAS.screen);
+const SCREEN_RULES: readonly PathRule[] = [
+  ['/keywords', 'keywords must be an array of non-empty trimmed strings'],
+  ['/workspaceTabs/keyParams', 'workspaceTabs.keyParams must be a non-empty array of valid param keys (/^[A-Za-z0-9._-]+$/)'],
+  ['/workspaceTabs/requiredKeyParams', 'workspaceTabs.requiredKeyParams must be a non-empty array of valid param keys (/^[A-Za-z0-9._-]+$/)'],
+  ['/workspaceTabs/itemIcon', 'workspaceTabs.itemIcon must be a non-empty trimmed string'],
+  ['/workspaceTabs/titleParam', 'workspaceTabs.titleParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
+  ['/workspaceTabs/itemStatus/doc', 'workspaceTabs.itemStatus.doc must be a valid doc name (/^[a-zA-Z0-9._-]+$/)'],
+  ['/workspaceTabs/itemStatus/itemsField', 'workspaceTabs.itemStatus.itemsField must be a valid field identifier (/^[a-zA-Z0-9._-]+$/)'],
+  ['/workspaceTabs/itemStatus/keyParam', 'workspaceTabs.itemStatus.keyParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
+  ['/workspaceTabs/itemStatus', 'workspaceTabs.itemStatus only allows { doc, itemsField?, keyParam? }'],
+  ['/workspaceTabs', 'workspaceTabs only allows { keyParams, requiredKeyParams?, itemIcon?, titleParam?, itemStatus? }'],
+];
 
 function validateScreenSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
   validateOptionalDescription(spec, id, ctx);
   if (spec['workspaceTabs'] !== undefined && !isPlainObject(spec['workspaceTabs'])) {
-    throw new HelmxError(
-      'invalid_ui_spec',
-      `plugin ${pluginId} ui.screen workspaceTabs must be a plain object { keyParams, requiredKeyParams?, itemIcon?, titleParam?, itemStatus? }`,
-      400,
-      { pluginId, id },
-    );
+    failCtx(ctx, 'workspaceTabs must be a plain object { keyParams, requiredKeyParams?, itemIcon?, titleParam?, itemStatus? }', { pluginId, id });
   }
-  runCompiledUiSchema(SCREEN_CHECKER, spec, id, ctx, (errors) => {
-    const err = findErrorByPathPrefix(errors, [
-      '/keywords',
-      '/workspaceTabs/keyParams',
-      '/workspaceTabs/requiredKeyParams',
-      '/workspaceTabs/itemIcon',
-      '/workspaceTabs/titleParam',
-      '/workspaceTabs/itemStatus/doc',
-      '/workspaceTabs/itemStatus/itemsField',
-      '/workspaceTabs/itemStatus/keyParam',
-      '/workspaceTabs/itemStatus',
-      '/workspaceTabs',
-    ]);
-    const p = err?.instancePath ?? '';
-    if (p.startsWith('/workspaceTabs/keyParams')) {
-      return {
-        message: `plugin ${pluginId} ui.screen workspaceTabs.keyParams must be a non-empty array of valid param keys (/^[A-Za-z0-9._-]+$/)`,
-        details: { pluginId, id },
-      };
-    }
-    if (p.startsWith('/workspaceTabs/requiredKeyParams')) {
-      return {
-        message: `plugin ${pluginId} ui.screen workspaceTabs.requiredKeyParams must be a non-empty array of valid param keys (/^[A-Za-z0-9._-]+$/)`,
-        details: { pluginId, id },
-      };
-    }
-    if (p.startsWith('/workspaceTabs/itemIcon')) {
-      return {
-        message: `plugin ${pluginId} ui.screen workspaceTabs.itemIcon must be a non-empty trimmed string`,
-        details: { pluginId, id },
-      };
-    }
-    if (p.startsWith('/workspaceTabs/titleParam')) {
-      return {
-        message: `plugin ${pluginId} ui.screen workspaceTabs.titleParam must be a valid param key (/^[A-Za-z0-9._-]+$/)`,
-        details: { pluginId, id },
-      };
-    }
-    if (p.startsWith('/workspaceTabs/itemStatus/doc')) {
-      return {
-        message: `plugin ${pluginId} ui.screen workspaceTabs.itemStatus.doc must be a valid doc name (/^[a-zA-Z0-9._-]+$/)`,
-        details: { pluginId, id },
-      };
-    }
-    if (p.startsWith('/workspaceTabs/itemStatus/itemsField')) {
-      return {
-        message: `plugin ${pluginId} ui.screen workspaceTabs.itemStatus.itemsField must be a valid field identifier (/^[a-zA-Z0-9._-]+$/)`,
-        details: { pluginId, id },
-      };
-    }
-    if (p.startsWith('/workspaceTabs/itemStatus/keyParam')) {
-      return {
-        message: `plugin ${pluginId} ui.screen workspaceTabs.itemStatus.keyParam must be a valid param key (/^[A-Za-z0-9._-]+$/)`,
-        details: { pluginId, id },
-      };
-    }
-    if (p.startsWith('/workspaceTabs/itemStatus')) {
-      return {
-        message: `plugin ${pluginId} ui.screen workspaceTabs.itemStatus only allows { doc, itemsField?, keyParam? }`,
-        details: { pluginId, id },
-      };
-    }
-    if (p.startsWith('/workspaceTabs')) {
-      return {
-        message: `plugin ${pluginId} ui.screen workspaceTabs only allows { keyParams, requiredKeyParams?, itemIcon?, titleParam?, itemStatus? }`,
-        details: { pluginId, id },
-      };
-    }
-    return {
-      message: `plugin ${pluginId} ui.screen keywords must be an array of non-empty trimmed strings`,
-      details: { pluginId, id },
-    };
-  });
+  validateWithRules('screen', spec, id, ctx, SCREEN_RULES, 'keywords must be an array of non-empty trimmed strings');
 
-  const workspaceTabs = spec['workspaceTabs'] as Record<string, unknown> | undefined;
-  if (workspaceTabs === undefined) return;
-
-  const keyParams = workspaceTabs['keyParams'] as string[];
-  assertUniqueStrings(keyParams, pluginId, 'ui.screen workspaceTabs.keyParams contains duplicate items', {
-    pluginId,
-    id,
-  });
-  for (const key of keyParams) {
-    if (UNSAFE_TOP_LEVEL_KEYS.has(key)) {
-      throw new HelmxError(
-        'invalid_ui_spec',
-        `plugin ${pluginId} ui.screen workspaceTabs.keyParams "${key}" is forbidden (prototype key)`,
-        400,
-        { pluginId, id, key },
-      );
-    }
-  }
-  const keyParamSet = new Set(keyParams);
-
-  const requiredKeyParams = workspaceTabs['requiredKeyParams'] as string[] | undefined;
-  if (requiredKeyParams !== undefined) {
-    assertUniqueStrings(
-      requiredKeyParams,
-      pluginId,
-      'ui.screen workspaceTabs.requiredKeyParams contains duplicate items',
-      { pluginId, id },
-    );
-    for (const key of requiredKeyParams) {
-      if (!keyParamSet.has(key)) {
-        throw new HelmxError(
-          'invalid_ui_spec',
-          `plugin ${pluginId} ui.screen workspaceTabs.requiredKeyParams "${key}" must be declared in workspaceTabs.keyParams`,
-          400,
-          { pluginId, id, key },
-        );
-      }
-    }
-  }
-
-  const titleParam = workspaceTabs['titleParam'] as string | undefined;
-  if (titleParam !== undefined && !keyParamSet.has(titleParam)) {
-    throw new HelmxError(
-      'invalid_ui_spec',
-      `plugin ${pluginId} ui.screen workspaceTabs.titleParam "${titleParam}" must be declared in workspaceTabs.keyParams`,
-      400,
-      { pluginId, id, titleParam },
-    );
-  }
-
-  const itemStatus = workspaceTabs['itemStatus'] as
-    | { doc: string; itemsField?: string; keyParam?: string }
+  const tabs = spec['workspaceTabs'] as
+    | { keyParams: string[]; requiredKeyParams?: string[]; titleParam?: string; itemStatus?: { doc: string; itemsField?: string; keyParam?: string } }
     | undefined;
-  if (itemStatus !== undefined) {
-    if (itemStatus.itemsField !== undefined && UNSAFE_TOP_LEVEL_KEYS.has(itemStatus.itemsField)) {
-      throw new HelmxError(
-        'invalid_ui_spec',
-        `plugin ${pluginId} ui.screen workspaceTabs.itemStatus.itemsField "${itemStatus.itemsField}" is forbidden (prototype key)`,
-        400,
-        { pluginId, id, itemsField: itemStatus.itemsField },
-      );
+  if (tabs === undefined) return;
+
+  assertUnique(tabs.keyParams, ctx, id, 'workspaceTabs.keyParams');
+  for (const key of tabs.keyParams) {
+    assertSafeKey(key, ctx, `workspaceTabs.keyParams "${key}" is forbidden (prototype key)`, { pluginId, id, key });
+  }
+  const keyParamSet = new Set(tabs.keyParams);
+  if (tabs.requiredKeyParams !== undefined) {
+    assertUnique(tabs.requiredKeyParams, ctx, id, 'workspaceTabs.requiredKeyParams');
+    for (const key of tabs.requiredKeyParams) {
+      if (!keyParamSet.has(key)) failCtx(ctx, `workspaceTabs.requiredKeyParams "${key}" must be declared in workspaceTabs.keyParams`, { pluginId, id, key });
     }
-    if (itemStatus.keyParam !== undefined && !keyParamSet.has(itemStatus.keyParam)) {
-      throw new HelmxError(
-        'invalid_ui_spec',
-        `plugin ${pluginId} ui.screen workspaceTabs.itemStatus.keyParam "${itemStatus.keyParam}" must be declared in workspaceTabs.keyParams`,
-        400,
-        { pluginId, id, keyParam: itemStatus.keyParam },
-      );
-    }
+  }
+  if (tabs.titleParam !== undefined && !keyParamSet.has(tabs.titleParam)) {
+    failCtx(ctx, `workspaceTabs.titleParam "${tabs.titleParam}" must be declared in workspaceTabs.keyParams`, { pluginId, id, titleParam: tabs.titleParam });
+  }
+  if (tabs.itemStatus?.itemsField !== undefined) {
+    assertSafeKey(tabs.itemStatus.itemsField, ctx, `workspaceTabs.itemStatus.itemsField "${tabs.itemStatus.itemsField}" is forbidden (prototype key)`, {
+      pluginId,
+      id,
+      itemsField: tabs.itemStatus.itemsField,
+    });
+  }
+  if (tabs.itemStatus?.keyParam !== undefined && !keyParamSet.has(tabs.itemStatus.keyParam)) {
+    failCtx(ctx, `workspaceTabs.itemStatus.keyParam "${tabs.itemStatus.keyParam}" must be declared in workspaceTabs.keyParams`, {
+      pluginId,
+      id,
+      keyParam: tabs.itemStatus.keyParam,
+    });
   }
 }
 
-const SETTINGS_PANEL_CHECKER = Compile(UI_SPEC_SCHEMAS['settings.panel']);
-
 function validateSettingsPanelSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
-  const { pluginId } = ctx;
   validateOptionalDescription(spec, id, ctx);
-  runCompiledUiSchema(SETTINGS_PANEL_CHECKER, spec, id, ctx, () => ({
-    message: `plugin ${pluginId} ui.settingsPanel keywords must be an array of non-empty trimmed strings`,
-    details: { pluginId, id },
-  }));
+  validateWithRules('settings.panel', spec, id, ctx, [], 'keywords must be an array of non-empty trimmed strings');
 }
 
 // ---------------------------------------------------------------------------
 // Descriptor-driven dispatch: one exhaustive validator table, phase from UI_SURFACES
 // ---------------------------------------------------------------------------
 
-/** Dedicated per-surface checks keyed by wire surface; exhaustive over `UiSurfaceName`, so a new surface cannot ship without its validator. */
 const SURFACE_VALIDATORS: { readonly [S in UiSurfaceName]: UiSpecValidator } = {
   'sidebar.item': validateSidebarItemSpec,
   screen: validateScreenSpec,
@@ -784,30 +409,14 @@ const SURFACE_VALIDATORS: { readonly [S in UiSurfaceName]: UiSpecValidator } = {
   'plugin.slot': validateSlotSpec,
 };
 
-function runSurfaceValidator(
-  phase: UiSurfacePhase,
-  surface: UiSurfaceName,
-  spec: Record<string, unknown>,
-  id: string,
-  ctx: UiSpecContext,
-): void {
+function runSurfaceValidator(phase: UiSurfacePhase, surface: UiSurfaceName, spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   if (UI_SURFACES[surface].phase === phase) SURFACE_VALIDATORS[surface](spec, id, ctx);
 }
 
-export function validateUiSpecEarly(
-  surface: UiSurfaceName,
-  spec: Record<string, unknown>,
-  id: string,
-  ctx: UiSpecContext,
-): void {
+export function validateUiSpecEarly(surface: UiSurfaceName, spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   runSurfaceValidator('early', surface, spec, id, ctx);
 }
 
-export function validateUiSpecLate(
-  surface: UiSurfaceName,
-  spec: Record<string, unknown>,
-  id: string,
-  ctx: UiSpecContext,
-): void {
+export function validateUiSpecLate(surface: UiSurfaceName, spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   runSurfaceValidator('late', surface, spec, id, ctx);
 }

@@ -1993,7 +1993,12 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
       const safePositiveInt: JsonSchema = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }
       const safeNonNegativeInt: JsonSchema = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }
-      const okOutput: JsonSchema = { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] }
+      const okOutput: JsonSchema = {
+        type: 'object',
+        properties: { ok: { type: 'boolean' } },
+        required: ['ok'],
+        additionalProperties: true,
+      }
       const objectOutput: JsonSchema = { type: 'object' }
       const expectations: Record<
         string,
@@ -2017,14 +2022,24 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
         },
         send: {
           cli: ['send'],
-          outputSchema: { type: 'object', properties: { submissionId: { type: 'string' } }, required: ['submissionId'] },
+          outputSchema: {
+            type: 'object',
+            properties: { submissionId: { type: 'string' } },
+            required: ['submissionId'],
+            additionalProperties: true,
+          },
           required: ['conversationId', 'text'],
           controls: { wait: { type: 'boolean' } },
           body: { text: 'hello' },
         },
         continue: {
           cli: ['conversations', 'continue'],
-          outputSchema: { type: 'object', properties: { submissionId: { type: 'string' } }, required: ['submissionId'] },
+          outputSchema: {
+            type: 'object',
+            properties: { submissionId: { type: 'string' } },
+            required: ['submissionId'],
+            additionalProperties: true,
+          },
           required: ['conversationId'],
           controls: { wait: { type: 'boolean' } },
         },
