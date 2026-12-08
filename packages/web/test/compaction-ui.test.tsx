@@ -116,7 +116,7 @@ describe("compaction-ui", () => {
   interface CapturedRequest {
     method: string
     path: string
-    body: Record<string, unknown>
+    body: Record<string, unknown> | undefined
   }
 
   function installApiStub(captured: CapturedRequest[]): void {
@@ -138,7 +138,7 @@ describe("compaction-ui", () => {
           headers: { 'Content-Type': 'application/json' },
         })
       }
-      const body = init?.body !== undefined ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+      const body = init?.body !== undefined ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined
       captured.push({ method, path, body })
       if (path.endsWith('/compact')) {
         return new Response(JSON.stringify({ ok: true, compacted: true }), {
@@ -318,7 +318,7 @@ describe("compaction-ui", () => {
     })
     assert.equal(captured.length, 1)
     assert.equal(captured[0]!.path, '/api/conversations/1/input')
-    assert.equal(captured[0]!.body.whenBusy, 'steer')
+    assert.equal(captured[0]!.body?.whenBusy, 'steer')
 
     await act(async () => {
       typeInto(ta, '排队指令')
@@ -327,7 +327,7 @@ describe("compaction-ui", () => {
       ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }))
     })
     assert.equal(captured.length, 2)
-    assert.equal(captured[1]!.body.whenBusy, 'followUp')
+    assert.equal(captured[1]!.body?.whenBusy, 'followUp')
   })
 
   // ---------------------------------------------------------------------------
@@ -377,7 +377,7 @@ describe("compaction-ui", () => {
     await act(async () => {})
     assert.equal(captured.length, 2)
     assert.equal(captured[1]!.path, '/api/conversations/1/compact')
-    assert.deepEqual(captured[1]!.body, {})
+    assert.equal(captured[1]!.body, undefined)
 
     // 3) Submitting /compact or /compact extra again at compacting=true: blocked, no request, in-progress notice
     const compactingConv = makeConversation({ status: 'idle', contextUsage: { tokens: null, contextWindow: 100_000, compacting: true } })

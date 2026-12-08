@@ -1,63 +1,44 @@
+import {
+  CoreRpcError,
+  createCoreRpcClient,
+  type ActionManifest,
+  type ArtifactMetadata,
+  type AskAnswers,
+  type AuthStatus,
+  type ContextReference,
+  type ConversationDetail,
+  type ConversationEntry,
+  type ConversationInit,
+  type ConversationInputResult,
+  type ConversationOwnership,
+  type ConversationPatch,
+  type ConversationStatus,
+  type CoreHttpRouteMethod,
+  type CoreRpcClient,
+  type CoreRpcInput,
+  type HelmxLocale,
+  type HostModelEntry,
+  type InputOrigin,
+  type ModelCatalogEntry,
+  type ModelTierCatalogEntry,
+  type NodeAutoUpgradeStatus,
+  type OmniboxSurfaceContext,
+  type OmniboxSurfaceKind,
+  type PluginConfigFieldSchema,
+  type PluginConfigFieldSource,
+  type Profile,
+  type PromptModelScope,
+  type PromptTemplate,
+  type ProviderConfig,
+  type PublicPluginDoc,
+  type PublicPluginSessionDoc,
+  type SetModelFilterBody,
+  type WhenBusy,
+  type WhenPendingAsk,
+} from '@helmx/protocol/browser'
 import { readStorageItem, setOrRemoveStorageItem } from './storage.js'
 
-import type {
-  ActionManifest,
-  ArtifactMetadata,
-  AskAnswers,
-  AuthStatus,
-  AuthToken,
-  ContextReference,
-  ConversationCompactResponse,
-  ConversationBulkDeleteResponse,
-  ConversationDetail,
-  ConversationEntry,
-  ConversationForkRequest,
-  ConversationInit,
-  ConversationInputResult,
-  ConversationOwnership,
-  ConversationPatch,
-  ConversationStatus,
-  ConversationSummary,
-  CredentialSummary,
-  HelmxLocale,
-  InputOrigin,
-  HostModelEntry,
-  ModelCatalogEntry,
-  ModelProviderSummary,
-  ModelProvidersRefreshResult,
-  ModelTierCatalogEntry,
-  NodeAutoUpgradeStatus,
-  NodeDirectoryListing,
-  NodeInfo,
-  NodeIssuedToken,
-  NodeUpgradeCheckResult,
-  OmniboxSearchResponse,
-  OmniboxSuggestResponse,
-  OmniboxSurfaceContext,
-  OmniboxSurfaceKind,
-  PluginConfigCatalogEntry,
-  PluginConfigFieldSchema,
-  PluginConfigFieldSource,
-  PluginInstallResult,
-  PluginRemoveResult,
-  PluginSummary,
-  PluginUpdateResult,
-  Profile,
-  PromptTemplate,
-  ProviderConfig,
-  PublicPluginDoc,
-  PublicPluginSessionDoc,
-  PromptModelScope,
-  ScopedSkillCatalog,
-  SetModelFilterBody,
-  SkillSummary,
-  ConversationPromoteQueuedRequest,
-  ConversationPromoteQueuedResponse,
-  ConversationWithdrawRequest,
-  ConversationWithdrawResponse,
-  WhenBusy,
-  WhenPendingAsk,
-} from '@helmx/protocol/browser'
+export { CoreRpcError as ApiClientError } from '@helmx/protocol/browser'
 
 export interface SubmitInputPayload {
   text: string
@@ -67,13 +48,9 @@ export interface SubmitInputPayload {
   meta?: Record<string, unknown>
   attachments?: string[]
   references?: ContextReference[]
-  /** 历史编辑重发：覆盖该 entry 及其后全部条目（服务端执行 rewind 重放）。 */
   replaceFromEntryId?: number
-  /** 模型覆写（默认单轮临时生效；传入 modelScope: 'session' 则持久切换会话模型）。 */
   model?: string
-  /** 思考档位覆写（默认单轮临时生效；传入 modelScope: 'session' 则持久切换会话档位）。 */
   thinkingLevel?: string
-  /** 模型覆写生效范围（'nextTurn' 默认单轮，'session' 会话持久）。 */
   modelScope?: PromptModelScope
 }
 
@@ -109,48 +86,6 @@ export function setStoredToken(token: string | null): void {
   setOrRemoveStorageItem(TOKEN_STORAGE_KEY, memoryToken)
 }
 
-export class ApiClientError extends Error {
-  readonly code: string
-  readonly status: number
-  readonly details?: Record<string, unknown>
-
-  constructor(code: string, message: string, status: number, details?: Record<string, unknown>) {
-    super(message)
-    this.name = 'ApiClientError'
-    this.code = code
-    this.status = status
-    this.details = details
-  }
-}
-
-function buildAuthHeaders(extra?: Record<string, string>, tokenOverride?: string | null): Record<string, string> {
-  const headers: Record<string, string> = { ...(extra ?? {}) }
-  const token = tokenOverride !== undefined ? tokenOverride : getStoredToken()
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`
-  }
-  return headers
-}
-
-async function parseErrorResponse(res: Response): Promise<ApiClientError> {
-  try {
-    const data = (await res.json()) as {
-      error?: { code?: string; message?: string; details?: Record<string, unknown> }
-    }
-    if (data && typeof data === 'object' && data.error) {
-      return new ApiClientError(
-        data.error.code ?? `http_${res.status}`,
-        data.error.message ?? `Request failed (${res.status})`,
-        res.status,
-        data.error.details,
-      )
-    }
-  } catch {
-    // 非 JSON 错误响应
-  }
-  return new ApiClientError(`http_${res.status}`, `Request failed (${res.status} ${res.statusText})`, res.status)
-}
-
 /** Notify the host auth listener on 401 responses from non-auth endpoints so logout/cleanup runs uniformly. */
 export function notifyUnauthorizedResponse(
   res: Pick<Response, 'status'>,
@@ -168,250 +103,32 @@ export function notifyUnauthorizedResponse(
   }
 }
 
+export const coreRpc: CoreRpcClient = createCoreRpcClient<AuthTokenSnapshot>({
+  captureAuthSnapshot: captureAuthTokenSnapshot,
+  onUnauthorized: (res, path, snapshot) => notifyUnauthorizedResponse(res, path, snapshot),
+})
+
 export async function apiRequest<T>(
-  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  method: CoreHttpRouteMethod,
   path: string,
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  const auth = captureAuthTokenSnapshot()
-  const hasBody = method !== 'GET' && body !== undefined
-  const headers = buildAuthHeaders(hasBody ? { 'Content-Type': 'application/json' } : undefined, auth.token)
-  const res = await fetch(path, {
-    method,
-    headers,
-    ...(hasBody ? { body: JSON.stringify(body) } : {}),
-    signal,
-  })
-  notifyUnauthorizedResponse(res, path, auth)
-  if (!res.ok) throw await parseErrorResponse(res)
-  return (await res.json()) as T
+  return coreRpc.request<T>(method, path, body, signal !== undefined ? { signal } : undefined)
 }
 
-// ---------------------------------------------------------------------------
-// Auth
-// ---------------------------------------------------------------------------
-
-let preloadedAuthStatus: Promise<AuthStatus> | null = null
-
-/** Start `/api/auth/status` in parallel with initial locale chunk preloading; consumed once by `authApi.status()`. */
-export function preloadAuthStatus(): void {
-  if (preloadedAuthStatus !== null || typeof fetch !== 'function') return
-  const pending = apiRequest<AuthStatus>('GET', '/api/auth/status')
-  pending.catch(() => {})
-  preloadedAuthStatus = pending
-}
-
-export const authApi = {
-  status: (opts?: { signal?: AbortSignal }) => {
-    if (preloadedAuthStatus !== null) {
-      const pending = preloadedAuthStatus
-      preloadedAuthStatus = null
-      return pending
-    }
-    return apiRequest<AuthStatus>('GET', '/api/auth/status', undefined, opts?.signal)
-  },
-  setup: (password: string) => apiRequest<AuthToken>('POST', '/api/auth/setup', { password }),
-  login: (password: string) => apiRequest<AuthToken>('POST', '/api/auth/login', { password }),
-}
-
-// ---------------------------------------------------------------------------
-// Conversations & Context Ops & Artifacts
-// ---------------------------------------------------------------------------
-
-export interface ConversationListFilter {
-  profileId?: string
-  tag?: string
-  status?: ConversationStatus
-  ownedBy?: ConversationOwnership
-  topLevelOnly?: boolean
-  all?: boolean
-  parent?: number
-}
-
-function parseSubmissionIdParam(submissionId: string | number): number {
-  // 契约 ConversationWithdrawRequest / ConversationPromoteQueuedRequest 要求 submissionId 为安全正整数。
-  const raw = String(submissionId)
-  const numericId = typeof submissionId === 'number' ? submissionId : /^[0-9]+$/.test(raw) ? Number(raw) : NaN
-  if (!Number.isInteger(numericId) || !Number.isSafeInteger(numericId) || numericId <= 0) {
-    throw new ApiClientError(
+function parsePositiveSafeIntParam(fieldName: string, rawInput: string | number): number {
+  const raw = String(rawInput)
+  const numeric = typeof rawInput === 'number' ? rawInput : /^[0-9]+$/.test(raw) ? Number(raw) : NaN
+  if (!Number.isInteger(numeric) || !Number.isSafeInteger(numeric) || numeric <= 0) {
+    throw new CoreRpcError(
       'validation_error',
-      `submissionId must be a safe positive integer (got ${String(submissionId)})`,
+      `${fieldName} must be a safe positive integer (got ${String(rawInput)})`,
       400,
-      { submissionId },
+      { [fieldName]: rawInput },
     )
   }
-  return numericId
-}
-
-export const conversationsApi = {
-  list(filter?: ConversationListFilter, opts?: { signal?: AbortSignal }): Promise<ConversationSummary[]> {
-    const params = new URLSearchParams()
-    if (filter?.profileId) params.set('profileId', filter.profileId)
-    if (filter?.tag) params.set('tag', filter.tag)
-    if (filter?.status) params.set('status', filter.status)
-    if (filter?.ownedBy !== undefined) params.set('ownedBy', filter.ownedBy)
-    if (filter?.topLevelOnly !== undefined) params.set('topLevelOnly', filter.topLevelOnly ? '1' : '0')
-    if (filter?.all !== undefined) params.set('all', filter.all ? '1' : '0')
-    if (filter?.parent !== undefined) params.set('parent', String(filter.parent))
-    const qs = params.toString()
-    return apiRequest<ConversationSummary[]>('GET', `/api/conversations${qs ? `?${qs}` : ''}`, undefined, opts?.signal)
-  },
-  getDetail(
-    id: number,
-    opts?: { limit?: number; turns?: number; cursor?: string; signal?: AbortSignal },
-  ): Promise<ConversationDetail> {
-    const params = new URLSearchParams()
-    if (opts?.limit !== undefined) params.set('limit', String(opts.limit))
-    if (opts?.turns !== undefined) params.set('turns', String(opts.turns))
-    if (opts?.cursor) params.set('cursor', opts.cursor)
-    const qs = params.toString()
-    return apiRequest<ConversationDetail>('GET', `/api/conversations/${id}${qs ? `?${qs}` : ''}`, undefined, opts?.signal)
-  },
-  /** 单条目全文取回（服务端时间线预览截断时；返回完整 ConversationEntry）。 */
-  getEntry(id: number, entryId: string | number, opts?: { signal?: AbortSignal }): Promise<ConversationEntry> {
-    // entryId 是与 ConversationEntry.id 对应的安全正整数（数字字符串）；
-    // 严格整数字符串校验与 fork/withdraw 同一防错锚点，绝不容忍 '3oops' 锚定 3。
-    const raw = String(entryId)
-    const numericEntryId = typeof entryId === 'number' ? entryId : /^[0-9]+$/.test(raw) ? Number(raw) : NaN
-    if (!Number.isInteger(numericEntryId) || !Number.isSafeInteger(numericEntryId) || numericEntryId <= 0) {
-      throw new ApiClientError(
-        'validation_error',
-        `entryId must be a safe positive integer (got ${String(entryId)})`,
-        400,
-        { entryId },
-      )
-    }
-    return apiRequest<ConversationEntry>('GET', `/api/conversations/${id}/entries/${numericEntryId}`, undefined, opts?.signal)
-  },
-  create(init?: ConversationInit): Promise<ConversationSummary> {
-    return apiRequest<ConversationSummary>('POST', '/api/conversations', init ?? {})
-  },
-  /** `expectedStateSeq` binds the write to the state the caller saw (server rejects a stale watermark with `409 state_seq_conflict`). */
-  patch(id: number, patch: ConversationPatch & { expectedStateSeq?: number }): Promise<ConversationSummary> {
-    return apiRequest<ConversationSummary>('PATCH', `/api/conversations/${id}`, patch)
-  },
-  remove(id: number): Promise<{ ok: boolean }> {
-    return apiRequest<{ ok: boolean }>('DELETE', `/api/conversations/${id}`)
-  },
-  bulkRemove(ids: readonly number[]): Promise<ConversationBulkDeleteResponse> {
-    return apiRequest<ConversationBulkDeleteResponse>('POST', '/api/conversations/bulk-delete', { ids: [...ids] })
-  },
-  submitInput(
-    id: number,
-    input: SubmitInputPayload,
-    opts?: { wait?: boolean },
-  ): Promise<{ submissionId: string } | ConversationInputResult> {
-    const qs = opts?.wait ? '?wait=1' : ''
-    return apiRequest<{ submissionId: string } | ConversationInputResult>(
-      'POST',
-      `/api/conversations/${id}/input${qs}`,
-      input,
-    )
-  },
-  continue(
-    id: number,
-    opts?: { wait?: boolean },
-  ): Promise<{ submissionId: string } | ConversationInputResult> {
-    const qs = opts?.wait ? '?wait=1' : ''
-    return apiRequest<{ submissionId: string } | ConversationInputResult>(
-      'POST',
-      `/api/conversations/${id}/continue${qs}`,
-    )
-  },
-  abort(id: number): Promise<{ ok: boolean }> {
-    return apiRequest<{ ok: boolean }>('POST', `/api/conversations/${id}/abort`)
-  },
-  reset(id: number, handoff?: string): Promise<ConversationSummary> {
-    return apiRequest<ConversationSummary>(
-      'POST',
-      `/api/conversations/${id}/reset`,
-      handoff !== undefined && handoff.trim() !== '' ? { handoff } : {},
-    )
-  },
-  compact(id: number, instructions?: string): Promise<ConversationCompactResponse> {
-    return apiRequest<ConversationCompactResponse>(
-      'POST',
-      `/api/conversations/${id}/compact`,
-      instructions !== undefined && instructions.trim() !== '' ? { instructions } : {},
-    )
-  },
-  fork(id: number, entryId?: string | number, title?: string): Promise<ConversationSummary> {
-    // 契约 ConversationForkRequest 要求 entryId 为安全正整数（可选，省略时由服务端取最新安全锚点）；
-    // 严格整数字符串正则：拒绝空白/小数/指数/尾杂字符（Number.parseInt('3oops')===3 属错锚点，绝不容忍）。
-    const body: ConversationForkRequest = {
-      ...(title !== undefined && title.trim() !== '' ? { title } : {}),
-    }
-    if (entryId !== undefined) {
-      const raw = String(entryId)
-      const numericEntryId = typeof entryId === 'number' ? entryId : /^[0-9]+$/.test(raw) ? Number(raw) : NaN
-      if (!Number.isInteger(numericEntryId) || !Number.isSafeInteger(numericEntryId) || numericEntryId <= 0) {
-        throw new ApiClientError(
-          'validation_error',
-          `entryId must be a safe positive integer (got ${String(entryId)})`,
-          400,
-          { entryId },
-        )
-      }
-      body.entryId = numericEntryId
-    }
-    return apiRequest<ConversationSummary>('POST', `/api/conversations/${id}/fork`, body)
-  },
-  withdraw(id: number, submissionId: string | number): Promise<ConversationWithdrawResponse> {
-    const body: ConversationWithdrawRequest = { submissionId: parseSubmissionIdParam(submissionId) }
-    return apiRequest<ConversationWithdrawResponse>('POST', `/api/conversations/${id}/withdraw`, body)
-  },
-  promote(id: number, submissionId: string | number): Promise<ConversationPromoteQueuedResponse> {
-    const body: ConversationPromoteQueuedRequest = { submissionId: parseSubmissionIdParam(submissionId) }
-    return apiRequest<ConversationPromoteQueuedResponse>('POST', `/api/conversations/${id}/promote`, body)
-  },
-  listArtifacts(id: number, opts?: { signal?: AbortSignal }): Promise<ArtifactMetadata[]> {
-    return apiRequest<ArtifactMetadata[]>('GET', `/api/conversations/${id}/artifacts`, undefined, opts?.signal)
-  },
-  async uploadArtifact(id: number, file: File): Promise<ArtifactMetadata> {
-    const bytes = await file.arrayBuffer()
-    const auth = captureAuthTokenSnapshot()
-    const headers = buildAuthHeaders({
-      'Content-Type': 'application/octet-stream',
-      'X-Artifact-Filename': encodeURIComponent(file.name || 'attachment.bin'),
-      ...(file.type ? { 'X-Artifact-Mime-Type': file.type } : {}),
-    }, auth.token)
-    const res = await fetch(`/api/conversations/${id}/artifacts`, {
-      method: 'POST',
-      headers,
-      body: bytes,
-    })
-    notifyUnauthorizedResponse(res, undefined, auth)
-    if (!res.ok) {
-      throw await parseErrorResponse(res)
-    }
-    return (await res.json()) as ArtifactMetadata
-  },
-  async fetchWorkspaceFileBlob(
-    conversationId: number,
-    path: string,
-    inline = true,
-    signal?: AbortSignal,
-  ): Promise<Blob> {
-    const auth = captureAuthTokenSnapshot()
-    const res = await fetch(
-      `/api/conversations/${conversationId}/files/content?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
-      { headers: buildAuthHeaders(undefined, auth.token), signal },
-    )
-    notifyUnauthorizedResponse(res, undefined, auth)
-    if (!res.ok) {
-      throw await parseErrorResponse(res)
-    }
-    return await res.blob()
-  },
-  async downloadWorkspaceFileToBrowser(
-    conversationId: number,
-    path: string,
-    filename: string,
-  ): Promise<void> {
-    const blob = await this.fetchWorkspaceFileBlob(conversationId, path, false)
-    triggerBlobDownload(blob, filename)
-  },
+  return numeric
 }
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
@@ -430,107 +147,233 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
 }
 
 // ---------------------------------------------------------------------------
-// Artifacts Content (带 Bearer 鉴权的二进制/文本拉取)
+// Auth
 // ---------------------------------------------------------------------------
+
+let preloadedAuthStatus: Promise<AuthStatus> | null = null
+
+/** Start `/api/auth/status` in parallel with initial locale chunk preloading; consumed once by `authApi.status()`. */
+export function preloadAuthStatus(): void {
+  if (preloadedAuthStatus !== null || typeof fetch !== 'function') return
+  const pending = coreRpc.call('auth.status')
+  pending.catch(() => {})
+  preloadedAuthStatus = pending
+}
+
+export const authApi = {
+  status: (opts?: { signal?: AbortSignal }) => {
+    if (preloadedAuthStatus !== null) {
+      const pending = preloadedAuthStatus
+      preloadedAuthStatus = null
+      return pending
+    }
+    return coreRpc.call('auth.status', undefined, opts)
+  },
+  setup: (password: string) => coreRpc.call('auth.setup', { password }),
+  login: (password: string) => coreRpc.call('auth.login', { password }),
+}
+
+// ---------------------------------------------------------------------------
+// Conversations & Artifacts
+// ---------------------------------------------------------------------------
+
+export interface ConversationListFilter {
+  profileId?: string
+  tag?: string
+  status?: ConversationStatus
+  ownedBy?: ConversationOwnership
+  topLevelOnly?: boolean
+  all?: boolean
+  parent?: number
+}
+
+export const conversationsApi = {
+  list(filter?: ConversationListFilter, opts?: { signal?: AbortSignal }) {
+    return coreRpc.call(
+      'conversations.list',
+      {
+        ...(filter?.profileId ? { profileId: filter.profileId } : {}),
+        ...(filter?.tag ? { tag: filter.tag } : {}),
+        ...(filter?.status ? { status: filter.status } : {}),
+        ...(filter?.ownedBy !== undefined ? { ownedBy: filter.ownedBy } : {}),
+        ...(filter?.topLevelOnly !== undefined ? { topLevelOnly: filter.topLevelOnly } : {}),
+        ...(filter?.all !== undefined ? { all: filter.all } : {}),
+        ...(filter?.parent !== undefined ? { parentConversationId: filter.parent } : {}),
+      },
+      opts,
+    )
+  },
+  getDetail(
+    id: number,
+    opts?: { limit?: number; turns?: number; cursor?: string; signal?: AbortSignal },
+  ): Promise<ConversationDetail> {
+    return coreRpc.call(
+      'conversations.get',
+      {
+        conversationId: id,
+        ...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
+        ...(opts?.turns !== undefined ? { turns: opts.turns } : {}),
+        ...(opts?.cursor ? { cursor: opts.cursor } : {}),
+      },
+      opts?.signal ? { signal: opts.signal } : undefined,
+    )
+  },
+  getEntry(id: number, entryId: string | number, opts?: { signal?: AbortSignal }): Promise<ConversationEntry> {
+    return coreRpc.call(
+      'conversations.entry',
+      { conversationId: id, entryId: parsePositiveSafeIntParam('entryId', entryId) },
+      opts,
+    )
+  },
+  create: (init?: ConversationInit) => coreRpc.call('conversations.create', init ?? {}),
+  /** `expectedStateSeq` binds the write to the state the caller saw (server rejects a stale watermark with `409 state_seq_conflict`). */
+  patch: (id: number, patch: ConversationPatch & { expectedStateSeq?: number }) =>
+    coreRpc.call('conversations.update', { conversationId: id, ...patch }),
+  remove: (id: number) => coreRpc.call('conversations.delete', { conversationId: id }),
+  bulkRemove: (ids: readonly number[]) => coreRpc.call('conversations.bulk_delete', { ids: [...ids] }),
+  submitInput(
+    id: number,
+    input: SubmitInputPayload,
+    opts?: { wait?: boolean },
+  ): Promise<{ submissionId: string } | ConversationInputResult> {
+    return coreRpc.call('conversations.send', {
+      conversationId: id,
+      ...(opts?.wait ? { wait: true } : {}),
+      ...input,
+    } as CoreRpcInput<'conversations.send'>) as Promise<{ submissionId: string } | ConversationInputResult>
+  },
+  continue(
+    id: number,
+    opts?: { wait?: boolean },
+  ): Promise<{ submissionId: string } | ConversationInputResult> {
+    return coreRpc.call('conversations.continue', {
+      conversationId: id,
+      ...(opts?.wait ? { wait: true } : {}),
+    }) as Promise<{ submissionId: string } | ConversationInputResult>
+  },
+  abort: (id: number) => coreRpc.call('conversations.abort', { conversationId: id }),
+  reset: (id: number, handoff?: string) =>
+    coreRpc.call('conversations.reset', {
+      conversationId: id,
+      ...(handoff !== undefined && handoff.trim() !== '' ? { handoff } : {}),
+    }),
+  compact: (id: number, instructions?: string) =>
+    coreRpc.call('conversations.compact', {
+      conversationId: id,
+      ...(instructions !== undefined && instructions.trim() !== '' ? { instructions } : {}),
+    }),
+  fork(id: number, entryId?: string | number, title?: string) {
+    return coreRpc.call('conversations.fork', {
+      conversationId: id,
+      ...(title !== undefined && title.trim() !== '' ? { title } : {}),
+      ...(entryId !== undefined ? { entryId: parsePositiveSafeIntParam('entryId', entryId) } : {}),
+    })
+  },
+  withdraw: (id: number, submissionId: string | number) =>
+    coreRpc.call('conversations.withdraw', {
+      conversationId: id,
+      submissionId: parsePositiveSafeIntParam('submissionId', submissionId),
+    }),
+  promote: (id: number, submissionId: string | number) =>
+    coreRpc.call('conversations.promote', {
+      conversationId: id,
+      submissionId: parsePositiveSafeIntParam('submissionId', submissionId),
+    }),
+  listArtifacts: (id: number, opts?: { signal?: AbortSignal }) =>
+    coreRpc.call('conversations.artifacts_list', { conversationId: id }, opts),
+  async uploadArtifact(id: number, file: File): Promise<ArtifactMetadata> {
+    const res = await coreRpc.requestRaw('POST', `/api/conversations/${id}/artifacts`, {
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Artifact-Filename': encodeURIComponent(file.name || 'attachment.bin'),
+        ...(file.type ? { 'X-Artifact-Mime-Type': file.type } : {}),
+      },
+      body: await file.arrayBuffer(),
+    })
+    return (await res.json()) as ArtifactMetadata
+  },
+  async fetchWorkspaceFileBlob(
+    conversationId: number,
+    path: string,
+    inline = true,
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    const res = await coreRpc.requestRaw(
+      'GET',
+      `/api/conversations/${conversationId}/files/content?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
+      signal !== undefined ? { signal } : undefined,
+    )
+    return await res.blob()
+  },
+  async downloadWorkspaceFileToBrowser(conversationId: number, path: string, filename: string): Promise<void> {
+    triggerBlobDownload(await this.fetchWorkspaceFileBlob(conversationId, path, false), filename)
+  },
+}
 
 export const artifactsApi = {
   async fetchBlob(artifactId: string, inline = true, signal?: AbortSignal): Promise<Blob> {
-    const auth = captureAuthTokenSnapshot()
-    const res = await fetch(
+    const res = await coreRpc.requestRaw(
+      'GET',
       `/api/artifacts/${encodeURIComponent(artifactId)}/content${inline ? '?inline=1' : ''}`,
-      { headers: buildAuthHeaders(undefined, auth.token), signal },
+      signal !== undefined ? { signal } : undefined,
     )
-    notifyUnauthorizedResponse(res, undefined, auth)
-    if (!res.ok) {
-      throw await parseErrorResponse(res)
-    }
     return await res.blob()
   },
   async downloadToBrowser(artifactId: string, filename: string): Promise<void> {
-    const blob = await this.fetchBlob(artifactId, false)
-    triggerBlobDownload(blob, filename)
+    triggerBlobDownload(await this.fetchBlob(artifactId, false), filename)
   },
 }
 
 // ---------------------------------------------------------------------------
-// Nodes（跨平台计算节点）
+// Nodes & Asks
 // ---------------------------------------------------------------------------
 
 export const nodesApi = {
-  list: (opts?: { signal?: AbortSignal }) => apiRequest<NodeInfo[]>('GET', '/api/nodes', undefined, opts?.signal),
+  list: (opts?: { signal?: AbortSignal }) => coreRpc.call('nodes.list', undefined, opts),
   issueToken: (nodeId: string, hubUrl?: string) =>
-    apiRequest<NodeIssuedToken>(
-      'POST',
-      '/api/nodes/issue',
-      hubUrl !== undefined ? { nodeId, hubUrl } : { nodeId },
-    ),
-  remove: (nodeId: string) =>
-    apiRequest<{ ok: boolean }>('DELETE', `/api/nodes/${encodeURIComponent(nodeId)}`),
-  checkUpgrade: (nodeId: string, registryUrl?: string) => {
-    const qs = registryUrl ? `?registryUrl=${encodeURIComponent(registryUrl)}` : ''
-    return apiRequest<NodeUpgradeCheckResult>('GET', `/api/nodes/${encodeURIComponent(nodeId)}/upgrade/check${qs}`)
-  },
+    coreRpc.call('nodes.issue', hubUrl !== undefined ? { nodeId, hubUrl } : { nodeId }),
+  remove: (nodeId: string) => coreRpc.call('nodes.remove', { id: nodeId }),
+  checkUpgrade: (nodeId: string, registryUrl?: string) =>
+    coreRpc.call('nodes.upgrade_check', { id: nodeId, ...(registryUrl ? { registryUrl } : {}) }),
   retryAutoUpgrade: (nodeId: string) =>
-    apiRequest<{ ok: boolean; autoUpgrade: NodeAutoUpgradeStatus }>(
-      'POST',
-      `/api/nodes/${encodeURIComponent(nodeId)}/auto-upgrade/retry`,
+    coreRpc.call('nodes.auto_upgrade_retry', { id: nodeId }) as unknown as Promise<{
+      ok: boolean
+      autoUpgrade: NodeAutoUpgradeStatus
+    }>,
+  listDirs: (nodeId: string, opts?: { path?: string; includeFiles?: boolean; signal?: AbortSignal }) =>
+    coreRpc.call(
+      'nodes.dirs',
+      {
+        id: nodeId,
+        ...(opts?.path !== undefined && opts.path.trim() !== '' ? { path: opts.path.trim() } : {}),
+        ...(opts?.includeFiles === true ? { includeFiles: true } : {}),
+      },
+      opts?.signal ? { signal: opts.signal } : undefined,
     ),
-  listDirs: (nodeId: string, opts?: { path?: string; includeFiles?: boolean; signal?: AbortSignal }) => {
-    const params = new URLSearchParams()
-    if (opts?.path !== undefined && opts.path.trim() !== '') {
-      params.set('path', opts.path.trim())
-    }
-    if (opts?.includeFiles === true) {
-      params.set('includeFiles', 'true')
-    }
-    const qs = params.toString()
-    return apiRequest<NodeDirectoryListing>(
-      'GET',
-      `/api/nodes/${encodeURIComponent(nodeId)}/dirs${qs ? `?${qs}` : ''}`,
-      undefined,
-      opts?.signal,
-    )
-  },
 }
-
-// ---------------------------------------------------------------------------
-// Asks
-// ---------------------------------------------------------------------------
 
 export const asksApi = {
   answer: (askId: string, answers: AskAnswers, expectedStateSeq?: number) =>
-    apiRequest<{ ok: boolean }>('POST', `/api/asks/${encodeURIComponent(askId)}/answer`, {
+    coreRpc.call('asks.answer', {
+      id: askId,
       answers,
       ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
     }),
-  cancel: (askId: string) =>
-    apiRequest<{ ok: boolean }>('POST', `/api/asks/${encodeURIComponent(askId)}/cancel`),
+  cancel: (askId: string) => coreRpc.call('asks.cancel', { id: askId }),
 }
 
 // ---------------------------------------------------------------------------
 // Profiles / Providers / Credentials / Models / Skills
 // ---------------------------------------------------------------------------
 
-/**
- * Flattened model catalog view (id = 'provider/modelId'; thinking levels
- * inlined). Shape is owned by @helmx/protocol (HostModelEntry) — the host web
- * app consumes the shared contract instead of keeping a private duplicate.
- */
 export type ModelDescriptor = HostModelEntry
 
-/** GET /api/models 顶层全局默认链（HostModelsSlice 除 models 外的部分）。 */
 export interface ModelCatalogDefaults {
-  /** 全局默认模型（未配置省略）。 */
   defaultModel?: string
-  /** 全局默认思考档位（未配置省略）。 */
   defaultThinkingLevel?: string
-  /** 逐模型思考默认（'provider/modelId' -> level；未配置省略）。 */
   modelThinkingLevels?: Record<string, string>
-  /** 全局压缩模型（未配置省略）。 */
   defaultCompactionModel?: string
-  /** 全局压缩思考档位（未配置省略）。 */
   defaultCompactionThinkingLevel?: string
-  /** 当前已挂载的运行时模型档位（未配置省略）。 */
   modelTiers?: ModelTierCatalogEntry[]
 }
 
@@ -538,51 +381,37 @@ export interface ModelCatalogInfo extends ModelCatalogDefaults {
   models: ModelDescriptor[]
 }
 
-/** 解析 GET /api/models：新版 { models, thinkingLevels, defaultModel } 形状。 */
+const nonEmptyStr = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined)
+
 export function normalizeModelCatalogInfo(raw: unknown): ModelCatalogInfo {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw) || !('models' in raw) || !Array.isArray((raw as { models?: unknown }).models)) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray((raw as { models?: unknown }).models)) {
     throw new Error('Invalid model catalog format')
   }
-  const body = raw as {
-    models: unknown[]
-    thinkingLevels?: unknown
-    defaultModel?: unknown
-    defaultThinkingLevel?: unknown
-    modelThinkingLevels?: unknown
-    defaultCompactionModel?: unknown
-    defaultCompactionThinkingLevel?: unknown
-    modelTiers?: unknown
-  }
-  const modelThinkingLevelsRaw =
-    body.modelThinkingLevels && typeof body.modelThinkingLevels === 'object' && !Array.isArray(body.modelThinkingLevels)
-      ? (body.modelThinkingLevels as Record<string, unknown>)
-      : {}
+  const body = raw as Record<string, unknown> & { models: unknown[] }
   const modelThinkingLevels: Record<string, string> = {}
-  for (const [key, level] of Object.entries(modelThinkingLevelsRaw)) {
-    if (typeof level === 'string' && level !== '') modelThinkingLevels[key] = level
+  if (body.modelThinkingLevels && typeof body.modelThinkingLevels === 'object' && !Array.isArray(body.modelThinkingLevels)) {
+    for (const [key, level] of Object.entries(body.modelThinkingLevels as Record<string, unknown>)) {
+      if (typeof level === 'string' && level !== '') modelThinkingLevels[key] = level
+    }
   }
-  const levelsRaw = body.thinkingLevels && typeof body.thinkingLevels === 'object' && !Array.isArray(body.thinkingLevels)
-    ? body.thinkingLevels as Record<string, unknown>
-    : {}
-  const models = body.models.map((item: unknown): ModelDescriptor => {
+  const levelsRaw =
+    body.thinkingLevels && typeof body.thinkingLevels === 'object' && !Array.isArray(body.thinkingLevels)
+      ? (body.thinkingLevels as Record<string, unknown>)
+      : {}
+  const models = body.models.map((item): ModelDescriptor => {
     if (item === null || typeof item !== 'object') throw new Error('Invalid model catalog entry format')
     const entry = item as Partial<ModelCatalogEntry>
-    if (
-      typeof entry.provider !== 'string' ||
-      typeof entry.modelId !== 'string' ||
-      typeof entry.available !== 'boolean'
-    ) {
+    if (typeof entry.provider !== 'string' || typeof entry.modelId !== 'string' || typeof entry.available !== 'boolean') {
       throw new Error('Invalid model catalog entry format')
     }
-    const id = `${entry.provider}/${entry.modelId}`
-    const levels = levelsRaw[id]
-    // 窗口边界校验：出现即必须是有限正数（真实已知 tokens）；非法显式拒绝，未知省略。
     if (
       entry.contextWindow !== undefined &&
       (typeof entry.contextWindow !== 'number' || !Number.isFinite(entry.contextWindow) || entry.contextWindow <= 0)
     ) {
       throw new Error('Invalid model catalog entry format')
     }
+    const id = `${entry.provider}/${entry.modelId}`
+    const levels = levelsRaw[id]
     return {
       id,
       provider: entry.provider,
@@ -590,7 +419,10 @@ export function normalizeModelCatalogInfo(raw: unknown): ModelCatalogInfo {
       available: entry.available,
       ...(entry.disabled === true ? { disabled: true } : {}),
       ...(entry.contextWindow !== undefined ? { contextWindow: entry.contextWindow } : {}),
-      thinkingLevels: Array.isArray(levels) && levels.every((level) => typeof level === 'string') && levels.length > 0 ? levels as string[] : ['off'],
+      thinkingLevels:
+        Array.isArray(levels) && levels.every((l) => typeof l === 'string') && levels.length > 0
+          ? (levels as string[])
+          : ['off'],
     }
   })
   const modelTiers: ModelTierCatalogEntry[] = []
@@ -598,74 +430,60 @@ export function normalizeModelCatalogInfo(raw: unknown): ModelCatalogInfo {
     for (const item of body.modelTiers) {
       if (item === null || typeof item !== 'object') throw new Error('Invalid model tier entry format')
       const entry = item as Partial<ModelTierCatalogEntry>
-      if (
-        typeof entry.id !== 'string' ||
-        entry.id === '' ||
-        typeof entry.model !== 'string' ||
-        entry.model === '' ||
-        typeof entry.available !== 'boolean'
-      ) {
+      if (!nonEmptyStr(entry.id) || !nonEmptyStr(entry.model) || typeof entry.available !== 'boolean') {
         throw new Error('Invalid model tier entry format')
       }
       modelTiers.push({
-        id: entry.id,
-        model: entry.model,
+        id: entry.id!,
+        model: entry.model!,
         available: entry.available,
         ...(entry.disabled === true ? { disabled: true } : {}),
-        ...(typeof entry.thinkingLevel === 'string' && entry.thinkingLevel !== ''
-          ? { thinkingLevel: entry.thinkingLevel }
-          : {}),
-        ...(typeof entry.description === 'string' && entry.description !== ''
-          ? { description: entry.description }
-          : {}),
+        ...(nonEmptyStr(entry.thinkingLevel) ? { thinkingLevel: entry.thinkingLevel } : {}),
+        ...(nonEmptyStr(entry.description) ? { description: entry.description } : {}),
         ...(Array.isArray(entry.thinkingLevels) && entry.thinkingLevels.every((l) => typeof l === 'string')
           ? { thinkingLevels: entry.thinkingLevels }
           : {}),
       })
     }
   }
+  const defaultModel = nonEmptyStr(body.defaultModel)
+  const defaultThinkingLevel = nonEmptyStr(body.defaultThinkingLevel)
+  const defaultCompactionModel = nonEmptyStr(body.defaultCompactionModel)
+  const defaultCompactionThinkingLevel = nonEmptyStr(body.defaultCompactionThinkingLevel)
   return {
     models,
-    ...(typeof body.defaultModel === 'string' && body.defaultModel !== '' ? { defaultModel: body.defaultModel } : {}),
-    ...(typeof body.defaultThinkingLevel === 'string' && body.defaultThinkingLevel !== '' ? { defaultThinkingLevel: body.defaultThinkingLevel } : {}),
+    ...(defaultModel !== undefined ? { defaultModel } : {}),
+    ...(defaultThinkingLevel !== undefined ? { defaultThinkingLevel } : {}),
     ...(Object.keys(modelThinkingLevels).length > 0 ? { modelThinkingLevels } : {}),
-    ...(typeof body.defaultCompactionModel === 'string' && body.defaultCompactionModel !== '' ? { defaultCompactionModel: body.defaultCompactionModel } : {}),
-    ...(typeof body.defaultCompactionThinkingLevel === 'string' && body.defaultCompactionThinkingLevel !== ''
-      ? { defaultCompactionThinkingLevel: body.defaultCompactionThinkingLevel }
-      : {}),
+    ...(defaultCompactionModel !== undefined ? { defaultCompactionModel } : {}),
+    ...(defaultCompactionThinkingLevel !== undefined ? { defaultCompactionThinkingLevel } : {}),
     ...(modelTiers.length > 0 ? { modelTiers } : {}),
   }
 }
 
 export const assetsApi = {
-  listProfiles: (opts?: { signal?: AbortSignal }) => apiRequest<Profile[]>('GET', '/api/profiles', undefined, opts?.signal),
-  getProfile: (id: string, opts?: { signal?: AbortSignal }) =>
-    apiRequest<Profile>('GET', `/api/profiles/${encodeURIComponent(id)}`, undefined, opts?.signal),
-  createProfile: (profile: Profile) => apiRequest<Profile>('POST', '/api/profiles', profile),
+  listProfiles: (opts?: { signal?: AbortSignal }) => coreRpc.call('profiles.list', undefined, opts),
+  getProfile: (id: string, opts?: { signal?: AbortSignal }) => coreRpc.call('profiles.get', { id }, opts),
+  createProfile: (profile: Profile) =>
+    coreRpc.call('profiles.create', profile as CoreRpcInput<'profiles.create'>),
   updateProfile: (id: string, profile: Omit<Profile, 'id'> & { id?: string }) =>
-    apiRequest<Profile>('PUT', `/api/profiles/${encodeURIComponent(id)}`, profile),
-  deleteProfile: (id: string) =>
-    apiRequest<{ ok: boolean }>('DELETE', `/api/profiles/${encodeURIComponent(id)}`),
+    coreRpc.call('profiles.update', { profileId: id, ...profile } as CoreRpcInput<'profiles.update'>),
+  deleteProfile: (id: string) => coreRpc.call('profiles.delete', { id }),
 
-  listTemplates: (opts?: { signal?: AbortSignal }) =>
-    apiRequest<PromptTemplate[]>('GET', '/api/templates', undefined, opts?.signal),
+  listTemplates: (opts?: { signal?: AbortSignal }) => coreRpc.call('templates.list', undefined, opts),
   saveTemplate: (id: string, template: Omit<PromptTemplate, 'id'> & { id?: string }) =>
-    apiRequest<PromptTemplate>('PUT', `/api/templates/${encodeURIComponent(id)}`, template),
-  deleteTemplate: (id: string) =>
-    apiRequest<{ ok: boolean }>('DELETE', `/api/templates/${encodeURIComponent(id)}`),
+    coreRpc.call('templates.save', { ...template, id } as CoreRpcInput<'templates.save'>),
+  deleteTemplate: (id: string) => coreRpc.call('templates.delete', { id }),
 
-  listProviders: (opts?: { signal?: AbortSignal }) => apiRequest<ProviderConfig[]>('GET', '/api/providers', undefined, opts?.signal),
-  saveProviders: (providers: ProviderConfig[]) =>
-    apiRequest<ProviderConfig[]>('PUT', '/api/providers', { providers }),
+  listProviders: (opts?: { signal?: AbortSignal }) => coreRpc.call('providers.list', undefined, opts),
+  saveProviders: (providers: ProviderConfig[]) => coreRpc.call('providers.set', { providers }),
 
-  listCredentials: (opts?: { signal?: AbortSignal }) => apiRequest<CredentialSummary[]>('GET', '/api/credentials', undefined, opts?.signal),
-  setCredential: (id: string, value: string) =>
-    apiRequest<{ ok: boolean }>('PUT', `/api/credentials/${encodeURIComponent(id)}`, { value }),
-  deleteCredential: (id: string) =>
-    apiRequest<{ ok: boolean }>('DELETE', `/api/credentials/${encodeURIComponent(id)}`),
+  listCredentials: (opts?: { signal?: AbortSignal }) => coreRpc.call('credentials.list', undefined, opts),
+  setCredential: (id: string, value: string) => coreRpc.call('credentials.set', { id, value }),
+  deleteCredential: (id: string) => coreRpc.call('credentials.delete', { id }),
 
   listModels: async (opts?: { signal?: AbortSignal }) =>
-    normalizeModelCatalogInfo(await apiRequest<unknown>('GET', '/api/models', undefined, opts?.signal)),
+    normalizeModelCatalogInfo(await coreRpc.call('models.list', undefined, opts)),
   setDefaultModel: (
     model?: string,
     thinkingLevel?: string,
@@ -674,140 +492,97 @@ export const assetsApi = {
     modelThinking?: { model: string; level: string },
     modelThinkingLevels?: Record<string, string>,
   ) =>
-    apiRequest<{
-      ok: boolean
-      defaultModel: string
-      defaultThinkingLevel: string
-      modelThinkingLevels: Record<string, string>
-      defaultCompactionModel?: string
-      defaultCompactionThinkingLevel?: string
-    }>('PUT', '/api/models/default', {
+    coreRpc.call('models.default', {
       ...(model !== undefined ? { model } : {}),
       ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
       ...(compactionModel !== undefined ? { compactionModel } : {}),
       ...(compactionThinkingLevel !== undefined ? { compactionThinkingLevel } : {}),
       ...(modelThinking !== undefined ? { modelThinking: modelThinking.model, modelThinkingLevel: modelThinking.level } : {}),
       ...(modelThinkingLevels !== undefined ? { modelThinkingLevels } : {}),
-    }),
-  listModelProviders: (opts?: { signal?: AbortSignal }) =>
-    apiRequest<ModelProviderSummary[]>('GET', '/api/models/providers', undefined, opts?.signal),
+    }) as Promise<{
+      ok: boolean
+      defaultModel: string
+      defaultThinkingLevel: string
+      modelThinkingLevels: Record<string, string>
+      defaultCompactionModel?: string
+      defaultCompactionThinkingLevel?: string
+    }>,
+  listModelProviders: (opts?: { signal?: AbortSignal }) => coreRpc.call('models.providers', undefined, opts),
   refreshModels: (providers?: string[], opts?: { force?: boolean }) =>
-    apiRequest<ModelProvidersRefreshResult>('POST', '/api/models/refresh', {
+    coreRpc.call('models.refresh', {
       ...(providers && providers.length > 0 ? { providers } : {}),
       ...(opts?.force !== undefined ? { force: opts.force } : {}),
     }),
   setModelFilter: async (body: SetModelFilterBody): Promise<{ ok: boolean; catalog: ModelCatalogInfo }> => {
-    const res = await apiRequest<{ ok: boolean; catalog: unknown }>('PUT', '/api/models/filter', body)
+    const res = (await coreRpc.call('models.filter', body)) as { ok: boolean; catalog: unknown }
     if (res === null || typeof res !== 'object' || Array.isArray(res) || typeof res.ok !== 'boolean') {
       throw new Error('Invalid model filter response')
     }
     return { ok: res.ok, catalog: normalizeModelCatalogInfo(res.catalog) }
   },
 
-  listSkills: (opts?: { signal?: AbortSignal }) => apiRequest<SkillSummary[]>('GET', '/api/skills', undefined, opts?.signal),
-  /** Companion skill kit status (`GET /api/skills/kits`); served by the `builtin:skill-kits` plugin, 409 `plugin_disabled` while it is disabled. */
-  listSkillKits: (scope?: { nodeId?: string; cwd?: string }, opts?: { signal?: AbortSignal }) => {
-    const params = new URLSearchParams()
-    if (scope?.nodeId !== undefined && scope.nodeId !== '') params.set('nodeId', scope.nodeId)
-    if (scope?.cwd !== undefined && scope.cwd !== '') params.set('cwd', scope.cwd)
-    const qs = params.toString()
-    return apiRequest<unknown>('GET', `/api/skills/kits${qs ? `?${qs}` : ''}`, undefined, opts?.signal)
-  },
-  getScopedSkillCatalog: (scope: { nodeId: string; cwd?: string }, opts?: { signal?: AbortSignal }) => {
-    const params = new URLSearchParams({ nodeId: scope.nodeId })
-    if (scope.cwd !== undefined && scope.cwd !== '') params.set('cwd', scope.cwd)
-    return apiRequest<ScopedSkillCatalog>('GET', `/api/skills/scoped/catalog?${params.toString()}`, undefined, opts?.signal)
-  },
-  readSkill: (id: string, path?: string, opts?: { nodeId?: string; cwd?: string; signal?: AbortSignal }) => {
-    const params = new URLSearchParams()
-    if (path !== undefined && path !== '') params.set('path', path)
-    if (opts?.nodeId !== undefined && opts.nodeId !== '') params.set('nodeId', opts.nodeId)
-    if (opts?.cwd !== undefined && opts.cwd !== '') params.set('cwd', opts.cwd)
-    const qs = params.toString()
-    return apiRequest<{ text: string }>('GET', `/api/skills/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`, undefined, opts?.signal)
-  },
+  listSkills: (opts?: { signal?: AbortSignal }) => coreRpc.call('skills.list', undefined, opts),
+  listSkillKits: (scope?: { nodeId?: string; cwd?: string }, opts?: { signal?: AbortSignal }) =>
+    coreRpc.call(
+      'skills.kits_status',
+      {
+        ...(nonEmptyStr(scope?.nodeId) ? { nodeId: scope!.nodeId } : {}),
+        ...(nonEmptyStr(scope?.cwd) ? { cwd: scope!.cwd } : {}),
+      },
+      opts,
+    ) as Promise<unknown>,
+  getScopedSkillCatalog: (scope: { nodeId: string; cwd?: string }, opts?: { signal?: AbortSignal }) =>
+    coreRpc.call(
+      'skills.catalog',
+      { nodeId: scope.nodeId, ...(nonEmptyStr(scope.cwd) ? { cwd: scope.cwd } : {}) },
+      opts,
+    ),
+  readSkill: (id: string, path?: string, opts?: { nodeId?: string; cwd?: string; signal?: AbortSignal }) =>
+    coreRpc.call(
+      'skills.read',
+      {
+        id,
+        ...(nonEmptyStr(path) ? { path } : {}),
+        ...(nonEmptyStr(opts?.nodeId) ? { nodeId: opts!.nodeId } : {}),
+        ...(nonEmptyStr(opts?.cwd) ? { cwd: opts!.cwd } : {}),
+      },
+      opts?.signal ? { signal: opts.signal } : undefined,
+    ),
 }
 
 // ---------------------------------------------------------------------------
-// Plugins / Actions / Public Docs
+// Plugins / Actions / Public Docs / Omnibox
 // ---------------------------------------------------------------------------
 
 export interface PluginConfigResponse {
   values: Record<string, unknown>
   schema: Record<string, PluginConfigFieldSchema>
-  /** 各字段当前生效来源（configured | default | unset）；现役内核对 schema 的每个字段都给出，仅缺少该端口的宿主才省略。 */
   sources?: Record<string, PluginConfigFieldSource>
 }
 
 export const pluginsApi = {
-  list: (opts?: { signal?: AbortSignal }) => apiRequest<PluginSummary[]>('GET', '/api/plugins', undefined, opts?.signal),
-  enable: (id: string) =>
-    apiRequest<PluginSummary[]>('POST', `/api/plugins/${encodeURIComponent(id)}/enable`),
-  /** 停用插件；force: true 用于在知情前提下越过 409 plugin_in_use 占用拦截。 */
+  list: (opts?: { signal?: AbortSignal }) => coreRpc.call('plugins.list', undefined, opts),
+  enable: (id: string) => coreRpc.call('plugins.enable', { id }),
   disable: (id: string, opts?: { force?: boolean }) =>
-    apiRequest<PluginSummary[]>(
-      'POST',
-      `/api/plugins/${encodeURIComponent(id)}/disable`,
-      opts?.force === true ? { force: true } : undefined,
-    ),
+    coreRpc.call('plugins.disable', { id, ...(opts?.force === true ? { force: true } : {}) }),
   getConfig: (id: string, opts?: { signal?: AbortSignal }) =>
-    apiRequest<PluginConfigResponse>('GET', `/api/plugins/${encodeURIComponent(id)}/config`, undefined, opts?.signal),
+    coreRpc.call('plugins.config_get', { id }, opts) as Promise<PluginConfigResponse>,
   setConfig: (id: string, values: Record<string, unknown>) =>
-    apiRequest<{ ok: boolean }>('PUT', `/api/plugins/${encodeURIComponent(id)}/config`, { values }),
-  /** 安装外部插件包（POST /api/plugins/install）。 */
+    coreRpc.call('plugins.config_set', { id, values: values as CoreRpcInput<'plugins.config_set'>['values'] }),
   install: (source: string, enable?: boolean) =>
-    apiRequest<PluginInstallResult>('POST', '/api/plugins/install', {
-      source,
-      ...(enable ? { enable: true } : {}),
-    }),
-  /** 更新已安装的外部插件包（POST /api/plugins/:id/update；可选 source 换源升级）。 */
+    coreRpc.call('plugins.install', { source, ...(enable ? { enable: true } : {}) }),
   update: (id: string, opts?: { source?: string }) =>
-    apiRequest<PluginUpdateResult>(
-      'POST',
-      `/api/plugins/${encodeURIComponent(id)}/update`,
-      opts?.source !== undefined ? { source: opts.source } : undefined,
-    ),
-  /** 移除已安装的外部插件包（POST /api/plugins/:id/remove）。 */
-  remove: (id: string) =>
-    apiRequest<PluginRemoveResult>('POST', `/api/plugins/${encodeURIComponent(id)}/remove`),
+    coreRpc.call('plugins.update', { id, ...(opts?.source !== undefined ? { source: opts.source } : {}) }),
+  remove: (id: string) => coreRpc.call('plugins.remove', { id }),
   getPublicDoc: (pluginId: string, name: string, opts?: { signal?: AbortSignal }) =>
-    apiRequest<PublicPluginDoc>(
-      'GET',
-      `/api/plugins/${encodeURIComponent(pluginId)}/docs/${encodeURIComponent(name)}`,
-      undefined,
-      opts?.signal,
-    ),
-  /** 会话级文档一次性读取（扩展同一路径 ?conversationId=；订阅式更新用 usePluginSessionDoc）。 */
-  getPublicSessionDoc: (
-    pluginId: string,
-    name: string,
-    conversationId: number,
-    opts?: { signal?: AbortSignal },
-  ) =>
-    apiRequest<PublicPluginSessionDoc>(
-      'GET',
-      `/api/plugins/${encodeURIComponent(pluginId)}/docs/${encodeURIComponent(name)}?conversationId=${conversationId}`,
-      undefined,
-      opts?.signal,
-    ),
+    coreRpc.call('plugins.doc', { pluginId, name }, opts) as Promise<PublicPluginDoc>,
+  getPublicSessionDoc: (pluginId: string, name: string, conversationId: number, opts?: { signal?: AbortSignal }) =>
+    coreRpc.call('plugins.doc', { pluginId, name, conversationId }, opts) as Promise<PublicPluginSessionDoc>,
   listActions: (opts?: { signal?: AbortSignal }) =>
-    apiRequest<ActionManifest[]>('GET', '/api/actions', undefined, opts?.signal),
-  configCatalog: (opts?: { signal?: AbortSignal }) =>
-    apiRequest<PluginConfigCatalogEntry[]>('GET', '/api/plugins/config-catalog', undefined, opts?.signal),
-  invokeAction: <T = unknown>(
-    pluginId: string,
-    actionId: string,
-    input: unknown,
-    conversationId?: number,
-  ) =>
-    apiRequest<T>(
-      'POST',
-      `/api/actions/${encodeURIComponent(pluginId)}/${encodeURIComponent(actionId)}`,
-      {
-        input: input ?? {},
-        ...(conversationId !== undefined ? { conversationId } : {}),
-      },
-    ),
+    coreRpc.request<ActionManifest[]>('GET', '/api/actions', undefined, opts),
+  configCatalog: (opts?: { signal?: AbortSignal }) => coreRpc.call('plugins.config_catalog', undefined, opts),
+  invokeAction: <T = unknown>(pluginId: string, actionId: string, input: unknown, conversationId?: number) =>
+    coreRpc.invokeAction<T>(pluginId, actionId, input, conversationId),
 }
 
 export interface OmniboxSearchOptions {
@@ -831,102 +606,62 @@ export interface OmniboxSuggestOptions {
   signal?: AbortSignal
 }
 
-function appendOmniboxSurfaceQueryParams(
-  params: string[],
+function flattenOmniboxSurface(
   surface: OmniboxSurfaceKind | OmniboxSurfaceContext | undefined,
-  overrides?: {
-    pluginId?: string
-    screenId?: string
-    profileId?: string
-    entityId?: string
-    surfaceParams?: Record<string, string> | string
-  },
-): void {
-  const surfaceObj = typeof surface === 'object' ? surface : undefined
-  const surfaceKind = typeof surface === 'string' ? surface : surfaceObj?.kind
-  const pluginId = overrides?.pluginId ?? surfaceObj?.pluginId
-  const screenId = overrides?.screenId ?? surfaceObj?.screenId
-  const profileId = overrides?.profileId ?? surfaceObj?.profileId
-  const entityId = overrides?.entityId ?? surfaceObj?.entityId
-  const rawSurfaceParams = overrides?.surfaceParams ?? surfaceObj?.params
-
-  if (surfaceKind !== undefined) {
-    params.push(`surface=${encodeURIComponent(surfaceKind)}`)
-  }
-  if (pluginId !== undefined && pluginId !== '') {
-    params.push(`pluginId=${encodeURIComponent(pluginId)}`)
-  }
-  if (screenId !== undefined && screenId !== '') {
-    params.push(`screenId=${encodeURIComponent(screenId)}`)
-  }
-  if (profileId !== undefined && profileId !== '') {
-    params.push(`profileId=${encodeURIComponent(profileId)}`)
-  }
-  if (entityId !== undefined && entityId !== '') {
-    params.push(`entityId=${encodeURIComponent(entityId)}`)
-  }
-  if (rawSurfaceParams !== undefined) {
-    const serialized =
-      typeof rawSurfaceParams === 'string'
-        ? rawSurfaceParams.trim()
-        : Object.keys(rawSurfaceParams).length > 0
-          ? JSON.stringify(rawSurfaceParams)
-          : ''
-    if (serialized !== '') {
-      params.push(`surfaceParams=${encodeURIComponent(serialized)}`)
-    }
+  overrides?: Pick<OmniboxSearchOptions, 'pluginId' | 'screenId' | 'profileId' | 'entityId' | 'surfaceParams'>,
+) {
+  const obj = typeof surface === 'object' ? surface : undefined
+  const surfaceKind = typeof surface === 'string' ? surface : obj?.kind
+  const pluginId = nonEmptyStr(overrides?.pluginId ?? obj?.pluginId)
+  const screenId = nonEmptyStr(overrides?.screenId ?? obj?.screenId)
+  const profileId = nonEmptyStr(overrides?.profileId ?? obj?.profileId)
+  const entityId = nonEmptyStr(overrides?.entityId ?? obj?.entityId)
+  const rawParams = overrides?.surfaceParams ?? obj?.params
+  const serializedParams =
+    typeof rawParams === 'string'
+      ? rawParams.trim()
+      : rawParams !== undefined && Object.keys(rawParams).length > 0
+        ? JSON.stringify(rawParams)
+        : ''
+  return {
+    ...(surfaceKind !== undefined ? { surface: surfaceKind } : {}),
+    ...(pluginId !== undefined ? { pluginId } : {}),
+    ...(screenId !== undefined ? { screenId } : {}),
+    ...(profileId !== undefined ? { profileId } : {}),
+    ...(entityId !== undefined ? { entityId } : {}),
+    ...(serializedParams !== '' ? { surfaceParams: serializedParams } : {}),
   }
 }
 
 export const omniboxApi = {
   search: (q: string, opts?: OmniboxSearchOptions) => {
-    const params: string[] = [`q=${encodeURIComponent(q)}`]
-    if (opts?.limit !== undefined) {
-      params.push(`limit=${encodeURIComponent(String(opts.limit))}`)
-    }
-    if (opts?.locale !== undefined) {
-      params.push(`locale=${encodeURIComponent(opts.locale)}`)
-    }
     const conversationId =
       opts?.conversationId ?? (typeof opts?.surface === 'object' ? opts.surface.conversationId : undefined)
-    if (conversationId !== undefined) {
-      params.push(`conversationId=${encodeURIComponent(String(conversationId))}`)
-    }
-    appendOmniboxSurfaceQueryParams(params, opts?.surface, {
-      ...(opts?.pluginId !== undefined ? { pluginId: opts.pluginId } : {}),
-      ...(opts?.screenId !== undefined ? { screenId: opts.screenId } : {}),
-      ...(opts?.profileId !== undefined ? { profileId: opts.profileId } : {}),
-      ...(opts?.entityId !== undefined ? { entityId: opts.entityId } : {}),
-      ...(opts?.surfaceParams !== undefined ? { surfaceParams: opts.surfaceParams } : {}),
-    })
-    if (opts?.contextOnly === true) {
-      params.push('contextOnly=true')
-    }
-    return apiRequest<OmniboxSearchResponse>(
-      'GET',
-      `/api/omnibox/search?${params.join('&')}`,
-      undefined,
-      opts?.signal,
+    return coreRpc.call(
+      'omnibox.search',
+      {
+        q,
+        ...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
+        ...(opts?.locale !== undefined ? { locale: opts.locale } : {}),
+        ...(conversationId !== undefined ? { conversationId } : {}),
+        ...flattenOmniboxSurface(opts?.surface, opts),
+        ...(opts?.contextOnly === true ? { contextOnly: true } : {}),
+      },
+      opts?.signal ? { signal: opts.signal } : undefined,
     )
   },
   suggest: (surface: OmniboxSurfaceContext, opts?: OmniboxSuggestOptions) => {
-    const params: string[] = []
-    appendOmniboxSurfaceQueryParams(params, surface)
-    if (opts?.limit !== undefined) {
-      params.push(`limit=${encodeURIComponent(String(opts.limit))}`)
-    }
-    if (opts?.locale !== undefined) {
-      params.push(`locale=${encodeURIComponent(opts.locale)}`)
-    }
     const conversationId = opts?.conversationId ?? surface.conversationId
-    if (conversationId !== undefined) {
-      params.push(`conversationId=${encodeURIComponent(String(conversationId))}`)
-    }
-    return apiRequest<OmniboxSuggestResponse>(
-      'GET',
-      `/api/omnibox/suggest?${params.join('&')}`,
-      undefined,
-      opts?.signal,
+    return coreRpc.call(
+      'omnibox.suggest',
+      {
+        ...flattenOmniboxSurface(surface),
+        surface: surface.kind,
+        ...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
+        ...(opts?.locale !== undefined ? { locale: opts.locale } : {}),
+        ...(conversationId !== undefined ? { conversationId } : {}),
+      },
+      opts?.signal ? { signal: opts.signal } : undefined,
     )
   },
 }

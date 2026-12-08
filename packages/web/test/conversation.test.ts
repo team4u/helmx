@@ -809,9 +809,9 @@ test('fork 将字符串 entryId 转换为正整数请求体，不再发送数字
   await conversationsApi.fork(7, 5, '  ')
   assert.deepEqual(captured[2]!.body, { entryId: 5 })
 
-  // 省略 entryId 时发送空对象或仅带 title，由服务端取最新安全锚点
+  // 省略 entryId 时不传请求体（bodyMode: 'optional'）或仅带 title，由服务端取最新安全锚点
   await conversationsApi.fork(7)
-  assert.deepEqual(captured[3]!.body, {})
+  assert.equal(captured[3]!.body, undefined)
   await conversationsApi.fork(7, undefined, '无锚点分叉')
   assert.deepEqual(captured[4]!.body, { title: '无锚点分叉' })
 })
@@ -986,17 +986,17 @@ test('Web API 契约平权：conversationsApi.list(ownedBy/all/parent) / assetsA
 
   // conversationsApi.list: 透传 ownedBy / topLevelOnly / all / parent 与既有过滤项
   await conversationsApi.list({ profileId: 'assistant', status: 'working', ownedBy: 'helmx', all: true })
-  assert.equal(captured[0]!.path, '/api/conversations?profileId=assistant&status=working&ownedBy=helmx&all=1')
+  assert.equal(captured[0]!.path, '/api/conversations?profileId=assistant&status=working&ownedBy=helmx&all=true')
   await conversationsApi.list({ parent: 7, tag: 'review', ownedBy: 'human' })
   assert.equal(captured[1]!.path, '/api/conversations?tag=review&ownedBy=human&parent=7')
   await conversationsApi.list({ all: false })
-  assert.equal(captured[2]!.path, '/api/conversations?all=0')
+  assert.equal(captured[2]!.path, '/api/conversations?all=false')
   await conversationsApi.list()
   assert.equal(captured[3]!.path, '/api/conversations')
   await conversationsApi.list({ topLevelOnly: true })
-  assert.equal(captured[4]!.path, '/api/conversations?topLevelOnly=1')
+  assert.equal(captured[4]!.path, '/api/conversations?topLevelOnly=true')
   await conversationsApi.list({ topLevelOnly: false })
-  assert.equal(captured[5]!.path, '/api/conversations?topLevelOnly=0')
+  assert.equal(captured[5]!.path, '/api/conversations?topLevelOnly=false')
 
   // submitInput 透传 whenPendingAsk
   await conversationsApi.submitInput(7, { text: '询问策略', whenPendingAsk: 'reject' })
@@ -1006,7 +1006,7 @@ test('Web API 契约平权：conversationsApi.list(ownedBy/all/parent) / assetsA
   // assetsApi.refreshModels: 兼容无参/providers 数组，新增 opts.force
   await assetsApi.refreshModels()
   assert.equal(captured[7]!.path, '/api/models/refresh')
-  assert.deepEqual(captured[7]!.body, {})
+  assert.equal(captured[7]!.body, undefined)
   await assetsApi.refreshModels(['magpie'])
   assert.deepEqual(captured[8]!.body, { providers: ['magpie'] })
   await assetsApi.refreshModels(undefined, { force: true })

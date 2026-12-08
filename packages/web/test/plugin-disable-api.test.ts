@@ -1,7 +1,7 @@
 /**
  * 插件治理 API 客户端契约测试：
  * 1. pluginsApi.disable 默认不传 body（兼容既有 POST 无请求体语义）；
- * 2. opts.force === true 时向 /disable 传入 { force: true } 请求体；
+ * 2. opts.force === true 时经 CORE_HTTP_ROUTES queryParams 携带 ?force=true；
  * 3. PluginConfigResponse 类型通道（sources 可选透传，运行时仅校验请求路径）。
  */
 import './helpers/register-happy-dom.js'
@@ -51,14 +51,14 @@ test('pluginsApi.disable：未传 opts 时不携带请求体', async () => {
   }
 })
 
-test('pluginsApi.disable：force === true 时携带 { force: true } 请求体', async () => {
+test('pluginsApi.disable：force === true 时经 CORE_HTTP_ROUTES queryParams 携带 ?force=true', async () => {
   const { requests, restore } = installFetchCapture()
   try {
     await pluginsApi.disable('builtin:herdr', { force: true })
     assert.equal(requests.length, 1)
-    assert.equal(requests[0]?.path, '/api/plugins/builtin%3Aherdr/disable')
+    assert.equal(requests[0]?.path, '/api/plugins/builtin%3Aherdr/disable?force=true')
     assert.equal(requests[0]?.method, 'POST')
-    assert.equal(requests[0]?.body, JSON.stringify({ force: true }))
+    assert.equal(requests[0]?.body, undefined)
   } finally {
     restore()
   }
