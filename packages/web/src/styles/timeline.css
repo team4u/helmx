@@ -146,6 +146,10 @@
 .msg-human-skill-chip:focus-visible,
 .msg-human-file-chip:focus-visible { outline: none; border-color: var(--border-focus); background: var(--bg-hover); color: var(--fg); }
 .msg-human-file-chip-static { cursor: default; }
+/* 正文原位的技能胶囊按基线对齐：inline-flex 的基线取自首个子项（图标）的底边，落在正文基线上后
+   胶囊中心 = (22 - 11) / 2 = 5.5px，恰是 15px 正文的视觉中心；基类的 middle 以 x-height 为锚，
+   会把胶囊压低约 2.4px 并撑高首行。相邻胶囊间距 6px（Markdown 已删掉胶囊间的空白文本） */
+.msg-human-skill-chip-inline { vertical-align: baseline; }
 .msg-human-skill-chip-inline + .msg-human-skill-chip-inline { margin-left: 6px; }
 @media (hover: hover) {
   .msg-human-skill-chip:hover,
