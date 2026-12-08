@@ -48,6 +48,16 @@
   --z-error-overlay: 105;
   --z-dialog-top: 120;
   --z-toast: 9000;
+
+  /* 6px 状态指示灯统一色与同色半透明光晕（深浅主题共用暗色这套清亮色阶，与文字语义色解耦） */
+  --status-accent: #6cb2ff;
+  --status-accent-halo: color-mix(in srgb, var(--status-accent) 30%, transparent);
+  --status-ok: #44e994;
+  --status-ok-halo: color-mix(in srgb, var(--status-ok) 30%, transparent);
+  --status-warn: #f2b544;
+  --status-warn-halo: color-mix(in srgb, var(--status-warn) 30%, transparent);
+  --status-err: #f28b82;
+  --status-err-halo: color-mix(in srgb, var(--status-err) 30%, transparent);
 }
 
 :root,
@@ -148,16 +158,6 @@
   --err: #c53030;
   --err-bg: #fbe9e9;
   --err-border: rgba(197, 48, 48, 0.24);
-
-  /* 6px 状态指示灯专用色与同色半透明光晕：与白底文字语义色解耦，避免小圆点发暗难分 */
-  --status-accent: #2f81f7;
-  --status-accent-halo: color-mix(in srgb, var(--status-accent) 20%, transparent);
-  --status-ok: #14b04f;
-  --status-ok-halo: color-mix(in srgb, var(--status-ok) 20%, transparent);
-  --status-warn: #d97706;
-  --status-warn-halo: color-mix(in srgb, var(--status-warn) 20%, transparent);
-  --status-err: #e53935;
-  --status-err-halo: color-mix(in srgb, var(--status-err) 20%, transparent);
 
   /* 阴影层次 */
   --shadow-sm: 0 1px 1px rgba(0, 0, 0, 0.04);
@@ -277,16 +277,6 @@
   --err: #f28b82;
   --err-bg: #45272a;
   --err-border: rgba(242, 139, 130, 0.3);
-
-  /* 6px 状态指示灯专用色与同色半透明光晕：蓝灯比文本强调蓝更纯，低亮度屏幕仍易与绿灯分辨 */
-  --status-accent: #6cb2ff;
-  --status-accent-halo: color-mix(in srgb, var(--status-accent) 30%, transparent);
-  --status-ok: var(--ok);
-  --status-ok-halo: color-mix(in srgb, var(--status-ok) 30%, transparent);
-  --status-warn: var(--warn);
-  --status-warn-halo: color-mix(in srgb, var(--status-warn) 30%, transparent);
-  --status-err: var(--err);
-  --status-err-halo: color-mix(in srgb, var(--status-err) 30%, transparent);
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
   --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.4), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
