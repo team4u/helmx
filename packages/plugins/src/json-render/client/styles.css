@@ -5,6 +5,7 @@
 /* DSL Markdown and table cells allow free text selection (exemption from chat-stream user-select: none). */
 .jr-markdown {
   user-select: text;
+  cursor: var(--cursor-text, text);
 }
 
 .helmx-table.jr-table-selectable td {

@@ -172,6 +172,10 @@
   --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, "Cascadia Mono", monospace;
   --font: var(--font-sans);
   --code: var(--font-mono);
+
+  /* 文本 I 形鼠标指针：系统指针颜色跟随 OS 深浅色（Windows 深色模式下为白色），页面无法改色，
+     故随主题内置 SVG 指针（主题前景色竖线 + 对比底色 1px 描边），`text` 为不支持时的原生回退 */
+  --cursor-text: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cpath d='M8 3.5h9M12.5 3.5v17M8 20.5h9' fill='none' stroke='%23ffffff' stroke-width='3'/%3E%3Cpath d='M8 3.5h9M12.5 3.5v17M8 20.5h9' fill='none' stroke='%231c1c21'/%3E%3C/svg%3E") 12 12, text;
 }
 
 :root[data-theme='dark'] {
@@ -276,5 +280,7 @@
   --shadow-modal: 0 0 0 1px var(--border), 0 24px 60px rgba(0, 0, 0, 0.55), 0 2px 10px rgba(0, 0, 0, 0.3);
   --shadow-toast: inset 0 0.5px 0 rgba(255, 255, 255, 0.08), 0 12px 32px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.28);
   --pop-bg: rgba(38, 38, 43, 0.96);
+
+  --cursor-text: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cpath d='M8 3.5h9M12.5 3.5v17M8 20.5h9' fill='none' stroke='%231a1a1e' stroke-width='3'/%3E%3Cpath d='M8 3.5h9M12.5 3.5v17M8 20.5h9' fill='none' stroke='%23ededf1'/%3E%3C/svg%3E") 12 12, text;
 }
 

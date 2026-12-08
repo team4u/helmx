@@ -9,7 +9,7 @@
  */
 
 .xterm {
-  cursor: text;
+  cursor: var(--cursor-text, text); /* Helmx 本地改动：主题化 I 形指针 */
   position: relative;
   padding: 0;
   height: 100%;
