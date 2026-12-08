@@ -67,21 +67,6 @@ export interface CronRuntime {
   listJobs(): CronJob[]
 }
 
-/** `cron_update` 的已校验输入（id + 至少一个补丁字段）。 */
-export interface CronUpdateInput {
-  id: string
-  description?: string
-  schedule?: string
-  timezone?: string
-  text?: string
-  enabled?: boolean
-  catchUp?: boolean
-  mode?: TriggerSessionMode
-  profileId?: string
-  keepLast?: number
-  targetConversationId?: number
-}
-
 export function failValidation(message: string, field: string, extra?: Record<string, unknown>): never {
   throw new HelmxError('validation_error', message, 400, { field, ...extra })
 }

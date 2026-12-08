@@ -1,7 +1,7 @@
 /**
  * builtin:btw shared contracts, constants, JSON schemas, and pure validation helpers.
  */
-import type { ConversationScope, JsonSchema, LocalizedText } from '@helmx/protocol'
+import { s, type ConversationScope, type Infer, type LocalizedText } from '@helmx/protocol/browser'
 import type { PluginClientAssets } from '../asset-paths.js'
 
 export const BTW_PLUGIN_ID = 'builtin:btw' as const
@@ -42,24 +42,6 @@ export const BTW_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'run_action',
 ])
 
-export type BtwStatus = 'working' | 'completed' | 'aborted' | 'error' | 'timeout'
-export type BtwToolCallStatus = 'running' | 'done' | 'error'
-
-export interface BtwToolCallSummary {
-  callId: string
-  name: string
-  status: BtwToolCallStatus
-  summary?: string
-}
-
-export interface BtwUsageSummary {
-  input?: number
-  output?: number
-  cacheRead?: number
-  cacheWrite?: number
-  totalTokens?: number
-}
-
 /**
  * Lightweight reactive pointer stored in non-durable `ctx.sessionDoc('btw')` on `#parent`
  * (and mirrored on `#btw` so `#btw`'s strip knows `readOnly` even on empty-parent fallback).
@@ -72,64 +54,6 @@ export interface BtwSessionState {
   question: string
   readOnly: boolean
   startedAt: number
-}
-
-export interface BtwAskResult {
-  id: string
-  parentConversationId: number
-  btwConversationId?: number
-  question: string
-  status: BtwStatus
-  keepOpen: boolean
-  readOnly: boolean
-  answer: string
-  toolCalls: BtwToolCallSummary[]
-  model?: string
-  prefixInherited: boolean
-  startedAt: number
-  settledAt?: number
-  durationMs?: number
-  usage?: BtwUsageSummary
-  error?: string
-}
-
-export interface BtwAskInput {
-  question: string
-  conversationId?: number
-  model?: string
-  timeoutMs?: number
-  wait?: boolean
-  keepOpen?: boolean
-}
-
-export interface BtwStopInput {
-  conversationId?: number
-}
-
-export interface BtwStopOutput {
-  stopped: boolean
-  btwConversationId?: number
-  keptOpen: boolean
-  result?: BtwAskResult
-}
-
-export interface BtwDismissInput {
-  conversationId?: number
-}
-
-export interface BtwDismissOutput {
-  dismissed: boolean
-  btwConversationId?: number
-}
-
-export interface BtwKeepInput {
-  conversationId?: number
-}
-
-export interface BtwKeepOutput {
-  kept: boolean
-  conversationId?: number
-  title?: string
 }
 
 export interface BtwPluginConfig {
@@ -179,192 +103,151 @@ export const BTW_COMMAND_DESCRIPTION: LocalizedText = {
   'zh-CN': '发起不写入当前对话历史的临时分叉旁问',
 }
 
-export const BTW_TOOL_CALL_SUMMARY_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    callId: { type: 'string', description: 'Unique identifier of the tool call' },
-    name: { type: 'string', description: 'Executed tool name' },
-    status: { type: 'string', enum: ['running', 'done', 'error'], description: 'Tool execution status' },
-    summary: { type: 'string', description: 'Truncated redacted single-line tool outcome summary' },
-  },
-  required: ['callId', 'name', 'status'],
-  additionalProperties: false,
-}
+export const BTW_TOOL_CALL_SUMMARY_SCHEMA = s.object({
+  callId: s.string({ description: 'Unique identifier of the tool call' }),
+  name: s.string({ description: 'Executed tool name' }),
+  status: s.enum(['running', 'done', 'error'] as const, { description: 'Tool execution status' }),
+  summary: s.optional(s.string({ description: 'Truncated redacted single-line tool outcome summary' })),
+})
+export type BtwToolCallSummary = Infer<typeof BTW_TOOL_CALL_SUMMARY_SCHEMA>
+export type BtwToolCallStatus = BtwToolCallSummary['status']
 
-export const BTW_USAGE_SUMMARY_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    input: { type: 'integer', minimum: 0, description: 'Uncached input tokens' },
-    output: { type: 'integer', minimum: 0, description: 'Output tokens' },
-    cacheRead: { type: 'integer', minimum: 0, description: 'Prompt cache read tokens' },
-    cacheWrite: { type: 'integer', minimum: 0, description: 'Prompt cache write tokens' },
-    totalTokens: { type: 'integer', minimum: 0, description: 'Total reported tokens' },
-  },
-  additionalProperties: false,
-}
+export const BTW_USAGE_SUMMARY_SCHEMA = s.object({
+  input: s.optional(s.integer({ minimum: 0, description: 'Uncached input tokens' })),
+  output: s.optional(s.integer({ minimum: 0, description: 'Output tokens' })),
+  cacheRead: s.optional(s.integer({ minimum: 0, description: 'Prompt cache read tokens' })),
+  cacheWrite: s.optional(s.integer({ minimum: 0, description: 'Prompt cache write tokens' })),
+  totalTokens: s.optional(s.integer({ minimum: 0, description: 'Total reported tokens' })),
+})
+export type BtwUsageSummary = Infer<typeof BTW_USAGE_SUMMARY_SCHEMA>
 
-export const BTW_ASK_OUTPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    id: { type: 'string', description: 'Unique side-question run ID' },
-    parentConversationId: { type: 'integer', minimum: 1, description: 'Parent conversation ID' },
-    btwConversationId: {
-      type: 'integer',
+export const BTW_ASK_OUTPUT_SCHEMA = s.object({
+  id: s.string({ description: 'Unique side-question run ID' }),
+  parentConversationId: s.integer({ minimum: 1, description: 'Parent conversation ID' }),
+  btwConversationId: s.optional(
+    s.integer({
       minimum: 1,
-      description: 'Temporary #btw conversation ID (present while open/working; omitted once reaped for keepOpen:false)',
-    },
-    question: { type: 'string', description: 'Redacted user side question text' },
-    status: {
-      type: 'string',
-      enum: ['working', 'completed', 'aborted', 'error', 'timeout'],
-      description: 'Lifecycle status of the side question turn',
-    },
-    keepOpen: {
-      type: 'boolean',
-      description: 'Whether the #btw conversation remains open after settlement for follow-up or promotion',
-    },
-    readOnly: {
-      type: 'boolean',
-      description: 'Whether the #btw session inherited read-only Plan Mode guards from the parent',
-    },
-    answer: { type: 'string', description: 'Redacted final assistant response text' },
-    toolCalls: {
-      type: 'array',
-      items: BTW_TOOL_CALL_SUMMARY_SCHEMA,
-      description: 'Tools invoked during the side question turn',
-    },
-    model: { type: 'string', description: 'Effective model identifier used for the run' },
-    prefixInherited: { type: 'boolean', description: 'Whether the parent prompt prefix was frozen for cache reuse' },
-    startedAt: { type: 'number', description: 'Start timestamp in epoch milliseconds' },
-    settledAt: { type: 'number', description: 'Settlement timestamp in epoch milliseconds' },
-    durationMs: { type: 'number', description: 'Elapsed duration in milliseconds' },
-    usage: BTW_USAGE_SUMMARY_SCHEMA,
-    error: { type: 'string', description: 'Redacted terminal error or cancellation summary' },
-  },
-  required: [
-    'id',
-    'parentConversationId',
-    'question',
-    'status',
-    'keepOpen',
-    'readOnly',
-    'answer',
-    'toolCalls',
-    'prefixInherited',
-    'startedAt',
-  ],
-  additionalProperties: false,
-}
+      description:
+        'Temporary #btw conversation ID (present while open/working; omitted once reaped for keepOpen:false)',
+    }),
+  ),
+  question: s.string({ description: 'Redacted user side question text' }),
+  status: s.enum(['working', 'completed', 'aborted', 'error', 'timeout'] as const, {
+    description: 'Lifecycle status of the side question turn',
+  }),
+  keepOpen: s.boolean({
+    description: 'Whether the #btw conversation remains open after settlement for follow-up or promotion',
+  }),
+  readOnly: s.boolean({
+    description: 'Whether the #btw session inherited read-only Plan Mode guards from the parent',
+  }),
+  answer: s.string({ description: 'Redacted final assistant response text' }),
+  toolCalls: s.array(BTW_TOOL_CALL_SUMMARY_SCHEMA, {
+    description: 'Tools invoked during the side question turn',
+  }),
+  model: s.optional(s.string({ description: 'Effective model identifier used for the run' })),
+  prefixInherited: s.boolean({ description: 'Whether the parent prompt prefix was frozen for cache reuse' }),
+  startedAt: s.number({ description: 'Start timestamp in epoch milliseconds' }),
+  settledAt: s.optional(s.number({ description: 'Settlement timestamp in epoch milliseconds' })),
+  durationMs: s.optional(s.number({ description: 'Elapsed duration in milliseconds' })),
+  usage: s.optional(BTW_USAGE_SUMMARY_SCHEMA),
+  error: s.optional(s.string({ description: 'Redacted terminal error or cancellation summary' })),
+})
+export type BtwAskResult = Infer<typeof BTW_ASK_OUTPUT_SCHEMA>
+export type BtwStatus = BtwAskResult['status']
 
-const CONVERSATION_ID_PROP: JsonSchema = {
-  type: 'integer',
-  minimum: 1,
-  description: 'Target parent or #btw conversation ID (defaults to current conversation context)',
-}
+const CONVERSATION_ID_PROP = s.optional(
+  s.integer({
+    minimum: 1,
+    description: 'Target parent or #btw conversation ID (defaults to current conversation context)',
+  }),
+)
 
-export const BTW_ASK_INPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    question: {
-      type: 'string',
-      minLength: 1,
-      maxLength: BTW_MAX_QUESTION_CHARS,
-      description: 'Side question text to ask without writing into the parent conversation history',
-    },
-    conversationId: CONVERSATION_ID_PROP,
-    model: {
-      type: 'string',
+export const BTW_ASK_INPUT_SCHEMA = s.object({
+  question: s.string({
+    minLength: 1,
+    maxLength: BTW_MAX_QUESTION_CHARS,
+    description: 'Side question text to ask without writing into the parent conversation history',
+  }),
+  conversationId: CONVERSATION_ID_PROP,
+  model: s.optional(
+    s.string({
       minLength: 1,
       description: 'Optional model override for this side question (defaults to config or parent conversation model)',
-    },
-    timeoutMs: {
-      type: 'integer',
+    }),
+  ),
+  timeoutMs: s.optional(
+    s.integer({
       minimum: BTW_MIN_TIMEOUT_MS,
       maximum: BTW_MAX_TIMEOUT_MS,
       description: 'Maximum execution timeout in milliseconds before aborting (5000-600000)',
-    },
-    wait: {
-      type: 'boolean',
-      description: 'When true (default), waits for turn settlement; pass false to return immediately with btwConversationId',
-    },
-    keepOpen: {
-      type: 'boolean',
+    }),
+  ),
+  wait: s.optional(
+    s.boolean({
+      description:
+        'When true (default), waits for turn settlement; pass false to return immediately with btwConversationId',
+    }),
+  ),
+  keepOpen: s.optional(
+    s.boolean({
       description:
         'When true, keeps the forked #btw conversation open after settlement for follow-up or promotion; when false (default), reaps #btw immediately after settlement',
-    },
-  },
-  required: ['question'],
-  additionalProperties: false,
-}
+    }),
+  ),
+})
+export type BtwAskInput = Infer<typeof BTW_ASK_INPUT_SCHEMA>
 
-export const BTW_STOP_INPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: { conversationId: CONVERSATION_ID_PROP },
-  additionalProperties: false,
-}
+export const BTW_STOP_INPUT_SCHEMA = s.object({
+  conversationId: CONVERSATION_ID_PROP,
+})
+export type BtwStopInput = Infer<typeof BTW_STOP_INPUT_SCHEMA>
 
-export const BTW_STOP_OUTPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    stopped: { type: 'boolean', description: 'Whether an active /btw turn was aborted' },
-    btwConversationId: {
-      type: 'integer',
+export const BTW_STOP_OUTPUT_SCHEMA = s.object({
+  stopped: s.boolean({ description: 'Whether an active /btw turn was aborted' }),
+  btwConversationId: s.optional(
+    s.integer({
       minimum: 1,
       description: 'Kept #btw conversation ID when keepOpen is true (omitted if reaped or none)',
-    },
-    keptOpen: {
-      type: 'boolean',
-      description: 'Whether the #btw conversation remains open after stopping',
-    },
-    result: BTW_ASK_OUTPUT_SCHEMA,
-  },
-  required: ['stopped', 'keptOpen'],
-  additionalProperties: false,
-}
+    }),
+  ),
+  keptOpen: s.boolean({ description: 'Whether the #btw conversation remains open after stopping' }),
+  result: s.optional(BTW_ASK_OUTPUT_SCHEMA),
+})
+export type BtwStopOutput = Infer<typeof BTW_STOP_OUTPUT_SCHEMA>
 
-export const BTW_DISMISS_INPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: { conversationId: CONVERSATION_ID_PROP },
-  additionalProperties: false,
-}
+export const BTW_DISMISS_INPUT_SCHEMA = s.object({
+  conversationId: CONVERSATION_ID_PROP,
+})
+export type BtwDismissInput = Infer<typeof BTW_DISMISS_INPUT_SCHEMA>
 
-export const BTW_DISMISS_OUTPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    dismissed: { type: 'boolean', description: 'Whether a temporary /btw session was destroyed and cleared' },
-    btwConversationId: {
-      type: 'integer',
+export const BTW_DISMISS_OUTPUT_SCHEMA = s.object({
+  dismissed: s.boolean({ description: 'Whether a temporary /btw session was destroyed and cleared' }),
+  btwConversationId: s.optional(
+    s.integer({
       minimum: 1,
       description: 'Deleted temporary #btw conversation ID when one existed',
-    },
-  },
-  required: ['dismissed'],
-  additionalProperties: false,
-}
+    }),
+  ),
+})
+export type BtwDismissOutput = Infer<typeof BTW_DISMISS_OUTPUT_SCHEMA>
 
-export const BTW_KEEP_INPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: { conversationId: CONVERSATION_ID_PROP },
-  additionalProperties: false,
-}
+export const BTW_KEEP_INPUT_SCHEMA = s.object({
+  conversationId: CONVERSATION_ID_PROP,
+})
+export type BtwKeepInput = Infer<typeof BTW_KEEP_INPUT_SCHEMA>
 
-export const BTW_KEEP_OUTPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    kept: { type: 'boolean', description: 'Whether the temporary #btw session was promoted to a human conversation' },
-    conversationId: {
-      type: 'integer',
+export const BTW_KEEP_OUTPUT_SCHEMA = s.object({
+  kept: s.boolean({ description: 'Whether the temporary #btw session was promoted to a human conversation' }),
+  conversationId: s.optional(
+    s.integer({
       minimum: 1,
       description: 'Promoted conversation ID (same ID as #btw, now ownedBy: "human")',
-    },
-    title: {
-      type: 'string',
-      description: 'Final title of the promoted conversation',
-    },
-  },
-  required: ['kept'],
-  additionalProperties: false,
-}
+    }),
+  ),
+  title: s.optional(s.string({ description: 'Final title of the promoted conversation' })),
+})
+export type BtwKeepOutput = Infer<typeof BTW_KEEP_OUTPUT_SCHEMA>
 
 /** Clamp configured or per-call timeout strictly within `[BTW_MIN_TIMEOUT_MS, BTW_MAX_TIMEOUT_MS]`. */
 export function normalizeBtwTimeoutMs(raw: unknown, fallback: number = BTW_DEFAULT_TIMEOUT_MS): number {
