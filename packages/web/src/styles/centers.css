@@ -1,9 +1,9 @@
 /* ==========================================================================
  * 全屏资源中心矩阵与 540px 详情抽屉（Profiles / Skills / Nodes / Models / Plugins）
  * 本文件为宿主样式分片，全局级联顺序由 src/styles.css 的 @import 顺序决定。
+ * 通用布局/截断已由 @helmx/ui Utilities.css 提供。
  * ========================================================================== */
 
-/* 五大中心主舞台卡片最小高度与单行 xs 底栏对齐（页面外壳与卡片骨架已收口至 SDK Screen / CardGrid / SelectCard） */
 .screen-pane .helmx-select-card {
   min-height: 136px;
 }
@@ -13,30 +13,13 @@
   min-height: calc(var(--control-h-xs) + var(--space-2) + 1px);
 }
 
-.node-card-runtime-meta {
-  min-width: 0;
-}
-
-.node-card-hostname {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* Profile 卡片专有坐标行与长模型名/思考档位分段截断 */
-.profile-card-location {
-  min-width: 0;
-  align-items: flex-start;
-}
-
 .profile-card-location > svg {
   flex-shrink: 0;
   margin-top: 2px;
 }
 
 .profile-card-pills {
-  min-width: 0;
   max-width: 100%;
 }
 
@@ -61,7 +44,7 @@
   white-space: nowrap;
 }
 
-/* Profile 详情抽屉：系统提示词编辑器、空白会话引导词编辑区块与技能描述摘要 */
+/* Profile 详情抽屉：系统提示词、空白会话引导词与技能白名单 */
 .profile-system-editor .helmx-md-prosemirror,
 .profile-system-editor .helmx-md-source-textarea {
   font-size: 12.5px;
@@ -73,28 +56,23 @@
   color: var(--fg-subtle);
 }
 
-.profile-starters-list { display: flex; flex-direction: column; gap: 6px; }
-.profile-starters-empty { padding: 2px 0; }
+.profile-starters-list,
+.profile-starter-fields,
+.node-endpoint-picker {
+  gap: 6px;
+}
+
+.profile-starters-empty {
+  padding: 2px 0;
+}
+
 .profile-starter-item {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   padding: 6px 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
 }
-.profile-starter-header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
+
 .profile-starter-toggle {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
   padding: 2px 4px;
   border: none;
   background: transparent;
@@ -104,78 +82,74 @@
   cursor: pointer;
   border-radius: var(--radius-sm);
 }
+
 .profile-starter-toggle:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+
 @media (hover: hover) {
   .profile-starter-toggle:hover {
     background: var(--bg-hover);
   }
 }
-.profile-starter-header-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+
+.profile-starter-header-title,
+.profile-starter-label {
   font-size: 13px;
-  font-weight: 500;
 }
-.profile-starter-fields { display: flex; flex-direction: column; gap: 6px; }
-.profile-starter-label { font-size: 13px; }
+
 .profile-starter-prompt .helmx-md-toolbar {
   min-height: 28px;
   padding: 2px 6px;
 }
-.profile-starter-prompt .helmx-md-surface {
+
+.profile-starter-prompt .helmx-md-surface,
+.profile-starter-prompt .helmx-md-host,
+.profile-starter-prompt .helmx-md-source-textarea {
   min-height: calc(var(--helmx-md-min-rows) * 1.5em + 12px);
+}
+
+.profile-starter-prompt .helmx-md-surface,
+.profile-starter-prompt .helmx-md-source-textarea {
   max-height: 280px;
 }
-.profile-starter-prompt .helmx-md-host {
-  min-height: calc(var(--helmx-md-min-rows) * 1.5em + 12px);
+
+.profile-starter-prompt .helmx-md-host,
+.profile-starter-prompt .helmx-md-source-textarea {
   padding: 6px 8px;
 }
+
 .profile-starter-prompt .helmx-md-prosemirror {
   font-size: var(--control-font-md);
   line-height: 1.5;
   min-height: calc(var(--helmx-md-min-rows) * 1.5em);
 }
+
 .profile-starter-prompt .helmx-md-source-textarea {
-  min-height: calc(var(--helmx-md-min-rows) * 1.5em + 12px);
-  max-height: 280px;
-  padding: 6px 8px;
   font-size: 12.5px;
   line-height: 1.5;
 }
+
 .profile-starter-options {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
   gap: 8px 12px;
   padding-top: 2px;
 }
+
 .profile-starter-model {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   flex: 1 1 220px;
   min-width: 180px;
 }
-.profile-starter-model-label {
-  font-size: 12px;
-  color: var(--fg-muted);
-  white-space: nowrap;
+
+.profile-starter-add,
+.profile-starters-syntax-hint {
+  margin-top: 6px;
 }
-.profile-starter-error { font-size: 11px; color: var(--err); }
-.profile-starter-remove { flex-shrink: 0; }
-.profile-starter-add { margin-top: 6px; }
-.profile-starters-syntax-hint { margin-top: 6px; }
+
 .template-list-trailing {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
 }
 
 .profile-skills-scroll {
@@ -184,10 +158,7 @@
 }
 
 .profile-skill-option-label {
-  display: flex;
-  flex-direction: column;
   gap: 1px;
-  min-width: 0;
 }
 
 .profile-skill-desc {
@@ -203,44 +174,24 @@
 }
 
 /* 计算节点详情抽屉：可达 Hub 地址选择器 */
-.node-endpoint-picker {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
 .node-endpoint-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
   gap: 4px 8px;
 }
 
-.node-endpoint-listen {
-  font-size: 11px;
+.node-endpoint-listen,
+.node-endpoint-chip-tag {
   color: var(--fg-muted);
 }
 
 .node-endpoint-chip-host {
-  font-family: var(--font-mono);
-  font-size: 11px;
   color: inherit;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .node-endpoint-chip-tag {
   font-size: 10.5px;
-  color: var(--fg-muted);
-  white-space: nowrap;
-  flex-shrink: 0;
 }
 
-/* 技能详情抽屉：紧凑文件阅读器（自 modals.css 归位） */
-/* 抽屉主体外层不滚动，唯一滚动容器为阅读区 .skill-reader-scroll，
-   Avoid double scrollbars between the outer primary-drawer-body and the inner reading area */
+/* 技能详情抽屉：紧凑文件阅读器（外层不滚动，唯一滚动容器为 .skill-reader-scroll） */
 @media (min-width: 681px) {
   .primary-drawer-content.skill-drawer-content {
     width: min(680px, 92vw);
@@ -254,77 +205,46 @@
   min-height: 0;
 }
 
-.skill-reader {
-  flex: 1;
+.skill-reader,
+.skill-reader-body {
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
-/* 单一滚动阅读区：占满剩余全部视口高度，元数据表格与正文同流滚动 */
 .skill-reader-scroll {
-  flex: 1;
   min-height: 0;
-  min-width: 0;
   overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
 .skill-reader-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
   gap: 8px 12px;
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
-  flex-shrink: 0;
-}
-
-.skill-reader-file {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .skill-file-select {
-  width: 100%;
   min-width: 140px;
   max-width: 240px;
 }
 
 .skill-file-picker-trigger {
-  width: 100%;
   min-width: 140px;
   max-width: 260px;
   justify-content: flex-start;
   gap: 6px;
 }
 
-.skill-file-picker-trigger-icon {
-  flex-shrink: 0;
+.skill-file-picker-trigger-icon,
+.skill-file-picker-group-icon {
   color: var(--fg-subtle);
 }
 
 .skill-file-picker-trigger-label {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   text-align: left;
-  font-size: 12px;
 }
 
 .skill-file-picker-trigger-chevron {
-  flex-shrink: 0;
   margin-left: auto;
   color: var(--fg-muted);
   transition: transform 120ms ease;
@@ -338,17 +258,10 @@
   width: min(360px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
   padding: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 
-.skill-file-picker-search {
-  flex-shrink: 0;
-}
-
-.skill-file-picker-count {
-  font-size: 11px;
+.skill-file-picker-count,
+.skill-reader-lines {
   color: var(--fg-muted);
 }
 
@@ -356,14 +269,9 @@
   max-height: min(340px, 52vh);
   overflow-y: auto;
   overscroll-behavior: contain;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 
 .skill-file-picker-group {
-  display: flex;
-  flex-direction: column;
   gap: 1px;
 }
 
@@ -373,31 +281,12 @@
 }
 
 .skill-file-picker-group-header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   padding: 4px 8px 2px;
-  font-size: 11px;
-  font-weight: 500;
   color: var(--fg-muted);
   user-select: none;
 }
 
-.skill-file-picker-group-icon {
-  flex-shrink: 0;
-  color: var(--fg-subtle);
-}
-
-.skill-file-picker-group-label {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .skill-file-picker-group-count {
-  flex-shrink: 0;
   font-size: 10.5px;
   color: var(--fg-subtle);
 }
@@ -405,10 +294,6 @@
 .skill-file-picker-item-name {
   display: block;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
   color: inherit;
 }
 
@@ -432,17 +317,15 @@
   color: var(--warn);
 }
 
-.skill-kits-diagnostics {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.skill-kits-diagnostics,
+.skill-scope-diagnostics {
   padding: 10px 20px;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
-  flex-shrink: 0;
 }
 
-.skill-kits-diagnostics .callout {
+.skill-kits-diagnostics .callout,
+.skill-scope-diagnostics .callout {
   flex-wrap: wrap;
   gap: 8px;
 }
@@ -462,13 +345,6 @@
   white-space: nowrap;
 }
 
-.skill-reader-toolbar-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
 .loading-state.skill-reader-loading {
   display: inline-flex;
   padding: 0;
@@ -476,16 +352,7 @@
   font-size: 11px;
 }
 
-.skill-reader-lines {
-  font-size: 11px;
-  color: var(--fg-muted);
-}
-
 .skill-reader-body {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
   flex: 0 0 auto;
 }
 
@@ -497,8 +364,6 @@
   border-radius: var(--radius-sm);
 }
 
-/* 富文本阅读区：随阅读区滚动流自然生长，自身不滚动；
-   The frontmatter metadata table and the body share this content flow */
 .skill-reader-doc {
   padding: 14px 16px 18px;
   border: 1px solid var(--border);
@@ -510,23 +375,8 @@
   font-size: 13.5px;
 }
 
-/* 源码阅读区：代码块随阅读区滚动流自然生长，横向滚动由 code-block-pre 自理 */
-.skill-reader-code {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
 .skill-reader-code .code-block-wrap {
   margin: 0;
-}
-
-/* 技能中心节点选择器与诊断横幅（自 modals.css 归位） */
-.skill-scope-picker {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  min-width: 0;
 }
 
 .skill-scope-select {
@@ -535,21 +385,6 @@
 
 .skill-scope-select .helmx-select-trigger {
   font-size: 12.5px;
-}
-
-.skill-scope-diagnostics {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 20px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg);
-  flex-shrink: 0;
-}
-
-.skill-scope-diagnostics .callout {
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 .loading-state.skill-scope-loading {
@@ -563,24 +398,13 @@
 }
 
 .skill-preview-modal-body {
-  flex: 1 1 auto;
-  min-width: 0;
   min-height: 0;
   overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   padding: 12px 16px 16px;
 }
 
-.skill-preview-modal-provenance {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex-shrink: 0;
-  font-size: 12px;
-}
-
 @media (max-width: 680px) {
-  .profile-starter-item { padding: 6px; }
+  .profile-starter-item {
+    padding: 6px;
+  }
 }

@@ -239,9 +239,9 @@ export function SkillPreviewModal({
       closeLabel={t('common.close')}
       aria-label={t('skills.drawer.detailsTitle', { name: displayTitle })}
     >
-      <div className="skill-preview-modal-body">
+      <div className="skill-preview-modal-body flex-1 flex-col gap-2">
         {hasProvenance ? (
-          <div className="skill-preview-modal-provenance text-subtle">
+          <div className="skill-preview-modal-provenance flex-col gap-1 shrink-0 text-sm text-subtle">
             {showMachineShared ? (
               <div>{t('skills.drawer.machineSharedRoot')}</div>
             ) : null}

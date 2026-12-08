@@ -1,11 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { DEFAULT_HELMX_LOCALE, resolveLocalizedText } from '@helmx/protocol/browser'
+import React, { useMemo } from 'react'
 import {
   Badge,
   Button,
   Callout,
   Card,
-  copyToClipboard,
+  CopyButton,
   DetailDrawer,
   EmptyState,
   HelperText,
@@ -15,8 +14,7 @@ import {
   Stack,
 } from '@helmx/ui'
 import { CodeBlockView } from '../conversation/MarkdownView.js'
-import { createWebTranslator } from '../i18n/catalog.js'
-import { useOptionalLocale } from '../lib/store-context.js'
+import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   formatCoreCliCommand,
   formatCoreSchemaJson,
@@ -34,11 +32,7 @@ export interface CoreCapabilityDetailDrawerProps {
 }
 
 /**
- * Read-only detail drawer for a kernel-owned `core:*` capability namespace:
- * - Built on SDK DetailDrawer (Radix Dialog, 520-560px right slide-over);
- * - Displays read-only governance status, owned actions (with deep-linkable
- *   action contract inspection) and managed skills with one-click navigation
- *   to Skills Center.
+ * Read-only detail drawer for a kernel-owned `core:*` capability namespace.
  */
 export function CoreCapabilityDetailDrawer({
   owner,
@@ -49,37 +43,7 @@ export function CoreCapabilityDetailDrawer({
   onOpenSkill,
   inline = false,
 }: CoreCapabilityDetailDrawerProps): React.JSX.Element {
-  const storeLocale = useOptionalLocale()
-  const locale = storeLocale ?? DEFAULT_HELMX_LOCALE
-  const t = useMemo(() => createWebTranslator(locale), [locale])
-  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const mountedRef = useRef(true)
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
-    }
-  }, [])
-
-  const handleCopyActionId = async (text: string): Promise<void> => {
-    const ok = await copyToClipboard(text)
-    if (!mountedRef.current) return
-    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
-    setCopyStatus(ok ? 'copied' : 'failed')
-    copyTimerRef.current = setTimeout(() => {
-      if (mountedRef.current) setCopyStatus('idle')
-    }, ok ? 1500 : 2000)
-  }
-
-  const copyActionLabel =
-    copyStatus === 'copied'
-      ? resolveLocalizedText({ en: 'Copied', 'zh-CN': '已复制' }, locale)
-      : copyStatus === 'failed'
-        ? resolveLocalizedText({ en: 'Copy failed', 'zh-CN': '复制失败' }, locale)
-        : t('plugins.core.copyActionId')
+  const { t } = useWebLocale()
 
   const selectedAction = useMemo(() => {
     if (!owner || !selectedActionId) return null
@@ -87,6 +51,7 @@ export function CoreCapabilityDetailDrawer({
   }, [owner, selectedActionId])
 
   const isMissingAction = Boolean(owner && selectedActionId && selectedAction === null)
+  const selectedCliCommand = selectedAction ? formatCoreCliCommand(selectedAction) : null
 
   return (
     <DetailDrawer
@@ -110,9 +75,7 @@ export function CoreCapabilityDetailDrawer({
       }
       meta={owner ? <MonoId value={owner.id} /> : undefined}
       metaClassName="text-subtle break-word"
-      belowTitle={
-        owner ? <div className="plugin-drawer-desc">{owner.description}</div> : undefined
-      }
+      belowTitle={owner ? <div className="plugin-drawer-desc">{owner.description}</div> : undefined}
       aria-label={
         owner
           ? t('plugins.core.drawerAriaSelected', { name: owner.name })
@@ -125,13 +88,11 @@ export function CoreCapabilityDetailDrawer({
       ) : (
         <>
           <Card variant="subtle">
-            <Stack direction="horizontal" gap="sm" align="center" justify="between" wrap>
-              <Stack direction="horizontal" gap="sm" align="center">
-                <Badge tone="ok" icon="check">
-                  {t('plugins.core.alwaysActive')}
-                </Badge>
-                <span className="text-subtle">{t('plugins.core.readOnlyHint')}</span>
-              </Stack>
+            <Stack direction="horizontal" gap="sm" align="center" wrap>
+              <Badge tone="ok" icon="check">
+                {t('plugins.core.alwaysActive')}
+              </Badge>
+              <span className="text-subtle">{t('plugins.core.readOnlyHint')}</span>
             </Stack>
           </Card>
 
@@ -178,22 +139,14 @@ export function CoreCapabilityDetailDrawer({
                             <span className="mono">{action.id}</span>
                           </Button>
                           <Stack direction="horizontal" gap="xs" align="center" wrap>
-                            {cliCommand && (
-                              <Badge tone="neutral" mono>
-                                {cliCommand}
-                              </Badge>
-                            )}
-                            {action.idempotent && (
-                              <Badge tone="ok">{t('plugins.core.idempotent')}</Badge>
-                            )}
+                            {cliCommand && <Badge tone="neutral" mono>{cliCommand}</Badge>}
+                            {action.idempotent && <Badge tone="ok">{t('plugins.core.idempotent')}</Badge>}
                             {action.visibility && action.visibility !== 'public' && (
                               <Badge tone="neutral">{action.visibility}</Badge>
                             )}
                           </Stack>
                         </Stack>
-                        {action.description && (
-                          <div className="text-muted break-word">{action.description}</div>
-                        )}
+                        {action.description && <div className="text-muted break-word">{action.description}</div>}
                       </Card>
                     )
                   })}
@@ -206,32 +159,17 @@ export function CoreCapabilityDetailDrawer({
                   data-core-action-detail={selectedAction.id}
                   title={
                     <span className="mono break-word">
-                      {t('plugins.core.actionDetailTitle', {
-                        id: `${owner.id}.${selectedAction.id}`,
-                      })}
+                      {t('plugins.core.actionDetailTitle', { id: `${owner.id}.${selectedAction.id}` })}
                     </span>
                   }
                   actions={
                     <Stack direction="horizontal" gap="xs" align="center">
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        icon={copyStatus === 'copied' ? 'check' : copyStatus === 'failed' ? 'alert-circle' : 'copy'}
-                        title={copyActionLabel}
-                        aria-label={copyActionLabel}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          void handleCopyActionId(`${owner.id}.${selectedAction.id}`)
-                        }}
-                      >
-                        <span>{copyActionLabel}</span>
-                      </Button>
+                      <CopyButton
+                        text={`${owner.id}.${selectedAction.id}`}
+                        label={t('plugins.core.copyActionId')}
+                      />
                       {onSelectAction && (
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          onClick={() => onSelectAction(undefined)}
-                        >
+                        <Button variant="ghost" size="xs" onClick={() => onSelectAction(undefined)}>
                           {t('plugins.core.closeActionDetail')}
                         </Button>
                       )}
@@ -240,9 +178,7 @@ export function CoreCapabilityDetailDrawer({
                 >
                   <Stack direction="vertical" gap="sm">
                     {selectedAction.description && (
-                      <div className="text-muted break-word selectable">
-                        {selectedAction.description}
-                      </div>
+                      <div className="text-muted break-word selectable">{selectedAction.description}</div>
                     )}
                     <KvGrid
                       items={[
@@ -250,13 +186,13 @@ export function CoreCapabilityDetailDrawer({
                           key: t('plugins.core.field.actionId'),
                           value: <MonoId value={`${owner.id}.${selectedAction.id}`} />,
                         },
-                        ...(formatCoreCliCommand(selectedAction)
+                        ...(selectedCliCommand
                           ? [
                               {
                                 key: t('plugins.core.field.cliCommand'),
                                 value: (
                                   <Stack direction="horizontal" gap="xs" align="center" wrap>
-                                    <MonoId value={formatCoreCliCommand(selectedAction)!} />
+                                    <MonoId value={selectedCliCommand} />
                                     {selectedAction.cli?.hidden && (
                                       <Badge tone="neutral">{t('plugins.core.cliHidden')}</Badge>
                                     )}
@@ -267,11 +203,7 @@ export function CoreCapabilityDetailDrawer({
                           : []),
                         {
                           key: t('plugins.core.field.visibility'),
-                          value: (
-                            <Badge tone="neutral" mono>
-                              {selectedAction.visibility ?? 'public'}
-                            </Badge>
-                          ),
+                          value: <Badge tone="neutral" mono>{selectedAction.visibility ?? 'public'}</Badge>,
                         },
                         {
                           key: t('plugins.core.field.idempotency'),
@@ -293,26 +225,23 @@ export function CoreCapabilityDetailDrawer({
                         {
                           key: t('plugins.core.field.toolExposure'),
                           value: selectedAction.exposeAsTool
-                            ? (selectedAction.toolName ?? t('plugins.core.exposed'))
+                            ? selectedAction.toolName ?? t('plugins.core.exposed')
                             : t('plugins.core.notExposed'),
                         },
                       ]}
                     />
 
-                    <div className="flex-col-xs">
-                      <span className="text-subtle">{t('plugins.core.inputSchema')}</span>
-                      <CodeBlockView
-                        code={formatCoreSchemaJson(selectedAction.inputSchema)}
-                        language="json"
-                      />
-                    </div>
-                    <div className="flex-col-xs">
-                      <span className="text-subtle">{t('plugins.core.outputSchema')}</span>
-                      <CodeBlockView
-                        code={formatCoreSchemaJson(selectedAction.outputSchema)}
-                        language="json"
-                      />
-                    </div>
+                    {(
+                      [
+                        ['inputSchema', t('plugins.core.inputSchema'), selectedAction.inputSchema],
+                        ['outputSchema', t('plugins.core.outputSchema'), selectedAction.outputSchema],
+                      ] as const
+                    ).map(([key, label, schema]) => (
+                      <div key={key} className="flex-col-xs">
+                        <span className="text-subtle">{label}</span>
+                        <CodeBlockView code={formatCoreSchemaJson(schema)} language="json" />
+                      </div>
+                    ))}
                   </Stack>
                 </Card>
               )}
@@ -333,11 +262,7 @@ export function CoreCapabilityDetailDrawer({
             ) : (
               <Stack direction="vertical" gap="xs">
                 {owner.skills.map((skill) => (
-                  <Card
-                    key={skill.id}
-                    variant="subtle"
-                    data-core-managed-skill={skill.id}
-                  >
+                  <Card key={skill.id} variant="subtle" data-core-managed-skill={skill.id}>
                     <Stack direction="horizontal" align="center" justify="between" gap="sm" wrap>
                       <Stack direction="horizontal" gap="xs" align="center" wrap>
                         <strong className="helmx-card-title">{skill.name || skill.id}</strong>
@@ -360,9 +285,7 @@ export function CoreCapabilityDetailDrawer({
                         </Button>
                       )}
                     </Stack>
-                    {skill.description && (
-                      <div className="text-muted break-word">{skill.description}</div>
-                    )}
+                    {skill.description && <div className="text-muted break-word">{skill.description}</div>}
                   </Card>
                 ))}
               </Stack>

@@ -81,7 +81,7 @@ export function ProfileSkillsCard({
                     checked={selectedSkillIds.includes(s.id)}
                     onChange={(checked) => onToggleSkill(s.id, checked)}
                     label={
-                      <span className="profile-skill-option-label">
+                      <span className="profile-skill-option-label flex-col">
                         <span className="flex-row text-muted">
                           <span>{s.name}</span>
                           <span className="mono text-subtle">({s.id})</span>

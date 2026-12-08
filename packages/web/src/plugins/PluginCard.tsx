@@ -137,7 +137,7 @@ export function PluginCard({
         </span>
       }
       footer={
-        <Stack direction="horizontal" gap="xs" align="center" className="plugin-card-actions">
+        <Stack direction="horizontal" gap="xs" align="center" className="plugin-card-actions shrink-0">
           {plugin.managed !== undefined && onUpdate !== undefined && (
             <IconButton
               variant="secondary"
@@ -203,7 +203,7 @@ export function PluginCard({
             </>
           )}
           <div
-            className="plugin-card-switch-wrap"
+            className="plugin-card-switch-wrap shrink-0"
             onClick={(e) => {
               e.stopPropagation()
             }}
@@ -255,7 +255,7 @@ export function PluginCard({
             </Stack>
           )}
           {errorSummary !== null && (
-            <div className="plugin-card-error-summary" title={errorSummary}>
+            <div className="plugin-card-error-summary text-xs text-err truncate" title={errorSummary}>
               {errorSummary}
             </div>
           )}

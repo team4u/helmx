@@ -176,9 +176,9 @@ export function SkillReaderView({
   const lineCount = content === '' ? 0 : content.split('\n').length
 
   return (
-    <div className="skill-reader">
-      <div className="skill-reader-toolbar" role="group" aria-label={t('skills.drawer.toolbarLabel')}>
-        <div className="skill-reader-file">
+    <div className="skill-reader flex-1 flex-col gap-2">
+      <div className="skill-reader-toolbar flex-between flex-wrap shrink-0" role="group" aria-label={t('skills.drawer.toolbarLabel')}>
+        <div className="skill-reader-file flex-1 flex-row">
           {files.length > 1 ? (
             useGroupedPicker ? (
               <SkillFilePicker
@@ -191,7 +191,7 @@ export function SkillReaderView({
               />
             ) : (
               <Select
-                className="skill-file-select"
+                className="skill-file-select w-full"
                 size="sm"
                 inline={inline}
                 value={activePath}
@@ -209,7 +209,7 @@ export function SkillReaderView({
           )}
         </div>
 
-        <div className="skill-reader-toolbar-meta">
+        <div className="skill-reader-toolbar-meta flex-row-md shrink-0">
           {loading && (
             <LoadingState className="skill-reader-loading" label={t('common.loading')} />
           )}
@@ -244,7 +244,7 @@ export function SkillReaderView({
             {`${activeIndex + 1}/${files.length}`}
           </Badge>
           <span
-            className="skill-reader-lines tabular-nums"
+            className="skill-reader-lines text-xs tabular-nums"
             title={t('skills.drawer.linesTitle', { file: activeDisplayPath })}
           >
             {lineCount > 0 ? t('skills.drawer.linesCount', { count: lineCount }) : '--'}
@@ -267,8 +267,8 @@ export function SkillReaderView({
       </div>
 
       {/* Single scrollable reader: metadata table and body share one content flow */}
-      <div className="skill-reader-scroll">
-        <div className="skill-reader-body" data-mode={richText ? 'rich' : 'source'}>
+      <div className="skill-reader-scroll flex-1 flex-col gap-2">
+        <div className="skill-reader-body flex-col" data-mode={richText ? 'rich' : 'source'}>
           {error ? (
             <Callout tone="err">
               <span className="callout-text" role="alert">
@@ -302,7 +302,7 @@ export function SkillReaderView({
               ) : null}
             </div>
           ) : (
-            <div className="skill-reader-code">
+            <div className="skill-reader-code flex-col">
               <CodeBlockView code={content} language={sourceLanguage} />
             </div>
           )}

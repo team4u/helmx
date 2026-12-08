@@ -1,22 +1,7 @@
 import type * as React from 'react'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ModelProviderSummary, ProviderConfig } from '@helmx/protocol/browser'
-import {
-  Badge,
-  Button,
-  CardGrid,
-  EmptyState,
-  HelmxIcon,
-  Screen,
-  ScreenToolbar,
-  SearchBox,
-  SegmentedControl,
-  TabCount,
-  Tabs,
-  TabsList,
-  TabsTrigger,
-  usePersistedState,
-} from '@helmx/ui'
+import { Badge, Button, HelmxIcon, SegmentedControl, usePersistedState } from '@helmx/ui'
 import { useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -31,6 +16,8 @@ import {
 import type { ModelsCenterTab } from '../lib/types.js'
 import { useSearchFocusAnchor } from '../lib/use-search-focus-anchor.js'
 import { parseSearchQuery } from '../lib/persisted-view-state.js'
+import { ResourceCenter } from '../ui/ResourceCenter.js'
+import { createCategoryTabParser } from '../ui/resource-center-model.js'
 import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { GlobalDefaultsPanel, type DefaultModelInfo } from './GlobalDefaultsPanel.js'
 import { ModelCard } from './ModelCard.js'
@@ -47,13 +34,7 @@ import {
   type ProviderItem,
 } from './model-center-model.js'
 
-const PROVIDER_FILTER_TABS: ReadonlySet<ProviderFilterTab> = new Set(['all', 'configured'])
-
-function parseProviderFilterTab(raw: unknown): ProviderFilterTab | undefined {
-  return typeof raw === 'string' && PROVIDER_FILTER_TABS.has(raw as ProviderFilterTab)
-    ? (raw as ProviderFilterTab)
-    : undefined
-}
+const parseProviderFilterTab = createCategoryTabParser<ProviderFilterTab>(['all', 'configured'])
 
 export interface ModelCenterProps {
   isSplit?: boolean
@@ -70,9 +51,7 @@ export interface ModelCenterProps {
 }
 
 /**
- * Full-screen Models & Credentials Center primary view container:
- * - reads global default model from store (`useModelDefaults`) with zero redundant `/api/models/default` fetch;
- * - pulls backend PI-native & dynamic plugin provider catalog live via `assetsApi.listModelProviders()`.
+ * Full-screen Models & Credentials Center primary view container.
  */
 export function ModelCenter({
   isSplit = false,
@@ -100,8 +79,6 @@ export function ModelCenter({
     scopeKey,
     parse: parseProviderFilterTab,
   })
-  const providersPanelId = useId()
-
   const [catalog, setCatalog] = useState<ModelProviderSummary[]>([])
   const [savedDefaultOverride, setSavedDefaultOverride] = useState<DefaultModelInfo | null>(null)
   const [refreshingCatalog, setRefreshingCatalog] = useState(false)
@@ -132,9 +109,7 @@ export function ModelCenter({
     }
   }, [modelDefaults, savedDefaultOverride])
 
-  // "Current:" facts mirror the kernel's chains, converged to the target model's supported levels
-  // (never the raw config value): the default model runs at `tier preset > per-model default >
-  // global level`; the compaction model at `compaction level > tier preset > per-model default`.
+  // "Current:" facts mirror the kernel's chains, converged to the target model's supported levels.
   const defaultChainLevel = (
     modelRef: string | undefined,
     configuredLevel: string | undefined,
@@ -167,14 +142,7 @@ export function ModelCenter({
 
   const providers = useMemo(() => {
     if (customProviders) return sortProvidersConfiguredFirst(customProviders)
-    return buildMergedProviders(
-      buildDefaultProviders(t),
-      credentials,
-      storeProviders,
-      models,
-      catalog,
-      t,
-    )
+    return buildMergedProviders(buildDefaultProviders(t), credentials, storeProviders, models, catalog, t)
   }, [customProviders, credentials, storeProviders, models, catalog, t])
 
   const statusCounts = useMemo(() => buildProviderCategoryCounts(providers), [providers])
@@ -187,7 +155,6 @@ export function ModelCenter({
       })),
     [statusCounts, t],
   )
-
   const filteredProviders = useMemo(
     () => filterProviders(providers, { query, statusTab }),
     [providers, query, statusTab],
@@ -201,12 +168,21 @@ export function ModelCenter({
     readSelectedId: (target) => target.providerId,
     buildTarget: (providerId) => (providerId !== undefined ? { kind: 'models', providerId } : { kind: 'models' }),
   })
-  const selectedProviderId = nav.selectedId
   const centerTab: ModelsCenterTab = nav.target?.tab ?? 'providers'
+  const isProvidersTab = centerTab === 'providers'
 
   const handleTabChange = (tab: string) => {
     if (tab === centerTab) return
     nav.navigate(tab === 'defaults' ? { kind: 'models', tab: 'defaults' } : { kind: 'models' })
+  }
+
+  const pushErrorNotice = (title: string, err: unknown) => {
+    pushNotice?.({
+      type: 'notification',
+      level: 'error',
+      title,
+      body: err instanceof Error ? err.message : String(err),
+    })
   }
 
   const handleRefreshAll = async () => {
@@ -223,12 +199,7 @@ export function ModelCenter({
         body: t('models.notice.catalogRefreshedBody'),
       })
     } catch (err) {
-      pushNotice?.({
-        type: 'notification',
-        level: 'error',
-        title: t('models.notice.catalogRefreshFailed'),
-        body: err instanceof Error ? err.message : String(err),
-      })
+      pushErrorNotice(t('models.notice.catalogRefreshFailed'), err)
     } finally {
       setRefreshingCatalog(false)
     }
@@ -241,11 +212,8 @@ export function ModelCenter({
     }
     const provider = providers.find((p) => p.id === providerId)
     const filterEligible = isProviderFilterEligible(provider, models)
-
     try {
-      if (data.apiKey) {
-        await assetsApi.setCredential(providerId, data.apiKey)
-      }
+      if (data.apiKey) await assetsApi.setCredential(providerId, data.apiKey)
       if (provider?.custom === true && data.baseUrl !== undefined && data.baseUrl !== '') {
         const gateways = storeProviders ?? []
         const gateway = gateways.find((g) => g.id === providerId)
@@ -273,12 +241,7 @@ export function ModelCenter({
       })
       if (refreshAssets) await refreshAssets()
     } catch (err) {
-      pushNotice?.({
-        type: 'notification',
-        level: 'error',
-        title: t('models.notice.saveFailed'),
-        body: err instanceof Error ? err.message : String(err),
-      })
+      pushErrorNotice(t('models.notice.saveFailed'), err)
       throw err
     }
   }
@@ -305,12 +268,7 @@ export function ModelCenter({
       })
       nav.select(input.id)
     } catch (err) {
-      pushNotice?.({
-        type: 'notification',
-        level: 'error',
-        title: t('models.notice.saveFailed'),
-        body: err instanceof Error ? err.message : String(err),
-      })
+      pushErrorNotice(t('models.notice.saveFailed'), err)
       throw err
     }
   }
@@ -329,25 +287,39 @@ export function ModelCenter({
       })
       nav.close()
     } catch (err) {
-      pushNotice?.({
-        type: 'notification',
-        level: 'error',
-        title: t('models.notice.saveFailed'),
-        body: err instanceof Error ? err.message : String(err),
-      })
+      pushErrorNotice(t('models.notice.saveFailed'), err)
       throw err
     }
   }
 
   return (
-    <Screen
-      topbar
+    <ResourceCenter
       dataView="model-center"
       className={isSplit ? 'is-split' : undefined}
       icon="cpu"
       title={t('models.title')}
-      bodyId={centerTab === 'providers' ? providersPanelId : undefined}
-      bodyRole={centerTab === 'providers' ? 'tabpanel' : undefined}
+      toolbarLabel={t('models.viewsAria')}
+      categoriesAriaLabel={t('models.filterAria')}
+      toolbarLeading={
+        <SegmentedControl
+          size="sm"
+          aria-label={t('models.viewsAria')}
+          value={centerTab}
+          onValueChange={handleTabChange}
+          items={[
+            {
+              value: 'providers',
+              icon: <HelmxIcon name="layers" size={13} />,
+              label: <span>{t('models.tab.providers')}</span>,
+            },
+            {
+              value: 'defaults',
+              icon: <HelmxIcon name="sliders" size={13} />,
+              label: <span>{t('models.tab.defaults')}</span>,
+            },
+          ]}
+        />
+      }
       actions={
         <>
           <Button
@@ -371,62 +343,16 @@ export function ModelCenter({
           </Button>
         </>
       }
-      toolbar={
-        <ScreenToolbar
-          label={t('models.viewsAria')}
-          actions={
-            centerTab === 'providers' ? (
-              <SearchBox
-                variant="toolbar"
-                size="sm"
-                value={query}
-                onChange={setQuery}
-                placeholder={t('models.searchPlaceholder')}
-                ariaLabel={t('models.searchAria')}
-                clearLabel={t('models.searchClear')}
-              />
-            ) : undefined
-          }
-        >
-          <SegmentedControl
-            size="sm"
-            aria-label={t('models.viewsAria')}
-            value={centerTab}
-            onValueChange={handleTabChange}
-            items={[
-              {
-                value: 'providers',
-                icon: <HelmxIcon name="layers" size={13} />,
-                label: <span>{t('models.tab.providers')}</span>,
-              },
-              {
-                value: 'defaults',
-                icon: <HelmxIcon name="sliders" size={13} />,
-                label: <span>{t('models.tab.defaults')}</span>,
-              },
-            ]}
-          />
-          {centerTab === 'providers' && (
-            <Tabs
-              value={statusTab}
-              onValueChange={(nextValue) => setStatusTab(nextValue as ProviderFilterTab)}
-              variant="pills"
-              size="sm"
-            >
-              <TabsList aria-label={t('models.filterAria')}>
-                {pills.map((pill) => (
-                  <TabsTrigger key={pill.key} value={pill.key} aria-controls={providersPanelId}>
-                    <span>{pill.label}</span>
-                    <TabCount>{pill.count}</TabCount>
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
-          )}
-        </ScreenToolbar>
-      }
+      searchValue={isProvidersTab ? query : undefined}
+      onSearchChange={isProvidersTab ? setQuery : undefined}
+      searchPlaceholder={t('models.searchPlaceholder')}
+      searchAriaLabel={t('models.searchAria')}
+      clearSearchLabel={t('models.searchClear')}
+      activeCategory={isProvidersTab ? statusTab : undefined}
+      onCategoryChange={isProvidersTab ? setStatusTab : undefined}
+      categories={isProvidersTab ? pills : undefined}
       banner={
-        <div className="model-defaults-status">
+        <div className="model-defaults-status flex-row-md flex-wrap shrink-0 text-sm">
           <HelmxIcon name="sliders" size={13} />
           <Badge tone={defaultModelInfo?.defaultModel ? 'ok' : 'neutral'}>
             {defaultModelInfo?.defaultModel ? t('models.configured') : t('models.defaults.notSet')}
@@ -464,48 +390,28 @@ export function ModelCenter({
           onTestConnection={onTestConnection}
         />
       }
-    >
-      {centerTab === 'providers' ? (
-        filteredProviders.length === 0 ? (
-          <EmptyState
-            prominent
-            icon="search"
-            iconSize={22}
-            title={t('models.emptyTitle')}
-            hint={t('models.emptyHint')}
-            action={
-              Boolean(query) || statusTab !== 'all' ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setQuery('')
-                    setStatusTab('all')
-                  }}
-                >
-                  {t('models.resetFilters')}
-                </Button>
-              ) : undefined
-            }
-          />
-        ) : (
-          <CardGrid minWidth="md" gap="md">
-            {filteredProviders.map((provider) => (
-              <ModelCard
-                key={provider.id}
-                provider={provider}
-                selected={selectedProviderId === provider.id}
-                onSelect={() => nav.select(provider.id)}
-              />
-            ))}
-          </CardGrid>
-        )
-      ) : (
-        <GlobalDefaultsPanel
-          defaultModelInfo={defaultModelInfo}
-          onSaved={setSavedDefaultOverride}
+      customBody={
+        !isProvidersTab ? (
+          <GlobalDefaultsPanel defaultModelInfo={defaultModelInfo} onSaved={setSavedDefaultOverride} />
+        ) : undefined
+      }
+      items={filteredProviders}
+      getItemKey={(provider) => provider.id}
+      renderItem={(provider) => (
+        <ModelCard
+          provider={provider}
+          selected={nav.selectedId === provider.id}
+          onSelect={() => nav.select(provider.id)}
         />
       )}
-    </Screen>
+      emptyTitle={t('models.emptyTitle')}
+      emptyHint={t('models.emptyHint')}
+      canResetFilters={Boolean(query) || statusTab !== 'all'}
+      resetFiltersLabel={t('models.resetFilters')}
+      onResetFilters={() => {
+        setQuery('')
+        setStatusTab('all')
+      }}
+    />
   )
 }

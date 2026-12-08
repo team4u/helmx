@@ -124,7 +124,7 @@ export function SkillFilePicker({
         <Button
           variant="secondary"
           size="sm"
-          className="skill-file-picker-trigger"
+          className="skill-file-picker-trigger w-full"
           aria-label={t('skills.drawer.chooseFile')}
           aria-haspopup="dialog"
           aria-expanded={open}
@@ -133,15 +133,15 @@ export function SkillFilePicker({
           <HelmxIcon
             name={skillFileIconName(activePath)}
             size={13}
-            className="skill-file-picker-trigger-icon"
+            className="skill-file-picker-trigger-icon shrink-0"
           />
-          <span className="skill-file-picker-trigger-label mono">
+          <span className="skill-file-picker-trigger-label flex-1 truncate text-sm mono">
             {activeFile?.fileName ?? SKILL_MAIN_FILENAME}
           </span>
           <HelmxIcon
             name="chevron-down"
             size={13}
-            className="skill-file-picker-trigger-chevron"
+            className="skill-file-picker-trigger-chevron shrink-0"
           />
         </Button>
       </PopoverTrigger>
@@ -150,7 +150,7 @@ export function SkillFilePicker({
         align="start"
         side="bottom"
         sideOffset={6}
-        className="skill-file-picker-popover"
+        className="skill-file-picker-popover flex-col gap-1"
         onKeyDown={handlePopoverKeyDown}
         onOpenAutoFocus={(event) => {
           event.preventDefault()
@@ -160,7 +160,7 @@ export function SkillFilePicker({
           event.stopPropagation()
         }}
       >
-        <div className="skill-file-picker-search">
+        <div className="skill-file-picker-search shrink-0">
           <SearchBox
             size="sm"
             surface="subtle"
@@ -183,7 +183,7 @@ export function SkillFilePicker({
           divider
           title={t('skills.reader.filesHeader')}
           trailing={
-            <span className="skill-file-picker-count tabular-nums">
+            <span className="skill-file-picker-count text-xs tabular-nums">
               {trimmedQuery !== ''
                 ? `${grouped.flatItems.length}/${files.length}`
                 : String(files.length)}
@@ -194,7 +194,7 @@ export function SkillFilePicker({
           id={listId}
           role="listbox"
           aria-label={t('skills.drawer.chooseFile')}
-          className="skill-file-picker-list"
+          className="skill-file-picker-list flex-col gap-1"
         >
           {grouped.groups.length === 0 ? (
             <EmptyState compact icon="search" title={t('skills.reader.noMatchingFiles')} />
@@ -204,15 +204,15 @@ export function SkillFilePicker({
                 key={group.key}
                 role="group"
                 aria-label={group.label}
-                className="skill-file-picker-group"
+                className="skill-file-picker-group flex-col"
                 data-group-key={group.key}
               >
-                <div className="skill-file-picker-group-header">
-                  <HelmxIcon name={group.icon} size={12} className="skill-file-picker-group-icon" />
-                  <span className="skill-file-picker-group-label mono" title={group.label}>
+                <div className="skill-file-picker-group-header flex-row text-xs font-medium">
+                  <HelmxIcon name={group.icon} size={12} className="skill-file-picker-group-icon shrink-0" />
+                  <span className="skill-file-picker-group-label flex-1 truncate mono" title={group.label}>
                     {group.label}
                   </span>
-                  <span className="skill-file-picker-group-count tabular-nums">{group.items.length}</span>
+                  <span className="skill-file-picker-group-count shrink-0 tabular-nums">{group.items.length}</span>
                 </div>
                 {group.items.map((item) => {
                   const flatIndex = flatIndexByPath.get(item.path) ?? -1
@@ -243,7 +243,7 @@ export function SkillFilePicker({
                       }}
                       onClick={() => handleSelectEntry(item.path)}
                     >
-                      <span className="skill-file-picker-item-name mono">{item.fileName}</span>
+                      <span className="skill-file-picker-item-name truncate text-sm mono">{item.fileName}</span>
                     </PopoverItem>
                   )
                 })}

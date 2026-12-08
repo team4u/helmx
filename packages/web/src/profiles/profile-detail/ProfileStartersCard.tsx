@@ -51,7 +51,7 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
         </span>
       }
     >
-      <div className="profile-starters-list">
+      <div className="profile-starters-list flex-col">
         {starters.length === 0 ? (
           <HelperText className="profile-starters-empty">
             {t('profiles.drawer.starters.empty')}
@@ -68,11 +68,11 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
                 ? starter.label.trim()
                 : t('profiles.drawer.starters.untitled', { index: index + 1 })
             return (
-              <div key={starter.key} className="profile-starter-item" data-expanded={isExpanded ? 'true' : 'false'}>
-                <div className="profile-starter-header">
+              <div key={starter.key} className="profile-starter-item flex-col gap-2" data-expanded={isExpanded ? 'true' : 'false'}>
+                <div className="profile-starter-header flex-row min-w-0">
                   <button
                     type="button"
-                    className="profile-starter-toggle"
+                    className="profile-starter-toggle flex-row flex-1"
                     aria-expanded={isExpanded}
                     aria-label={t('profiles.drawer.starters.toggleExpand', { label: headerLabel })}
                     onClick={() => {
@@ -80,7 +80,7 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
                     }}
                   >
                     <HelmxIcon name={isExpanded ? 'chevron-down' : 'chevron-right'} size={13} />
-                    <span className="profile-starter-header-title">{headerLabel}</span>
+                    <span className="profile-starter-header-title flex-1 truncate font-medium">{headerLabel}</span>
                     {starter.pinToEmpty !== false ? (
                       <Badge tone="neutral">{t('profiles.drawer.starters.pinnedBadge')}</Badge>
                     ) : null}
@@ -99,7 +99,7 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
                     icon="trash-2"
                     variant="ghost"
                     size="sm"
-                    className="profile-starter-remove"
+                    className="profile-starter-remove shrink-0"
                     label={t('profiles.drawer.starters.deleteAria', { index: index + 1 })}
                     title={t('profiles.drawer.starters.deleteTitle')}
                     disabled={disabled}
@@ -107,7 +107,7 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
                   />
                 </div>
                 {isExpanded ? (
-                  <div className="profile-starter-fields">
+                  <div className="profile-starter-fields flex-col">
                     <Input
                       className="profile-starter-label"
                       placeholder={t('profiles.drawer.starters.labelPlaceholder')}
@@ -130,7 +130,7 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
                       aria-label={t('profiles.drawer.starters.promptAria', { index: index + 1 })}
                       onChange={(prompt) => patchStarter(starter.key, { prompt })}
                     />
-                    <div className="profile-starter-options">
+                    <div className="profile-starter-options flex-row flex-wrap">
                       <Checkbox
                         checked={starter.pinToEmpty !== false}
                         disabled={disabled}
@@ -140,9 +140,9 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
                           patchStarter(starter.key, { pinToEmpty: checked ? undefined : false })
                         }
                       />
-                      <div className="profile-starter-model">
+                      <div className="profile-starter-model flex-row">
                         <label
-                          className="profile-starter-model-label"
+                          className="profile-starter-model-label text-muted nowrap"
                           htmlFor={`starter-model-${starter.key}`}
                         >
                           {t('profiles.drawer.starters.modelLabel')}
@@ -186,7 +186,7 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
                       </div>
                     </div>
                     {issue !== null ? (
-                      <ErrorText live className="profile-starter-error">
+                      <ErrorText live className="profile-starter-error text-xs text-err">
                         {issue}
                       </ErrorText>
                     ) : null}

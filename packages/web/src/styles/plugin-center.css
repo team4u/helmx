@@ -1,11 +1,7 @@
 /* ==========================================================================
- * 全屏插件中心专属补充样式（外框/网格/分区/表单已收口至 SDK CardGrid/SelectCard/Card/Field）
+ * 全屏插件中心专属补充样式（外框/网格/分区/表单已收口至 SDK，通用布局由 Utilities.css 提供）
  * 本文件为宿主样式分片，全局级联顺序由 src/styles.css 的 @import 顺序决定。
  * ========================================================================== */
-
-/* --------------------------------------------------------------------------
- * 全屏插件中心：插件卡片补充细节
- * -------------------------------------------------------------------------- */
 
 /* 已停用插件卡仍可点击打开抽屉排查/重启用：弱化透明度但保持 pointer 交互态 */
 .helmx-select-card.plugin-card.is-disabled {
@@ -28,7 +24,6 @@
 
 .plugin-card-actions {
   margin-left: auto;
-  flex-shrink: 0;
   flex-wrap: nowrap;
 }
 
@@ -41,22 +36,13 @@
 .plugin-card-switch-wrap {
   display: inline-flex;
   align-items: center;
-  flex-shrink: 0;
 }
 
 .plugin-card-error-summary {
   margin-top: 3px;
-  font-size: 11px;
-  color: var(--err);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-/* --------------------------------------------------------------------------
- * 全屏插件中心：插件详情抽屉内部区块（外层抽屉壳复用 SDK DetailDrawer / Card）
- * -------------------------------------------------------------------------- */
-
+/* 插件详情抽屉内部区块 */
 .plugin-drawer-desc {
   margin-top: 6px;
   font-size: 12.5px;
@@ -66,11 +52,8 @@
   word-break: break-word;
 }
 
-.plugin-drawer-failed-note {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+.plugin-drawer-failed-note,
+.plugin-inuse-actions {
   margin-top: 4px;
 }
 
@@ -80,14 +63,9 @@
   word-break: break-all;
 }
 
-/* 故障诊断框与占用确认内容排版 */
 .plugin-diagnostic-body,
 .plugin-inuse-body {
-  display: flex;
-  flex-direction: column;
   gap: 5px;
-  min-width: 0;
-  flex: 1;
 }
 
 .plugin-diagnostic-title {
@@ -96,21 +74,12 @@
 }
 
 .plugin-diagnostic-message {
-  font-size: 12px;
   line-height: 1.45;
 }
 
 .plugin-inuse-list {
   margin: 0;
   padding-left: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 12px;
-}
-
-.plugin-inuse-actions {
-  margin-top: 4px;
 }
 
 /* 配置字段：标签与默认/已配置标记不拆字碰撞，控件与单字段重置微操作同行 */
@@ -143,13 +112,6 @@
   white-space: nowrap;
 }
 
-.plugin-config-field-value {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
 .plugin-config-field-value .input,
 .plugin-config-field-value .textarea,
 .plugin-config-field-value .helmx-select,
@@ -163,28 +125,16 @@
 }
 
 .plugin-drawer-capabilities {
-  display: flex;
-  flex-direction: column;
   gap: 10px;
 }
 
 .plugin-capability-group {
-  display: flex;
-  flex-direction: column;
   gap: 6px;
 }
 
 .plugin-capability-group-header {
-  display: flex;
-  align-items: center;
   gap: 5px;
   color: var(--fg-muted);
-}
-
-.plugin-capability-group-title {
-  font-size: 11px;
-  font-weight: 500;
-  font-family: var(--font-mono, monospace);
 }
 
 @media (max-width: 860px) {
@@ -194,11 +144,7 @@
   }
 }
 
-/* ==========================================================================
- * 插件包管理：安装来源提示 / doctor 检查结果 / 受管包元数据
- * （安装弹窗外壳与卸载确认壳已收口至 SDK ModalDialog / ConfirmDialog）
- * ========================================================================== */
-
+/* 插件包管理：安装来源提示 / doctor 检查结果 / 受管包元数据 */
 .plugin-source-hint {
   font-size: 11px;
   color: var(--fg-muted);
@@ -223,20 +169,12 @@
   background: var(--bg-subtle);
 }
 
-.plugin-doctor-check {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-}
-
 .plugin-doctor-check-mark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 16px;
   height: 16px;
-  flex-shrink: 0;
   color: var(--ok);
   margin-top: 1px;
 }
@@ -246,27 +184,21 @@
 }
 
 .plugin-doctor-check-body {
-  display: flex;
-  flex-direction: column;
   gap: 2px;
-  min-width: 0;
 }
 
 .plugin-doctor-check-label {
-  font-size: 12px;
   color: var(--fg);
 }
 
-.plugin-doctor-check-error {
-  font-size: 11px;
-  color: var(--err);
+.plugin-doctor-check-error,
+.plugin-package-source-text {
   word-break: break-all;
 }
 
 .plugin-package-source-text {
   font-size: 11.5px;
   color: var(--fg-secondary);
-  word-break: break-all;
 }
 
 /* 同插件多 settings.panel：面板间分隔与独立挂载区域 */
@@ -274,6 +206,7 @@
   border-top: 1px solid var(--border);
   padding-top: 10px;
 }
+
 .plugin-settings-panel-title {
   font-size: 12px;
   font-weight: 600;

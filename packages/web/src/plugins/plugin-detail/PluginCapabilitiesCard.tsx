@@ -60,12 +60,12 @@ export function PluginCapabilitiesCard({
         </Stack>
       }
     >
-      <div className="plugin-drawer-capabilities">
+      <div className="plugin-drawer-capabilities flex-col">
         {plugin.humanChannel !== undefined && humanChannelLabel !== undefined && (
-          <div className="plugin-capability-group">
-            <div className="plugin-capability-group-header">
+          <div className="plugin-capability-group flex-col">
+            <div className="plugin-capability-group-header flex-row-sm">
               <HelmxIcon name={plugin.humanChannel.icon ?? plugin.icon ?? 'message-circle'} size={11} />
-              <span className="plugin-capability-group-title">
+              <span className="plugin-capability-group-title text-xs font-medium mono">
                 {t('plugins.drawer.humanChannelTitle')}
               </span>
             </div>
@@ -81,41 +81,27 @@ export function PluginCapabilitiesCard({
           </div>
         )}
 
-        <div className="plugin-capability-group">
-          <div className="plugin-capability-group-header">
-            <HelmxIcon name="wrench" size={11} />
-            <span className="plugin-capability-group-title">
-              Tools ({plugin.tools.length})
-            </span>
+        {(
+          [
+            ['tools', 'wrench', `Tools (${plugin.tools.length})`, plugin.tools, t('plugins.drawer.noTools')],
+            ['actions', 'zap', `Actions (${plugin.actions.length})`, plugin.actions, t('plugins.drawer.noActions')],
+            ['hooks', 'layers', `Hooks (${plugin.hooks.length})`, plugin.hooks, t('plugins.drawer.noHooks')],
+          ] as const
+        ).map(([key, icon, heading, items, emptyLabel]) => (
+          <div key={key} className="plugin-capability-group flex-col">
+            <div className="plugin-capability-group-header flex-row-sm">
+              <HelmxIcon name={icon} size={11} />
+              <span className="plugin-capability-group-title text-xs font-medium mono">{heading}</span>
+            </div>
+            <CapabilityTags items={items} emptyLabel={emptyLabel} />
           </div>
-          <CapabilityTags items={plugin.tools} emptyLabel={t('plugins.drawer.noTools')} />
-        </div>
-
-        <div className="plugin-capability-group">
-          <div className="plugin-capability-group-header">
-            <HelmxIcon name="zap" size={11} />
-            <span className="plugin-capability-group-title">
-              Actions ({plugin.actions.length})
-            </span>
-          </div>
-          <CapabilityTags items={plugin.actions} emptyLabel={t('plugins.drawer.noActions')} />
-        </div>
-
-        <div className="plugin-capability-group">
-          <div className="plugin-capability-group-header">
-            <HelmxIcon name="layers" size={11} />
-            <span className="plugin-capability-group-title">
-              Hooks ({plugin.hooks.length})
-            </span>
-          </div>
-          <CapabilityTags items={plugin.hooks} emptyLabel={t('plugins.drawer.noHooks')} />
-        </div>
+        ))}
 
         {managedSkills.length > 0 && (
-          <div className="plugin-capability-group">
-            <div className="plugin-capability-group-header">
+          <div className="plugin-capability-group flex-col">
+            <div className="plugin-capability-group-header flex-row-sm">
               <HelmxIcon name="sparkles" size={11} />
-              <span className="plugin-capability-group-title">
+              <span className="plugin-capability-group-title text-xs font-medium mono">
                 {t('plugins.drawer.managedSkillsTitle', { count: managedSkills.length })}
               </span>
             </div>

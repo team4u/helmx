@@ -7,6 +7,8 @@ export interface ProfileDrawerFooterProps {
   isSaving: boolean
   isDeleting: boolean
   saveDisabled: boolean
+  deleteLabel?: string
+  saveLabel?: string
   onRequestDelete: () => void
   /** 关闭请求：脏表单时由父级改为弹出丢弃确认。 */
   onRequestClose: () => void
@@ -19,6 +21,8 @@ export function ProfileDrawerFooter({
   isSaving,
   isDeleting,
   saveDisabled,
+  deleteLabel,
+  saveLabel,
   onRequestDelete,
   onRequestClose,
   onSave,
@@ -35,7 +39,7 @@ export function ProfileDrawerFooter({
             disabled={isSaving || isDeleting}
             onClick={onRequestDelete}
           >
-            {t('profiles.drawer.delete')}
+            {deleteLabel ?? t('profiles.drawer.delete')}
           </Button>
         )}
       </div>
@@ -58,7 +62,7 @@ export function ProfileDrawerFooter({
           disabled={isDeleting || saveDisabled}
           onClick={onSave}
         >
-          {isSaving ? t('profiles.drawer.saving') : t('profiles.drawer.save')}
+          {isSaving ? t('profiles.drawer.saving') : (saveLabel ?? t('profiles.drawer.save'))}
         </Button>
       </Stack>
     </Stack>

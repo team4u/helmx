@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PromptTemplate } from '@helmx/protocol/browser'
 import {
-  Button,
   Callout,
   Card,
-  ConfirmDialog,
   DetailDrawer,
   Field,
   HelperText,
@@ -19,6 +17,8 @@ import { useModelPickerControlAdapter } from '../conversation/model-picker-adapt
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { errorText } from '../lib/error-text.js'
 import { isImeComposing } from '../lib/ime.js'
+import { ProfileConfirmDialogs } from './profile-detail/ProfileConfirmDialogs.js'
+import { ProfileDrawerFooter } from './profile-detail/ProfileDrawerFooter.js'
 import {
   buildTemplateSavePayload,
   createInitialTemplateForm,
@@ -75,30 +75,23 @@ export function TemplateDetailDrawer({
 
   const templateKey = isNew ? '__new__' : (template?.id ?? '')
   useEffect(() => {
-    if (!open) {
-      setShowDeleteConfirm(false)
-      setShowDiscardConfirm(false)
-      setError(null)
-      return
-    }
+    setShowDeleteConfirm(false)
+    setShowDiscardConfirm(false)
+    setError(null)
+    if (!open) return
     const next = createInitialTemplateForm(template, isNew)
     setForm(next)
     setBaseline(next)
-    setError(null)
-    setShowDeleteConfirm(false)
-    setShowDiscardConfirm(false)
   }, [open, templateKey, template, isNew])
 
   const isDirty = useMemo(() => isTemplateFormDirty(form, baseline, isNew), [form, baseline, isNew])
   const disabled = isSaving || isDeleting
   const canDelete = !isNew && template !== null
+  const saveDisabled = disabled || (isNew && !templateIdValid(form.id.trim()))
 
   const handleRequestClose = useCallback(() => {
-    if (isDirty) {
-      setShowDiscardConfirm(true)
-    } else {
-      onClose()
-    }
+    if (isDirty) setShowDiscardConfirm(true)
+    else onClose()
   }, [isDirty, onClose])
 
   const handleSave = useCallback(async () => {
@@ -124,8 +117,7 @@ export function TemplateDetailDrawer({
       setBaseline(savedForm)
       onSaved?.(saved)
     } catch (err) {
-      if (!mountedRef.current) return
-      setError(errorText(err))
+      if (mountedRef.current) setError(errorText(err))
     } finally {
       if (mountedRef.current) setIsSaving(false)
     }
@@ -149,25 +141,32 @@ export function TemplateDetailDrawer({
     }
   }, [canDelete, onDeleted, template])
 
+  const tryShortcutSave = useCallback(
+    (event: KeyboardEvent, stopProp = false): boolean => {
+      if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter' || isImeComposing(event)) {
+        return false
+      }
+      if (saveDisabled) return false
+      event.preventDefault()
+      if (stopProp) event.stopPropagation()
+      void handleSave()
+      return true
+    },
+    [handleSave, saveDisabled],
+  )
+
   useEffect(() => {
     if (!open || typeof window === 'undefined') return
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented) return
-      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !isImeComposing(event)) {
-        if (disabled || (isNew && !templateIdValid(form.id.trim()))) return
-        event.preventDefault()
-        void handleSave()
-      }
+      if (!event.defaultPrevented) tryShortcutSave(event)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [disabled, form.id, handleSave, isNew, open])
+  }, [open, tryShortcutSave])
 
   const titleText = isNew
     ? t('profiles.templates.drawer.newTitle')
     : form.label || template?.label || template?.id || t('profiles.templates.drawer.titleFallback')
-
-  const saveDisabled = disabled || (isNew && !templateIdValid(form.id.trim()))
 
   return (
     <DetailDrawer
@@ -181,74 +180,44 @@ export function TemplateDetailDrawer({
       aria-label={titleText}
       closeLabel={t('common.close')}
       footer={
-        <>
-          <div className="drawer-footer-left">
-            {canDelete ? (
-              <Button
-                variant="danger"
-                size="sm"
-                icon="trash-2"
-                disabled={disabled}
-                onClick={() => setShowDeleteConfirm(true)}
-              >
-                {t('profiles.templates.drawer.delete')}
-              </Button>
-            ) : null}
-          </div>
-          <div className="drawer-footer-right">
-            <Button variant="secondary" size="sm" disabled={disabled} onClick={handleRequestClose}>
-              {t('common.cancel')}
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              icon="check"
-              pending={isSaving}
-              disabled={saveDisabled}
-              onClick={() => void handleSave()}
-            >
-              {isSaving ? t('profiles.drawer.saving') : t('profiles.templates.drawer.save')}
-            </Button>
-          </div>
-        </>
+        <ProfileDrawerFooter
+          canDelete={canDelete}
+          isSaving={isSaving}
+          isDeleting={isDeleting}
+          saveDisabled={saveDisabled}
+          deleteLabel={t('profiles.templates.drawer.delete')}
+          saveLabel={t('profiles.templates.drawer.save')}
+          onRequestDelete={() => setShowDeleteConfirm(true)}
+          onRequestClose={handleRequestClose}
+          onSave={() => void handleSave()}
+        />
       }
       aux={
-        <>
-          <ConfirmDialog
-            open={showDeleteConfirm}
-            inline={inline}
-            danger
-            title={t('profiles.templates.drawer.delete')}
-            description={t('profiles.templates.drawer.deleteConfirm.body', {
-              name: form.label || form.id,
-            })}
-            confirmText={isDeleting ? t('profiles.drawer.deleting') : t('profiles.drawer.deleteConfirm.confirm')}
-            cancelText={t('common.cancel')}
-            onOpenChange={setShowDeleteConfirm}
-            onConfirm={() => void handleConfirmDelete()}
-          />
-          <ConfirmDialog
-            open={showDiscardConfirm}
-            inline={inline}
-            danger
-            title={t('profiles.drawer.discardConfirm.title')}
-            description={t('profiles.drawer.discardConfirm.body')}
-            confirmText={t('profiles.drawer.discardConfirm.confirm')}
-            cancelText={t('profiles.drawer.discardConfirm.cancel')}
-            onOpenChange={setShowDiscardConfirm}
-            onConfirm={() => {
-              setShowDiscardConfirm(false)
-              onClose()
-            }}
-          />
-        </>
+        <ProfileConfirmDialogs
+          inline={inline}
+          deleteTargetName={form.label || form.id}
+          deleteTitle={t('profiles.templates.drawer.delete')}
+          deleteDescription={t('profiles.templates.drawer.deleteConfirm.body', {
+            name: form.label || form.id,
+          })}
+          showDeleteConfirm={showDeleteConfirm}
+          onShowDeleteChange={setShowDeleteConfirm}
+          isDeleting={isDeleting}
+          onConfirmDelete={() => void handleConfirmDelete()}
+          showDiscardConfirm={showDiscardConfirm}
+          onShowDiscardChange={setShowDiscardConfirm}
+          onDiscard={() => {
+            setShowDiscardConfirm(false)
+            onClose()
+          }}
+        />
       }
     >
-      {error !== null ? (
+      {error !== null && (
         <Callout tone="err">
           <span className="callout-text" role="alert">{error}</span>
         </Callout>
-      ) : null}
+      )}
 
       <Card variant="subtle">
         <Stack direction="vertical" gap="md">
@@ -258,23 +227,23 @@ export function TemplateDetailDrawer({
             required={isNew}
             layout="horizontal"
           >
-            {isNew ? (
-              <Input
-                id="template-form-id"
-                mono
-                placeholder={t('profiles.templates.drawer.field.idPlaceholder')}
-                value={form.id}
-                disabled={disabled}
-                onChange={(e) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    id: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''),
-                  }))
-                }
-              />
-            ) : (
-              <Input id="template-form-id" mono value={form.id} disabled readOnly />
-            )}
+            <Input
+              id="template-form-id"
+              mono
+              placeholder={isNew ? t('profiles.templates.drawer.field.idPlaceholder') : undefined}
+              value={form.id}
+              disabled={disabled || !isNew}
+              readOnly={!isNew}
+              onChange={
+                isNew
+                  ? (e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        id: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''),
+                      }))
+                  : undefined
+              }
+            />
           </Field>
 
           <Field
@@ -343,16 +312,7 @@ export function TemplateDetailDrawer({
           onSave={() => {
             if (!saveDisabled) void handleSave()
           }}
-          onEditorKeyDown={(event) => {
-            if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !isImeComposing(event)) {
-              if (saveDisabled) return false
-              event.preventDefault()
-              event.stopPropagation()
-              void handleSave()
-              return true
-            }
-            return false
-          }}
+          onEditorKeyDown={(event) => tryShortcutSave(event, true)}
         />
         <HelperText className="profile-starters-syntax-hint">
           {t('profiles.templates.drawer.syntaxHint')}

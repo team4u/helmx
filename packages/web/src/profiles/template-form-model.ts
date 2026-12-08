@@ -11,6 +11,7 @@ import {
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { assetsApi } from '../lib/api.js'
+import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 import { validateStarterDraft } from './profile-center-model.js'
 
 export interface TemplateFormState {
@@ -107,15 +108,7 @@ export function filterTemplates(
   templates: ReadonlyArray<PromptTemplate>,
   query: string,
 ): PromptTemplate[] {
-  const q = query.trim().toLowerCase()
-  if (q === '') return [...templates]
-  return templates.filter(
-    (tpl) =>
-      tpl.id.toLowerCase().includes(q) ||
-      tpl.label.toLowerCase().includes(q) ||
-      tpl.prompt.toLowerCase().includes(q) ||
-      (tpl.model !== undefined && tpl.model.toLowerCase().includes(q)),
-  )
+  return templates.filter((tpl) => matchesNormalizedQuery(query, [tpl.id, tpl.label, tpl.prompt, tpl.model]))
 }
 
 export function templatesAtLimit(templates: ReadonlyArray<PromptTemplate>): boolean {

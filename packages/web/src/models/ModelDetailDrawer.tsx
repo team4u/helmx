@@ -54,10 +54,7 @@ export interface ModelDetailDrawerProps {
   onClose: () => void
   inline?: boolean
   availableModels?: ModelDescriptor[]
-  onSave?: (
-    providerId: string,
-    data: ProviderSavePayload,
-  ) => Promise<void> | void
+  onSave?: (providerId: string, data: ProviderSavePayload) => Promise<void> | void
   onCreateCustomGateway?: (input: CustomGatewayCreateInput) => Promise<void> | void
   onDeleteCustomGateway?: (providerId: string) => Promise<void> | void
   onTestConnection?: (
@@ -81,13 +78,6 @@ interface ProviderAsyncState {
 
 type ProviderOpKind = 'test' | 'refresh' | 'del' | 'save'
 type ProviderBusyFlag = 'testing' | 'refreshingCatalog' | 'deleting' | 'saving'
-
-/** 在途操作代数令牌：scope 切换或同 kind 新操作递增代数，旧令牌随即失效。 */
-interface ProviderOpToken {
-  kind: ProviderOpKind
-  seq: number
-  scopeGen: number
-}
 
 const INITIAL_ASYNC_STATE: ProviderAsyncState = {
   testing: false,
@@ -125,11 +115,7 @@ function createInitialProviderDraft(
 }
 
 /**
- * Provider details & credentials drawer of the Models & Credentials Center:
- * - built on Radix UI Dialog primitives as a 540px right slide-over;
- * - composes ProviderCredentialsSection (credentials/gateway form) and
- *   ProviderModelChipsSection (catalog filter & model chips);
- * - credential and custom-gateway deletion are guarded by ConfirmDialog.
+ * Provider details & credentials drawer of the Models & Credentials Center.
  */
 export function ModelDetailDrawer({
   provider,
@@ -164,7 +150,7 @@ export function ModelDetailDrawer({
 
   const mountedRef = useRef(true)
   const scopeGenRef = useRef(0)
-  const opGenRef = useRef({ test: 0, refresh: 0, del: 0, save: 0 })
+  const opGenRef = useRef<Record<ProviderOpKind, number>>({ test: 0, refresh: 0, del: 0, save: 0 })
 
   useEffect(() => {
     mountedRef.current = true
@@ -188,33 +174,32 @@ export function ModelDetailDrawer({
     setCatalogView({ filter: '', expanded: false })
   }, [open, providerId, isNewCustom])
 
-  // 代数令牌：scope 切换（打开/切供应商/切新建）或同 kind 新操作都会让旧令牌失效，
-  // 迟到响应一律丢弃；失败落 saveError 与忙态收尾统一经 reportOpError / settleOp。
-  const beginOp = useCallback((kind: ProviderOpKind): ProviderOpToken => {
-    const scopeGen = scopeGenRef.current
-    return { kind, seq: ++opGenRef.current[kind], scopeGen }
-  }, [])
-
-  const isCurrentOp = useCallback(
-    (op: ProviderOpToken): boolean =>
-      mountedRef.current && scopeGenRef.current === op.scopeGen && opGenRef.current[op.kind] === op.seq,
+  const runOp = useCallback(
+    async (
+      kind: ProviderOpKind,
+      busy: ProviderBusyFlag,
+      task: (isCurrent: () => boolean) => Promise<void>,
+      extraStart?: Partial<ProviderAsyncState>,
+    ): Promise<void> => {
+      const scopeGen = scopeGenRef.current
+      const seq = ++opGenRef.current[kind]
+      const isCurrent = () =>
+        mountedRef.current && scopeGenRef.current === scopeGen && opGenRef.current[kind] === seq
+      setAsyncState((prev) => ({ ...prev, ...extraStart, [busy]: true, saveError: null }))
+      try {
+        await task(isCurrent)
+      } catch (err) {
+        if (isCurrent()) {
+          setAsyncState((prev) => ({
+            ...prev,
+            saveError: err instanceof Error ? err.message : String(err),
+          }))
+        }
+      } finally {
+        if (isCurrent()) setAsyncState((prev) => ({ ...prev, [busy]: false }))
+      }
+    },
     [],
-  )
-
-  const reportOpError = useCallback(
-    (op: ProviderOpToken, err: unknown): void => {
-      if (!isCurrentOp(op)) return
-      setAsyncState((prev) => ({ ...prev, saveError: err instanceof Error ? err.message : String(err) }))
-    },
-    [isCurrentOp],
-  )
-
-  const settleOp = useCallback(
-    (op: ProviderOpToken, busy: ProviderBusyFlag): void => {
-      if (!isCurrentOp(op)) return
-      setAsyncState((prev) => ({ ...prev, [busy]: false }))
-    },
-    [isCurrentOp],
   )
 
   const updateForm = useCallback((patch: Partial<ProviderCredentialsFormState>) => {
@@ -224,67 +209,50 @@ export function ModelDetailDrawer({
   const handleToggleModel = (modelId: string) => {
     setDraft((prev) => ({
       ...prev,
-      models: prev.models.map((item) =>
-        item.id === modelId ? { ...item, enabled: !item.enabled } : item,
-      ),
+      models: prev.models.map((item) => (item.id === modelId ? { ...item, enabled: !item.enabled } : item)),
     }))
   }
 
-  const handleSelectAll = (matchedIds: ReadonlySet<string> | null) => {
+  const setModelsEnabled = (matchedIds: ReadonlySet<string> | null, enabled: boolean) => {
     setDraft((prev) => ({
       ...prev,
       models: prev.models.map((item) =>
-        matchedIds === null || matchedIds.has(item.id) ? { ...item, enabled: true } : item,
-      ),
-    }))
-  }
-
-  const handleClearAll = (matchedIds: ReadonlySet<string> | null) => {
-    setDraft((prev) => ({
-      ...prev,
-      models: prev.models.map((item) =>
-        matchedIds === null || matchedIds.has(item.id) ? { ...item, enabled: false } : item,
+        matchedIds === null || matchedIds.has(item.id) ? { ...item, enabled } : item,
       ),
     }))
   }
 
   const handleTest = async () => {
     if (!provider || !canTestConnection) return
-    const op = beginOp('test')
-    setAsyncState((prev) => ({ ...prev, testing: true, testResult: null, saveError: null }))
-    try {
-      let nextResult: ProviderTestResult | null = null
-      if (onTestConnection) {
-        nextResult = await onTestConnection(provider.id, draft.baseUrl.trim() || undefined)
-      } else if (provider.dynamic) {
-        const start = Date.now()
-        const res = await assetsApi.refreshModels([provider.id])
-        const latencyMs = Date.now() - start
-        const refreshError = res.errors?.[provider.id]
-        nextResult = refreshError
-          ? { success: false, latencyMs, message: t('models.test.failed', { error: refreshError }) }
-          : { success: true, latencyMs, message: t('models.test.ok') }
-      }
-      if (!isCurrentOp(op)) return
-      setAsyncState((prev) => ({ ...prev, testResult: nextResult }))
-    } catch (err) {
-      reportOpError(op, err)
-    } finally {
-      settleOp(op, 'testing')
-    }
+    await runOp(
+      'test',
+      'testing',
+      async (isCurrent) => {
+        let nextResult: ProviderTestResult | null = null
+        if (onTestConnection) {
+          nextResult = await onTestConnection(provider.id, draft.baseUrl.trim() || undefined)
+        } else if (provider.dynamic) {
+          const start = Date.now()
+          const res = await assetsApi.refreshModels([provider.id])
+          const latencyMs = Date.now() - start
+          const refreshError = res.errors?.[provider.id]
+          nextResult = refreshError
+            ? { success: false, latencyMs, message: t('models.test.failed', { error: refreshError }) }
+            : { success: true, latencyMs, message: t('models.test.ok') }
+        }
+        if (isCurrent()) setAsyncState((prev) => ({ ...prev, testResult: nextResult }))
+      },
+      { testResult: null },
+    )
   }
 
   const handleRefreshCatalog = async () => {
     if (!provider) return
-    const op = beginOp('refresh')
-    setAsyncState((prev) => ({ ...prev, refreshingCatalog: true, saveError: null }))
-    try {
+    await runOp('refresh', 'refreshingCatalog', async (isCurrent) => {
       const res = await assetsApi.refreshModels([provider.id])
-      if (!isCurrentOp(op)) return
-      if (actions?.refreshAssets) {
-        await actions.refreshAssets()
-      }
-      if (!isCurrentOp(op)) return
+      if (!isCurrent()) return
+      if (actions?.refreshAssets) await actions.refreshAssets()
+      if (!isCurrent()) return
       const refreshError = res.errors?.[provider.id]
       if (refreshError) {
         setAsyncState((prev) => ({ ...prev, saveError: refreshError }))
@@ -298,25 +266,17 @@ export function ModelDetailDrawer({
           body: t('models.notice.catalogResynced', { name: provider.name }),
         })
       }
-    } catch (err) {
-      reportOpError(op, err)
-    } finally {
-      settleOp(op, 'refreshingCatalog')
-    }
+    })
   }
 
   const handleDeleteCredential = async () => {
     if (!provider) return
-    const op = beginOp('del')
-    setAsyncState((prev) => ({ ...prev, deleting: true, saveError: null }))
-    try {
+    await runOp('del', 'deleting', async (isCurrent) => {
       await assetsApi.deleteCredential(provider.id)
-      if (!isCurrentOp(op)) return
+      if (!isCurrent()) return
       setDraft((prev) => ({ ...prev, apiKey: '' }))
-      if (actions?.refreshAssets) {
-        await actions.refreshAssets()
-      }
-      if (!isCurrentOp(op)) return
+      if (actions?.refreshAssets) await actions.refreshAssets()
+      if (!isCurrent()) return
       actions?.pushNotice?.({
         type: 'notification',
         level: 'info',
@@ -324,31 +284,18 @@ export function ModelDetailDrawer({
         body: t('models.notice.secretDeletedBody', { name: provider.name }),
       })
       setConfirmDialog('none')
-    } catch (err) {
-      reportOpError(op, err)
-    } finally {
-      settleOp(op, 'deleting')
-    }
+    })
   }
 
   const handleDeleteCustomGateway = async () => {
     if (!provider || provider.custom !== true || !onDeleteCustomGateway) return
-    const op = beginOp('del')
-    setAsyncState((prev) => ({ ...prev, deleting: true, saveError: null }))
-    try {
+    await runOp('del', 'deleting', async (isCurrent) => {
       await onDeleteCustomGateway(provider.id)
-      if (!isCurrentOp(op)) return
-      setConfirmDialog('none')
-    } catch (err) {
-      reportOpError(op, err)
-    } finally {
-      settleOp(op, 'deleting')
-    }
+      if (isCurrent()) setConfirmDialog('none')
+    })
   }
 
   const handleSaveProvider = async () => {
-    const op = beginOp('save')
-
     if (isNewCustom) {
       const validationError = validateCustomGatewayInput(
         {
@@ -365,33 +312,23 @@ export function ModelDetailDrawer({
         return
       }
       if (!onCreateCustomGateway) return
-      setAsyncState((prev) => ({ ...prev, saving: true, saveError: null }))
-      try {
+      await runOp('save', 'saving', async () => {
         await onCreateCustomGateway({
           id: draft.customId.trim().toLowerCase(),
           label: draft.customLabel.trim() || undefined,
           protocol: draft.customProtocol,
           baseUrl: draft.baseUrl.trim(),
           models: parseCustomModelIds(draft.customModelsText),
-          apiKey: draft.apiKey.trim() ? draft.apiKey.trim() : undefined,
+          apiKey: draft.apiKey.trim() || undefined,
         })
-      } catch (err) {
-        reportOpError(op, err)
-      } finally {
-        settleOp(op, 'saving')
-      }
+      })
       return
     }
 
     if (!provider) return
     if (provider.custom === true) {
       const validationError = validateCustomGatewayInput(
-        {
-          id: provider.id,
-          baseUrl: draft.baseUrl,
-          modelsText: draft.customModelsText,
-          isNew: false,
-        },
+        { id: provider.id, baseUrl: draft.baseUrl, modelsText: draft.customModelsText, isNew: false },
         t,
       )
       if (validationError !== null) {
@@ -400,12 +337,11 @@ export function ModelDetailDrawer({
       }
     }
 
-    setAsyncState((prev) => ({ ...prev, saving: true, saveError: null }))
-    try {
+    await runOp('save', 'saving', async (isCurrent) => {
       if (onSave) {
         await onSave(provider.id, {
-          apiKey: draft.apiKey.trim() ? draft.apiKey.trim() : undefined,
-          baseUrl: draft.baseUrl.trim() ? draft.baseUrl.trim() : undefined,
+          apiKey: draft.apiKey.trim() || undefined,
+          baseUrl: draft.baseUrl.trim() || undefined,
           ...(provider.custom === true
             ? {
                 label: draft.customLabel.trim(),
@@ -417,10 +353,8 @@ export function ModelDetailDrawer({
         })
       } else if (draft.apiKey.trim()) {
         await assetsApi.setCredential(provider.id, draft.apiKey.trim())
-        if (!isCurrentOp(op)) return
-        if (actions?.refreshAssets) {
-          await actions.refreshAssets()
-        }
+        if (!isCurrent()) return
+        if (actions?.refreshAssets) await actions.refreshAssets()
         actions?.pushNotice?.({
           type: 'notification',
           level: 'info',
@@ -428,12 +362,10 @@ export function ModelDetailDrawer({
           body: t('models.notice.providerUpdatedBody', { providerId: provider.id }),
         })
       }
-    } catch (err) {
-      reportOpError(op, err)
-    } finally {
-      settleOp(op, 'saving')
-    }
+    })
   }
+
+  const isGatewayConfirm = confirmDialog === 'gateway'
 
   return (
     <>
@@ -441,18 +373,16 @@ export function ModelDetailDrawer({
         open={open}
         inline={inline}
         onClose={onClose}
-        title={isNewCustom ? t('models.custom.drawerTitle') : (provider?.name || t('models.drawer.titleFallback'))}
+        title={isNewCustom ? t('models.custom.drawerTitle') : provider?.name || t('models.drawer.titleFallback')}
         titleClassName="break-word"
         titleExtra={
           isNewCustom ? (
             <Badge tone="neutral">{t('models.customBadge')}</Badge>
           ) : (
             <>
-              {provider?.configured ? (
-                <Badge tone="ok">{t('models.configured')}</Badge>
-              ) : (
-                <Badge tone="neutral">{t('models.notConfigured')}</Badge>
-              )}
+              <Badge tone={provider?.configured ? 'ok' : 'neutral'}>
+                {provider?.configured ? t('models.configured') : t('models.notConfigured')}
+              </Badge>
               {provider?.dynamic && <Badge tone="neutral">{t('models.dynamicSyncBadge')}</Badge>}
               {provider?.custom && <Badge tone="neutral">{t('models.customBadge')}</Badge>}
             </>
@@ -518,9 +448,8 @@ export function ModelDetailDrawer({
                 onTest: () => void handleTest(),
                 onRequestDeleteCredential: () => setConfirmDialog('credential'),
                 onRequestDeleteGateway: () => setConfirmDialog('gateway'),
-                onOpenPluginSettings: actions !== null
-                  ? (pid) => actions.openTarget({ kind: 'plugins', pluginId: pid })
-                  : undefined,
+                onOpenPluginSettings:
+                  actions !== null ? (pid) => actions.openTarget({ kind: 'plugins', pluginId: pid }) : undefined,
               }}
             />
 
@@ -545,12 +474,10 @@ export function ModelDetailDrawer({
                 modelFilter={catalogView.filter}
                 isExpanded={catalogView.expanded}
                 onModelFilterChange={(filter) => setCatalogView((prev) => ({ ...prev, filter }))}
-                onToggleExpanded={() =>
-                  setCatalogView((prev) => ({ ...prev, expanded: !prev.expanded }))
-                }
+                onToggleExpanded={() => setCatalogView((prev) => ({ ...prev, expanded: !prev.expanded }))}
                 onToggleModel={handleToggleModel}
-                onSelectAll={handleSelectAll}
-                onClearAll={handleClearAll}
+                onSelectAll={(ids) => setModelsEnabled(ids, true)}
+                onClearAll={(ids) => setModelsEnabled(ids, false)}
               />
             )}
           </>
@@ -558,36 +485,25 @@ export function ModelDetailDrawer({
       </DetailDrawer>
 
       <ConfirmDialog
-        open={confirmDialog === 'credential'}
+        open={confirmDialog !== 'none'}
         onOpenChange={(nextOpen) => {
           if (!nextOpen) setConfirmDialog('none')
         }}
-        title={t('models.confirm.title')}
-        description={t('models.confirm.body', {
-          name: provider?.name ?? t('models.confirm.thisProvider'),
-        })}
+        title={isGatewayConfirm ? t('models.custom.deleteConfirmTitle') : t('models.confirm.title')}
+        description={
+          isGatewayConfirm
+            ? t('models.custom.deleteConfirmBody', {
+                name: provider?.name ?? provider?.id ?? t('models.confirm.thisProvider'),
+              })
+            : t('models.confirm.body', {
+                name: provider?.name ?? t('models.confirm.thisProvider'),
+              })
+        }
         confirmText={t('models.confirm.confirm')}
         cancelText={t('common.cancel')}
         danger
         inline={inline}
-        onConfirm={handleDeleteCredential}
-        onCancel={() => setConfirmDialog('none')}
-      />
-
-      <ConfirmDialog
-        open={confirmDialog === 'gateway'}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) setConfirmDialog('none')
-        }}
-        title={t('models.custom.deleteConfirmTitle')}
-        description={t('models.custom.deleteConfirmBody', {
-          name: provider?.name ?? provider?.id ?? t('models.confirm.thisProvider'),
-        })}
-        confirmText={t('models.confirm.confirm')}
-        cancelText={t('common.cancel')}
-        danger
-        inline={inline}
-        onConfirm={handleDeleteCustomGateway}
+        onConfirm={isGatewayConfirm ? handleDeleteCustomGateway : handleDeleteCredential}
         onCancel={() => setConfirmDialog('none')}
       />
     </>

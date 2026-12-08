@@ -17,15 +17,15 @@ export function PluginDoctorChecks({ report }: PluginDoctorChecksProps): React.J
       {items.map((item) => (
         <div
           key={item.id}
-          className={`plugin-doctor-check${item.ok ? '' : ' is-failed'}`}
+          className={`plugin-doctor-check flex-row-md items-start${item.ok ? '' : ' is-failed'}`}
         >
-          <span className="plugin-doctor-check-mark">
+          <span className="plugin-doctor-check-mark shrink-0">
             {item.ok ? <HelmxIcon name="check" size={11} /> : <HelmxIcon name="x" size={11} />}
           </span>
-          <span className="plugin-doctor-check-body">
-            <span className="plugin-doctor-check-label">{item.label}</span>
+          <span className="plugin-doctor-check-body flex-col">
+            <span className="plugin-doctor-check-label text-sm">{item.label}</span>
             {!item.ok && (
-              <span className="plugin-doctor-check-error mono selectable">
+              <span className="plugin-doctor-check-error text-xs text-err mono selectable">
                 {item.errorText}
               </span>
             )}
