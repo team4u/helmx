@@ -68,7 +68,7 @@ import {
   resolveWorkflowToolFallbackLabel,
   statusFromConversation,
   type ExecutionStatus,
-} from './execution-model.js'
+} from './models.js'
 import { useWorkflowRunsDoc } from './hooks.js'
 import {
   asPlainRecord,
@@ -446,7 +446,7 @@ function ReportExpandedBody(props: {
         <Callout tone={view.status === 'aborted' ? 'warn' : 'err'}>{view.error}</Callout>
       ) : null}
       {view.hasResult ? (
-        <div className="wf-detail-block">
+        <div className="wf-detail-block flex-col gap-1">
           <div className="trace-section-label">{t(COPY.reportResultSection)}</div>
           {typeof view.result === 'string' ? (
             <MarkdownView
@@ -461,12 +461,12 @@ function ReportExpandedBody(props: {
           )}
         </div>
       ) : (
-        <div className="wf-muted-note">{t(COPY.reportNoResult)}</div>
+        <div className="text-muted">{t(COPY.reportNoResult)}</div>
       )}
       {view.otherRunningTasks.length > 0 ? (
-        <div className="wf-detail-block">
+        <div className="wf-detail-block flex-col gap-1">
           <div className="trace-section-label">{t(COPY.reportOtherTasks)}</div>
-          <div className="wf-report-tasks">
+          <div className="wf-report-tasks flex-row flex-wrap">
             {view.otherRunningTasks.map((task) => (
               <Badge key={task.runId} tone="neutral" className="wf-report-task-item">
                 {!isPlaceholderRunName(task.name, task.runId) ? <span>{task.name}</span> : null}
@@ -526,7 +526,7 @@ export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
 
       <div id={bodyId} hidden={!open}>
         {open ? (
-          <div className="trace-expanded-body wf-report-expanded selectable">
+          <div className="trace-expanded-body wf-report-expanded flex-col gap-2 selectable">
             {view.invalid ? (
               <>
                 <Callout tone="err">{t(COPY.reportInvalidCallout)}</Callout>
@@ -606,7 +606,7 @@ export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
 
       <div id={bodyId} hidden={!open}>
         {open ? (
-          <div className="trace-expanded-body wf-report-expanded selectable">
+          <div className="trace-expanded-body wf-report-expanded flex-col gap-2 selectable">
             {view.invalid ? (
               <>
                 <Callout tone="err">{t(COPY.steerInvalidCallout)}</Callout>
@@ -617,7 +617,7 @@ export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
             ) : (
               <>
                 <KvGrid items={kvItems} />
-                <div className="wf-detail-block">
+                <div className="wf-detail-block flex-col gap-1">
                   <div className="trace-section-label">{t(COPY.steerGuidanceSection)}</div>
                   <MarkdownView
                     text={view.guidance}

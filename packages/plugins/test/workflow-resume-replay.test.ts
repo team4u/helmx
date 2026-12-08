@@ -27,7 +27,6 @@ import {
   type JournalWriteInput,
   type WorkflowHost,
   type WorkflowJournalEntry,
-  type WorkflowSpawnResult,
 } from '../src/workflow/dsl/index.js'
 
 const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
@@ -500,5 +499,367 @@ describe('跨步原生子会话断点续接（replayed label + execution.convers
     assert.match(res.error ?? '', /replayed \(cached\) context .* cannot be resumed/)
     assert.equal(host.audit().spawns, 0)
     assert.equal(host.audit().resumes, 0)
+  })
+})
+
+function makeStrictReplayHost(overrides: Partial<WorkflowHost> = {}): WorkflowHost {
+  return {
+    async spawnAgent() { throw new Error('unexpected spawn') },
+    async resumeAgent() { throw new Error('unexpected resume') },
+    abortAgent() {},
+    async invokeAction() { throw new Error('unexpected action') },
+    ...overrides,
+  }
+}
+
+function makeLedger() {
+  const entries: WorkflowJournalEntry[] = []
+  return {
+    entries,
+    append(entry: JournalWriteInput) {
+      entries.push({ ...entry, v: 1, seq: entries.length } as WorkflowJournalEntry)
+    },
+  }
+}
+
+describe('attempt-level replay and retry budgets', () => {
+  const attemptScript = (body: string) => `export const meta = { name: 'attempt-replay', description: 'test' }\n${body}`
+  const objective = attemptScript('return await goal({ label: "worker", objective: "build", maxAttempts: 3 })')
+
+  it('two failed attempts replay before resuming the third with the persisted handle and redacted reason', async () => {
+    const original = makeLedger()
+    let resumes = 0
+    const initial = await runWorkflow({
+      script: objective,
+      journal: original,
+      redact: (text) => text.replaceAll('private-token', '[redacted]'),
+      host: makeStrictReplayHost({
+        async spawnAgent(request) {
+          request.onResolved?.({ conversationId: 77, effectiveCwd: '/project' })
+          return { ok: false, error: 'private-token first', timedOut: true }
+        },
+        async resumeAgent() {
+          resumes++
+          return resumes === 1 ? { ok: false, error: 'private-token second' } : { ok: true, text: 'done' }
+        },
+      }),
+    })
+    assert.equal(initial.status, 'completed', initial.error)
+    assert.equal(JSON.stringify(original.entries).includes('private-token'), false)
+    assert.deepEqual(original.entries.map((entry) => entry.index), [0, 1, 2])
+    assert.deepEqual(original.entries.map((entry) => entry.scopeCallIndex), [0, 0, 0])
+    const partial = makeLedger()
+    const calls: string[] = []
+    const restored = await runWorkflow({
+      script: objective,
+      journal: { entries: original.entries.slice(0, 2), append: partial.append },
+      host: makeStrictReplayHost({
+        async resumeAgent(agentId, prompt, options) {
+          calls.push(`${agentId}:${options?.resumeRef}`)
+          assert.match(prompt, /attempt 2 failed/)
+          assert.match(prompt, /\[redacted\] second/)
+          return { ok: true, text: 'done' }
+        },
+      }),
+    })
+    assert.equal(restored.status, 'completed', restored.error)
+    assert.deepEqual(calls, ['wf-agent-0:77'])
+    assert.equal((restored.value as { attempts: number }).attempts, 3)
+    assert.deepEqual(partial.entries.map((entry) => entry.key), original.entries.map((entry) => entry.key))
+    const cached = await runWorkflow({ script: objective, host: makeStrictReplayHost(), journal: { entries: original.entries } })
+    assert.equal(cached.status, 'completed', cached.error)
+    assert.deepEqual(cached.value, initial.value)
+  })
+
+  it('exhausted goal replays its failed result and later action without spawning or repeating the action', async () => {
+    const log = makeLedger()
+    const source = attemptScript('const value = await goal({ objective: "fail", maxAttempts: 2 }); const actionResult = await action("effect", {}); return { value, actionResult }')
+    const initial = await runWorkflow({
+      script: source,
+      journal: log,
+      host: makeStrictReplayHost({
+        async spawnAgent(request) { request.onResolved?.({ conversationId: 7 }); return { ok: false, error: 'first' } },
+        async resumeAgent() { return { ok: false, error: 'last' } },
+        async invokeAction() { return { pluginId: 'test', actionId: 'effect', result: 'sent' } },
+      }),
+    })
+    assert.equal(initial.status, 'completed', initial.error)
+    const replay = await runWorkflow({
+      script: source,
+      journal: { entries: log.entries, retryFailedCalls: true },
+      host: makeStrictReplayHost({ async resumeAgent() { throw new Error('unexpected resume') } }),
+    })
+    assert.equal(replay.status, 'completed', replay.error)
+    assert.deepEqual(replay.value, initial.value)
+    assert.equal(replay.nodes.some((node) => node.kind === 'agent' && node.status === 'failed' && node.error === 'last'), true)
+  })
+
+  it('a failed source run grants its terminal goal a fresh bounded budget using the persisted conversation', async () => {
+    const log = makeLedger()
+    const source = attemptScript('const r = await goal({ objective: "build", maxAttempts: 2 }); if (!r.ok) throw new Error("exhausted"); return r')
+    const failed = await runWorkflow({
+      script: source,
+      journal: log,
+      host: makeStrictReplayHost({
+        async spawnAgent(request) { request.onResolved?.({ conversationId: 77 }); return { ok: false, error: 'provider down' } },
+        async resumeAgent() { return { ok: false, error: 'provider down' } },
+      }),
+    })
+    assert.equal(failed.status, 'failed')
+    const nextLog = makeLedger()
+    const prompts: string[] = []
+    const recovered = await runWorkflow({
+      script: source,
+      journal: { entries: log.entries, append: nextLog.append, retryFailedCalls: true },
+      host: makeStrictReplayHost({
+        async resumeAgent(_agentId, prompt, options) {
+          assert.equal(options?.resumeRef, '77')
+          prompts.push(prompt)
+          return { ok: false, error: 'still unavailable' }
+        },
+      }),
+    })
+    assert.equal(recovered.status, 'failed')
+    assert.equal(prompts.length, 2, 'only the new recovery round consumes the new two-attempt budget')
+    assert.match(prompts[0]!, /attempt 2 failed/)
+    assert.match(prompts[1]!, /attempt 3 failed/)
+    assert.deepEqual(nextLog.entries.map((entry) => (entry.type === 'agent' ? entry.attempt : null)), [1, 2, 3, 4])
+  })
+
+  it('lowering maxAttempts cannot skip a historical attempt and replay a later non-idempotent action', async () => {
+    const log = makeLedger()
+    const source = (maxAttempts: number) =>
+      attemptScript(`const result = await goal({ objective: "build", maxAttempts: ${maxAttempts} }); return [result, await action("effect", {})]`)
+    let resumes = 0
+    const original = await runWorkflow({
+      script: source(3),
+      journal: log,
+      host: makeStrictReplayHost({
+        async spawnAgent(request) { request.onResolved?.({ conversationId: 7 }); return { ok: false, error: 'first' } },
+        async resumeAgent() { return ++resumes === 1 ? { ok: false, error: 'second' } : { ok: true, text: 'done' } },
+        async invokeAction() { return { pluginId: 'test', actionId: 'effect', result: 'sent' } },
+      }),
+    })
+    assert.equal(original.status, 'completed', original.error)
+    const replay = await runWorkflow({ script: source(2), host: makeStrictReplayHost(), journal: { entries: log.entries } })
+    assert.equal(replay.status, 'failed')
+    assert.match(replay.error ?? '', /workflow_action_uncertain/)
+  })
+
+  it('parallel agent retries retain their journal slots while the following non-idempotent action replays', async () => {
+    const log = makeLedger()
+    const source = attemptScript('const first = agent("first", { maxAttempts: 2 }); const second = agent("second"); const values = await Promise.all([first, second]); return [values, await action("effect", {})]')
+    let releaseFirst!: () => void
+    const firstReady = new Promise<void>((resolve) => { releaseFirst = resolve })
+    const initial = await runWorkflow({
+      script: source,
+      journal: log,
+      host: makeStrictReplayHost({
+        async spawnAgent(request) {
+          if (request.prompt === 'first') {
+            request.onResolved?.({ conversationId: 7 })
+            await firstReady
+            return { ok: false, error: 'retry' }
+          }
+          releaseFirst()
+          return { ok: true, text: 'second-done' }
+        },
+        async resumeAgent() { return { ok: true, text: 'first-done' } },
+        async invokeAction() { return { pluginId: 'test', actionId: 'effect', result: 'sent' } },
+      }),
+    })
+    assert.equal(initial.status, 'completed', initial.error)
+    const retry = log.entries.find((entry) => entry.type === 'agent' && entry.attempt === 2)
+    assert.equal(retry?.index, 2)
+    const cached = await runWorkflow({
+      script: source,
+      host: makeStrictReplayHost({ async resumeAgent() { throw new Error('unexpected resume') } }),
+      journal: { entries: log.entries },
+    })
+    assert.equal(cached.status, 'completed', cached.error)
+    assert.deepEqual(cached.value, initial.value)
+  })
+
+  it('fallback gate returns timeout details in the actual execution cwd', async () => {
+    const result = await runWorkflow({
+      script: attemptScript('return await agent.withMeta("gate", { gate: "test", gateTimeoutMs: 1500 })'),
+      host: makeStrictReplayHost({
+        async spawnAgent(request) { request.onResolved?.({ conversationId: 7, effectiveCwd: '/worktree' }); return { ok: true, text: 'unverified' } },
+        async runGate(_command, options) {
+          assert.equal(options.cwd, '/worktree')
+          assert.equal(options.gateTimeoutMs, 1500)
+          return { ok: false, output: '', exitCode: null, timedOut: true }
+        },
+      }),
+    })
+    assert.equal(result.status, 'completed', result.error)
+    assert.equal((result.value as { timedOut: boolean }).timedOut, true)
+    assert.deepEqual((result.value as { gate: unknown }).gate, { ok: false, output: '', exitCode: null, timedOut: true })
+  })
+})
+
+describe('scope-path and nested-workflow replay safety', () => {
+  const scopedSource = (name: string, body: string) =>
+    `export const meta = { name: ${JSON.stringify(name)}, description: 'test' }\n${body}`
+  const master = scopedSource('master', `
+const pair = await parallel([() => workflow('alpha'), () => workflow('beta')])
+if (pair.some(value => value === null)) throw new Error('module failed')
+return pair
+`)
+
+  it('a failed concurrent module leaves sibling agents and non-idempotent actions cached across repeated resumes', async () => {
+    const scripts: Record<string, string> = {
+      alpha: scopedSource('alpha', `await agent('alpha', { label: 'plan' }); return await action('charge', {})`),
+      beta: scopedSource('beta', `
+const plan = await agent('beta', { label: 'plan' })
+if (!plan) throw new Error('beta failed')
+return [plan, await agent('verify', { resume: 'plan' })]
+`),
+    }
+    let charges = 0
+    let firstRun = true
+    let betaLiveId = ''
+    const spawned: string[] = []
+    const resumed: string[] = []
+    const host = makeStrictReplayHost({
+      loadWorkflow: (ref) => ({ ok: true, script: scripts[ref.name!]! }),
+      async spawnAgent(request) {
+        spawned.push(request.prompt)
+        request.onResolved?.({ conversationId: spawned.length + 10 })
+        if (request.prompt === 'beta') {
+          betaLiveId = request.agentId
+          return firstRun ? { ok: false, error: 'beta failed' } : { ok: true, text: 'beta fixed' }
+        }
+        return { ok: true, text: 'alpha done' }
+      },
+      async resumeAgent(agentId) {
+        assert.equal(agentId, betaLiveId, 'same-label resume must use the beta conversation')
+        resumed.push(agentId)
+        return { ok: true, text: 'verified' }
+      },
+      async invokeAction(actionId) {
+        charges++
+        return { pluginId: 'test', actionId, result: { sent: charges } }
+      },
+    })
+    const initialLog = makeLedger()
+    const initial = await runWorkflow({ script: master, host, journal: initialLog })
+    assert.equal(initial.status, 'failed')
+    assert.equal(charges, 1)
+    firstRun = false
+    spawned.length = 0
+    const recoveryLog = makeLedger()
+    const recovery = await runWorkflow({ script: master, host, journal: { entries: initialLog.entries, append: recoveryLog.append } })
+    assert.equal(recovery.status, 'completed', recovery.error)
+    assert.deepEqual(recovery.value, [{ sent: 1 }, ['beta fixed', 'verified']])
+    assert.deepEqual(spawned, ['beta'])
+    assert.equal(resumed.length, 1)
+    assert.equal(charges, 1, 'the successful sibling charge must not execute again')
+    assert.equal(new Set(recoveryLog.entries.map((entry) => entry.index)).size, recoveryLog.entries.length)
+    const cached = await runWorkflow({ script: master, host, journal: { entries: recoveryLog.entries } })
+    assert.equal(cached.status, 'completed', cached.error)
+    assert.deepEqual(cached.value, recovery.value)
+    assert.deepEqual(spawned, ['beta'])
+    assert.equal(resumed.length, 1)
+    assert.equal(charges, 1)
+  })
+
+  it('scope paths survive reversed nested-workflow load completion order', async () => {
+    const run = async (blocked: string, entries?: WorkflowJournalEntry[]) => {
+      let release!: () => void
+      const ready = new Promise<void>((resolve) => { release = resolve })
+      let spawns = 0
+      const log = makeLedger()
+      const host = makeStrictReplayHost({
+        async loadWorkflow(ref) {
+          if (ref.name === blocked) await ready
+          else release()
+          return { ok: true, script: scopedSource(ref.name!, `return await agent.withMeta(${JSON.stringify(ref.name)}, { label: 'plan' })`) }
+        },
+        async spawnAgent(request) {
+          spawns++
+          assert.equal(entries, undefined, 'restoring must not spawn despite reversed scope creation order')
+          request.onResolved?.({ conversationId: request.prompt === 'alpha' ? 21 : 22 })
+          return { ok: true, text: request.prompt }
+        },
+      })
+      const result = await runWorkflow({ script: master, host, journal: { entries, append: log.append } })
+      return { result, log, spawns }
+    }
+    const original = await run('alpha')
+    assert.equal(original.result.status, 'completed', original.result.error)
+    const recovered = await run('beta', original.log.entries)
+    assert.equal(recovered.result.status, 'completed', recovered.result.error)
+    assert.deepEqual(recovered.result.value, original.result.value)
+    assert.equal(recovered.spawns, 0)
+  })
+
+  it('changing a parent agent cannot replay descendant non-idempotent actions under changed upstream state', async () => {
+    let spawns = 0
+    let effects = 0
+    const host = makeStrictReplayHost({
+      loadWorkflow: () => ({ ok: true, script: scopedSource('child', `return await action('charge', {})`) }),
+      async spawnAgent() { spawns++; return { ok: true, text: 'plan' } },
+      async invokeAction(actionId) { effects++; return { pluginId: 'test', actionId, result: 'sent' } },
+    })
+    const script = (prompt: string) => scopedSource('parent', `await agent(${JSON.stringify(prompt)}); return await workflow('child')`)
+    const log = makeLedger()
+    assert.equal((await runWorkflow({ script: script('original'), host, journal: log })).status, 'completed')
+    const changed = await runWorkflow({ script: script('changed'), host, journal: { entries: log.entries } })
+    assert.equal(changed.status, 'failed')
+    assert.match(changed.error ?? '', /workflow_action_uncertain/)
+    assert.equal(spawns, 1)
+    assert.equal(effects, 1)
+  })
+
+  it('pipeline item histories remain replayable when cache hits reverse stage completion order', async () => {
+    let releaseSlow!: () => void
+    const fastEffect = new Promise<void>((resolve) => { releaseSlow = resolve })
+    const effects: string[] = []
+    const script = scopedSource('pipeline-replay', `return await pipeline(['slow', 'fast'],
+      item => agent(item),
+      (answer, item) => action('charge', { item, answer }))`)
+    const log = makeLedger()
+    const first = await runWorkflow({
+      script,
+      journal: log,
+      host: makeStrictReplayHost({
+        async spawnAgent(request) {
+          if (request.prompt === 'slow') await fastEffect
+          return { ok: true, text: request.prompt }
+        },
+        async invokeAction(actionId, input) {
+          const item = (input as { item: string }).item
+          effects.push(item)
+          if (item === 'fast') releaseSlow()
+          return { pluginId: 'test', actionId, result: item }
+        },
+      }),
+    })
+    assert.equal(first.status, 'completed', first.error)
+    assert.deepEqual(effects, ['fast', 'slow'])
+    const restored = await runWorkflow({ script, journal: { entries: log.entries }, host: makeStrictReplayHost() })
+    assert.equal(restored.status, 'completed', restored.error)
+    assert.deepEqual(restored.value, first.value)
+    assert.deepEqual(effects, ['fast', 'slow'])
+  })
+
+  it('moving a nested call past an empty workflow cannot repeat an old non-idempotent action', async () => {
+    let effects = 0
+    const host = makeStrictReplayHost({
+      loadWorkflow: (ref) => ({ ok: true, script: scopedSource(ref.name!, ref.name === 'empty' ? 'return null' : `return await action('charge', {})`) }),
+      async invokeAction(actionId) { effects++; return { pluginId: 'test', actionId, result: 'sent' } },
+    })
+    const log = makeLedger()
+    const initial = await runWorkflow({ script: scopedSource('move', `return await workflow('effect')`), host, journal: log })
+    assert.equal(initial.status, 'completed', initial.error)
+    const changed = await runWorkflow({
+      script: scopedSource('move', `await workflow('empty'); return await workflow('effect')`),
+      host,
+      journal: { entries: log.entries },
+    })
+    assert.equal(changed.status, 'failed')
+    assert.match(changed.error ?? '', /workflow_action_uncertain/)
+    assert.equal(effects, 1)
   })
 })

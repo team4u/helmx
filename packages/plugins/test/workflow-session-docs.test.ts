@@ -23,7 +23,6 @@ import {
   type PluginSessionDocHandle,
 } from '@helmx/protocol'
 import { PluginHost } from '@helmx/kernel'
-import { PluginHostBackendFixtureBase } from '@helmx/kernel/testing'
 import {
   CONVERSATION_DEPTH_CAPABILITY_ID,
   type ConversationDepthCapability,
@@ -42,6 +41,7 @@ import {
 import { createHelmx } from '../../hub/src/app.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore, MemoryKvStore, MemorySessionDocStore, makeConversationSummary } from './helpers/plugin-test-env.js'
+import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
 
 const makeConversation = (id: number, parent?: number): ConversationSummary =>
   makeConversationSummary({
@@ -49,62 +49,8 @@ const makeConversation = (id: number, parent?: number): ConversationSummary =>
     ...(parent !== undefined ? { parentConversationId: parent } : {}),
   })
 
-class FakeBackend extends PluginHostBackendFixtureBase {
-  conversations = new Map<number, ConversationSummary>()
-  events: Array<{ type: string; payload: unknown }> = []
-  private listeners = new Map<string, Array<(payload: unknown) => void>>()
-  constructor() {
-    super()
-    this.conversations.set(1, makeConversation(1))
-    this.conversations.set(2, makeConversation(2))
-  }
-  dispatchTrigger(): Promise<void> { return Promise.resolve() }
-  deliverAgentReport(): Promise<void> { return Promise.resolve() }
-  createConversation(): Promise<ConversationSummary> { return Promise.resolve(makeConversation(99)) }
-  listConversations(): ConversationSummary[] { return [...this.conversations.values()] }
-  getConversation(id: number): ConversationSummary {
-    const found = this.conversations.get(id)
-    if (found === undefined) throw new HelmxError('not_found', `会话不存在: ${id}`, 404)
-    return found
-  }
-  updateConversation(id: number): Promise<ConversationSummary> { return Promise.resolve(this.getConversation(id)) }
-  abortConversation(): Promise<void> { return Promise.resolve() }
-  getConversationActivity(): { consecutiveErrors: number } { return { consecutiveErrors: 0 } }
-  getConversationOwnership(): 'helmx' | 'human' { return 'human' }
-  spawnAgent(): Promise<unknown> { return Promise.resolve('spawned') }
-  runGate(): Promise<{ ok: boolean; output: string }> { return Promise.resolve({ ok: true, output: '' }) }
-  cleanupWorktree(): Promise<{ removed: boolean; worktreeId: string; path: string; branch: string; nodeId: string; branchDeleted: boolean }> {
-    return Promise.resolve({ removed: true, worktreeId: 'local:/x', path: '/x', branch: 'b', nodeId: 'local', branchDeleted: false })
-  }
-  invokeAction(): Promise<unknown> { return Promise.resolve({}) }
-  prepareAction(): { idempotent: boolean } { return { idempotent: false } }
-  execEnv(): Promise<never> { return Promise.reject(new HelmxError('unsupported', '本 fixture 不执行节点命令', 501)) }
-  listActions(): never[] { return [] }
-  manageConversation(): () => void { return () => {} }
-  markConversationOwnership(): void {}
-  createAsk(): Promise<never> { return Promise.reject(new HelmxError('unsupported', '测试后端不提供 ask', 501)) }
-  cancelAsk(): Promise<void> { return Promise.resolve() }
-  registerAskSeqResolver(): () => void { return () => {} }
-  onEvent(type: string, listener: (payload: unknown) => void): () => void {
-    const list = this.listeners.get(type) ?? []
-    list.push(listener)
-    this.listeners.set(type, list)
-    return () => {
-      const current = this.listeners.get(type) ?? []
-      this.listeners.set(type, current.filter((l) => l !== listener))
-    }
-  }
-  /** 模拟内核事件广播（conversation.upsert / conversation.deleted 等）。 */
-  emit(type: string, payload: unknown): void {
-    for (const listener of [...(this.listeners.get(type) ?? [])]) listener(payload)
-  }
-  emitEvent(type: string, payload: unknown): void {
-    this.events.push({ type, payload })
-  }
-}
-
 let dataDir: string
-let backend: FakeBackend
+let backend: WorkflowPluginBackendStub
 let docs: MemoryDocStore
 let sessionDocs: MemorySessionDocStore
 let kv: MemoryKvStore
@@ -117,7 +63,7 @@ const META = (name: string) => `export const meta = { name: "${name}", descripti
 
 beforeEach(() => {
   dataDir = mkdtempSync(join(tmpdir(), 'helmx-wf-shard-'))
-  backend = new FakeBackend()
+  backend = new WorkflowPluginBackendStub({ initialConversations: [1, 2] })
   docs = new MemoryDocStore()
   sessionDocs = new MemorySessionDocStore()
   kv = new MemoryKvStore()

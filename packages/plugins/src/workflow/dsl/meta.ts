@@ -12,7 +12,7 @@
  */
 import { createContext, Script } from 'node:vm'
 import { ENV_EXEC_MAX_TIMEOUT_MS } from '@helmx/protocol'
-import { assertBoundarySafe, compileWorkflowObjectSchema } from './boundary-safe.js'
+import { assertBoundarySafe, compileWorkflowObjectSchema } from './boundary.js'
 import type { MetaExtraction, WorkflowMeta, WorkflowPhaseMeta, WorkflowRuntimeKind } from './types.js'
 
 export class WorkflowMetaError extends Error {}

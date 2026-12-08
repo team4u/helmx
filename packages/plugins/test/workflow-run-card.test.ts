@@ -20,6 +20,8 @@ import {
   importWorkflowModels,
   importWorkflowSurfaces,
   makeConvSummary,
+  makeWorkflowNode as node,
+  makeWorkflowRunSummary as run,
   mountSharedPluginNamespaces,
 } from './helpers/workflow-client-harness.js'
 
@@ -29,22 +31,6 @@ const m = await importWorkflowModels()
 const mod = await importWorkflowSurfaces(['index.tsx', 'workbench.tsx'], undefined, { realHooks: true })
 const WorkflowToolView = mod['WorkflowToolView'] as React.ComponentType<Record<string, unknown>>
 const WorkflowWorkbenchPanel = mod['WorkflowWorkbenchPanel'] as React.ComponentType<Record<string, unknown>>
-
-function node(partial: Partial<WorkflowNodeState> & { id: string }): WorkflowNodeState {
-  return { kind: 'agent', status: 'done', ...partial }
-}
-
-function run(partial: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary {
-  return {
-    id: 'wf_test',
-    name: '测试工作流',
-    conversationId: 1,
-    status: 'running',
-    createdAt: 1_000,
-    updatedAt: 61_000,
-    ...partial,
-  }
-}
 
 function summary(id: number, status: ConversationSummary['status'], parent?: number): ConversationSummary {
   return makeConvSummary(id, { status, ...(parent !== undefined ? { parentConversationId: parent } : {}) })

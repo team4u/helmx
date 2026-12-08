@@ -16,6 +16,7 @@ import {
   IconButton,
   Input,
   KvGrid,
+  ListRow,
   LoadingState,
   ModelBadge,
   MonoId,
@@ -24,14 +25,17 @@ import {
   PopoverTrigger,
   StatusLight,
   formatCompactTimestamp,
+  formatDurationMs,
   formatOffsetMs,
   resolveLocalizedText,
+  type HelmxLocale,
 } from '@helmx/ui'
 import { MarkdownView, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import {
   COPY,
   abortRunConfirmDesc,
+  libRunsConvBadge,
   nonResumableReasonLabel,
   replayMetaText,
   runDrawerPendingAskItem,
@@ -46,9 +50,11 @@ import {
   extractWorkflowLogs,
   resolveRunDisplayName,
   resolveRunModelSpecs,
+  statusFromRun,
   type ExecutionNode,
-} from './execution-model.js'
-import { parseWorkflowArgsInput, stringifyPretty, summarizeJsonPreview } from './parsers.js'
+  type ExecutionStatus,
+} from './models.js'
+import { firstLineOf, parseWorkflowArgsInput, stringifyPretty, summarizeJsonPreview } from './parsers.js'
 
 export interface WorkflowReplaySubmitCallbacks {
   resetAndClose: () => void
@@ -127,12 +133,12 @@ export function WorkflowReplayPopover(props: WorkflowReplayPopoverProps): ReactN
         )}
       </PopoverTrigger>
       <PopoverContent align={popoverAlign} className="wf-replay-popover">
-        <div className="wf-replay-form">
-          <div className="wf-replay-meta">
+        <div className="wf-replay-form flex-col gap-2">
+          <div className="wf-replay-meta text-sm font-medium">
             {replayMetaText(run.id, run.conversationId, run.savedName, locale)}
           </div>
-          <div className="wf-replay-hint">{t(COPY.replayHint)}</div>
-          <div className="wf-replay-row">
+          <div className="wf-replay-hint text-muted">{t(COPY.replayHint)}</div>
+          <div className="wf-replay-row flex-row">
             <Input
               type="text"
               size="sm"
@@ -420,8 +426,8 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
 
   const resultSection =
     run.status === 'completed' && hasResult ? (
-      <div className="wf-result-box">
-        <div className="wf-result-header">
+      <div className="wf-result-box flex-col gap-1">
+        <div className="wf-result-header flex-between">
           <span className="trace-section-label">{t(COPY.runResultSection)}</span>
           <div className="wf-result-actions">
             {resultCopyText !== undefined ? (
@@ -442,7 +448,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
 
         {!showExpandedResult ? (
           collapsedPreview ? (
-            <div className="wf-result-preview selectable" title={collapsedPreview}>
+            <div className="wf-result-preview truncate selectable" title={collapsedPreview}>
               {collapsedPreview}
             </div>
           ) : null
@@ -475,9 +481,9 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
     <>
       {pendingAskConversations.length > 0 ? (
         <Callout tone="warn" title={t(COPY.runDrawerPendingAskTitle)}>
-          <div className="wf-pending-ask-list">
+          <div className="wf-pending-ask-list flex-col gap-1">
             {pendingAskConversations.map((conv) => (
-              <div key={conv.id} className="wf-pending-ask-row">
+              <div key={conv.id} className="wf-pending-ask-row flex-between">
                 <span>{runDrawerPendingAskItem(conv.id, conv.title, conv.pendingAskCount, locale)}</span>
                 <Button
                   size="xs"
@@ -501,8 +507,8 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
       {metaKv.length > 0 ? <KvGrid items={metaKv} /> : null}
 
       {argsPretty !== undefined ? (
-        <div className="wf-args-disclosure">
-          <div className="wf-result-header">
+        <div className="wf-args-disclosure flex-col gap-1">
+          <div className="wf-result-header flex-between">
             <Button
               variant="ghost"
               size="xs"
@@ -513,7 +519,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
               {t(COPY.runArgsSection)}
             </Button>
             {!argsOpen && argsPreview ? (
-              <span className="wf-args-inline-preview mono" title={argsPreview}>
+              <span className="wf-args-inline-preview truncate mono" title={argsPreview}>
                 {argsPreview}
               </span>
             ) : (
@@ -535,8 +541,8 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
       ) : null}
 
       {run.runtime === 'node' || (run.liveOutput !== undefined && run.liveOutput !== '') ? (
-        <div className="wf-detail-block wf-live-output-box">
-          <div className="wf-result-header">
+        <div className="wf-detail-block wf-live-output-box flex-col gap-1">
+          <div className="wf-result-header flex-between">
             <span className="trace-section-label">{t(COPY.runLiveOutputSection)}</span>
             <div className="wf-result-actions">
               {run.liveOutput !== undefined && run.liveOutput !== '' ? (
@@ -549,23 +555,23 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
               <code>{run.liveOutput}</code>
             </pre>
           ) : (
-            <div className="wf-muted-note">{t(COPY.runLiveOutputEmpty)}</div>
+            <div className="text-muted">{t(COPY.runLiveOutputEmpty)}</div>
           )}
         </div>
       ) : null}
 
       {!(run.runtime === 'node' && sections.length <= 1 && (run.nodes?.length ?? 0) <= 1) ? (
-        <div className="wf-detail-block">
+        <div className="wf-detail-block flex-col gap-1">
           {showPhasesHeading ? <div className="trace-section-label">{t(COPY.runDrawerPhases)}</div> : null}
           {sections.every((s) => s.nodes.length === 0) ? (
-            <div className="wf-muted-note">{t(COPY.runNoNodes)}</div>
+            <div className="text-muted">{t(COPY.runNoNodes)}</div>
           ) : (
-            <div className="wf-phases">
+            <div className="wf-phases flex-col gap-2">
               {sections.map((section) => (
-                <div key={section.key} className="wf-phase-section">
+                <div key={section.key} className="wf-phase-section flex-col gap-1">
                   {section.title !== '' ? (
-                    <div className="wf-phase-head">
-                      <span className="wf-phase-title">{section.title}</span>
+                    <div className="wf-phase-head flex-row">
+                      <span className="wf-phase-title truncate">{section.title}</span>
                       {section.totalCount > 0 ? (
                         <Badge tone="neutral" className="tabular-nums">{`${section.doneCount}/${section.totalCount}`}</Badge>
                       ) : null}
@@ -577,7 +583,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
                       />
                     </div>
                   ) : null}
-                  <div className="wf-phase-nodes">
+                  <div className="wf-phase-nodes flex-col gap-1">
                     {section.nodes.map((node: WorkflowNodeState) => (
                       <ExecutionNodeRow
                         key={node.id}
@@ -601,12 +607,12 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
       ) : null}
 
       {logs.length > 0 ? (
-        <div className="wf-detail-block">
+        <div className="wf-detail-block flex-col gap-1">
           <div className="trace-section-label">{t(COPY.runLogsSection)}</div>
-          <div className="wf-log-list tabular-nums">
+          <div className="wf-log-list flex-col-xs text-sm tabular-nums">
             {logs.map((line) => (
               <div key={line.key} className="wf-log-row">
-                <span className="wf-log-offset">{formatOffsetMs(Math.max(0, line.at - run.createdAt))}</span>
+                <span className="wf-log-offset text-muted shrink-0">{formatOffsetMs(Math.max(0, line.at - run.createdAt))}</span>
                 <span className="wf-log-msg">{line.message}</span>
               </div>
             ))}
@@ -617,7 +623,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
       {!drawerMode ? resultSection : null}
 
       {run.status === 'running' && onAbort !== undefined ? (
-        <div className="wf-detail-danger-footer">
+        <div className="wf-detail-danger-footer divider-t">
           <Button
             variant="danger"
             size="sm"
@@ -645,5 +651,57 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
         </div>
       ) : null}
     </>
+  )
+}
+
+export interface WorkflowRunListRowProps {
+  run: WorkflowRunSummary
+  effectiveStatus?: ExecutionStatus
+  selected?: boolean
+  locale: HelmxLocale
+  showSavedName?: boolean
+  onSelect: (run: WorkflowRunSummary) => void
+}
+
+/** Shared Hairline Roster row for Runs lists across Library screen, Definition drawer, and Preset drawer. */
+export function WorkflowRunListRow(props: WorkflowRunListRowProps): ReactNode {
+  const { run, effectiveStatus, selected = false, locale, showSavedName = true, onSelect } = props
+  const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
+  const execStatus = effectiveStatus ?? statusFromRun(run)
+  const title = resolveRunDisplayName(run)
+  const descParts: string[] = [run.id]
+  if (showSavedName && run.savedName !== undefined && run.savedName !== title) descParts.push(run.savedName)
+  if (run.skillSource !== undefined) {
+    const skillLabel = `${run.skillSource.skillId}/${run.skillSource.path}`
+    if (skillLabel !== title) descParts.push(skillLabel)
+  }
+  if (run.cwd !== undefined) descParts.push(run.cwd)
+  if (run.error !== undefined && run.error.trim() !== '') descParts.push(firstLineOf(run.error, 80))
+
+  const trailingParts: string[] = []
+  if (run.nodeId !== undefined && run.nodeId !== 'local') trailingParts.push(run.nodeId)
+  if (run.status !== 'running') {
+    trailingParts.push(formatDurationMs(Math.max(0, (run.settledAt ?? run.updatedAt) - run.createdAt)))
+  }
+  trailingParts.push(formatCompactTimestamp(run.createdAt))
+
+  return (
+    <ListRow
+      data-run-id={run.id}
+      selected={selected}
+      tone={run.status === 'failed' ? 'danger' : 'default'}
+      title={title}
+      meta={
+        <Badge tone="neutral">
+          {run.conversationId !== undefined
+            ? libRunsConvBadge(run.conversationId, locale)
+            : t(COPY.libRunsStandaloneBadge)}
+        </Badge>
+      }
+      description={<span className="mono">{descParts.join(' · ')}</span>}
+      trailing={<span className="wf-lib-row-facts tabular-nums">{trailingParts.join(' · ')}</span>}
+      status={<StatusLight status={executionLightStatus(execStatus)} aria-label={statusLabel(execStatus, locale)} />}
+      onSelect={() => onSelect(run)}
+    />
   )
 }

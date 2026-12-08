@@ -24,7 +24,7 @@ import type {
   NodeInfo,
   Profile,
 } from '@helmx/protocol'
-import type { WorkflowRunSummary } from '../../src/contracts.js'
+import type { WorkflowNodeState, WorkflowRunSummary } from '../../src/contracts.js'
 
 ensureHappyDom()
 
@@ -196,27 +196,27 @@ export async function importWorkflowParsers(
 
 export async function importWorkflowArgsFormModel(
   cacheDir = WORKFLOW_CLIENT_CACHE_DIR,
-): Promise<typeof import('../../src/workflow/client/args-form-model.ts')> {
-  return (await importWorkflowClientModule('args-form-model.ts', cacheDir)) as unknown as typeof import('../../src/workflow/client/args-form-model.ts')
+): Promise<typeof import('../../src/workflow/client/models.ts')> {
+  return (await importWorkflowClientModule('models.ts', cacheDir)) as unknown as typeof import('../../src/workflow/client/models.ts')
 }
 
 export async function importWorkflowExecutionModel(
   cacheDir = WORKFLOW_CLIENT_CACHE_DIR,
-): Promise<typeof import('../../src/workflow/client/execution-model.ts')> {
-  return (await importWorkflowClientModule('execution-model.ts', cacheDir)) as unknown as typeof import('../../src/workflow/client/execution-model.ts')
+): Promise<typeof import('../../src/workflow/client/models.ts')> {
+  return (await importWorkflowClientModule('models.ts', cacheDir)) as unknown as typeof import('../../src/workflow/client/models.ts')
 }
 
 export async function importWorkflowModels(
   cacheDir = WORKFLOW_CLIENT_CACHE_DIR,
 ): Promise<
   typeof import('../../src/workflow/client/parsers.ts') &
-    typeof import('../../src/workflow/client/execution-model.ts')
+    typeof import('../../src/workflow/client/models.ts')
 > {
-  const [parsers, executionModel] = await Promise.all([
+  const [parsers, models] = await Promise.all([
     importWorkflowParsers(cacheDir),
     importWorkflowExecutionModel(cacheDir),
   ])
-  return { ...parsers, ...executionModel }
+  return { ...parsers, ...models }
 }
 
 export async function importChangesClientModule(
@@ -263,6 +263,39 @@ export function makeConvSummary(
     updatedAt: 0,
     ...overrides,
   }
+}
+
+export function makeWorkflowNode(
+  partial: Partial<WorkflowNodeState> & { id: string },
+): WorkflowNodeState {
+  return { kind: 'agent', status: 'done', ...partial }
+}
+
+export function makeWorkflowRunSummary(
+  partial: Partial<WorkflowRunSummary> = {},
+): WorkflowRunSummary {
+  return {
+    id: 'wf_test',
+    name: '测试工作流',
+    conversationId: 1,
+    status: 'running',
+    createdAt: 1_000,
+    updatedAt: 61_000,
+    ...partial,
+  }
+}
+
+export function findButtonByText(scope: ParentNode, text: string): HTMLButtonElement {
+  const buttons = [...scope.querySelectorAll('button')] as HTMLButtonElement[]
+  const found = buttons.find(
+    (b) => (b.textContent ?? '').includes(text) || (b.getAttribute('aria-label') ?? '').includes(text),
+  )
+  if (found === undefined) {
+    throw new Error(
+      `应存在含「${text}」的按钮（实得：${buttons.map((b) => b.textContent || b.getAttribute('aria-label') || '').join(' | ')}）`,
+    )
+  }
+  return found
 }
 
 export interface WorkflowHostLog {

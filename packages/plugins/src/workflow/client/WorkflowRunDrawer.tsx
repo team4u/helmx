@@ -56,7 +56,7 @@ import {
   resolveRunDisplayName,
   resolveRunDisplayStatus,
   type ExecutionNode,
-} from './execution-model.js'
+} from './models.js'
 import { useWorkflowRunsSignal } from './hooks.js'
 import { asPlainRecord, buildDiscussRunPrompt, parseWorkflowArgsInput, parseWorkflowRunResult } from './parsers.js'
 
@@ -643,7 +643,7 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
       {discussError ? <Callout tone="err">{discussError}</Callout> : null}
 
       {displayRun !== undefined ? (
-        <div className="wf-drawer-detail-body">
+        <div className="wf-drawer-detail-body flex-col gap-3">
           <WorkflowRunDetail
             run={displayRun}
             conversationsById={conversationsById}

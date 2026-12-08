@@ -1,22 +1,16 @@
 /**
- * Workflow-specific layout and visual styling for builtin:workflow.
- * Reuses host design-system primitives (.dock-tray*, .callout*,
- * .kv-grid, .screen-*, .empty-state, .loading-state) without duplication.
+ * Workflow-specific visual styling for `builtin:workflow`.
+ * Composes `@helmx/ui` Utilities.css (`.flex-col`, `.flex-row-sm`, `.flex-between`,
+ * `.flex-wrap`, `.gap-*`, `.truncate`, `.shrink-0`, `.w-full`, `.text-muted`, `.divider-t`)
+ * and host tokens without duplicating generic layout CSS.
  */
 
 .wf-report-expanded {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
   font-family: var(--font-sans);
   font-size: 12.5px;
 }
 
 .wf-report-tasks {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
   margin-top: 4px;
 }
 
@@ -28,20 +22,7 @@
 
 /* ---- Workbench panel & run card ---- */
 .wf-workbench {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
   padding: 2px 4px;
-  min-width: 0;
-}
-
-.wf-workbench-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  min-width: 0;
 }
 
 .wf-workbench-title {
@@ -49,26 +30,17 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  /* 分组头是标签不是卡片标题：比 13px/600 的卡片标题轻一级。 */
   font-size: 12px;
   font-weight: 600;
   color: var(--fg-secondary);
 }
 
-/* 计数是数字不是按钮：去边框、软底 */
 .wf-workbench-title > .badge {
   height: 18px;
   padding-inline: 6px;
   border-color: transparent;
   background: var(--bg-muted);
   color: var(--fg-muted);
-}
-
-.wf-workbench-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
 }
 
 .wf-workbench-focused {
@@ -85,42 +57,10 @@
   white-space: nowrap;
 }
 
-.wf-run-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-}
-
-.wf-phases {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-}
-
-.wf-phase-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
 .wf-phase-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   font-size: 12px;
   font-weight: 600;
   color: var(--fg-muted);
-  min-width: 0;
-}
-
-.wf-phase-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .wf-phase-status {
@@ -128,14 +68,7 @@
   flex-shrink: 0;
 }
 
-.wf-phase-nodes {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-/* ---- Workflow node & detail internals (shell provided by @helmx/ui ExecutionCard) ---- */
+/* ---- Workflow node & worktree narrow-pane contract (do not replace with .truncate) ---- */
 .wf-wt-badge {
   flex: 0 12 auto;
   display: inline-flex;
@@ -159,8 +92,6 @@
   white-space: nowrap;
 }
 
-/* 时间线堆叠卡（TimelineRow `stacked`）的元信息行完整展示分支：让出 ExecutionNodeRow 的
-   108px 封顶与分支名省略号，超长分支名在任意位置断行；桌面单行与工作台执行树保持紧凑截断。 */
 @container (max-width: 450px) {
   .helmx-timeline-row[data-stacked] .wf-wt-badge {
     max-width: 100%;
@@ -173,7 +104,6 @@
     white-space: normal;
     overflow-wrap: anywhere;
   }
-  /* 窄屏不为一个会话号单独占一行（汇报 / 纠偏卡的 secondary 只有它；桌面仍随标题行内显示） */
   .helmx-timeline-row[data-stacked] .helmx-timeline-row-secondary:has(> .wf-trace-id) {
     display: none;
   }
@@ -205,30 +135,15 @@
   font-weight: 500;
 }
 
-.wf-node-expanded {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-
 .wf-node-details {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   padding: 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-xs);
   background: var(--bg-subtle);
-  min-width: 0;
 }
 
 .wf-node-children {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
   padding-left: 10px;
-  min-width: 0;
 }
 
 .wf-model-kv-list {
@@ -243,17 +158,9 @@
   align-items: center;
   justify-content: flex-end;
   padding-top: 6px;
-  border-top: 1px solid var(--border);
 }
 
 /* ---- Detail blocks, logs, result, replay popover ---- */
-.wf-detail-block {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
 .wf-pre {
   margin: 0;
   max-height: 240px;
@@ -264,19 +171,6 @@
   border-color: color-mix(in srgb, var(--err) 45%, var(--border));
 }
 
-.wf-muted-note {
-  font-size: 12px;
-  color: var(--fg-muted);
-}
-
-.wf-log-list {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 12px;
-  min-width: 0;
-}
-
 .wf-log-row {
   display: flex;
   gap: 8px;
@@ -284,28 +178,16 @@
   overflow-wrap: anywhere;
 }
 
-.wf-log-offset {
-  color: var(--fg-muted);
-  flex: 0 0 auto;
-}
-
-.wf-result-box {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.wf-result-box,
+.wf-args-disclosure {
   padding: 8px 10px;
   border: 1px solid var(--line-2);
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
-  min-width: 0;
 }
 
-.wf-result-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-width: 0;
+.wf-args-disclosure {
+  padding-block: 6px;
 }
 
 .wf-result-actions {
@@ -319,12 +201,8 @@
   font-size: 12px;
   line-height: 1.45;
   color: var(--fg-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-/* Compact Markdown inside workflow run results, background reports & node details */
 .wf-result-markdown.msg-ai-body {
   margin: 0;
   min-width: 0;
@@ -354,10 +232,7 @@
 }
 
 .wf-timing-tooltip {
-  display: flex;
-  flex-direction: column;
   gap: 2px;
-  font-size: 12px;
 }
 
 .wf-replay-popover {
@@ -366,25 +241,7 @@
 }
 
 .wf-replay-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   padding: 10px;
-}
-
-.wf-replay-meta {
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.wf-replay-hint {
-  font-size: 12px;
-  color: var(--fg-muted);
-}
-
-.wf-replay-row {
-  display: flex;
-  gap: 6px;
 }
 
 .wf-replay-input {
@@ -393,11 +250,6 @@
 }
 
 /* ---- Workflow Library screen & drawer ---- */
-.wf-lib-count {
-  font-size: 12px;
-  white-space: nowrap;
-}
-
 .wf-lib-row-warn {
   color: var(--warn);
 }
@@ -409,16 +261,7 @@
 }
 
 .wf-drawer-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   margin-top: 14px;
-}
-
-.wf-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
 }
 
 .wf-lib-source {
@@ -428,44 +271,13 @@
 }
 
 .wf-lib-tab-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
   padding-top: 12px;
-}
-
-.wf-target-fields {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
 }
 
 .wf-target-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
-}
-
-.wf-args-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.wf-args-form-fields {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.wf-args-json-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.wf-lib-args-input {
-  width: 100%;
 }
 
 .wf-lib-run-actions {
@@ -479,32 +291,10 @@
   margin-bottom: 16px;
 }
 
-.wf-preset-confirm-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.wf-args-disclosure {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 6px 10px;
-  border: 1px solid var(--line-2);
-  border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
-  min-width: 0;
-}
-
 .wf-args-inline-preview {
   flex: 1 1 auto;
-  min-width: 0;
   font-size: 11.5px;
   color: var(--fg-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 @media (hover: none) {
@@ -515,41 +305,11 @@
 }
 
 .wf-runs-filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
   margin-bottom: 10px;
 }
 
 .wf-runs-status-select {
   min-width: 140px;
-}
-
-.wf-drawer-detail-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-}
-
-.wf-pending-ask-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.wf-pending-ask-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.wf-live-output-box {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
 }
 
 .wf-live-output-pre {
@@ -558,4 +318,3 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
-

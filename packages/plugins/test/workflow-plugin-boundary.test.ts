@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { HelmxError, type ConversationSummary, type DispatchToolsCapability, type MaybePromise, type PluginDefinition, type PluginToolContext } from '@helmx/protocol'
+import { HelmxError, type ConversationSummary, type DispatchToolsCapability, type PluginDefinition, type PluginToolContext } from '@helmx/protocol'
 import {
   CONVERSATION_DEPTH_CAPABILITY_ID,
   DISPATCH_TOOLS_CAPABILITY_ID,
@@ -22,138 +22,15 @@ import { WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME } from '../sr
 import { WORKFLOW_FORKED_CONTEXT_SECTION } from '../src/workflow/hooks.js'
 import { resolveActionId } from '../src/workflow/runs/index.js'
 import { PluginHost } from '@helmx/kernel'
-import { PluginHostBackendFixtureBase, pluginToolResult } from '@helmx/kernel/testing'
+import { pluginToolResult } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore, MemoryKvStore, MemorySessionDocStore, makeConversationSummary } from './helpers/plugin-test-env.js'
-
-// ---------------------------------------------------------------------------
-// 测试基建
-// ---------------------------------------------------------------------------
+import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
 
 const makeConversation = (id: number): ConversationSummary => makeConversationSummary({ id })
 
-/** 可编程后端：emitEvent 可等待（内部监听器顺序执行、错误上抛）。 */
-class FakeBackend extends PluginHostBackendFixtureBase {
-  conversations = new Map<number, ConversationSummary>()
-  emitted: Array<{ type: string; payload: unknown }> = []
-  private listeners = new Map<string, Set<(payload: unknown) => MaybePromise<void>>>()
-
-  constructor() {
-    super()
-    this.conversations.set(1, makeConversation(1))
-    this.conversations.set(2, makeConversation(2))
-  }
-  dispatchTrigger(): Promise<void> {
-    return Promise.resolve()
-  }
-  deliverAgentReport(): Promise<void> {
-    return Promise.resolve()
-  }
-  createConversation(): Promise<ConversationSummary> {
-    return Promise.resolve(makeConversation(99))
-  }
-  listConversations(): ConversationSummary[] {
-    return [...this.conversations.values()]
-  }
-  getConversation(id: number): ConversationSummary {
-    const found = this.conversations.get(id)
-    if (found === undefined) throw new HelmxError('not_found', `会话不存在: ${id}`, 404)
-    return found
-  }
-  updateConversation(id: number): Promise<ConversationSummary> {
-    return Promise.resolve(this.getConversation(id))
-  }
-  abortConversation(): Promise<void> {
-    return Promise.resolve()
-  }
-  getConversationActivity(): { consecutiveErrors: number } {
-    return { consecutiveErrors: 0 }
-  }
-  getConversationOwnership(): 'helmx' | 'human' {
-    return 'human'
-  }
-  spawnAgent(): Promise<unknown> {
-    return Promise.resolve('spawned')
-  }
-  runGate(): Promise<{ ok: boolean; output: string }> {
-    return Promise.resolve({ ok: true, output: '' })
-  }
-  // 供 cleanup_worktree 真实插件路径驱动：execEnv 返回失败 git 输出（不执行真实命令）。
-  execEnv(): Promise<import('@helmx/protocol').EnvExecResponse> {
-    return Promise.resolve({ ok: false, exitCode: 128, output: 'fatal: not a git repository', timedOut: false })
-  }
-  listActiveSpawnExecutions(): never[] {
-    return []
-  }
-  redact(text: string): string {
-    return text
-  }
-  /** 最小执行环境桩（isolation 的 fs 探测面）：exists 恒真、canonicalPath 原样。 */
-  executionEnv(nodeId: string, cwd: string): import('@earendil-works/pi-durable/env').ExecutionEnv {
-    void nodeId; void cwd
-    return {
-      exists: async (path: string) => ({ ok: true, value: true } as const),
-      canonicalPath: async (path: string) => ({ ok: true, value: path } as const),
-    } as unknown as import('@earendil-works/pi-durable/env').ExecutionEnv
-  }
-  /** 进程占用快照：fixture 固定返回完整空快照（本文件不调 cleanup，仅满足端口形状）。 */
-  inspectNodePathUsage(input: { nodeId: string; path: string }): Promise<import('@helmx/protocol').NodePathUsage> {
-    return Promise.resolve({
-      path: input.path,
-      processes: [],
-      matchedTotal: 0,
-      processesTruncated: false,
-      complete: true,
-      unobservable: 0,
-      diagnostics: [],
-    })
-  }
-  invokeAction(): Promise<unknown> {
-    return Promise.resolve({})
-  }
-  prepareAction(): { idempotent: boolean } {
-    return { idempotent: false }
-  }
-  withFileMutationQueue(): Promise<never> { throw new Error('本 fixture 不承载文件互斥队列') }
-  listActions(): never[] {
-    return []
-  }
-  manageConversation(): () => void {
-    return () => {}
-  }
-  markConversationOwnership(): void {}
-  createAsk(): Promise<never> {
-    return Promise.reject(new HelmxError('unsupported', '测试后端不提供 ask', 501))
-  }
-  cancelAsk(): Promise<void> {
-    return Promise.resolve()
-  }
-  registerAskSeqResolver(): () => void {
-    return () => {}
-  }
-  onEvent(type: string, listener: (payload: unknown) => MaybePromise<void>): () => void {
-    let set = this.listeners.get(type)
-    if (set === undefined) {
-      set = new Set()
-      this.listeners.set(type, set)
-    }
-    set.add(listener)
-    return () => {
-      set!.delete(listener)
-    }
-  }
-  emitEvent(type: string, payload: unknown): MaybePromise<void> {
-    this.emitted.push({ type, payload })
-    const set = this.listeners.get(type)
-    if (set === undefined || set.size === 0) return
-    return (async () => {
-      for (const listener of [...set]) await listener(payload)
-    })()
-  }
-}
-
 let dataDir: string
-let backend: FakeBackend
+let backend: WorkflowPluginBackendStub
 let docs: MemoryDocStore
 let sessionDocs: MemorySessionDocStore
 let kv: MemoryKvStore
@@ -198,7 +75,11 @@ function toolContext(over: Partial<PluginToolContext> = {}): PluginToolContext {
 
 beforeEach(() => {
   dataDir = mkdtempSync(join(tmpdir(), 'helmx-plugin-barrier-'))
-  backend = new FakeBackend()
+  backend = new WorkflowPluginBackendStub({
+    initialConversations: [1, 2],
+    awaitListeners: true,
+    execEnvResult: { ok: false, exitCode: 128, output: 'fatal: not a git repository', timedOut: false },
+  })
   docs = new MemoryDocStore()
   sessionDocs = new MemorySessionDocStore()
   kv = new MemoryKvStore()

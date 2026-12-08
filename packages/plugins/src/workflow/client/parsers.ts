@@ -3,7 +3,7 @@
  * (zero React/DOM dependencies; strict validation at every external boundary).
  */
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
-import { formatModelShortName } from '@helmx/plugin-client'
+import { extractSchemaFormFields, formatModelShortName } from '@helmx/plugin-client'
 import type { ConversationEntry, ConversationSummary, ToolViewProps } from '@helmx/protocol/browser'
 import type {
   WorkflowPresetHealthStatus,
@@ -12,7 +12,6 @@ import type {
   WorkflowRunStatus,
   WorkflowRunSummary,
 } from '../../contracts-types.js'
-import { extractSchemaFormFields } from './args-form-model.js'
 import {
   buildWorkflowEditRequestLines,
   libArgsInvalidJson,

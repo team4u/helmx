@@ -19,42 +19,23 @@
 
 import { strict as assert } from 'node:assert'
 import { afterAll, beforeAll, describe, it } from 'vitest'
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentExecutionInfo, AgentSpawnRequest } from '@helmx/protocol'
-import { parseWorkflowSpawnMeta, type WorkflowRunSummary } from '../src/contracts.js'
-import { extractMeta, runWorkflow, WorkflowMetaError, type WorkflowHost } from '../src/workflow/dsl/index.js'
+import { parseWorkflowSpawnMeta } from '../src/contracts.js'
+import { extractMeta, hasMetaDeclaration, runWorkflow, WorkflowMetaError, type WorkflowHost } from '../src/workflow/dsl/index.js'
 import {
   createMemoryKvStore,
   WorkflowService,
   type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
+import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
 
 const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
 
 function makeStateStore() {
   return createMemoryKvStore()
-}
-
-function conversationSummary(id: number, cwd = '/tmp') {
-  return {
-    id,
-    title: `conv-${id}`,
-    profileId: 'default',
-    tags: [] as string[],
-    cwd,
-    model: 'x/y',
-    thinkingLevel: '',
-    status: 'idle' as const,
-    stateChangeSeq: 1,
-    completionSeq: 0,
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
-    createdAt: 0,
-    updatedAt: 0,
-  }
 }
 
 interface ExternalSpawnHostOptions {
@@ -87,41 +68,37 @@ function makeExternalSpawnHost(
   const spawns: AgentSpawnRequest[] = []
   const extras: ExternalSpawnHostExtras = { spawns, gateReports: 0, runGateCalls: 0 }
   return {
+    ...makeWorkflowServiceHost({
+      async spawnAgent(request) {
+        spawns.push(request)
+        if (request.onResolved !== undefined) {
+          const calls = options.resolvedCalls ?? 1
+          for (let i = 0; i < calls; i++) {
+            request.onResolved(
+              options.executionInfo ?? { conversationId: 77, effectiveCwd: '/tmp' },
+            )
+          }
+        }
+        if (request.gate !== undefined && !options.suppressGateReport && request.onGateResult !== undefined) {
+          extras.gateReports++
+          request.onGateResult(options.externalGate ?? { ok: true, output: 'gate-ok' })
+        }
+        return options.resultText ?? 'external-result'
+      },
+      async invokeAction() {
+        throw new Error('no actions in external host')
+      },
+      async runGate() {
+        extras.runGateCalls++
+        return { ok: true, output: 'local-fallback' }
+      },
+    }),
     spawns,
     get gateReports() {
       return extras.gateReports
     },
     get runGateCalls() {
       return extras.runGateCalls
-    },
-    async spawnAgent(request) {
-      spawns.push(request)
-      if (request.onResolved !== undefined) {
-        const calls = options.resolvedCalls ?? 1
-        for (let i = 0; i < calls; i++) {
-          request.onResolved(
-            options.executionInfo ?? { conversationId: 77, effectiveCwd: '/tmp' },
-          )
-        }
-      }
-      if (request.gate !== undefined && !options.suppressGateReport && request.onGateResult !== undefined) {
-        extras.gateReports++
-        request.onGateResult(options.externalGate ?? { ok: true, output: 'gate-ok' })
-      }
-      return options.resultText ?? 'external-result'
-    },
-    async invokeAction() {
-      throw new Error('no actions in external host')
-    },
-    listActions() {
-      return []
-    },
-    getConversation: (id: number) => conversationSummary(id),
-    async abortConversationGuarded() {},
-    emitEvent() {},
-    async runGate() {
-      extras.runGateCalls++
-      return { ok: true, output: 'local-fallback' }
     },
   }
 }
@@ -237,6 +214,9 @@ describe('engine external spawn metadata', () => {
 
 describe('WorkflowService external spawn integration', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-meta-'))
+  afterAll(() => {
+    rmSync(dataDir, { recursive: true, force: true })
+  })
 
   it('external executionId without gate report fails explicitly (gate_result_missing)', async () => {
     const host = makeExternalSpawnHost({
@@ -323,24 +303,14 @@ describe('WorkflowService external spawn integration', () => {
   function makeServiceHostWithSpawn(
     spawn: (request: AgentSpawnRequest) => unknown,
   ): WorkflowServiceHost {
-    return {
+    return makeWorkflowServiceHost({
       async spawnAgent(request) {
         return spawn(request)
       },
-      async invokeAction() {
-        throw new Error('unused')
-      },
-      listActions() {
-        return []
-      },
-      getConversation: (id: number) => conversationSummary(id),
-      async abortConversationGuarded() {},
-      emitEvent() {},
-      // 引擎 fallback 端口（外部回报正常时不触发；缺失时 spawn 里的 gate 无法兑付）
       async runGate() {
         return { ok: true, output: 'local' }
       },
-    }
+    })
   }
 })
 
@@ -350,6 +320,9 @@ describe('WorkflowService external spawn integration', () => {
 
 describe('WorkflowService listRuns and settlement', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-list-'))
+  afterAll(() => {
+    rmSync(dataDir, { recursive: true, force: true })
+  })
 
   it('listRuns returns every persisted run (active with live nodes, settled incl. unsaved scripts)', async () => {
     const state = makeStateStore()
@@ -528,5 +501,218 @@ describe('extractMeta inputSchema validation', () => {
       () => extractMeta('export const meta = { name: "x", description: "d", inputSchema: { type: "object", properties: { a: { type: "string", pattern: "[" } } } }\nreturn 1'),
       (err: unknown) => err instanceof WorkflowMetaError,
     )
+  })
+})
+
+function metaErrorOf(script: string): WorkflowMetaError {
+  try {
+    extractMeta(script)
+  } catch (err) {
+    if (err instanceof WorkflowMetaError) return err
+    throw err
+  }
+  throw new Error(`expected extractMeta to reject: ${script}`)
+}
+
+describe('meta object literal scanner', () => {
+  it('braces inside line / block comments are ignored and the literal closes at the matching brace', () => {
+    const script = [
+      'export const meta = {',
+      '  // } { unbalanced braces in a line comment',
+      '  /* } { and in a block comment */',
+      "  name: 'n',",
+      '  description: "d",',
+      '}',
+      'return meta.name',
+    ].join('\n')
+    const { meta, body } = extractMeta(script)
+    assert.equal(meta.name, 'n')
+    assert.equal(meta.description, 'd')
+    assert.match(body, /\nreturn meta\.name$/)
+  })
+
+  it('regex literal: escaped slash and `}` / `/` inside a character class do not close the literal', () => {
+    const script = String.raw`export const meta = { name: "n", description: "d", pattern: /a\/[/}]/g, flags: "x" }`
+    const { meta } = extractMeta(script)
+    assert.equal(meta.name, 'n')
+    assert.equal(meta.description, 'd')
+  })
+
+  it('division after an operand is not mistaken for the start of a regex literal', () => {
+    const script = 'export const meta = { name: "n", description: "d", ratio: 4 / 2, half: 8 / 2 }'
+    const { meta } = extractMeta(script)
+    assert.equal(meta.name, 'n')
+    assert.equal(meta.description, 'd')
+  })
+
+  it('single-quoted strings: escapes are skipped as a unit and `}` inside them is inert', () => {
+    const script = "export const meta = { name: 'it\\'s', description: 'a\\\\}b' }"
+    const { meta } = extractMeta(script)
+    assert.equal(meta.name, "it's")
+    assert.equal(meta.description, 'a\\}b')
+  })
+
+  it('a single-quoted string unterminated before the newline ends at the newline (scan still closes; evaluation reports it)', () => {
+    const script = 'export const meta = { name: "n", description: "d", x: \'abc\n}'
+    assert.match(metaErrorOf(script).message, /could not be evaluated/)
+  })
+
+  it('template literal without interpolation is accepted; `${` (even with nested braces) is rejected as interpolation', () => {
+    const plain = extractMeta('export const meta = { name: `plain`, description: "d" }')
+    assert.equal(plain.meta.name, 'plain')
+    const nested = 'export const meta = { name: `x${ { a: 1 } }y`, description: "d" }'
+    assert.match(metaErrorOf(nested).message, /must not use template interpolation/)
+  })
+
+  it('unterminated template / block comment leaves the literal never closed', () => {
+    assert.match(metaErrorOf('export const meta = { name: `n, description: "d" }').message, /never closed/)
+    assert.match(metaErrorOf('export const meta = { name: "n", description: "d" /* }').message, /never closed/)
+  })
+
+  it('a `meta` declaration quoted inside a doc comment is skipped; only a real declaration counts', () => {
+    const docOnly = '/**\n * export const meta = { name: "doc", description: "x" }\n */\nreturn 1'
+    assert.equal(hasMetaDeclaration(docOnly), false)
+    assert.match(metaErrorOf(docOnly).message, /must begin with `export const meta/)
+    const script = `${docOnly.slice(0, -'return 1'.length)}export const meta = { name: "real", description: "d" }\nreturn meta.name`
+    assert.equal(hasMetaDeclaration(script), true)
+    assert.equal(extractMeta(script).meta.name, 'real')
+  })
+
+  it('the vm body keeps every byte offset: only the `export` keyword is blanked', () => {
+    const script = '// lead\nexport const meta = { name: "n", description: "d" }\nreturn meta.name'
+    const { body } = extractMeta(script)
+    assert.equal(body.length, script.length)
+    assert.equal(body.slice(8, 14), '      ')
+    assert.equal(body.slice(14), script.slice(14))
+  })
+})
+
+describe('WorkflowService.list() 填充 meta 摘要', () => {
+  const listHost = makeWorkflowServiceHost({
+    getConversation: () => { throw new Error('no conversations in this suite') },
+  })
+
+  let listRoot: string
+  beforeAll(() => {
+    listRoot = mkdtempSync(join(tmpdir(), 'helmx-wf-listmeta-'))
+  })
+  afterAll(() => {
+    rmSync(listRoot, { recursive: true, force: true })
+  })
+
+  it('完整 meta：description/whenToUse/phases 全部填充', async () => {
+    const dataDir = join(listRoot, 'full')
+    const dir = join(dataDir, 'workflows')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, 'full.js'),
+      [
+        'export const meta = {',
+        '  name: "full",',
+        '  description: "完整元数据工作流",',
+        '  whenToUse: "需要多阶段编排时",',
+        '  phases: [',
+        '    { title: "阶段一", detail: "调研", model: "faux/faux-1" },',
+        '    { title: "阶段二" },',
+        '  ],',
+        '}',
+        'return 1',
+      ].join('\n'),
+      'utf-8',
+    )
+    const service = new WorkflowService({ dataDir, host: listHost, kv: makeStateStore() })
+    try {
+      const items = service.list()
+      assert.equal(items.length, 1)
+      const item = items[0]!
+      assert.equal(item.name, 'full')
+      assert.equal(item.path, join(dir, 'full.js'))
+      assert.equal(item.description, '完整元数据工作流')
+      assert.equal(item.whenToUse, '需要多阶段编排时')
+      assert.ok(Array.isArray(item.phases) && item.phases.length === 2)
+      assert.deepEqual({ ...item.phases[0]! }, { title: '阶段一', detail: '调研', model: 'faux/faux-1' })
+      assert.deepEqual({ ...item.phases[1]! }, { title: '阶段二' })
+      assert.equal('detail' in (item.phases[1] ?? {}), false)
+      assert.equal('model' in (item.phases[1] ?? {}), false)
+    } finally {
+      await service.close()
+    }
+  })
+
+  it('仅必填 meta：description 填充、可选字段缺省', async () => {
+    const dataDir = join(listRoot, 'minimal')
+    const dir = join(dataDir, 'workflows')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, 'minimal.js'),
+      'export const meta = { name: "minimal", description: "最小声明" }\nreturn 1',
+      'utf-8',
+    )
+    const service = new WorkflowService({ dataDir, host: listHost, kv: makeStateStore() })
+    try {
+      const items = service.list()
+      assert.equal(items.length, 1)
+      const item = items[0]!
+      assert.equal(item.name, 'minimal')
+      assert.equal(item.path, join(dir, 'minimal.js'))
+      assert.equal(item.description, '最小声明')
+      assert.equal('whenToUse' in item, false)
+      assert.equal('phases' in item, false)
+    } finally {
+      await service.close()
+    }
+  })
+
+  it('meta 非纯字面量（模板插值）：返回 metadataError，不阻断健康脚本', async () => {
+    const dataDir = join(listRoot, 'impure')
+    const dir = join(dataDir, 'workflows')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, 'impure.js'),
+      'const v = "x"\nexport const meta = { name: "impure", description: `d-${v}` }\nreturn 1',
+      'utf-8',
+    )
+    writeFileSync(
+      join(dir, 'healthy.js'),
+      'export const meta = { name: "healthy", description: "ok" }\nreturn 1',
+      'utf-8',
+    )
+    const service = new WorkflowService({ dataDir, host: listHost, kv: makeStateStore() })
+    try {
+      const items = service.list()
+      assert.equal(items.length, 2)
+      const impure = items.find((i) => i.name === 'impure')
+      const healthy = items.find((i) => i.name === 'healthy')
+      assert.ok(impure !== undefined)
+      assert.equal(impure.name, 'impure')
+      assert.equal(impure.path, join(dir, 'impure.js'))
+      assert.equal(impure.description, undefined)
+      assert.match(impure.metadataError ?? '', /PURE LITERAL|interpolation/)
+      assert.equal(healthy?.metadataError, undefined)
+      assert.equal(healthy?.description, 'ok')
+    } finally {
+      await service.close()
+    }
+  })
+
+  it('非 workflow 普通 .js 与非法名称仍被排除', async () => {
+    const dataDir = join(listRoot, 'exclude')
+    const dir = join(dataDir, 'workflows')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'plain.js'), 'console.log("not a workflow")', 'utf-8')
+    writeFileSync(join(dir, 'weird name.js'), 'export const meta = { name: "w", description: "d" }\nreturn 1', 'utf-8')
+    writeFileSync(
+      join(dir, 'real.js'),
+      'export const meta = { name: "real", description: "d" }\nreturn 1',
+      'utf-8',
+    )
+    const service = new WorkflowService({ dataDir, host: listHost, kv: makeStateStore() })
+    try {
+      const items = service.list()
+      assert.equal(items.length, 1)
+      assert.equal(items[0]?.name, 'real')
+    } finally {
+      await service.close()
+    }
   })
 })
