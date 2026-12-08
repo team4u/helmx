@@ -3,15 +3,15 @@
  *
  * Covers changeset collection (multi-commit + dirty worktree + untracked + deletions + renames +
  * paths with spaces + baseline resolution precedence and missing-baseline rejection), affected package
- * reverse closure and full-tier triggers, hygiene AST analysis (default/named/aliased/namespace imports,
- * multiline options, shared const options, describe timeout inheritance, skip reasons, todo exemption,
- * HELMX_TEST_SUITE_TIMEOUT_MS assignment), CLI exit code propagation (including missing executables),
+ * reverse closure and full-tier triggers, hygiene AST analysis (no-node-test-import, Vitest skip
+ * reason enforcement, todo exemption, HELMX_TEST_SUITE_TIMEOUT_MS assignment, unsafe-dom-assert,
+ * cross-package-test-helper), CLI exit code propagation (including missing executables),
  * child process-tree signal forwarding without orphan processes, PACKAGE_TIERS / test-suites.mjs
  * SUITES mirror synchronization, and the CSS :hover media gate scanner (scripts/lib/css-hygiene.mjs).
  *
- * Runner: node:test; every test sets an explicit timeout: 60_000.
+ * Runner: vitest (global 60s test/hook/teardown timeout enforced by vitest.config.ts).
  */
-import test, { after, describe } from 'node:test'
+import { afterAll, describe, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
@@ -101,7 +101,7 @@ function getTemplateRepo(): string {
   return dir
 }
 
-after(() => {
+afterAll(() => {
   if (cachedTemplateRepo) {
     rmSync(cachedTemplateRepo, { recursive: true, force: true })
     cachedTemplateRepo = undefined
@@ -117,7 +117,7 @@ function makeFixtureRepo(): string {
 
 // ---------------------------------------------------------------- changeset collection
 
-test('changeset: committed U worktree U untracked, recording both sides of renames + deletions + paths with spaces', { timeout: 60_000 }, () => {
+test('changeset: committed U worktree U untracked, recording both sides of renames + deletions + paths with spaces', () => {
   const dir = makeFixtureRepo()
   try {
     const { baseline, files } = collectChangedFiles({ base: 'HEAD~2', cwd: dir })
@@ -143,7 +143,7 @@ test('changeset: committed U worktree U untracked, recording both sides of renam
   }
 })
 
-test('baseline resolution: upstream takes precedence over origin/HEAD; errors explicitly when none exists instead of falling back to HEAD~1', { timeout: 60_000 }, () => {
+test('baseline resolution: upstream takes precedence over origin/HEAD; errors explicitly when none exists instead of falling back to HEAD~1', () => {
   const dir = makeFixtureRepo()
   try {
     // Initial repo without remotes: no default baseline -> resolveBaseline returns none and collect errors mentioning --base.
@@ -173,7 +173,7 @@ test('baseline resolution: upstream takes precedence over origin/HEAD; errors ex
   }
 })
 
-test('baseline resolution: worktree branch without upstream prefers closer local default branch over stale origin/HEAD and advances after merging main', { timeout: 60_000 }, () => {
+test('baseline resolution: worktree branch without upstream prefers closer local default branch over stale origin/HEAD and advances after merging main', () => {
   const dir = makeFixtureRepo()
   try {
     // origin/main points to c1; local main advances to c2 (unpushed commit on local main).
@@ -234,7 +234,7 @@ test('baseline resolution: worktree branch without upstream prefers closer local
   }
 })
 
-test('parseNameStatusZ: splits -z stream by NUL and expands both sides of renames/copies', { timeout: 60_000 }, () => {
+test('parseNameStatusZ: splits -z stream by NUL and expands both sides of renames/copies', () => {
   const raw = ['M\0a.txt\0', 'R100\0new dir/two.ts\0old dir/one.ts\0', 'D\0gone.ts\0'].join('')
   assert.deepEqual(parseNameStatusZ(raw), [
     { path: 'a.txt', status: 'M' },
@@ -302,7 +302,7 @@ const SYNTH_PKGS = [
   },
 ]
 
-test('dependency closure: prod dependencies propagate transitively while devDependencies propagate 1 hop only', { timeout: 60_000 }, () => {
+test('dependency closure: prod dependencies propagate transitively while devDependencies propagate 1 hop only', () => {
   const r1 = computeAffectedPackages(['packages/protocol/src/index.ts'], SYNTH_PKGS)
   assert.deepEqual([...r1.affected].sort(), ['cli', 'hub', 'kernel', 'node', 'payload', 'plugins', 'protocol', 'plugin-client', 'ui', 'web'].sort())
 
@@ -327,7 +327,7 @@ test('dependency closure: prod dependencies propagate transitively while devDepe
   assert.equal(rCssWithTest.cssOnly, false)
 })
 
-test('test-only changes select only that package; non-test package files (including test helpers) trigger closure; root configs trigger full tier', { timeout: 60_000 }, () => {
+test('test-only changes select only that package; non-test package files (including test helpers) trigger closure; root configs trigger full tier', () => {
   const t1 = computeAffectedPackages(['packages/kernel/test/foo.test.ts'], SYNTH_PKGS)
   assert.deepEqual([...t1.affected], ['kernel'])
   assert.equal(t1.fullTier, false)
@@ -350,7 +350,7 @@ test('test-only changes select only that package; non-test package files (includ
   assert.deepEqual(t4.outside, ['AGENTS.md', 'docs/foo.md'])
 })
 
-test('classifyChange: file classification and boundaries (scripts source triggers full tier, docs-only does not trigger)', { timeout: 60_000 }, () => {
+test('classifyChange: file classification and boundaries (scripts source triggers full tier, docs-only does not trigger)', () => {
   assert.deepEqual(classifyChange('packages/kernel/src/a.ts'), { pkg: 'kernel', kind: 'source' })
   assert.deepEqual(classifyChange('packages/kernel/test/a.test.ts'), { pkg: 'kernel', kind: 'test' })
   assert.deepEqual(classifyChange('packages/web/test/a.test.tsx'), { pkg: 'web', kind: 'test' })
@@ -367,7 +367,7 @@ test('classifyChange: file classification and boundaries (scripts source trigger
   assert.deepEqual(classifyChange('tsconfig.json'), { pkg: null, kind: 'outside' })
 })
 
-test('test-tiers single source of truth: SUITES, ALL_SUITE_ENTRIES, PACKAGE_TIERS, and workspace coverage invariants hold', { timeout: 60_000 }, () => {
+test('test-tiers single source of truth: SUITES, ALL_SUITE_ENTRIES, PACKAGE_TIERS, and workspace coverage invariants hold', () => {
   // workspace-meta re-exports the exact frozen objects defined in scripts/lib/test-tiers.mjs (zero duplicate tables).
   assert.equal(PACKAGE_TIERS, TIERS_PACKAGE_TIERS)
   assert.equal(TEST_SUFFIXES, TIERS_TEST_SUFFIXES)
@@ -404,7 +404,7 @@ test('test-tiers single source of truth: SUITES, ALL_SUITE_ENTRIES, PACKAGE_TIER
   assert.ok(testFilesOfPackage(repoRoot, 'cli').some((f) => f.endsWith('.test.ts')))
 })
 
-test('Dockerfile copies every workspace package manifest before pnpm install', { timeout: 60_000 }, () => {
+test('Dockerfile copies every workspace package manifest before pnpm install', () => {
   const dockerfile = readFileSync(path.join(repoRoot, 'Dockerfile'), 'utf8')
   const lines = dockerfile.split(/\r?\n/)
   const installLineIdx = lines.findIndex((line) => !/^\s*#/.test(line) && /\bpnpm install\b/.test(line))
@@ -423,7 +423,7 @@ test('Dockerfile copies every workspace package manifest before pnpm install', {
   )
 })
 
-test('planCheckCommands: pre-runs check-hygiene, routes tests through test-suites --files, and builds cli/web when needed', { timeout: 60_000 }, () => {
+test('planCheckCommands: pre-runs check-hygiene, routes tests through test-suites --files, and builds cli/web when needed', () => {
   const pm = { cmd: 'node', args: ['/pnpm/bin/pnpm.cjs'] }
   const withTests = planCheckCommands({
     affectedDirs: ['kernel'],
@@ -486,145 +486,213 @@ function rulesOf(source: string): string[] {
   return analyzeTestSource(ts, 'sample.test.ts', source).violations.map((v) => v.rule)
 }
 
-test('hygiene: timeout checks for named/default/aliased/namespace imports and multiline options', { timeout: 60_000 }, () => {
-  assert.deepEqual(rulesOf(`import test from 'node:test'
-test('a', { timeout: 60_000 }, () => {})
-test('b', () => {})`), ['timeout-missing'])
+test('hygiene: no-node-test-import rejects all node:test import/export/require/dynamic-import/type-import forms while allowing timeout-free Vitest tests', () => {
+  assert.deepEqual(
+    rulesOf(`import test from 'node:test'
+test('a', () => {})`),
+    ['no-node-test-import'],
+  )
+  assert.deepEqual(
+    rulesOf(`import { describe, it } from 'node:test'
+describe('d', () => { it('a', () => {}) })`),
+    ['no-node-test-import'],
+  )
+  assert.deepEqual(
+    rulesOf(`import type { TestContext } from 'node:test'
+export type Ctx = TestContext`),
+    ['no-node-test-import'],
+  )
+  assert.deepEqual(
+    rulesOf(`export { test } from 'node:test'`),
+    ['no-node-test-import'],
+  )
+  assert.deepEqual(
+    rulesOf(`type Ctx = import('node:test').TestContext
+let _c: Ctx | undefined; void _c`),
+    ['no-node-test-import'],
+  )
+  assert.deepEqual(
+    rulesOf(`import { test } from 'vitest'
+test('dyn', async () => {
+  await import('node:test')
+  const nt = require('node:test')
+  void nt
+})`),
+    ['no-node-test-import', 'no-node-test-import'],
+  )
+  assert.deepEqual(
+    rulesOf(`import 'node:test/reporters'`),
+    ['no-node-test-import'],
+  )
 
-  assert.deepEqual(rulesOf(`import { it } from 'node:test'
-it('a', () => {})`), ['timeout-missing'])
-
-  // as alias: still recognizes managed calls when original export name is test/it.
-  assert.deepEqual(rulesOf(`import { test as it, describe as d } from 'node:test'
-it('ok', { timeout: 60_000 }, () => {})
-it('bad', () => {})`), ['timeout-missing'])
-
-  // Namespace import.
-  assert.deepEqual(rulesOf(`import * as nt from 'node:test'
-nt.test('ok', { timeout: 60_000 }, () => {})
-nt.it('bad', () => {})`), ['timeout-missing'])
-
-  // Multiline options: AST handles formatting reliably unlike single-line regexes.
-  assert.deepEqual(rulesOf(`import test from 'node:test'
-test('multi', {
-  timeout: 60_000,
-}, async () => {})`), [])
-
-  // Shared const options object (including `as const` assertion).
-  assert.deepEqual(rulesOf(`import test from 'node:test'
-const opts = { timeout: 60_000 } as const
-test('shared', opts, () => {})`), [])
-
-  // 2-arg call with callback identifier must NOT treat callback identifier at args[1] as options
-  const twoArgFnSrc = `import test from 'node:test'\nconst fn = () => {}\ntest('bad-ident-cb', fn)\n`
-  const sharedSf = parseTestSourceFile(ts, 'sample.test.ts', twoArgFnSrc)
-  assert.deepEqual(analyzeTestSource(ts, 'sample.test.ts', twoArgFnSrc, sharedSf).violations.map((v) => v.rule), ['timeout-missing'])
-
-  // 3-arg call with imported/unresolved options identifier at args[1] still counts as options
-  assert.deepEqual(rulesOf(`import test from 'node:test'
-import { externalOpts } from './opts.js'
-const fn = () => {}
-test('ok-3arg', externalOpts, fn)`), [])
+  // Clean Vitest tests need no per-test/per-hook timeout boilerplate (enforced globally by vitest.config.ts).
+  const cleanSrc = `import { afterAll, beforeAll, describe, it, test } from 'vitest'
+beforeAll(async () => { await Promise.resolve() })
+afterAll(async () => { await Promise.resolve() })
+describe('suite', () => {
+  it('runs without timeout option', () => {})
+})
+test('standalone', async (t) => {
+  t.onTestFinished(async () => {})
+})
+`
+  const sharedSf = parseTestSourceFile(ts, 'sample.test.ts', cleanSrc)
+  const report = analyzeTestSource(ts, 'sample.test.ts', cleanSrc, sharedSf)
+  assert.deepEqual(report.violations, [])
+  assert.equal(report.stats.testCalls, 2)
 })
 
-test('hygiene: describe timeout propagates to child tests per node:test semantics', { timeout: 60_000 }, () => {
-  assert.deepEqual(rulesOf(`import { describe, it } from 'node:test'
-describe('d', { timeout: 60_000 }, () => {
-  it('inherits', () => {})
-})`), [])
-  assert.deepEqual(rulesOf(`import { describe, it } from 'node:test'
-describe('d', () => {
-  it('no-timeout', () => {})
-})`), ['timeout-missing'])
+test('hygiene: skip-without-reason rejects static skip/skipIf, options { skip }, and blank t.skip() while allowing t.skip with non-empty reason', () => {
+  // Static .skip and .skipIf modifiers on test / it / describe (direct, chained, aliased, namespace).
+  assert.deepEqual(
+    rulesOf(`import { describe, it, test } from 'vitest'
+test.skip('s1', () => {})
+it.skip('s2', () => {})
+describe.skip('s3', () => {})
+test.skipIf(true)('s4', () => {})
+it.skipIf(process.platform === 'win32')('s5', () => {})
+describe.skipIf(process.platform === 'win32')('s6', () => {})
+test.concurrent.skip('s7', () => {})
+describe.concurrent.skipIf(true)('s8', () => {})`),
+    [
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+    ],
+  )
+
+  assert.deepEqual(
+    rulesOf(`import { test as myTest, describe as d } from 'vitest'
+import * as v from 'vitest'
+myTest.skip('a', () => {})
+d.skipIf(true)('b', () => {})
+v.test.skip('c', () => {})
+v.it.skipIf(true)('d', () => {})
+v.describe.skip('e', () => {})`),
+    [
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+    ],
+  )
+
+  // Options object `{ skip: ... }` (anything other than literal `false` is rejected; `{ skip: false }` is harmless).
+  assert.deepEqual(
+    rulesOf(`import { describe, test } from 'vitest'
+const skipOpts = { skip: true } as const
+test('s1', { skip: true }, () => {})
+test('s2', { skip: someFlag }, () => {})
+test('s3', { skip: 'old node:test form' }, () => {})
+test('s4', skipOpts, () => {})
+describe('d1', { skip: true }, () => {})
+test('ok', { skip: false }, () => {})`),
+    [
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+    ],
+  )
+
+  // Runtime TestContext t.skip(...) without a non-empty reason string is rejected.
+  assert.deepEqual(
+    rulesOf(`import { beforeEach, test, type TestContext } from 'vitest'
+const BLANK = '   '
+function helper(ctx: TestContext) {
+  ctx.skip()
+}
+beforeEach((ctx) => {
+  ctx.skip('')
+})
+test('bad runtime skips', (t) => {
+  t.skip()
+  t.skip('')
+  t.skip('   \\t ')
+  t.skip(\`  \`)
+  t.skip(true)
+  t.skip(someFlag)
+  t.skip(BLANK)
+  t.skip(process.platform === 'win32', '')
+})`),
+    [
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+      'skip-without-reason',
+    ],
+  )
+
+  // Runtime TestContext t.skip('non-empty reason') / template / const / 2-arg form are clean; unrelated `.skip()` ignored.
+  const validReport = analyzeTestSource(
+    ts,
+    'sample.test.ts',
+    `import { beforeEach, it, test } from 'vitest'
+const SKIP_REASON = 'requires linux /proc'
+function createOrSkip(t: { skip: (reason: string) => void }, code: string) {
+  t.skip(\`unsupported on host (\${code})\`)
+}
+beforeEach((ctx) => {
+  if (process.platform === 'win32') ctx.skip('POSIX only')
+})
+test('valid runtime skips', (t) => {
+  if (process.platform !== 'linux') t.skip(SKIP_REASON)
+  t.skip(process.platform === 'win32', 'POSIX signal semantics')
+  stream.skip()
+})
+it('valid direct skip', (ctx) => {
+  ctx.skip('environment not provisioned')
+})`,
+  )
+  assert.deepEqual(validReport.violations, [])
+  assert.equal(validReport.stats.testCalls, 2)
+  assert.equal(validReport.stats.skipCalls, 5)
 })
 
-test('hygiene: skip requires a reason; unconditional skip exempts timeout; conditional skip still requires timeout', { timeout: 60_000 }, () => {
-  // { skip: true }: missing reason; unconditional skip does not also trigger timeout-missing.
-  assert.deepEqual(rulesOf(`import test from 'node:test'
-test('s', { timeout: 60_000, skip: true }, () => {})`), ['skip-without-reason'])
-  // Conditional skip (can evaluate to false): still runs -> missing timeout triggers violation.
-  assert.deepEqual(rulesOf(`import test from 'node:test'
-test('c', { skip: process.platform === 'win32' ? 'unsupported on Windows' : false }, () => {})`), [
-    'timeout-missing',
-  ])
-  // Conditional skip with timeout: clean.
-  assert.deepEqual(rulesOf(`import test from 'node:test'
-test('c2', { timeout: 60_000, skip: process.env.X !== '1' ? 'requires X=1' : false }, () => {})`), [])
-  // Unconditional skip with reason: never executes, no timeout needed.
-  assert.deepEqual(rulesOf(`import test from 'node:test'
-test('s2', { skip: 'environment not provisioned' }, () => {})`), [])
-  // test.skip shorthand without reason.
-  assert.deepEqual(rulesOf(`import test from 'node:test'
-test.skip('s3', () => {})`), ['skip-without-reason'])
-  assert.deepEqual(rulesOf(`import test from 'node:test'
-test.skip('s4', { skip: 'reason' }, () => {})`), [])
-  // Non-static skip expression cannot be verified -> flagged as violation.
-  assert.deepEqual(rulesOf(`import test from 'node:test'
-test('s5', { timeout: 60_000, skip: someFlag }, () => {})`), ['skip-without-reason'])
-})
-
-test('hygiene: todo exempts timeout; t.test requires explicit timeout; suite timeout env assignment flagged', { timeout: 60_000 }, () => {
+test('hygiene: todo exempts skip checks and tracks stats; suite-timeout-env flags process.env.HELMX_TEST_SUITE_TIMEOUT_MS', () => {
   const report = analyzeTestSource(
     ts,
     'sample.test.ts',
-    `import test from 'node:test'
-test.todo('t')
-test('outer', { timeout: 60_000 }, async (t) => {
-  await t.test('sub', () => {})
+    `import { it, test } from 'vitest'
+test.todo('t1')
+it.todo('t2')
+test('outer', (t) => {
+  if (process.platform === 'win32') t.skip('POSIX only')
 })
-process.env.HELMX_TEST_SUITE_TIMEOUT_MS = '999'`,
+process.env.HELMX_TEST_SUITE_TIMEOUT_MS = '999'
+process.env['HELMX_TEST_SUITE_TIMEOUT_MS'] = '123'`,
   )
-  assert.deepEqual(report.violations.map((v) => v.rule), ['subtest-timeout-missing', 'suite-timeout-env'])
-  assert.equal(report.stats.todoCalls, 1)
-  assert.equal(report.stats.subtestCalls, 1)
+  assert.deepEqual(report.violations.map((v) => v.rule), ['suite-timeout-env', 'suite-timeout-env'])
+  assert.equal(report.stats.todoCalls, 2)
+  assert.equal(report.stats.skipCalls, 1)
   assert.equal(report.stats.testCalls, 1)
 })
 
-test('hygiene: subtest-timeout-missing enforces explicit timeout on t.test without flagging RegExp.test', { timeout: 60_000 }, () => {
-  assert.deepEqual(
-    rulesOf(`import test from 'node:test'
-import { externalOpts } from './opts.js'
-const sharedOpts = { timeout: 60_000 } as const
-const timeout = 60_000
-const fn = () => {}
-const caseName = 'dynamic'
-test('outer', { timeout: 60_000 }, async (t) => {
-  const re = /ok/
-  re.test('ok')
-  await t.test('ok-inline', { timeout: 60_000 }, () => {})
-  await t.test('ok-shorthand', { timeout }, () => {})
-  await t.test('ok-const', sharedOpts, () => {})
-  await t.test('ok-external', externalOpts, fn)
-  await t.test('bad-no-opts', () => {})
-  await t.test('bad-fn-ident', fn)
-  await t.test(caseName, () => {})
-  await t.test('bad-empty-opts', {}, () => {})
-  await t.test('outer-sub', { timeout: 60_000 }, async (sub) => {
-    await sub.test('bad-nested-sub', async () => {})
-  })
-})`),
-    [
-      'subtest-timeout-missing',
-      'subtest-timeout-missing',
-      'subtest-timeout-missing',
-      'subtest-timeout-missing',
-      'subtest-timeout-missing',
-    ],
-  )
-})
-
-test('hygiene: cross-package-test-helper detects all import forms unconditionally', { timeout: 60_000 }, () => {
+test('hygiene: cross-package-test-helper detects all import forms unconditionally', () => {
   const filePath = 'packages/plugins/test/example.test.ts'
   const report = analyzeTestSource(
     ts,
     filePath,
-    `import test from 'node:test'
+    `import { test } from 'vitest'
 import { a } from '../../kernel/test/helpers/a.js'
 export { b } from '../../kernel/test/helpers/b.js'
 import { local } from './helpers/local.js'
 import { prod } from '../../hub/src/app.js'
 type C = import('../../kernel/test/helpers/c.js').Foo
-test('imports', { timeout: 60_000 }, async () => {
+test('imports', async () => {
   await import('../../kernel/test/helpers/d.js')
   const e = require('../../kernel/test/helpers/e.js')
   void a; void local; void prod; void e;
@@ -645,104 +713,7 @@ test('imports', { timeout: 60_000 }, async () => {
   )
 })
 
-test('hygiene: teardown, async, await, and non-inline callback hooks must declare their own timeout', { timeout: 60_000 }, () => {
-  // TestContext form inside a test callback: awaiting close()/dispose() without a hook timeout is flagged;
-  // the hook timeout option, shorthand { timeout }, or a shared const options object clears it.
-  const ctxSrc = (hookCall: string) => `import test from 'node:test'
-const hookOpts = { timeout: 60_000 } as const
-const timeout = 60_000
-test('outer', { timeout: 60_000 }, async (t) => {
-  ${hookCall}
-})`
-  assert.deepEqual(rulesOf(ctxSrc(`await t.after(async () => { await kernel.close() })`)), ['hook-timeout-missing'])
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(async () => { await kernel.close() }, { timeout: 60_000 })`)), [])
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(async () => { await kernel.close() }, { timeout })`)), [])
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(async () => { await kernel.close() }, hookOpts)`)), [])
-  // Async hook even without teardown calls requires timeout.
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(async () => { counter += 1 })`)), ['hook-timeout-missing'])
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(async function cleanup() { counter += 1 })`)), ['hook-timeout-missing'])
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(async () => { counter += 1 }, { timeout: 60_000 })`)), [])
-  // Nested arrows with await or teardown calls still require timeout; a pure sync inline hook does not.
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(() => Promise.all(kernels.map(async (k) => { await k.dispose() })))`)), ['hook-timeout-missing'])
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(() => Promise.all(items.map(async (i) => { await i.flush() })))`)), ['hook-timeout-missing'])
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(() => { resetHappyDom() })`)), [])
-  // TestContext alias is resolved structurally from the callback parameter, not by guessing `t`.
-  assert.deepEqual(
-    rulesOf(`import { it } from 'node:test'
-it('outer', { timeout: 60_000 }, async (ctx) => {
-  ctx.after(async () => { env.stop() })
-})`),
-    ['hook-timeout-missing'],
-  )
-  // Non-inline callbacks (identifiers, property accesses, call expressions) require explicit timeout;
-  // passing empty `{}` options MUST still fail (regression against mis-treating callback identifier as options).
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(unmount)`)), ['hook-timeout-missing'])
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(mounted.unmount)`)), ['hook-timeout-missing'])
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(makeCleanup())`)), ['hook-timeout-missing'])
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(unmount, {})`)), ['hook-timeout-missing'])
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(unmount, { timeout: 60_000 })`)), [])
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(unmount, { timeout })`)), [])
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(unmount, hookOpts)`)), [])
-  // Unrelated `.after(...)` on an arbitrary object is not a node:test hook.
-  assert.deepEqual(
-    rulesOf(`import test from 'node:test'
-test('outer', { timeout: 60_000 }, () => {
-  router.after(async () => { pool.close() })
-})`),
-    [],
-  )
-
-  // Named imports (after/afterEach/beforeEach/before), namespace import and default-import `test.after`.
-  const named = `import { after, afterEach, beforeEach } from 'node:test'
-const opts = { timeout: 60_000 } as const
-after(async () => { await app.close() })
-afterEach(() => servers.map((s) => s.disconnect()))
-beforeEach('seed', opts, async () => { await seed.stop() })
-before(async () => { await pool.terminate() })
-after(cleanupFn)
-after(cleanupFn, {})
-after(cleanupFn, { timeout: 60_000 })
-after(env.close)`
-  const namedReport = analyzeTestSource(ts, 'sample.test.ts', `import { before } from 'node:test'\n${named}`)
-  assert.deepEqual(
-    namedReport.violations.map((v) => v.rule),
-    [
-      'hook-timeout-missing',
-      'hook-timeout-missing',
-      'hook-timeout-missing',
-      'hook-timeout-missing',
-      'hook-timeout-missing',
-      'hook-timeout-missing',
-    ],
-  )
-  assert.equal(namedReport.stats.hookCalls, 8)
-  assert.deepEqual(
-    rulesOf(`import * as nt from 'node:test'
-nt.after(async () => { await app.close() }, { timeout: 60_000 })
-nt.afterEach(async () => { await app.close() })`),
-    ['hook-timeout-missing'],
-  )
-  assert.deepEqual(
-    rulesOf(`import test from 'node:test'
-test.after(async () => { await app.close() }, { timeout: 60_000 })
-test.before(async () => { await app.close() })`),
-    ['hook-timeout-missing'],
-  )
-  // Name-first signature: options sit in the second slot.
-  assert.deepEqual(rulesOf(`import { after } from 'node:test'
-after('cleanup', { timeout: 60_000 }, async () => { await app.close() })
-after('cleanup', async () => { await app.close() })
-after('cleanup', cleanupFn)
-after('cleanup', {}, cleanupFn)
-after('cleanup', { timeout: 60_000 }, cleanupFn)`), ['hook-timeout-missing', 'hook-timeout-missing', 'hook-timeout-missing'])
-  // Unresolvable options identifier is not silently accepted as a timeout (for inline or identifier callbacks).
-  assert.deepEqual(rulesOf(`import { after } from 'node:test'
-import { externalOpts } from './opts.js'
-after(async () => { await app.close() }, externalOpts)
-after(cleanupFn, externalOpts)`), ['hook-timeout-missing', 'hook-timeout-missing'])
-})
-
-test('hygiene: Windows backslash paths normalize to POSIX repo-relative paths and still detect cross-package helpers', { timeout: 60_000 }, () => {
+test('hygiene: Windows backslash paths normalize to POSIX repo-relative paths and still detect cross-package helpers', () => {
   const winRepo = 'D:\\a\\helmx\\helmx'
   assert.equal(
     resolveInRepoRelativePath(winRepo, 'D:\\a\\helmx\\helmx\\packages\\web\\test\\.helmx-hygiene-gate-fixture\\new.test.ts', winRepo, path.win32),
@@ -792,7 +763,7 @@ function runScript(script: string, args: string[], opts: { cwd?: string } = {}) 
   })
 }
 
-test('check-test-hygiene CLI: exits 1 on violations, 0 on clean files, and 2 on unknown arguments', { timeout: 60_000 }, () => {
+test('check-test-hygiene CLI: exits 1 on violations, 0 on clean files, and 2 on unknown arguments', () => {
   // Fixture must live inside the repo (--files rejects outside paths); node_modules is gitignored so worktree stays clean.
   const dir = path.join(repoRoot, 'node_modules', '.helmx-hygiene-cli-fixtures')
   mkdirSync(dir, { recursive: true })
@@ -800,11 +771,11 @@ test('check-test-hygiene CLI: exits 1 on violations, 0 on clean files, and 2 on 
     const bad = path.join(dir, 'bad.test.ts')
     writeFileSync(bad, "import test from 'node:test'\ntest('x', () => {})\n")
     const good = path.join(dir, 'good.test.ts')
-    writeFileSync(good, "import test from 'node:test'\ntest('x', { timeout: 60_000 }, () => {})\n")
+    writeFileSync(good, "import { test } from 'vitest'\ntest('x', () => {})\n")
 
     const r1 = runScript('check-test-hygiene.mjs', ['--files', bad])
     assert.equal(r1.status, 1, `stderr: ${r1.stderr}`)
-    assert.ok(r1.stderr.includes('[timeout-missing]'), 'violation details must print rule and location')
+    assert.ok(r1.stderr.includes('[no-node-test-import]'), 'violation details must print rule and location')
 
     const r2 = runScript('check-test-hygiene.mjs', ['--files', good])
     assert.equal(r2.status, 0, `stderr: ${r2.stderr}`)
@@ -817,7 +788,7 @@ test('check-test-hygiene CLI: exits 1 on violations, 0 on clean files, and 2 on 
   }
 })
 
-test('check-changed CLI: exits 2 on missing --base ref; --list prints selection without running commands', { timeout: 60_000 }, () => {
+test('check-changed CLI: exits 2 on missing --base ref; --list prints selection without running commands', () => {
   const r1 = runScript('check-changed.mjs', ['--base', 'no-such-ref', '--list'])
   assert.equal(r1.status, 2, `stderr: ${r1.stderr}`)
   assert.ok(r1.stderr.includes('--base'))
@@ -838,7 +809,7 @@ test('check-changed CLI: exits 2 on missing --base ref; --list prints selection 
   }
 })
 
-test('runSequentiallyDetailed: records per-stage durationMs and short-circuits on first failure', { timeout: 60_000 }, async () => {
+test('runSequentiallyDetailed: records per-stage durationMs and short-circuits on first failure', async () => {
   assert.equal(formatDurationMs(250), '250ms')
   assert.equal(formatDurationMs(1540), '1.5s')
   const resOk = await runSequentiallyDetailed(
@@ -865,7 +836,7 @@ test('runSequentiallyDetailed: records per-stage durationMs and short-circuits o
   assert.equal(resFail.stages[0]?.label, 'stage-fail')
 })
 
-test('check-test-hygiene CLI: exits 2 for out-of-repo paths and empty --files rather than falling back silently', { timeout: 60_000 }, () => {
+test('check-test-hygiene CLI: exits 2 for out-of-repo paths and empty --files rather than falling back silently', () => {
   const outside = path.join(tmpdir(), 'helmx-outside-' + Date.now(), 'x.test.ts')
   const r1 = runScript('check-test-hygiene.mjs', ['--files', outside])
   assert.equal(r1.status, 2, `stderr: ${r1.stderr}`)
@@ -887,7 +858,7 @@ test('check-test-hygiene CLI: exits 2 for out-of-repo paths and empty --files ra
   assert.equal(statsLine(r4.stderr), statsLine(r3.stderr), 'warm cache stats must match cold AST analysis exactly')
 })
 
-test('pnpm real invocation: pnpm check:changed -- --base HEAD --list strips leading -- separator', { timeout: 60_000 }, () => {
+test('pnpm real invocation: pnpm check:changed -- --base HEAD --list strips leading -- separator', () => {
   const pm = resolvePackageManagerInvoke(process.env)
   const res = spawnSync(
     pm.cmd,
@@ -899,7 +870,7 @@ test('pnpm real invocation: pnpm check:changed -- --base HEAD --list strips lead
   assert.ok(res.stderr.includes('[check-changed] --list mode: printed the selection only; no commands executed'), '--list never executes commands')
 })
 
-test('resolvePackageManagerInvoke: executes via Node after validating npm_execpath suffix; falls back to PATH pnpm otherwise', { timeout: 60_000 }, () => {
+test('resolvePackageManagerInvoke: executes via Node after validating npm_execpath suffix; falls back to PATH pnpm otherwise', () => {
   // Note: real Windows .cmd behavior cannot be tested directly on Linux; this locks the platform-independent argv builder,
   // while Windows execution is covered by the live pnpm invocation smoke path above (the npm_execpath branch).
   assert.deepEqual(resolvePackageManagerInvoke({}), { cmd: 'pnpm', args: [] })
@@ -926,7 +897,7 @@ test('resolvePackageManagerInvoke: executes via Node after validating npm_execpa
   assert.deepEqual(resolvePackageManagerInvoke({ npm_execpath: '' }), { cmd: 'pnpm', args: [] })
 })
 
-test('runManagedCommand: passes through failure exit codes and returns 127 when command is missing', { timeout: 60_000 }, async () => {
+test('runManagedCommand: passes through failure exit codes and returns 127 when command is missing', async () => {
   const code = await runManagedCommand(
     { cmd: process.execPath, args: ['-e', 'process.exit(3)'], label: 't-exit-3' },
     { cwd: repoRoot },
@@ -1028,19 +999,22 @@ process.exit(code)
   rmSync(dir, { recursive: true, force: true })
 }
 
-describe('process discipline and concurrent watchdog teardown', { concurrency: true }, () => {
-  test('process discipline: kills entire group (exit 143) when grandchild ignores SIGTERM; duplicate signal is idempotent', { timeout: 60_000, skip: process.platform === 'win32' ? 'POSIX process group signal semantics (128+n / kill(-pid)); Windows uses taskkill' : false }, async () => {
+describe('process discipline and concurrent watchdog teardown', { concurrent: true }, () => {
+  test('process discipline: kills entire group (exit 143) when grandchild ignores SIGTERM; duplicate signal is idempotent', async (t) => {
+    if (process.platform === 'win32') t.skip('POSIX process group signal semantics (128+n / kill(-pid)); Windows uses taskkill')
     await runSignalTreeTest('SIGTERM', 143)
   })
 
-  test('process discipline: kills entire group (exit 130) when grandchild ignores SIGINT', { timeout: 60_000, skip: process.platform === 'win32' ? 'POSIX process group signal semantics (128+n / kill(-pid)); Windows uses taskkill' : false }, async () => {
+  test('process discipline: kills entire group (exit 130) when grandchild ignores SIGINT', async (t) => {
+    if (process.platform === 'win32') t.skip('POSIX process group signal semantics (128+n / kill(-pid)); Windows uses taskkill')
     await runSignalTreeTest('SIGINT', 130)
   })
 
-  test('regression: runManagedCommand -> run-tests.mjs -> SIGTERM-ignoring grandchild leaves no orphans in live topology', { timeout: 60_000, skip: process.platform === 'win32' ? 'POSIX process group signal semantics (128+n / kill(-pid)); Windows uses taskkill' : false }, async () => {
+  test('regression: runManagedCommand -> run-tests.mjs -> SIGTERM-ignoring grandchild leaves no orphans in live topology', async (t) => {
+    if (process.platform === 'win32') t.skip('POSIX process group signal semantics (128+n / kill(-pid)); Windows uses taskkill')
     // Full real chain: outer managed command = node scripts/run-tests.mjs --kill-grace-ms=400 <holder>;
     // holder is a never-ending *.test.ts that spawns a SIGTERM-ignoring grandchild (writing PID marker).
-    // On outer cancel: run-tests (G1 leader) gets SIGTERM -> forwards to owned G2 -> tsx leader exits while
+    // On outer cancel: run-tests (G1 leader) gets SIGTERM -> forwards to owned G2 -> Vitest leader exits while
     // G2 grandchild remains alive -> run-tests must wait until G2 drains (400ms SIGKILL escalation)
     // before exiting 143 -> outer G1 drains and exits 143.
     const invalidGrace = spawnSync(
@@ -1049,7 +1023,7 @@ describe('process discipline and concurrent watchdog teardown', { concurrency: t
       { cwd: repoRoot, encoding: 'utf8', timeout: 30_000 },
     )
     assert.equal(invalidGrace.status, 2, `invalid --kill-grace-ms must exit 2; stderr: ${invalidGrace.stderr}`)
-    const dir = path.join(repoRoot, 'node_modules', '.helmx-runtests-regression')
+    const dir = path.join(repoRoot, '.helmx', 'test-scratch', 'runtests-regression')
     rmSync(dir, { recursive: true, force: true })
     mkdirSync(dir, { recursive: true })
     const marker = path.join(dir, 'grandchild.pid')
@@ -1060,9 +1034,9 @@ describe('process discipline and concurrent watchdog teardown', { concurrency: t
       `setInterval(() => {}, 1000);`
     writeFileSync(
       holder,
-      `import test from 'node:test'
+      `import { test } from 'vitest'
 import { spawn } from 'node:child_process'
-test('hold', { timeout: 60_000 }, () => {
+test('hold', () => {
   const g = spawn(process.execPath, ['-e', ${JSON.stringify(grandchildCode)}], { stdio: 'ignore' })
   if (g.pid == null) throw new Error('grandchild spawn failed')
   return new Promise(() => {})
@@ -1072,9 +1046,7 @@ test('hold', { timeout: 60_000 }, () => {
 
     const wrapperCode = `
 const m = await import(${JSON.stringify(pathToFileURL(path.join(scriptsDir, 'lib', 'spawn-checked.mjs')).href)})
-// Strip outer node:test recursive context to mirror a real developer shell invocation.
 const env = { ...process.env }
-delete env.NODE_TEST_CONTEXT
 const code = await m.runManagedCommand(
   {
     cmd: process.execPath,
@@ -1130,8 +1102,9 @@ process.exit(code)
     }
   })
 
-  test('process discipline: parent-death watchdog kills detached test process group when run-tests.mjs is killed with SIGKILL', { timeout: 60_000, skip: process.platform === 'win32' ? 'POSIX parent-death watchdog and process group signal semantics; Windows unsupported' : false }, async () => {
-    const dir = path.join(repoRoot, 'node_modules', '.helmx-runtests-sigkill')
+  test('process discipline: parent-death watchdog kills detached test process group when run-tests.mjs is killed with SIGKILL', async (t) => {
+    if (process.platform === 'win32') t.skip('POSIX parent-death watchdog and process group signal semantics; Windows unsupported')
+    const dir = path.join(repoRoot, '.helmx', 'test-scratch', 'runtests-sigkill')
     rmSync(dir, { recursive: true, force: true })
     mkdirSync(dir, { recursive: true })
     const marker = path.join(dir, 'grandchild.pid')
@@ -1142,9 +1115,9 @@ process.exit(code)
       `setInterval(() => {}, 1000);`
     writeFileSync(
       holder,
-      `import test from 'node:test'
+      `import { test } from 'vitest'
 import { spawn } from 'node:child_process'
-test('hold-sigkill', { timeout: 60_000 }, () => {
+test('hold-sigkill', () => {
   const g = spawn(process.execPath, ['-e', ${JSON.stringify(grandchildCode)}], { stdio: 'ignore' })
   if (g.pid == null) throw new Error('grandchild spawn failed')
   return new Promise(() => {})
@@ -1153,7 +1126,6 @@ test('hold-sigkill', { timeout: 60_000 }, () => {
     )
 
     const env = { ...process.env }
-    delete env.NODE_TEST_CONTEXT
     const runner = spawn(process.execPath, [path.join(scriptsDir, 'run-tests.mjs'), holder], {
       cwd: repoRoot,
       env,
@@ -1199,7 +1171,7 @@ test('hold-sigkill', { timeout: 60_000 }, () => {
 
 // ---------------------------------------------------------------- CSS :hover media gate (scripts/lib/css-hygiene.mjs)
 
-test('css-hygiene: findUngatedHoverRules reports every ungated :hover rule with exact line numbers, mixed selector lists counted once, comma-OR media lists and `not` branches never gate', { timeout: 60_000 }, () => {
+test('css-hygiene: findUngatedHoverRules reports every ungated :hover rule with exact line numbers, mixed selector lists counted once, comma-OR media lists and `not` branches never gate', () => {
   const violations = findUngatedHoverRules(`/* 1: a comment mentioning :hover is not a rule */
 .a:hover {
   color: red;
@@ -1252,7 +1224,7 @@ test('css-hygiene: findUngatedHoverRules reports every ungated :hover rule with 
   ])
 })
 
-test('css-hygiene: rules gated by (hover: hover)/(hover: none) in every OR branch, :not(:hover), comments, string literals and @keyframes frames are not reported', { timeout: 60_000 }, () => {
+test('css-hygiene: rules gated by (hover: hover)/(hover: none) in every OR branch, :not(:hover), comments, string literals and @keyframes frames are not reported', () => {
   const violations = findUngatedHoverRules(`/* 1 */
 @media (hover: hover) {
   .g1:hover { color: red; }
@@ -1286,7 +1258,7 @@ test('css-hygiene: rules gated by (hover: hover)/(hover: none) in every OR branc
   assert.deepEqual(violations, [])
 })
 
-test('css-hygiene: collectSourceCssFiles returns only packages/<pkg>/src/**/*.css, sorted, and tolerates a missing root', { timeout: 60_000 }, () => {
+test('css-hygiene: collectSourceCssFiles returns only packages/<pkg>/src/**/*.css, sorted, and tolerates a missing root', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'helmx-css-hygiene-'))
   try {
     write(root, 'packages/web/src/a.css', '')
@@ -1314,7 +1286,7 @@ test('css-hygiene: collectSourceCssFiles returns only packages/<pkg>/src/**/*.cs
 
 // ---------------------------------------------------------------- UI TSX hygiene gate (scripts/lib/ui-hygiene.mjs)
 
-test('ui-hygiene: reports native <select>, <input type="search">, UI Emoji in JSX/strings, and raw .btn/.input on intrinsic tags', { timeout: 60_000 }, () => {
+test('ui-hygiene: reports native <select>, <input type="search">, UI Emoji in JSX/strings, and raw .btn/.input on intrinsic tags', () => {
   const report = analyzeUiSource(
     ts,
     'sample.tsx',
@@ -1364,7 +1336,7 @@ export function BadView({ active, kind, variant }: { active: boolean; kind: stri
   )
 })
 
-test('ui-hygiene: clean SDK components, comments with Emoji, typography glyphs, hyphenated domain classes, and ternary conditions produce zero violations', { timeout: 60_000 }, () => {
+test('ui-hygiene: clean SDK components, comments with Emoji, typography glyphs, hyphenated domain classes, and ternary conditions produce zero violations', () => {
   const report = analyzeUiSource(
     ts,
     'clean.tsx',
@@ -1402,7 +1374,7 @@ export function CleanView({ kind, prefix, mode }: { kind: string; prefix: string
   assert.deepEqual(report.violations, [])
 })
 
-test('ui-hygiene: reports legacy container/modal/tab/kbd classes on intrinsic tags while allowing React components, hyphenated classes, and prefixed/suffixed templates', { timeout: 60_000 }, () => {
+test('ui-hygiene: reports legacy container/modal/tab/kbd classes on intrinsic tags while allowing React components, hyphenated classes, and prefixed/suffixed templates', () => {
   const bad = analyzeUiSource(
     ts,
     'legacy-bad.tsx',
@@ -1497,7 +1469,7 @@ export function LegacyClean({ active, variant, suffix }: { active: boolean; vari
   assert.deepEqual(clean.violations, [])
 })
 
-test('ui-hygiene: collectSourceUiFiles returns only packages/web/src/**/*.tsx and packages/plugins/src/*/client/**/*.tsx, sorted', { timeout: 60_000 }, () => {
+test('ui-hygiene: collectSourceUiFiles returns only packages/web/src/**/*.tsx and packages/plugins/src/*/client/**/*.tsx, sorted', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'helmx-ui-hygiene-'))
   try {
     write(root, 'packages/web/src/App.tsx', '')
@@ -1526,13 +1498,13 @@ test('ui-hygiene: collectSourceUiFiles returns only packages/web/src/**/*.tsx an
 
 // ---------------------------------------------------------------- unsafe-dom-assert / safe-test-assert / SIGKILL watchdog
 
-test('hygiene: unsafe-dom-assert catches DOM node assertions while allowing text/ordinary body/ok/notEqual null', { timeout: 60_000 }, () => {
+test('hygiene: unsafe-dom-assert catches DOM node assertions while allowing text/ordinary body/ok/notEqual null', () => {
   // Positive cases (violations): querySelector / getElementById / local variable / both sides of document.activeElement / document.body / named import
   assert.deepEqual(
-    rulesOf(`import test from 'node:test'
+    rulesOf(`import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { strictEqual } from 'node:assert'
-test('bad dom', { timeout: 60_000 }, () => {
+test('bad dom', () => {
   assert.equal(document.querySelector('.a'), null)
   strictEqual(document.getElementById('x'), null)
   const el = document.querySelector('.b')
@@ -1551,9 +1523,9 @@ test('bad dom', { timeout: 60_000 }, () => {
 
   // Negative cases (clean): textContent / innerHTML / getAttribute / length / req.body / hit.body / assert.ok / assert.notEqual(el, null)
   assert.deepEqual(
-    rulesOf(`import test from 'node:test'
+    rulesOf(`import { test } from 'vitest'
 import assert from 'node:assert/strict'
-test('clean dom', { timeout: 60_000 }, () => {
+test('clean dom', () => {
   const el = document.querySelector('.a')
   assert.equal(el?.textContent, 'ok')
   assert.equal(el?.innerHTML, '<span>ok</span>')
@@ -1570,7 +1542,7 @@ test('clean dom', { timeout: 60_000 }, () => {
   )
 })
 
-test('safe-test-assert: throws summary AssertionError in <500ms for assert.equal(el, null) and assert.deepEqual([el], []) on cyclic __reactFiber$ DOM nodes', { timeout: 60_000 }, async () => {
+test('safe-test-assert: throws summary AssertionError in <500ms for assert.equal(el, null) and assert.deepEqual([el], []) on cyclic __reactFiber$ DOM nodes', async () => {
   const preloadUrl = pathToFileURL(path.join(scriptsDir, 'lib', 'safe-test-assert.mjs')).href
   await import(preloadUrl)
   const { equal, deepEqual } = await import('node:assert/strict')

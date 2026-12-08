@@ -3,8 +3,8 @@
  * pnpm check:hygiene — static test hygiene checks (TypeScript Compiler API, zero new deps).
  *
  * Rules are documented in the scripts/lib/test-hygiene.mjs header comment:
- *   timeout-missing / subtest-timeout-missing / skip-without-reason / suite-timeout-env /
- *   unsafe-dom-assert / hook-timeout-missing / cross-package-test-helper（AGENTS §5）。
+ *   no-node-test-import / skip-without-reason / suite-timeout-env /
+ *   unsafe-dom-assert / cross-package-test-helper（AGENTS §5）。
  *   hover-media-gate（scripts/lib/css-hygiene.mjs，AGENTS §5：:hover 规则必须门禁进 @media (hover: hover) 或显式 (hover: none)；逗号 OR 列表与 not 分支不算门禁）。
  *   no-native-select / no-search-input / no-ui-emoji / no-raw-control-class（scripts/lib/ui-hygiene.mjs，.helmx/skills/helmx-ui/SKILL.md：业务 TSX 禁原生 <select>、禁 <input type="search">、禁 UI Emoji、禁原生标签绕过 SDK 直写 .btn/.input 类名）。
  * All rules run uniformly in both whole-repo mode and --changed/--files mode with zero
@@ -42,7 +42,7 @@ import {
 } from './lib/test-hygiene.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const HYGIENE_CACHE_SCHEMA_VERSION = 4;
+const HYGIENE_CACHE_SCHEMA_VERSION = 5;
 const HYGIENE_CACHE_PATH = path.join(repoRoot, 'node_modules', '.cache', 'helmx-test-hygiene-cache.json');
 const RULE_SOURCE_FILES = [
   'scripts/check-test-hygiene.mjs',
@@ -150,8 +150,6 @@ function isValidTestCacheEntry(entry, fp) {
     typeof entry.stats.testCalls === 'number' &&
     typeof entry.stats.skipCalls === 'number' &&
     typeof entry.stats.todoCalls === 'number' &&
-    typeof entry.stats.subtestCalls === 'number' &&
-    typeof entry.stats.hookCalls === 'number' &&
     typeof entry.stats.helperImports === 'number'
   );
 }
@@ -275,7 +273,7 @@ let cacheDirty = false;
 
 /** @type {Array<{ file: string, line: number, rule: string, message: string }>} */
 const allViolations = [];
-const totals = { testCalls: 0, skipCalls: 0, todoCalls: 0, subtestCalls: 0, hookCalls: 0, helperImports: 0 };
+const totals = { testCalls: 0, skipCalls: 0, todoCalls: 0, helperImports: 0 };
 
 for (const rel of files) {
   const abs = path.isAbsolute(rel) ? rel : path.join(repoRoot, rel);
@@ -315,8 +313,6 @@ for (const rel of files) {
   totals.testCalls += report.stats.testCalls;
   totals.skipCalls += report.stats.skipCalls;
   totals.todoCalls += report.stats.todoCalls;
-  totals.subtestCalls += report.stats.subtestCalls;
-  totals.hookCalls += report.stats.hookCalls;
   totals.helperImports += report.stats.helperImports;
 }
 
@@ -439,7 +435,7 @@ const ruleSummary = Object.entries(byRule)
   .join(' / ');
 console.error(
   `[check-hygiene] stats: test/it ${totals.testCalls} (skip ${totals.skipCalls}, todo ${totals.todoCalls});` +
-    ` t.test subtests: ${totals.subtestCalls}; hooks: ${totals.hookCalls}; cross-package test helper imports: ${totals.helperImports};` +
+    ` cross-package test helper imports: ${totals.helperImports};` +
     ` css files: ${cssFiles.length}, css hover rules ungated: ${ungatedHoverRules};` +
     ` ui files: ${uiFiles.length}, ui violations: ${uiViolationCount}`,
 );
