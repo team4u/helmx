@@ -252,16 +252,3 @@ export type StoreDomainKey =
   | 'notices'
 
 export type { StoreBootLocation }
-
-export interface NotifyPlan {
-  domains: Set<StoreDomainKey>
-  liveIds: Set<number>
-  detailIds: Set<number>
-  summaryIds: Set<number>
-  artifactIds: Set<number>
-  pendingAskIds: Set<number>
-  highlightIds: Set<number>
-  loadErrorKeys: Set<string>
-  pluginDocKeys: Set<string>
-  pluginIds: Set<string>
-}

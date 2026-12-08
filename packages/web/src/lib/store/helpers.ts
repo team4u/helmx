@@ -5,7 +5,7 @@ import type { ArtifactMetadata, AskSpec } from '@helmx/protocol/browser'
 import type { WebMessageKey } from '../../i18n/catalog.js'
 import type { BackgroundBadgeDocRef } from '../../shell/background-activity-model.js'
 import type { ConversationBackgroundIndex } from '../../shell/conversation-status-model.js'
-import type { AuthSlice, NotifyPlan, StoreUpdater } from './types.js'
+import type { AuthSlice, StoreUpdater } from './types.js'
 
 export const ESC_ABORT_NOTICE_ID = 'esc-abort-confirm'
 export const EMPTY_PENDING_ASKS: AskSpec[] = Object.freeze([]) as unknown as AskSpec[]
@@ -24,75 +24,28 @@ export const ASSET_LOAD_FAILURE_TITLES: ReadonlyArray<WebMessageKey> = [
   'shell.assets.templatesLoadFailed',
 ]
 
-export function emptyPlan(): NotifyPlan {
-  return {
-    domains: new Set(),
-    liveIds: new Set(),
-    detailIds: new Set(),
-    summaryIds: new Set(),
-    artifactIds: new Set(),
-    pendingAskIds: new Set(),
-    highlightIds: new Set(),
-    loadErrorKeys: new Set(),
-    pluginDocKeys: new Set(),
-    pluginIds: new Set(),
-  }
-}
-
-export function hasNotifyChanges(plan: NotifyPlan): boolean {
-  return (
-    plan.domains.size > 0 ||
-    plan.liveIds.size > 0 ||
-    plan.detailIds.size > 0 ||
-    plan.summaryIds.size > 0 ||
-    plan.artifactIds.size > 0 ||
-    plan.pendingAskIds.size > 0 ||
-    plan.highlightIds.size > 0 ||
-    plan.loadErrorKeys.size > 0 ||
-    plan.pluginDocKeys.size > 0 ||
-    plan.pluginIds.size > 0
-  )
-}
-
-export function mergeNotifyPlan(target: NotifyPlan, source: NotifyPlan): void {
-  for (const v of source.domains) target.domains.add(v)
-  for (const v of source.liveIds) target.liveIds.add(v)
-  for (const v of source.detailIds) target.detailIds.add(v)
-  for (const v of source.summaryIds) target.summaryIds.add(v)
-  for (const v of source.artifactIds) target.artifactIds.add(v)
-  for (const v of source.pendingAskIds) target.pendingAskIds.add(v)
-  for (const v of source.highlightIds) target.highlightIds.add(v)
-  for (const v of source.loadErrorKeys) target.loadErrorKeys.add(v)
-  for (const v of source.pluginDocKeys) target.pluginDocKeys.add(v)
-  for (const v of source.pluginIds) target.pluginIds.add(v)
-}
-
-export function addChangedRecordKeys<V>(
-  prev: Record<number, V>,
-  next: Record<number, V>,
-  out: Set<number>,
-): void {
+export function hasChangedRecordKeys<V>(prev: Record<number, V>, next: Record<number, V>): boolean {
+  if (prev === next) return false
   for (const key of Object.keys(prev)) {
     const id = Number(key)
-    if (prev[id] !== next[id]) out.add(id)
+    if (!Object.hasOwn(next, id) || prev[id] !== next[id]) return true
   }
   for (const key of Object.keys(next)) {
     const id = Number(key)
-    if (prev[id] !== next[id]) out.add(id)
+    if (!Object.hasOwn(prev, id) || prev[id] !== next[id]) return true
   }
+  return false
 }
 
-export function addChangedStringKeys<V>(
-  prev: Record<string, V>,
-  next: Record<string, V>,
-  out: Set<string>,
-): void {
+export function hasChangedStringKeys<V>(prev: Record<string, V>, next: Record<string, V>): boolean {
+  if (prev === next) return false
   for (const key of Object.keys(prev)) {
-    if (!Object.hasOwn(next, key) || prev[key] !== next[key]) out.add(key)
+    if (!Object.hasOwn(next, key) || prev[key] !== next[key]) return true
   }
   for (const key of Object.keys(next)) {
-    if (!Object.hasOwn(prev, key) || prev[key] !== next[key]) out.add(key)
+    if (!Object.hasOwn(prev, key) || prev[key] !== next[key]) return true
   }
+  return false
 }
 
 export function applyUpdater<T>(prev: T, update: StoreUpdater<T>): T {

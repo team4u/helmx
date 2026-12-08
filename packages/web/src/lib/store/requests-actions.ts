@@ -28,8 +28,8 @@ import { isAbortError, type StoreRequestManager } from '../request-manager.js'
 import { evictSessionDocSubscriptions, restoreSessionDocSubscriptions } from '../session-docs.js'
 import { defaultConversationDetailTurns, type ToastNotice } from '../types.js'
 import { isConversationStatusActive } from '../sync-watermarks.js'
-import { ASSET_LOAD_FAILURE_TITLES, emptyPlan, reconcileArtifactList } from './helpers.js'
-import type { CatalogSlice, NotifyPlan, StoreUpdater } from './types.js'
+import { ASSET_LOAD_FAILURE_TITLES, reconcileArtifactList } from './helpers.js'
+import type { CatalogSlice, StoreUpdater } from './types.js'
 
 const TURN_BOUNDARY_KINDS: ReadonlySet<string> = new Set([
   'helmx.input',
@@ -90,19 +90,11 @@ export interface StoreRequestsHost {
   getLoadErrorsMap(): Record<string, string>
   translate(text: LocalizedText): string
   tt(key: WebMessageKey, params?: Record<string, string | number>): string
-  emit(plan: NotifyPlan): void
-  patchCatalog(patch: Partial<CatalogSlice>, plan?: NotifyPlan, deferEmit?: boolean): void
-  updateLive(update: (state: LiveState) => LiveState, plan?: NotifyPlan, deferEmit?: boolean): void
-  setConversationArtifacts(
-    update: StoreUpdater<Record<number, ArtifactMetadata[]>>,
-    plan?: NotifyPlan,
-    deferEmit?: boolean,
-  ): void
-  setLoadErrors(
-    update: StoreUpdater<Record<string, string>>,
-    plan?: NotifyPlan,
-    deferEmit?: boolean,
-  ): void
+  runInBatch<T>(fn: () => T): T
+  patchCatalog(patch: Partial<CatalogSlice>): void
+  updateLive(update: (state: LiveState) => LiveState): void
+  setConversationArtifacts(update: StoreUpdater<Record<number, ArtifactMetadata[]>>): void
+  setLoadErrors(update: StoreUpdater<Record<string, string>>): void
   reportLoad(key: string, error?: unknown): void
   pushNotice(notice: Omit<ToastNotice, 'id' | 'createdAt'>): void
 }
@@ -141,26 +133,26 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
     const profilesTask = assetsApi.listProfiles({ signal }).then(
       (list) => {
         if (isStale()) return
-        const plan = emptyPlan()
-        host.patchCatalog({ profiles: list, profilesLoaded: true }, plan, true)
-        const loadErrors = host.getLoadErrorsMap()
-        if (Object.hasOwn(loadErrors, 'assets:profiles')) {
-          const nextErrors = { ...loadErrors }
-          delete nextErrors['assets:profiles']
-          host.setLoadErrors(nextErrors, plan, true)
-        }
-        host.emit(plan)
+        host.runInBatch(() => {
+          host.patchCatalog({ profiles: list, profilesLoaded: true })
+          const loadErrors = host.getLoadErrorsMap()
+          if (Object.hasOwn(loadErrors, 'assets:profiles')) {
+            const nextErrors = { ...loadErrors }
+            delete nextErrors['assets:profiles']
+            host.setLoadErrors(nextErrors)
+          }
+        })
       },
       (reason: unknown) => {
         if (isAbortError(reason) || isStale()) return
-        const plan = emptyPlan()
-        host.patchCatalog({ profilesLoaded: true }, plan, true)
         const nextMessage = errorText(reason)
-        const loadErrors = host.getLoadErrorsMap()
-        if (loadErrors['assets:profiles'] !== nextMessage) {
-          host.setLoadErrors({ ...loadErrors, 'assets:profiles': nextMessage }, plan, true)
-        }
-        host.emit(plan)
+        host.runInBatch(() => {
+          host.patchCatalog({ profilesLoaded: true })
+          const loadErrors = host.getLoadErrorsMap()
+          if (loadErrors['assets:profiles'] !== nextMessage) {
+            host.setLoadErrors({ ...loadErrors, 'assets:profiles': nextMessage })
+          }
+        })
         host.pushNotice({
           type: 'notification',
           level: 'error',
@@ -180,7 +172,6 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
       assetsApi.listTemplates({ signal }),
     ]).then((results) => {
       if (isStale()) return
-      const plan = emptyPlan()
       const patch: Partial<CatalogSlice> = {}
       const loadErrors = host.getLoadErrorsMap()
       let nextErrors: Record<string, string> | undefined
@@ -209,9 +200,10 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
       if (results[6].status === 'fulfilled' && Array.isArray(results[6].value)) {
         patch.templates = results[6].value
       }
-      host.patchCatalog(patch, plan, true)
-      if (nextErrors !== undefined) host.setLoadErrors(nextErrors, plan, true)
-      host.emit(plan)
+      host.runInBatch(() => {
+        host.patchCatalog(patch)
+        if (nextErrors !== undefined) host.setLoadErrors(nextErrors)
+      })
       results.forEach((result, index) => {
         if (result.status === 'rejected' && !isAbortError(result.reason)) {
           host.pushNotice({
@@ -235,38 +227,33 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
    */
   const syncPlugins = (next: PluginSummary[]): void => {
     if (!Array.isArray(next)) return
-    const plan = emptyPlan()
     const liveState = host.getLiveState()
     const reconciled = reconcilePluginsState(liveState, next)
 
-    if (reconciled.state !== liveState) {
-      host.updateLive(() => reconciled.state, plan, true)
-    }
-
-    if (reconciled.invalidatedDocPluginIds.size > 0) {
-      for (const pluginId of reconciled.invalidatedDocPluginIds) {
-        host.requests.invalidatePluginDocRequests(pluginId)
+    host.runInBatch(() => {
+      if (reconciled.state !== liveState) {
+        host.updateLive(() => reconciled.state)
       }
-      host.setLoadErrors(
-        (prev) => omitPluginDocLoadErrors(prev, reconciled.invalidatedDocPluginIds),
-        plan,
-        true,
-      )
-    }
 
-    reconcilePluginClientCache(reconciled.state.plugins)
-    for (const pluginId of reconciled.inactivePluginIds) {
-      evictSessionDocSubscriptions(pluginId)
-    }
-    for (const plugin of reconciled.state.plugins) {
-      if (isPluginSummaryActive(plugin)) {
-        restoreSessionDocSubscriptions(plugin.id, {
-          includePermanentErrors: reconciled.invalidatedDocPluginIds.has(plugin.id),
-        })
+      if (reconciled.invalidatedDocPluginIds.size > 0) {
+        for (const pluginId of reconciled.invalidatedDocPluginIds) {
+          host.requests.invalidatePluginDocRequests(pluginId)
+        }
+        host.setLoadErrors((prev) => omitPluginDocLoadErrors(prev, reconciled.invalidatedDocPluginIds))
       }
-    }
 
-    host.emit(plan)
+      reconcilePluginClientCache(reconciled.state.plugins)
+      for (const pluginId of reconciled.inactivePluginIds) {
+        evictSessionDocSubscriptions(pluginId)
+      }
+      for (const plugin of reconciled.state.plugins) {
+        if (isPluginSummaryActive(plugin)) {
+          restoreSessionDocSubscriptions(plugin.id, {
+            includePermanentErrors: reconciled.invalidatedDocPluginIds.has(plugin.id),
+          })
+        }
+      }
+    })
   }
 
   const refreshNodes = async (): Promise<NodeInfo[] | undefined> => {
@@ -327,15 +314,15 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
         const detail = await conversationsApi.getDetail(id, { ...detailQuery, signal })
         if (isStale()) return undefined
         release()
-        const plan = emptyPlan()
-        const loadErrors = host.getLoadErrorsMap()
-        if (Object.hasOwn(loadErrors, key)) {
-          const nextErrors = { ...loadErrors }
-          delete nextErrors[key]
-          host.setLoadErrors(nextErrors, plan, true)
-        }
-        host.updateLive((state) => mergeConversationDetail(state, detail), plan, true)
-        host.emit(plan)
+        host.runInBatch(() => {
+          const loadErrors = host.getLoadErrorsMap()
+          if (Object.hasOwn(loadErrors, key)) {
+            const nextErrors = { ...loadErrors }
+            delete nextErrors[key]
+            host.setLoadErrors(nextErrors)
+          }
+          host.updateLive((state) => mergeConversationDetail(state, detail))
+        })
         return detail
       },
     })
@@ -463,20 +450,18 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
       exec: async ({ signal, isStale }) => {
         const list = await conversationsApi.listArtifacts(id, { signal })
         if (isStale()) return undefined
-        const plan = emptyPlan()
-        const loadErrors = host.getLoadErrorsMap()
-        if (Object.hasOwn(loadErrors, key)) {
-          const nextErrors = { ...loadErrors }
-          delete nextErrors[key]
-          host.setLoadErrors(nextErrors, plan, true)
-        }
         const reconciled = reconcileArtifactList(host.getConversationArtifactsMap()[id], list)
-        host.setConversationArtifacts(
-          (prev) => (prev[id] === reconciled ? prev : { ...prev, [id]: reconciled }),
-          plan,
-          true,
-        )
-        host.emit(plan)
+        host.runInBatch(() => {
+          const loadErrors = host.getLoadErrorsMap()
+          if (Object.hasOwn(loadErrors, key)) {
+            const nextErrors = { ...loadErrors }
+            delete nextErrors[key]
+            host.setLoadErrors(nextErrors)
+          }
+          host.setConversationArtifacts((prev) =>
+            prev[id] === reconciled ? prev : { ...prev, [id]: reconciled },
+          )
+        })
         const latestSummary = host.getConversationSummary(id) ?? host.getLiveState().conversationDetails[id]
         const latestActive = latestSummary !== undefined && isConversationStatusActive(latestSummary.status)
         if (!sampledActive && !latestActive && !host.requests.dirtyArtifacts.has(id)) {
@@ -532,26 +517,23 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
           return undefined
         }
         if (host.getLiveState().plugins.some((p) => p.id === pluginId && isPluginSummaryActive(p))) {
-          const plan = emptyPlan()
           host.requests.clearDocFailure(key)
-          if (force || !Object.hasOwn(host.getLiveState().pluginDocs, docKey)) {
-            host.updateLive(
-              (state) =>
+          host.runInBatch(() => {
+            if (force || !Object.hasOwn(host.getLiveState().pluginDocs, docKey)) {
+              host.updateLive((state) =>
                 (!force && Object.hasOwn(state.pluginDocs, docKey)) ||
                 !state.plugins.some((p) => p.id === pluginId && isPluginSummaryActive(p))
                   ? state
                   : { ...state, pluginDocs: { ...state.pluginDocs, [docKey]: doc.value } },
-              plan,
-              true,
-            )
-          }
-          const loadErrors = host.getLoadErrorsMap()
-          if (Object.hasOwn(loadErrors, key)) {
-            const nextErrors = { ...loadErrors }
-            delete nextErrors[key]
-            host.setLoadErrors(nextErrors, plan, true)
-          }
-          host.emit(plan)
+              )
+            }
+            const loadErrors = host.getLoadErrorsMap()
+            if (Object.hasOwn(loadErrors, key)) {
+              const nextErrors = { ...loadErrors }
+              delete nextErrors[key]
+              host.setLoadErrors(nextErrors)
+            }
+          })
         }
         return doc.value
       })

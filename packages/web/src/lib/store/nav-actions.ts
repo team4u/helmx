@@ -67,8 +67,8 @@ import {
 } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
 import type { HomeLandingSceneCandidate } from '../workspace-scene-model.js'
-import { applyUpdater, emptyPlan, ESC_ABORT_NOTICE_ID } from './helpers.js'
-import type { CatalogSlice, NavSlice, NotifyPlan, StoreUpdater } from './types.js'
+import { applyUpdater, ESC_ABORT_NOTICE_ID } from './helpers.js'
+import type { CatalogSlice, NavSlice, StoreUpdater } from './types.js'
 
 export interface StoreNavHost {
   readonly requests: StoreRequestManager
@@ -92,16 +92,16 @@ export interface StoreNavHost {
   getNotices(): ToastNotice[]
   translate(text: LocalizedText): string
   tt(key: WebMessageKey, params?: Record<string, string | number>): string
-  emit(plan: NotifyPlan): void
-  patchNav(patch: Partial<NavSlice>, plan?: NotifyPlan, deferEmit?: boolean): void
-  setNotices(update: StoreUpdater<ToastNotice[]>, plan?: NotifyPlan, deferEmit?: boolean): void
+  runInBatch<T>(fn: () => T): T
+  patchNav(patch: Partial<NavSlice>): void
+  setNotices(update: StoreUpdater<ToastNotice[]>): void
   pushNotice(notice: Omit<ToastNotice, 'id' | 'createdAt'>): void
   loadEarlierEntries(id: number, opts?: { quiet?: boolean }): Promise<void>
 }
 
 export interface StoreNavActions {
   clearEscTimer: () => void
-  reconcileEscAbort: (plan: NotifyPlan) => void
+  reconcileEscAbort: () => void
   applyPrimaryTarget: (target: ResolvedTarget) => void
   setFocusedPanel: (panel: FocusedPanel) => void
   setSidebarCollapsed: (collapsed: boolean) => void
@@ -229,7 +229,7 @@ export function createStoreNavActions(
     return undefined
   }
 
-  const reconcileEscAbort = (plan: NotifyPlan): void => {
+  const reconcileEscAbort = (): void => {
     const nav = host.getNavSlice()
     const pendingId = nav.pendingEscAbortConversationId
     if (pendingId === null) return
@@ -239,9 +239,9 @@ export function createStoreNavActions(
     if (!targetInvalid && isConversationAbortable(conv)) return
 
     clearEscTimer()
-    host.patchNav({ pendingEscAbortConversationId: null }, plan, true)
+    host.patchNav({ pendingEscAbortConversationId: null })
     if (host.getNotices().some((item) => item.id === ESC_ABORT_NOTICE_ID)) {
-      host.setNotices((prev) => prev.filter((item) => item.id !== ESC_ABORT_NOTICE_ID), plan, true)
+      host.setNotices((prev) => prev.filter((item) => item.id !== ESC_ABORT_NOTICE_ID))
     }
   }
 
@@ -1106,22 +1106,21 @@ export function createStoreNavActions(
 
   const clearEscAbortPrompt = (): void => {
     clearEscTimer()
-    const plan = emptyPlan()
-    if (host.getNavSlice().pendingEscAbortConversationId !== null) {
-      host.patchNav({ pendingEscAbortConversationId: null }, plan, true)
-    }
-    if (host.getNotices().some((item) => item.id === ESC_ABORT_NOTICE_ID)) {
-      host.setNotices((prev) => prev.filter((item) => item.id !== ESC_ABORT_NOTICE_ID), plan, true)
-    }
-    host.emit(plan)
+    host.runInBatch(() => {
+      if (host.getNavSlice().pendingEscAbortConversationId !== null) {
+        host.patchNav({ pendingEscAbortConversationId: null })
+      }
+      if (host.getNotices().some((item) => item.id === ESC_ABORT_NOTICE_ID)) {
+        host.setNotices((prev) => prev.filter((item) => item.id !== ESC_ABORT_NOTICE_ID))
+      }
+    })
   }
 
   const armEscAbortPrompt = (conversationId: number): void => {
     clearEscTimer()
-    const plan = emptyPlan()
-    host.patchNav({ pendingEscAbortConversationId: conversationId }, plan, true)
-    host.setNotices(
-      (prev) => [
+    host.runInBatch(() => {
+      host.patchNav({ pendingEscAbortConversationId: conversationId })
+      host.setNotices((prev) => [
         ...prev.filter((item) => item.id !== ESC_ABORT_NOTICE_ID),
         {
           id: ESC_ABORT_NOTICE_ID,
@@ -1132,11 +1131,8 @@ export function createStoreNavActions(
           target: { kind: 'conversation', conversationId },
           createdAt: Date.now(),
         },
-      ],
-      plan,
-      true,
-    )
-    host.emit(plan)
+      ])
+    })
 
     escAbortTimer = setTimeout(() => {
       escAbortTimer = null

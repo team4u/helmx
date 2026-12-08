@@ -1,4 +1,7 @@
-import { createContext, useCallback, useContext, useRef, useSyncExternalStore } from 'react'
+import { createContext, useContext, useEffect, useRef } from 'react'
+import { useStore } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
+import { createStore, type StoreApi } from 'zustand/vanilla'
 import type {
   ActionManifest,
   ArtifactMetadata,
@@ -22,6 +25,7 @@ import type {
   ConversationBackgroundSlice,
   HelmxExternalStore,
   HelmxStoreActions,
+  HelmxZustandState,
   LocationTargetsSlice,
   PluginsUiSlice,
   PrefsSlice,
@@ -30,6 +34,7 @@ import type {
   WorkbenchParamsState,
   WorkbenchSlice,
 } from './helmx-store.js'
+import { EMPTY_TREE_WORKSPACES } from './store/zustand-state.js'
 import type { SessionDocKey } from './session-docs.js'
 import type {
   ActiveModal,
@@ -48,87 +53,48 @@ import type { WorkspaceTabsControllerState } from '../shell/workspace-tabs-model
 export const HelmxExternalStoreContext = createContext<HelmxExternalStore | null>(null)
 
 const UNSET = Symbol('helmx-store-unset')
-const NOOP_UNSUBSCRIBE = () => {}
-const EMPTY_TREE_WORKSPACES: ReadonlyArray<WorkspaceConversationNode> = Object.freeze([])
+const INERT_STORE = createStore<typeof UNSET>(() => UNSET)
+const EMPTY_ACTIONS_LIST: ActionManifest[] = []
+const EMPTY_PLUGIN_DOCS_SUBSET: Readonly<Record<string, unknown>> = Object.freeze({})
+const EMPTY_LOAD_ERRORS_SUBSET: Readonly<Record<string, string>> = Object.freeze({})
 
-function subscribeLiveById(store: HelmxExternalStore, id: number, listener: () => void): () => void {
-  return store.subscribeConversationLive(id, listener)
-}
-function readLiveById(store: HelmxExternalStore, id: number): ConversationLive | undefined {
-  return store.getConversationLive(id)
-}
-
-function subscribeDetailById(store: HelmxExternalStore, id: number, listener: () => void): () => void {
-  return store.subscribeConversationDetail(id, listener)
-}
-function readDetailById(store: HelmxExternalStore, id: number): ConversationDetail | undefined {
-  return store.getConversationDetail(id)
-}
-
-function subscribeSummaryById(store: HelmxExternalStore, id: number, listener: () => void): () => void {
-  return store.subscribeConversationSummary(id, listener)
-}
-function readSummaryById(store: HelmxExternalStore, id: number): ConversationSummary | undefined {
-  return store.getConversationSummary(id)
-}
-
-function subscribeArtifactsById(store: HelmxExternalStore, id: number, listener: () => void): () => void {
-  return store.subscribeConversationArtifacts(id, listener)
-}
-function readArtifactsById(store: HelmxExternalStore, id: number): ArtifactMetadata[] | undefined {
-  return store.getConversationArtifacts(id)
-}
-
-function subscribeHighlightById(store: HelmxExternalStore, id: number, listener: () => void): () => void {
-  return store.subscribeHighlightForConversation(id, listener)
-}
-function readHighlightById(store: HelmxExternalStore, id: number): { conversationId: number; entryId: string } | null {
-  return store.getHighlightedEntryForConversation(id)
-}
-
-function subscribeLoadErrorKey(store: HelmxExternalStore, key: string, listener: () => void): () => void {
-  return store.subscribeLoadError(key, listener)
-}
-function readLoadErrorKey(store: HelmxExternalStore, key: string): string | undefined {
-  return store.getLoadError(key)
-}
-
-function subscribePluginDocKey(store: HelmxExternalStore, docKey: string, listener: () => void): () => void {
-  return store.subscribePluginDoc(docKey, listener)
-}
-
-function useDomainSlice<T>(
-  domain: StoreDomainKey,
-  fromExternal: (store: HelmxExternalStore) => T,
+function useHelmxSelector<T>(
+  selector: (state: HelmxZustandState) => T,
   fallback?: () => T,
 ): T {
   const external = useContext(HelmxExternalStoreContext)
-  const subscribe = useCallback(
-    (listener: () => void) => (external !== null ? external.subscribeDomain(domain, listener) : NOOP_UNSUBSCRIBE),
-    [external, domain],
-  )
-  const getSnapshot = (): T | typeof UNSET => (external !== null ? fromExternal(external) : UNSET)
-  const value = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const store = (external !== null ? external.zustand : INERT_STORE) as StoreApi<HelmxZustandState | typeof UNSET>
+  const value = useStore(store, (state) => (state === UNSET ? UNSET : selector(state)))
   if (value !== UNSET) return value
   if (fallback !== undefined) return fallback()
   throw new Error('useHelmxStore must be called inside <HelmxStoreProvider>')
 }
 
-function useKeyedSlice<K, T>(
-  subscribeForKey: (store: HelmxExternalStore, key: K, listener: () => void) => () => void,
-  fromExternal: (store: HelmxExternalStore, key: K) => T,
-  key: K | undefined,
-  emptyValue: T,
-): T {
+function useSubsetMap<T>(
+  selectMap: (state: HelmxZustandState) => Readonly<Record<string, T>>,
+  keys: ReadonlyArray<string>,
+  emptyMap: Readonly<Record<string, T>>,
+): Readonly<Record<string, T>> {
   const external = useContext(HelmxExternalStoreContext)
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      external !== null && key !== undefined ? subscribeForKey(external, key, listener) : NOOP_UNSUBSCRIBE,
-    [external, subscribeForKey, key],
+  const store = (
+    external !== null && keys.length > 0 ? external.zustand : INERT_STORE
+  ) as StoreApi<HelmxZustandState | typeof UNSET>
+  const selector = useShallow(
+    (state: HelmxZustandState | typeof UNSET): Readonly<Record<string, T>> | typeof UNSET => {
+      if (external === null) return UNSET
+      if (keys.length === 0 || state === UNSET) return emptyMap
+      const source = selectMap(state)
+      const next: Record<string, T> = {}
+      for (const key of keys) {
+        if (Object.hasOwn(source, key)) {
+          const val = source[key]
+          if (val !== undefined) next[key] = val
+        }
+      }
+      return next
+    },
   )
-  const getSnapshot = (): T | typeof UNSET =>
-    external !== null ? (key !== undefined ? fromExternal(external, key) : emptyValue) : UNSET
-  const value = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const value = useStore(store, selector)
   if (value !== UNSET) return value
   throw new Error('useHelmxStore must be called inside <HelmxStoreProvider>')
 }
@@ -138,7 +104,11 @@ function useKeyedSlice<K, T>(
  * production components should prefer sliced hooks below).
  */
 export function useHelmxStore(): HelmxStoreValue {
-  return useDomainSlice('all', (s) => s.getSnapshot())
+  const external = useContext(HelmxExternalStoreContext)
+  const store = (external !== null ? external.zustand : INERT_STORE) as StoreApi<HelmxZustandState | typeof UNSET>
+  const value = useStore(store, (state) => (state === UNSET || external === null ? UNSET : external.getSnapshot()))
+  if (value !== UNSET) return value
+  throw new Error('useHelmxStore must be called inside <HelmxStoreProvider>')
 }
 
 /** Stable store action bundle (never triggers re-renders inside <HelmxStoreProvider>). */
@@ -157,196 +127,129 @@ export function useHelmxExternalStore(): HelmxExternalStore | null {
   return useContext(HelmxExternalStoreContext)
 }
 
-// ---- Narrow Domain Hooks --------------------------------------------------
+// ---- Narrow Domain Hooks (Zero-allocation O(1) selectors) -----------------
 
 export function useAuthConnection(): AuthSlice {
-  return useDomainSlice('auth', (s) => s.getAuthSlice())
+  return useHelmxSelector((s) => s.auth)
 }
 
 export function useAuthenticated(): boolean {
-  return useDomainSlice('authenticated', (s) => s.getAuthenticated())
+  return useHelmxSelector((s) => s.auth.authenticated)
 }
 
 export function useSseConnected(): boolean {
-  return useDomainSlice('sseConnected', (s) => s.getSseConnected())
+  return useHelmxSelector((s) => s.auth.sseConnected)
 }
 
 export function useThemePreferencesState(): PrefsSlice {
-  return useDomainSlice('prefs', (s) => s.getPrefsSlice())
+  return useHelmxSelector((s) => s.prefs)
 }
 
 export function useOptionalLocale(): HelmxLocale | undefined {
-  return useDomainSlice('locale', (s) => s.getLocale(), () => undefined)
+  return useHelmxSelector((s) => s.prefs.locale, () => undefined)
 }
 
 export function useProfilesSlice(): ProfilesSlice {
-  return useDomainSlice('profiles', (s) => s.getProfilesSlice())
+  return useHelmxSelector((s) => s.profilesSlice)
 }
 
 export function useModels(): ModelDescriptor[] {
-  return useDomainSlice('models', (s) => s.getModels())
+  return useHelmxSelector((s) => s.catalog.models)
 }
 
 export function useModelDefaults(): ModelCatalogDefaults {
-  return useDomainSlice('models', (s) => s.getModelDefaults())
+  return useHelmxSelector((s) => s.catalog.modelDefaults)
 }
 
 export function useOptionalModels(): ModelDescriptor[] | undefined {
-  return useDomainSlice('models', (s) => s.getModels(), () => undefined)
+  return useHelmxSelector((s) => s.catalog.models, () => undefined)
 }
 
 export function useProviders(): ProviderConfig[] {
-  return useDomainSlice('providers', (s) => s.getProviders())
+  return useHelmxSelector((s) => s.catalog.providers)
 }
 
 export function useCredentials(): CredentialSummary[] {
-  return useDomainSlice('credentials', (s) => s.getCredentials())
+  return useHelmxSelector((s) => s.catalog.credentials)
 }
 
 export function useSkills(): SkillSummary[] {
-  return useDomainSlice('skills', (s) => s.getSkills())
+  return useHelmxSelector((s) => s.catalog.skills)
 }
 
 export function useOptionalSkills(): SkillSummary[] | undefined {
-  return useDomainSlice('skills', (s) => s.getSkills(), () => undefined)
+  return useHelmxSelector((s) => s.catalog.skills, () => undefined)
 }
 
 export function usePluginConfigCatalog(): PluginConfigCatalogEntry[] {
-  return useDomainSlice('pluginConfigCatalog', (s) => s.getPluginConfigCatalog())
+  return useHelmxSelector((s) => s.catalog.pluginConfigCatalog)
 }
 
 export function useTemplates(): PromptTemplate[] {
-  return useDomainSlice('templates', (s) => s.getTemplates())
+  return useHelmxSelector((s) => s.catalog.templates)
 }
 
 export function useCatalogActions(enabled = true): ActionManifest[] {
   const external = useContext(HelmxExternalStoreContext)
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      external !== null && enabled ? external.subscribeDomain('actions', listener) : NOOP_UNSUBSCRIBE,
-    [external, enabled],
-  )
-  const getSnapshot = (): ActionManifest[] | typeof UNSET =>
-    external !== null ? (enabled ? external.getActionsList() : EMPTY_ACTIONS_LIST) : UNSET
-  const value = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const store = (
+    external !== null && enabled ? external.zustand : INERT_STORE
+  ) as StoreApi<HelmxZustandState | typeof UNSET>
+  const value = useStore(store, (state) => {
+    if (external === null) return UNSET
+    if (!enabled) return EMPTY_ACTIONS_LIST
+    return state === UNSET ? external.getActionsList() : state.catalog.actions
+  })
   if (value !== UNSET) return value
   throw new Error('useHelmxStore must be called inside <HelmxStoreProvider>')
 }
 
-const EMPTY_ACTIONS_LIST: ActionManifest[] = []
-
 export function useConversations(): ConversationSummary[] {
-  return useDomainSlice('conversations', (s) => s.getConversations())
+  return useHelmxSelector((s) => s.live.conversations)
 }
 
 export function useOptionalConversations(): ConversationSummary[] | undefined {
-  return useDomainSlice('conversations', (s) => s.getConversations(), () => undefined)
+  return useHelmxSelector((s) => s.live.conversations, () => undefined)
 }
 
 export function usePendingAsks(): AskSpec[] {
-  return useDomainSlice('pendingAsks', (s) => s.getPendingAsks())
+  return useHelmxSelector((s) => s.live.pendingAsks)
 }
 
 export function usePlugins(): PluginSummary[] {
-  return useDomainSlice('plugins', (s) => s.getPlugins())
+  return useHelmxSelector((s) => s.live.plugins)
 }
 
 export function useOptionalPlugins(): PluginSummary[] | undefined {
-  return useDomainSlice('plugins', (s) => s.getPlugins(), () => undefined)
+  return useHelmxSelector((s) => s.live.plugins, () => undefined)
 }
 
 export function useGroupedUi(): GroupedUiSpecs {
-  return useDomainSlice('groupedUi', (s) => s.getGroupedUi())
+  return useHelmxSelector((s) => s.groupedUi)
 }
 
 export function useOptionalGroupedUi(): GroupedUiSpecs | undefined {
-  return useDomainSlice('groupedUi', (s) => s.getGroupedUi(), () => undefined)
+  return useHelmxSelector((s) => s.groupedUi, () => undefined)
 }
 
 export function usePluginsUi(): PluginsUiSlice {
-  return useDomainSlice('pluginsUi', (s) => s.getPluginsUiSlice())
+  return useHelmxSelector((s) => s.pluginsUiSlice)
 }
 
 export function useNodes(): NodeInfo[] {
-  return useDomainSlice('nodes', (s) => s.getNodes())
+  return useHelmxSelector((s) => s.live.nodes)
 }
 
 /** Nodes slice for surfaces that also render outside the store provider (SSR/plugin config form): undefined = catalog not provided. */
 export function useOptionalNodes(): NodeInfo[] | undefined {
-  return useDomainSlice('nodes', (s) => s.getNodes(), () => undefined)
-}
-
-const EMPTY_PLUGIN_DOCS_SUBSET: Readonly<Record<string, unknown>> = Object.freeze({})
-const EMPTY_LOAD_ERRORS_SUBSET: Readonly<Record<string, string>> = Object.freeze({})
-
-interface KeyedSubsetCache<T> {
-  keys: string
-  map: Readonly<Record<string, T>>
-}
-
-function cacheSame(prev: Record<string, unknown>, next: Record<string, unknown>): boolean {
-  const prevKeys = Object.keys(prev)
-  if (prevKeys.length !== Object.keys(next).length) return false
-  for (const key of prevKeys) {
-    if (!Object.hasOwn(next, key) || prev[key] !== next[key]) return false
-  }
-  return true
+  return useHelmxSelector((s) => s.live.nodes, () => undefined)
 }
 
 /**
- * 按键集合订阅的通用子集 Hook：只注册给定 key 的监听（空集合零监听），
- * 快照按键读取并经 `cacheSame` 复用上一份引用，避免无关更新触发重渲染。
- */
-function useKeyedSubsetMap<T>(
-  subscribeKey: (store: HelmxExternalStore, key: string, listener: () => void) => () => void,
-  readKey: (store: HelmxExternalStore, key: string) => T | undefined,
-  keys: ReadonlyArray<string>,
-  emptyMap: Readonly<Record<string, T>>,
-): Readonly<Record<string, T>> {
-  const external = useContext(HelmxExternalStoreContext)
-  const serializedKeys = keys.length === 0 ? '' : JSON.stringify([...new Set(keys)].sort())
-  const cacheRef = useRef<KeyedSubsetCache<T>>({ keys: '', map: emptyMap })
-  const subscribe = useCallback(
-    (listener: () => void) => {
-      if (external === null || serializedKeys === '') return NOOP_UNSUBSCRIBE
-      const unsubs = (JSON.parse(serializedKeys) as string[]).map((key) => subscribeKey(external, key, listener))
-      return () => {
-        for (const off of unsubs) off()
-      }
-    },
-    [external, serializedKeys, subscribeKey],
-  )
-  const getSnapshot = (): Readonly<Record<string, T>> | typeof UNSET => {
-    if (external === null) return UNSET
-    if (serializedKeys === '') return emptyMap
-    const next: Record<string, T> = {}
-    for (const key of JSON.parse(serializedKeys) as string[]) {
-      const value = readKey(external, key)
-      if (value !== undefined) next[key] = value
-    }
-    const prev = cacheRef.current
-    if (prev.keys === serializedKeys && cacheSame(prev.map, next)) {
-      return prev.map
-    }
-    cacheRef.current = { keys: serializedKeys, map: next }
-    return next
-  }
-  const value = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-  if (value !== UNSET) return value
-  throw new Error('useHelmxStore must be called inside <HelmxStoreProvider>')
-}
-
-/**
- * Subscribe only to the specified `pluginId/docName` keys rather than the global `pluginDocsMap` domain.
+ * Subscribe only to the specified `pluginId/docName` keys rather than the global `pluginDocs` map.
  * Registers zero store listeners when `docKeys` is empty.
  */
 export function usePluginDocsSubset(docKeys: ReadonlyArray<string>): Readonly<Record<string, unknown>> {
-  return useKeyedSubsetMap(
-    subscribePluginDocKey,
-    (store, key) => (store.hasPluginDoc(key) ? store.getPluginDoc(key) : undefined),
-    docKeys,
-    EMPTY_PLUGIN_DOCS_SUBSET,
-  )
+  return useSubsetMap((s) => s.live.pluginDocs, docKeys, EMPTY_PLUGIN_DOCS_SUBSET)
 }
 
 /**
@@ -354,71 +257,71 @@ export function usePluginDocsSubset(docKeys: ReadonlyArray<string>): Readonly<Re
  * Registers zero store listeners when `errorKeys` is empty.
  */
 export function useLoadErrorsSubset(errorKeys: ReadonlyArray<string>): Readonly<Record<string, string>> {
-  return useKeyedSubsetMap(subscribeLoadErrorKey, readLoadErrorKey, errorKeys, EMPTY_LOAD_ERRORS_SUBSET)
+  return useSubsetMap((s) => s.loadErrors, errorKeys, EMPTY_LOAD_ERRORS_SUBSET)
 }
 
 export function useLocationTargets(): LocationTargetsSlice {
-  return useDomainSlice('locationTargets', (s) => s.getLocationTargetsSlice())
+  return useHelmxSelector((s) => s.locationTargets)
 }
 
 export function useFocusedPanel(): FocusedPanel {
-  return useDomainSlice('focusedPanel', (s) => s.getFocusedPanel())
+  return useHelmxSelector((s) => s.nav.focusedPanel)
 }
 
 export function usePrimaryTarget(): ResolvedTarget {
-  return useDomainSlice('primaryTarget', (s) => s.getPrimaryTarget())
+  return useHelmxSelector((s) => s.nav.primaryTarget)
 }
 
 export function useWorkspaceTabs(): WorkspaceTabsControllerState {
-  return useDomainSlice('workspaceTabs', (s) => s.getWorkspaceTabs())
+  return useHelmxSelector((s) => s.workspaceTabs)
 }
 
 export function useRightTarget(): ResolvedTarget | null {
-  return useDomainSlice('rightTarget', (s) => s.getRightTarget())
+  return useHelmxSelector((s) => s.nav.rightTarget)
 }
 
 export function useSidebarCollapsed(): boolean {
-  return useDomainSlice('sidebarCollapsed', (s) => s.getSidebarCollapsed())
+  return useHelmxSelector((s) => s.nav.sidebarCollapsed)
 }
 
 export function useRightStage(): RightStageState {
-  return useDomainSlice('rightStage', (s) => s.getRightStage())
+  return useHelmxSelector((s) => s.nav.rightStage)
 }
 
 export function useRightMaximized(): boolean {
-  return useDomainSlice('rightMaximized', (s) => s.getRightMaximized())
+  return useHelmxSelector((s) => s.nav.rightMaximized)
 }
 
 export function useWorkbenchState(): WorkbenchSlice {
-  return useDomainSlice('workbench', (s) => s.getWorkbenchSlice())
+  return useHelmxSelector((s) => s.workbench)
 }
 
 export function useActiveModal(): ActiveModal {
-  return useDomainSlice('activeModal', (s) => s.getActiveModal())
+  return useHelmxSelector((s) => s.nav.activeModal)
 }
 
 export function useLocationState(): WorkspaceLocationState {
-  return useDomainSlice('locationState', (s) => s.getLocationState())
+  return useHelmxSelector((s) => s.locationState)
 }
 
 export function useHighlightedEntry(): { conversationId: number; entryId: string } | null {
-  return useDomainSlice('highlightedEntry', (s) => s.getHighlightedEntry())
+  return useHelmxSelector((s) => s.nav.highlightedEntry)
 }
 
 export function useOptionalSearchFocusAnchor(): SearchFocusAnchor | null {
-  return useDomainSlice('searchFocusAnchor', (s) => s.getSearchFocusAnchor(), () => null)
+  return useHelmxSelector((s) => s.nav.searchFocusAnchor, () => null)
 }
 
 export function useHomeLandingPending(): boolean {
-  return useDomainSlice('homeLanding', (s) => s.getHomeLandingPending())
+  return useHelmxSelector((s) => s.homeLandingPending)
 }
 
 export function useNotices(): ToastNotice[] {
-  return useDomainSlice('notices', (s) => s.getNotices())
+  return useHelmxSelector((s) => s.notices)
 }
 
 export function useConversationBackgroundSlice(): ConversationBackgroundSlice {
-  return useDomainSlice('conversationBackground', (s) => s.getConversationBackgroundSlice())
+  return useHelmxSelector((s) => s.conversationBackground)
 }
 
 // ---- Per-Key / Per-Conversation Hooks -------------------------------------
@@ -430,75 +333,74 @@ export function useConversationLive(
   const external = useContext(HelmxExternalStoreContext)
   const frozenRef = useRef<{ id: number | undefined; live: ConversationLive | undefined }>({
     id: conversationId,
-    live: external !== null && conversationId !== undefined ? readLiveById(external, conversationId) : undefined,
+    live: external !== null && conversationId !== undefined ? external.getConversationLive(conversationId) : undefined,
   })
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      external !== null && active && conversationId !== undefined
-        ? subscribeLiveById(external, conversationId, listener)
-        : NOOP_UNSUBSCRIBE,
-    [external, conversationId, active],
-  )
-  const getSnapshot = (): ConversationLive | undefined | typeof UNSET => {
+  const store = (
+    external !== null && active && conversationId !== undefined ? external.zustand : INERT_STORE
+  ) as StoreApi<HelmxZustandState | typeof UNSET>
+  const value = useStore(store, (state) => {
     if (external === null) return UNSET
     if (conversationId === undefined) return undefined
     if (!active && frozenRef.current.id === conversationId) {
       return frozenRef.current.live
     }
-    const current = readLiveById(external, conversationId)
+    const current =
+      state === UNSET ? external.getConversationLive(conversationId) : state.live.conversationLives[conversationId]
     frozenRef.current = { id: conversationId, live: current }
     return current
-  }
-  const value = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  })
   if (value !== UNSET) return value
   throw new Error('useHelmxStore must be called inside <HelmxStoreProvider>')
 }
 
 export function useConversationDetail(conversationId: number | undefined): ConversationDetail | undefined {
-  return useKeyedSlice(subscribeDetailById, readDetailById, conversationId, undefined)
-}
-
-function subscribeWorkspaceTopology(store: HelmxExternalStore, listener: () => void): () => void {
-  return store.subscribeDomain('workspaceTopology', listener)
+  const external = useContext(HelmxExternalStoreContext)
+  useEffect(() => {
+    if (external === null || conversationId === undefined) return
+    return external.retainConversationDetail(conversationId)
+  }, [external, conversationId])
+  return useHelmxSelector((s) =>
+    conversationId !== undefined ? s.live.conversationDetails[conversationId] : undefined,
+  )
 }
 
 export function useConversationSummary(conversationId: number | undefined): ConversationSummary | undefined {
-  return useKeyedSlice(subscribeSummaryById, readSummaryById, conversationId, undefined)
+  return useHelmxSelector((s) => (conversationId !== undefined ? s.summaryById.get(conversationId) : undefined))
 }
 
 export function useConversationTreeWorkspaces(
   conversationId: number | undefined,
 ): ReadonlyArray<WorkspaceConversationNode> {
-  const external = useContext(HelmxExternalStoreContext)
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      external !== null && conversationId !== undefined
-        ? subscribeWorkspaceTopology(external, listener)
-        : NOOP_UNSUBSCRIBE,
-    [external, conversationId],
+  return useHelmxSelector((s) =>
+    conversationId !== undefined
+      ? (s.treeWorkspacesByConv.get(conversationId) ?? EMPTY_TREE_WORKSPACES)
+      : EMPTY_TREE_WORKSPACES,
   )
-  const getSnapshot = (): ReadonlyArray<WorkspaceConversationNode> | typeof UNSET => {
-    if (external === null) return UNSET
-    if (conversationId === undefined) return EMPTY_TREE_WORKSPACES
-    return external.getConversationTreeWorkspaces(conversationId)
-  }
-  const value = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-  if (value !== UNSET) return value
-  throw new Error('useHelmxStore must be called inside <HelmxStoreProvider>')
 }
 
 export function useConversationArtifacts(conversationId: number | undefined): ArtifactMetadata[] | undefined {
-  return useKeyedSlice(subscribeArtifactsById, readArtifactsById, conversationId, undefined)
+  const external = useContext(HelmxExternalStoreContext)
+  useEffect(() => {
+    if (external === null || conversationId === undefined) return
+    return external.retainConversationArtifacts(conversationId)
+  }, [external, conversationId])
+  return useHelmxSelector((s) =>
+    conversationId !== undefined ? s.conversationArtifacts[conversationId] : undefined,
+  )
 }
 
 export function useHighlightedEntryForConversation(
   conversationId: number | undefined,
 ): { conversationId: number; entryId: string } | null {
-  return useKeyedSlice(subscribeHighlightById, readHighlightById, conversationId, null)
+  return useHelmxSelector((s) =>
+    conversationId !== undefined && s.nav.highlightedEntry?.conversationId === conversationId
+      ? s.nav.highlightedEntry
+      : null,
+  )
 }
 
 export function useLoadError(key: string | undefined): string | undefined {
-  return useKeyedSlice(subscribeLoadErrorKey, readLoadErrorKey, key, undefined)
+  return useHelmxSelector((s) => (key !== undefined ? s.loadErrors[key] : undefined))
 }
 
 /**
@@ -510,23 +412,13 @@ export function usePluginClientHash(
   pluginId: string,
   moduleRef: string | undefined,
 ): string | undefined {
-  const external = useContext(HelmxExternalStoreContext)
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      external !== null && moduleRef !== undefined ? external.subscribePlugin(pluginId, listener) : NOOP_UNSUBSCRIBE,
-    [external, pluginId, moduleRef],
-  )
-  const getSnapshot = (): string | undefined | typeof UNSET => {
-    if (external === null) return UNSET
+  return useHelmxSelector((s) => {
     if (moduleRef === undefined) return undefined
-    const plugin = external.getPluginSummary(pluginId)
+    const plugin = s.pluginById.get(pluginId)
     return plugin !== undefined && isPluginSummaryActive(plugin)
       ? plugin.clientHashes?.[moduleRef]
       : undefined
-  }
-  const value = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-  if (value !== UNSET) return value
-  throw new Error('useHelmxStore must be called inside <HelmxStoreProvider>')
+  })
 }
 
 export type { SessionDocKey }
