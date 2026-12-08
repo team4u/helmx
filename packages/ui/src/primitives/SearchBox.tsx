@@ -19,7 +19,7 @@ import { useContext, type AriaAttributes, type AriaRole, type CSSProperties, typ
 import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { uiCopy } from '../ui-copy.js'
-import { ScreenToolbarContext } from './screen-toolbar-context.js'
+import { ScreenToolbarContext } from './primitive-helpers.js'
 
 export type SearchBoxVariant = 'default' | 'toolbar'
 export type SearchBoxSize = 'sm' | 'md'

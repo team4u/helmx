@@ -96,10 +96,8 @@ export type {
 } from './primitives/field-context.js'
 
 // ---- Accessibility & overlay primitives (Radix wrappers) ----
-export { Switch } from './primitives/Switch.js'
-export type { SwitchProps } from './primitives/Switch.js'
-export { Checkbox } from './primitives/Checkbox.js'
-export type { CheckboxProps } from './primitives/Checkbox.js'
+export { Switch, Checkbox } from './primitives/ToggleControls.js'
+export type { SwitchProps, CheckboxProps } from './primitives/ToggleControls.js'
 export { Select, MultiSelect } from './primitives/Select.js'
 export type {
   SelectProps,
@@ -186,7 +184,7 @@ export {
   subscribeOverlayStack,
   getOpenOverlayCount,
   useHasOpenOverlay,
-} from './primitives/overlay-stack.js'
+} from './primitives/primitive-helpers.js'
 export { ModalDialog } from './primitives/ModalDialog.js'
 export type { ModalDialogProps, ModalDialogSize } from './primitives/ModalDialog.js'
 export {
@@ -312,8 +310,8 @@ export { KeepAliveBoundary } from './primitives/KeepAliveBoundary.js'
 export type { KeepAliveBoundaryProps } from './primitives/KeepAliveBoundary.js'
 export { useKeepAliveBoundary, useKeepAliveCleanup } from './primitives/keep-alive-context.js'
 export type { KeepAliveBoundaryHandle } from './primitives/keep-alive-context.js'
-export { ViewBoundary } from './primitives/ViewBoundary.js'
-export type { ViewBoundaryProps } from './primitives/ViewBoundary.js'
+export { ViewBoundary } from './primitives/FeedbackPrimitives.js'
+export type { ViewBoundaryProps } from './primitives/FeedbackPrimitives.js'
 export { StatusLight } from './primitives/StatusLight.js'
 export type { StatusLightProps, StatusLightSize } from './primitives/StatusLight.js'
 export {
@@ -325,8 +323,8 @@ export {
 export type { StatusLightTone } from './primitives/status-light-model.js'
 export { Button, IconButton } from './primitives/Button.js'
 export type { ButtonProps, ButtonSize, ButtonVariant, IconButtonProps } from './primitives/Button.js'
-export { Badge } from './primitives/Badge.js'
-export type { BadgeProps, BadgeTone } from './primitives/Badge.js'
+export { Badge } from './primitives/InlineTags.js'
+export type { BadgeProps, BadgeTone } from './primitives/InlineTags.js'
 export { ToggleChip, ToggleChipGroup } from './primitives/ToggleChip.js'
 export type {
   ToggleChipGroupGap,
@@ -334,10 +332,10 @@ export type {
   ToggleChipProps,
   ToggleChipSize,
 } from './primitives/ToggleChip.js'
-export { Kbd } from './primitives/Kbd.js'
-export type { KbdProps, KbdSize } from './primitives/Kbd.js'
-export { Stack } from './primitives/Stack.js'
-export type { StackAlign, StackDirection, StackGap, StackJustify, StackProps } from './primitives/Stack.js'
+export { Kbd } from './primitives/InlineTags.js'
+export type { KbdProps, KbdSize } from './primitives/InlineTags.js'
+export { Stack } from './primitives/LayoutPrimitives.js'
+export type { StackAlign, StackDirection, StackGap, StackJustify, StackProps } from './primitives/LayoutPrimitives.js'
 export { Input, Textarea } from './primitives/Input.js'
 export type { InputProps, InputSize, TextareaProps } from './primitives/Input.js'
 export { MarkdownEditor } from './primitives/MarkdownEditor.js'
@@ -395,14 +393,12 @@ export type {
 } from './primitives/Card.js'
 export { List, ListRow } from './primitives/List.js'
 export type { ListDensity, ListProps, ListRowProps, ListRowTone } from './primitives/List.js'
-export { MonoId } from './primitives/MonoId.js'
-export type { MonoIdProps } from './primitives/MonoId.js'
+export { MonoId } from './primitives/InlineTags.js'
+export type { MonoIdProps } from './primitives/InlineTags.js'
 export { SearchBox } from './primitives/SearchBox.js'
 export type { SearchBoxProps, SearchBoxSize, SearchBoxSurface, SearchBoxVariant } from './primitives/SearchBox.js'
-export { EmptyState } from './primitives/EmptyState.js'
-export type { EmptyStateProps } from './primitives/EmptyState.js'
-export { LoadingState } from './primitives/LoadingState.js'
-export type { LoadingStateProps } from './primitives/LoadingState.js'
+export { EmptyState, LoadingState } from './primitives/FeedbackPrimitives.js'
+export type { EmptyStateProps, LoadingStateProps } from './primitives/FeedbackPrimitives.js'
 // ScreenFrame: host-only pane skeleton shared by <Screen topbar> and the web ScreenHost
 // (never part of plugin-facing UI_SHARED_EXPORTS, same as ScreenHostContext).
 export { Screen, ScreenFrame, ScreenSection, ScreenToolbar, DataTable, KvGrid } from './primitives.js'
@@ -415,10 +411,8 @@ export type {
   DataTableProps,
   KvGridProps,
 } from './primitives.js'
-export { MasterDetail } from './primitives/MasterDetail.js'
-export type { MasterDetailMobilePane, MasterDetailProps } from './primitives/MasterDetail.js'
-export { BatchBar } from './primitives/BatchBar.js'
-export type { BatchBarProps } from './primitives/BatchBar.js'
+export { MasterDetail, BatchBar } from './primitives/LayoutPrimitives.js'
+export type { MasterDetailMobilePane, MasterDetailProps, BatchBarProps } from './primitives/LayoutPrimitives.js'
 export { Callout } from './callout.js'
 export type { CalloutProps } from './callout.js'
 export { DetailDrawer } from './primitives/DetailDrawer.js'
@@ -460,5 +454,5 @@ export {
   type TimelineRowNavigation,
   type TimelineRowActionProps,
 } from './primitives/TimelineRow.js'
-export { ModelBadge, type ModelBadgeProps } from './primitives/ModelBadge.js'
+export { ModelBadge, type ModelBadgeProps } from './primitives/InlineTags.js'
 export { ExecutionCard, type ExecutionCardProps, type ExecutionCardTone } from './primitives/ExecutionCard.js'

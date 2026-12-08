@@ -18,8 +18,6 @@
  * - SSR `renderToString` safe and Fast Refresh compliant.
  */
 import {
-  Fragment,
-  isValidElement,
   useEffect,
   useMemo,
   useRef,
@@ -46,9 +44,10 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from './DropdownMenu.js'
-import { EmptyState } from './EmptyState.js'
+import { EmptyState } from './FeedbackPrimitives.js'
 import { SearchBox } from './SearchBox.js'
-import { StatusLight } from './StatusLight.js'
+import { buildTabDisplayGroups, hasRenderableMenuItems, orderTabsByMru } from './tab-group-model.js'
+import { TabIndicatorSlot } from './TabIndicatorSlot.js'
 import type { TabStripItem } from './tab-strip-model.js'
 import { useListKeyboardNav } from './use-list-keyboard-nav.js'
 
@@ -171,35 +170,6 @@ function isMobileOrCoarseViewport(): boolean {
   return false
 }
 
-function sortItemsByMru(
-  items: ReadonlyArray<TabStripItem>,
-  mruKeys: ReadonlyArray<string> | undefined,
-): ReadonlyArray<TabStripItem> {
-  if (mruKeys === undefined || mruKeys.length === 0 || items.length <= 1) {
-    return items
-  }
-  const rank = new Map<string, number>()
-  for (let i = 0; i < mruKeys.length; i++) {
-    const key = mruKeys[i]!
-    if (!rank.has(key)) {
-      rank.set(key, i)
-    }
-  }
-  if (rank.size === 0) return items
-
-  return items
-    .map((item, originalIndex) => ({
-      item,
-      originalIndex,
-      mruRank: rank.get(item.key) ?? Number.MAX_SAFE_INTEGER,
-    }))
-    .sort((a, b) => {
-      if (a.mruRank !== b.mruRank) return a.mruRank - b.mruRank
-      return a.originalIndex - b.originalIndex
-    })
-    .map((entry) => entry.item)
-}
-
 function matchesQuery(item: TabStripItem, resolvedSubtitle: ReactNode, normalizedQuery: string): boolean {
   if (item.label.toLowerCase().includes(normalizedQuery)) return true
   if (item.title !== undefined && item.title.toLowerCase().includes(normalizedQuery)) return true
@@ -217,18 +187,6 @@ function matchesActionItemQuery(item: TabSwitcherActionItem, normalizedQuery: st
     return true
   }
   return false
-}
-
-function hasRenderableMenuItems(node: ReactNode): boolean {
-  if (node === undefined || node === null || typeof node === 'boolean') return false
-  if (typeof node === 'string') return node.trim() !== ''
-  if (Array.isArray(node)) {
-    return node.some((child) => hasRenderableMenuItems(child))
-  }
-  if (isValidElement<{ children?: ReactNode }>(node) && node.type === Fragment) {
-    return hasRenderableMenuItems(node.props.children)
-  }
-  return true
 }
 
 export function TabSwitcherDialog({
@@ -309,7 +267,7 @@ export function TabSwitcherDialog({
   const totalCount = items.length + extraSectionsTotalItems
   const showSearch = totalCount >= searchThreshold
 
-  const orderedItems = useMemo(() => sortItemsByMru(items, mruKeys), [items, mruKeys])
+  const orderedItems = useMemo(() => orderTabsByMru(items, mruKeys), [items, mruKeys])
 
   const normalizedQuery = showSearch ? query.trim().toLowerCase() : ''
   const isSearching = normalizedQuery !== ''
@@ -322,78 +280,50 @@ export function TabSwitcherDialog({
         ? getGroupedItemSubtitle(item)
         : resolvePlainSubtitle(item)
 
-    if (groups !== undefined && groups.length > 0 && items.length >= groupThreshold) {
-      const itemByKey = new Map<string, TabStripItem>()
-      const rankByKey = new Map<string, number>()
-      orderedItems.forEach((item, idx) => {
-        itemByKey.set(item.key, item)
-        rankByKey.set(item.key, idx)
-      })
+    const rawGroups = buildTabDisplayGroups(orderedItems, groups, groupThreshold, {
+      preserveItemOrder: true,
+      makeUngrouped: (leftover) => ({
+        id: '__ungrouped',
+        label: resolvedTitle ? String(resolvedTitle) : t(uiCopy.openTabs),
+        itemKeys: leftover.map((i) => i.key),
+      }),
+    })
 
-      const assigned = new Set<string>()
-      const rawGroups: Array<{ group: TabSwitcherGroup; groupItems: TabStripItem[] }> = []
-      for (const group of groups) {
-        const groupItems: TabStripItem[] = []
-        for (const key of group.itemKeys) {
-          if (assigned.has(key)) continue
-          const found = itemByKey.get(key)
-          if (found !== undefined) {
-            assigned.add(key)
-            groupItems.push(found)
+    if (rawGroups.length >= 2) {
+      const flat: Array<{ item: TabStripItem; subtitle: ReactNode }> = []
+      const sections: Array<{
+        group: TabSwitcherGroup
+        entries: Array<{ item: TabStripItem; subtitle: ReactNode }>
+        startIndex: number
+        closableCount: number
+      }> = []
+
+      for (const { group, items: groupItems } of rawGroups) {
+        const closableCount = groupItems.filter((item) => item.fixed !== true).length
+        const matchedEntries: Array<{ item: TabStripItem; subtitle: ReactNode }> = []
+        for (const item of groupItems) {
+          const plainSub = resolvePlainSubtitle(item)
+          const displaySub = resolveGroupedSubtitle(item)
+          if (
+            normalizedQuery === '' ||
+            matchesQuery(item, plainSub, normalizedQuery) ||
+            matchesQuery(item, displaySub, normalizedQuery)
+          ) {
+            matchedEntries.push({ item, subtitle: displaySub })
           }
         }
-        if (groupItems.length > 0) {
-          groupItems.sort(
-            (a, b) => (rankByKey.get(a.key) ?? 0) - (rankByKey.get(b.key) ?? 0),
-          )
-          rawGroups.push({ group, groupItems })
-        }
-      }
-
-      if (rawGroups.length >= 2) {
-        const leftover = orderedItems.filter((item) => !assigned.has(item.key))
-        if (leftover.length > 0) {
-          rawGroups.push({
-            group: { id: '__ungrouped', label: resolvedTitle ? String(resolvedTitle) : t(uiCopy.openTabs), itemKeys: leftover.map((i) => i.key) },
-            groupItems: leftover,
+        if (matchedEntries.length > 0) {
+          sections.push({
+            group,
+            entries: matchedEntries,
+            startIndex: flat.length,
+            closableCount,
           })
+          flat.push(...matchedEntries)
         }
-
-        const flat: Array<{ item: TabStripItem; subtitle: ReactNode }> = []
-        const sections: Array<{
-          group: TabSwitcherGroup
-          entries: Array<{ item: TabStripItem; subtitle: ReactNode }>
-          startIndex: number
-          closableCount: number
-        }> = []
-
-        for (const { group, groupItems } of rawGroups) {
-          const closableCount = groupItems.filter((item) => item.fixed !== true).length
-          const matchedEntries: Array<{ item: TabStripItem; subtitle: ReactNode }> = []
-          for (const item of groupItems) {
-            const plainSub = resolvePlainSubtitle(item)
-            const displaySub = resolveGroupedSubtitle(item)
-            if (
-              normalizedQuery === '' ||
-              matchesQuery(item, plainSub, normalizedQuery) ||
-              matchesQuery(item, displaySub, normalizedQuery)
-            ) {
-              matchedEntries.push({ item, subtitle: displaySub })
-            }
-          }
-          if (matchedEntries.length > 0) {
-            sections.push({
-              group,
-              entries: matchedEntries,
-              startIndex: flat.length,
-              closableCount,
-            })
-            flat.push(...matchedEntries)
-          }
-        }
-
-        return { isGrouped: true, groupedSections: sections, entries: flat }
       }
+
+      return { isGrouped: true, groupedSections: sections, entries: flat }
     }
 
     const next: Array<{ item: TabStripItem; subtitle: ReactNode }> = []
@@ -415,7 +345,6 @@ export function TabSwitcherDialog({
     }
   }, [
     orderedItems,
-    items.length,
     groups,
     groupThreshold,
     getItemSubtitle,
@@ -594,17 +523,13 @@ export function TabSwitcherDialog({
           {/* 当前标签只靠行高亮 + aria-current 表达，右侧不再叠加对勾。 */}
           {hasIndicator && (
             <span className="helmx-tab-switcher-trailing">
-              {item.statusTone !== undefined ? (
-                <StatusLight
-                  tone={item.statusTone}
-                  size="sm"
-                  decorative
-                  title={item.statusLabel}
-                  className="helmx-tab-switcher-status"
-                />
-              ) : isDirty ? (
-                <span className="helmx-tab-switcher-dirty" aria-hidden="true" />
-              ) : null}
+              <TabIndicatorSlot
+                statusTone={item.statusTone}
+                statusLabel={item.statusLabel}
+                statusClassName="helmx-tab-switcher-status"
+                dirty={isDirty}
+                dirtyClassName="helmx-tab-switcher-dirty"
+              />
             </span>
           )}
         </button>

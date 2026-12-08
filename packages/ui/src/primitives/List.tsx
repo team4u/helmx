@@ -12,7 +12,7 @@
  */
 import * as React from 'react'
 import { joinClass } from '../join-class.js'
-import { shouldTriggerSurfaceClick } from './interactive-surface.js'
+import { shouldTriggerSurfaceClick } from './primitive-helpers.js'
 
 export type ListDensity = 'default' | 'compact'
 export type ListRowTone = 'default' | 'warn' | 'danger'

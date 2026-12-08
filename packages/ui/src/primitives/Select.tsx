@@ -3,18 +3,18 @@ import * as RadixSelect from '@radix-ui/react-select'
 import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { uiCopy } from '../ui-copy.js'
-import { Checkbox } from './Checkbox.js'
+import { Checkbox } from './ToggleControls.js'
 import { FieldContext, mergeAriaDescribedBy, useFieldContext } from './field-context.js'
 import { Popover, PopoverContent, PopoverTrigger } from './Popover.js'
 import { SearchBox } from './SearchBox.js'
-import { useOverlayChildStyle } from './overlay-stack.js'
+import {
+  useOverlayChildStyle,
+  type MultiSelectChangeEvent,
+  type SelectChangeEvent,
+  type SelectOption,
+} from './primitive-helpers.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 import { joinClass } from '../join-class.js'
-import type {
-  MultiSelectChangeEvent,
-  SelectChangeEvent,
-  SelectOption,
-} from './select-model.js'
 
 export type { MultiSelectChangeEvent, SelectChangeEvent, SelectOption }
 

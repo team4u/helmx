@@ -12,7 +12,7 @@
  */
 import * as React from 'react'
 import * as TooltipPrimitive from '@radix-ui/react-tooltip'
-import { useOverlayChildStyle } from './overlay-stack.js'
+import { useOverlayChildStyle } from './primitive-helpers.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 import { joinClass } from '../join-class.js'
 

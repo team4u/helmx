@@ -27,17 +27,15 @@ import {
   statusLightDotClass,
 } from '../src/primitives/status-light-model.js'
 import { Button, IconButton } from '../src/primitives/Button.js'
-import { Badge } from '../src/primitives/Badge.js'
-import { Stack } from '../src/primitives/Stack.js'
+import { Badge, MonoId } from '../src/primitives/InlineTags.js'
+import { Stack } from '../src/primitives/LayoutPrimitives.js'
 import { Input, Textarea } from '../src/primitives/Input.js'
 import { Field, HelperText, ErrorText } from '../src/primitives/Field.js'
 import { Card, SelectCard, CardGrid } from '../src/primitives/Card.js'
 import { List, ListRow } from '../src/primitives/List.js'
 import { Tabs, TabsList, TabsTrigger, TabCount } from '../src/primitives/Tabs.js'
-import { MonoId } from '../src/primitives/MonoId.js'
 import { Select, MultiSelect } from '../src/primitives/Select.js'
-import { Switch } from '../src/primitives/Switch.js'
-import { Checkbox } from '../src/primitives/Checkbox.js'
+import { Switch, Checkbox } from '../src/primitives/ToggleControls.js'
 
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).React = React

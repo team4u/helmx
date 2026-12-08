@@ -78,7 +78,9 @@
   gap: 2px;
 }
 
-.helmx-tab-strip-compact-back {
+.helmx-tab-strip-compact-back,
+.helmx-tab-strip-status,
+.helmx-tab-strip-popover-close {
   flex-shrink: 0;
 }
 
@@ -341,12 +343,18 @@
 /* 省略号依赖 overflow: hidden，行盒必须覆盖字体自然高度（ ascent + descent > 1em），
    否则继承 trigger 的 line-height: 1 会裁掉 q/y 下伸部与括号底部 */
 .helmx-tab-strip-label,
-.helmx-tab-strip-compact-label {
+.helmx-tab-strip-compact-label,
+.helmx-tab-strip-popover-group-label,
+.helmx-tab-strip-popover-label {
   min-width: 0;
-  line-height: normal;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.helmx-tab-strip-label,
+.helmx-tab-strip-compact-label {
+  line-height: normal;
 }
 
 .helmx-tab-strip-workspace .helmx-tab-strip-label {
@@ -358,10 +366,6 @@
 }
 
 /* Status indicator slot (dot shape/color/pulse live in StatusLight.css) */
-.helmx-tab-strip-status {
-  flex-shrink: 0;
-}
-
 .helmx-tab-strip-indicator {
   display: inline-flex;
   align-items: center;
@@ -544,13 +548,6 @@
   color: var(--fg-muted);
 }
 
-.helmx-tab-strip-popover-group-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .helmx-tab-strip-popover-group-count {
   opacity: 0.8;
   flex-shrink: 0;
@@ -577,17 +574,10 @@
 .helmx-tab-strip-popover-label {
   display: block;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .helmx-tab-strip-popover-label.is-preview {
   font-style: italic;
-}
-
-.helmx-tab-strip-popover-close {
-  flex-shrink: 0;
 }
 
 /* Desktop hover interactions (strictly gated inside @media (hover: hover)) */

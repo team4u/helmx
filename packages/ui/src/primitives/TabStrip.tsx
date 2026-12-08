@@ -16,8 +16,6 @@
  * - SSR `renderToString` safe and Fast Refresh compliant (exports components + TS types only).
  */
 import {
-  Fragment,
-  isValidElement,
   useCallback,
   useEffect,
   useMemo,
@@ -30,7 +28,7 @@ import {
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
 import { IconButton } from './Button.js'
-import { Kbd } from './Kbd.js'
+import { Kbd } from './InlineTags.js'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -46,7 +44,8 @@ import {
   PopoverTrigger,
 } from './Popover.js'
 import type { TabStripItem } from './tab-strip-model.js'
-import { StatusLight } from './StatusLight.js'
+import { buildTabDisplayGroups, hasRenderableMenuItems } from './tab-group-model.js'
+import { TabIndicatorSlot } from './TabIndicatorSlot.js'
 import { TabSwitcherDialog, type TabSwitcherSection } from './TabSwitcherDialog.js'
 import { Tooltip } from './Tooltip.js'
 import { useHorizontalOverflow } from './use-horizontal-overflow.js'
@@ -192,18 +191,6 @@ function computeTabMenu(
     showCloseAll,
     canCloseAll,
   }
-}
-
-function hasRenderableMenuItems(node: ReactNode): boolean {
-  if (node === undefined || node === null || typeof node === 'boolean') return false
-  if (typeof node === 'string') return node.trim() !== ''
-  if (Array.isArray(node)) {
-    return node.some((child) => hasRenderableMenuItems(child))
-  }
-  if (isValidElement<{ children?: ReactNode }>(node) && node.type === Fragment) {
-    return hasRenderableMenuItems(node.props.children)
-  }
-  return true
 }
 
 function renderBuiltInTabMenuItems(
@@ -637,55 +624,31 @@ export function TabStrip({
     ) : undefined
 
   const resolvedOverflowGroups = useMemo(() => {
-    if (
-      overflowGroups === undefined ||
-      overflowGroups.length === 0 ||
-      items.length < overflowGroupThreshold
-    ) {
-      return null
-    }
-    const itemByKey = new Map(items.map((item) => [item.key, item] as const))
-    const assigned = new Set<string>()
-    const buckets: Array<{ id: string; label: string; items: TabStripItem[] }> = []
-    for (const group of overflowGroups) {
-      const groupItems: TabStripItem[] = []
-      for (const key of group.itemKeys) {
-        if (assigned.has(key)) continue
-        const found = itemByKey.get(key)
-        if (found !== undefined) {
-          assigned.add(key)
-          groupItems.push(found)
-        }
-      }
-      if (groupItems.length > 0) {
-        buckets.push({ id: group.id, label: group.label, items: groupItems })
-      }
-    }
-    if (buckets.length < 2) return null
-    const leftover = items.filter((item) => !assigned.has(item.key))
-    if (leftover.length > 0) {
-      buckets.push({ id: '__ungrouped', label: resolvedLabels.allTabs, items: leftover })
-    }
-    return buckets
+    const grouped = buildTabDisplayGroups(items, overflowGroups, overflowGroupThreshold, {
+      makeUngrouped: (leftover) => ({
+        id: '__ungrouped',
+        label: resolvedLabels.allTabs,
+        itemKeys: leftover.map((item) => item.key),
+      }),
+    })
+    return grouped.length > 0
+      ? grouped.map(({ group, items: groupItems }) => ({
+          id: group.id,
+          label: group.label,
+          items: groupItems,
+        }))
+      : null
   }, [overflowGroups, overflowGroupThreshold, items, resolvedLabels.allTabs])
 
-  const renderTabIndicator = (item: TabStripItem): ReactNode => {
-    if (item.statusTone !== undefined) {
-      return (
-        <StatusLight
-          tone={item.statusTone}
-          size="sm"
-          decorative
-          title={item.statusLabel}
-          className="helmx-tab-strip-status"
-        />
-      )
-    }
-    if (item.dirty === true) {
-      return <span className="helmx-tab-strip-dirty" aria-hidden="true" />
-    }
-    return null
-  }
+  const renderTabIndicator = (item: TabStripItem): ReactNode => (
+    <TabIndicatorSlot
+      statusTone={item.statusTone}
+      statusLabel={item.statusLabel}
+      statusClassName="helmx-tab-strip-status"
+      dirty={item.dirty}
+      dirtyClassName="helmx-tab-strip-dirty"
+    />
+  )
 
   const renderPopoverRow = (item: TabStripItem): ReactNode => {
     const isActive = item.key === activeKey

@@ -137,6 +137,22 @@ const GITHUB_ALERT_CLASSES = {
 
 const GITHUB_ALERT_PREFIX_RE = /^[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?=[ \t]*(?:\n|$))/i
 
+const MARK_COMMAND_SPEC = {
+  bold: { markName: 'strong', cmd: toggleStrongCommand.key },
+  italic: { markName: 'emphasis', cmd: toggleEmphasisCommand.key },
+  strike: { markName: 'strike_through', cmd: toggleStrikethroughCommand.key },
+  inlineCode: { markName: 'inlineCode', cmd: toggleInlineCodeCommand.key },
+} as const
+
+type ListWrapKind = 'bulletList' | 'orderedList' | 'taskList' | 'blockquote'
+
+const LIST_WRAP_COMMAND_SPEC: Record<ListWrapKind, { wrapCmd: CmdKey<unknown> }> = {
+  bulletList: { wrapCmd: wrapInBulletListCommand.key },
+  orderedList: { wrapCmd: wrapInOrderedListCommand.key },
+  taskList: { wrapCmd: wrapInBulletListCommand.key },
+  blockquote: { wrapCmd: wrapInBlockquoteCommand.key },
+}
+
 export const EMPTY_ACTIVE_STATE: MarkdownEditorActiveState = Object.freeze({
   headingLevel: 0,
   bold: false,
@@ -267,10 +283,10 @@ function computeActiveState(state: EditorState | undefined): MarkdownEditorActiv
   const marks = state.schema.marks
   return {
     headingLevel,
-    bold: isMarkActive(state, marks.strong),
-    italic: isMarkActive(state, marks.emphasis),
-    strike: isMarkActive(state, marks.strike_through),
-    inlineCode: isMarkActive(state, marks.inlineCode),
+    bold: isMarkActive(state, marks[MARK_COMMAND_SPEC.bold.markName]),
+    italic: isMarkActive(state, marks[MARK_COMMAND_SPEC.italic.markName]),
+    strike: isMarkActive(state, marks[MARK_COMMAND_SPEC.strike.markName]),
+    inlineCode: isMarkActive(state, marks[MARK_COMMAND_SPEC.inlineCode.markName]),
     codeBlock,
     codeBlockLanguage,
     bulletList,
@@ -778,73 +794,40 @@ export async function createMarkdownWysiwygEditor(
     return processed
   }
 
-  const slotDecorationPlugin = $prose(
-    () =>
-      new Plugin<DecorationSet>({
-        key: SLOT_DECORATION_PLUGIN_KEY,
-        state: {
-          init(_config, state) {
-            return buildTemplateSlotDecorations(state.doc, highlightSlots)
+  const createDocDecorationPlugin = (
+    key: PluginKey<DecorationSet>,
+    build: (doc: ProseNode) => DecorationSet,
+    rebuildOnMeta = false,
+  ) =>
+    $prose(
+      () =>
+        new Plugin<DecorationSet>({
+          key,
+          state: {
+            init: (_config, state) => build(state.doc),
+            apply: (tr, oldSet, _oldState, newState) =>
+              tr.docChanged || (rebuildOnMeta && tr.getMeta(key) !== undefined)
+                ? build(newState.doc)
+                : oldSet,
           },
-          apply(tr, oldSet, _oldState, newState) {
-            if (tr.getMeta(SLOT_DECORATION_PLUGIN_KEY) !== undefined || tr.docChanged) {
-              return buildTemplateSlotDecorations(newState.doc, highlightSlots)
-            }
-            return oldSet
+          props: {
+            decorations: (state) => key.getState(state) ?? DecorationSet.empty,
           },
-        },
-        props: {
-          decorations(state) {
-            return SLOT_DECORATION_PLUGIN_KEY.getState(state) ?? DecorationSet.empty
-          },
-        },
-      }),
-  )
+        }),
+    )
 
-  const codeHighlightPlugin = $prose(
-    () =>
-      new Plugin<DecorationSet>({
-        key: CODE_HIGHLIGHT_PLUGIN_KEY,
-        state: {
-          init(_config, state) {
-            return buildCodeBlockHighlightDecorations(state.doc)
-          },
-          apply(tr, oldSet, _oldState, newState) {
-            if (tr.docChanged) {
-              return buildCodeBlockHighlightDecorations(newState.doc)
-            }
-            return oldSet
-          },
-        },
-        props: {
-          decorations(state) {
-            return CODE_HIGHLIGHT_PLUGIN_KEY.getState(state) ?? DecorationSet.empty
-          },
-        },
-      }),
+  const slotDecorationPlugin = createDocDecorationPlugin(
+    SLOT_DECORATION_PLUGIN_KEY,
+    (doc) => buildTemplateSlotDecorations(doc, highlightSlots),
+    true,
   )
-
-  const alertDecorationPlugin = $prose(
-    () =>
-      new Plugin<DecorationSet>({
-        key: ALERT_DECORATION_PLUGIN_KEY,
-        state: {
-          init(_config, state) {
-            return buildGitHubAlertDecorations(state.doc)
-          },
-          apply(tr, oldSet, _oldState, newState) {
-            if (tr.docChanged) {
-              return buildGitHubAlertDecorations(newState.doc)
-            }
-            return oldSet
-          },
-        },
-        props: {
-          decorations(state) {
-            return ALERT_DECORATION_PLUGIN_KEY.getState(state) ?? DecorationSet.empty
-          },
-        },
-      }),
+  const codeHighlightPlugin = createDocDecorationPlugin(
+    CODE_HIGHLIGHT_PLUGIN_KEY,
+    buildCodeBlockHighlightDecorations,
+  )
+  const alertDecorationPlugin = createDocDecorationPlugin(
+    ALERT_DECORATION_PLUGIN_KEY,
+    buildGitHubAlertDecorations,
   )
 
   const interactionPlugin = $prose(
@@ -1111,71 +1094,134 @@ export async function createMarkdownWysiwygEditor(
       })
     }
 
-    const runMilkdownCommand = <T,>(key: CmdKey<T>, payload?: T): void => {
+    const runEditorAction = (
+      fn: (view: EditorView, ctx: Parameters<Parameters<Editor['action']>[0]>[0]) => void,
+      focusFirst = true,
+    ): void => {
       if (destroyed || editor === null) return
       editor.action((ctx) => {
         const view = ctx.get(editorViewCtx)
-        view.focus()
-        ctx.get(commandsCtx).call(key, payload)
+        if (focusFirst) view.focus()
+        fn(view, ctx)
       })
       emitSelectionAndCursor()
     }
 
+    const runMilkdownCommand = <T,>(key: CmdKey<T>, payload?: T): void => {
+      runEditorAction((_view, ctx) => {
+        ctx.get(commandsCtx).call(key, payload)
+      })
+    }
+
     const setTaskCheckedInCurrentList = (view: EditorView, checked: boolean | null): void => {
       const { state } = view
-      const { $from } = state.selection
       const listItemDepth = findEnclosingNodeDepth(state, 'list_item')
       if (listItemDepth === -1) return
-      const itemPos = $from.before(listItemDepth)
+      const itemPos = state.selection.$from.before(listItemDepth)
       view.dispatch(state.tr.setNodeAttribute(itemPos, 'checked', checked))
+    }
+
+    const toggleListOrQuote = (kind: ListWrapKind): void => {
+      const { wrapCmd } = LIST_WRAP_COMMAND_SPEC[kind]
+      runEditorAction((view, ctx) => {
+        if (kind === 'blockquote') {
+          if (findEnclosingNodeDepth(view.state, 'blockquote') !== -1) {
+            lift(view.state, view.dispatch)
+          } else {
+            ctx.get(commandsCtx).call(wrapCmd)
+          }
+          return
+        }
+        const current = computeActiveState(view.state)
+        const listItemType = listItemSchema.type(ctx)
+        if (kind === 'bulletList') {
+          if (current.bulletList) {
+            liftListItem(listItemType)(view.state, view.dispatch)
+          } else if (current.taskList) {
+            setTaskCheckedInCurrentList(view, null)
+          } else if (current.orderedList) {
+            const ordDepth = findEnclosingNodeDepth(view.state, 'ordered_list')
+            if (ordDepth !== -1) {
+              const pos = view.state.selection.$from.before(ordDepth)
+              view.dispatch(view.state.tr.setNodeMarkup(pos, bulletListSchema.type(ctx)))
+            }
+          } else {
+            ctx.get(commandsCtx).call(wrapCmd)
+          }
+          return
+        }
+        if (kind === 'orderedList') {
+          if (current.orderedList) {
+            liftListItem(listItemType)(view.state, view.dispatch)
+          } else if (current.bulletList || current.taskList) {
+            const bulletDepth = findEnclosingNodeDepth(view.state, 'bullet_list')
+            if (bulletDepth !== -1) {
+              const pos = view.state.selection.$from.before(bulletDepth)
+              let tr = view.state.tr.setNodeMarkup(pos, orderedListSchema.type(ctx))
+              const listNode = tr.doc.nodeAt(pos)
+              listNode?.forEach((child, offset) => {
+                if (child.type.name === 'list_item' && child.attrs.checked !== null) {
+                  tr = tr.setNodeAttribute(pos + 1 + offset, 'checked', null)
+                }
+              })
+              view.dispatch(tr)
+            }
+          } else {
+            ctx.get(commandsCtx).call(wrapCmd)
+          }
+          return
+        }
+        if (current.taskList) {
+          if (!liftListItem(listItemType)(view.state, view.dispatch)) {
+            setTaskCheckedInCurrentList(view, null)
+          }
+          return
+        }
+        if (current.orderedList) {
+          const ordDepth = findEnclosingNodeDepth(view.state, 'ordered_list')
+          if (ordDepth !== -1) {
+            const pos = view.state.selection.$from.before(ordDepth)
+            view.dispatch(view.state.tr.setNodeMarkup(pos, bulletListSchema.type(ctx)))
+          }
+          setTaskCheckedInCurrentList(view, false)
+          return
+        }
+        if (current.bulletList) {
+          setTaskCheckedInCurrentList(view, false)
+          return
+        }
+        if (ctx.get(commandsCtx).call(wrapCmd)) {
+          setTaskCheckedInCurrentList(view, false)
+        }
+      })
     }
 
     const instance: MarkdownWysiwygEditorInstance = {
       toggleHeading(level) {
-        if (destroyed || editor === null) return
-        editor.action((ctx) => {
-          const view = ctx.get(editorViewCtx)
-          view.focus()
-          const current = computeActiveState(view.state)
-          if (current.headingLevel === level) {
+        runEditorAction((view, ctx) => {
+          if (computeActiveState(view.state).headingLevel === level) {
             setBlockType(paragraphSchema.type(ctx))(view.state, view.dispatch)
           } else {
             ctx.get(commandsCtx).call(wrapInHeadingCommand.key, level)
           }
         })
-        emitSelectionAndCursor()
       },
-      toggleBold() {
-        runMilkdownCommand(toggleStrongCommand.key)
-      },
-      toggleItalic() {
-        runMilkdownCommand(toggleEmphasisCommand.key)
-      },
-      toggleStrike() {
-        runMilkdownCommand(toggleStrikethroughCommand.key)
-      },
-      toggleInlineCode() {
-        runMilkdownCommand(toggleInlineCodeCommand.key)
-      },
+      toggleBold: () => runMilkdownCommand(MARK_COMMAND_SPEC.bold.cmd),
+      toggleItalic: () => runMilkdownCommand(MARK_COMMAND_SPEC.italic.cmd),
+      toggleStrike: () => runMilkdownCommand(MARK_COMMAND_SPEC.strike.cmd),
+      toggleInlineCode: () => runMilkdownCommand(MARK_COMMAND_SPEC.inlineCode.cmd),
       insertCodeBlock(language = '') {
-        if (destroyed || editor === null) return
-        editor.action((ctx) => {
-          const view = ctx.get(editorViewCtx)
-          view.focus()
-          const current = computeActiveState(view.state)
-          if (current.codeBlock) {
+        runEditorAction((view, ctx) => {
+          if (computeActiveState(view.state).codeBlock) {
             setBlockType(paragraphSchema.type(ctx))(view.state, view.dispatch)
           } else {
             ctx.get(commandsCtx).call(createCodeBlockCommand.key, language)
           }
         })
-        emitSelectionAndCursor()
       },
       setCodeBlockLanguage(pos, language) {
-        if (destroyed || editor === null) return
         const normalizedLang = language.trim()
-        editor.action((ctx) => {
-          const view = ctx.get(editorViewCtx)
+        runEditorAction((view) => {
           const { state } = view
           let targetPos: number | null = null
 
@@ -1211,109 +1257,13 @@ export async function createMarkdownWysiwygEditor(
 
           view.dispatch(tr)
           view.focus()
-        })
-        emitSelectionAndCursor()
+        }, false)
       },
-      toggleBulletList() {
-        if (destroyed || editor === null) return
-        editor.action((ctx) => {
-          const view = ctx.get(editorViewCtx)
-          view.focus()
-          const current = computeActiveState(view.state)
-          if (current.bulletList) {
-            liftListItem(listItemSchema.type(ctx))(view.state, view.dispatch)
-          } else if (current.taskList) {
-            setTaskCheckedInCurrentList(view, null)
-          } else if (current.orderedList) {
-            const ordDepth = findEnclosingNodeDepth(view.state, 'ordered_list')
-            if (ordDepth !== -1) {
-              const pos = view.state.selection.$from.before(ordDepth)
-              view.dispatch(view.state.tr.setNodeMarkup(pos, bulletListSchema.type(ctx)))
-            }
-          } else {
-            ctx.get(commandsCtx).call(wrapInBulletListCommand.key)
-          }
-        })
-        emitSelectionAndCursor()
-      },
-      toggleOrderedList() {
-        if (destroyed || editor === null) return
-        editor.action((ctx) => {
-          const view = ctx.get(editorViewCtx)
-          view.focus()
-          const current = computeActiveState(view.state)
-          if (current.orderedList) {
-            liftListItem(listItemSchema.type(ctx))(view.state, view.dispatch)
-          } else if (current.bulletList || current.taskList) {
-            const bulletDepth = findEnclosingNodeDepth(view.state, 'bullet_list')
-            if (bulletDepth !== -1) {
-              const pos = view.state.selection.$from.before(bulletDepth)
-              let tr = view.state.tr.setNodeMarkup(pos, orderedListSchema.type(ctx))
-              const listNode = tr.doc.nodeAt(pos)
-              if (listNode !== null) {
-                listNode.forEach((child, offset) => {
-                  if (child.type.name === 'list_item' && child.attrs.checked !== null) {
-                    tr = tr.setNodeAttribute(pos + 1 + offset, 'checked', null)
-                  }
-                })
-              }
-              view.dispatch(tr)
-            }
-          } else {
-            ctx.get(commandsCtx).call(wrapInOrderedListCommand.key)
-          }
-        })
-        emitSelectionAndCursor()
-      },
-      toggleTaskList() {
-        if (destroyed || editor === null) return
-        editor.action((ctx) => {
-          const view = ctx.get(editorViewCtx)
-          view.focus()
-          const current = computeActiveState(view.state)
-          if (current.taskList) {
-            const lifted = liftListItem(listItemSchema.type(ctx))(view.state, view.dispatch)
-            if (!lifted) {
-              setTaskCheckedInCurrentList(view, null)
-            }
-            return
-          }
-          if (current.orderedList) {
-            const ordDepth = findEnclosingNodeDepth(view.state, 'ordered_list')
-            if (ordDepth !== -1) {
-              const pos = view.state.selection.$from.before(ordDepth)
-              view.dispatch(view.state.tr.setNodeMarkup(pos, bulletListSchema.type(ctx)))
-            }
-            setTaskCheckedInCurrentList(view, false)
-            return
-          }
-          if (current.bulletList) {
-            setTaskCheckedInCurrentList(view, false)
-            return
-          }
-          const wrapped = ctx.get(commandsCtx).call(wrapInBulletListCommand.key)
-          if (wrapped) {
-            setTaskCheckedInCurrentList(view, false)
-          }
-        })
-        emitSelectionAndCursor()
-      },
-      toggleBlockquote() {
-        if (destroyed || editor === null) return
-        editor.action((ctx) => {
-          const view = ctx.get(editorViewCtx)
-          view.focus()
-          if (findEnclosingNodeDepth(view.state, 'blockquote') !== -1) {
-            lift(view.state, view.dispatch)
-          } else {
-            ctx.get(commandsCtx).call(wrapInBlockquoteCommand.key)
-          }
-        })
-        emitSelectionAndCursor()
-      },
-      insertHr() {
-        runMilkdownCommand(insertHrCommand.key)
-      },
+      toggleBulletList: () => toggleListOrQuote('bulletList'),
+      toggleOrderedList: () => toggleListOrQuote('orderedList'),
+      toggleTaskList: () => toggleListOrQuote('taskList'),
+      toggleBlockquote: () => toggleListOrQuote('blockquote'),
+      insertHr: () => runMilkdownCommand(insertHrCommand.key),
       setLink(href) {
         if (destroyed || editor === null) return
         const trimmed = href.trim()

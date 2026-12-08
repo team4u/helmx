@@ -42,7 +42,7 @@ import {
   roundTripMarkdownForTest,
 } from '../src/primitives/markdown-editor/runtime.js'
 import { postProcessSerializedMarkdown } from '../src/primitives/markdown-editor/round-trip.js'
-import { hasTrailingDoubleBraceTrigger } from '../src/primitives/markdown-editor/presets.js'
+import { hasTrailingDoubleBraceTrigger } from '../src/primitives/markdown-editor/config.js'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 
 ensureHappyDom()

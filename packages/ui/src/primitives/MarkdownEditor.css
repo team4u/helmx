@@ -968,7 +968,7 @@
 
 .helmx-md-prosemirror th {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--fg-secondary);
   background: var(--bg-subtle);
   border-bottom: 1px solid var(--border);
@@ -1000,13 +1000,6 @@
     width: var(--control-h-sm);
     height: var(--control-h-sm);
   }
-}
-
-.helmx-md-prosemirror th {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--fg-secondary);
-  background: var(--bg-subtle);
 }
 
 .helmx-md-prosemirror .selectedCell {

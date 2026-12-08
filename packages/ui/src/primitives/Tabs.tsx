@@ -8,7 +8,7 @@ import type {
   SegmentedControlItem,
   SegmentedControlProps,
   TabsContextValue,
-} from './tabs-model.js'
+} from './primitive-helpers.js'
 
 export type {
   TabsVariant,

@@ -29,7 +29,7 @@ import {
 import { joinClass } from '../join-class.js'
 import { uiCopy } from '../ui-copy.js'
 import { useUiTranslator } from '../ui-locale-context.js'
-import { Badge } from './Badge.js'
+import { Badge } from './InlineTags.js'
 import { Button, IconButton } from './Button.js'
 import {
   ZOOM_PAN_DEFAULT_MAX_UPSCALE,

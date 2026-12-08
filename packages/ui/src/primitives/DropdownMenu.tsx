@@ -13,7 +13,7 @@
 import * as React from 'react'
 import * as DropdownMenuPrimitive from '@radix-ui/react-dropdown-menu'
 import { HelmxIcon } from '../icons.js'
-import { useOverlayChildStyle } from './overlay-stack.js'
+import { useOverlayChildStyle } from './primitive-helpers.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 import { joinClass } from '../join-class.js'
 import { hasRenderable } from '../has-renderable.js'

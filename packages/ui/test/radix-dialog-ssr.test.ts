@@ -12,7 +12,7 @@ import {
   DialogTitle,
 } from '../src/primitives/Dialog.js'
 import { ModalDialog } from '../src/primitives/ModalDialog.js'
-import { Kbd } from '../src/primitives/Kbd.js'
+import { Kbd } from '../src/primitives/InlineTags.js'
 import { Tabs, TabsList, TabsTrigger } from '../src/primitives/Tabs.js'
 import { SearchBox } from '../src/primitives/SearchBox.js'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from '../src/primitives/DropdownMenu.js'

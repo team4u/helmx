@@ -12,6 +12,7 @@
 import * as React from 'react'
 import { createPortal } from 'react-dom'
 import {
+  Fragment,
   useCallback,
   useEffect,
   useId,
@@ -35,7 +36,7 @@ import { Button, IconButton } from './Button.js'
 import { useFieldControlProps } from './field-context.js'
 import { Input, Textarea } from './Input.js'
 import { useKeepAliveBoundary, type KeepAliveBoundaryHandle } from './keep-alive-context.js'
-import { LoadingState } from './LoadingState.js'
+import { LoadingState } from './FeedbackPrimitives.js'
 import { Popover, PopoverContent, PopoverPortal, PopoverTrigger } from './Popover.js'
 import { SegmentedControl } from './Tabs.js'
 import {
@@ -44,7 +45,14 @@ import {
 } from './TemplateSlotInserter.js'
 import { CodeLanguagePicker } from './CodeLanguagePicker.js'
 import { useListKeyboardNav } from './use-list-keyboard-nav.js'
-import { MARKDOWN_EDITOR_COPY } from './markdown-editor/copy.js'
+import {
+  MARKDOWN_EDITOR_COPY,
+  MARKDOWN_TOOLBAR_GROUPS,
+  TEMPLATE_SLOT_PRESETS,
+  buildPresetQuickToken,
+  hasTrailingDoubleBraceTrigger,
+  type MarkdownToolbarIconSpec,
+} from './markdown-editor/config.js'
 import { useMarkdownEditorHost } from './markdown-editor/host-context.js'
 import {
   defaultMarkdownEditorLoader,
@@ -58,11 +66,6 @@ import {
   type MarkdownHardBreakStyle,
   type MarkdownWysiwygEditorInstance,
 } from './markdown-editor/loader.js'
-import {
-  TEMPLATE_SLOT_PRESETS,
-  buildPresetQuickToken,
-  hasTrailingDoubleBraceTrigger,
-} from './markdown-editor/presets.js'
 
 export type MarkdownEditorVariant = 'document' | 'field' | 'composer'
 export type MarkdownEditorMode = 'wysiwyg' | 'source'
@@ -187,59 +190,65 @@ function computeSourceCursorContext(text: string, selectionStart: number, select
   }
 }
 
-function BulletListGlyph(): ReactNode {
+const GLYPH_VARIANT_CLASS: Record<'bold' | 'italic' | 'strike', string> = {
+  bold: 'helmx-md-glyph helmx-md-glyph--bold',
+  italic: 'helmx-md-glyph helmx-md-glyph--italic',
+  strike: 'helmx-md-glyph helmx-md-glyph--strike',
+}
+
+function ToolbarSvgGlyph({ name }: { name: 'bulletList' | 'orderedList' | 'blockquote' | 'table' | 'link' }): ReactNode {
   return (
     <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <line x1="9" y1="6" x2="20" y2="6" />
-      <line x1="9" y1="12" x2="20" y2="12" />
-      <line x1="9" y1="18" x2="20" y2="18" />
-      <circle cx="4.5" cy="6" r="1" fill="currentColor" />
-      <circle cx="4.5" cy="12" r="1" fill="currentColor" />
-      <circle cx="4.5" cy="18" r="1" fill="currentColor" />
+      {name === 'bulletList' ? (
+        <>
+          <line x1="9" y1="6" x2="20" y2="6" />
+          <line x1="9" y1="12" x2="20" y2="12" />
+          <line x1="9" y1="18" x2="20" y2="18" />
+          <circle cx="4.5" cy="6" r="1" fill="currentColor" />
+          <circle cx="4.5" cy="12" r="1" fill="currentColor" />
+          <circle cx="4.5" cy="18" r="1" fill="currentColor" />
+        </>
+      ) : name === 'orderedList' ? (
+        <>
+          <line x1="10" y1="6" x2="21" y2="6" />
+          <line x1="10" y1="12" x2="21" y2="12" />
+          <line x1="10" y1="18" x2="21" y2="18" />
+          <path d="M4 6h1v4" />
+          <path d="M4 10h2" />
+          <path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1" />
+        </>
+      ) : name === 'blockquote' ? (
+        <>
+          <path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V21z" />
+          <path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3z" />
+        </>
+      ) : name === 'link' ? (
+        <>
+          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+        </>
+      ) : (
+        <>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <line x1="3" y1="10" x2="21" y2="10" />
+          <line x1="9" y1="4" x2="9" y2="20" />
+          <line x1="15" y1="4" x2="15" y2="20" />
+        </>
+      )}
     </svg>
   )
 }
 
-function OrderedListGlyph(): ReactNode {
-  return (
-    <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <line x1="10" y1="6" x2="21" y2="6" />
-      <line x1="10" y1="12" x2="21" y2="12" />
-      <line x1="10" y1="18" x2="21" y2="18" />
-      <path d="M4 6h1v4" />
-      <path d="M4 10h2" />
-      <path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1" />
-    </svg>
-  )
-}
-
-function BlockquoteGlyph(): ReactNode {
-  return (
-    <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V21z" />
-      <path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3z" />
-    </svg>
-  )
-}
-
-function LinkGlyph(): ReactNode {
-  return (
-    <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-    </svg>
-  )
-}
-
-function TableGlyph(): ReactNode {
-  return (
-    <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <line x1="3" y1="10" x2="21" y2="10" />
-      <line x1="9" y1="4" x2="9" y2="20" />
-      <line x1="15" y1="4" x2="15" y2="20" />
-    </svg>
-  )
+function renderToolbarIcon(spec: MarkdownToolbarIconSpec): string | ReactNode {
+  if (spec.kind === 'icon') return spec.name
+  if (spec.kind === 'glyph') {
+    return (
+      <span className={spec.variant !== undefined ? GLYPH_VARIANT_CLASS[spec.variant] : 'helmx-md-glyph'}>
+        {spec.text}
+      </span>
+    )
+  }
+  return <ToolbarSvgGlyph name={spec.name} />
 }
 
 export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
@@ -466,6 +475,33 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       return computeSourceCursorContext(text, start, end)
     }, [])
 
+    const commitSourceTextEdit = useCallback(
+      (
+        nextValue: string,
+        nextStart: number,
+        nextEnd: number,
+        options?: { focus?: boolean; trackEmitted?: boolean },
+      ): void => {
+        const ta = sourceTextareaRef.current
+        sourceSelectionRef.current = { start: nextStart, end: nextEnd }
+        valueRef.current = nextValue
+        lastEmittedValueRef.current = options?.trackEmitted === false ? null : nextValue
+        onChangeRef.current(nextValue)
+        if (ta !== null) {
+          queueMicrotask(() => {
+            try {
+              if (options?.focus !== false) ta.focus()
+              ta.setSelectionRange(nextStart, nextEnd)
+              onCursorContextChangeRef.current?.(computeSourceCursorContext(nextValue, nextStart, nextEnd))
+            } catch {
+              // Ignore focus/selection errors in non-interactive DOM environments.
+            }
+          })
+        }
+      },
+      [],
+    )
+
     const replaceBeforeCursorImpl = useCallback((deleteChars: number, insertFragment: string): void => {
       const safeDelete = Math.max(0, deleteChars)
       if (effectiveModeRef.current === 'wysiwyg' && editorRef.current !== null) {
@@ -480,22 +516,8 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       const start = Math.max(0, Math.min(rawStart, end) - safeDelete)
       const nextValue = `${currentText.slice(0, start)}${insertFragment}${currentText.slice(end)}`
       const nextCaret = start + insertFragment.length
-      sourceSelectionRef.current = { start: nextCaret, end: nextCaret }
-      valueRef.current = nextValue
-      lastEmittedValueRef.current = nextValue
-      onChangeRef.current(nextValue)
-      if (ta !== null) {
-        queueMicrotask(() => {
-          try {
-            ta.focus()
-            ta.setSelectionRange(nextCaret, nextCaret)
-            onCursorContextChangeRef.current?.(computeSourceCursorContext(nextValue, nextCaret, nextCaret))
-          } catch {
-            // Ignore focus/selection errors in non-interactive DOM environments.
-          }
-        })
-      }
-    }, [])
+      commitSourceTextEdit(nextValue, nextCaret, nextCaret)
+    }, [commitSourceTextEdit])
 
     const insertTextImpl = useCallback((fragment: string): void => {
       if (fragment === '') return
@@ -511,46 +533,19 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       const end = Math.max(start, Math.min(rawEnd, currentText.length))
       const nextValue = `${currentText.slice(0, start)}${fragment}${currentText.slice(end)}`
       const nextCaret = start + fragment.length
-      sourceSelectionRef.current = { start: nextCaret, end: nextCaret }
-      valueRef.current = nextValue
-      lastEmittedValueRef.current = nextValue
-      onChangeRef.current(nextValue)
-      if (ta !== null) {
-        queueMicrotask(() => {
-          try {
-            ta.focus()
-            ta.setSelectionRange(nextCaret, nextCaret)
-            onCursorContextChangeRef.current?.(computeSourceCursorContext(nextValue, nextCaret, nextCaret))
-          } catch {
-            // Ignore focus/selection errors in non-interactive DOM environments.
-          }
-        })
-      }
-    }, [])
+      commitSourceTextEdit(nextValue, nextCaret, nextCaret)
+    }, [commitSourceTextEdit])
 
     const replaceAllPlainTextImpl = useCallback((nextText: string): void => {
       if (effectiveModeRef.current === 'wysiwyg' && editorRef.current !== null) {
         editorRef.current.replaceAllPlainText(nextText)
         return
       }
-      const ta = sourceTextareaRef.current
       const nextCaret = nextText.length
-      sourceSelectionRef.current = { start: nextCaret, end: nextCaret }
-      valueRef.current = nextText
-      lastEmittedValueRef.current = ta !== null ? nextText : null
-      onChangeRef.current(nextText)
-      if (ta !== null) {
-        queueMicrotask(() => {
-          try {
-            ta.focus()
-            ta.setSelectionRange(nextCaret, nextCaret)
-            onCursorContextChangeRef.current?.(computeSourceCursorContext(nextText, nextCaret, nextCaret))
-          } catch {
-            // Ignore focus/selection errors in non-interactive DOM environments.
-          }
-        })
-      }
-    }, [])
+      commitSourceTextEdit(nextText, nextCaret, nextCaret, {
+        trackEmitted: sourceTextareaRef.current !== null,
+      })
+    }, [commitSourceTextEdit])
 
     const focusEditor = useCallback((pos?: 'start' | 'end'): void => {
       if (effectiveModeRef.current === 'wysiwyg') {
@@ -611,21 +606,8 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       const rawEnd = ta !== null ? ta.selectionEnd : sourceSelectionRef.current.end
       const nextStart = Math.max(0, Math.min(rawStart, nextValue.length))
       const nextEnd = Math.max(nextStart, Math.min(rawEnd, nextValue.length))
-      sourceSelectionRef.current = { start: nextStart, end: nextEnd }
-      valueRef.current = nextValue
-      lastEmittedValueRef.current = nextValue
-      onChangeRef.current(nextValue)
-      if (ta !== null) {
-        queueMicrotask(() => {
-          try {
-            ta.setSelectionRange(nextStart, nextEnd)
-            onCursorContextChangeRef.current?.(computeSourceCursorContext(nextValue, nextStart, nextEnd))
-          } catch {
-            // Ignore non-interactive DOM errors.
-          }
-        })
-      }
-    }, [])
+      commitSourceTextEdit(nextValue, nextStart, nextEnd, { focus: false })
+    }, [commitSourceTextEdit])
 
     useImperativeHandle(
       ref,
@@ -1346,234 +1328,92 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
             <div className="helmx-md-toolbar-controls">
               {effectiveMode === 'wysiwyg' ? (
                 <>
-                  <div className="helmx-md-toolbar-group">
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      label={t(MARKDOWN_EDITOR_COPY.heading1)}
-                      active={activeState.headingLevel === 1}
-                      disabled={toolbarDisabled}
-                      icon={<span className="helmx-md-glyph">H1</span>}
-                      onMouseDown={preventFocusLoss}
-                      onClick={() => editorRef.current?.toggleHeading(1)}
-                    />
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      label={t(MARKDOWN_EDITOR_COPY.heading2)}
-                      active={activeState.headingLevel === 2}
-                      disabled={toolbarDisabled}
-                      icon={<span className="helmx-md-glyph">H2</span>}
-                      onMouseDown={preventFocusLoss}
-                      onClick={() => editorRef.current?.toggleHeading(2)}
-                    />
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      label={t(MARKDOWN_EDITOR_COPY.heading3)}
-                      active={activeState.headingLevel === 3}
-                      disabled={toolbarDisabled}
-                      icon={<span className="helmx-md-glyph">H3</span>}
-                      onMouseDown={preventFocusLoss}
-                      onClick={() => editorRef.current?.toggleHeading(3)}
-                    />
-                  </div>
-
-                  <span className="helmx-md-toolbar-sep" aria-hidden="true" />
-
-                  <div className="helmx-md-toolbar-group">
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      label={t(MARKDOWN_EDITOR_COPY.bold)}
-                      active={activeState.bold}
-                      disabled={toolbarDisabled}
-                      icon={<span className="helmx-md-glyph helmx-md-glyph--bold">B</span>}
-                      onMouseDown={preventFocusLoss}
-                      onClick={() => editorRef.current?.toggleBold()}
-                    />
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      label={t(MARKDOWN_EDITOR_COPY.italic)}
-                      active={activeState.italic}
-                      disabled={toolbarDisabled}
-                      icon={<span className="helmx-md-glyph helmx-md-glyph--italic">I</span>}
-                      onMouseDown={preventFocusLoss}
-                      onClick={() => editorRef.current?.toggleItalic()}
-                    />
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      label={t(MARKDOWN_EDITOR_COPY.strike)}
-                      active={activeState.strike}
-                      disabled={toolbarDisabled}
-                      icon={<span className="helmx-md-glyph helmx-md-glyph--strike">S</span>}
-                      onMouseDown={preventFocusLoss}
-                      onClick={() => editorRef.current?.toggleStrike()}
-                    />
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      label={t(MARKDOWN_EDITOR_COPY.inlineCode)}
-                      active={activeState.inlineCode}
-                      disabled={toolbarDisabled}
-                      icon="code"
-                      onMouseDown={preventFocusLoss}
-                      onClick={() => editorRef.current?.toggleInlineCode()}
-                    />
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      label={t(MARKDOWN_EDITOR_COPY.codeBlock)}
-                      active={activeState.codeBlock}
-                      disabled={toolbarDisabled}
-                      icon="file-code"
-                      onMouseDown={preventFocusLoss}
-                      onClick={() => editorRef.current?.insertCodeBlock()}
-                    />
-                  </div>
-
-                  <span className="helmx-md-toolbar-sep" aria-hidden="true" />
-
-                  <div className="helmx-md-toolbar-group">
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      label={t(MARKDOWN_EDITOR_COPY.bulletList)}
-                      active={activeState.bulletList}
-                      disabled={toolbarDisabled}
-                      icon={<BulletListGlyph />}
-                      onMouseDown={preventFocusLoss}
-                      onClick={() => editorRef.current?.toggleBulletList()}
-                    />
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      label={t(MARKDOWN_EDITOR_COPY.orderedList)}
-                      active={activeState.orderedList}
-                      disabled={toolbarDisabled}
-                      icon={<OrderedListGlyph />}
-                      onMouseDown={preventFocusLoss}
-                      onClick={() => editorRef.current?.toggleOrderedList()}
-                    />
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      label={t(MARKDOWN_EDITOR_COPY.taskList)}
-                      active={activeState.taskList}
-                      disabled={toolbarDisabled}
-                      icon="check-square"
-                      onMouseDown={preventFocusLoss}
-                      onClick={() => editorRef.current?.toggleTaskList()}
-                    />
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      label={t(MARKDOWN_EDITOR_COPY.blockquote)}
-                      active={activeState.blockquote}
-                      disabled={toolbarDisabled}
-                      icon={<BlockquoteGlyph />}
-                      onMouseDown={preventFocusLoss}
-                      onClick={() => editorRef.current?.toggleBlockquote()}
-                    />
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      label={t(MARKDOWN_EDITOR_COPY.horizontalRule)}
-                      disabled={toolbarDisabled}
-                      icon="minus"
-                      onMouseDown={preventFocusLoss}
-                      onClick={() => editorRef.current?.insertHr()}
-                    />
-                    <Popover open={linkOpen} onOpenChange={handleLinkOpenChange}>
-                      <PopoverTrigger asChild>
-                        <IconButton
-                          variant="ghost"
-                          size="xs"
-                          label={t(MARKDOWN_EDITOR_COPY.link)}
-                          active={activeState.linkHref !== null}
-                          disabled={toolbarDisabled}
-                          icon={<LinkGlyph />}
-                        />
-                      </PopoverTrigger>
-                      <PopoverPortal container={portalContainer}>
-                        <PopoverContent
-                          portalled={false}
-                          align="start"
-                          sideOffset={6}
-                          className="helmx-md-link-popover"
-                        >
-                          <label className="helmx-md-link-label" htmlFor={linkInputId}>
-                            {t(MARKDOWN_EDITOR_COPY.linkUrlLabel)}
-                          </label>
-                          <Input
-                            id={linkInputId}
-                            size="sm"
-                            mono
-                            value={linkDraft}
-                            placeholder={t(MARKDOWN_EDITOR_COPY.linkUrlPlaceholder)}
-                            onChange={(e) => setLinkDraft(e.target.value)}
-                            onKeyDown={handleLinkKeyDown}
-                          />
-                          <div className="helmx-md-link-actions">
-                            {activeState.linkHref !== null ? (
-                              <Button variant="ghost" size="xs" onClick={removeLink}>
-                                {t(MARKDOWN_EDITOR_COPY.linkRemove)}
-                              </Button>
-                            ) : null}
-                            <Button variant="primary" size="xs" onClick={applyLink}>
-                              {t(MARKDOWN_EDITOR_COPY.linkApply)}
-                            </Button>
-                          </div>
-                        </PopoverContent>
-                      </PopoverPortal>
-                    </Popover>
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      label={t(MARKDOWN_EDITOR_COPY.table)}
-                      disabled={toolbarDisabled}
-                      icon={<TableGlyph />}
-                      onMouseDown={preventFocusLoss}
-                      onClick={() => editorRef.current?.insertTable()}
-                    />
-                    {onUploadFiles !== undefined ? (
-                      <IconButton
-                        variant="ghost"
-                        size="xs"
-                        label={t(MARKDOWN_EDITOR_COPY.attachFile)}
-                        disabled={toolbarDisabled || isUploading}
-                        pending={isUploading}
-                        icon="paperclip"
-                        onMouseDown={preventFocusLoss}
-                        onClick={handleTriggerFileUpload}
-                      />
-                    ) : null}
-                  </div>
-
-                  <span className="helmx-md-toolbar-sep" aria-hidden="true" />
-
-                  <div className="helmx-md-toolbar-group">
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      label={t(MARKDOWN_EDITOR_COPY.undo)}
-                      disabled={toolbarDisabled}
-                      icon="rotate-ccw"
-                      onMouseDown={preventFocusLoss}
-                      onClick={() => editorRef.current?.undo()}
-                    />
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      label={t(MARKDOWN_EDITOR_COPY.redo)}
-                      disabled={toolbarDisabled}
-                      icon="rotate-cw"
-                      onMouseDown={preventFocusLoss}
-                      onClick={() => editorRef.current?.redo()}
-                    />
-                  </div>
+                  {MARKDOWN_TOOLBAR_GROUPS.map((group, groupIdx) => (
+                    <Fragment key={group.id}>
+                      {groupIdx > 0 ? <span className="helmx-md-toolbar-sep" aria-hidden="true" /> : null}
+                      <div className="helmx-md-toolbar-group">
+                        {group.items.map((item) => {
+                          if (item.kind === 'link') {
+                            return (
+                              <Popover key="link" open={linkOpen} onOpenChange={handleLinkOpenChange}>
+                                <PopoverTrigger asChild>
+                                  <IconButton
+                                    variant="ghost"
+                                    size="xs"
+                                    label={t(MARKDOWN_EDITOR_COPY.link)}
+                                    active={activeState.linkHref !== null}
+                                    disabled={toolbarDisabled}
+                                    icon={<ToolbarSvgGlyph name="link" />}
+                                  />
+                                </PopoverTrigger>
+                                <PopoverPortal container={portalContainer}>
+                                  <PopoverContent
+                                    portalled={false}
+                                    align="start"
+                                    sideOffset={6}
+                                    className="helmx-md-link-popover"
+                                  >
+                                    <label className="helmx-md-link-label" htmlFor={linkInputId}>
+                                      {t(MARKDOWN_EDITOR_COPY.linkUrlLabel)}
+                                    </label>
+                                    <Input
+                                      id={linkInputId}
+                                      size="sm"
+                                      mono
+                                      value={linkDraft}
+                                      placeholder={t(MARKDOWN_EDITOR_COPY.linkUrlPlaceholder)}
+                                      onChange={(e) => setLinkDraft(e.target.value)}
+                                      onKeyDown={handleLinkKeyDown}
+                                    />
+                                    <div className="helmx-md-link-actions">
+                                      {activeState.linkHref !== null ? (
+                                        <Button variant="ghost" size="xs" onClick={removeLink}>
+                                          {t(MARKDOWN_EDITOR_COPY.linkRemove)}
+                                        </Button>
+                                      ) : null}
+                                      <Button variant="primary" size="xs" onClick={applyLink}>
+                                        {t(MARKDOWN_EDITOR_COPY.linkApply)}
+                                      </Button>
+                                    </div>
+                                  </PopoverContent>
+                                </PopoverPortal>
+                              </Popover>
+                            )
+                          }
+                          if (item.kind === 'upload') {
+                            return onUploadFiles !== undefined ? (
+                              <IconButton
+                                key="upload"
+                                variant="ghost"
+                                size="xs"
+                                label={t(MARKDOWN_EDITOR_COPY.attachFile)}
+                                disabled={toolbarDisabled || isUploading}
+                                pending={isUploading}
+                                icon="paperclip"
+                                onMouseDown={preventFocusLoss}
+                                onClick={handleTriggerFileUpload}
+                              />
+                            ) : null
+                          }
+                          return (
+                            <IconButton
+                              key={item.id}
+                              variant="ghost"
+                              size="xs"
+                              label={t(MARKDOWN_EDITOR_COPY[item.labelKey])}
+                              active={item.isActive?.(activeState)}
+                              disabled={toolbarDisabled}
+                              icon={renderToolbarIcon(item.icon)}
+                              onMouseDown={preventFocusLoss}
+                              onClick={() => {
+                                if (editorRef.current !== null) item.run(editorRef.current)
+                              }}
+                            />
+                          )
+                        })}
+                      </div>
+                    </Fragment>
+                  ))}
                 </>
               ) : (
                 <div className="helmx-md-toolbar-group">

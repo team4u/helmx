@@ -39,7 +39,7 @@ import { joinClass } from '../join-class.js'
 import { hasRenderable } from '../has-renderable.js'
 import { FieldContext } from './field-context.js'
 import { ModalShell } from './ModalShell.js'
-import { OverlayLayerContext } from './overlay-stack.js'
+import { OverlayLayerContext } from './primitive-helpers.js'
 import {
   extractModalWindowTitleText,
   formatModalDockWidthCss,

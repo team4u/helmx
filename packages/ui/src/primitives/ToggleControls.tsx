@@ -1,7 +1,89 @@
+/**
+ * Consolidated boolean toggle controls (SSR safe, Fast Refresh compliant):
+ * `Switch` and `Checkbox`.
+ */
 import React from 'react'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
-import { useToggleControl } from './toggle-control.js'
+import { useToggleControl } from './primitive-helpers.js'
+
+export interface SwitchProps {
+  checked: boolean
+  onChange: (checked: boolean) => void
+  disabled?: boolean
+  invalid?: boolean
+  required?: boolean
+  label?: React.ReactNode
+  id?: string
+  name?: string
+  title?: string
+  className?: string
+  style?: React.CSSProperties
+  'aria-label'?: string
+  'aria-describedby'?: string
+}
+
+/**
+ * Minimal slide switch component (28px x 16px, full WAI-ARIA switch semantics).
+ */
+export function Switch({
+  checked,
+  onChange,
+  disabled = false,
+  invalid,
+  required,
+  label,
+  id,
+  name,
+  title,
+  className = '',
+  style,
+  'aria-label': ariaLabel,
+  'aria-describedby': ariaDescribedBy,
+}: SwitchProps) {
+  const control = useToggleControl({
+    checked,
+    onChange,
+    disabled,
+    invalid,
+    required,
+    label,
+    id,
+    'aria-label': ariaLabel,
+    'aria-describedby': ariaDescribedBy,
+  })
+
+  const wrapClass = joinClass('helmx-switch-wrap', disabled && 'is-disabled', className)
+  const buttonClass = joinClass('helmx-switch', checked && 'is-checked')
+
+  return (
+    <span className={wrapClass} style={style} title={title}>
+      <button
+        type="button"
+        role="switch"
+        id={control.controlId}
+        name={name}
+        aria-checked={checked}
+        aria-label={control.ariaLabel}
+        aria-invalid={control.ariaInvalid}
+        aria-required={control.ariaRequired}
+        aria-describedby={control.ariaDescribedBy}
+        disabled={disabled}
+        className={buttonClass}
+        onClick={control.onClick}
+        onKeyDown={control.onKeyDown}
+        title={title}
+      >
+        <span className="helmx-switch-thumb" />
+      </button>
+      {control.hasOwnLabel ? (
+        <label htmlFor={control.controlId} className="helmx-switch-label">
+          {label}
+        </label>
+      ) : null}
+    </span>
+  )
+}
 
 export interface CheckboxProps {
   checked: boolean
@@ -21,11 +103,7 @@ export interface CheckboxProps {
 }
 
 /**
- * Minimal checkbox component (a common primitive in the restrained Helmx style):
- * - Compact size (15px x 15px), hairline border and slight rounding (3px);
- * - Precise vector icons for checked (check) and indeterminate (minus) states;
- * - Full WAI-ARIA checkbox semantics and keyboard interaction (Space / Enter toggles);
- * - Unified minimal design, no Emoji.
+ * Minimal checkbox component (15px x 15px, checked/indeterminate vector icons, full WAI-ARIA semantics).
  */
 export function Checkbox({
   checked,

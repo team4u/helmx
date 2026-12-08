@@ -33,14 +33,14 @@ import {
 } from './Popover.js'
 import { Select, type SelectOption } from './Select.js'
 import type { UseListKeyboardNavKeyEvent } from './use-list-keyboard-nav.js'
-import { MARKDOWN_EDITOR_COPY } from './markdown-editor/copy.js'
 import {
+  MARKDOWN_EDITOR_COPY,
   TEMPLATE_SLOT_PRESETS,
   buildCustomSlotToken,
   buildPresetQuickToken,
   findTemplateSlotPreset,
   type TemplateSlotPresetId,
-} from './markdown-editor/presets.js'
+} from './markdown-editor/config.js'
 
 export interface TemplateSlotBuilderPopoverProps {
   open: boolean

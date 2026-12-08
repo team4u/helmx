@@ -28,8 +28,7 @@ import {
 } from './Popover.js'
 import { SearchBox } from './SearchBox.js'
 import { useListKeyboardNav } from './use-list-keyboard-nav.js'
-import { MARKDOWN_EDITOR_COPY } from './markdown-editor/copy.js'
-import { filterCodeBlockLanguages } from './markdown-editor/code-languages.js'
+import { filterCodeBlockLanguages, MARKDOWN_EDITOR_COPY } from './markdown-editor/config.js'
 
 export interface CodeLanguagePickerProps {
   open: boolean

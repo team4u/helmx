@@ -13,7 +13,7 @@ import * as React from 'react'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
 import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
-import { shouldTriggerSurfaceClick } from './interactive-surface.js'
+import { shouldTriggerSurfaceClick } from './primitive-helpers.js'
 
 export type CardVariant = 'elevated' | 'subtle'
 export type CardTone = 'default' | 'warn' | 'danger'

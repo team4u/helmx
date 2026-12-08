@@ -1,8 +1,7 @@
 import React from 'react'
 import * as RadixDialog from '@radix-ui/react-dialog'
-import { OverlayLayerContext, useOverlayLayer } from './overlay-stack.js'
+import { OverlayLayerContext, useDialogFocusReturn, useOverlayLayer } from './primitive-helpers.js'
 import { useUiScopeId } from '../ui-scope-context.js'
-import { useDialogFocusReturn } from './dialog-focus-return.js'
 
 const DialogInlineContext = React.createContext<boolean>(false)
 

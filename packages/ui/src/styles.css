@@ -6,12 +6,10 @@
 @import './primitives/Button.css' layer(ui-primitives);
 @import './primitives/Badge.css' layer(ui-primitives);
 @import './primitives/ToggleChip.css' layer(ui-primitives);
-@import './primitives/Kbd.css' layer(ui-primitives);
 @import './primitives/StatusLight.css' layer(ui-primitives);
 @import './primitives/TimelineRow.css' layer(ui-primitives);
 @import './primitives/ExecutionCard.css' layer(ui-primitives);
 @import './primitives/Feedback.css' layer(ui-primitives);
-@import './primitives/Callout.css' layer(ui-primitives);
 @import './primitives/SearchBox.css' layer(ui-primitives);
 @import './primitives/Input.css' layer(ui-primitives);
 @import './primitives/MarkdownEditor.css' layer(ui-primitives);
@@ -22,14 +20,10 @@
 @import './primitives/TabStrip.css' layer(ui-primitives);
 @import './primitives/TabCountButton.css' layer(ui-primitives);
 @import './primitives/TabSwitcherDialog.css' layer(ui-primitives);
-@import './primitives/Stack.css' layer(ui-primitives);
 @import './primitives/Card.css' layer(ui-primitives);
 @import './primitives/List.css' layer(ui-primitives);
-@import './primitives/MonoId.css' layer(ui-primitives);
 @import './primitives/DataTable.css' layer(ui-primitives);
 @import './primitives/Screen.css' layer(ui-primitives);
-@import './primitives/MasterDetail.css' layer(ui-primitives);
-@import './primitives/BatchBar.css' layer(ui-primitives);
 @import './primitives/Overlays.css' layer(ui-primitives);
 @import './primitives/ModalDialog.css' layer(ui-primitives);
 @import './primitives/DetailDrawer.css' layer(ui-primitives);
