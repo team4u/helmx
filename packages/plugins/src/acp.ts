@@ -210,10 +210,12 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           cachedAgents = sanitizeAgentsDoc(agentsDoc.get()).agents
         },
         async start() {
+          swarmDriver.start()
           await pool.start()
           unsubDeleted = ctx.host.onEvent('conversation.deleted', async (payload) => {
             const convId = asDeletedConversationId(payload)
             if (convId !== undefined) {
+              await swarmDriver.handleConversationDeleted(convId)
               await pool.handleConversationDeleted(convId)
             }
           })

@@ -14,8 +14,9 @@ import {
   type PluginKvHandle,
   type TurnOutcome,
 } from '@helmx/protocol'
-import { createKeyedQueue, listAllKvEntries } from '../shared-helpers.js'
+import { createKeyedQueue, getConversationOrUndefined, listAllKvEntries } from '../shared-helpers.js'
 import {
+  ACP_EXECUTION_TTL_MS,
   generateExecutionId,
   resolveAgentModelAndThinking,
   type AcpAgentConfig,
@@ -258,13 +259,53 @@ export class AcpSwarmMemberDriver {
     return out
   }
 
-  async reconcile(): Promise<void> {
+  start(): void {
+    this.disposed = false
+  }
+
+  async handleConversationDeleted(conversationId: number): Promise<void> {
+    let dirty = false
+    for (const [execId, state] of [...this.members.entries()]) {
+      if (state.parentConversationId !== conversationId) continue
+      state.activeTurnAbort?.abort()
+      state.tokenHandle?.dispose()
+      state.tokenHandle = undefined
+      this.members.delete(execId)
+      if (this.swarmMembersKv.delete(execId)) dirty = true
+    }
     const entries = listAllKvEntries(this.swarmMembersKv)
     for (const entry of entries) {
+      if (entry.value.parentConversationId === conversationId) {
+        if (this.swarmMembersKv.delete(entry.key)) dirty = true
+      }
+    }
+    if (dirty) await this.swarmMembersKv.flush()
+  }
+
+  async reconcile(): Promise<void> {
+    const now = Date.now()
+    const entries = listAllKvEntries(this.swarmMembersKv)
+    let dirty = false
+    for (const entry of entries) {
+      const convExists = getConversationOrUndefined(this.ctx.host, entry.value.parentConversationId) !== undefined
+      const agentExists = this.getAgent(entry.value.agentId) !== undefined
+      const expired = now - entry.value.updatedAt > ACP_EXECUTION_TTL_MS
+      if (!convExists || !agentExists || expired) {
+        const live = this.members.get(entry.key)
+        if (live) {
+          live.activeTurnAbort?.abort()
+          live.tokenHandle?.dispose()
+          live.tokenHandle = undefined
+          this.members.delete(entry.key)
+        }
+        if (this.swarmMembersKv.delete(entry.key)) dirty = true
+        continue
+      }
       if (!this.members.has(entry.key)) {
         this.members.set(entry.key, this.hydrateFromPersisted(entry.value))
       }
     }
+    if (dirty) await this.swarmMembersKv.flush()
   }
 
   async stop(): Promise<void> {

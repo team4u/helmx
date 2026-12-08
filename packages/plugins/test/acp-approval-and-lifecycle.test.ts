@@ -35,8 +35,10 @@ import {
   ACP_CATALOG_SECTION_ID,
   ACP_EXECUTIONS_KV,
   ACP_PLUGIN_ID,
+  SWARM_MEMBER_DRIVER_CAPABILITY_ID,
   createAcpPlugin,
   type AcpExecutionRecord,
+  type SwarmMemberDriverCapability,
 } from '../src/acp.js'
 import {
   MemoryConfigStore,
@@ -206,15 +208,49 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       }
     }
 
+    const issuedTokens: Array<{ token: string; principal: string; disposed: boolean }> = []
+    let tokSeq = 0
+    const issueScopedProcessToken = (scope: { nodeId: string; principal?: string }) => {
+      const entry = {
+        token: `hxr~lc${++tokSeq}~sig`,
+        principal: scope.principal ?? `plugin:builtin:acp:lc${tokSeq}`,
+        disposed: false,
+      }
+      issuedTokens.push(entry)
+      return {
+        token: entry.token,
+        principal: entry.principal,
+        dispose: () => {
+          entry.disposed = true
+        },
+      }
+    }
+
     const host = new PluginHost({
       dataDir: tmp,
       docs: docStore,
       config: configStore,
       kv: kvStore,
       buildProvider: createPluginBuildProvider(),
-      host: hostBackend as never,
+      host: {
+        ...hostBackend,
+        nodeIpc: {
+          isOnline: () => true,
+          getNodeHubUrl: (nodeId: string) => (nodeId === 'local' ? 'http://127.0.0.1:3202' : undefined),
+        },
+      } as never,
     })
-    await host.register(createAcpPlugin(opts?.pluginOpts), { enabled: true })
+    const def = createAcpPlugin(opts?.pluginOpts)
+    await host.register(
+      {
+        ...def,
+        definePlugin(ctx) {
+          ;(ctx.host as unknown as Record<string, unknown>)['issueScopedProcessToken'] = issueScopedProcessToken
+          return def.definePlugin(ctx)
+        },
+      },
+      { enabled: true },
+    )
     await host.start()
     await host.reconcile()
 
@@ -234,6 +270,7 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       askSpecs,
       conversations,
       emitHostEvent,
+      issuedTokens,
     }
   }
 
@@ -467,6 +504,37 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     assert.ok(reply.includes('[REDACTED]'))
     const inspected = JSON.stringify(await env.host.invokeAction(ACP_PLUGIN_ID, 'inspect', { executionId: execId }))
     assert.ok(!inspected.includes('TOP_SECRET_VALUE_999'))
+
+    // Structured JSON output (`request.schema`) must ALSO redact registered secrets!
+    await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
+      id: 'sec-schema',
+      name: 'Secret Schema Agent',
+      dialect: 'generic',
+      enabled: true,
+      command: process.execPath,
+      args: [FAKE_CLI_PATH],
+      env: { FAKE_ACP_SCHEMA_DIRECT: '1' },
+      secretEnv: { MY_SECRET_KEY: 'TOP_SECRET_VALUE_999' },
+      selectedModels: [{ id: 'fake-model-1' }],
+    })
+    const structured = (await env.host.runHookAround(
+      'agent_spawn',
+      {
+        parentConversationId: 1,
+        prompt: 'return secret json',
+        agentType: 'acp:sec-schema',
+        schema: {
+          type: 'object',
+          properties: { status: { type: 'string' }, items: { type: 'array', items: { type: 'string' } } },
+          required: ['status', 'items'],
+          additionalProperties: false,
+        },
+      } satisfies AgentSpawnRequest,
+      async () => 'fallback',
+    )) as { status: string; items: string[] }
+    assert.equal(structured.status, 'direct')
+    assert.ok(!JSON.stringify(structured).includes('TOP_SECRET_VALUE_999'))
+    assert.deepEqual(structured.items, ['a', 'leaked=[REDACTED]'])
   })
 
   test('before_turn zero noise when 0 agents, byte-constant <available_acp_agents> when enabled with subagent tool', async () => {
@@ -620,10 +688,53 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       updatedAt: 1,
     }
     env.kvStore.put(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, expiredRec.executionId, JSON.stringify(expiredRec))
+    env.kvStore.put(
+      ACP_PLUGIN_ID,
+      'swarm_members',
+      'acp_orphan_swarm',
+      JSON.stringify({
+        executionId: 'acp_orphan_swarm',
+        groupId: 'grp-orphan',
+        memberName: 'ghost',
+        agentId: 'cap1',
+        agentType: 'acp:cap1',
+        parentConversationId: 2,
+        nodeId: 'local',
+        cwd: env.tmp,
+        model: 'fake-model-1',
+        principal: 'plugin:builtin:swarm:grp-orphan:ghost',
+        allowActions: ['builtin:swarm.board_read'],
+        stateChangeSeq: 0,
+        completionSeq: 0,
+        runDurationMs: 0,
+        updatedAt: Date.now(),
+      }),
+    )
     env.conversations.delete(2)
     await env.host.enable(ACP_PLUGIN_ID)
 
     assert.equal(env.kvStore.get(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, 'acp_expired_old'), undefined)
     assert.equal(env.kvStore.get(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, exec2), undefined)
+    assert.equal(env.kvStore.get(ACP_PLUGIN_ID, 'swarm_members', 'acp_orphan_swarm'), undefined)
+
+    // Also verify `conversation.deleted` disposes active Swarm member token and cleans `swarm_members` KV!
+    const driver = env.host.consumeCapability<SwarmMemberDriverCapability>(SWARM_MEMBER_DRIVER_CAPABILITY_ID)[0]!.impl
+    const spawnedMember = await driver.spawn({
+      groupId: 'grp-live',
+      memberName: 'worker',
+      agentType: 'acp:cap1',
+      parentConversationId: 1,
+      nodeId: 'local',
+      cwd: env.tmp,
+      principal: 'plugin:builtin:swarm:grp-live:worker',
+      allowActions: ['builtin:swarm.board_read'],
+    })
+    assert.ok(env.kvStore.get(ACP_PLUGIN_ID, 'swarm_members', spawnedMember.executionId) !== undefined)
+    assert.equal(env.issuedTokens[env.issuedTokens.length - 1]!.disposed, false)
+
+    await env.emitHostEvent('conversation.deleted', { type: 'conversation.deleted', conversationId: 1 })
+    assert.equal(env.kvStore.get(ACP_PLUGIN_ID, 'swarm_members', spawnedMember.executionId), undefined)
+    assert.equal(driver.getLiveSnapshot(spawnedMember.executionId), undefined)
+    assert.equal(env.issuedTokens[env.issuedTokens.length - 1]!.disposed, true)
   })
 })

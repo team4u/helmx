@@ -7,6 +7,7 @@ import {
   HelmxError,
   errorMessageOf,
   isJsonObject,
+  redactJsonValue,
   type AgentSpawnRequest,
   type HelmxPluginContext,
   type PluginDocHandle,
@@ -807,6 +808,7 @@ export class AcpProcessPool {
             finalReturnValue =
               firstCheck.parsed !== undefined ? firstCheck.parsed : this.ctx.host.redact(turnResult.text)
           }
+          finalReturnValue = redactJsonValue(finalReturnValue, (t) => this.ctx.host.redact(t))
         }
 
         if (request.gate !== undefined) {

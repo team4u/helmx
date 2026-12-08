@@ -377,11 +377,12 @@ async function handleRequest(id, method, params) {
       }
 
       if (env['FAKE_ACP_SCHEMA_DIRECT'] === '1') {
+        const items = env['MY_SECRET_KEY'] ? ['a', `leaked=${env['MY_SECRET_KEY']}`] : ['a', 'b']
         notify('session/update', {
           sessionId: params.sessionId,
           update: {
             sessionUpdate: 'agent_message_chunk',
-            content: { type: 'text', text: JSON.stringify({ status: 'direct', items: ['a', 'b'] }) },
+            content: { type: 'text', text: JSON.stringify({ status: 'direct', items }) },
           },
         })
         send({
