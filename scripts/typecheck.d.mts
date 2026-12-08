@@ -27,5 +27,7 @@ export interface RunParallelTypecheckOptions {
 export declare const DEFAULT_TYPECHECK_CONCURRENCY: number
 export declare class TypecheckArgError extends Error {}
 export declare function parseTypecheckArgs(argv?: string[]): { force: boolean }
+export declare const EARLY_TYPECHECK_TARGETS: ReadonlyArray<TypecheckTarget>
+export declare const POST_TSC_TYPECHECK_TARGETS: ReadonlyArray<TypecheckTarget>
 export declare const TYPECHECK_TARGETS: ReadonlyArray<TypecheckTarget>
 export declare function runParallelTypecheck(options?: RunParallelTypecheckOptions): Promise<number>

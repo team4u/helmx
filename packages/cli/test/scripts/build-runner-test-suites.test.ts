@@ -63,11 +63,13 @@ test('test-suites: assertSuitePartitionInvariant and resolveSuiteSelection enfor
   const unitSel = resolveSuiteSelection(['unit'], repoRoot)
   assert.deepEqual(unitSel.files, unitFiles)
   assert.equal(unitSel.forceIsolate, false)
+  assert.equal(unitSel.useDist, false)
   assert.deepEqual(unitSel.passthrough, [])
 
-  const integrationSel = resolveSuiteSelection(['integration', '--force-process-isolation'], repoRoot)
+  const integrationSel = resolveSuiteSelection(['integration', '--force-process-isolation', '--use-dist'], repoRoot)
   assert.deepEqual(integrationSel.files, integrationFiles)
   assert.equal(integrationSel.forceIsolate, true)
+  assert.equal(integrationSel.useDist, true)
 
   const allSel = resolveSuiteSelection(['--', 'all', '--', '--bail=1'], repoRoot)
   assert.equal(allSel.mode, 'all')

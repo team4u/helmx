@@ -32,6 +32,8 @@ export const FULL_TIER_TRIGGERS = new Set([
   'vitest.config.ts',
   'scripts/run-tests.mjs',
   'scripts/test-suites.mjs',
+  'scripts/vitest-setup.mjs',
+  'scripts/vitest-dom-setup.mjs',
 ]);
 
 /**

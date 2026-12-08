@@ -11,6 +11,7 @@ export interface SuiteSelection {
   vitestArgs: string[]
   passthrough: string[]
   forceIsolate: boolean
+  useDist: boolean
 }
 
 export declare function enumerateEntryFiles(root: string, entry: string): string[]

@@ -21,7 +21,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { planBuildStages, prepareBuildDist, saveBackendTscToCas, tryRestoreBackendTscFromCas } from './build.mjs';
-import { runParallelTypecheck } from './typecheck.mjs';
+import { EARLY_TYPECHECK_TARGETS, POST_TSC_TYPECHECK_TARGETS, runParallelTypecheck } from './typecheck.mjs';
 import { runManagedCommandDetailed } from './lib/spawn-checked.mjs';
 
 const defaultRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -195,6 +195,27 @@ export async function runVerify(options = {}) {
     const lintPromise = runBufferedStep('lint', plan.lintCommand);
     const hygienePromise = runBufferedStep('hygiene', plan.hygieneCommand);
     const webPromise = buildPlan.webCommand ? runBufferedStep('web', buildPlan.webCommand) : Promise.resolve(0);
+    // Start backend-independent frontend typecheck (`packages/web/tsconfig.json`) at t=0
+    // alongside `tsc -b` instead of blocking it behind all 11 backend packages.
+    const earlyTypecheckPromise = (async () => {
+      const earlyStart = Date.now();
+      const alreadyAborted = controller.signal.aborted || interruptedCode !== null;
+      if (alreadyAborted) return 143;
+      const code = await runParallelTypecheck({
+        repoRoot,
+        execPath,
+        tscBin,
+        env,
+        force: buildPlan.force,
+        targets: EARLY_TYPECHECK_TARGETS,
+        concurrency: 1,
+        signal: controller.signal,
+        handleSignals: false,
+      });
+      timingsMs.typecheckEarly = Date.now() - earlyStart;
+      if (code !== 0) return recordFailure(code);
+      return 0;
+    })();
 
     let typecheckPromise = Promise.resolve(0);
     /** @type {((code: number) => void) | undefined} */
@@ -226,6 +247,7 @@ export async function runVerify(options = {}) {
           tscBin,
           env,
           force: buildPlan.force,
+          targets: POST_TSC_TYPECHECK_TARGETS,
           signal: controller.signal,
           handleSignals: false,
         });
@@ -260,7 +282,13 @@ export async function runVerify(options = {}) {
       return await runBufferedStep('payload', buildPlan.payloadCommand);
     })();
 
-    const phase1Codes = await Promise.all([lintPromise, hygienePromise, tscAndTypecheckPromise, payloadPromise]);
+    const phase1Codes = await Promise.all([
+      lintPromise,
+      hygienePromise,
+      earlyTypecheckPromise,
+      tscAndTypecheckPromise,
+      payloadPromise,
+    ]);
     timingsMs.phase1 = Date.now() - phase1Start;
 
     if (interruptedCode !== null) return interruptedCode;
@@ -270,7 +298,12 @@ export async function runVerify(options = {}) {
     if (plan.testsCommand) {
       const testStart = Date.now();
       // The build already consumed the clean flag; tests must be able to exercise warm caches.
-      const { HELMX_CLEAN_DIST: _cleanDist, ...testEnv } = env;
+      // Reuse Phase 1's freshly compiled backend `dist/` natively in Node 24 unless explicitly overridden.
+      const { HELMX_CLEAN_DIST: _cleanDist, ...baseTestEnv } = env;
+      const testEnv = {
+        ...baseTestEnv,
+        VITEST_USE_DIST: baseTestEnv.VITEST_USE_DIST ?? '1',
+      };
       const testRes = await runManagedCommandDetailed(plan.testsCommand, {
         cwd: repoRoot,
         env: testEnv,
@@ -291,6 +324,7 @@ export async function runVerify(options = {}) {
         ...(timingsMs.web !== undefined ? [`web=${formatDurationSec(timingsMs.web)}`] : []),
         ...(timingsMs.postTsc !== undefined ? [`post-tsc=${formatDurationSec(timingsMs.postTsc)}`] : []),
         ...(timingsMs.payload !== undefined ? [`payload=${formatDurationSec(timingsMs.payload)}`] : []),
+        ...(timingsMs.typecheckEarly !== undefined ? [`typecheck-early=${formatDurationSec(timingsMs.typecheckEarly)}`] : []),
         ...(timingsMs.typecheck !== undefined ? [`typecheck=${formatDurationSec(timingsMs.typecheck)}`] : []),
         ...(timingsMs.lint !== undefined ? [`lint=${formatDurationSec(timingsMs.lint)}`] : []),
         ...(timingsMs.hygiene !== undefined ? [`hygiene=${formatDurationSec(timingsMs.hygiene)}`] : []),

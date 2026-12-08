@@ -111,11 +111,12 @@ export function resolveVitestCli(repoRoot) {
  *   repoRoot: string,
  *   baseEnv?: NodeJS.ProcessEnv,
  *   forceIsolate?: boolean,
+ *   useDist?: boolean,
  * }} opts
  * @returns {NodeJS.ProcessEnv}
  */
 export function buildTestWorkerEnv(opts) {
-  const { repoRoot, baseEnv = process.env, forceIsolate = false } = opts;
+  const { repoRoot, baseEnv = process.env, forceIsolate = false, useDist = false } = opts;
   const env = { ...baseEnv };
   const fallback = pnpmFallbackNodePath(repoRoot);
   if (fallback) {
@@ -129,6 +130,9 @@ export function buildTestWorkerEnv(opts) {
   }
   if (forceIsolate) {
     env.VITEST_FORCE_ISOLATE = '1';
+  }
+  if (useDist && env.VITEST_USE_DIST === undefined) {
+    env.VITEST_USE_DIST = '1';
   }
   const existing = env.NODE_OPTIONS?.trim() ?? '';
   if (!/(?:^|\s)--max-old-space-size(?:=|\s|$)/.test(existing)) {

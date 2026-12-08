@@ -71,11 +71,12 @@ export function assertSuitePartitionInvariant(root = repoRoot) {
  * Parse CLI arguments and resolve the selected test files and Vitest passthrough flags.
  * @param {string[]} rawArgs
  * @param {string} [root]
- * @returns {{ mode: 'unit' | 'integration' | 'all' | 'package' | 'files', label: string, files: string[], vitestArgs: string[], passthrough: string[], forceIsolate: boolean }}
+ * @returns {{ mode: 'unit' | 'integration' | 'all' | 'package' | 'files', label: string, files: string[], vitestArgs: string[], passthrough: string[], forceIsolate: boolean, useDist: boolean }}
  */
 export function resolveSuiteSelection(rawArgs, root = repoRoot) {
   const args = rawArgs[0] === '--' ? rawArgs.slice(1) : [...rawArgs];
   let forceIsolate = false;
+  let useDist = false;
   /** @type {string[]} */
   const positional = [];
   /** @type {string[]} */
@@ -94,6 +95,8 @@ export function resolveSuiteSelection(rawArgs, root = repoRoot) {
     }
     if (a === '--force-process-isolation') {
       forceIsolate = true;
+    } else if (a === '--use-dist') {
+      useDist = true;
     } else {
       positional.push(a);
     }
@@ -129,6 +132,7 @@ export function resolveSuiteSelection(rawArgs, root = repoRoot) {
       vitestArgs: uniqueFiles,
       passthrough: extraFlags,
       forceIsolate,
+      useDist,
     };
   }
 
@@ -155,6 +159,7 @@ export function resolveSuiteSelection(rawArgs, root = repoRoot) {
       vitestArgs: files,
       passthrough: extraFlags,
       forceIsolate,
+      useDist,
     };
   }
 
@@ -162,7 +167,7 @@ export function resolveSuiteSelection(rawArgs, root = repoRoot) {
     const { unitFiles, integrationFiles, allFiles } = assertSuitePartitionInvariant(root);
     const extraFlags = [...positional.slice(1), ...passthrough];
     if (mode === 'unit') {
-      return { mode: 'unit', label: 'unit', files: unitFiles, vitestArgs: unitFiles, passthrough: extraFlags, forceIsolate };
+      return { mode: 'unit', label: 'unit', files: unitFiles, vitestArgs: unitFiles, passthrough: extraFlags, forceIsolate, useDist };
     }
     if (mode === 'integration') {
       return {
@@ -172,6 +177,7 @@ export function resolveSuiteSelection(rawArgs, root = repoRoot) {
         vitestArgs: integrationFiles,
         passthrough: extraFlags,
         forceIsolate,
+        useDist,
       };
     }
     // Avoid passing 600+ explicit file paths on the command line (Windows CreateProcess 32 KiB limit);
@@ -183,6 +189,7 @@ export function resolveSuiteSelection(rawArgs, root = repoRoot) {
       vitestArgs: ['packages'],
       passthrough: extraFlags,
       forceIsolate,
+      useDist,
     };
   }
 
@@ -204,6 +211,7 @@ if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
   const code = await runVitestSupervised({
     argv: [...selection.passthrough, ...selection.vitestArgs],
     forceIsolate: selection.forceIsolate,
+    useDist: selection.useDist,
     prefix: 'test-suites',
   });
   process.exit(code);

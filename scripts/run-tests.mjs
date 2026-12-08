@@ -32,6 +32,7 @@ const log = createDiagLogger('run-tests');
  * @param {{
  *   argv: string[],
  *   forceIsolate?: boolean,
+ *   useDist?: boolean,
  *   killGraceMs?: number,
  *   prefix?: string,
  * }} opts
@@ -40,6 +41,7 @@ const log = createDiagLogger('run-tests');
 export async function runVitestSupervised({
   argv,
   forceIsolate = false,
+  useDist = false,
   killGraceMs = DEFAULT_KILL_GRACE_MS,
   prefix = 'run-tests',
 }) {
@@ -47,7 +49,7 @@ export async function runVitestSupervised({
   const startMs = Date.now();
   const timeoutMs = suiteTimeoutMs({ prefix });
   const vitestCli = resolveVitestCli(repoRoot);
-  const env = buildTestWorkerEnv({ repoRoot, forceIsolate });
+  const env = buildTestWorkerEnv({ repoRoot, forceIsolate, useDist });
   const isWin = process.platform === 'win32';
 
   const child = spawn(
@@ -205,6 +207,7 @@ export async function runVitestSupervised({
 if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
   const raw = process.argv.slice(2);
   let forceIsolate = false;
+  let useDist = false;
   let killGraceMs = DEFAULT_KILL_GRACE_MS;
   /** @type {string[]} */
   const passthrough = [];
@@ -213,6 +216,8 @@ if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
     if (arg === '--' && i === 0) continue;
     if (arg === '--force-process-isolation') {
       forceIsolate = true;
+    } else if (arg === '--use-dist') {
+      useDist = true;
     } else if (arg.startsWith('--kill-grace-ms=')) {
       const n = Number(arg.slice('--kill-grace-ms='.length));
       if (!Number.isInteger(n) || n <= 0) {
@@ -228,6 +233,6 @@ if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
     log('usage: node scripts/run-tests.mjs <test-file-or-vitest-arg...>');
     process.exit(2);
   }
-  const code = await runVitestSupervised({ argv: passthrough, forceIsolate, killGraceMs, prefix: 'run-tests' });
+  const code = await runVitestSupervised({ argv: passthrough, forceIsolate, useDist, killGraceMs, prefix: 'run-tests' });
   process.exit(code);
 }

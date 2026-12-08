@@ -18,4 +18,5 @@ export declare function buildTestWorkerEnv(opts: {
   repoRoot: string
   baseEnv?: NodeJS.ProcessEnv
   forceIsolate?: boolean
+  useDist?: boolean
 }): NodeJS.ProcessEnv

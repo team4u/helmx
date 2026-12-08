@@ -46,15 +46,38 @@ const DEFAULT_CACHE_REL = path.join('node_modules', '.cache', 'tsc', 'typecheck-
 export const DEFAULT_TYPECHECK_CONCURRENCY = 4;
 const MAX_SHARED_TYPECHECK_ENTRIES = 6;
 
-export const TYPECHECK_TARGETS = [
+/**
+ * Backend-independent frontend typecheck targets safe to start at `t=0` alongside `tsc -b`
+ * (`packages/web/tsconfig.json` maps `@helmx/protocol*` to `../protocol/src/*` via `paths`).
+ */
+export const EARLY_TYPECHECK_TARGETS = [
+  { label: 'packages/web/tsconfig.json', project: 'packages/web/tsconfig.json' },
+];
+
+/**
+ * Typecheck targets that consume compiled backend `.d.ts` outputs (ordered longest-first / LPT
+ * so the 20s+ targets start immediately on slots 1-2 instead of creating a straggler tail).
+ */
+export const POST_TSC_TYPECHECK_TARGETS = [
   { label: 'tsconfig.check.json', project: 'tsconfig.check.json' },
-  { label: 'tsconfig.scripts.json', project: 'tsconfig.scripts.json' },
-  { label: 'packages/ui/tsconfig.json', project: 'packages/ui/tsconfig.json' },
+  { label: 'packages/web/tsconfig.test.json', project: 'packages/web/tsconfig.test.json' },
+  { label: 'packages/plugins/tsconfig.client.json', project: 'packages/plugins/tsconfig.client.json' },
   { label: 'packages/ui/tsconfig.test.json', project: 'packages/ui/tsconfig.test.json' },
   { label: 'packages/plugin-client/tsconfig.json', project: 'packages/plugin-client/tsconfig.json' },
-  { label: 'packages/plugins/tsconfig.client.json', project: 'packages/plugins/tsconfig.client.json' },
-  { label: 'packages/web/tsconfig.json', project: 'packages/web/tsconfig.json' },
-  { label: 'packages/web/tsconfig.test.json', project: 'packages/web/tsconfig.test.json' },
+  { label: 'packages/ui/tsconfig.json', project: 'packages/ui/tsconfig.json' },
+  { label: 'tsconfig.scripts.json', project: 'tsconfig.scripts.json' },
+];
+
+/** All workspace typecheck targets ordered longest-first (LPT) for optimal bounded-pool packing. */
+export const TYPECHECK_TARGETS = [
+  POST_TSC_TYPECHECK_TARGETS[0],
+  POST_TSC_TYPECHECK_TARGETS[1],
+  POST_TSC_TYPECHECK_TARGETS[2],
+  EARLY_TYPECHECK_TARGETS[0],
+  POST_TSC_TYPECHECK_TARGETS[3],
+  POST_TSC_TYPECHECK_TARGETS[4],
+  POST_TSC_TYPECHECK_TARGETS[5],
+  POST_TSC_TYPECHECK_TARGETS[6],
 ];
 
 export class TypecheckArgError extends Error {}
@@ -265,10 +288,19 @@ function loadFingerprintCache(cachePath) {
   return { version: CACHE_VERSION, targets: {} };
 }
 
-function saveFingerprintCache(cachePath, cache) {
+function saveFingerprintCache(cachePath, updatedTargets, deletedTargets) {
   mkdirSync(path.dirname(cachePath), { recursive: true });
-  const tmpPath = `${cachePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmpPath, `${JSON.stringify(cache, null, 2)}\n`, 'utf8');
+  // Merge into the latest on-disk snapshot so concurrent disjoint target batches
+  // (e.g. verify.mjs running early frontend + post-tsc typecheck) never clobber each other.
+  const merged = loadFingerprintCache(cachePath);
+  for (const label of deletedTargets) {
+    delete merged.targets[label];
+  }
+  for (const [label, entry] of updatedTargets) {
+    merged.targets[label] = entry;
+  }
+  const tmpPath = `${cachePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`;
+  writeFileSync(tmpPath, `${JSON.stringify(merged, null, 2)}\n`, 'utf8');
   try {
     renameSync(tmpPath, cachePath);
   } catch (err) {
@@ -325,21 +357,27 @@ export async function runParallelTypecheck(options = {}) {
     typeof options.concurrency === 'number' && Number.isInteger(options.concurrency) && options.concurrency > 0
       ? options.concurrency
       : DEFAULT_TYPECHECK_CONCURRENCY;
-  const runnerLease = acquireWorktreeRunnerBudget({
-    repoRoot,
-    kind: 'typecheck',
-    baseBudget: baseConcurrency,
-    minBudget: 2,
-    explicitOverride: options.concurrency !== undefined,
-    env,
-  });
+  const runnerLease =
+    targets.length > 1
+      ? acquireWorktreeRunnerBudget({
+          repoRoot,
+          kind: 'typecheck',
+          baseBudget: baseConcurrency,
+          minBudget: 2,
+          explicitOverride: options.concurrency !== undefined,
+          env,
+        })
+      : { budget: 1, activePeers: 1, nested: false, release: () => {} };
   const maxConcurrent = Math.max(1, Math.min(runnerLease.budget, Math.max(1, targets.length)));
 
   const ts = require('typescript');
   const globalManifests = collectGlobalManifests(repoRoot);
   const hasher = createFingerprintHasher(repoRoot);
   const cache = loadFingerprintCache(cachePath);
-  let cacheDirty = false;
+  /** @type {Map<string, { fingerprint: string, files: string[] }>} */
+  const updatedTargets = new Map();
+  /** @type {Set<string>} */
+  const deletedTargets = new Set();
 
   const controller = new AbortController();
   let interruptedCode = null;
@@ -420,7 +458,8 @@ export async function runParallelTypecheck(options = {}) {
               });
             }
             cache.targets[target.label] = matched;
-            cacheDirty = true;
+            updatedTargets.set(target.label, matched);
+            deletedTargets.delete(target.label);
             onTargetResult?.({ target, skipped: true, code: 0 });
             return { target, skipped: true, code: 0, output: '' };
           }
@@ -469,7 +508,8 @@ export async function runParallelTypecheck(options = {}) {
           });
           if (nextComputed !== null) {
             cache.targets[target.label] = nextComputed;
-            cacheDirty = true;
+            updatedTargets.set(target.label, nextComputed);
+            deletedTargets.delete(target.label);
             if (casRoot) {
               const prevRecord = /** @type {{ entries?: Array<{ fingerprint: string, files: string[] }> } | null} */ (
                 readCasJson({ casRoot, namespace: 'typecheck-target', key: target.label })
@@ -500,7 +540,8 @@ export async function runParallelTypecheck(options = {}) {
         }
       } else if (target.label in cache.targets) {
         delete cache.targets[target.label];
-        cacheDirty = true;
+        updatedTargets.delete(target.label);
+        deletedTargets.add(target.label);
       }
     }
 
@@ -527,8 +568,8 @@ export async function runParallelTypecheck(options = {}) {
     });
     await Promise.all(workers);
 
-    if (cacheDirty && interruptedCode === null && !externalAborted) {
-      saveFingerprintCache(cachePath, cache);
+    if ((updatedTargets.size > 0 || deletedTargets.size > 0) && interruptedCode === null && !externalAborted) {
+      saveFingerprintCache(cachePath, updatedTargets, deletedTargets);
     }
 
     if (interruptedCode !== null) return interruptedCode;

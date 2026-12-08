@@ -20,6 +20,8 @@ import {
   planBuildStages,
 } from '../../../../scripts/build.mjs'
 import {
+  EARLY_TYPECHECK_TARGETS,
+  POST_TSC_TYPECHECK_TARGETS,
   parseTypecheckArgs,
   runParallelTypecheck,
   TYPECHECK_TARGETS,
@@ -89,17 +91,33 @@ test('scripts/typecheck.mjs & scripts/verify.mjs: TYPECHECK_TARGETS, parseVerify
     TYPECHECK_TARGETS.map((t) => t.project),
     [
       'tsconfig.check.json',
-      'tsconfig.scripts.json',
-      'packages/ui/tsconfig.json',
-      'packages/ui/tsconfig.test.json',
-      'packages/plugin-client/tsconfig.json',
+      'packages/web/tsconfig.test.json',
       'packages/plugins/tsconfig.client.json',
       'packages/web/tsconfig.json',
-      'packages/web/tsconfig.test.json',
+      'packages/ui/tsconfig.test.json',
+      'packages/plugin-client/tsconfig.json',
+      'packages/ui/tsconfig.json',
+      'tsconfig.scripts.json',
     ],
+  )
+  assert.deepEqual(
+    EARLY_TYPECHECK_TARGETS.map((t) => t.project),
+    ['packages/web/tsconfig.json'],
+  )
+  const earlySet = new Set(EARLY_TYPECHECK_TARGETS.map((t) => t.project))
+  const postSet = new Set(POST_TSC_TYPECHECK_TARGETS.map((t) => t.project))
+  for (const p of earlySet) {
+    assert.equal(postSet.has(p), false, `early and post-tsc typecheck targets must not overlap: ${p}`)
+  }
+  assert.deepEqual(
+    [...earlySet, ...postSet].sort(),
+    TYPECHECK_TARGETS.map((t) => t.project).sort(),
+    'EARLY_TYPECHECK_TARGETS and POST_TSC_TYPECHECK_TARGETS must partition TYPECHECK_TARGETS completely',
   )
   assert.ok(FULL_TIER_TRIGGERS.has('tsconfig.scripts.json'), 'tsconfig.scripts.json must trigger full-tier checks')
   assert.ok(FULL_TIER_TRIGGERS.has('vitest.config.ts'), 'vitest.config.ts must trigger full-tier checks')
+  assert.ok(FULL_TIER_TRIGGERS.has('scripts/vitest-setup.mjs'), 'scripts/vitest-setup.mjs must trigger full-tier checks')
+  assert.ok(FULL_TIER_TRIGGERS.has('scripts/vitest-dom-setup.mjs'), 'scripts/vitest-dom-setup.mjs must trigger full-tier checks')
   const scriptsTsconfig = JSON.parse(readFileSync(path.join(repoRoot, 'tsconfig.scripts.json'), 'utf8')) as {
     compilerOptions?: { allowJs?: boolean; checkJs?: boolean; noEmit?: boolean }
     include?: string[]
@@ -330,6 +348,45 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
     })
     assert.equal(codeForce, 0)
     assert.equal(eventsForce[0]?.skipped, false)
+
+    // Disjoint concurrent runs sharing the same cachePath merge their own targets without clobbering
+    const secondTarget = { label: 'fixture-second', project: 'tsconfig.second.json' }
+    writeFileSync(
+      path.join(dir, 'tsconfig.second.json'),
+      JSON.stringify({
+        compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', noEmit: true },
+        include: ['src/helper.ts'],
+      }),
+    )
+    const [cA, cB] = await Promise.all([
+      runParallelTypecheck({
+        repoRoot: dir,
+        execPath: process.execPath,
+        tscBin: fakeTscBin,
+        targets: [target],
+        cachePath: cacheRel,
+        casRoot: null,
+        force: true,
+        handleSignals: false,
+      }),
+      runParallelTypecheck({
+        repoRoot: dir,
+        execPath: process.execPath,
+        tscBin: fakeTscBin,
+        targets: [secondTarget],
+        cachePath: cacheRel,
+        casRoot: null,
+        force: true,
+        handleSignals: false,
+      }),
+    ])
+    assert.equal(cA, 0)
+    assert.equal(cB, 0)
+    const mergedCache = JSON.parse(readFileSync(path.join(dir, cacheRel), 'utf8')) as {
+      targets: Record<string, { fingerprint: string }>
+    }
+    assert.ok(mergedCache.targets.fixture?.fingerprint, 'first target cache entry preserved after concurrent merge')
+    assert.ok(mergedCache.targets['fixture-second']?.fingerprint, 'second target cache entry preserved after concurrent merge')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

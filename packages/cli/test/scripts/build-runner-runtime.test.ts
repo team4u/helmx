@@ -321,6 +321,13 @@ test('test-runtime: suiteTimeoutMs, pnpmFallbackNodePath, resolveVitestCli, buil
   assert.ok(nodeEnv.NODE_PATH?.endsWith(`${path.delimiter}/custom/node_path`))
   assert.ok(nodeEnv.NODE_OPTIONS?.includes('--max-old-space-size=1536'))
   assert.equal(nodeEnv.VITEST_FORCE_ISOLATE, undefined)
+  assert.equal(nodeEnv.VITEST_USE_DIST, undefined)
+
+  const distEnv = buildTestWorkerEnv({ repoRoot, baseEnv, useDist: true })
+  assert.equal(distEnv.VITEST_USE_DIST, '1')
+  assert.deepEqual(Object.keys(distEnv).filter((k) => k.startsWith('HELMX_')), [])
+  const distOverrideEnv = buildTestWorkerEnv({ repoRoot, baseEnv: { ...baseEnv, VITEST_USE_DIST: '0' }, useDist: true })
+  assert.equal(distOverrideEnv.VITEST_USE_DIST, '0')
 
   const isoEnv = buildTestWorkerEnv({
     repoRoot,
