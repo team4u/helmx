@@ -1108,10 +1108,6 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
         wfProps['background']?.description?.includes('Never pass background: true'),
       `SubagentWorkflow.background 描述应紧缩：${wfProps['background']?.description}`,
     )
-    assert.ok(
-      (wfTool.promptGuidelines ?? []).some((g) => g.includes('Omit background by default') && g.includes('never pass background: true')),
-      'SubagentWorkflow.promptGuidelines 应含 background 省略/并行引导',
-    )
 
     // 1) 同步终态（含 60KB summary）
     const settled = (await wfTool.execute(
@@ -1251,6 +1247,35 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
       assert.equal(spawns.length, 0, '不得触发 agent_spawn 钩子')
     } finally {
       await kernel.close()
+    }
+  })
+
+  it('派工指引：默认当前回合直接完成，仅在并行、独立上下文或不阻塞三类收益下才委派；background 操作细则只留在参数描述', { timeout: 60_000 }, () => {
+    const tools = captureWorkflowTools({})
+    const subagentGuidelines = tools.get('subagent')!.promptGuidelines ?? []
+    assert.ok(
+      subagentGuidelines.some(
+        (g) => g.startsWith('Work directly in the current turn') && g.includes('do not delegate just because a task is large, multi-step, or splittable'),
+      ),
+      `subagent.promptGuidelines 应先声明「默认自己做」与委派门槛：${subagentGuidelines.join(' | ')}`,
+    )
+    assert.ok(
+      subagentGuidelines.some((g) => g.includes('one self-contained subtask') && g.includes('SubagentWorkflow') && g.includes('peer collaboration board')),
+      'subagent.promptGuidelines 应保留三种执行面的选择规则',
+    )
+    const wfGuidelines = tools.get('SubagentWorkflow')!.promptGuidelines ?? []
+    assert.ok(
+      wfGuidelines.some((g) => g.startsWith('Reserve SubagentWorkflow') && g.includes('not for a single self-contained subtask')),
+      `SubagentWorkflow.promptGuidelines 应只声明自身适用条件与排除项：${wfGuidelines.join(' | ')}`,
+    )
+    for (const [name, guidelines] of [
+      ['subagent', subagentGuidelines],
+      ['SubagentWorkflow', wfGuidelines],
+    ] as const) {
+      assert.ok(
+        !guidelines.some((g) => g.toLowerCase().includes('background')),
+        `${name}.promptGuidelines 不重复 background 操作细则（由 background 参数描述与技能手册承载）`,
+      )
     }
   })
 })
