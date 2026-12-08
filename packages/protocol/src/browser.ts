@@ -43,6 +43,10 @@ export * from './meta.js'
 export * from './utils.js'
 export * from './tool-presentation.js'
 export * from './template-slots.js'
+export * from './schema-builder.js'
+export * from './core-rpc-routes.js'
+export * from './core-rpc-client.js'
+export * from './core-input-rules.js'
 export {
   NODE_ID_PATTERN,
   NODE_ID_REGEX,

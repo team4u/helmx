@@ -2,7 +2,9 @@
  * Declarative Core Operation specifications for the `plugins` domain.
  * Drives HTTP (`/api/plugins*`), `core:plugins.*` actions, and static `helmx plugins *` CLI commands.
  */
+import { CORE_HTTP_ROUTES } from '../core-rpc-routes.js'
 import { REQUEST_SCHEMAS, REQUEST_SCHEMA_PATTERNS } from '../request-schemas.js'
+import { s, SCHEMA_PRIMITIVES } from '../schema-builder.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_EMPTY_INPUT_SCHEMA,
@@ -14,21 +16,8 @@ import {
   type CoreOperationSpec,
 } from './types.js'
 
-const DOC_NAME_SCHEMA = {
-  type: 'string',
-  pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$',
-} as const
-
-const SAFE_POSITIVE_INT_SCHEMA = {
-  type: 'integer',
-  minimum: 1,
-  maximum: Number.MAX_SAFE_INTEGER,
-} as const
-
-const NON_WHITESPACE_STRING_SCHEMA = {
-  type: 'string',
-  pattern: REQUEST_SCHEMA_PATTERNS.nonWhitespace.source,
-} as const
+const DOC_NAME_SCHEMA = s.string({ pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' })
+const NON_WHITESPACE_STRING_SCHEMA = s.string({ pattern: REQUEST_SCHEMA_PATTERNS.nonWhitespace })
 
 export const PLUGIN_CORE_OPERATIONS = [
   {
@@ -39,9 +28,7 @@ export const PLUGIN_CORE_OPERATIONS = [
     inputSchema: CORE_EMPTY_INPUT_SCHEMA,
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/plugins',
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['plugins.list'],
     },
     cli: {
       command: ['plugins', 'list'],
@@ -59,9 +46,7 @@ export const PLUGIN_CORE_OPERATIONS = [
     inputSchema: CORE_EMPTY_INPUT_SCHEMA,
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/plugins/config-catalog',
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['plugins.config_catalog'],
       methodNotAllowed: true,
     },
     cli: {
@@ -77,21 +62,11 @@ export const PLUGIN_CORE_OPERATIONS = [
     domain: 'plugins',
     id: 'manifest',
     description: 'Inspect read-only extension contract manifest for one plugin (by id) or all plugins',
-    inputSchema: {
-      type: 'object',
-      properties: { id: CORE_ID_SCHEMA },
-      required: ['id'],
-      additionalProperties: false,
-    },
-    outputSchema: {
-      anyOf: [CORE_OBJECT_OUTPUT_SCHEMA, CORE_ARRAY_OUTPUT_SCHEMA],
-    },
+    inputSchema: s.object({ id: CORE_ID_SCHEMA }),
+    outputSchema: s.union([CORE_OBJECT_OUTPUT_SCHEMA, CORE_ARRAY_OUTPUT_SCHEMA]),
     http: {
-      method: 'GET',
-      path: '/api/plugins/:id/manifest',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['plugins.manifest'],
       pathValidators: { id: 'id' },
-      bodyMode: 'none',
       methodNotAllowed: true,
     },
     cli: {
@@ -101,11 +76,7 @@ export const PLUGIN_CORE_OPERATIONS = [
     action: {
       idempotent: true,
       exposeToPrompt: false,
-      inputSchema: {
-        type: 'object',
-        properties: { id: CORE_ID_SCHEMA },
-        additionalProperties: false,
-      },
+      inputSchema: s.object({ id: s.optional(CORE_ID_SCHEMA) }),
     },
   },
   {
@@ -113,24 +84,15 @@ export const PLUGIN_CORE_OPERATIONS = [
     domain: 'plugins',
     id: 'doc',
     description: 'Read a public global or session-scoped plugin document',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        pluginId: CORE_ID_SCHEMA,
-        name: DOC_NAME_SCHEMA,
-        conversationId: SAFE_POSITIVE_INT_SCHEMA,
-      },
-      required: ['pluginId', 'name'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({
+      pluginId: CORE_ID_SCHEMA,
+      name: DOC_NAME_SCHEMA,
+      conversationId: s.optional(SCHEMA_PRIMITIVES.safePositiveInt),
+    }),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/plugins/:id/docs/:name',
-      pathParams: { id: 'pluginId', name: 'name' },
+      ...CORE_HTTP_ROUTES['plugins.doc'],
       pathValidators: { id: 'id' },
-      queryParams: ['conversationId'],
-      bodyMode: 'none',
     },
     cli: {
       command: ['plugins', 'doc'],
@@ -150,27 +112,18 @@ export const PLUGIN_CORE_OPERATIONS = [
     domain: 'plugins',
     id: 'config_get',
     description: 'Read plugin configuration schema, sources, and masked values (secret fields are never exposed)',
-    inputSchema: {
-      type: 'object',
-      properties: { id: CORE_ID_SCHEMA },
-      required: ['id'],
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: {
-        values: { type: 'object' },
-        schema: { type: 'object' },
-        sources: { type: 'object' },
+    inputSchema: s.object({ id: CORE_ID_SCHEMA }),
+    outputSchema: s.object(
+      {
+        values: s.anyObject(),
+        schema: s.anyObject(),
+        sources: s.optional(s.anyObject()),
       },
-      required: ['values', 'schema'],
-    },
+      { additionalProperties: true },
+    ),
     http: {
-      method: 'GET',
-      path: '/api/plugins/:id/config',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['plugins.config_get'],
       pathValidators: { id: 'id' },
-      bodyMode: 'none',
       methodNotAllowed: true,
     },
     cli: {
@@ -191,9 +144,7 @@ export const PLUGIN_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginDoctor),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/plugins/doctor',
-      bodyMode: 'required',
+      ...CORE_HTTP_ROUTES['plugins.doctor'],
     },
     cli: {
       command: ['plugins', 'doctor'],
@@ -214,11 +165,8 @@ export const PLUGIN_CORE_OPERATIONS = [
     inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.pluginConfigPut, { id: CORE_ID_SCHEMA }, ['id']),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: {
-      method: 'PUT',
-      path: '/api/plugins/:id/config',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['plugins.config_set'],
       pathValidators: { id: 'id' },
-      bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginConfigPut),
       methodNotAllowed: true,
     },
@@ -237,19 +185,11 @@ export const PLUGIN_CORE_OPERATIONS = [
     domain: 'plugins',
     id: 'enable',
     description: 'Enable a registered plugin',
-    inputSchema: {
-      type: 'object',
-      properties: { id: CORE_ID_SCHEMA },
-      required: ['id'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({ id: CORE_ID_SCHEMA }),
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/plugins/:id/enable',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['plugins.enable'],
       pathValidators: { id: 'id' },
-      bodyMode: 'none',
     },
     cli: {
       command: ['plugins', 'enable'],
@@ -267,12 +207,8 @@ export const PLUGIN_CORE_OPERATIONS = [
     inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.pluginDisable, { id: CORE_ID_SCHEMA }, ['id']),
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/plugins/:id/disable',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['plugins.disable'],
       pathValidators: { id: 'id' },
-      queryParams: ['force'],
-      bodyMode: 'optional',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginDisable),
     },
     cli: {
@@ -288,19 +224,11 @@ export const PLUGIN_CORE_OPERATIONS = [
     domain: 'plugins',
     id: 'reload',
     description: 'Hot-reload an external plugin with doctor preflight',
-    inputSchema: {
-      type: 'object',
-      properties: { id: CORE_ID_SCHEMA },
-      required: ['id'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({ id: CORE_ID_SCHEMA }),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/plugins/:id/reload',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['plugins.reload'],
       pathValidators: { id: 'id' },
-      bodyMode: 'none',
     },
     cli: {
       command: ['plugins', 'reload'],
@@ -318,9 +246,7 @@ export const PLUGIN_CORE_OPERATIONS = [
     inputSchema: CORE_EMPTY_INPUT_SCHEMA,
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/plugins/rescan',
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['plugins.rescan'],
     },
     cli: {
       command: ['plugins', 'rescan'],
@@ -337,9 +263,7 @@ export const PLUGIN_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginInstall),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/plugins/install',
-      bodyMode: 'required',
+      ...CORE_HTTP_ROUTES['plugins.install'],
     },
     cli: {
       command: ['plugins', 'install'],
@@ -355,11 +279,8 @@ export const PLUGIN_CORE_OPERATIONS = [
     inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.pluginUpdate, { id: CORE_ID_SCHEMA }, ['id']),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/plugins/:id/update',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['plugins.update'],
       pathValidators: { id: 'id' },
-      bodyMode: 'optional',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginUpdate),
     },
     cli: {
@@ -374,19 +295,11 @@ export const PLUGIN_CORE_OPERATIONS = [
     domain: 'plugins',
     id: 'remove',
     description: 'Remove a managed external plugin package and delete its Hub install directory',
-    inputSchema: {
-      type: 'object',
-      properties: { id: CORE_ID_SCHEMA },
-      required: ['id'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({ id: CORE_ID_SCHEMA }),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/plugins/:id/remove',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['plugins.remove'],
       pathValidators: { id: 'id' },
-      bodyMode: 'none',
     },
     cli: {
       command: ['plugins', 'remove'],

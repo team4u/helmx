@@ -4,6 +4,7 @@
  * SECURITY RED LINE: `auth.*` endpoints stay public pre-auth HTTP/CLI operations with `action: false`
  * so models and plugins can never initialize passwords or mint authentication tokens.
  */
+import { CORE_HTTP_ROUTES } from '../core-rpc-routes.js'
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import {
   CORE_EMPTY_INPUT_SCHEMA,
@@ -21,9 +22,7 @@ export const AUTH_CORE_OPERATIONS = [
     inputSchema: CORE_EMPTY_INPUT_SCHEMA,
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/auth/status',
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['auth.status'],
     },
     cli: {
       command: ['status'],
@@ -39,9 +38,7 @@ export const AUTH_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.authPassword),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/auth/setup',
-      bodyMode: 'required',
+      ...CORE_HTTP_ROUTES['auth.setup'],
     },
     cli: {
       command: ['setup'],
@@ -56,9 +53,7 @@ export const AUTH_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.authPassword),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/auth/login',
-      bodyMode: 'required',
+      ...CORE_HTTP_ROUTES['auth.login'],
     },
     cli: {
       command: ['login'],

@@ -4,7 +4,9 @@
  * SECURITY RED LINE: `providers.*` and `credentials.*` keep `action: false` so model/plugin turns
  * can never overwrite gateway endpoints or write/delete plaintext credentials via `core:*` actions.
  */
+import { CORE_HTTP_ROUTES } from '../core-rpc-routes.js'
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
+import { s } from '../schema-builder.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_EMPTY_INPUT_SCHEMA,
@@ -25,9 +27,7 @@ export const MODEL_CORE_OPERATIONS = [
     inputSchema: CORE_EMPTY_INPUT_SCHEMA,
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/models',
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['models.list'],
     },
     cli: {
       command: ['models', 'list'],
@@ -45,9 +45,7 @@ export const MODEL_CORE_OPERATIONS = [
     inputSchema: CORE_EMPTY_INPUT_SCHEMA,
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/models/providers',
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['models.providers'],
     },
     cli: {
       command: ['models', 'providers'],
@@ -65,9 +63,7 @@ export const MODEL_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.modelsRefresh),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/models/refresh',
-      bodyMode: 'optional',
+      ...CORE_HTTP_ROUTES['models.refresh'],
     },
     cli: {
       command: ['models', 'refresh'],
@@ -85,9 +81,7 @@ export const MODEL_CORE_OPERATIONS = [
     inputSchema: CORE_EMPTY_INPUT_SCHEMA,
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/models/default',
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['models.default_get'],
     },
     cli: {
       command: ['models', 'default'],
@@ -106,9 +100,7 @@ export const MODEL_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.modelsDefaultPut),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'PUT',
-      path: '/api/models/default',
-      bodyMode: 'optional',
+      ...CORE_HTTP_ROUTES['models.default'],
     },
     cli: {
       command: ['models', 'default'],
@@ -135,9 +127,7 @@ export const MODEL_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.modelsFilterPut),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'PUT',
-      path: '/api/models/filter',
-      bodyMode: 'optional',
+      ...CORE_HTTP_ROUTES['models.filter'],
     },
     cli: {
       command: ['models', 'filter'],
@@ -160,9 +150,7 @@ export const PROVIDER_CORE_OPERATIONS = [
     inputSchema: CORE_EMPTY_INPUT_SCHEMA,
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/providers',
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['providers.list'],
       methodNotAllowed: true,
     },
     cli: {
@@ -179,9 +167,7 @@ export const PROVIDER_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.providersPut),
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'PUT',
-      path: '/api/providers',
-      bodyMode: 'required',
+      ...CORE_HTTP_ROUTES['providers.set'],
       methodNotAllowed: true,
     },
     cli: {
@@ -203,9 +189,7 @@ export const CREDENTIAL_CORE_OPERATIONS = [
     inputSchema: CORE_EMPTY_INPUT_SCHEMA,
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/credentials',
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['credentials.list'],
     },
     cli: {
       command: ['credentials', 'list'],
@@ -221,11 +205,8 @@ export const CREDENTIAL_CORE_OPERATIONS = [
     inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.credentialPut, { id: CORE_ID_SCHEMA }, ['id']),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: {
-      method: 'PUT',
-      path: '/api/credentials/:id',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['credentials.set'],
       pathValidators: { id: 'id' },
-      bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.credentialPut),
     },
     cli: {
@@ -241,19 +222,11 @@ export const CREDENTIAL_CORE_OPERATIONS = [
     domain: 'credentials',
     id: 'delete',
     description: 'Delete a server-side credential',
-    inputSchema: {
-      type: 'object',
-      properties: { id: CORE_ID_SCHEMA },
-      required: ['id'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({ id: CORE_ID_SCHEMA }),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: {
-      method: 'DELETE',
-      path: '/api/credentials/:id',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['credentials.delete'],
       pathValidators: { id: 'id' },
-      bodyMode: 'none',
     },
     cli: {
       command: ['credentials', 'delete'],

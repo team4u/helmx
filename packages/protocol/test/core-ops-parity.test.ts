@@ -6,6 +6,7 @@ import {
   CONVERSATION_CORE_OPERATIONS,
   CONVERSATION_DTO_SCHEMAS,
   CORE_CLI_COMMAND_PATHS,
+  CORE_HTTP_ROUTES,
   CORE_OPERATIONS,
   CREDENTIAL_CORE_OPERATIONS,
   HelmxError,
@@ -92,6 +93,26 @@ test('CORE_OPERATIONS aggregates all 7 core domains with unique keys, valid sche
     const httpRoute = `${op.http.method} ${op.http.path}`
     assert.ok(!seenHttpRoutes.has(httpRoute), `duplicate HTTP route ${httpRoute}`)
     seenHttpRoutes.add(httpRoute)
+
+    const canonicalRoute = CORE_HTTP_ROUTES[op.key as keyof typeof CORE_HTTP_ROUTES]
+    assert.ok(canonicalRoute !== undefined, `missing CORE_HTTP_ROUTES entry for ${op.key}`)
+    assert.deepEqual(
+      {
+        method: op.http.method,
+        path: op.http.path,
+        pathParams: op.http.pathParams,
+        queryParams: op.http.queryParams,
+        bodyMode: op.http.bodyMode,
+      },
+      {
+        method: canonicalRoute.method,
+        path: canonicalRoute.path,
+        pathParams: 'pathParams' in canonicalRoute ? canonicalRoute.pathParams : undefined,
+        queryParams: 'queryParams' in canonicalRoute ? canonicalRoute.queryParams : undefined,
+        bodyMode: canonicalRoute.bodyMode,
+      },
+      `${op.key}: CORE_OPERATIONS http routing fields must match CORE_HTTP_ROUTES verbatim`,
+    )
 
     if (op.http.bodyMode === 'none') {
       assert.equal(op.http.bodySchema, undefined, `${op.key} has bodyMode: 'none' and must not declare bodySchema`)

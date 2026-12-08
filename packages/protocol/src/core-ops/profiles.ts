@@ -2,7 +2,9 @@
  * Declarative Core Operation specifications for the `profiles` domain.
  * Drives HTTP (`/api/profiles*`), `core:profiles.*` actions, and static `helmx profiles *` CLI commands.
  */
+import { CORE_HTTP_ROUTES } from '../core-rpc-routes.js'
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
+import { s } from '../schema-builder.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_EMPTY_INPUT_SCHEMA,
@@ -23,9 +25,7 @@ export const PROFILE_CORE_OPERATIONS = [
     inputSchema: CORE_EMPTY_INPUT_SCHEMA,
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/profiles',
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['profiles.list'],
       methodNotAllowed: true,
     },
     cli: {
@@ -41,19 +41,11 @@ export const PROFILE_CORE_OPERATIONS = [
     domain: 'profiles',
     id: 'get',
     description: 'Get a Profile by ID including its full SYSTEM.md text',
-    inputSchema: {
-      type: 'object',
-      properties: { id: CORE_ID_SCHEMA },
-      required: ['id'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({ id: CORE_ID_SCHEMA }),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/profiles/:id',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['profiles.get'],
       pathValidators: { id: 'id' },
-      bodyMode: 'none',
       methodNotAllowed: true,
     },
     cli: {
@@ -73,10 +65,8 @@ export const PROFILE_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.profileCreate),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/profiles',
+      ...CORE_HTTP_ROUTES['profiles.create'],
       status: 201,
-      bodyMode: 'required',
       methodNotAllowed: true,
     },
     cli: {
@@ -103,11 +93,8 @@ export const PROFILE_CORE_OPERATIONS = [
     ),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'PUT',
-      path: '/api/profiles/:id',
-      pathParams: { id: 'profileId' },
+      ...CORE_HTTP_ROUTES['profiles.update'],
       pathValidators: { id: 'id' },
-      bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.profileUpdate),
       methodNotAllowed: true,
     },
@@ -128,19 +115,11 @@ export const PROFILE_CORE_OPERATIONS = [
     domain: 'profiles',
     id: 'delete',
     description: 'Delete an unused, non-managed Profile by ID',
-    inputSchema: {
-      type: 'object',
-      properties: { id: CORE_ID_SCHEMA },
-      required: ['id'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({ id: CORE_ID_SCHEMA }),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: {
-      method: 'DELETE',
-      path: '/api/profiles/:id',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['profiles.delete'],
       pathValidators: { id: 'id' },
-      bodyMode: 'none',
       methodNotAllowed: true,
     },
     cli: {

@@ -1,4 +1,5 @@
 import type { JsonSchema } from './plugin-dto.js'
+import { s, SCHEMA_PRIMITIVES, type Infer, type Schema } from './schema-builder.js'
 import { isPlainObject } from './utils.js'
 
 /** Hard UTF-8 JSON byte cap for persisted tool `presentationMeta` (`pi.tool-result.model[0].details`). */
@@ -8,88 +9,67 @@ export const TOOL_PRESENTATION_META_MAX_DEPTH = 12
 /** Hard total visited JSON node cap for persisted tool `presentationMeta` (root + every value/element). */
 export const TOOL_PRESENTATION_META_MAX_NODES = 2_000
 
-/** Actual execution result of the built-in edit tool; presentation only consumes diffs corresponding to the written file. */
-export type ToolDiffRow =
-  | { kind: 'context'; oldLine: number; newLine: number; text: string }
-  | { kind: 'remove'; oldLine: number; text: string }
-  | { kind: 'add'; newLine: number; text: string }
-
-export interface ToolEditDiff {
-  rows: ToolDiffRow[]
-  addedLines: number
-  removedLines: number
-  firstChangedLine: number
-  /** Row or text budget caused part of the diff to be omitted; the counters still cover the whole replacement. */
-  truncated: boolean
-}
-
-export interface EditToolResult {
-  path: string
-  nodeId: string
-  replaced: true
-  diff: ToolEditDiff
-  artifactId?: string
-}
-
 export const TOOL_DIFF_MAX_ROWS = 160
 export const TOOL_DIFF_MAX_TEXT_CHARS = 32_768
 export const TOOL_DIFF_MAX_ROW_CHARS = 4_096
 
-const lineNumber = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER } as const
-const text = { type: 'string', maxLength: TOOL_DIFF_MAX_ROW_CHARS } as const
+const lineNumber = SCHEMA_PRIMITIVES.safePositiveInt
+const diffRowText = s.string({ maxLength: TOOL_DIFF_MAX_ROW_CHARS })
+const nonEmpty = SCHEMA_PRIMITIVES.nonEmptyString
+const nonNegativeInt = SCHEMA_PRIMITIVES.safeNonNegativeInt
+
+const contextDiffRowSchema = s.object({
+  kind: s.literal('context'),
+  oldLine: lineNumber,
+  newLine: lineNumber,
+  text: diffRowText,
+})
+
+const removeDiffRowSchema = s.object({
+  kind: s.literal('remove'),
+  oldLine: lineNumber,
+  text: diffRowText,
+})
+
+const addDiffRowSchema = s.object({
+  kind: s.literal('add'),
+  newLine: lineNumber,
+  text: diffRowText,
+})
+
+/** Actual execution result of the built-in edit tool; presentation only consumes diffs corresponding to the written file. */
+export type ToolDiffRow =
+  | Infer<typeof contextDiffRowSchema>
+  | Infer<typeof removeDiffRowSchema>
+  | Infer<typeof addDiffRowSchema>
+
+const toolDiffRowSchema = {
+  oneOf: [contextDiffRowSchema, removeDiffRowSchema, addDiffRowSchema],
+} as unknown as Schema<ToolDiffRow>
+
+const toolEditDiffSchema = s.object({
+  rows: s.array(toolDiffRowSchema, { maxItems: TOOL_DIFF_MAX_ROWS }),
+  addedLines: nonNegativeInt,
+  removedLines: nonNegativeInt,
+  firstChangedLine: lineNumber,
+  truncated: s.boolean(),
+})
+
+export type ToolEditDiff = Infer<typeof toolEditDiffSchema>
 
 /**
  * SDK output and the Web presentation entry share the same schema, rejecting forged line numbers and invalid data.
- * Typed with a structural schema shape (never TypeBox) so `@helmx/protocol/browser` validates directly against it.
+ * Built with pure-TS `s.*` (never TypeBox) so `@helmx/protocol/browser` validates directly against it.
  */
-export const EDIT_TOOL_RESULT_SCHEMA = {
-  type: 'object',
-  properties: {
-    path: { type: 'string', minLength: 1 },
-    nodeId: { type: 'string', minLength: 1 },
-    replaced: { const: true },
-    diff: {
-      type: 'object',
-      properties: {
-        rows: {
-          type: 'array',
-          maxItems: TOOL_DIFF_MAX_ROWS,
-          items: {
-            oneOf: [
-              {
-                type: 'object',
-                properties: { kind: { const: 'context' }, oldLine: lineNumber, newLine: lineNumber, text },
-                required: ['kind', 'oldLine', 'newLine', 'text'],
-                additionalProperties: false,
-              },
-              {
-                type: 'object',
-                properties: { kind: { const: 'remove' }, oldLine: lineNumber, text },
-                required: ['kind', 'oldLine', 'text'],
-                additionalProperties: false,
-              },
-              {
-                type: 'object',
-                properties: { kind: { const: 'add' }, newLine: lineNumber, text },
-                required: ['kind', 'newLine', 'text'],
-                additionalProperties: false,
-              },
-            ],
-          },
-        },
-        addedLines: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
-        removedLines: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
-        firstChangedLine: lineNumber,
-        truncated: { type: 'boolean' },
-      },
-      required: ['rows', 'addedLines', 'removedLines', 'firstChangedLine', 'truncated'],
-      additionalProperties: false,
-    },
-    artifactId: { type: 'string', minLength: 1 },
-  },
-  required: ['path', 'nodeId', 'replaced', 'diff'],
-  additionalProperties: false,
-} as const
+export const EDIT_TOOL_RESULT_SCHEMA = s.object({
+  path: nonEmpty,
+  nodeId: nonEmpty,
+  replaced: s.literal(true),
+  diff: toolEditDiffSchema,
+  artifactId: s.optional(nonEmpty),
+})
+
+export type EditToolResult = Infer<typeof EDIT_TOOL_RESULT_SCHEMA>
 
 export type EditToolResultValidation =
   | { ok: true; value: EditToolResult }
@@ -190,141 +170,96 @@ function validateMiniSchemaNode(schema: MiniSchemaNode, value: unknown, path: st
  * for browser consumers (`@helmx/protocol/browser`) without pulling TypeBox into eager web bundles.
  */
 export function validateEditToolResult(value: unknown): EditToolResultValidation {
-  const error = validateMiniSchemaNode(EDIT_TOOL_RESULT_SCHEMA, value, '(root)')
+  const error = validateMiniSchemaNode(EDIT_TOOL_RESULT_SCHEMA as unknown as MiniSchemaNode, value, '(root)')
   if (error !== null) return { ok: false, error }
   return { ok: true, value: value as EditToolResult }
 }
 
-const nonNegativeInt = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }
-
 /** Truncation telemetry schema emitted by paginated `read` when file output hits line or byte bounds. */
-export const READ_TOOL_TRUNCATION_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    truncated: { type: 'boolean' },
-    truncatedBy: { type: 'string', enum: ['lines', 'bytes'] },
-    totalLines: nonNegativeInt,
-    totalBytes: nonNegativeInt,
-    outputLines: nonNegativeInt,
-    outputBytes: nonNegativeInt,
-    lastLinePartial: { type: 'boolean' },
-    firstLineExceedsLimit: { type: 'boolean' },
-    maxLines: nonNegativeInt,
-    maxBytes: nonNegativeInt,
-  },
-  required: ['truncated', 'totalLines', 'totalBytes', 'outputLines', 'outputBytes', 'maxLines', 'maxBytes'],
-  additionalProperties: false,
-}
+export const READ_TOOL_TRUNCATION_SCHEMA = s.object({
+  truncated: s.boolean(),
+  truncatedBy: s.optional(s.enum(['lines', 'bytes'] as const)),
+  totalLines: nonNegativeInt,
+  totalBytes: nonNegativeInt,
+  outputLines: nonNegativeInt,
+  outputBytes: nonNegativeInt,
+  lastLinePartial: s.optional(s.boolean()),
+  firstLineExceedsLimit: s.optional(s.boolean()),
+  maxLines: nonNegativeInt,
+  maxBytes: nonNegativeInt,
+})
 
 /** Presentation metadata schema for built-in `read` tool (omits full file content already in model output). */
-export const READ_TOOL_META_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    path: { type: 'string', minLength: 1 },
-    nodeId: { type: 'string', minLength: 1 },
-    mimeType: { type: 'string', minLength: 1 },
-    imageUnsupportedByModel: { type: 'string', minLength: 1 },
-    truncation: READ_TOOL_TRUNCATION_SCHEMA,
-  },
-  required: ['path', 'nodeId'],
-  additionalProperties: false,
-}
+export const READ_TOOL_META_SCHEMA = s.object({
+  path: nonEmpty,
+  nodeId: nonEmpty,
+  mimeType: s.optional(nonEmpty),
+  imageUnsupportedByModel: s.optional(nonEmpty),
+  truncation: s.optional(READ_TOOL_TRUNCATION_SCHEMA),
+})
 
 /** Presentation metadata schema for built-in `write` tool. */
-export const WRITE_TOOL_META_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    path: { type: 'string', minLength: 1 },
-    nodeId: { type: 'string', minLength: 1 },
-    bytesWritten: nonNegativeInt,
-    artifactId: { type: 'string', minLength: 1 },
-  },
-  required: ['path', 'nodeId', 'bytesWritten'],
-  additionalProperties: false,
-}
+export const WRITE_TOOL_META_SCHEMA = s.object({
+  path: nonEmpty,
+  nodeId: nonEmpty,
+  bytesWritten: nonNegativeInt,
+  artifactId: s.optional(nonEmpty),
+})
 
 /** Presentation metadata schema for built-in `bash` tool (omits stdout/stderr already in model output). */
-export const BASH_TOOL_META_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    ok: { type: 'boolean' },
-    exitCode: { type: ['integer', 'null'] },
-    timedOut: { type: 'boolean' },
-    nodeId: { type: 'string', minLength: 1 },
-    cwd: { type: 'string', minLength: 1 },
-  },
-  required: ['ok', 'exitCode', 'timedOut'],
-  additionalProperties: false,
-}
+export const BASH_TOOL_META_SCHEMA = s.object({
+  ok: s.boolean(),
+  exitCode: s.nullable(s.integer()),
+  timedOut: s.boolean(),
+  nodeId: s.optional(nonEmpty),
+  cwd: s.optional(nonEmpty),
+})
 
 /** Presentation metadata schema for built-in `register_artifact` tool. */
-export const ARTIFACT_REGISTER_META_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    artifactId: { type: 'string', minLength: 1 },
-    path: { type: 'string', minLength: 1 },
-    nodeId: { type: 'string', minLength: 1 },
-    name: { type: 'string', minLength: 1 },
-    size: nonNegativeInt,
-    mimeType: { type: 'string', minLength: 1 },
-  },
-  required: ['artifactId', 'path', 'nodeId', 'name', 'size', 'mimeType'],
-  additionalProperties: false,
-}
+export const ARTIFACT_REGISTER_META_SCHEMA = s.object({
+  artifactId: nonEmpty,
+  path: nonEmpty,
+  nodeId: nonEmpty,
+  name: nonEmpty,
+  size: nonNegativeInt,
+  mimeType: nonEmpty,
+})
+
+const artifactReadSliceSchema = s.object({
+  id: nonEmpty,
+  offset: nonNegativeInt,
+  nextOffset: s.optional(nonNegativeInt),
+  bytes: nonNegativeInt,
+})
+
+const artifactReadSearchSchema = s.object({
+  id: nonEmpty,
+  query: nonEmpty,
+  matchCount: nonNegativeInt,
+  truncatedMatches: s.optional(s.boolean()),
+})
 
 /** Presentation metadata schema for built-in `read_artifact` tool (pagination slice or bounded literal search summary). */
-export const ARTIFACT_READ_META_SCHEMA: JsonSchema = {
-  oneOf: [
-    {
-      type: 'object',
-      properties: {
-        id: { type: 'string', minLength: 1 },
-        offset: nonNegativeInt,
-        nextOffset: nonNegativeInt,
-        bytes: nonNegativeInt,
-      },
-      required: ['id', 'offset', 'bytes'],
-      additionalProperties: false,
-    },
-    {
-      type: 'object',
-      properties: {
-        id: { type: 'string', minLength: 1 },
-        query: { type: 'string', minLength: 1 },
-        matchCount: nonNegativeInt,
-        truncatedMatches: { type: 'boolean' },
-      },
-      required: ['id', 'query', 'matchCount'],
-      additionalProperties: false,
-    },
-  ],
-}
+export const ARTIFACT_READ_META_SCHEMA = {
+  oneOf: [artifactReadSliceSchema, artifactReadSearchSchema],
+} as unknown as Schema<Infer<typeof artifactReadSliceSchema> | Infer<typeof artifactReadSearchSchema>>
 
 /** Presentation metadata schema for built-in `ask_user` tool (summary of posed questions and human answers). */
-export const ASK_USER_TOOL_META_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    title: { type: 'string', minLength: 1, maxLength: 120 },
-    questionCount: { type: 'integer', minimum: 1, maximum: 4 },
-    outcome: { type: 'string', enum: ['answered', 'cancelled', 'superseded', 'error'] },
-    items: {
-      type: 'array',
-      maxItems: 4,
-      items: {
-        type: 'object',
-        properties: {
-          id: { type: 'string', minLength: 1, maxLength: 40 },
-          question: { type: 'string', minLength: 1, maxLength: 300 },
-          answer: { type: 'string', maxLength: 1000 },
-        },
-        required: ['id', 'question', 'answer'],
-        additionalProperties: false,
-      },
-    },
-  },
-  required: ['title', 'questionCount', 'outcome'],
-  additionalProperties: false,
-}
+export const ASK_USER_TOOL_META_SCHEMA = s.object({
+  title: s.string({ minLength: 1, maxLength: 120 }),
+  questionCount: s.integer({ minimum: 1, maximum: 4 }),
+  outcome: s.enum(['answered', 'cancelled', 'superseded', 'error'] as const),
+  items: s.optional(
+    s.array(
+      s.object({
+        id: s.string({ minLength: 1, maxLength: 40 }),
+        question: s.string({ minLength: 1, maxLength: 300 }),
+        answer: s.string({ maxLength: 1000 }),
+      }),
+      { maxItems: 4 },
+    ),
+  ),
+})
 
 /**
  * Single source of truth of foundational kernel tool names installed under `helmx-core`
