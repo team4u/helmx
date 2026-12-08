@@ -17,12 +17,19 @@ import {
 } from './contracts.js'
 import { resolveBoardTargets, resolveDefaultWake, type BoardCallerIdentity } from './board-router.js'
 import { inspectManagedWorktree, isIgnorableWorktreeError, toWorktreeHandoffSnapshot } from './worktree-bridge.js'
+import type {
+  BoardPostInput,
+  BoardReadInput,
+  BoardStatusInput,
+  CompleterInput,
+  CompleterOutput,
+} from './action-schemas.js'
 
 export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmCoordinator) {
   const { groups } = coordinator
 
   const boardPost = async (
-    input: { groupId?: string; to: string[]; kind: BoardPostKind; body: string; wake?: boolean; refs?: number[] },
+    input: Omit<BoardPostInput, 'kind'> & { kind: BoardPostKind },
     conversationId: number | undefined,
     signal?: AbortSignal,
     idempotencyKey?: string,
@@ -154,7 +161,7 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
   }
 
   const boardRead = async (
-    input: { groupId?: string; sinceSeq?: number; seqs?: number[]; limit?: number },
+    input: BoardReadInput,
     conversationId: number | undefined,
   ): Promise<{ groupId: string; headSeq: number; posts: BoardPost[] }> => {
     const group = resolveReadableGroup(input.groupId, conversationId)
@@ -185,16 +192,16 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     return { groupId: group.id, headSeq: group.headSeq, posts: allPosts.slice(-limit) }
   }
 
-  const boardStatus = async (input: { groupId?: string }, conversationId: number | undefined): Promise<BoardViewDoc> => {
+  const boardStatus = async (input: BoardStatusInput, conversationId: number | undefined): Promise<BoardViewDoc> => {
     const group = resolveReadableGroup(input.groupId, conversationId)
     const posts = await groups.ensurePostsLoaded(group.id)
     return groups.buildBoardView(group.id, posts)
   }
 
   const completeBoardMembers = (
-    input: { query?: string; conversationId?: number },
+    input: CompleterInput,
     contextConversationId: number | undefined,
-  ): { items: Array<{ id: string; label: string; insertText: string; hint?: string; icon?: string }> } => {
+  ): CompleterOutput => {
     const targetConvId = input.conversationId ?? contextConversationId
     const participant = targetConvId !== undefined ? groups.findGroupByParticipant(targetConvId) : undefined
     if (participant === undefined) return { items: [] }

@@ -7,7 +7,13 @@
  * - Read-only and idempotent (`idempotent: true`, `exposeToPrompt: false`).
  * - Never runs full-repo `git diff` (delegates to shared `git-diff-probe.ts`).
  */
-import { HelmxError, type HelmxPluginContext, type PluginActionContext } from '@helmx/protocol'
+import {
+  HelmxError,
+  s,
+  type HelmxPluginContext,
+  type Infer,
+  type PluginActionContext,
+} from '@helmx/protocol'
 import {
   TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID,
   type GitDiffFileResult,
@@ -29,29 +35,90 @@ import {
   type GitDiffNodePorts,
 } from '../git-diff/git-diff-probe.js'
 
-const VALID_WORKSPACE_SCOPES = new Set<WorkspaceDiffScope>(['working', 'unpushed', 'commit', 'since'])
+const WORKSPACE_DIFF_SCOPES = ['working', 'unpushed', 'commit', 'since'] as const
 
-function normalizeWorkspaceScope(raw: unknown): WorkspaceDiffScope {
-  if (raw === undefined) return 'working'
-  if (typeof raw !== 'string' || !VALID_WORKSPACE_SCOPES.has(raw as WorkspaceDiffScope)) {
-    throw new HelmxError(
-      'validation_error',
-      `scope must be one of working | unpushed | commit | since (received ${String(raw)})`,
-      400,
-    )
-  }
-  return raw as WorkspaceDiffScope
-}
+const CONVERSATION_ID_PROP = s.optional(
+  s.integer({
+    minimum: 1,
+    description:
+      'Conversation ID whose (nodeId, cwd) workspace will be inspected (defaults to current conversation context)',
+  }),
+)
+
+const TERMINAL_ID_PROP = s.optional(
+  s.string({
+    minLength: 1,
+    description: 'Registered persistent terminal ID whose (nodeId, cwd) workspace will be inspected',
+  }),
+)
+
+const INSPECT_WORKSPACE_INPUT_SCHEMA = s.object({
+  conversationId: CONVERSATION_ID_PROP,
+  terminalId: TERMINAL_ID_PROP,
+  scope: s.optional(
+    s.enum(WORKSPACE_DIFF_SCOPES, {
+      description:
+        'Diff scope: working (uncommitted vs HEAD), unpushed (@{upstream}..HEAD), commit (single commit), or since (baseCommit vs working tree)',
+    }),
+  ),
+  commit: s.optional(s.string({ description: '7-64 char commit SHA to inspect when scope is commit' })),
+  baseCommit: s.optional(s.string({ description: '7-64 char baseline commit SHA required when scope is since' })),
+})
+
+const INSPECT_WORKSPACE_OUTPUT_SCHEMA = s.object({
+  isGitRepo: s.boolean(),
+  nodeId: s.string(),
+  cwd: s.string(),
+  nonGitReason: s.optional(s.enum(['not_a_git_repo', 'bare_repository'] as const)),
+  repoRoot: s.optional(s.string()),
+  currentBranch: s.optional(s.string()),
+  currentHead: s.optional(s.string()),
+  upstream: s.optional(s.string()),
+  commitsAheadOfUpstream: s.optional(s.number()),
+  commitsBehindUpstream: s.optional(s.number()),
+  scope: s.optional(s.enum(WORKSPACE_DIFF_SCOPES)),
+  diffBase: s.optional(s.enum(['HEAD', 'upstream', 'commit', 'baseCommit'] as const)),
+  selectedCommit: s.optional(s.string()),
+  baseCommit: s.optional(s.string()),
+  commits: s.optional(s.array(GIT_DIFF_COMMIT_ENTRY_SCHEMA)),
+  commitsTruncated: s.optional(s.boolean()),
+  summary: s.optional(GIT_DIFF_SUMMARY_SCHEMA),
+  files: s.optional(s.array(GIT_DIFF_FILE_ENTRY_SCHEMA)),
+  filesTruncated: s.optional(s.boolean()),
+})
+
+const INSPECT_WORKSPACE_FILE_INPUT_SCHEMA = s.object({
+  conversationId: CONVERSATION_ID_PROP,
+  terminalId: TERMINAL_ID_PROP,
+  filePath: s.string({
+    minLength: 1,
+    description: 'Repo-relative POSIX path of the changed or untracked file to inspect',
+  }),
+  oldPath: s.optional(s.string({ description: 'Optional original repo-relative path for renamed or copied files' })),
+  scope: s.optional(s.enum(WORKSPACE_DIFF_SCOPES, { description: 'Diff scope matching the summary query' })),
+  commit: s.optional(s.string({ description: '7-64 char commit SHA when scope is commit' })),
+  baseCommit: s.optional(s.string({ description: '7-64 char baseline commit SHA required when scope is since' })),
+  contextLines: s.optional(
+    s.integer({
+      minimum: 0,
+      maximum: 20,
+      description: 'Unified diff context lines (0-20; defaults to 3)',
+    }),
+  ),
+})
+
+type InspectWorkspaceInput = Infer<typeof INSPECT_WORKSPACE_INPUT_SCHEMA>
+type InspectWorkspaceFileInput = Infer<typeof INSPECT_WORKSPACE_FILE_INPUT_SCHEMA>
 
 /** Parse the shared `scope` / `commit` / `baseCommit` request params (`since` requires `baseCommit`). */
-function parseWorkspaceScopeParams(input: Record<string, unknown>): {
+function parseWorkspaceScopeParams(input: Pick<InspectWorkspaceInput, 'scope' | 'commit' | 'baseCommit'>): {
   scope: WorkspaceDiffScope
   commit: string | undefined
   baseCommit: string | undefined
 } {
-  const scope = normalizeWorkspaceScope(input['scope'])
-  const commit = input['commit'] !== undefined ? validateGitCommitSha(input['commit'], 'commit') : undefined
-  const baseCommit = input['baseCommit'] !== undefined ? validateGitCommitSha(input['baseCommit'], 'baseCommit') : undefined
+  const scope: WorkspaceDiffScope = input.scope ?? 'working'
+  const commit = input.commit !== undefined ? validateGitCommitSha(input.commit, 'commit') : undefined
+  const baseCommit = input.baseCommit !== undefined ? validateGitCommitSha(input.baseCommit, 'baseCommit') : undefined
   if (scope === 'since' && baseCommit === undefined) {
     throw new HelmxError('validation_error', 'baseCommit is required when scope is "since"', 400)
   }
@@ -77,10 +144,10 @@ function buildDiffPorts(ctx: HelmxPluginContext): GitDiffNodePorts {
 
 function resolveWorkspaceCoords(
   ctx: HelmxPluginContext,
-  input: Record<string, unknown>,
+  input: Pick<InspectWorkspaceInput, 'conversationId' | 'terminalId'>,
   context: PluginActionContext,
 ): { conversationId?: number; terminalId?: string; nodeId: string; cwd: string } {
-  const rawTerminalId = typeof input['terminalId'] === 'string' ? input['terminalId'].trim() : ''
+  const rawTerminalId = input.terminalId?.trim() ?? ''
   if (rawTerminalId !== '') {
     for (const provider of ctx.consume<TerminalWorkspaceResolverCapability>(
       TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID,
@@ -102,7 +169,7 @@ function resolveWorkspaceCoords(
     )
   }
 
-  const rawConvId = input['conversationId'] !== undefined ? Number(input['conversationId']) : context.conversationId
+  const rawConvId = input.conversationId ?? context.conversationId
   if (rawConvId === undefined || !Number.isSafeInteger(rawConvId) || rawConvId <= 0) {
     throw new HelmxError(
       'validation_error',
@@ -127,67 +194,14 @@ function resolveWorkspaceCoords(
 export function registerChangesActions(ctx: HelmxPluginContext): void {
   const ports = buildDiffPorts(ctx)
 
-  ctx.action<Record<string, unknown>, WorkspaceInspectResult>({
+  ctx.action<InspectWorkspaceInput, WorkspaceInspectResult>({
     id: 'inspect_workspace',
     description:
       'Read-only structured Git change summary for a conversation workspace (uncommitted working tree, unpushed commits, commit history, or diff since a selected commit)',
     exposeToPrompt: false,
     idempotent: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        conversationId: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Conversation ID whose (nodeId, cwd) workspace will be inspected (defaults to current conversation context)',
-        },
-        terminalId: {
-          type: 'string',
-          minLength: 1,
-          description: 'Registered persistent terminal ID whose (nodeId, cwd) workspace will be inspected',
-        },
-        scope: {
-          type: 'string',
-          enum: ['working', 'unpushed', 'commit', 'since'],
-          description: 'Diff scope: working (uncommitted vs HEAD), unpushed (@{upstream}..HEAD), commit (single commit), or since (baseCommit vs working tree)',
-        },
-        commit: {
-          type: 'string',
-          description: '7-64 char commit SHA to inspect when scope is commit',
-        },
-        baseCommit: {
-          type: 'string',
-          description: '7-64 char baseline commit SHA required when scope is since',
-        },
-      },
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: {
-        isGitRepo: { type: 'boolean' },
-        nodeId: { type: 'string' },
-        cwd: { type: 'string' },
-        nonGitReason: { type: 'string', enum: ['not_a_git_repo', 'bare_repository'] },
-        repoRoot: { type: 'string' },
-        currentBranch: { type: 'string' },
-        currentHead: { type: 'string' },
-        upstream: { type: 'string' },
-        commitsAheadOfUpstream: { type: 'number' },
-        commitsBehindUpstream: { type: 'number' },
-        scope: { type: 'string', enum: ['working', 'unpushed', 'commit', 'since'] },
-        diffBase: { type: 'string', enum: ['HEAD', 'upstream', 'commit', 'baseCommit'] },
-        selectedCommit: { type: 'string' },
-        baseCommit: { type: 'string' },
-        commits: { type: 'array', items: GIT_DIFF_COMMIT_ENTRY_SCHEMA },
-        commitsTruncated: { type: 'boolean' },
-        summary: GIT_DIFF_SUMMARY_SCHEMA,
-        files: { type: 'array', items: GIT_DIFF_FILE_ENTRY_SCHEMA },
-        filesTruncated: { type: 'boolean' },
-      },
-      required: ['isGitRepo', 'nodeId', 'cwd'],
-      additionalProperties: false,
-    },
+    inputSchema: INSPECT_WORKSPACE_INPUT_SCHEMA,
+    outputSchema: INSPECT_WORKSPACE_OUTPUT_SCHEMA,
     cli: {
       command: ['changes', 'inspect'],
       description: 'Read-only Git change summary for a conversation workspace',
@@ -239,57 +253,13 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
     },
   })
 
-  ctx.action<Record<string, unknown>, GitDiffFileResult>({
+  ctx.action<InspectWorkspaceFileInput, GitDiffFileResult>({
     id: 'inspect_workspace_file',
     description:
       'Read-only single-file Git diff or bounded untracked file preview for a conversation workspace',
     exposeToPrompt: false,
     idempotent: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        conversationId: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Conversation ID whose (nodeId, cwd) workspace will be inspected (defaults to current conversation context)',
-        },
-        terminalId: {
-          type: 'string',
-          minLength: 1,
-          description: 'Registered persistent terminal ID whose (nodeId, cwd) workspace will be inspected',
-        },
-        filePath: {
-          type: 'string',
-          minLength: 1,
-          description: 'Repo-relative POSIX path of the changed or untracked file to inspect',
-        },
-        oldPath: {
-          type: 'string',
-          description: 'Optional original repo-relative path for renamed or copied files',
-        },
-        scope: {
-          type: 'string',
-          enum: ['working', 'unpushed', 'commit', 'since'],
-          description: 'Diff scope matching the summary query',
-        },
-        commit: {
-          type: 'string',
-          description: '7-64 char commit SHA when scope is commit',
-        },
-        baseCommit: {
-          type: 'string',
-          description: '7-64 char baseline commit SHA required when scope is since',
-        },
-        contextLines: {
-          type: 'integer',
-          minimum: 0,
-          maximum: 20,
-          description: 'Unified diff context lines (0-20; defaults to 3)',
-        },
-      },
-      required: ['filePath'],
-      additionalProperties: false,
-    },
+    inputSchema: INSPECT_WORKSPACE_FILE_INPUT_SCHEMA,
     outputSchema: GIT_DIFF_FILE_RESULT_SCHEMA,
     cli: {
       command: ['changes', 'file'],
@@ -313,12 +283,12 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
         mode: 'workspace',
         nodeId,
         repoRoot: repoProbe.repoRoot,
-        filePath: String(input['filePath'] ?? ''),
-        ...(input['oldPath'] !== undefined ? { oldPath: String(input['oldPath']) } : {}),
+        filePath: input.filePath,
+        ...(input.oldPath !== undefined ? { oldPath: input.oldPath } : {}),
         scope,
         ...(commit !== undefined ? { commit } : {}),
         ...(baseCommit !== undefined ? { baseCommit } : {}),
-        ...(input['contextLines'] !== undefined ? { contextLines: Number(input['contextLines']) } : {}),
+        ...(input.contextLines !== undefined ? { contextLines: input.contextLines } : {}),
         signal: context.signal,
       })
     },

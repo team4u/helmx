@@ -16,19 +16,17 @@ import { computeStallWatermark } from './board-stall.js'
 import {
   WORKTREE_PLUGIN_ID, checkMemberWorktree, cleanupManagedWorktree, releaseWorktreeHold, settleMemberWorktree,
 } from './worktree-bridge.js'
+import type {
+  AbortWorkerResult,
+  ArchiveWorkerInput,
+  DispatchInput,
+  InspectWorkerResult,
+  SwitchModelInput,
+  SwitchModelResult,
+  WorkerIdInput,
+} from './action-schemas.js'
 
-export interface DispatchInput {
-  prompt: string; groupId?: string; name: string; profileId?: string; access?: WorkerAccess
-  isolation?: WorkerIsolation; forkFrom?: string; forkEntryId?: number; model?: string
-  effort?: string; title?: string; nodeId?: string; cwd?: string
-}
-
-export interface InspectWorkerResult {
-  conversationId: number; groupId: string; name: string; worktreeId?: string; title: string
-  profileId: string; status: string; doing: string | null; completionSeq: number
-  artifacts: Array<{ id: string; name: string; size: number }>
-  recentEntries: Array<{ id: string; kind: string; text: string }>
-}
+export type { DispatchInput, InspectWorkerResult }
 
 function optNonEmptyStr(value: unknown, field: string): string | undefined {
   if (value === undefined) return undefined
@@ -346,10 +344,10 @@ export function createWorkerHandlers(
   }
 
   const abortWorker = async (
-    input: { groupId?: string; name?: string; workerConversationId?: number },
+    input: WorkerIdInput,
     conversationId: number | undefined,
     signal?: AbortSignal,
-  ): Promise<{ aborted: boolean; settled: boolean; workerConversationId: number; name: string; pausedWakeupCount?: number }> => {
+  ): Promise<AbortWorkerResult> => {
     const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId)
     assertCoordinatorAuthority(conversationId, group)
     const attempt = await abortWorkerTurnWithCasRetry(
@@ -403,26 +401,11 @@ export function createWorkerHandlers(
   }
 
   const switchWorkerModel = async (
-    input: {
-      groupId?: string
-      name?: string
-      workerConversationId?: number
-      model: string
-      effort?: string
-      restart?: boolean
-      prompt?: string
-    },
+    input: SwitchModelInput,
     conversationId: number | undefined,
     idempotencyKey?: string,
     signal?: AbortSignal,
-  ): Promise<{
-    workerConversationId: number
-    model: string
-    effort?: string
-    name: string
-    appliedMode: 'live' | 'restarted' | 'idle'
-    postSeq?: number
-  }> => {
+  ): Promise<SwitchModelResult> => {
     if (typeof input.model !== 'string' || !input.model.trim()) {
       throw new HelmxError('validation_error', 'model 必须是非空字符串（格式 provider/model 或 tier/<id>）', 400, {})
     }
@@ -549,7 +532,7 @@ export function createWorkerHandlers(
   }
 
   const inspectWorker = async (
-    input: { workerConversationId?: number; groupId?: string; name?: string },
+    input: WorkerIdInput,
     conversationId: number | undefined,
   ): Promise<InspectWorkerResult> => {
     const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId)
@@ -575,14 +558,7 @@ export function createWorkerHandlers(
   }
 
   const archiveWorker = async (
-    input: {
-      workerConversationId?: number
-      groupId?: string
-      name?: string
-      keepWorktree?: boolean
-      force?: boolean
-      allowUnverifiedUsage?: boolean
-    },
+    input: ArchiveWorkerInput,
     conversationId: number | undefined,
     signal?: AbortSignal,
   ): Promise<{

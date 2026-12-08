@@ -18,7 +18,9 @@ import {
   CONTEXT_RECEIPT_PLUGIN_ID,
   asAssistantEntryFact,
   asConversationTurnContextEvent,
+  type ContextReceiptGetInput,
   type ContextReceiptGetResult,
+  type ContextReceiptHistoryInput,
   type ContextReceiptHistoryResult,
   type ContextReceiptSessionDoc,
 } from './context-receipt/contracts.js'
@@ -135,7 +137,7 @@ export function createContextReceiptPlugin(options: ContextReceiptPluginOptions 
         },
       })
 
-      ctx.action<{ conversationId?: number }, ContextReceiptGetResult>({
+      ctx.action<ContextReceiptGetInput, ContextReceiptGetResult>({
         id: 'get',
         description: 'Read the latest context receipt for a conversation (--conversation-id or --current)',
         visibility: 'public',
@@ -150,7 +152,7 @@ export function createContextReceiptPlugin(options: ContextReceiptPluginOptions 
         },
       })
 
-      ctx.action<{ conversationId?: number; limit?: number }, ContextReceiptHistoryResult>({
+      ctx.action<ContextReceiptHistoryInput, ContextReceiptHistoryResult>({
         id: 'history',
         description: 'List recent context receipts (up to 10) for a conversation (--conversation-id or --current)',
         visibility: 'public',
@@ -160,13 +162,7 @@ export function createContextReceiptPlugin(options: ContextReceiptPluginOptions 
         outputSchema: CONTEXT_RECEIPT_HISTORY_OUTPUT_SCHEMA,
         handler(input, context) {
           const targetId = resolveTargetConversationId(input.conversationId, context)
-          if (
-            input.limit !== undefined &&
-            (typeof input.limit !== 'number' ||
-              !Number.isSafeInteger(input.limit) ||
-              input.limit < 1 ||
-              input.limit > maxHistory)
-          ) {
+          if (input.limit !== undefined && input.limit > maxHistory) {
             throw new HelmxError(
               'validation_error',
               `limit must be an integer between 1 and ${maxHistory}`,

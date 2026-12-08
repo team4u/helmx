@@ -12,7 +12,10 @@ import {
   TITLE_ACTION_GENERATE,
   TITLE_COMMAND_ID,
   TITLE_COMMAND_SLASH,
+  TITLE_GENERATE_INPUT_SCHEMA,
+  TITLE_GENERATE_OUTPUT_SCHEMA,
   TITLE_PLUGIN_ID,
+  type TitleGenerateInput,
   type TitleGenerateResult,
   type TitlePluginConfig,
   type TitlePluginOptions,
@@ -309,33 +312,13 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
         autoTasks.set(conversationId, entry)
       })
 
-      ctx.action<{ conversationId?: number }, TitleGenerateResult>({
+      ctx.action<TitleGenerateInput, TitleGenerateResult>({
         id: TITLE_ACTION_GENERATE,
         description:
           'Generate and apply a concise title for a conversation from its current content (--conversation-id or --current)',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          properties: {
-            conversationId: {
-              type: 'integer',
-              minimum: 1,
-              description: 'Target conversation ID (defaults to current conversation context)',
-            },
-          },
-          additionalProperties: false,
-        },
-        outputSchema: {
-          type: 'object',
-          required: ['conversationId', 'previousTitle', 'title', 'changed'],
-          properties: {
-            conversationId: { type: 'integer', description: 'Updated conversation ID' },
-            previousTitle: { type: 'string', description: 'Title before generation' },
-            title: { type: 'string', description: 'Generated conversation title' },
-            changed: { type: 'boolean', description: 'Whether the title changed' },
-          },
-          additionalProperties: false,
-        },
+        inputSchema: TITLE_GENERATE_INPUT_SCHEMA,
+        outputSchema: TITLE_GENERATE_OUTPUT_SCHEMA,
         handler(input, context) {
           const targetId = resolveTargetConversationId(input.conversationId, context)
           if (stopping) {

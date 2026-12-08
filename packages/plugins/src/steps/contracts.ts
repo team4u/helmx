@@ -4,11 +4,12 @@
 import {
   HelmxError,
   isJsonObject,
+  s,
   type ConversationScope,
   type ConversationSummary,
-  type JsonSchema,
-  type PluginDefinition,
-} from '@helmx/protocol'
+  type Infer,
+} from '@helmx/protocol/browser'
+import type { PluginDefinition } from '@helmx/protocol'
 
 export const STEPS_PLUGIN_ID = 'builtin:steps' as const
 export const STEPS_KV_NAMESPACE = 'steps' as const
@@ -21,16 +22,93 @@ export const STEPS_TITLE_MAX_CHARS = 120 as const
 export const STEP_STATUSES = ['pending', 'in_progress', 'done', 'skipped', 'failed'] as const
 export type StepStatus = (typeof STEP_STATUSES)[number]
 
-export type StepsSettledOutcome = 'completed' | 'failed' | 'aborted'
+const STEPS_SETTLED_OUTCOMES = ['completed', 'failed', 'aborted'] as const
+export type StepsSettledOutcome = (typeof STEPS_SETTLED_OUTCOMES)[number]
 
 export const STEPS_ELIGIBLE_SCOPE = {
   topLevelOnly: true,
 } as const satisfies ConversationScope
 
-export interface StepItem {
-  title: string
-  status: StepStatus
-}
+const VALID_STEP_STATUSES: ReadonlySet<string> = new Set(STEP_STATUSES)
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
+const LEADING_STEP_INDEX_MAX_CHECK = STEPS_MAX_ITEMS
+
+export const STEP_ITEM_SCHEMA = s.object({
+  title: s.string({
+    minLength: 1,
+    maxLength: STEPS_TITLE_MAX_CHARS,
+    description: `Short imperative step title (2-6 words, max ${STEPS_TITLE_MAX_CHARS} single-line characters).`,
+  }),
+  status: s.enum(STEP_STATUSES, {
+    description: 'Current step status.',
+  }),
+})
+
+export const UPDATE_STEPS_INPUT_SCHEMA = s.object({
+  steps: s.array(STEP_ITEM_SCHEMA, {
+    maxItems: STEPS_MAX_ITEMS,
+    description: `Full ordered checklist of steps (at most ${STEPS_MAX_ITEMS}; empty array clears the checklist). Replaces any previous list.`,
+  }),
+})
+
+export const STEPS_PRESENTATION_META_SCHEMA = s.object({
+  version: s.integer({ minimum: 1, description: 'Monotonic checklist revision number.' }),
+  total: s.integer({ minimum: 0, maximum: STEPS_MAX_ITEMS, description: 'Total number of steps.' }),
+  done: s.integer({ minimum: 0, maximum: STEPS_MAX_ITEMS, description: 'Count of completed steps.' }),
+  inProgressCount: s.integer({
+    minimum: 0,
+    maximum: STEPS_MAX_ITEMS,
+    description: 'Count of steps currently in progress.',
+  }),
+  failedCount: s.integer({
+    minimum: 0,
+    maximum: STEPS_MAX_ITEMS,
+    description: 'Count of failed steps.',
+  }),
+  skippedCount: s.integer({
+    minimum: 0,
+    maximum: STEPS_MAX_ITEMS,
+    description: 'Count of skipped steps.',
+  }),
+  allTerminal: s.boolean({
+    description: 'Whether every step is in a terminal state (done, skipped, or failed).',
+  }),
+  cleared: s.boolean({
+    description: 'Whether this update cleared the checklist.',
+  }),
+  inProgressTitle: s.optional(
+    s.string({
+      minLength: 1,
+      maxLength: STEPS_TITLE_MAX_CHARS,
+      description: 'Title of the first active step, if any.',
+    }),
+  ),
+  steps: s.array(STEP_ITEM_SCHEMA, {
+    maxItems: STEPS_MAX_ITEMS,
+    description: 'Snapshot of the ordered checklist items.',
+  }),
+})
+
+export const STEPS_SESSION_VIEW_SCHEMA = s.object({
+  steps: s.array(STEP_ITEM_SCHEMA, {
+    maxItems: STEPS_MAX_ITEMS,
+    description: 'Ordered list of checklist items.',
+  }),
+  version: s.integer({ minimum: 0, description: 'Checklist revision number (0 when empty).' }),
+  updatedAt: s.number({ minimum: 0, description: 'Epoch timestamp in milliseconds of the last update.' }),
+  dismissed: s.boolean({ description: 'Whether the user dismissed the checklist tray for this version.' }),
+  allTerminal: s.boolean({ description: 'Whether every step has reached a terminal state.' }),
+  settledOutcome: s.optional(
+    s.enum(STEPS_SETTLED_OUTCOMES, {
+      description: 'Latest settled turn outcome while incomplete steps remain.',
+    }),
+  ),
+})
+
+export type StepItem = Infer<typeof STEP_ITEM_SCHEMA>
+export type UpdateStepsInput = Infer<typeof UPDATE_STEPS_INPUT_SCHEMA>
+export type StepsToolPresentationMeta = Infer<typeof STEPS_PRESENTATION_META_SCHEMA>
+export type StepsSessionView = Infer<typeof STEPS_SESSION_VIEW_SCHEMA>
 
 export interface StepsConversationRecord {
   steps: StepItem[]
@@ -40,156 +118,11 @@ export interface StepsConversationRecord {
   settledOutcome?: StepsSettledOutcome
 }
 
-export interface StepsSessionView {
-  steps: StepItem[]
-  version: number
-  updatedAt: number
-  dismissed: boolean
-  allTerminal: boolean
-  settledOutcome?: StepsSettledOutcome
-}
-
-export interface StepsToolPresentationMeta {
-  version: number
-  total: number
-  done: number
-  inProgressCount: number
-  failedCount: number
-  skippedCount: number
-  allTerminal: boolean
-  cleared: boolean
-  inProgressTitle?: string
-  steps: StepItem[]
-}
-
-export interface UpdateStepsInput {
-  steps: StepItem[]
-}
-
 export type StepsPluginClientAssets = Pick<PluginDefinition, 'clientRoot' | 'prebuiltClientDir'>
 
 export interface StepsPluginOptions {
   clientAssets?: StepsPluginClientAssets
   now?: () => number
-}
-
-const VALID_STEP_STATUSES: ReadonlySet<string> = new Set(STEP_STATUSES)
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
-const LEADING_STEP_INDEX_MAX_CHECK = STEPS_MAX_ITEMS
-
-export const STEP_ITEM_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    title: {
-      type: 'string',
-      minLength: 1,
-      maxLength: STEPS_TITLE_MAX_CHARS,
-      description: `Short imperative step title (2-6 words, max ${STEPS_TITLE_MAX_CHARS} single-line characters).`,
-    },
-    status: {
-      type: 'string',
-      enum: [...STEP_STATUSES],
-      description: 'Current step status.',
-    },
-  },
-  required: ['title', 'status'],
-  additionalProperties: false,
-}
-
-export const UPDATE_STEPS_INPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    steps: {
-      type: 'array',
-      maxItems: STEPS_MAX_ITEMS,
-      items: STEP_ITEM_SCHEMA,
-      description: `Full ordered checklist of steps (at most ${STEPS_MAX_ITEMS}; empty array clears the checklist). Replaces any previous list.`,
-    },
-  },
-  required: ['steps'],
-  additionalProperties: false,
-}
-
-export const STEPS_PRESENTATION_META_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    version: { type: 'integer', minimum: 1, description: 'Monotonic checklist revision number.' },
-    total: { type: 'integer', minimum: 0, maximum: STEPS_MAX_ITEMS, description: 'Total number of steps.' },
-    done: { type: 'integer', minimum: 0, maximum: STEPS_MAX_ITEMS, description: 'Count of completed steps.' },
-    inProgressCount: {
-      type: 'integer',
-      minimum: 0,
-      maximum: STEPS_MAX_ITEMS,
-      description: 'Count of steps currently in progress.',
-    },
-    failedCount: {
-      type: 'integer',
-      minimum: 0,
-      maximum: STEPS_MAX_ITEMS,
-      description: 'Count of failed steps.',
-    },
-    skippedCount: {
-      type: 'integer',
-      minimum: 0,
-      maximum: STEPS_MAX_ITEMS,
-      description: 'Count of skipped steps.',
-    },
-    allTerminal: {
-      type: 'boolean',
-      description: 'Whether every step is in a terminal state (done, skipped, or failed).',
-    },
-    cleared: {
-      type: 'boolean',
-      description: 'Whether this update cleared the checklist.',
-    },
-    inProgressTitle: {
-      type: 'string',
-      minLength: 1,
-      maxLength: STEPS_TITLE_MAX_CHARS,
-      description: 'Title of the first active step, if any.',
-    },
-    steps: {
-      type: 'array',
-      maxItems: STEPS_MAX_ITEMS,
-      items: STEP_ITEM_SCHEMA,
-      description: 'Snapshot of the ordered checklist items.',
-    },
-  },
-  required: [
-    'version',
-    'total',
-    'done',
-    'inProgressCount',
-    'failedCount',
-    'skippedCount',
-    'allTerminal',
-    'cleared',
-    'steps',
-  ],
-  additionalProperties: false,
-}
-
-export const STEPS_SESSION_VIEW_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    steps: {
-      type: 'array',
-      maxItems: STEPS_MAX_ITEMS,
-      items: STEP_ITEM_SCHEMA,
-      description: 'Ordered list of checklist items.',
-    },
-    version: { type: 'integer', minimum: 0, description: 'Checklist revision number (0 when empty).' },
-    updatedAt: { type: 'number', minimum: 0, description: 'Epoch timestamp in milliseconds of the last update.' },
-    dismissed: { type: 'boolean', description: 'Whether the user dismissed the checklist tray for this version.' },
-    allTerminal: { type: 'boolean', description: 'Whether every step has reached a terminal state.' },
-    settledOutcome: {
-      type: 'string',
-      enum: ['completed', 'failed', 'aborted'],
-      description: 'Latest settled turn outcome while incomplete steps remain.',
-    },
-  },
-  required: ['steps', 'version', 'updatedAt', 'dismissed', 'allTerminal'],
-  additionalProperties: false,
 }
 
 export function isStepsConversationEligible(

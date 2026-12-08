@@ -1,9 +1,10 @@
 /** builtin:context-receipt public contracts, constants, schemas, and event boundary parser. */
 import {
   isJsonObject,
+  s,
   type ConversationTurnContextEvent,
   type ConversationTurnContextSection,
-  type JsonSchema,
+  type Infer,
 } from '@helmx/protocol/browser'
 
 export const CONTEXT_RECEIPT_PLUGIN_ID = 'builtin:context-receipt'
@@ -15,27 +16,168 @@ export const CONTEXT_INVALIDATION_ENTRY_KINDS: ReadonlySet<string> = new Set([
   'helmx.rewind',
 ])
 
-export type ContextReceiptChangeReason =
-  | 'base_system'
-  | 'sections_changed'
-  | 'sections_added'
-  | 'sections_removed'
-  | 'sections_reordered'
-  | 'tools_changed'
+const CONTEXT_RECEIPT_CHANGE_REASONS = [
+  'base_system',
+  'sections_changed',
+  'sections_added',
+  'sections_removed',
+  'sections_reordered',
+  'tools_changed',
+] as const
+const CONTEXT_RECEIPT_RESET_REASONS = ['initial', 'model_changed', 'context_boundary'] as const
+const CONTEXT_RECEIPT_BASELINE_STATUSES = ['reset', 'stable', 'drifted'] as const
+const CONTEXT_RECEIPT_SECTION_DIFFS = ['unchanged', 'added', 'changed', 'reordered'] as const
+const CONTEXT_RECEIPT_OUTCOMES = ['pending', 'ok', 'error', 'aborted', 'deferred'] as const
 
-export type ContextReceiptResetReason = 'initial' | 'model_changed' | 'context_boundary'
-export type ContextReceiptBaselineStatus = 'reset' | 'stable' | 'drifted'
-export type ContextReceiptSectionDiff = 'unchanged' | 'added' | 'changed' | 'reordered'
-export type ContextReceiptOutcome = 'pending' | 'ok' | 'error' | 'aborted' | 'deferred'
+export type ContextReceiptChangeReason = (typeof CONTEXT_RECEIPT_CHANGE_REASONS)[number]
+export type ContextReceiptResetReason = (typeof CONTEXT_RECEIPT_RESET_REASONS)[number]
+export type ContextReceiptBaselineStatus = (typeof CONTEXT_RECEIPT_BASELINE_STATUSES)[number]
+export type ContextReceiptSectionDiff = (typeof CONTEXT_RECEIPT_SECTION_DIFFS)[number]
+export type ContextReceiptOutcome = (typeof CONTEXT_RECEIPT_OUTCOMES)[number]
 
-export interface ContextReceiptMeasuredUsage {
-  readonly inputTokens: number
-  readonly cacheReadTokens: number
-  readonly cacheWriteTokens: number
-  readonly promptTokens: number
-  readonly outputTokens: number
-  readonly cacheHitRate: number
-}
+const CONVERSATION_ID_PROP = s.optional(
+  s.integer({
+    minimum: 1,
+    description: 'Target conversation ID (defaults to current conversation context)',
+  }),
+)
+
+const CONTEXT_RECEIPT_SECTION_SCHEMA = s.object({
+  id: s.string({ description: 'Redacted prompt section identifier' }),
+  chars: s.integer({ minimum: 0, description: 'UTF-16 character length of section text' }),
+  estimatedTokens: s.integer({ minimum: 0, description: 'Estimated tokens (chars/4 ceil)' }),
+  sha256: s.string({ description: 'SHA-256 hex digest of redacted section text' }),
+  diff: s.enum(CONTEXT_RECEIPT_SECTION_DIFFS, {
+    description: 'Diff status relative to previous request under the same baseline',
+  }),
+  tone: s.optional(
+    s.enum(['warn'] as const, {
+      description: 'Optional warning indicator for missing/unavailable assets',
+    }),
+  ),
+})
+
+const CONTEXT_RECEIPT_MEASURED_USAGE_SCHEMA = s.object({
+  inputTokens: s.integer({ minimum: 0, description: 'Provider-reported non-cached input tokens' }),
+  cacheReadTokens: s.integer({ minimum: 0, description: 'Provider-reported cache read tokens' }),
+  cacheWriteTokens: s.integer({ minimum: 0, description: 'Provider-reported cache creation/write tokens' }),
+  promptTokens: s.integer({
+    minimum: 1,
+    description: 'Total provider prompt tokens (input + cacheRead + cacheWrite)',
+  }),
+  outputTokens: s.integer({ minimum: 0, description: 'Provider-reported output tokens' }),
+  cacheHitRate: s.number({
+    minimum: 0,
+    maximum: 1,
+    description: 'Measured prompt cache hit rate (cacheReadTokens / promptTokens)',
+  }),
+})
+
+const CONTEXT_RECEIPT_RECORD_SCHEMA = s.object({
+  seq: s.integer({ minimum: 1, description: '1-based per-conversation request sequence ordinal' }),
+  conversationId: s.integer({ minimum: 1, description: 'Conversation ID' }),
+  taskId: s.integer({ minimum: 1, description: 'SDK GenerationTask ID' }),
+  attempt: s.integer({ minimum: 1, description: 'Generation retry attempt ordinal' }),
+  model: s.string({ description: 'Effective provider/model reference used for this request' }),
+  boundaryEpoch: s.integer({ minimum: 0, description: 'Context invalidation epoch (reset/compaction/rewind)' }),
+  at: s.number({ description: 'Timestamp in epoch milliseconds when request context converged' }),
+  outcome: s.enum(CONTEXT_RECEIPT_OUTCOMES, {
+    description: 'Settlement state of this request attempt (pending until pi.assistant settles)',
+  }),
+  durationMs: s.optional(s.number({ minimum: 0, description: 'Model request latency in milliseconds once settled' })),
+  baseSystemChars: s.integer({ minimum: 0, description: 'Base system message char count' }),
+  baseSystemEstimatedTokens: s.integer({ minimum: 0, description: 'Base system message estimated tokens' }),
+  baseSystemSha256: s.string({ description: 'SHA-256 digest of redacted base system content' }),
+  sections: s.array(CONTEXT_RECEIPT_SECTION_SCHEMA, { description: 'Converged prompt sections' }),
+  sectionsChars: s.integer({ minimum: 0, description: 'Combined char length of all sections' }),
+  sectionsEstimatedTokens: s.integer({ minimum: 0, description: 'Combined section estimated tokens' }),
+  sectionsSha256: s.string({ description: 'Order-sensitive SHA-256 digest of all section hashes' }),
+  toolCount: s.integer({ minimum: 0, description: 'Count of delivered SDK tools' }),
+  toolNames: s.array(s.string(), { description: 'Names of delivered SDK tools in send order' }),
+  toolsChars: s.integer({ minimum: 0, description: 'JSON char length of delivered SDK tool definitions' }),
+  toolsEstimatedTokens: s.integer({ minimum: 0, description: 'Estimated tokens of delivered SDK tools' }),
+  toolsSha256: s.string({ description: 'SHA-256 digest of delivered SDK tool definitions' }),
+  prefixSha256: s.string({
+    description: 'Combined prompt prefix SHA-256 digest (baseSystem + sections + tools)',
+  }),
+  historyMessageCount: s.integer({ minimum: 0, description: 'Non-system history message count' }),
+  historyChars: s.integer({ minimum: 0, description: 'Non-system history char count (image = 4800 chars)' }),
+  historyEstimatedTokens: s.integer({ minimum: 0, description: 'Non-system history estimated tokens' }),
+  totalEstimatedTokens: s.integer({ minimum: 0, description: 'Total estimated context tokens for this request' }),
+  estimatedTokensDelta: s.optional(
+    s.integer({
+      description: 'Signed estimated token change relative to previous request under the same baseline',
+    }),
+  ),
+  measuredUsage: s.optional(CONTEXT_RECEIPT_MEASURED_USAGE_SCHEMA),
+  promptTokensDelta: s.optional(
+    s.integer({
+      description: 'Signed provider prompt token delta relative to the prior settled ok request under the same baseline',
+    }),
+  ),
+  errorMessage: s.optional(
+    s.string({
+      description: 'Redacted bounded error summary when outcome is error/aborted/deferred',
+    }),
+  ),
+  baselineStatus: s.enum(CONTEXT_RECEIPT_BASELINE_STATUSES, {
+    description: 'Prompt cache prefix comparison outcome relative to previous request',
+  }),
+  prefixChanged: s.boolean({
+    description: 'True only when prefixSha256 changed under same model and epoch',
+  }),
+  resetReason: s.optional(
+    s.enum(CONTEXT_RECEIPT_RESET_REASONS, {
+      description: 'Present when baselineStatus is reset',
+    }),
+  ),
+  changedReasons: s.array(s.enum(CONTEXT_RECEIPT_CHANGE_REASONS), {
+    description: 'Specific categories causing prefix drift when prefixChanged is true',
+  }),
+  removedSectionIds: s.array(s.string(), { description: 'Sections removed since prior request' }),
+  addedToolNames: s.array(s.string(), { description: 'Tools added since prior request' }),
+  removedToolNames: s.array(s.string(), { description: 'Tools removed since prior request' }),
+  warnCount: s.integer({ minimum: 0, description: 'Number of sections carrying warn tone' }),
+})
+
+export const CONTEXT_RECEIPT_GET_INPUT_SCHEMA = s.object({
+  conversationId: CONVERSATION_ID_PROP,
+})
+
+export const CONTEXT_RECEIPT_GET_OUTPUT_SCHEMA = s.object({
+  conversationId: s.integer({ minimum: 1, description: 'Resolved conversation ID' }),
+  latest: s.nullable(CONTEXT_RECEIPT_RECORD_SCHEMA, {
+    description: 'Latest request context receipt, or null if none observed yet',
+  }),
+  historyCount: s.integer({ minimum: 0, description: 'Number of receipts currently retained in memory' }),
+})
+
+export const CONTEXT_RECEIPT_HISTORY_INPUT_SCHEMA = s.object({
+  conversationId: CONVERSATION_ID_PROP,
+  limit: s.optional(
+    s.integer({
+      minimum: 1,
+      maximum: CONTEXT_RECEIPT_MAX_HISTORY,
+      description: 'Maximum number of recent context receipts to return (newest first, max 10)',
+    }),
+  ),
+})
+
+export const CONTEXT_RECEIPT_HISTORY_OUTPUT_SCHEMA = s.object({
+  conversationId: s.integer({ minimum: 1, description: 'Resolved conversation ID' }),
+  receipts: s.array(CONTEXT_RECEIPT_RECORD_SCHEMA, {
+    description: 'Recent context receipts ordered newest first',
+  }),
+  totalStored: s.integer({ minimum: 0, description: 'Total receipts stored in memory for this conversation' }),
+})
+
+export type ContextReceiptMeasuredUsage = Infer<typeof CONTEXT_RECEIPT_MEASURED_USAGE_SCHEMA>
+export type ContextReceiptSection = Infer<typeof CONTEXT_RECEIPT_SECTION_SCHEMA>
+export type ContextReceiptRecord = Infer<typeof CONTEXT_RECEIPT_RECORD_SCHEMA>
+export type ContextReceiptGetInput = Infer<typeof CONTEXT_RECEIPT_GET_INPUT_SCHEMA>
+export type ContextReceiptGetResult = Infer<typeof CONTEXT_RECEIPT_GET_OUTPUT_SCHEMA>
+export type ContextReceiptHistoryInput = Infer<typeof CONTEXT_RECEIPT_HISTORY_INPUT_SCHEMA>
+export type ContextReceiptHistoryResult = Infer<typeof CONTEXT_RECEIPT_HISTORY_OUTPUT_SCHEMA>
 
 export interface ContextReceiptAssistantEntryFact {
   readonly conversationId: number
@@ -46,274 +188,9 @@ export interface ContextReceiptAssistantEntryFact {
   readonly errorMessage?: string
 }
 
-export interface ContextReceiptSection {
-  readonly id: string
-  readonly chars: number
-  readonly estimatedTokens: number
-  readonly sha256: string
-  readonly diff: ContextReceiptSectionDiff
-  readonly tone?: 'warn'
-}
-
-export interface ContextReceiptRecord {
-  readonly seq: number
-  readonly conversationId: number
-  readonly taskId: number
-  readonly attempt: number
-  readonly model: string
-  readonly boundaryEpoch: number
-  readonly at: number
-  readonly outcome: ContextReceiptOutcome
-  readonly durationMs?: number
-  readonly baseSystemChars: number
-  readonly baseSystemEstimatedTokens: number
-  readonly baseSystemSha256: string
-  readonly sections: ReadonlyArray<ContextReceiptSection>
-  readonly sectionsChars: number
-  readonly sectionsEstimatedTokens: number
-  readonly sectionsSha256: string
-  readonly toolCount: number
-  readonly toolNames: ReadonlyArray<string>
-  readonly toolsChars: number
-  readonly toolsEstimatedTokens: number
-  readonly toolsSha256: string
-  readonly prefixSha256: string
-  readonly historyMessageCount: number
-  readonly historyChars: number
-  readonly historyEstimatedTokens: number
-  readonly totalEstimatedTokens: number
-  readonly estimatedTokensDelta?: number
-  readonly measuredUsage?: ContextReceiptMeasuredUsage
-  readonly promptTokensDelta?: number
-  readonly errorMessage?: string
-  readonly baselineStatus: ContextReceiptBaselineStatus
-  readonly prefixChanged: boolean
-  readonly resetReason?: ContextReceiptResetReason
-  readonly changedReasons: ReadonlyArray<ContextReceiptChangeReason>
-  readonly removedSectionIds: ReadonlyArray<string>
-  readonly addedToolNames: ReadonlyArray<string>
-  readonly removedToolNames: ReadonlyArray<string>
-  readonly warnCount: number
-}
-
 export interface ContextReceiptSessionDoc {
   readonly latest: ContextReceiptRecord
   readonly historyCount: number
-}
-
-export interface ContextReceiptGetResult {
-  readonly conversationId: number
-  readonly latest: ContextReceiptRecord | null
-  readonly historyCount: number
-}
-
-export interface ContextReceiptHistoryResult {
-  readonly conversationId: number
-  readonly receipts: ReadonlyArray<ContextReceiptRecord>
-  readonly totalStored: number
-}
-
-const CONVERSATION_ID_PROP: JsonSchema = {
-  type: 'integer',
-  minimum: 1,
-  description: 'Target conversation ID (defaults to current conversation context)',
-}
-
-const CONTEXT_RECEIPT_SECTION_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    id: { type: 'string', description: 'Redacted prompt section identifier' },
-    chars: { type: 'integer', minimum: 0, description: 'UTF-16 character length of section text' },
-    estimatedTokens: { type: 'integer', minimum: 0, description: 'Estimated tokens (chars/4 ceil)' },
-    sha256: { type: 'string', description: 'SHA-256 hex digest of redacted section text' },
-    diff: {
-      type: 'string',
-      enum: ['unchanged', 'added', 'changed', 'reordered'],
-      description: 'Diff status relative to previous request under the same baseline',
-    },
-    tone: { type: 'string', enum: ['warn'], description: 'Optional warning indicator for missing/unavailable assets' },
-  },
-  required: ['id', 'chars', 'estimatedTokens', 'sha256', 'diff'],
-  additionalProperties: false,
-}
-
-const CONTEXT_RECEIPT_MEASURED_USAGE_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    inputTokens: { type: 'integer', minimum: 0, description: 'Provider-reported non-cached input tokens' },
-    cacheReadTokens: { type: 'integer', minimum: 0, description: 'Provider-reported cache read tokens' },
-    cacheWriteTokens: { type: 'integer', minimum: 0, description: 'Provider-reported cache creation/write tokens' },
-    promptTokens: { type: 'integer', minimum: 1, description: 'Total provider prompt tokens (input + cacheRead + cacheWrite)' },
-    outputTokens: { type: 'integer', minimum: 0, description: 'Provider-reported output tokens' },
-    cacheHitRate: { type: 'number', minimum: 0, maximum: 1, description: 'Measured prompt cache hit rate (cacheReadTokens / promptTokens)' },
-  },
-  required: ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'promptTokens', 'outputTokens', 'cacheHitRate'],
-  additionalProperties: false,
-}
-
-const CONTEXT_RECEIPT_RECORD_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    seq: { type: 'integer', minimum: 1, description: '1-based per-conversation request sequence ordinal' },
-    conversationId: { type: 'integer', minimum: 1, description: 'Conversation ID' },
-    taskId: { type: 'integer', minimum: 1, description: 'SDK GenerationTask ID' },
-    attempt: { type: 'integer', minimum: 1, description: 'Generation retry attempt ordinal' },
-    model: { type: 'string', description: 'Effective provider/model reference used for this request' },
-    boundaryEpoch: { type: 'integer', minimum: 0, description: 'Context invalidation epoch (reset/compaction/rewind)' },
-    at: { type: 'number', description: 'Timestamp in epoch milliseconds when request context converged' },
-    outcome: {
-      type: 'string',
-      enum: ['pending', 'ok', 'error', 'aborted', 'deferred'],
-      description: 'Settlement state of this request attempt (pending until pi.assistant settles)',
-    },
-    durationMs: { type: 'number', minimum: 0, description: 'Model request latency in milliseconds once settled' },
-    baseSystemChars: { type: 'integer', minimum: 0, description: 'Base system message char count' },
-    baseSystemEstimatedTokens: { type: 'integer', minimum: 0, description: 'Base system message estimated tokens' },
-    baseSystemSha256: { type: 'string', description: 'SHA-256 digest of redacted base system content' },
-    sections: { type: 'array', items: CONTEXT_RECEIPT_SECTION_SCHEMA, description: 'Converged prompt sections' },
-    sectionsChars: { type: 'integer', minimum: 0, description: 'Combined char length of all sections' },
-    sectionsEstimatedTokens: { type: 'integer', minimum: 0, description: 'Combined section estimated tokens' },
-    sectionsSha256: { type: 'string', description: 'Order-sensitive SHA-256 digest of all section hashes' },
-    toolCount: { type: 'integer', minimum: 0, description: 'Count of delivered SDK tools' },
-    toolNames: { type: 'array', items: { type: 'string' }, description: 'Names of delivered SDK tools in send order' },
-    toolsChars: { type: 'integer', minimum: 0, description: 'JSON char length of delivered SDK tool definitions' },
-    toolsEstimatedTokens: { type: 'integer', minimum: 0, description: 'Estimated tokens of delivered SDK tools' },
-    toolsSha256: { type: 'string', description: 'SHA-256 digest of delivered SDK tool definitions' },
-    prefixSha256: { type: 'string', description: 'Combined prompt prefix SHA-256 digest (baseSystem + sections + tools)' },
-    historyMessageCount: { type: 'integer', minimum: 0, description: 'Non-system history message count' },
-    historyChars: { type: 'integer', minimum: 0, description: 'Non-system history char count (image = 4800 chars)' },
-    historyEstimatedTokens: { type: 'integer', minimum: 0, description: 'Non-system history estimated tokens' },
-    totalEstimatedTokens: { type: 'integer', minimum: 0, description: 'Total estimated context tokens for this request' },
-    estimatedTokensDelta: {
-      type: 'integer',
-      description: 'Signed estimated token change relative to previous request under the same baseline',
-    },
-    measuredUsage: CONTEXT_RECEIPT_MEASURED_USAGE_SCHEMA,
-    promptTokensDelta: {
-      type: 'integer',
-      description: 'Signed provider prompt token delta relative to the prior settled ok request under the same baseline',
-    },
-    errorMessage: {
-      type: 'string',
-      description: 'Redacted bounded error summary when outcome is error/aborted/deferred',
-    },
-    baselineStatus: {
-      type: 'string',
-      enum: ['reset', 'stable', 'drifted'],
-      description: 'Prompt cache prefix comparison outcome relative to previous request',
-    },
-    prefixChanged: { type: 'boolean', description: 'True only when prefixSha256 changed under same model and epoch' },
-    resetReason: {
-      type: 'string',
-      enum: ['initial', 'model_changed', 'context_boundary'],
-      description: 'Present when baselineStatus is reset',
-    },
-    changedReasons: {
-      type: 'array',
-      items: {
-        type: 'string',
-        enum: [
-          'base_system',
-          'sections_changed',
-          'sections_added',
-          'sections_removed',
-          'sections_reordered',
-          'tools_changed',
-        ],
-      },
-      description: 'Specific categories causing prefix drift when prefixChanged is true',
-    },
-    removedSectionIds: { type: 'array', items: { type: 'string' }, description: 'Sections removed since prior request' },
-    addedToolNames: { type: 'array', items: { type: 'string' }, description: 'Tools added since prior request' },
-    removedToolNames: { type: 'array', items: { type: 'string' }, description: 'Tools removed since prior request' },
-    warnCount: { type: 'integer', minimum: 0, description: 'Number of sections carrying warn tone' },
-  },
-  required: [
-    'seq',
-    'conversationId',
-    'taskId',
-    'attempt',
-    'model',
-    'boundaryEpoch',
-    'at',
-    'outcome',
-    'baseSystemChars',
-    'baseSystemEstimatedTokens',
-    'baseSystemSha256',
-    'sections',
-    'sectionsChars',
-    'sectionsEstimatedTokens',
-    'sectionsSha256',
-    'toolCount',
-    'toolNames',
-    'toolsChars',
-    'toolsEstimatedTokens',
-    'toolsSha256',
-    'prefixSha256',
-    'historyMessageCount',
-    'historyChars',
-    'historyEstimatedTokens',
-    'totalEstimatedTokens',
-    'baselineStatus',
-    'prefixChanged',
-    'changedReasons',
-    'removedSectionIds',
-    'addedToolNames',
-    'removedToolNames',
-    'warnCount',
-  ],
-  additionalProperties: false,
-}
-
-export const CONTEXT_RECEIPT_GET_INPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    conversationId: CONVERSATION_ID_PROP,
-  },
-  additionalProperties: false,
-}
-
-export const CONTEXT_RECEIPT_GET_OUTPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    conversationId: { type: 'integer', minimum: 1, description: 'Resolved conversation ID' },
-    latest: {
-      anyOf: [CONTEXT_RECEIPT_RECORD_SCHEMA, { type: 'null' }],
-      description: 'Latest request context receipt, or null if none observed yet',
-    },
-    historyCount: { type: 'integer', minimum: 0, description: 'Number of receipts currently retained in memory' },
-  },
-  required: ['conversationId', 'latest', 'historyCount'],
-  additionalProperties: false,
-}
-
-export const CONTEXT_RECEIPT_HISTORY_INPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    conversationId: CONVERSATION_ID_PROP,
-    limit: {
-      type: 'integer',
-      minimum: 1,
-      maximum: CONTEXT_RECEIPT_MAX_HISTORY,
-      description: 'Maximum number of recent context receipts to return (newest first, max 10)',
-    },
-  },
-  additionalProperties: false,
-}
-
-export const CONTEXT_RECEIPT_HISTORY_OUTPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    conversationId: { type: 'integer', minimum: 1, description: 'Resolved conversation ID' },
-    receipts: {
-      type: 'array',
-      items: CONTEXT_RECEIPT_RECORD_SCHEMA,
-      description: 'Recent context receipts ordered newest first',
-    },
-    totalStored: { type: 'integer', minimum: 0, description: 'Total receipts stored in memory for this conversation' },
-  },
-  required: ['conversationId', 'receipts', 'totalStored'],
-  additionalProperties: false,
 }
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/

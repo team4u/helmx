@@ -1,11 +1,11 @@
 import {
   HelmxError,
   isJsonObject,
+  s,
   validateOrThrow,
   type ConversationScope,
   type ConversationSummary,
   type HelmxPluginContext,
-  type JsonSchema,
   type MaybePromise,
   type PluginDocHandle,
   type PluginSessionDocHandle,
@@ -179,67 +179,80 @@ export interface SwarmCoordinator {
 // Single-Source JSON Schema Primitives & Core Persistence Schemas
 // ---------------------------------------------------------------------------
 
-export const S = {
-  obj: (properties: Record<string, unknown>, required?: readonly string[]): JsonSchema => ({
-    type: 'object',
-    properties,
-    ...(required?.length ? { required: [...required] } : {}),
-    additionalProperties: false,
-  }),
-  str: (extra?: Record<string, unknown>): JsonSchema => ({ type: 'string', ...extra }),
-  nonEmptyStr: (extra?: Record<string, unknown>): JsonSchema => ({ type: 'string', minLength: 1, pattern: '\\S', ...extra }),
-  int: (minimum = 0, maximum?: number): JsonSchema => ({ type: 'integer', minimum, ...(maximum !== undefined ? { maximum } : {}) }),
-  num: (minimum?: number): JsonSchema => ({ type: 'number', ...(minimum !== undefined ? { minimum } : {}) }),
-  bool: (description?: string): JsonSchema => ({ type: 'boolean', ...(description ? { description } : {}) }),
-  arr: (items: JsonSchema, extra?: Record<string, unknown>): JsonSchema => ({ type: 'array', items, ...extra }),
-  enm: (values: readonly string[], description?: string): JsonSchema => ({
-    type: 'string',
-    enum: [...values],
-    ...(description ? { description } : {}),
-  }),
-}
+const nonEmptyStr = () => s.string({ minLength: 1, pattern: /\S/ })
 
-export const retainedWorktreeSchema = S.obj(
-  { memberName: S.str(), nodeId: S.nonEmptyStr(), worktreeId: S.str(), branch: S.str(), path: S.str(), commitsAhead: S.int(0) },
-  ['memberName', 'nodeId', 'worktreeId', 'branch', 'path', 'commitsAhead'],
-)
+export const retainedWorktreeSchema = s.object({
+  memberName: s.string(),
+  nodeId: nonEmptyStr(),
+  worktreeId: s.string(),
+  branch: s.string(),
+  path: s.string(),
+  commitsAhead: s.integer({ minimum: 0 }),
+})
 
-export const uncleanedWorktreeSchema = S.obj(
-  { memberName: S.str(), nodeId: S.nonEmptyStr(), worktreeId: S.str(), branch: S.str(), path: S.str(), reason: S.enm(['usage_unverifiable']) },
-  ['memberName', 'nodeId', 'worktreeId', 'branch', 'path', 'reason'],
-)
+export const uncleanedWorktreeSchema = s.object({
+  memberName: s.string(),
+  nodeId: nonEmptyStr(),
+  worktreeId: s.string(),
+  branch: s.string(),
+  path: s.string(),
+  reason: s.enum(['usage_unverifiable'] as const),
+})
 
-export const worktreeSnapshotSchema = S.obj(
-  { worktreeId: S.str({ minLength: 1 }), branch: S.str(), commitsAhead: S.int(0), dirtyCount: S.int(0), additions: S.int(0), deletions: S.int(0), changedFilesPreview: S.arr(S.str()) },
-  ['worktreeId', 'dirtyCount', 'changedFilesPreview'],
-)
+export const worktreeSnapshotSchema = s.object({
+  worktreeId: s.string({ minLength: 1 }),
+  branch: s.optional(s.string()),
+  commitsAhead: s.optional(s.integer({ minimum: 0 })),
+  dirtyCount: s.integer({ minimum: 0 }),
+  additions: s.optional(s.integer({ minimum: 0 })),
+  deletions: s.optional(s.integer({ minimum: 0 })),
+  changedFilesPreview: s.array(s.string()),
+})
 
-export const boardPostSchema = S.obj(
-  {
-    seq: S.int(1), groupId: S.nonEmptyStr(), from: S.nonEmptyStr(),
-    to: S.arr(S.str({ minLength: 1 })), resolvedTargets: S.arr(S.str({ minLength: 1 })),
-    wake: S.bool(), kind: S.enm(BOARD_POST_KINDS), refs: S.arr(S.int(1)),
-    body: S.str(), idempotencyKey: S.nonEmptyStr(), worktreeSnapshot: worktreeSnapshotSchema, createdAt: S.num(0),
-  },
-  ['seq', 'groupId', 'from', 'to', 'resolvedTargets', 'wake', 'kind', 'refs', 'body', 'createdAt'],
-)
+export const boardPostSchema = s.object({
+  seq: s.integer({ minimum: 1 }),
+  groupId: nonEmptyStr(),
+  from: nonEmptyStr(),
+  to: s.array(s.string({ minLength: 1 })),
+  resolvedTargets: s.array(s.string({ minLength: 1 })),
+  wake: s.boolean(),
+  kind: s.enum(BOARD_POST_KINDS),
+  refs: s.array(s.integer({ minimum: 1 })),
+  body: s.string(),
+  idempotencyKey: s.optional(nonEmptyStr()),
+  worktreeSnapshot: s.optional(worktreeSnapshotSchema),
+  createdAt: s.number({ minimum: 0 }),
+})
 
-const inflightWakeupSchema = S.obj(
-  { requestId: S.nonEmptyStr(), fromSeq: S.int(1), toSeq: S.int(1), baseCompletionSeq: S.int(0), attempt: S.int(0) },
-  ['requestId', 'fromSeq', 'toSeq', 'baseCompletionSeq'],
-)
-const inflightNudgeSchema = S.obj(
-  { requestId: S.nonEmptyStr(), taskSeq: S.int(1), baseCompletionSeq: S.int(0), attempt: S.int(0) },
-  ['requestId', 'taskSeq', 'baseCompletionSeq'],
-)
-const inflightReportSchema = S.obj(
-  { requestId: S.nonEmptyStr(), fromSeq: S.int(1), toSeq: S.int(1), baseCompletionSeq: S.int(0), hadActiveWorkers: S.bool(), attempt: S.int(0) },
-  ['requestId', 'fromSeq', 'toSeq', 'baseCompletionSeq', 'hadActiveWorkers'],
-)
-const unansweredRecoverySchema = S.obj(
-  { toSeq: S.int(1), nextAttempt: S.int(1), exhausted: S.bool() },
-  ['toSeq', 'nextAttempt'],
-)
+const inflightWakeupSchema = s.object({
+  requestId: nonEmptyStr(),
+  fromSeq: s.integer({ minimum: 1 }),
+  toSeq: s.integer({ minimum: 1 }),
+  baseCompletionSeq: s.integer({ minimum: 0 }),
+  attempt: s.optional(s.integer({ minimum: 0 })),
+})
+
+const inflightNudgeSchema = s.object({
+  requestId: nonEmptyStr(),
+  taskSeq: s.integer({ minimum: 1 }),
+  baseCompletionSeq: s.integer({ minimum: 0 }),
+  attempt: s.optional(s.integer({ minimum: 0 })),
+})
+
+const inflightReportSchema = s.object({
+  requestId: nonEmptyStr(),
+  fromSeq: s.integer({ minimum: 1 }),
+  toSeq: s.integer({ minimum: 1 }),
+  baseCompletionSeq: s.integer({ minimum: 0 }),
+  hadActiveWorkers: s.boolean(),
+  attempt: s.optional(s.integer({ minimum: 0 })),
+})
+
+const unansweredRecoverySchema = s.object({
+  toSeq: s.integer({ minimum: 1 }),
+  nextAttempt: s.integer({ minimum: 1 }),
+  exhausted: s.optional(s.boolean()),
+})
 
 export function normalizeThinkingLevel(value: string | undefined): string | undefined {
   if (typeof value !== 'string') return undefined
@@ -248,56 +261,94 @@ export function normalizeThinkingLevel(value: string | undefined): string | unde
   return trimmed
 }
 
-export const memberStateBaseProps: Record<string, unknown> = {
-  name: S.nonEmptyStr(), conversationId: S.int(1), profileId: S.nonEmptyStr(),
-  access: S.enm(['readwrite', 'readonly']), isolation: S.enm(['inherit', 'worktree']),
-  nodeId: S.nonEmptyStr(), cwd: S.nonEmptyStr(), model: S.str(), thinkingLevel: S.str(), worktreeId: S.str({ minLength: 1 }), forked: S.bool(),
-  lifecycle: S.enm(['active', 'archived']), readCursorSeq: S.int(0), pendingWakeupSeq: S.int(0),
-  lastPostSeq: S.int(1), lastWakeTaskSeq: S.int(1), silentExitNudgeSeq: S.int(1), lastWakeCompletionSeq: S.int(0),
-  lastOutboundEdge: S.obj({ seq: S.int(1), to: S.arr(S.str()), kind: S.enm(BOARD_POST_KINDS) }, ['seq', 'to', 'kind']),
-  dispatchKey: S.nonEmptyStr(), briefPostSeq: S.int(1), inflightWakeup: inflightWakeupSchema, inflightNudge: inflightNudgeSchema,
-  wakeupRecovery: unansweredRecoverySchema, nudgeRecovery: unansweredRecoverySchema,
-  runDurationMs: S.num(0), turnCount: S.int(0), createdAt: S.num(0), archivedAt: S.num(0),
-}
-export const memberStateRequired = [
-  'name', 'conversationId', 'profileId', 'access', 'isolation', 'nodeId', 'cwd',
-  'lifecycle', 'readCursorSeq', 'pendingWakeupSeq', 'createdAt',
-] as const
+export const memberStateSchema = s.object({
+  name: nonEmptyStr(),
+  conversationId: s.integer({ minimum: 1 }),
+  profileId: nonEmptyStr(),
+  access: s.enum(['readwrite', 'readonly'] as const),
+  isolation: s.enum(['inherit', 'worktree'] as const),
+  nodeId: nonEmptyStr(),
+  cwd: nonEmptyStr(),
+  model: s.optional(s.string()),
+  thinkingLevel: s.optional(s.string()),
+  worktreeId: s.optional(s.string({ minLength: 1 })),
+  forked: s.optional(s.boolean()),
+  lifecycle: s.enum(['active', 'archived'] as const),
+  readCursorSeq: s.integer({ minimum: 0 }),
+  pendingWakeupSeq: s.integer({ minimum: 0 }),
+  lastPostSeq: s.optional(s.integer({ minimum: 1 })),
+  lastWakeTaskSeq: s.optional(s.integer({ minimum: 1 })),
+  silentExitNudgeSeq: s.optional(s.integer({ minimum: 1 })),
+  lastWakeCompletionSeq: s.optional(s.integer({ minimum: 0 })),
+  lastOutboundEdge: s.optional(
+    s.object({
+      seq: s.integer({ minimum: 1 }),
+      to: s.array(s.string()),
+      kind: s.enum(BOARD_POST_KINDS),
+    }),
+  ),
+  dispatchKey: s.optional(nonEmptyStr()),
+  briefPostSeq: s.optional(s.integer({ minimum: 1 })),
+  inflightWakeup: s.optional(inflightWakeupSchema),
+  inflightNudge: s.optional(inflightNudgeSchema),
+  wakeupRecovery: s.optional(unansweredRecoverySchema),
+  nudgeRecovery: s.optional(unansweredRecoverySchema),
+  runDurationMs: s.optional(s.number({ minimum: 0 })),
+  turnCount: s.optional(s.integer({ minimum: 0 })),
+  createdAt: s.number({ minimum: 0 }),
+  archivedAt: s.optional(s.number({ minimum: 0 })),
+})
 
-const collabGroupRecordSchema = S.obj(
-  {
-    id: S.str({ minLength: 1, maxLength: 64, pattern: GROUP_ID_PATTERN }), title: S.nonEmptyStr(), objective: S.str(),
-    coordinatorConversationId: S.int(1), createKey: S.nonEmptyStr(), status: S.enm(['active', 'closed']),
-    members: S.arr(S.obj(memberStateBaseProps, memberStateRequired)),
-    headSeq: S.int(0), coordinatorNotifiedSeq: S.int(0), coordinatorPendingSeq: S.int(0),
-    inflightReport: inflightReportSchema, reportRecovery: unansweredRecoverySchema,
-    lastReportHadActiveWorkers: S.bool(), lastStallWatermark: S.str(),
-    peerHopsSinceCoordinator: S.int(0), coordinatorDetached: S.bool(), retainedWorktrees: S.arr(retainedWorktreeSchema),
-    createdAt: S.num(0), updatedAt: S.num(0), closedAt: S.num(0), closeSummary: S.str(),
-  },
-  ['id', 'title', 'coordinatorConversationId', 'status', 'members', 'headSeq', 'coordinatorNotifiedSeq', 'coordinatorPendingSeq', 'createdAt', 'updatedAt'],
-)
+const collabGroupRecordSchema = s.object({
+  id: s.string({ minLength: 1, maxLength: 64, pattern: GROUP_ID_PATTERN }),
+  title: nonEmptyStr(),
+  objective: s.optional(s.string()),
+  coordinatorConversationId: s.integer({ minimum: 1 }),
+  createKey: s.optional(nonEmptyStr()),
+  status: s.enum(['active', 'closed'] as const),
+  members: s.array(memberStateSchema),
+  headSeq: s.integer({ minimum: 0 }),
+  coordinatorNotifiedSeq: s.integer({ minimum: 0 }),
+  coordinatorPendingSeq: s.integer({ minimum: 0 }),
+  inflightReport: s.optional(inflightReportSchema),
+  reportRecovery: s.optional(unansweredRecoverySchema),
+  lastReportHadActiveWorkers: s.optional(s.boolean()),
+  lastStallWatermark: s.optional(s.string()),
+  peerHopsSinceCoordinator: s.optional(s.integer({ minimum: 0 })),
+  coordinatorDetached: s.optional(s.boolean()),
+  retainedWorktrees: s.optional(s.array(retainedWorktreeSchema)),
+  createdAt: s.number({ minimum: 0 }),
+  updatedAt: s.number({ minimum: 0 }),
+  closedAt: s.optional(s.number({ minimum: 0 })),
+  closeSummary: s.optional(s.string()),
+})
 
-const swarmIndexDocSchema = S.obj(
-  {
-    workers: S.arr(
-      S.obj(
-        { conversationId: S.int(1), coordinatorConversationId: S.int(1), profileId: S.nonEmptyStr(), groupId: S.nonEmptyStr(), name: S.nonEmptyStr(), createdAt: S.num(0) },
-        ['conversationId', 'coordinatorConversationId', 'profileId', 'groupId', 'name', 'createdAt'],
-      ),
-    ),
-    groups: S.arr(
-      S.obj(
-        {
-          id: S.nonEmptyStr(), title: S.nonEmptyStr(), coordinatorConversationId: S.int(1), status: S.enm(['active', 'closed']),
-          coordinatorDetached: S.bool(), activeWorkerCount: S.int(0), headSeq: S.int(0), createdAt: S.num(0), updatedAt: S.num(0), closedAt: S.num(0),
-        },
-        ['id', 'title', 'coordinatorConversationId', 'status', 'activeWorkerCount', 'headSeq', 'createdAt', 'updatedAt'],
-      ),
-    ),
-  },
-  ['workers', 'groups'],
-)
+const swarmIndexDocSchema = s.object({
+  workers: s.array(
+    s.object({
+      conversationId: s.integer({ minimum: 1 }),
+      coordinatorConversationId: s.integer({ minimum: 1 }),
+      profileId: nonEmptyStr(),
+      groupId: nonEmptyStr(),
+      name: nonEmptyStr(),
+      createdAt: s.number({ minimum: 0 }),
+    }),
+  ),
+  groups: s.array(
+    s.object({
+      id: nonEmptyStr(),
+      title: nonEmptyStr(),
+      coordinatorConversationId: s.integer({ minimum: 1 }),
+      status: s.enum(['active', 'closed'] as const),
+      coordinatorDetached: s.optional(s.boolean()),
+      activeWorkerCount: s.integer({ minimum: 0 }),
+      headSeq: s.integer({ minimum: 0 }),
+      createdAt: s.number({ minimum: 0 }),
+      updatedAt: s.number({ minimum: 0 }),
+      closedAt: s.optional(s.number({ minimum: 0 })),
+    }),
+  ),
+})
 
 // ---------------------------------------------------------------------------
 // Guards, Error Factories & Shared Helpers
