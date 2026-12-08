@@ -13,7 +13,7 @@
  */
 import test, { after, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -959,6 +959,54 @@ function pidAlive(pid: number): boolean {
 }
 
 /**
+ * Reads a PID marker written by `writeFileSync(marker, String(process.pid))`: the file exists (empty) before its
+ * content lands, so only a complete positive integer counts; a missing or still-empty file is `null` and must be polled.
+ */
+function readPidMarker(marker: string): number | null {
+  let text: string
+  try {
+    text = readFileSync(marker, 'utf8')
+  } catch {
+    return null
+  }
+  if (!/^\d+$/.test(text.trim())) return null
+  const pid = Number(text)
+  return pid > 0 ? pid : null
+}
+
+/** Polls a PID marker until it carries a complete pid; resolves `null` when it never does within `timeoutMs`. */
+async function waitForPidMarker(marker: string, timeoutMs: number): Promise<number | null> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const pid = readPidMarker(marker)
+    if (pid !== null) return pid
+    if (Date.now() >= deadline) return null
+    await new Promise((r) => setTimeout(r, 50))
+  }
+}
+
+/** Polls until the pid is gone (ESRCH, or Linux zombie); resolves `false` when it outlives `timeoutMs`. */
+function waitPidGone(pid: number, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const start = Date.now()
+    const poll = (): void => {
+      if (!pidAlive(pid)) resolve(true)
+      else if (Date.now() - start > timeoutMs) resolve(false)
+      else setTimeout(poll, 100)
+    }
+    poll()
+  })
+}
+
+/** Failure-path teardown: a spawned tree that was never signalled would leak and hang the shard's drain phase. */
+async function terminateIfRunning(child: ChildProcess, signal: NodeJS.Signals): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+  child.kill(signal)
+  await exited
+}
+
+/**
  * Spawns a grandchild that installs no-op SIGTERM/SIGINT handlers and writes a PID marker file, then verifies:
  * after the leader exits, wrapper continues polling the owned group -> escalates to SIGKILL after grace ->
  * terminates the entire group, exits with the signal code, and handles duplicate signals idempotently.
@@ -997,35 +1045,28 @@ process.exit(code)
     stderr += String(d)
   })
 
-  const deadline = Date.now() + 15_000
-  while (!existsSync(marker) && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 50))
+  try {
+    const grandchildPid = await waitForPidMarker(marker, 15_000)
+    assert.ok(grandchildPid !== null, 'grandchild PID marker did not appear')
+
+    wrapper.kill(signal)
+    wrapper.kill(signal) // Duplicate signal: idempotent, must not create duplicate timers or logs
+    const wrapperExit = await new Promise<number | null>((resolve) => {
+      wrapper.on('exit', (c, s) => resolve(c ?? (s === signal ? expectedCode : -1)))
+    })
+    assert.equal(wrapperExit, expectedCode, `terminating with ${signal} must exit with 128+signal; stderr: ${stderr}`)
+    const signalLogs = stderr.split(`received ${signal}, terminating the child process tree`).length - 1
+    assert.equal(signalLogs, 1, `duplicate signal must emit only one termination log; stderr: ${stderr}`)
+
+    // Grandchildren ignoring the signal must still be reaped via SIGKILL escalation, leaving no orphans.
+    assert.ok(
+      await waitPidGone(grandchildPid, 12_000),
+      `grandchild ignoring ${signal} must be reaped with the process group`,
+    )
+  } finally {
+    await terminateIfRunning(wrapper, signal)
+    rmSync(dir, { recursive: true, force: true })
   }
-  assert.ok(existsSync(marker), 'grandchild PID marker did not appear')
-  const grandchildPid = Number(readFileSync(marker, 'utf8'))
-  assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0)
-
-  wrapper.kill(signal)
-  wrapper.kill(signal) // Duplicate signal: idempotent, must not create duplicate timers or logs
-  const wrapperExit = await new Promise<number | null>((resolve) => {
-    wrapper.on('exit', (c, s) => resolve(c ?? (s === signal ? expectedCode : -1)))
-  })
-  assert.equal(wrapperExit, expectedCode, `terminating with ${signal} must exit with 128+signal; stderr: ${stderr}`)
-  const signalLogs = stderr.split(`received ${signal}, terminating the child process tree`).length - 1
-  assert.equal(signalLogs, 1, `duplicate signal must emit only one termination log; stderr: ${stderr}`)
-
-  // Grandchildren ignoring the signal must still be reaped via SIGKILL escalation, leaving no orphans.
-  const gone = await new Promise<boolean>((resolve) => {
-    const start = Date.now()
-    const poll = () => {
-      if (!pidAlive(grandchildPid)) resolve(true)
-      else if (Date.now() - start > 12_000) resolve(false)
-      else setTimeout(poll, 100)
-    }
-    poll()
-  })
-  assert.ok(gone, `grandchild ignoring ${signal} must be reaped with the process group`)
-  rmSync(dir, { recursive: true, force: true })
 }
 
 describe('process discipline and concurrent watchdog teardown', { concurrency: true }, () => {
@@ -1095,13 +1136,8 @@ process.exit(code)
     })
 
     try {
-      const up = Date.now() + 30_000
-      while (!existsSync(marker) && Date.now() < up) {
-        await new Promise((r) => setTimeout(r, 100))
-      }
-      assert.ok(existsSync(marker), `grandchild marker did not appear; stderr: ${stderr}`)
-      const grandchildPid = Number(readFileSync(marker, 'utf8'))
-      assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0)
+      const grandchildPid = await waitForPidMarker(marker, 30_000)
+      assert.ok(grandchildPid !== null, `grandchild marker did not appear; stderr: ${stderr}`)
 
       wrapper.kill('SIGTERM')
       const wrapperExit = await new Promise<number | null>((resolve) => {
@@ -1115,17 +1151,12 @@ process.exit(code)
       assert.ok(stderr.includes('owned test process group drained'), `run-tests must wait for its G2 to drain; stderr: ${stderr}`)
 
       // SIGTERM-ignoring grandchild must eventually be reaped via run-tests SIGKILL escalation (Linux Z state treated as exited).
-      const gone = await new Promise<boolean>((resolve) => {
-        const start = Date.now()
-        const poll = () => {
-          if (!pidAlive(grandchildPid)) resolve(true)
-          else if (Date.now() - start > 15_000) resolve(false)
-          else setTimeout(poll, 100)
-        }
-        poll()
-      })
-      assert.ok(gone, `SIGTERM-ignoring grandchild must be reaped with its process group in live topology`)
+      assert.ok(
+        await waitPidGone(grandchildPid, 15_000),
+        `SIGTERM-ignoring grandchild must be reaped with its process group in live topology`,
+      )
     } finally {
+      await terminateIfRunning(wrapper, 'SIGTERM')
       rmSync(dir, { recursive: true, force: true })
     }
   })
@@ -1165,13 +1196,8 @@ test('hold-sigkill', { timeout: 60_000 }, () => {
     })
 
     try {
-      const up = Date.now() + 30_000
-      while (!existsSync(marker) && Date.now() < up) {
-        await new Promise((r) => setTimeout(r, 100))
-      }
-      assert.ok(existsSync(marker), `grandchild PID marker did not appear; stderr: ${stderr}`)
-      const grandchildPid = Number(readFileSync(marker, 'utf8'))
-      assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0)
+      const grandchildPid = await waitForPidMarker(marker, 30_000)
+      assert.ok(grandchildPid !== null, `grandchild PID marker did not appear; stderr: ${stderr}`)
       assert.ok(pidAlive(grandchildPid), 'grandchild must still be alive before killing run-tests')
 
       runner.kill('SIGKILL')
@@ -1181,17 +1207,12 @@ test('hold-sigkill', { timeout: 60_000 }, () => {
       assert.equal(exitSignal, 'SIGKILL')
 
       // After parent is killed, the detached watchdog should terminate the whole detached test process group within 1s SIGKILL escalation.
-      const gone = await new Promise<boolean>((resolve) => {
-        const start = Date.now()
-        const poll = () => {
-          if (!pidAlive(grandchildPid)) resolve(true)
-          else if (Date.now() - start > 10_000) resolve(false)
-          else setTimeout(poll, 100)
-        }
-        poll()
-      })
-      assert.ok(gone, 'after run-tests.mjs receives SIGKILL, parent-death watchdog must terminate its detached test process group')
+      assert.ok(
+        await waitPidGone(grandchildPid, 10_000),
+        'after run-tests.mjs receives SIGKILL, parent-death watchdog must terminate its detached test process group',
+      )
     } finally {
+      await terminateIfRunning(runner, 'SIGKILL')
       rmSync(dir, { recursive: true, force: true })
     }
   })
