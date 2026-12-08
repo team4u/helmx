@@ -1,0 +1,88 @@
+/**
+ * Localized UI copy for `builtin:acp` (zero Emoji, strict Quiet Surface prose).
+ */
+import type { LocalizedText } from '@helmx/protocol/browser'
+
+export const ACP_TITLE: LocalizedText = { en: 'ACP Agents', 'zh-CN': 'ACP 代理' }
+export const ACP_LOADING: LocalizedText = { en: 'Loading ACP agents...', 'zh-CN': '正在加载 ACP 代理...' }
+export const ACP_ADD_AGENT: LocalizedText = { en: 'Add Agent', 'zh-CN': '新建代理' }
+export const ACP_PARK_IDLE: LocalizedText = { en: 'Park Idle', 'zh-CN': '回收空闲进程' }
+export const ACP_SEARCH_PLACEHOLDER: LocalizedText = { en: 'Search agents, dialects, nodes...', 'zh-CN': '搜索代理、方言、节点...' }
+
+export const ACP_FILTER_ALL: LocalizedText = { en: 'All', 'zh-CN': '全部' }
+export const ACP_FILTER_ENABLED: LocalizedText = { en: 'Enabled', 'zh-CN': '已启用' }
+export const ACP_FILTER_DISABLED: LocalizedText = { en: 'Disabled', 'zh-CN': '已停用' }
+
+export const ACP_EMPTY_TITLE: LocalizedText = { en: 'No external ACP agents configured', 'zh-CN': '尚未配置外部 ACP 代理' }
+export const ACP_EMPTY_HINT: LocalizedText = {
+  en: 'Add an ACP CLI (agy, grok, or generic), probe available models on a node, and select a model whitelist to enable subagent delegation.',
+  'zh-CN': '添加一个 ACP CLI（agy / grok / generic），在目标节点探测可用模型并勾选白名单后，即可通过 subagent 与工作流派工。',
+}
+export const ACP_FILTER_EMPTY: LocalizedText = { en: 'No agents match the current filter', 'zh-CN': '没有匹配当前筛选条件的代理' }
+export const ACP_RESET_FILTERS: LocalizedText = { en: 'Reset filters', 'zh-CN': '重置筛选' }
+
+export const ACP_DRAWER_CREATE_TITLE: LocalizedText = { en: 'New ACP Agent', 'zh-CN': '新建 ACP 代理' }
+export const ACP_DRAWER_NOT_FOUND: LocalizedText = { en: 'Agent not found', 'zh-CN': '未找到对应代理' }
+
+export const ACP_FIELD_ID: LocalizedText = { en: 'Agent ID', 'zh-CN': '代理 ID' }
+export const ACP_FIELD_ID_HINT: LocalizedText = {
+  en: 'Lowercase letters, digits, hyphen or underscore. Dispatched as agentType: acp:<id>.',
+  'zh-CN': '小写字母、数字、连字符或下划线，派工时写为 agentType: acp:<id>。',
+}
+export const ACP_FIELD_NAME: LocalizedText = { en: 'Display Name', 'zh-CN': '显示名称' }
+export const ACP_FIELD_DIALECT: LocalizedText = { en: 'Dialect', 'zh-CN': '协议方言' }
+export const ACP_FIELD_NODE: LocalizedText = { en: 'Default Compute Node', 'zh-CN': '默认运行节点' }
+export const ACP_FIELD_COMMAND: LocalizedText = { en: 'CLI Command', 'zh-CN': '可执行命令' }
+export const ACP_FIELD_ARGS: LocalizedText = { en: 'Arguments', 'zh-CN': '启动参数' }
+export const ACP_FIELD_APPROVAL_MODE: LocalizedText = { en: 'Tool Approval Mode', 'zh-CN': '工具审批模式' }
+export const ACP_APPROVAL_AUTO: LocalizedText = { en: 'Auto', 'zh-CN': '自动放行' }
+export const ACP_APPROVAL_ASK: LocalizedText = { en: 'Ask', 'zh-CN': '逐项审批' }
+export const ACP_FIELD_APPROVAL_HINT: LocalizedText = {
+  en: 'Interactive questions (elicitation / interaction_*) always prompt via parent AskDoc regardless of mode.',
+  'zh-CN': '交互提问（elicitation / interaction_*）无论模式为何始终通过父会话 AskDoc 询问用户。',
+}
+export const ACP_FIELD_IDLE_TIMEOUT: LocalizedText = { en: 'Idle Keep-Alive (s)', 'zh-CN': '空闲热保活（秒）' }
+export const ACP_FIELD_MAX_SESSIONS: LocalizedText = { en: 'Max Concurrent Sessions', 'zh-CN': '最大并发会话数' }
+export const ACP_FIELD_ENABLED: LocalizedText = { en: 'Enable for subagent dispatch', 'zh-CN': '启用该代理以供派工' }
+
+export const ACP_SECTION_ENV: LocalizedText = { en: 'Environment Variables', 'zh-CN': '普通环境变量' }
+export const ACP_ADD_ENV: LocalizedText = { en: 'Add Variable', 'zh-CN': '添加变量' }
+export const ACP_SECTION_SECRETS: LocalizedText = { en: 'Secret Environment Variables (Write-Only)', 'zh-CN': '敏感环境变量（只写不回显）' }
+export const ACP_SECRETS_HINT: LocalizedText = {
+  en: 'Stored in 0600 credentials.json and redacted via SecretStash. Existing values are never echoed back.',
+  'zh-CN': '明文仅存于 0600 权限的 credentials.json 并自动全链路脱敏，已保存的值永不回显。',
+}
+export const ACP_ADD_SECRET: LocalizedText = { en: 'Add Secret', 'zh-CN': '添加密钥' }
+export const ACP_STORED_SECRETS_LABEL: LocalizedText = { en: 'Stored keys', 'zh-CN': '已存储密钥名' }
+
+export const ACP_SECTION_MODELS: LocalizedText = { en: 'Model Whitelist & Defaults', 'zh-CN': '模型白名单与默认配置' }
+export const ACP_PROBE_BTN: LocalizedText = { en: 'Probe Models', 'zh-CN': '探测模型' }
+export const ACP_MANUAL_MODEL_PLACEHOLDER: LocalizedText = { en: 'Add model ID manually...', 'zh-CN': '手动输入模型 ID...' }
+export const ACP_ADD_MODEL_BTN: LocalizedText = { en: 'Add', 'zh-CN': '添加' }
+export const ACP_NO_MODELS_HINT: LocalizedText = {
+  en: 'Run Probe Models to fetch real models from the target node, then check models to open them for dispatch.',
+  'zh-CN': '点击「探测模型」拉取目标节点真实可用模型，勾选后方可开放派工。',
+}
+export const ACP_FIELD_DEFAULT_MODEL: LocalizedText = { en: 'Default Model', 'zh-CN': '默认模型' }
+export const ACP_FIELD_DEFAULT_THINKING: LocalizedText = { en: 'Default Thinking Level', 'zh-CN': '默认思考档位' }
+export const ACP_THINKING_INHERIT: LocalizedText = { en: 'Model default', 'zh-CN': '沿用模型默认' }
+
+export const ACP_SAVE: LocalizedText = { en: 'Save', 'zh-CN': '保存' }
+export const ACP_CREATE: LocalizedText = { en: 'Create', 'zh-CN': '创建' }
+export const ACP_CANCEL: LocalizedText = { en: 'Cancel', 'zh-CN': '取消' }
+export const ACP_DELETE: LocalizedText = { en: 'Remove', 'zh-CN': '移除' }
+export const ACP_CONFIRM_DELETE_TITLE: LocalizedText = { en: 'Remove ACP Agent', 'zh-CN': '移除 ACP 代理' }
+export const ACP_CONFIRM_DELETE_DESC: LocalizedText = {
+  en: 'This removes the agent configuration, parks warm idle processes, and deletes its stored secret environment variables.',
+  'zh-CN': '将删除代理配置、关闭热保活空闲进程，并清除该代理已存储的敏感环境变量。',
+}
+
+export const ACP_KV_CONFIGURED: LocalizedText = { en: 'Configured Agents', 'zh-CN': '已配置代理' }
+export const ACP_KV_ENABLED: LocalizedText = { en: 'Enabled Agents', 'zh-CN': '已启用代理' }
+export const ACP_KV_ACTIVE: LocalizedText = { en: 'Active Executions', 'zh-CN': '在途执行' }
+export const ACP_KV_IDLE: LocalizedText = { en: 'Warm Idle Processes', 'zh-CN': '热保活空闲进程' }
+export const ACP_SETTINGS_NOTE: LocalizedText = {
+  en: 'External ACP coding agents are opt-in and inject zero prompt tokens when disabled or unconfigured.',
+  'zh-CN': '外部 ACP 编码代理采用显式启用模式，未配置或全部停用时零进程、零提示词开销。',
+}
+export const ACP_OPEN_MANAGER: LocalizedText = { en: 'Manage ACP Agents', 'zh-CN': '管理 ACP 代理' }
