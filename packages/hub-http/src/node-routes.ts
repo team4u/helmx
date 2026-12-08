@@ -6,6 +6,7 @@ import {
   HelmxError,
   NODE_CORE_OPERATIONS,
   isStrictSemver,
+  isValidForwardId,
   isValidNodeId,
   REQUEST_SCHEMAS,
   stripSemverVPrefix,
@@ -27,8 +28,14 @@ import { jsonOk, errorResponse, readJsonBody, type JsonRedactor } from './http-u
 import { assertProcessRequestAuth } from './process-auth.js'
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { decodeSegment } from './route-match.js'
-import type { RouteContext } from './route-context.js'
-import { parseOptionalJsonObjectBody } from './route-context.js'
+import {
+  assertPort,
+  createStreamingTextRedactor,
+  dispatchOrNotFound,
+  parseOptionalJsonObjectBody,
+  routeNotFound,
+  type RouteContext,
+} from './route-context.js'
 
 export interface NodeRoutesTarget {
   readonly nodes: Pick<NodeManager, 'listNodes' | 'removeNode' | 'execEnv'> & {
@@ -40,20 +47,32 @@ export interface NodeRoutesTarget {
   readonly stash?: Pick<SecretStash, 'redact'> & Partial<Pick<SecretStash, 'createStreamingRedactor'>>
 }
 
+const NODE_FORWARD_UNSUPPORTED = 'current runtime does not support node port forwarding'
+
+function requireNodeForwardPort<K extends keyof NonNullable<NodeRoutesTarget['nodeForward']>>(
+  kernel: Pick<NodeRoutesTarget, 'nodeForward'>,
+  ...keys: K[]
+): NonNullable<NodeRoutesTarget['nodeForward']> &
+  Required<Pick<NonNullable<NodeRoutesTarget['nodeForward']>, K>> {
+  const port = kernel.nodeForward
+  assertPort(port, NODE_FORWARD_UNSUPPORTED)
+  for (const key of keys) {
+    assertPort(port[key], NODE_FORWARD_UNSUPPORTED)
+  }
+  return port as NonNullable<NodeRoutesTarget['nodeForward']> &
+    Required<Pick<NonNullable<NodeRoutesTarget['nodeForward']>, K>>
+}
+
 const dispatchNodeJsonRoutes = createCoreOperationRouter(NODE_CORE_OPERATIONS, (kernel: Pick<NodeRoutesTarget, 'nodes' | 'nodeForward'>) => ({
     'nodes.list': () => kernel.nodes.listNodes(),
 
     'nodes.endpoints': () => {
-      if (kernel.nodes.getHubAccess === undefined) {
-        throw new HelmxError('not_implemented', 'current runtime does not support hub access endpoint listing', 501)
-      }
+      assertPort(kernel.nodes.getHubAccess, 'current runtime does not support hub access endpoint listing')
       return kernel.nodes.getHubAccess()
     },
 
     'nodes.dirs': (input, { route }) => {
-      if (kernel.nodes.listNodeDirectories === undefined) {
-        throw new HelmxError('not_implemented', 'current runtime does not support node directory listing', 501)
-      }
+      assertPort(kernel.nodes.listNodeDirectories, 'current runtime does not support node directory listing')
       return kernel.nodes.listNodeDirectories(input.id as string, {
         ...(typeof input.path === 'string' ? { path: input.path } : {}),
         ...(input.includeFiles === true ? { includeFiles: true } : {}),
@@ -93,9 +112,7 @@ const dispatchNodeJsonRoutes = createCoreOperationRouter(NODE_CORE_OPERATIONS, (
           : {}),
       }),
       handle: (input) => {
-        if (kernel.nodes.checkNodeUpgrade === undefined) {
-          throw new HelmxError('not_implemented', 'current runtime does not support node upgrade check', 501)
-        }
+        assertPort(kernel.nodes.checkNodeUpgrade, 'current runtime does not support node upgrade check')
         const query = input.registryUrl !== undefined ? { registryUrl: input.registryUrl as string } : {}
         return kernel.nodes.checkNodeUpgrade(input.id as string, query)
       },
@@ -122,9 +139,7 @@ const dispatchNodeJsonRoutes = createCoreOperationRouter(NODE_CORE_OPERATIONS, (
         return out
       },
       handle: (input) => {
-        if (kernel.nodes.upgradeNode === undefined) {
-          throw new HelmxError('not_implemented', 'current runtime does not support node upgrade', 501)
-        }
+        assertPort(kernel.nodes.upgradeNode, 'current runtime does not support node upgrade')
         const opts: { targetVersion?: string; registryUrl?: string; force?: boolean } = {}
         if (input.targetVersion !== undefined) opts.targetVersion = input.targetVersion as string
         if (input.registryUrl !== undefined) opts.registryUrl = input.registryUrl as string
@@ -134,24 +149,14 @@ const dispatchNodeJsonRoutes = createCoreOperationRouter(NODE_CORE_OPERATIONS, (
     },
 
     'nodes.auto_upgrade_retry': (input) => {
-      if (kernel.nodes.retryNodeAutoUpgrade === undefined) {
-        throw new HelmxError('not_implemented', 'current runtime does not support automatic node upgrade retry', 501)
-      }
+      assertPort(kernel.nodes.retryNodeAutoUpgrade, 'current runtime does not support automatic node upgrade retry')
       return { ok: true, autoUpgrade: kernel.nodes.retryNodeAutoUpgrade(input.id as string) }
     },
 
-    'nodes.forwards': () => {
-      if (kernel.nodeForward?.list === undefined) {
-        throw new HelmxError('not_implemented', 'current runtime does not support node port forwarding', 501)
-      }
-      return kernel.nodeForward.list()
-    },
+    'nodes.forwards': () => requireNodeForwardPort(kernel, 'list').list(),
 
     'nodes.forward_inspect': (input, { redactor }) => {
-      if (kernel.nodeForward?.get === undefined) {
-        throw new HelmxError('not_implemented', 'current runtime does not support node port forwarding', 501)
-      }
-      const session = kernel.nodeForward.get(input.id as string)
+      const session = requireNodeForwardPort(kernel, 'get').get(input.id as string)
       if (session === undefined) {
         return errorResponse(redactor, 404, 'not_found', 'forwarding session not found or already stopped')
       }
@@ -159,15 +164,13 @@ const dispatchNodeJsonRoutes = createCoreOperationRouter(NODE_CORE_OPERATIONS, (
     },
 
     'nodes.forward_stop': async (input, { redactor }) => {
-      if (kernel.nodeForward?.stop === undefined) {
-        throw new HelmxError('not_implemented', 'current runtime does not support node port forwarding', 501)
-      }
+      const forward = requireNodeForwardPort(kernel, 'stop')
       const forwardId = input.id as string
       // Idempotency expressed via 404: stopping an absent forward returns 404 (prevents duplicate exit errors).
-      if (kernel.nodeForward.get !== undefined && kernel.nodeForward.get(forwardId) === undefined) {
+      if (forward.get !== undefined && forward.get(forwardId) === undefined) {
         return errorResponse(redactor, 404, 'not_found', 'forwarding session not found or already stopped')
       }
-      await kernel.nodeForward.stop(forwardId)
+      await forward.stop(forwardId)
       return { ok: true }
     },
   }))
@@ -190,21 +193,16 @@ export async function handleNodeDomain(
       actionId: 'forward',
       idempotent: false,
     })
-    if (kernel.nodeForward?.start === undefined) {
-      throw new HelmxError('not_implemented', 'current runtime does not support node port forwarding', 501)
-    }
+    const forward = requireNodeForwardPort(kernel, 'start')
     const nodeId = requireNodeSegment(second)
     const body = await parseOptionalJsonObjectBody(ctx.request, parseNodeForwardBody)
-    return jsonOk(redactor, await kernel.nodeForward.start(nodeId, body), { status: 201 })
+    return jsonOk(redactor, await forward.start(nodeId, body), { status: 201 })
   }
   if (second === 'forward' && third !== undefined && fourth === 'events' && fifth === undefined && method === 'GET') {
     return getNodeForwardEvents(ctx, kernel, requireForwardSegment(third))
   }
 
-  const matched = await dispatchNodeJsonRoutes(kernel)(ctx, redactor)
-  if (matched !== undefined) return matched
-
-  return errorResponse(redactor, 404, 'not_found', 'route not found')
+  return dispatchOrNotFound(dispatchNodeJsonRoutes, kernel, ctx, redactor)
 }
 
 // ---------------------------------------------------------------------------
@@ -260,7 +258,7 @@ export async function handleEnvExecDomain(
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
   if (ctx.segments[1] !== 'exec' || ctx.method !== 'POST' || ctx.segments[2] !== undefined) {
-    return errorResponse(redactor, 404, 'not_found', 'route not found')
+    return routeNotFound(redactor)
   }
   await assertProcessRequestAuth(ctx, 'allow', {
     pluginId: 'core:env',
@@ -295,15 +293,8 @@ export async function handleEnvExecDomain(
     // - final frame on completion `{ type: 'exit', ok, exitCode, timedOut }` (must follow tail flush);
     // - mid-stream error `{ type: 'error', error: { code, message, details? } }` (never fabricate exit).
     const encoder = new TextEncoder()
-    const makeStreamRedactor = () => {
-      let buffered = ''
-      return kernel.stash?.createStreamingRedactor?.() ?? {
-        push(text: string) { buffered += text; return '' },
-        flush() { const safe = redactText(buffered); buffered = ''; return safe },
-      }
-    }
-    const stdoutRedactor = makeStreamRedactor()
-    const stderrRedactor = makeStreamRedactor()
+    const stdoutRedactor = createStreamingTextRedactor(kernel.stash)
+    const stderrRedactor = createStreamingTextRedactor(kernel.stash)
     const streamAbort = new AbortController()
     const executionSignal = AbortSignal.any([ctx.request.signal, streamAbort.signal])
     // Named `readableStream` to avoid shadowing the outer `stream` boolean flag in request body.
@@ -381,7 +372,7 @@ export async function handleEnvExecDomain(
 /** forwardId path segment: `fwd-<uuid>`. */
 function requireForwardSegment(raw: string): string {
   const decoded = decodeSegment(raw)
-  if (!/^fwd-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(decoded)) {
+  if (!isValidForwardId(decoded)) {
     throw new ValidationError('forwardId must be in fwd-<uuid> format')
   }
   return decoded
@@ -406,10 +397,7 @@ async function getNodeForwardEvents(
   if (ctx.request.signal.aborted) {
     return errorResponse(undefined, 409, 'client_disconnected', 'client disconnected; refusing to open forwarding monitor stream')
   }
-  const nodeForward = kernel.nodeForward
-  if (nodeForward?.get === undefined || nodeForward.onEvent === undefined) {
-    throw new HelmxError('not_implemented', 'current runtime does not support node port forwarding', 501)
-  }
+  const nodeForward = requireNodeForwardPort(kernel, 'get', 'onEvent')
   const session = nodeForward.get(forwardId)
   if (session === undefined) {
     return errorResponse(undefined, 404, 'not_found', 'forwarding session not found or already stopped')

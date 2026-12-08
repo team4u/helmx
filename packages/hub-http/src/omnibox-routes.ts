@@ -25,8 +25,8 @@ import {
   type SecretStash,
 } from '@helmx/kernel'
 import { createCoreOperationRouter } from './core-operation-router.js'
-import { errorResponse, type JsonRedactor } from './http-utils.js'
-import type { RouteContext } from './route-context.js'
+import type { JsonRedactor } from './http-utils.js'
+import { dispatchOrNotFound, routeNotSupported, type RouteContext } from './route-context.js'
 
 export interface OmniboxRoutesTarget {
   readonly conversations: Pick<ConversationService, 'search'>
@@ -64,12 +64,7 @@ const dispatchOmniboxJsonRoutes = createCoreOperationRouter(OMNIBOX_CORE_OPERATI
       handle: (input, { route, redactor }) => {
         const consumeCapability = kernel.plugins.consumeCapability
         if (consumeCapability === undefined) {
-          return errorResponse(
-            redactor,
-            501,
-            'not_supported',
-            'Current kernel does not support Omnibox capability search',
-          )
+          return routeNotSupported(redactor, 'Current kernel does not support Omnibox capability search')
         }
         const query: OmniboxSearchQuery = {
           q: input.q as string,
@@ -98,12 +93,7 @@ const dispatchOmniboxJsonRoutes = createCoreOperationRouter(OMNIBOX_CORE_OPERATI
       handle: (input, { route, redactor }) => {
         const consumeCapability = kernel.plugins.consumeCapability
         if (consumeCapability === undefined) {
-          return errorResponse(
-            redactor,
-            501,
-            'not_supported',
-            'Current kernel does not support Omnibox capability suggestions',
-          )
+          return routeNotSupported(redactor, 'Current kernel does not support Omnibox capability suggestions')
         }
         const query: OmniboxSuggestQuery = {
           ...extractContextQueryFields(input),
@@ -128,7 +118,5 @@ export async function handleOmniboxDomain(
   kernel: OmniboxRoutesTarget,
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
-  const matched = await dispatchOmniboxJsonRoutes(kernel)(ctx, redactor)
-  if (matched !== undefined) return matched
-  return errorResponse(redactor, 404, 'not_found', 'route not found')
+  return dispatchOrNotFound(dispatchOmniboxJsonRoutes, kernel, ctx, redactor)
 }

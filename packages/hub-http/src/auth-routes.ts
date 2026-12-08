@@ -12,8 +12,8 @@
 import { AUTH_CORE_OPERATIONS, HelmxError, type ProcessTokenScope } from '@helmx/protocol'
 import type { AccountPort, ProcessTokenAuthority } from '@helmx/kernel'
 import { createCoreOperationRouter } from './core-operation-router.js'
-import { bearerToken, errorResponse, isSetupOriginAllowed, type JsonRedactor } from './http-utils.js'
-import type { RouteContext } from './route-context.js'
+import { bearerToken, isSetupOriginAllowed, type JsonRedactor } from './http-utils.js'
+import { assertPort, dispatchOrNotFound, type RouteContext } from './route-context.js'
 
 export type VerifiedTokenAuth =
   | { readonly kind: 'user'; readonly scope?: undefined }
@@ -37,9 +37,7 @@ const PLATFORM_UNAVAILABLE_MESSAGE =
   'account service is not bound on this host; inject the default platform implementation (createPlatform) through KernelRuntimeOptions.platform'
 
 function requireAccount(kernel: AuthRoutesTarget): AccountPort {
-  if (kernel.auth === undefined) {
-    throw new HelmxError('platform_unavailable', PLATFORM_UNAVAILABLE_MESSAGE, 501)
-  }
+  assertPort(kernel.auth, PLATFORM_UNAVAILABLE_MESSAGE, 'platform_unavailable')
   return kernel.auth
 }
 
@@ -92,7 +90,5 @@ export async function handleAuthDomain(
   kernel: AuthRoutesTarget,
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
-  const matched = await dispatchAuthRoutes(kernel)(ctx, redactor)
-  if (matched !== undefined) return matched
-  return errorResponse(redactor, 404, 'not_found', 'route not found')
+  return dispatchOrNotFound(dispatchAuthRoutes, kernel, ctx, redactor)
 }

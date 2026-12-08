@@ -7,7 +7,6 @@
  */
 import {
   CREDENTIAL_CORE_OPERATIONS,
-  HelmxError,
   MODEL_CORE_OPERATIONS,
   PROVIDER_CORE_OPERATIONS,
   type ProviderConfig,
@@ -24,8 +23,8 @@ import {
   type ModelRegistry,
 } from '@helmx/kernel'
 import { createCoreOperationRouter } from './core-operation-router.js'
-import { errorResponse, type JsonRedactor } from './http-utils.js'
-import type { RouteContext } from './route-context.js'
+import type { JsonRedactor } from './http-utils.js'
+import { assertPort, dispatchOrNotFound, type RouteContext } from './route-context.js'
 
 export interface ModelRoutesTarget {
   readonly models: Pick<ModelRegistry, 'listModels' | 'listModelProviders'> &
@@ -49,13 +48,7 @@ const dispatchModelsRoutes = createCoreOperationRouter(MODEL_CORE_OPERATIONS, (k
     'models.providers': () => kernel.models.listModelProviders(),
 
     'models.refresh': (input) => {
-      if (kernel.models.refreshModels === undefined) {
-        throw new HelmxError(
-          'not_implemented',
-          'current runtime does not support refreshing dynamic model catalogs',
-          501,
-        )
-      }
+      assertPort(kernel.models.refreshModels, 'current runtime does not support refreshing dynamic model catalogs')
       const options = normalizeModelRefreshInput(
         input as { provider?: string; providers?: string[]; force?: boolean },
       )
@@ -70,13 +63,7 @@ const dispatchModelsRoutes = createCoreOperationRouter(MODEL_CORE_OPERATIONS, (k
     },
 
     'models.filter': async (input) => {
-      if (kernel.models.setDisabledModels === undefined) {
-        throw new HelmxError(
-          'not_implemented',
-          'current runtime does not support configuring disabled models',
-          501,
-        )
-      }
+      assertPort(kernel.models.setDisabledModels, 'current runtime does not support configuring disabled models')
       const catalog = await kernel.models.setDisabledModels(
         input.provider as string | undefined,
         input.disabledModels as string[],
@@ -90,9 +77,7 @@ export async function handleModelsDomain(
   kernel: Pick<ModelRoutesTarget, 'models'>,
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
-  const matched = await dispatchModelsRoutes(kernel)(ctx, redactor)
-  if (matched !== undefined) return matched
-  return errorResponse(redactor, 404, 'not_found', 'route not found')
+  return dispatchOrNotFound(dispatchModelsRoutes, kernel, ctx, redactor)
 }
 
 // ---------------------------------------------------------------------------
@@ -117,9 +102,7 @@ export async function handleProvidersDomain(
   kernel: Pick<ModelRoutesTarget, 'models' | 'providers'>,
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
-  const matched = await dispatchProvidersRoutes(kernel)(ctx, redactor)
-  if (matched !== undefined) return matched
-  return errorResponse(redactor, 404, 'not_found', 'route not found')
+  return dispatchOrNotFound(dispatchProvidersRoutes, kernel, ctx, redactor)
 }
 
 // ---------------------------------------------------------------------------
@@ -156,9 +139,7 @@ export async function handleCredentialsDomain(
   kernel: Pick<ModelRoutesTarget, 'models' | 'credentials'>,
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
-  const matched = await dispatchCredentialsRoutes(kernel)(ctx, redactor)
-  if (matched !== undefined) return matched
-  return errorResponse(redactor, 404, 'not_found', 'route not found')
+  return dispatchOrNotFound(dispatchCredentialsRoutes, kernel, ctx, redactor)
 }
 
 // ---------------------------------------------------------------------------
