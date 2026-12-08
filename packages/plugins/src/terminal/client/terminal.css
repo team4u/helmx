@@ -819,6 +819,7 @@
   background: var(--code-bg);
   white-space: pre-wrap;
   word-break: break-word;
+  cursor: var(--cursor-text, text);
   user-select: text;
   -webkit-user-select: text;
 }

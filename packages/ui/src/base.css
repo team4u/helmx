@@ -39,7 +39,7 @@ html {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* 允许复制的文本区域显式开启 user-select: text */
+/* 允许复制的文本区域显式开启 user-select: text，并使用随主题的 I 形指针（系统指针在浅色主题下可能为白色不可见） */
 .selectable,
 .msg-ai-body,
 .msg-human-pill,
@@ -51,6 +51,7 @@ table,
 input,
 textarea {
   user-select: text;
+  cursor: var(--cursor-text, text);
 }
 
 .tabular-nums {

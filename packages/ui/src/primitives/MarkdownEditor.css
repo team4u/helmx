@@ -377,7 +377,7 @@
 
 .helmx-md-host {
   flex: 1 1 auto;
-  cursor: text;
+  cursor: var(--cursor-text, text);
   box-sizing: border-box;
 }
 
@@ -492,7 +492,7 @@
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--prose-link) 45%, transparent);
   text-underline-offset: 3px;
-  cursor: text;
+  cursor: var(--cursor-text, text);
 }
 
 .helmx-md-prosemirror hr {
