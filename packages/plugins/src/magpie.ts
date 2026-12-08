@@ -5,8 +5,10 @@ import {
   COMPOSER_STATUS_SLOT,
   HelmxError,
   MODEL_PROVIDER_DETAIL_SECTION_SLOT,
+  SCHEMA_PRIMITIVES,
+  s,
   type HelmxPluginContext,
-  type JsonSchema,
+  type Infer,
   type PluginDefinition,
   type TurnSettledPayload,
 } from '@helmx/protocol'
@@ -44,60 +46,48 @@ function readMagpieSkillAsset() {
   })
 }
 
-const STATUS_OUTPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  required: [
-    'gatewayUrl',
-    'configuredRoot',
-    'local',
-    'reachable',
-    'modelCount',
-    'summaryText',
-    'modelOwners',
-    'quotas',
-    'diagnostics',
-  ],
-  properties: {
-    gatewayUrl: { type: 'string' },
-    configuredRoot: { type: 'boolean' },
-    local: { type: 'boolean' },
-    reachable: { type: 'boolean' },
-    modelCount: { type: 'number' },
-    lastRefreshedAt: { type: 'number' },
-    lastError: { type: 'string' },
-    quotasRefreshedAt: { type: 'number' },
-    quotasUpdatedAt: { type: 'number' },
-    quotasError: { type: 'string' },
-    summaryText: { type: 'string' },
-    modelOwners: { type: 'object', additionalProperties: { type: 'string' } },
-    quotas: { type: 'array', items: { type: 'object', additionalProperties: true } },
-    diagnostics: { type: 'array', items: { type: 'string' } },
-  },
-  additionalProperties: false,
-}
+const STATUS_OUTPUT_SCHEMA = s.object({
+  gatewayUrl: s.string(),
+  configuredRoot: s.boolean(),
+  local: s.boolean(),
+  reachable: s.boolean(),
+  modelCount: s.number(),
+  lastRefreshedAt: s.optional(s.number()),
+  lastError: s.optional(s.string()),
+  quotasRefreshedAt: s.optional(s.number()),
+  quotasUpdatedAt: s.optional(s.number()),
+  quotasError: s.optional(s.string()),
+  summaryText: s.string(),
+  modelOwners: s.record(s.string()),
+  quotas: s.array(s.anyObject({ additionalProperties: true })),
+  diagnostics: s.array(s.string()),
+})
 
-const REFRESH_OUTPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  required: ['refreshed', 'modelCount', 'reachable'],
-  properties: {
-    refreshed: { type: 'boolean' },
-    modelCount: { type: 'number' },
-    reachable: { type: 'boolean' },
-    lastError: { type: 'string' },
-  },
-  additionalProperties: false,
-}
+const REFRESH_INPUT_SCHEMA = s.object({
+  onlyIfChanged: s.optional(
+    s.boolean({
+      description:
+        'Skip rewriting the persisted catalog and broadcasting models.changed when /v1/models is unchanged (used by periodic foreground polling)',
+    }),
+  ),
+})
 
-const QUOTA_OUTPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  required: ['quotas', 'local'],
-  properties: {
-    quotas: { type: 'array', items: { type: 'object', additionalProperties: true } },
-    local: { type: 'boolean' },
-    note: { type: 'string' },
-  },
-  additionalProperties: false,
-}
+const REFRESH_OUTPUT_SCHEMA = s.object({
+  refreshed: s.boolean(),
+  modelCount: s.number(),
+  reachable: s.boolean(),
+  lastError: s.optional(s.string()),
+})
+
+const QUOTA_INPUT_SCHEMA = s.object({
+  model: s.optional(s.string({ description: 'Filter by the model-owning provider (optional)' })),
+})
+
+const QUOTA_OUTPUT_SCHEMA = s.object({
+  quotas: s.array(s.anyObject({ additionalProperties: true })),
+  local: s.boolean(),
+  note: s.optional(s.string()),
+})
 
 const emptyStatus = (gatewayUrl: string): MagpieStatusDoc => ({
   gatewayUrl,
@@ -449,7 +439,7 @@ function registerMagpieActionsAndUi(ctx: HelmxPluginContext, runtime: MagpieRunt
     description: 'Magpie gateway status snapshot (reachability, model count, quotas)',
     exposeToPrompt: false,
     idempotent: true,
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    inputSchema: SCHEMA_PRIMITIVES.emptyObject,
     outputSchema: STATUS_OUTPUT_SCHEMA,
     handler: () => {
       const snapshot = runtime.readGateway()
@@ -480,18 +470,9 @@ function registerMagpieActionsAndUi(ctx: HelmxPluginContext, runtime: MagpieRunt
     id: 'refresh',
     description: 'Force-refresh the Magpie model catalog and quota state (failures error explicitly)',
     exposeToPrompt: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        onlyIfChanged: {
-          type: 'boolean',
-          description: 'Skip rewriting the persisted catalog and broadcasting models.changed when /v1/models is unchanged (used by periodic foreground polling)',
-        },
-      },
-      additionalProperties: false,
-    },
+    inputSchema: REFRESH_INPUT_SCHEMA,
     outputSchema: REFRESH_OUTPUT_SCHEMA,
-    handler: async (input?: { onlyIfChanged?: boolean }) => {
+    handler: async (input?: Infer<typeof REFRESH_INPUT_SCHEMA>) => {
       const snapshot = runtime.readGateway()
       const onlyIfChanged = input?.onlyIfChanged === true
       const handle = runtime.handle()
@@ -538,13 +519,9 @@ function registerMagpieActionsAndUi(ctx: HelmxPluginContext, runtime: MagpieRunt
     description: 'Query Magpie quotas live (GET /v1/magpie/quotas)',
     exposeToPrompt: false,
     idempotent: true,
-    inputSchema: {
-      type: 'object',
-      properties: { model: { type: 'string', description: 'Filter by the model-owning provider (optional)' } },
-      additionalProperties: false,
-    },
+    inputSchema: QUOTA_INPUT_SCHEMA,
     outputSchema: QUOTA_OUTPUT_SCHEMA,
-    handler: async (input: { model?: string }) => {
+    handler: async (input: Infer<typeof QUOTA_INPUT_SCHEMA>) => {
       const snapshot = runtime.readGateway()
       const allRows = await runtime.fetchAndPublishQuotas(snapshot, { kept: false, throwOnError: true })
       let rows = allRows

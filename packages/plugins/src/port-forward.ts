@@ -8,6 +8,9 @@ import {
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
   NODE_DETAIL_SECTION_SLOT,
+  SCHEMA_PRIMITIVES,
+  s,
+  type Infer,
   type PluginDefinition,
   type PluginSearchItem,
   type PluginSearchProvider,
@@ -68,6 +71,67 @@ export {
   type PortForwardRuntimeEntry,
   type PortForwardViewItem,
 }
+
+const CREATE_INPUT_SCHEMA = s.object({
+  name: s.optional(s.string({ description: 'Optional human-readable label for the rule' })),
+  nodeId: s.string({ minLength: 1, description: 'Target compute node ID (e.g. local or remote nodeId)' }),
+  listenHost: s.optional(s.string({ description: 'Hub listen IP/host address (defaults to 127.0.0.1)' })),
+  listenPort: s.integer({
+    minimum: 1,
+    maximum: 65535,
+    description: 'Hub TCP listen port (1-65535, excluding reserved Hub ports)',
+  }),
+  targetHost: s.optional(
+    s.string({
+      description: 'Target host resolved from the destination node perspective (defaults to 127.0.0.1)',
+    }),
+  ),
+  targetPort: s.integer({
+    minimum: 1,
+    maximum: 65535,
+    description: 'Target TCP port on the destination node (1-65535)',
+  }),
+  enabled: s.optional(
+    s.boolean({
+      description: 'Whether to start listening immediately and auto-start on Hub boot (defaults to true)',
+    }),
+  ),
+})
+
+const UPDATE_INPUT_SCHEMA = s.object({
+  id: s.string({ minLength: 1, description: 'Rule ID to update' }),
+  name: s.optional(s.string({ description: 'Updated rule label' })),
+  nodeId: s.optional(s.string({ minLength: 1, description: 'Updated target compute node ID' })),
+  listenHost: s.optional(s.string({ description: 'Updated Hub listen IP/host address' })),
+  listenPort: s.optional(
+    s.integer({
+      minimum: 1,
+      maximum: 65535,
+      description: 'Updated Hub TCP listen port (1-65535)',
+    }),
+  ),
+  targetHost: s.optional(s.string({ description: 'Updated target host on destination node' })),
+  targetPort: s.optional(
+    s.integer({
+      minimum: 1,
+      maximum: 65535,
+      description: 'Updated target TCP port on destination node (1-65535)',
+    }),
+  ),
+  enabled: s.optional(s.boolean({ description: 'Updated persisted desired enabled state' })),
+})
+
+const DELETE_INPUT_SCHEMA = s.object({
+  id: s.string({ minLength: 1, description: 'Rule ID to delete' }),
+})
+
+const START_INPUT_SCHEMA = s.object({
+  id: s.string({ minLength: 1, description: 'Rule ID to start' }),
+})
+
+const STOP_INPUT_SCHEMA = s.object({
+  id: s.string({ minLength: 1, description: 'Rule ID to stop' }),
+})
 
 /** Locate a persisted rule by trimmed id or fail with the shared 404. */
 function requireRuleIndex(items: PortForwardRule[], id: string): number {
@@ -213,16 +277,12 @@ export function createPortForwardPlugin(): PluginDefinition {
         },
       })
 
-      ctx.action<Record<string, never>, { items: PortForwardViewItem[]; allowPublicBind: boolean }>({
+      ctx.action<Infer<typeof SCHEMA_PRIMITIVES.emptyObject>, Infer<typeof LIST_OUTPUT_SCHEMA>>({
         id: 'list',
         description: 'List all configured port-forward rules merged with live Hub listener runtime state',
         exposeToPrompt: false,
         idempotent: true,
-        inputSchema: {
-          type: 'object',
-          properties: {},
-          additionalProperties: false,
-        },
+        inputSchema: SCHEMA_PRIMITIVES.emptyObject,
         outputSchema: LIST_OUTPUT_SCHEMA,
         handler() {
           return {
@@ -232,51 +292,11 @@ export function createPortForwardPlugin(): PluginDefinition {
         },
       })
 
-      ctx.action<
-        {
-          name?: string
-          nodeId: string
-          listenHost?: string
-          listenPort: number
-          targetHost?: string
-          targetPort: number
-          enabled?: boolean
-        },
-        { item: PortForwardViewItem }
-      >({
+      ctx.action<Infer<typeof CREATE_INPUT_SCHEMA>, Infer<typeof MUTATION_OUTPUT_SCHEMA>>({
         id: 'create',
         description: 'Create a persistent Hub-to-node TCP port-forward rule and optionally start listening immediately',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          required: ['nodeId', 'listenPort', 'targetPort'],
-          additionalProperties: false,
-          properties: {
-            name: { type: 'string', description: 'Optional human-readable label for the rule' },
-            nodeId: { type: 'string', minLength: 1, description: 'Target compute node ID (e.g. local or remote nodeId)' },
-            listenHost: { type: 'string', description: 'Hub listen IP/host address (defaults to 127.0.0.1)' },
-            listenPort: {
-              type: 'integer',
-              minimum: 1,
-              maximum: 65535,
-              description: 'Hub TCP listen port (1-65535, excluding reserved Hub ports)',
-            },
-            targetHost: {
-              type: 'string',
-              description: 'Target host resolved from the destination node perspective (defaults to 127.0.0.1)',
-            },
-            targetPort: {
-              type: 'integer',
-              minimum: 1,
-              maximum: 65535,
-              description: 'Target TCP port on the destination node (1-65535)',
-            },
-            enabled: {
-              type: 'boolean',
-              description: 'Whether to start listening immediately and auto-start on Hub boot (defaults to true)',
-            },
-          },
-        },
+        inputSchema: CREATE_INPUT_SCHEMA,
         outputSchema: MUTATION_OUTPUT_SCHEMA,
         handler: (input) =>
           enqueueWrite(async () => {
@@ -333,47 +353,11 @@ export function createPortForwardPlugin(): PluginDefinition {
           }),
       })
 
-      ctx.action<
-        {
-          id: string
-          name?: string
-          nodeId?: string
-          listenHost?: string
-          listenPort?: number
-          targetHost?: string
-          targetPort?: number
-          enabled?: boolean
-        },
-        { item: PortForwardViewItem }
-      >({
+      ctx.action<Infer<typeof UPDATE_INPUT_SCHEMA>, Infer<typeof MUTATION_OUTPUT_SCHEMA>>({
         id: 'update',
         description: 'Update an existing port-forward rule configuration and reconcile its live Hub listener',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          required: ['id'],
-          additionalProperties: false,
-          properties: {
-            id: { type: 'string', minLength: 1, description: 'Rule ID to update' },
-            name: { type: 'string', description: 'Updated rule label' },
-            nodeId: { type: 'string', minLength: 1, description: 'Updated target compute node ID' },
-            listenHost: { type: 'string', description: 'Updated Hub listen IP/host address' },
-            listenPort: {
-              type: 'integer',
-              minimum: 1,
-              maximum: 65535,
-              description: 'Updated Hub TCP listen port (1-65535)',
-            },
-            targetHost: { type: 'string', description: 'Updated target host on destination node' },
-            targetPort: {
-              type: 'integer',
-              minimum: 1,
-              maximum: 65535,
-              description: 'Updated target TCP port on destination node (1-65535)',
-            },
-            enabled: { type: 'boolean', description: 'Updated persisted desired enabled state' },
-          },
-        },
+        inputSchema: UPDATE_INPUT_SCHEMA,
         outputSchema: MUTATION_OUTPUT_SCHEMA,
         handler: (input) =>
           enqueueWrite(async () => {
@@ -456,18 +440,11 @@ export function createPortForwardPlugin(): PluginDefinition {
           }),
       })
 
-      ctx.action<{ id: string }, { deleted: string }>({
+      ctx.action<Infer<typeof DELETE_INPUT_SCHEMA>, Infer<typeof DELETE_OUTPUT_SCHEMA>>({
         id: 'delete',
         description: 'Stop any active listener/tunnels for a port-forward rule and delete it permanently',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          required: ['id'],
-          additionalProperties: false,
-          properties: {
-            id: { type: 'string', minLength: 1, description: 'Rule ID to delete' },
-          },
-        },
+        inputSchema: DELETE_INPUT_SCHEMA,
         outputSchema: DELETE_OUTPUT_SCHEMA,
         handler: (input) =>
           enqueueWrite(async () => {
@@ -482,18 +459,11 @@ export function createPortForwardPlugin(): PluginDefinition {
           }),
       })
 
-      ctx.action<{ id: string }, { item: PortForwardViewItem }>({
+      ctx.action<Infer<typeof START_INPUT_SCHEMA>, Infer<typeof MUTATION_OUTPUT_SCHEMA>>({
         id: 'start',
         description: 'Start listening on a port-forward rule and persist enabled=true',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          required: ['id'],
-          additionalProperties: false,
-          properties: {
-            id: { type: 'string', minLength: 1, description: 'Rule ID to start' },
-          },
-        },
+        inputSchema: START_INPUT_SCHEMA,
         outputSchema: MUTATION_OUTPUT_SCHEMA,
         handler: (input) =>
           enqueueWrite(async () => {
@@ -514,18 +484,11 @@ export function createPortForwardPlugin(): PluginDefinition {
           }),
       })
 
-      ctx.action<{ id: string }, { item: PortForwardViewItem }>({
+      ctx.action<Infer<typeof STOP_INPUT_SCHEMA>, Infer<typeof MUTATION_OUTPUT_SCHEMA>>({
         id: 'stop',
         description: 'Stop listening on a port-forward rule, close active tunnels, and persist enabled=false',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          required: ['id'],
-          additionalProperties: false,
-          properties: {
-            id: { type: 'string', minLength: 1, description: 'Rule ID to stop' },
-          },
-        },
+        inputSchema: STOP_INPUT_SCHEMA,
         outputSchema: MUTATION_OUTPUT_SCHEMA,
         handler: (input) =>
           enqueueWrite(async () => {
@@ -544,16 +507,12 @@ export function createPortForwardPlugin(): PluginDefinition {
           }),
       })
 
-      ctx.action<Record<string, never>, { stopped: number }>({
+      ctx.action<Infer<typeof SCHEMA_PRIMITIVES.emptyObject>, Infer<typeof STOP_ALL_OUTPUT_SCHEMA>>({
         id: 'stop_all',
         description: 'Persistently disable all port-forward rules and close all listeners and active tunnels',
         exposeToPrompt: false,
         cli: { command: ['port-forward', 'stop-all'] },
-        inputSchema: {
-          type: 'object',
-          properties: {},
-          additionalProperties: false,
-        },
+        inputSchema: SCHEMA_PRIMITIVES.emptyObject,
         outputSchema: STOP_ALL_OUTPUT_SCHEMA,
         handler: () =>
           enqueueWrite(async () => {
@@ -575,16 +534,12 @@ export function createPortForwardPlugin(): PluginDefinition {
           }),
       })
 
-      ctx.action<Record<string, never>, { stoppedListeners: number; closedConnections: number }>({
+      ctx.action<Infer<typeof SCHEMA_PRIMITIVES.emptyObject>, Infer<typeof PAUSE_RUNTIME_OUTPUT_SCHEMA>>({
         id: 'pause_runtime',
         description: 'Close all active Hub listeners and forwarded tunnels in memory without modifying persisted enabled flags',
         exposeToPrompt: false,
         cli: { command: ['port-forward', 'pause-runtime'] },
-        inputSchema: {
-          type: 'object',
-          properties: {},
-          additionalProperties: false,
-        },
+        inputSchema: SCHEMA_PRIMITIVES.emptyObject,
         outputSchema: PAUSE_RUNTIME_OUTPUT_SCHEMA,
         handler: () => manager.pauseAllRuntime(),
       })

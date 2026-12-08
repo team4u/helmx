@@ -4,7 +4,7 @@
  * 处理器只做「校验 → 存储 → 重排 timer」，不含调度决策。
  */
 import { randomUUID } from 'node:crypto'
-import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
+import { HelmxError, SCHEMA_PRIMITIVES, type HelmxPluginContext, type Infer } from '@helmx/protocol'
 import { assertTriggerProfileExists, type TriggerDeliveryTarget } from '../delivery.js'
 import { type CronClock, type CronDeps, type CronJob } from './contracts.js'
 import {
@@ -16,6 +16,8 @@ import {
   CRON_TRIGGER_OUTPUT_SCHEMA,
   CRON_UPDATE_INPUT_SCHEMA,
   parseCronUpdateInput,
+  type CronCreateInput,
+  type CronUpdateInput,
 } from './inputs.js'
 import { normalizeCronInput } from './parse.js'
 import type { CronStore } from './store.js'
@@ -39,7 +41,7 @@ export function registerCronActions(ctx: HelmxPluginContext, runtime: CronAction
     description: 'List all cron jobs (incl. mode/lastRunAt/nextRunAt/lastError/lastSkippedAt scheduling state)',
     exposeToPrompt: false,
     idempotent: true,
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    inputSchema: SCHEMA_PRIMITIVES.emptyObject,
     outputSchema: CRON_LIST_OUTPUT_SCHEMA,
     cli: { command: ['cron', 'list'] },
     handler: () => ({ jobs: store.readDoc().jobs.map((job) => structuredClone(job)) }),
@@ -53,8 +55,8 @@ export function registerCronActions(ctx: HelmxPluginContext, runtime: CronAction
     inputSchema: CRON_CREATE_INPUT_SCHEMA,
     outputSchema: CRON_JOB_OUTPUT_SCHEMA,
     cli: { command: ['cron', 'create'] },
-    handler: async (input: Record<string, unknown>) => {
-      const job = normalizeCronInput(input as Parameters<typeof normalizeCronInput>[0])
+    handler: async (input: CronCreateInput) => {
+      const job = normalizeCronInput(input)
       await assertTriggerProfileExists(deps.profiles, job.profileId, 'refusing to schedule against the wrong role')
       const created = await store.createJob(job)
       if (created.enabled) scheduleJob(created.id)
@@ -70,7 +72,7 @@ export function registerCronActions(ctx: HelmxPluginContext, runtime: CronAction
     inputSchema: CRON_UPDATE_INPUT_SCHEMA,
     outputSchema: CRON_JOB_OUTPUT_SCHEMA,
     cli: { command: ['cron', 'update'] },
-    handler: async (rawInput: Record<string, unknown>) => {
+    handler: async (rawInput: CronUpdateInput) => {
       const input = parseCronUpdateInput(rawInput)
       if (store.findJob(input.id) === undefined) {
         throw new HelmxError('not_found', `cron job does not exist: ${input.id}`, 404, { id: input.id })
@@ -95,7 +97,7 @@ export function registerCronActions(ctx: HelmxPluginContext, runtime: CronAction
     inputSchema: CRON_ID_INPUT_SCHEMA,
     outputSchema: CRON_DELETE_OUTPUT_SCHEMA,
     cli: { command: ['cron', 'delete'] },
-    handler: async (input: { id: string }) => {
+    handler: async (input: Infer<typeof CRON_ID_INPUT_SCHEMA>) => {
       await store.deleteJob(
         input.id,
         () => clearJobTimer(input.id),
@@ -114,7 +116,7 @@ export function registerCronActions(ctx: HelmxPluginContext, runtime: CronAction
     inputSchema: CRON_ID_INPUT_SCHEMA,
     outputSchema: CRON_TRIGGER_OUTPUT_SCHEMA,
     cli: { command: ['cron', 'trigger'] },
-    handler: async (input: { id: string }) => {
+    handler: async (input: Infer<typeof CRON_ID_INPUT_SCHEMA>) => {
       const job = store.findJob(input.id)
       if (!job) throw new HelmxError('not_found', `cron job does not exist: ${input.id}`, 404, { id: input.id })
       const res = await deps.dispatchTrigger(
