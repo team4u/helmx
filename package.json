@@ -19,7 +19,7 @@
     "test:integration:run": "node scripts/test-suites.mjs integration",
     "test:all:run": "node scripts/test-suites.mjs all",
     "test:isolated": "node scripts/test-suites.mjs all --force-process-isolation",
-    "test:force-exit": "node scripts/test-suites.mjs all -- --test-force-exit",
+    "test:force-exit": "node scripts/test-suites.mjs all -- --reporter=default --reporter=hanging-process --teardownTimeout=5000",
     "check:changed": "node scripts/check-changed.mjs",
     "release": "node scripts/release.mjs",
     "check:hygiene": "node scripts/check-test-hygiene.mjs",
@@ -39,6 +39,7 @@
     "@types/node": "^24.0.0",
     "oxlint": "^1.93.0",
     "tsx": "^4.20.0",
-    "typescript": "^5.9.0"
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.7"
   }
 }
