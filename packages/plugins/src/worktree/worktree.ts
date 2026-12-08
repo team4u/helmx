@@ -163,6 +163,14 @@ export class WorktreeAllocator {
     }
     const baseBranch = parsedStatus.branch
     const dirtySource = parsedStatus.dirty
+    if (dirtySource && input.rejectDirtySource === true) {
+      throw new HelmxError(
+        'worktree_dirty_source',
+        `目录 ${sourceCwd}（节点 ${nodeId}）存在未提交修改或未跟踪文件，拒绝分配：新工作树只能基于源 HEAD（${baseCommit.slice(0, 12)}）创建，不会携带这些改动，当前会话切进去后会误以为改动已带过去。请先在源目录 git add / git commit 或 git stash 后重试`,
+        409,
+        { nodeId, sourceCwd: this.redact(sourceCwd), baseCommit, ...(baseBranch !== undefined ? { baseBranch } : {}) },
+      )
+    }
 
     // Step D：基于主工作树同级 `.helmx-worktrees` 构造路径与受管分支名（不嵌套）。
     const pathRules = pathRulesForShape(targetPathShape(authority.mainPath))
@@ -179,6 +187,7 @@ export class WorktreeAllocator {
         path: worktreePath,
         branch,
         ...(baseBranch !== undefined ? { baseBranch } : {}),
+        ...(input.attachOrigin !== undefined ? { attachOriginCwd: input.attachOrigin.cwd } : {}),
       },
       { nodeId, parentConversationId: input.parentConversationId },
     )
@@ -240,6 +249,7 @@ export class WorktreeAllocator {
         origin: 'native',
         status: 'active',
         createdAt: Date.now(),
+        ...(input.attachOrigin !== undefined ? { attachOrigin: { nodeId: input.attachOrigin.nodeId, cwd: input.attachOrigin.cwd } } : {}),
       }
       try {
         this.store.append(record)
@@ -269,6 +279,14 @@ export class WorktreeAllocator {
     this.store.updateRecord(id, (r) => ({ ...r, conversationId }))
   }
 
+  /** 解除会话与工作树的活动绑定（工作树与分支原样保留，后续 cleanup 不再受该会话 working 状态保护）。 */
+  unbindConversation(worktreeId: string): void {
+    this.store.updateRecord(worktreeId, (r) => {
+      const { conversationId: _unbound, ...unbound } = r
+      return unbound
+    })
+  }
+
   /** 预校验 hold 元数据合法性与机密边界（在产生 git 副作用前调用）。 */
   prepareHold(
     hold: { pluginId: string; holdId: string; label: string; acquiredAt?: number },
@@ -293,6 +311,11 @@ export class WorktreeAllocator {
 
   getForConversation(conversationId: number): ManagedWorktreeRecord | undefined {
     return this.store.getForConversation(conversationId)
+  }
+
+  /** 当前会话经 attach 取得且仍活跃的工作树（含 detach 后保留的未绑定记录，取最新）。 */
+  findAttachable(conversationId: number): ManagedWorktreeRecord | undefined {
+    return this.store.findAttachable(conversationId)
   }
 
   hasActiveRecords(): boolean {

@@ -6,9 +6,9 @@
  * 否则模型会在「subagent 说可以派、swarm 说直接做」之间摇摆。
  */
 
-/** 默认当前回合直接处理；只有用户要求、并行收益、独立上下文或隔离要求成立时才委派。 */
+/** 默认当前回合直接处理；只有用户要求、并行收益或独立上下文成立时才委派；隔离工作树是工作区要求而非委派理由。 */
 export const DIRECT_WORK_GUIDELINE =
-  'Work directly in the current turn by default. Delegate only when the user explicitly asks for delegation or multi-agent collaboration, independent subtasks clearly benefit from parallel execution, a fresh isolated context clearly improves the result (blind review, or unrelated code that would bloat this conversation), or the change must land in an isolated worktree or branch (pass isolation: "worktree"); do not delegate just because a task is large, multi-step, or splittable.'
+  'Work directly in the current turn by default. Delegate only when the user explicitly asks for delegation or multi-agent collaboration, independent subtasks clearly benefit from parallel execution, or a fresh isolated context clearly improves the result (blind review, or unrelated code that would bloat this conversation); do not delegate just because a task is large, multi-step, or splittable. Needing an isolated worktree or branch is a workspace requirement, not a delegation reason: when a change must land in one, take a managed worktree for the current conversation itself (use its attach action if available and detach when done) instead of delegating merely to obtain a worktree.'
 
 /** 「不阻塞对话」只在可后台自动回报的人类会话成立；自动化会话默认同步，不得误以为并发可用。 */
 export const BACKGROUND_DELEGATION_GUIDELINE =

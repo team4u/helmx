@@ -1,14 +1,26 @@
 # 受管工作树插件（`builtin:worktree`）
 
-`builtin:worktree` 为需要独立改代码的子代理与协同成员提供跨节点受管 Git Worktree 分配、持久化租约与持有锁、轻量两段式只读检视，以及带六道安全门禁的清理机制。
+`builtin:worktree` 让当前会话原地取得自己的受管 Git Worktree（`worktree_attach_current` / `worktree_detach_current`），并为子代理与协同成员提供跨节点受管 Worktree 分配、持久化租约与持有锁、轻量两段式只读检视，以及带六道安全门禁的清理机制。
 
 ## 为什么好用 / 适用场景
 
+- **隔离不再逼着委派**：需要把改动落在隔离工作树的会话可以自己 `worktree_attach_current`，执行目录原地切到工作树，后续 `read` / `write` / `edit` / `bash` 与下一轮模型请求都在树里执行，历史仍是同一会话；只有真实收益（用户要求协作、独立子任务并行、盲审等独立上下文）才需要派子代理或 Swarm 成员。
 - **并发改代码互不踩踏**：多个子代理或 Swarm 写手同时修改同一仓库的不同模块时，各自获得独立的 `.helmx-worktrees/<repo>-<shortId>` 目录与 `helmx/spawn-<shortId>` 分支，彻底避开工作区冲突与 `.git/index.lock` 争用。
 - **不丢未合入代码、不误删人类目录**：清理前强制经过仓库级串行锁、主工作树/软链校验、未提交与未合入检查、以及 Linux `/proc` 进程占用扫描，绝不靠裸 `rm -rf` 或盲目 `git worktree remove` 赌运气。
 - **崩溃可追溯、恢复不竞态**：`git worktree add` 之前先写入持久化租约，异常重启后若无法确认子执行已停止则拒绝盲删，恢复期间清理动作会等待锁释放，不会边恢复边误删。
 
 ## 快速上手
+
+### 当前会话自己取得工作树（不派子代理）
+
+在会话内让助手「先拿一个受管 worktree 再改」，或自己调用：
+
+- **模型工具**：`worktree_attach_current({})` → 会话执行目录原地切到新分配的工作树（`<worktree_context>` 每轮注入）；改完 `git add` / `git commit` 后 `worktree_detach_current({ cleanup?: true })` 回到原目录。
+- **CLI**：`helmx worktrees attach --current` / `helmx worktrees detach --current [--cleanup]`（`--current` 读取 `HELMX_CONVERSATION_ID`；动作不接受指定其他会话）。
+
+重复调用幂等：已绑定的活跃工作树会被复用（包括 detach 后保留的那棵），并发调用只分配一次；再次 attach 时若会话已不在树上会把目录对齐回去。源仓有未提交改动（`409 worktree_dirty_source`，新树只能基于源 HEAD 创建、不会带过去）、Profile 开启 `restrictToCwd`（`403 path_outside_workspace`）、节点离线（`409 node_offline`）、非 Git / 裸仓目录均显式拒绝并给出下一步。分配成功但会话切换失败时自动解绑并按清理规则回收，不留孤儿工作树。
+
+`detach` 默认保留工作树与分支供检视 / 合入（未合入分支绝不自动删除）；传 `cleanup: true` 则复用 `cleanup_worktree` 的全部门禁（脏 / 未合入 / 占用 / 持有锁照常拒绝），拒绝原因写入结果的 `cleanupRefused` 而不是被吞掉。
 
 ### 在编排中启用隔离
 
@@ -18,11 +30,15 @@
 - **工作流 DSL**：`await agent("重构模块", { isolation: "worktree", gate: "pnpm test" })`
 - **Swarm 成员**：`swarm_dispatch_worker({ ..., isolation: "worktree", access: "readwrite" })`
 
-进入受管工作树会话后，`before_turn` 会自动注入 `<worktree_context>`，告知当前 `worktreeId`、`path`、`branch`、`baseCommit` 及源工作区是否脏，并提醒回合结束前执行 `git add` 与 `git commit`。
+进入受管工作树会话后，`before_turn` 会自动注入 `<worktree_context>`，告知当前 `worktreeId`、`path`、`branch`、`baseCommit` 及源工作区是否脏，并提醒回合结束前执行 `git add` 与 `git commit`。需要隔离工作树本身不是委派理由：当前会话能自己 attach 时优先自己 attach，`subagent` / `SubagentWorkflow` / Swarm 的内置指引也按此口径投影。
 
 ### CLI 速用示例
 
 ```bash
+# 0. 当前会话原地取得受管工作树 / 回到原目录（--current 读取 HELMX_CONVERSATION_ID）
+helmx worktrees attach --current
+helmx worktrees detach --current [--cleanup --delete-branch]
+
 # 1. 列出全部受管工作树登记（含已清理记录与持久 hold 状态）
 helmx worktrees list --json
 
@@ -50,7 +66,9 @@ helmx worktrees cleanup --worktree-id mac-node:/repo/.helmx-worktrees/repo-ab12c
 
 - **分配与路径规范**：在 `agent_spawn` around 钩子（`priority: 200`，位于 `builtin:workflow` 深度守卫 `300` 之内）拦截 `isolation: 'worktree'`、续接与重挂请求。分配时先经 `resolveSpawnTarget` 解析目标节点（支持显式 `nodeId` 覆盖）与源目录，通过单次 `git rev-parse` 与 `git worktree list --porcelain -z` 定位真正主仓（即使源目录本身已是某个 worktree，也不会嵌套创建），拒绝裸仓库与非常规布局（`400 worktree_unsupported_layout` / `not_a_git_repo`）。隔离树建在主工作树同级 `.helmx-worktrees/<repo>-<shortId>`，分支为 `helmx/spawn-<shortId>`（基于锁定瞬间 `baseCommit` 创建，并记录 `baseBranch`、`parentWorktreeId`、`dirtySource`）。
 - **续接与重挂边界**：已绑定工作树的子会话在 `resume` / `reattach` 时严格沿用原节点与原工作树路径——传 `nodeId` 报 `400 validation_error`，改写 `cwd` 或未隔离会话试图中途切隔离报 `409 resume_cwd_conflict`，目录已清理报 `409 worktree_missing`。
-- **单轨 `<worktree_context>` 注入**：`before_turn` 钩子按 `conversationId` 或 `(nodeId, cwd)` 匹配活跃记录并注入 `builtin:worktree.context` 系统段落；清理后自动撤除（`cleanup_worktree` 工具自身保持静态注册，不随活跃数剥离，避免触发模型前缀缓存抖动）。
+- **单轨 `<worktree_context>` 注入**：`before_turn` 钩子按 `conversationId` 或 `(nodeId, cwd)` 匹配活跃记录并注入 `builtin:worktree.context` 系统段落；清理后自动撤除（`cleanup_worktree` / `worktree_attach_current` / `worktree_detach_current` 工具自身保持静态注册，不随活跃数剥离，避免触发模型前缀缓存抖动）。
+- **当前会话原地切换**：`worktree_attach_current` 在会话级串行锁内完成 Profile 守卫与节点在线检查、分配（`rejectDirtySource`）并记录原始目录 `attachOrigin`，然后经内核 `ctx.host.updateConversation` 切换 `(nodeId, cwd)`（SDK `conversation.configure({ cwd })` + 持久化 + EnvFabric 缓存驱逐）；运行中的回合里，下一轮工具调用与下一次模型请求即真实使用新目录（`<runtime_environment>`、`<worktree_context>` 与 AGENTS.md 段落随之重投影），不派生子会话。`worktree_detach_current` 把会话切回 `attachOrigin`（会话已不在树上则保留现状并如实报告 `cwdRestored: false`）、解除绑定，再按需走 `cleanup_worktree` 门禁。
+- **子代理派生的工作树不可 detach**：没有 `attachOrigin` 的登记（子代理 / Swarm 成员）调用 detach 报 `409 worktree_not_attached`，收尾仍走 `cleanup_worktree`。
 
 ### 2. 仓库级串行锁与工作树锁（并发与恢复同步）
 
@@ -92,6 +110,8 @@ flowchart TD
 
 | 动作 ID | 可见性 / 工具 | CLI 命令 | 说明 |
 | :--- | :--- | :--- | :--- |
+| `worktree_attach_current` | `public` / 模型工具 `worktree_attach_current` | `helmx worktrees attach --current` | 当前会话原地取得受管工作树并切换执行目录（幂等复用；拒绝脏源仓 / `restrictToCwd` / 离线节点 / 非 Git 目录）；不接受 `conversationId` |
+| `worktree_detach_current` | `public` / 模型工具 `worktree_detach_current` | `helmx worktrees detach --current` | 恢复原目录并解绑；默认保留工作树与分支，`cleanup: true` 复用 `cleanup_worktree` 门禁并在 `cleanupRefused` 如实报告拒绝 |
 | `cleanup_worktree` | `public` / 模型工具 `cleanup_worktree` | `helmx worktrees cleanup` | 安全清理受管工作树；支持 `--delete-branch`、`--merged-into <ref>`、`--force`、`--allow-unverified-usage` |
 | `list_worktrees` | `public` / `exposeToPrompt: false` (`idempotent: true`) | `helmx worktrees list` | 列出全部受管工作树登记（含已清理记录与 `hold` 信息） |
 | `inspect_worktree` | `public` / `exposeToPrompt: false` (`idempotent: true`) | `helmx worktrees inspect <worktreeId>` | 只读元数据 + 两段式 Git 摘要（`scope: all \| committed \| uncommitted`、`commit`） |
@@ -99,7 +119,7 @@ flowchart TD
 | `acquire_worktree` | `internal` | — | 仅供插件经 `ctx.host.invokeAction` 分配工作树并原子挂载 `ManagedWorktreeHold` |
 | `release_worktree_hold` | `internal` | — | 仅供插件经 `ctx.host.invokeAction` 释放自身 `pluginId + holdId` 持有锁（不匹配报 `409 worktree_hold_mismatch`） |
 
-**选择器互斥约束**：`cleanup_worktree`、`inspect_worktree` 与 `inspect_worktree_file` 接受 `worktreeId`（`<nodeId>:<path>`）、`conversationId` 或 `path` 三选一互斥；`nodeId` 仅可配合 `path` 用于跨节点同名路径消歧。其中 `inspect_worktree` 与 `inspect_worktree_file` 在 CLI 中声明了必填位置参数 `<worktreeId>`，直接传 `--conversation-id` 或 `--path` 而不传 `<worktreeId>` / `--worktree-id` 会触发 `missing_positional`；按 `conversationId` 或 `path` 经 CLI 查询须改传完整 `--input` JSON（如 `--input '{"conversationId":42}'` 或 `--input '{"conversationId":42,"filePath":"src/app.ts"}'`，且 `--input` 与其它属性标志、位置参数互斥）。`cleanup_worktree` 无必填位置参数，省略全部选择器时默认使用当前会话（`--current`）；传 `conversationId` 与调用上下文冲突时报 `400 validation_error`。
+**选择器互斥约束**：`cleanup_worktree`、`inspect_worktree` 与 `inspect_worktree_file` 接受 `worktreeId`（`<nodeId>:<path>`）、`conversationId` 或 `path` 三选一互斥；`nodeId` 仅可配合 `path` 用于跨节点同名路径消歧。其中 `inspect_worktree` 与 `inspect_worktree_file` 在 CLI 中声明了必填位置参数 `<worktreeId>`，直接传 `--conversation-id` 或 `--path` 而不传 `<worktreeId>` / `--worktree-id` 会触发 `missing_positional`；按 `conversationId` 或 `path` 经 CLI 查询须改传完整 `--input` JSON（如 `--input '{"conversationId":42}'` 或 `--input '{"conversationId":42,"filePath":"src/app.ts"}'`，且 `--input` 与其它属性标志、位置参数互斥）。`cleanup_worktree` 无必填位置参数，省略全部选择器时默认使用当前会话（`--current`）；传 `conversationId` 与调用上下文冲突时报 `400 validation_error`。`worktree_attach_current` / `worktree_detach_current` 永远只作用于调用上下文里的当前会话，输入 Schema 不含 `conversationId`，没有会话上下文（CLI 未传 `--current`）报 `400 validation_error`。
 
 ## 配置、数据边界与停用语义
 
@@ -107,7 +127,7 @@ flowchart TD
 - **按条目独立 KV 存储**：登记表、租约表与 `agentId` 绑定分别写入 `ctx.kv('worktrees')`、`ctx.kv('leases')` 与 `ctx.kv('agent-bindings')`（`state.sqlite` `helmx_plugin_kv`，Key 超 256 字符或含控制字符时单射编码为 `sha256:<hex>`），避免整表写入与 2 MiB 文档上限；持久化前经 `assertMetadataSecretFree` 阻断已登记机密写入坐标（`worktree_metadata_secret`）。
 - **会话删除裁剪**：`conversation.deleted` 事件触发 `pruneConversation`，清除相关 `agent-bindings` 及无租约、无 hold 的已清理（`removed`）历史登记（活跃记录与租约保留）。
 - **停用语义**：
-  - 停用后 `cleanup_worktree` 工具、`helmx worktrees` CLI 与受管技能 `worktree` 即时消失，不留幻影提示词；[`builtin:changes`](changes.md) 对普通工作区的检视不受影响；
+  - 停用后 `cleanup_worktree` / `worktree_attach_current` / `worktree_detach_current` 工具、`helmx worktrees` CLI 与受管技能 `worktree` 即时消失，不留幻影提示词；已 attach 的会话仍停留在其工作树目录（登记保留），重新启用后可继续 detach / 清理；[`builtin:changes`](changes.md) 对普通工作区的检视不受影响；
   - 存在活跃 `ManagedWorktreeHold` 时停用报 `409 plugin_in_use`（`--force` 可绕过，磁盘登记保留）；
   - 停用期间 KV 中的登记与租约不清除，重新启用后仍可定位清理；停用期间新的 `isolation: 'worktree'` 请求会在内核边界显式返回 `unsupported_runtime`（不静默降级），非隔离派生照常运行。
 
@@ -119,7 +139,7 @@ flowchart TD
 | 受管技能资产 | [`packages/plugins/src/worktree/skill/SKILL.md`](../../packages/plugins/src/worktree/skill/SKILL.md) |
 | 分配、隔离、锁、清理、检视与动作实现 | `packages/plugins/src/worktree/`（`worktree.ts`、`worktree-store.ts`、`worktree-cleanup.ts`、`worktree-inspect.ts`、`worktree-git.ts`、`worktree-context.ts`、`isolation.ts`、`isolation-spawn.ts`、`actions.ts`） |
 | 共享只读 Git 探测引擎 | `packages/plugins/src/git-diff/` |
-| 单测与集成测试 | [`packages/plugins/test/native-worktree-allocation.test.ts`](../../packages/plugins/test/native-worktree-allocation.test.ts)、[`packages/plugins/test/native-worktree-cleanup.test.ts`](../../packages/plugins/test/native-worktree-cleanup.test.ts)、[`packages/plugins/test/native-worktree-isolation.test.ts`](../../packages/plugins/test/native-worktree-isolation.test.ts)、[`packages/plugins/test/worktree-process-usage.test.ts`](../../packages/plugins/test/worktree-process-usage.test.ts)、[`packages/plugins/test/contracts.test.ts`](../../packages/plugins/test/contracts.test.ts)、[`packages/hub/test/worktree-inspect.integration.test.ts`](../../packages/hub/test/worktree-inspect.integration.test.ts)、[`packages/hub/test/worktree-runtime.integration.test.ts`](../../packages/hub/test/worktree-runtime.integration.test.ts) |
+| 单测与集成测试 | [`packages/plugins/test/worktree-attach-current.integration.test.ts`](../../packages/plugins/test/worktree-attach-current.integration.test.ts)（当前会话 attach / detach 真实内核端到端）、[`packages/plugins/test/native-worktree-allocation.test.ts`](../../packages/plugins/test/native-worktree-allocation.test.ts)、[`packages/plugins/test/native-worktree-cleanup.test.ts`](../../packages/plugins/test/native-worktree-cleanup.test.ts)、[`packages/plugins/test/native-worktree-isolation.test.ts`](../../packages/plugins/test/native-worktree-isolation.test.ts)、[`packages/plugins/test/worktree-process-usage.test.ts`](../../packages/plugins/test/worktree-process-usage.test.ts)、[`packages/plugins/test/contracts.test.ts`](../../packages/plugins/test/contracts.test.ts)、[`packages/hub/test/worktree-inspect.integration.test.ts`](../../packages/hub/test/worktree-inspect.integration.test.ts)、[`packages/hub/test/worktree-runtime.integration.test.ts`](../../packages/hub/test/worktree-runtime.integration.test.ts) |
 
 相关文档：
 - [Git Worktree 与代码门禁](../workflows/worktree-and-gate.md)

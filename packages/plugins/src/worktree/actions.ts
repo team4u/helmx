@@ -1,10 +1,12 @@
 /**
  * builtin:worktree 受管 Worktree 动作（cleanup_worktree / list_worktrees / inspect_worktree，
+ * 当前会话原地取得 / 释放工作树的 worktree_attach_current / worktree_detach_current，
  * 以及内部跨插件动作 acquire_worktree / release_worktree_hold）。
  *
- * - cleanup_worktree 通过 `exposeAsTool` 单点声明直投模型工具（`name: 'cleanup_worktree'`、
- *   `formatOutput` 摘要文本、`presentationMetaSchema` + `projectPresentationMeta` 有界 UI 索引），
- *   五端复用同一 handler，彻底消除 `ctx.tool` + `ctx.action` 重复声明；
+ * - cleanup_worktree（带 `presentationMetaSchema` 有界 UI 索引）与 attach / detach（`formatOutput` 摘要文本）
+ *   通过 `exposeAsTool` 单点声明直投模型工具，五端复用同一 handler，彻底消除 `ctx.tool` + `ctx.action` 重复声明；
+ * - attach / detach 只作用于调用上下文的当前会话（`context.conversationId`，CLI 经 `--current`），
+ *   输入 Schema 不接受 conversationId，模型不能把别的会话切到工作树上；
  * - acquire_worktree / release_worktree_hold 声明 `visibility: 'internal'`，拒绝 HTTP /
  *   `run_action` / Workflow DSL，仅允许插件经 `ctx.host.invokeAction` 调用，且持久锁归属插件 ID
  *   完全取自宿主盖章注入、不可伪造的 `context.callerPluginId`。
@@ -28,6 +30,7 @@ import {
 } from '../git-diff/git-diff-schemas.js'
 import type { CleanupResult } from './worktree.js'
 import type { WorktreeIsolation } from './isolation.js'
+import type { AttachCurrentResult, DetachCurrentResult } from './isolation-types.js'
 
 export interface WorktreeActionDeps {
   isolation: WorktreeIsolation
@@ -238,6 +241,64 @@ const RELEASE_WORKTREE_HOLD_OUTPUT_SCHEMA = s.object({
   released: s.boolean(),
 })
 
+/** attach 不接受任何入参：目标会话只能来自调用上下文（模型不能把别的会话切到工作树上）。 */
+const ATTACH_CURRENT_INPUT_SCHEMA = SCHEMA_PRIMITIVES.emptyObject
+
+const ATTACH_CURRENT_OUTPUT_SCHEMA = s.object({
+  worktreeId: s.string(),
+  path: s.string(),
+  branch: s.string(),
+  baseCommit: s.string(),
+  nodeId: s.string(),
+  reused: s.boolean({ description: 'true when the worktree already bound to this conversation was reused instead of allocating a new one' }),
+  switched: s.boolean({ description: 'true when this call changed the conversation working directory (nodeId, cwd)' }),
+  previous: s.object({
+    nodeId: s.string(),
+    cwd: s.string(),
+  }),
+})
+
+const DETACH_CURRENT_INPUT_SCHEMA = s.object({
+  cleanup: s.optional(
+    s.boolean({
+      description:
+        'After unbinding, remove the worktree through the cleanup_worktree guardrails (default false: keep the worktree and branch for inspection / merge)',
+    }),
+  ),
+  deleteBranch: s.optional(s.boolean({ description: 'Also delete the helmx/spawn-* branch (only with cleanup: true; default false)' })),
+  mergedInto: s.optional(s.string({ description: 'Target ref already merged into (defaults to baseBranch or main HEAD; only with cleanup: true)' })),
+  force: s.optional(s.boolean({
+    description: 'Bypass uncommitted/unmerged check for the cleanup step (never bypasses holds/occupancy/locked)',
+  })),
+  allowUnverifiedUsage: s.optional(
+    s.boolean({
+      description:
+        'Bypass missing process-occupancy scan on unsupported platforms (only after worktree_usage_unverifiable error and manual check)',
+    }),
+  ),
+})
+
+const DETACH_CURRENT_OUTPUT_SCHEMA = s.object({
+  worktreeId: s.string(),
+  path: s.string(),
+  branch: s.string(),
+  nodeId: s.string(),
+  restoredNodeId: s.string(),
+  restoredCwd: s.string(),
+  cwdRestored: s.boolean({
+    description: 'true when the conversation was moved back to the directory recorded at attach time',
+  }),
+  worktreeRetained: s.boolean({ description: 'true while the worktree directory and branch still exist (kept, or cleanup refused)' }),
+  branchDeleted: s.boolean(),
+  cleanup: s.optional(CLEANUP_WORKTREE_OUTPUT_SCHEMA),
+  cleanupRefused: s.optional(
+    s.object({
+      code: s.string(),
+      message: s.string(),
+    }),
+  ),
+})
+
 function boundIndexText(value: string, maxChars: number): string {
   if (value.length <= maxChars) return value
   return `${value.slice(0, maxChars - 1)}…`
@@ -275,6 +336,47 @@ function requireCallerPluginId(context: PluginActionContext, actionId: string): 
     )
   }
   return caller
+}
+
+/** attach / detach 只作用于调用上下文中的当前会话：没有会话上下文（CLI 未传 `--current`）显式拒绝。 */
+function requireCurrentConversation(context: PluginActionContext, actionId: string): number {
+  const conversationId = context.conversationId
+  if (conversationId === undefined || !Number.isSafeInteger(conversationId) || conversationId < 1) {
+    throw new HelmxError(
+      'validation_error',
+      `${WORKTREE_PLUGIN_ID}.${actionId} 只作用于当前会话：请在会话内调用（模型工具 / run_action），CLI 需加 --current（HELMX_CONVERSATION_ID）；不接受指定其他会话`,
+      400,
+      { pluginId: WORKTREE_PLUGIN_ID, actionId },
+    )
+  }
+  return conversationId
+}
+
+const ATTACH_NEXT_STEPS =
+  '后续 read/write/edit/bash 与下一轮模型请求都在该目录执行；结束回合前 git add 与 git commit，收尾用 worktree_detach_current。'
+
+function formatAttachSummary(result: AttachCurrentResult): string {
+  if (result.reused) {
+    return `当前会话已绑定受管 worktree ${result.path}（branch: ${result.branch}，节点 ${result.nodeId}），本次复用未重复分配${result.switched ? `；会话执行目录已从 ${result.previous.cwd} 对齐回该工作树` : ''}。${ATTACH_NEXT_STEPS}`
+  }
+  return `已为当前会话分配受管 worktree ${result.path}（branch: ${result.branch}，baseCommit: ${result.baseCommit.slice(0, 12)}，节点 ${result.nodeId}），会话执行目录已从 ${result.previous.cwd} 切换到该工作树（源工作区干净，基于源 HEAD 创建）。${ATTACH_NEXT_STEPS}`
+}
+
+function formatDetachSummary(result: DetachCurrentResult): string {
+  const restored = result.cwdRestored
+    ? `会话执行目录已恢复为 ${result.restoredCwd}（节点 ${result.restoredNodeId}）`
+    : `会话已不在该工作树上，执行目录保持为 ${result.restoredCwd}（节点 ${result.restoredNodeId}）`
+  let worktree: string
+  if (result.cleanupRefused !== undefined) {
+    worktree = `请求的清理被 cleanup_worktree 门禁拒绝（${result.cleanupRefused.code}）：${result.cleanupRefused.message}；工作树与分支保留，请检视 / 合入后重试`
+  } else if (result.cleanup !== undefined) {
+    worktree = result.cleanup.removed
+      ? `工作树已清理（${result.branchDeleted ? '分支已删除' : '分支保留'}）`
+      : `工作树此前已清理（${result.branchDeleted ? '分支已删除' : `分支 ${result.branch} 保留`}）`
+  } else {
+    worktree = `工作树与分支 ${result.branch} 保留（未请求清理），请检视 / 合入后用 cleanup_worktree 清理`
+  }
+  return `已解除当前会话与受管 worktree ${result.path}（branch: ${result.branch}，节点 ${result.nodeId}）的绑定，${restored}。${worktree}。`
 }
 
 function pickSelectorFields(input: { worktreeId?: string; conversationId?: number; path?: string; nodeId?: string }) {
@@ -331,6 +433,54 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeA
         },
         context.signal,
       )
+    },
+  })
+
+  ctx.action<Infer<typeof ATTACH_CURRENT_INPUT_SCHEMA>, AttachCurrentResult>({
+    id: 'worktree_attach_current',
+    description:
+      'Allocate a managed Git worktree for the calling conversation and switch its working directory to it in place (no subagent)',
+    inputSchema: ATTACH_CURRENT_INPUT_SCHEMA,
+    outputSchema: ATTACH_CURRENT_OUTPUT_SCHEMA,
+    cli: {
+      command: ['worktrees', 'attach'],
+      description: 'Allocate a managed Git worktree for the current conversation and switch its working directory to it (--current)',
+    },
+    exposeAsTool: {
+      name: 'worktree_attach_current',
+      description:
+        'Give THIS conversation its own managed Git worktree (branch helmx/spawn-<id> from the repo HEAD) and switch the session working directory to it in place: subsequent read/write/edit/bash calls and the next model request run inside that worktree, and <worktree_context> is injected every turn. Idempotent: calling it again reuses the bound worktree. Refuses dirty source repos (commit or stash first), restrictToCwd profiles, offline nodes and non-Git directories with diagnostics. Do not delegate just to obtain a worktree.',
+      formatOutput: (_input, result) => formatAttachSummary(result),
+    },
+    promptGuidelines: [
+      'When a change must land in an isolated worktree or branch (repo convention), take one for THIS conversation with this tool instead of delegating: where the change lives is a workspace requirement, not a reason to hand the work to another agent. Commit before detaching, then call worktree_detach_current.',
+    ],
+    async handler(_input, context) {
+      return isolation.attachCurrent(requireCurrentConversation(context, 'worktree_attach_current'), context.signal)
+    },
+  })
+
+  ctx.action<Infer<typeof DETACH_CURRENT_INPUT_SCHEMA>, DetachCurrentResult>({
+    id: 'worktree_detach_current',
+    description:
+      'Detach the calling conversation from its attached managed worktree: restore the original working directory and unbind (worktree and branch kept unless cleanup: true)',
+    inputSchema: DETACH_CURRENT_INPUT_SCHEMA,
+    outputSchema: DETACH_CURRENT_OUTPUT_SCHEMA,
+    cli: {
+      command: ['worktrees', 'detach'],
+      description: 'Restore the current conversation working directory and unbind its managed worktree (--current; --cleanup to remove it through cleanup guardrails)',
+    },
+    exposeAsTool: {
+      name: 'worktree_detach_current',
+      description:
+        'Return THIS conversation to the working directory it had before worktree_attach_current and unbind it from the managed worktree. The worktree and its helmx/spawn-* branch are kept for inspection and merge unless cleanup: true, which runs the same guardrails as cleanup_worktree (dirty or unmerged worktrees, holds and process occupancy refuse; the refusal is reported instead of forced). Unmerged branches are never deleted automatically.',
+      formatOutput: (_input, result) => formatDetachSummary(result),
+    },
+    promptGuidelines: [
+      'Finish work in an attached worktree with git add / git commit first, then call worktree_detach_current; keep the worktree (omit cleanup) until its branch has been inspected and merged, and report honestly that unmerged branches are retained.',
+    ],
+    async handler(input, context) {
+      return isolation.detachCurrent(requireCurrentConversation(context, 'worktree_detach_current'), input, context.signal)
     },
   })
 

@@ -4,6 +4,7 @@
  *   `WorktreeIsolation -> WorktreeAllocator -> WorktreeStore` 单向依赖、零循环回调；
  * - 节点命令执行直接透传 `ctx.host.execEnv`（无二次 Result 包装）；
  * - `aroundSpawn` 编排新建 / resume / reattach / 外部运行时回填；
+ * - `attachCurrent` / `detachCurrent`：当前会话原地取得 / 释放受管工作树（切换会话执行目录 `(nodeId, cwd)`，不派生子会话）；
  * - `pruneConversation` 在会话删除时裁剪绑定与已 `removed` 记录（保留 `active` 记录与租约）。
  */
 import { HelmxError, isValidNodeId, NODE_ID_PATTERN, type AgentSpawnRequest } from '@helmx/protocol'
@@ -21,15 +22,32 @@ import {
 import type {
   AcquireWorktreeInput,
   AcquireWorktreeResult,
+  AttachCurrentResult,
+  DetachCurrentInput,
+  DetachCurrentResult,
   WorktreeIsolationDeps,
 } from './isolation-types.js'
 
 export type { WorktreeLeaseRecord }
-export type { AcquireWorktreeInput, AcquireWorktreeResult, WorktreeIsolationDeps } from './isolation-types.js'
+export type {
+  AcquireWorktreeInput,
+  AcquireWorktreeResult,
+  AttachCurrentResult,
+  DetachCurrentInput,
+  DetachCurrentResult,
+  WorktreeIsolationDeps,
+} from './isolation-types.js'
+
+function errorText(error: unknown): string {
+  if (error instanceof HelmxError) return `${error.code}: ${error.message}`
+  return error instanceof Error ? error.message : String(error)
+}
 
 export class WorktreeIsolation {
   readonly allocator: WorktreeAllocator
   private readonly store: WorktreeStore
+  /** 当前会话 attach / detach 的会话级串行队列：同一会话的并发调用按先后顺序看到彼此的登记结果（后到者复用而非重复分配）。 */
+  private readonly conversationLocks = new Map<number, Promise<unknown>>()
 
   constructor(private readonly deps: WorktreeIsolationDeps) {
     const redact = (text: string) => deps.host.redact(text)
@@ -59,6 +77,20 @@ export class WorktreeIsolation {
 
   private spawnCtx(): IsolationSpawnContext {
     return { deps: this.deps, allocator: this.allocator, store: this.store }
+  }
+
+  private withConversationLock<T>(conversationId: number, fn: () => Promise<T>): Promise<T> {
+    const previous = this.conversationLocks.get(conversationId) ?? Promise.resolve()
+    const run = previous.then(fn, fn)
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.conversationLocks.set(conversationId, tail)
+    void tail.then(() => {
+      if (this.conversationLocks.get(conversationId) === tail) this.conversationLocks.delete(conversationId)
+    })
+    return run
   }
 
   private async execGit(
@@ -298,6 +330,222 @@ export class WorktreeIsolation {
 
   getForConversation(conversationId: number): ManagedWorktreeRecord | undefined {
     return this.allocator.getForConversation(conversationId)
+  }
+
+  private static requireConversationId(conversationId: number): void {
+    if (!Number.isSafeInteger(conversationId) || conversationId < 1) {
+      throw new HelmxError('validation_error', 'conversationId 必须为正整数', 400, { conversationId })
+    }
+  }
+
+  /**
+   * 当前会话取得受管工作树并原地切换执行目录（不派生子会话）。
+   *
+   * 会话级串行锁内依次：Profile.restrictToCwd 显式拒绝 → 节点离线显式拒绝 → 已绑定活跃工作树则复用
+   * （目录已不在该树上时对齐回去）→ 否则 `allocate({ rejectDirtySource: true })`（脏源仓 / 非 Git 工作树 /
+   * 裸仓均显式拒绝）并记录原始目录 `attachOrigin` → `updateConversation` 切换 `(nodeId, cwd)`。
+   * 切换失败时解绑并按 `cleanup_worktree` 规则回收刚建的工作树，不留孤儿；回收也被拒绝则如实上报坐标。
+   */
+  async attachCurrent(conversationId: number, signal?: AbortSignal): Promise<AttachCurrentResult> {
+    WorktreeIsolation.requireConversationId(conversationId)
+    return this.withConversationLock(conversationId, async () => {
+      const conv = this.deps.host.getConversation(conversationId)
+      const previous = { nodeId: conv.nodeId ?? 'local', cwd: conv.cwd }
+      if (conv.profileId !== undefined) {
+        const profile = await this.deps.host.getProfile(conv.profileId)
+        if (profile?.restrictToCwd === true) {
+          throw new HelmxError(
+            'path_outside_workspace',
+            `path_outside_workspace: Profile '${conv.profileId}' 设置了 restrictToCwd，本会话被钉在工作目录 ${conv.cwd}；把会话执行目录切到受管工作树会静默改变该边界，拒绝分配。请让用户关闭该 Profile 的 restrictToCwd 后重试，或在当前目录直接工作`,
+            403,
+            { conversationId, profileId: conv.profileId, cwd: this.deps.host.redact(conv.cwd) },
+          )
+        }
+      }
+      if (!this.deps.host.isNodeOnline(previous.nodeId)) {
+        throw new HelmxError(
+          'node_offline',
+          `node_offline: 会话 ${conversationId} 绑定的节点 ${previous.nodeId} 离线，无法在其上分配受管工作树（绝不回退本机）；请等待节点重新上线后重试`,
+          409,
+          { conversationId, nodeId: previous.nodeId },
+        )
+      }
+
+      // 复用范围含 detach 后保留（已解绑）的工作树：再次 attach 不得从 HEAD 另建一棵而丢下保留的提交。
+      const existing = this.allocator.findAttachable(conversationId)
+      if (existing !== undefined) {
+        await this.allocator.verifyForResume(existing, undefined, signal).catch((error: unknown) => {
+          if (error instanceof HelmxError && error.code === 'worktree_missing') {
+            throw new HelmxError(
+              'worktree_missing',
+              `会话 ${conversationId} 保留的受管工作树 '${existing.path}'（节点 ${existing.nodeId}）已被清理或目录缺失，无法复用也不会重复分配；请先 cleanup_worktree（worktreeId: ${existing.id}，目录缺失时传 force: true）清掉陈旧登记后重试`,
+              409,
+              { worktreeId: existing.id, path: existing.path, nodeId: existing.nodeId, branch: existing.branch },
+            )
+          }
+          throw error
+        })
+        const onWorktree =
+          previous.nodeId === existing.nodeId && this.store.containsPath(existing.path, conv.cwd)
+        if (!onWorktree) {
+          await this.deps.host.updateConversation(conversationId, { nodeId: existing.nodeId, cwd: existing.path })
+        }
+        // detach 后保留的树重新绑定（bindConversation 幂等），再次 detach / cleanup 守卫照常生效。
+        this.allocator.bindConversation(existing.path, existing.nodeId, conversationId)
+        await this.store.flush()
+        return {
+          worktreeId: existing.id,
+          path: existing.path,
+          branch: existing.branch,
+          baseCommit: existing.baseCommit,
+          nodeId: existing.nodeId,
+          reused: true,
+          switched: !onWorktree,
+          previous,
+        }
+      }
+
+      let leaseToken = ''
+      let record: ManagedWorktreeRecord
+      try {
+        record = await this.allocator.allocate({
+          nodeId: previous.nodeId,
+          sourceCwd: conv.cwd,
+          parentConversationId: conversationId,
+          rejectDirtySource: true,
+          attachOrigin: previous,
+          signal,
+          beforeCreate: async (pending) => {
+            leaseToken = await this.store.openPendingLease({ nodeId: pending.nodeId, path: pending.path })
+          },
+        })
+        this.allocator.bindConversation(record.path, record.nodeId, conversationId)
+        if (leaseToken !== '') await this.store.settleLease(leaseToken, false, true)
+        await this.store.flush()
+      } catch (error) {
+        if (leaseToken !== '') await this.store.settleLease(leaseToken, false, true).catch(() => {})
+        throw error
+      }
+
+      try {
+        await this.deps.host.updateConversation(conversationId, { nodeId: record.nodeId, cwd: record.path })
+      } catch (error) {
+        this.allocator.unbindConversation(record.id)
+        try {
+          // 与 cleanup_worktree 同一套拒绝规则（脏 / 未合入 / 占用 / 持有锁 / 进程扫描），不加任何捷径。
+          await this.cleanup({ worktreeId: record.id }, signal)
+        } catch (cleanupError) {
+          throw new HelmxError(
+            'worktree_attach_failed',
+            `工作树 ${record.path}（分支 ${record.branch}，节点 ${record.nodeId}）已分配，但会话 ${conversationId} 切换执行目录失败，且补偿回收也被拒绝；登记已解绑，请人工核对后用 cleanup_worktree 清理（worktreeId: ${record.id}）。切换失败：${errorText(error)}；回收失败：${errorText(cleanupError)}`,
+            502,
+            {
+              conversationId,
+              worktreeId: record.id,
+              path: this.deps.host.redact(record.path),
+              branch: record.branch,
+              nodeId: record.nodeId,
+              cause: this.deps.host.redact(errorText(error)),
+              compensationError: this.deps.host.redact(errorText(cleanupError)),
+            },
+          )
+        }
+        throw error
+      }
+      return {
+        worktreeId: record.id,
+        path: record.path,
+        branch: record.branch,
+        baseCommit: record.baseCommit,
+        nodeId: record.nodeId,
+        reused: false,
+        switched: true,
+        previous,
+      }
+    })
+  }
+
+  /**
+   * 当前会话 detach：把会话切回 attach 时记录的原始目录（会话已不在该树上则保留现状并如实报告）、
+   * 解除会话与工作树的活动绑定；工作树与分支默认保留供检视 / 合入，传 `cleanup` 时交由 `cleanup_worktree`
+   * 全部门禁处理（脏 / 未合入 / 占用 / 持有锁一律照常拒绝，拒绝原因写入结果而不是吞掉）。
+   */
+  async detachCurrent(conversationId: number, input: DetachCurrentInput = {}, signal?: AbortSignal): Promise<DetachCurrentResult> {
+    WorktreeIsolation.requireConversationId(conversationId)
+    return this.withConversationLock(conversationId, async () => {
+      const record = this.allocator.getForConversation(conversationId)
+      if (record === undefined) {
+        throw new HelmxError(
+          'not_found',
+          `会话 ${conversationId} 未绑定受管工作树，没有可 detach 的工作树`,
+          404,
+          { conversationId },
+        )
+      }
+      if (record.attachOrigin === undefined) {
+        throw new HelmxError(
+          'worktree_not_attached',
+          `工作树 '${record.path}'（分支 ${record.branch}）由子代理派生绑定到会话 ${conversationId}，不是本会话经 attach 取得的，没有可恢复的原始目录；收尾请用 cleanup_worktree`,
+          409,
+          { conversationId, worktreeId: record.id, path: this.deps.host.redact(record.path), branch: record.branch },
+        )
+      }
+      const origin = record.attachOrigin
+      const conv = this.deps.host.getConversation(conversationId)
+      const convNodeId = conv.nodeId ?? 'local'
+      const onWorktree = convNodeId === record.nodeId && this.store.containsPath(record.path, conv.cwd)
+      let restoredNodeId = convNodeId
+      let restoredCwd = conv.cwd
+      let cwdRestored = false
+      if (onWorktree) {
+        await this.deps.host.updateConversation(conversationId, { nodeId: origin.nodeId, cwd: origin.cwd })
+        restoredNodeId = origin.nodeId
+        restoredCwd = origin.cwd
+        cwdRestored = true
+      }
+      this.allocator.unbindConversation(record.id)
+      await this.store.flush()
+
+      const result: DetachCurrentResult = {
+        worktreeId: record.id,
+        path: record.path,
+        branch: record.branch,
+        nodeId: record.nodeId,
+        restoredNodeId,
+        restoredCwd,
+        cwdRestored,
+        worktreeRetained: record.status === 'active',
+        branchDeleted: record.branchDeleted === true,
+      }
+      if (input.cleanup !== true) return result
+
+      try {
+        const cleanup = await this.cleanup(
+          {
+            worktreeId: record.id,
+            ...(input.deleteBranch !== undefined ? { deleteBranch: input.deleteBranch } : {}),
+            ...(input.mergedInto !== undefined ? { mergedInto: input.mergedInto } : {}),
+            ...(input.force !== undefined ? { force: input.force } : {}),
+            ...(input.allowUnverifiedUsage !== undefined ? { allowUnverifiedUsage: input.allowUnverifiedUsage } : {}),
+          },
+          signal,
+        )
+        return {
+          ...result,
+          cleanup,
+          worktreeRetained: record.status === 'active' && !cleanup.removed,
+          branchDeleted: cleanup.branchDeleted,
+        }
+      } catch (error) {
+        return {
+          ...result,
+          cleanupRefused: {
+            code: error instanceof HelmxError ? error.code : 'internal_error',
+            message: this.deps.host.redact(errorText(error)),
+          },
+        }
+      }
+    })
   }
 
   pruneConversation(conversationId: number): void {

@@ -2,9 +2,9 @@
 
 > [!NOTE]
 > **Quick Overview / 何时使用**
-> - **一句话定位**：`builtin:worktree` 为并发改代码的子代理分配独立 Git 工作树与 `helmx/spawn-*` 隔离分支，结合工作流 `gate` 验收门禁与六道安全清理，避免多个代理在同一目录互相覆盖或未合入即被误删。
-> - **何时使用**：多个子代理同时修改同一 Git 仓库代码、需要独立分支跑 `gate` 测试门禁后再审阅合入，或需要在后台长期保留改动工作区。只读分析或互不碰同一工作区的单次任务无需开 `isolation: 'worktree'`。
-> - **核心入口**：在 `agent()` / `goal()` / `subagent` / `swarm_dispatch_worker` 中传 `isolation: 'worktree'`；审阅与清理用 `helmx worktrees list|inspect|file|cleanup` 或工具 `cleanup_worktree`。
+> - **一句话定位**：`builtin:worktree` 让当前会话原地取得自己的隔离 Git 工作树（不派子代理），并为并发改代码的子代理分配独立工作树与 `helmx/spawn-*` 分支，结合工作流 `gate` 验收门禁与六道安全清理，避免多个代理在同一目录互相覆盖或未合入即被误删。
+> - **何时使用**：当前会话要把改动落在隔离工作树 / 分支时直接 `worktree_attach_current`（隔离是工作区要求，不是委派理由）；多个子代理同时修改同一 Git 仓库代码、需要独立分支跑 `gate` 测试门禁后再审阅合入，或需要在后台长期保留改动工作区时再在派工时传 `isolation: 'worktree'`。只读分析或互不碰同一工作区的单次任务无需隔离。
+> - **核心入口**：当前会话用 `worktree_attach_current` / `worktree_detach_current`（CLI `helmx worktrees attach|detach --current`）；编排中在 `agent()` / `goal()` / `subagent` / `swarm_dispatch_worker` 中传 `isolation: 'worktree'`；审阅与清理用 `helmx worktrees list|inspect|file|cleanup` 或工具 `cleanup_worktree`。
 
 ---
 

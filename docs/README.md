@@ -33,7 +33,7 @@ Helmx 默认启用 21 个模块化内置插件，全部支持在「扩展插件�
 | `builtin:plan` | [计划模式](plugins/plan.md) | 只读调研、澄清问答、可编辑执行计划、`AskDoc` 审批归档与可选新上下文/执行模型交接 |
 | `builtin:swarm` | [Swarm 对等协同](plugins/swarm.md) | 会话内按需建组、共享 `#seq` 看板交接、事件驱动唤醒与工作树隔离协同 |
 | `builtin:workflow` | [工作流与子代理](plugins/workflow.md) | `subagent` / `SubagentWorkflow`、`workflow_steer`、运行账本与故障恢复 |
-| `builtin:worktree` | [受管工作树](plugins/worktree.md) | 按仓库加锁分配隔离 Git worktree、租约跟踪与六步安全清理 |
+| `builtin:worktree` | [受管工作树](plugins/worktree.md) | 当前会话原地取得 / 释放隔离 Git worktree（不派子代理），按仓库加锁分配、租约跟踪与六步安全清理 |
 | `builtin:changes` | [改动检视](plugins/changes.md) | 工作台只读「改动」面板与分屏 diff 检视（支持主工作区与受管工作树切换） |
 | `builtin:steps` | [步骤清单](plugins/steps.md) | 输入框上方实时步骤清单，全部完成后自动收起，含失败项则保留 |
 

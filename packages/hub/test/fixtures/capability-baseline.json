@@ -2392,6 +2392,22 @@
       ]
     },
     {
+      "qualifiedId": "builtin:worktree:worktree_attach_current",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:worktree:worktree_detach_current",
+      "visibility": "public",
+      "inputFields": [
+        "allowUnverifiedUsage",
+        "cleanup",
+        "deleteBranch",
+        "force",
+        "mergedInto"
+      ]
+    },
+    {
       "qualifiedId": "core:asks:answer",
       "visibility": "public",
       "inputFields": [
@@ -2978,6 +2994,8 @@
     "update_steps",
     "workflow_steer",
     "workflow_switch_model",
+    "worktree_attach_current",
+    "worktree_detach_current",
     "write"
   ],
   "uiContributions": [

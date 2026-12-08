@@ -232,6 +232,111 @@ test('passes through server error messages (dirty worktree 409) and lists dynami
   assert.match(cmdHelp.out, /--allow-unverified-usage/)
 })
 
+/** Action manifests for the current-conversation attach / detach commands (no conversationId input: context only). */
+const ATTACH_DETACH_MANIFESTS = [
+  {
+    pluginId: 'builtin:worktree',
+    id: 'worktree_attach_current',
+    description: 'Allocate a managed Git worktree for the calling conversation and switch its working directory to it in place',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        worktreeId: { type: 'string' },
+        path: { type: 'string' },
+        branch: { type: 'string' },
+        baseCommit: { type: 'string' },
+        nodeId: { type: 'string' },
+        reused: { type: 'boolean' },
+        switched: { type: 'boolean' },
+        previous: { type: 'object', properties: { nodeId: { type: 'string' }, cwd: { type: 'string' } } },
+      },
+      required: ['worktreeId', 'path', 'branch', 'baseCommit', 'nodeId', 'reused', 'switched', 'previous'],
+      additionalProperties: false,
+    },
+    cli: { command: ['worktrees', 'attach'], description: 'Allocate a managed Git worktree for the current conversation (--current)' },
+  },
+  {
+    pluginId: 'builtin:worktree',
+    id: 'worktree_detach_current',
+    description: 'Restore the current conversation working directory and unbind its managed worktree',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cleanup: { type: 'boolean', description: 'Remove the worktree through cleanup guardrails after unbinding' },
+        deleteBranch: { type: 'boolean', description: 'Also delete the helmx/spawn-* branch' },
+        mergedInto: { type: 'string', description: 'Target ref already merged into' },
+        force: { type: 'boolean', description: 'Bypass uncommitted/unmerged check for the cleanup step' },
+        allowUnverifiedUsage: { type: 'boolean', description: 'Bypass missing process-occupancy scan on unsupported platforms' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: {
+      type: 'object',
+      properties: { worktreeId: { type: 'string' }, cwdRestored: { type: 'boolean' }, worktreeRetained: { type: 'boolean' } },
+      required: ['worktreeId', 'cwdRestored', 'worktreeRetained'],
+      additionalProperties: false,
+    },
+    cli: { command: ['worktrees', 'detach'], description: 'Restore the current conversation working directory and unbind its managed worktree (--current)' },
+  },
+]
+
+test('worktrees attach|detach: --current injects conversationId context, detach flags pass through, attach takes no positionals or conversation selector', async (t) => {
+  const dir = useTempDir(t, 'helmx-worktrees-cli-')
+  const attachOk = { worktreeId: 'local:/repo/.helmx-worktrees/r-1', path: '/repo/.helmx-worktrees/r-1', branch: 'helmx/spawn-r1', baseCommit: 'abc', nodeId: 'local', reused: false, switched: true, previous: { nodeId: 'local', cwd: '/repo' } }
+  const detachOk = { worktreeId: 'local:/repo/.helmx-worktrees/r-1', path: '/repo/.helmx-worktrees/r-1', branch: 'helmx/spawn-r1', nodeId: 'local', restoredNodeId: 'local', restoredCwd: '/repo', cwdRestored: true, worktreeRetained: false, branchDeleted: true }
+  const hub = await startMockHub(
+    {
+      // 真实服务端语义：没有会话上下文时 attach 显式 400，CLI 不得猜测会话。
+      'POST /api/actions/builtin%3Aworktree/worktree_attach_current': (body) =>
+        (body as { conversationId?: unknown }).conversationId === 9
+          ? { body: attachOk }
+          : { status: 400, body: { error: { code: 'validation_error', message: 'Missing conversation target: run inside a conversation (--current)' } } },
+      'POST /api/actions/builtin%3Aworktree/worktree_detach_current': () => ({ body: detachOk }),
+    },
+    { defaultActions: ATTACH_DETACH_MANIFESTS, autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '9' })
+
+  const attach = await runCliCaptured(['worktrees', 'attach', '--current', '--json'], env)
+  assert.equal(attach.code, 0, attach.err)
+  assert.deepEqual(hub.hits.at(-1)!.body, { input: {}, conversationId: 9 })
+  assert.deepEqual(JSON.parse(attach.out), attachOk)
+
+  const detach = await runCliCaptured(['worktrees', 'detach', '--current', '--cleanup', '--delete-branch', '--json'], env)
+  assert.equal(detach.code, 0, detach.err)
+  assert.deepEqual(inputOf(hub.hits.at(-1)), { cleanup: true, deleteBranch: true })
+  assert.deepEqual(contextOf(hub.hits.at(-1)), { conversationId: 9 })
+  assert.deepEqual(JSON.parse(detach.out), detachOk)
+
+  // Without --current the CLI sends no conversation target and surfaces the server's 400 honestly.
+  const noCtx = await runCliCaptured(['worktrees', 'attach', '--json'], makeCliEnv(hub.url, dir))
+  assert.equal(noCtx.code, 1)
+  assert.equal(parseCliError(noCtx).code, 'validation_error')
+
+  // attach accepts no positionals and no conversation selector (client-side rejection before contacting the Hub).
+  const actionHits = (): number => hub.hits.filter((h) => h.path !== '/api/actions').length
+  const before = actionHits()
+  const stray = await runCliCaptured(['worktrees', 'attach', 'stray', '--json'], env)
+  assert.equal(stray.code, 1)
+  assert.equal(parseCliError(stray).code, 'unexpected_positional')
+  const selector = await runCliCaptured(['worktrees', 'attach', '--conversation-id', '7', '--json'], env)
+  assert.equal(selector.code, 1)
+  assert.equal(parseCliError(selector).code, 'unknown_flag')
+  assert.equal(actionHits(), before)
+
+  // Top-level help lists both dynamic commands; command help shows --current and the detach flags.
+  const help = await runCliCaptured(['--help'], env)
+  assert.equal(help.code, 0)
+  assert.match(help.out, /worktrees attach/)
+  assert.match(help.out, /worktrees detach/)
+  const detachHelp = await runCliCaptured(['worktrees', 'detach', '--help'], env)
+  assert.equal(detachHelp.code, 0)
+  assert.match(detachHelp.out, /--current/)
+  assert.match(detachHelp.out, /--cleanup/)
+  assert.match(detachHelp.out, /--allow-unverified-usage/)
+})
+
 test('--allow-unverified-usage passes allowUnverifiedUsage and surfaces 501 worktree_usage_unverifiable', async (t) => {
   const dir = useTempDir(t, 'helmx-worktrees-cli-')
   const okHub = await startWorktreesHub(t, () => ({

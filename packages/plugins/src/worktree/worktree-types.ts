@@ -35,6 +35,13 @@ export interface AllocateInput {
   sourceCwd: string
   parentConversationId: number
   labelHint?: string
+  /**
+   * 源工作区存在未提交修改或未跟踪文件时显式拒绝（`409 worktree_dirty_source`），而不是仅标记 `dirtySource` 继续：
+   * 新工作树基于源 HEAD 创建，永不携带源工作区的未提交改动；当前会话自行切换进去时会误以为改动已带过去。
+   */
+  rejectDirtySource?: boolean
+  /** 当前会话 attach 路径记录的原始执行目录（见 `ManagedWorktreeRecord.attachOrigin`）。 */
+  attachOrigin?: { nodeId: string; cwd: string }
   signal?: AbortSignal
   beforeCreate?: (pending: {
     nodeId: string

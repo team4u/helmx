@@ -324,9 +324,11 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
     try {
       assert.deepEqual(
         host.listActions().filter((a) => a.pluginId === 'builtin:worktree').map((a) => a.id).sort(),
-        ['acquire_worktree', 'cleanup_worktree', 'inspect_worktree', 'inspect_worktree_file', 'list_worktrees', 'release_worktree_hold'],
+        ['acquire_worktree', 'cleanup_worktree', 'inspect_worktree', 'inspect_worktree_file', 'list_worktrees', 'release_worktree_hold', 'worktree_attach_current', 'worktree_detach_current'],
       )
-      assert.ok(host.listTools().some((t) => t.name === 'cleanup_worktree'))
+      for (const toolName of ['cleanup_worktree', 'worktree_attach_current', 'worktree_detach_current']) {
+        assert.ok(host.listTools().some((t) => t.name === toolName), `${toolName} 直投工具必须注册`)
+      }
 
       const soloCaller = { surface: 'plugin' as const, callerPluginId: 'builtin:superagent' }
       const acquired = (await host.invokeAction('builtin:worktree', 'acquire_worktree', { conversationId: 30, parentConversationId: 1, requestCwd: repo, hold: { holdId: 'solo:worker', label: 'standalone hold' } }, {}, soloCaller)) as { worktreeId: string; path: string }
@@ -553,6 +555,11 @@ describe('WorktreeIsolation：租约与并发窗口保护', { concurrent: true }
         listActiveSpawnExecutions: () => [],
         redact: (t) => t,
         getConversation: () => ({ cwd: wtPath, nodeId: 'local', status: 'idle' }),
+        isNodeOnline: () => true,
+        getProfile: async () => undefined,
+        updateConversation: async () => {
+          throw new HelmxError('unsupported', '本用例不涉及会话目录切换', 501)
+        },
       },
     })
 
@@ -634,6 +641,11 @@ describe('WorktreeIsolation：租约与并发窗口保护', { concurrent: true }
           listActiveSpawnExecutions: () => [],
           redact: (t) => t,
           getConversation: () => ({ cwd: repo, nodeId: 'local', status: 'idle', profileId: 'assistant' }),
+          isNodeOnline: () => true,
+          getProfile: async () => undefined,
+          updateConversation: async () => {
+            throw new HelmxError('unsupported', '本用例不涉及会话目录切换', 501)
+          },
         },
         kv: createMemoryWorktreeKv(directKvStore),
       })

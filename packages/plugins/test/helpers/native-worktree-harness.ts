@@ -191,7 +191,13 @@ export async function openSpawnHarness(repoDir: string, dataDir: string): Promis
       getConversation: (id: number) => {
         const m = mirrors.get(id)
         if (!m) throw new HelmxError('not_found', `会话不存在：${id}`, 404)
-        return { cwd: m.cwd, nodeId: 'local', status: working.has(id) ? 'working' : 'idle' }
+        return { cwd: m.cwd, nodeId: 'local', status: working.has(id) ? 'working' : 'idle', profileId: m.profileId }
+      },
+      // 本夹具只驱动 spawn 链；attach / detach 路径的端口在此显式标记为不可用（调用即失败，不静默）。
+      isNodeOnline: () => true,
+      getProfile: async () => undefined,
+      updateConversation: async () => {
+        throw new HelmxError('unsupported', 'openSpawnHarness 不支持会话目录切换（attach / detach 请走真实内核夹具）', 501)
       },
     },
     kv: worktreeKv,
@@ -516,6 +522,8 @@ export async function openWorkflowPluginHost(options: {
     fork?: boolean
   }) => void
   onFlush?: () => void
+  /** 宿主端口覆写（最后合并）：如让 `updateConversation` 失败以验证 attach 补偿路径。 */
+  backendOverrides?: Partial<PluginHostBackend>
 }): Promise<{
   host: PluginHost
   globalDocs: MemoryDocStore
@@ -579,6 +587,7 @@ export async function openWorkflowPluginHost(options: {
     cancelAsk: async () => {},
     onEvent: () => () => {},
     emitEvent: () => {},
+    ...options.backendOverrides,
   }
   const globalDocs = new MemoryDocStore()
   const kvStore: PluginKvStore = {
@@ -694,6 +703,11 @@ export function makeFakeIsolation(options: FakeIsolationOptions = {}): FakeIsola
           diagnostics: [],
         }),
         getConversation: () => ({ cwd: gatedPath ?? '/repo', nodeId: 'local', status: 'idle' }),
+        isNodeOnline: () => true,
+        getProfile: async () => undefined,
+        updateConversation: async () => {
+          throw new HelmxError('unsupported', 'makeFakeIsolation 不支持会话目录切换', 501)
+        },
       },
       kv: createMemoryWorktreeKv(kvStore),
     }),

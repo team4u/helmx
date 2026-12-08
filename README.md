@@ -51,6 +51,7 @@ Press `Ctrl+.` or type `/plan` to switch a top-level conversation into read-only
 | When you need to... | Use |
 | --- | --- |
 | Research safely and review an editable plan first | Plan mode (`Ctrl+.` / `/plan`) |
+| Make an isolated code change right in this conversation (no subagent) | `worktree_attach_current` ([Managed worktrees](docs/plugins/worktree.md)) |
 | Delegate one bounded task to an isolated assistant | `subagent` ([Workflow manual](docs/plugins/workflow.md)) |
 | Coordinate peers with back-and-forth review & handoffs | Swarm (`/skill:swarm`) |
 | Run a repeatable pipeline with test gates & resume | JS Workflow (`helmx workflows run`) |

@@ -1300,7 +1300,7 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
     }
   })
 
-  it('派工指引：默认当前回合直接完成，用户要求/并行/独立上下文/隔离成立才委派；不阻塞仅限人类后台；background 操作细则只留在参数描述', { timeout: 60_000 }, () => {
+  it('派工指引：默认当前回合直接完成，用户要求/并行/独立上下文成立才委派（隔离工作树是工作区要求而非委派理由）；不阻塞仅限人类后台；background 操作细则只留在参数描述', { timeout: 60_000 }, () => {
     const tools = captureWorkflowTools({})
     const subagentGuidelines = tools.get('subagent')!.promptGuidelines ?? []
     const joinedSubagent = subagentGuidelines.join(' | ')
@@ -1315,8 +1315,10 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
       `用户明确要求协作应成为委派理由：${joinedSubagent}`,
     )
     assert.ok(
-      joinedSubagent.includes('isolated worktree or branch') && joinedSubagent.includes('isolation: "worktree"'),
-      `代码修改隔离要求应成为委派理由并指向 isolation:worktree：${joinedSubagent}`,
+      joinedSubagent.includes('isolated worktree or branch') &&
+        joinedSubagent.includes('workspace requirement, not a delegation reason') &&
+        !joinedSubagent.includes('must land in an isolated worktree or branch (pass isolation'),
+      `隔离工作树应被定性为工作区要求而非委派理由，并指向当前会话自己的 attach 入口：${joinedSubagent}`,
     )
     assert.ok(
       joinedSubagent.includes('only in human conversations') &&

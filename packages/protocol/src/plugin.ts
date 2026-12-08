@@ -983,7 +983,11 @@ export interface HelmxHostConversationApi {
     id: number,
     requestId: string,
   ): Promise<ConversationSubmissionInfo | undefined>
-  /** 部分更新会话；非内置插件仅限更新 `helmx` 归属会话（人类会话走 `HumanChannelHandle.updateConversation`）。 */
+  /**
+   * 部分更新会话（`model` / `thinkingLevel` / `title` / `cwd` / `nodeId` / `tags` / `profileId` / `unread` / `pinned`）：对 `human` 与
+   * `helmx` 归属会话一视同仁（`ownedBy` 不是权限墙），运行中的会话也可切换 `(nodeId, cwd)`（SDK `configure` 后续工具轮
+   * 与下一次模型请求即生效，例如 `builtin:worktree` 的 `worktree_attach_current`）；人类交互渠道请用 `HumanChannelHandle.updateConversation`。
+   */
   updateConversation(id: number, patch: ConversationPatch): Promise<ConversationSummary>
   /**
    * 自动化 guarded 会话更新（Watchdog 红线内核执行层）：在会话串行域内同步复核

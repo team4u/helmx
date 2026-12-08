@@ -379,6 +379,17 @@ export class WorktreeStore {
     return latestBy(active.length > 0 ? active : records, (r) => r.createdAt)
   }
 
+  /**
+   * 当前会话经 `worktree_attach_current` 取得且仍活跃的工作树（含 detach 后解绑保留的记录），按创建时间取最新：
+   * 再次 attach 复用它而不是从 HEAD 另建一棵，保留的提交不丢。
+   */
+  findAttachable(conversationId: number): ManagedWorktreeRecord | undefined {
+    const matches = this
+      .records()
+      .filter((r) => r.status === 'active' && r.attachOrigin !== undefined && r.parentConversationId === conversationId)
+    return matches.length === 0 ? undefined : latestBy(matches, (r) => r.createdAt)
+  }
+
   list(): ManagedWorktreeRecord[] {
     return this.records().sort((a, b) => b.createdAt - a.createdAt)
   }

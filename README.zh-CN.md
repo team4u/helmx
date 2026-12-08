@@ -51,6 +51,7 @@ helmx start
 | 当你需要…… | 使用 |
 | --- | --- |
 | 先安全调研、人工改完方案再批准动手 | 计划模式（`Ctrl+.` / `/plan`） |
+| 在当前对话里直接改代码，但改动要落在隔离工作树（不派子代理） | `worktree_attach_current`（[受管工作树](docs/plugins/worktree.md)） |
 | 把单个边界清晰的子任务交给独立助手 | `subagent`（[工作流手册](docs/plugins/workflow.md)） |
 | 多成员动态分工、互相审查与往返修改 | Swarm（`/skill:swarm`） |
 | 固化可重复流水线、测试门禁与断点续跑 | JavaScript 工作流（`helmx workflows run`） |

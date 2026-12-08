@@ -41,6 +41,7 @@ helmx swarm close-group --group-id "$group_id" --abort-running --keep-worktree
 - **按需建组与严格归属**：仅顶层人类直连会话可创建活跃协作组（插件启动不会创建常驻后台会话）。派工成员在 `createConversation` / `forkConversation` 边界原子写入 `ownedBy: 'helmx'`。
 - **异构成员配置**：每个成员可独立指定 `profileId`、计算节点 `nodeId`（显式 `'local'` 切回 Hub 本机；远端节点须提供 `cwd` 或兼容 Profile `cwd`，节点离线在建会话前即报 `409 node_offline`）、工作目录 `cwd`、`model`（`provider/model` 或 `tier/<id>`）、`effort`、`access`（`readwrite` / `readonly`，`readonly` 为任务约定而非硬工具沙箱）与 `isolation`（`inherit` / `worktree`）。
 - **并发写隔离与分支合入**：需要改代码或集成验证的成员应传 `isolation: 'worktree'`，由 [`builtin:worktree`](worktree.md) 分配受管工作树、挂载持久持有锁（`ManagedWorktreeHold`），并在 `before_turn` 单轨注入 `<worktree_context>`。注意主控本机的 `git merge` 仅适用于同节点工作树，跨节点工作树需在各自节点合入。
+- **隔离不是建组或派工的理由**：`swarm_create_group` 的指引与 `subagent` / `SubagentWorkflow` 共用同一套「默认自己做」门槛（且不点名可能已停用的其他插件工具）；改动只是需要落在隔离工作树时，当前会话自己 `worktree_attach_current` 即可，不要为了拿工作树招募成员。
 - **热分叉上下文边界（`forkFrom` / `forkEntryId`）**：支持从 `'coordinator'` 或既有成员名分叉（并可指定 `core:conversations.get` 返回的整数 `forkEntryId`）。分叉成员持久记录 `forked: true`，每回合注入 `<active_swarm_group>` 上下文边界规则（将分叉前历史视为只读背景，不再重放旧委托），且始终保持叶子收口。
 - **单轨护栏与深度上限**：
   - 主控活跃期间，`before_turn` 消费 `helmx.dispatch-tools` 与 `helmx.planning-orchestration-tools` 剥离外部派工/规划协调工具（如 `subagent` / `SubagentWorkflow`），同时 `agent_spawn`（`priority: 350`）与 `helmx.conversation-spawn-guard` 对外轨派生返回 `409 swarm_coordinator_active`，结单后自动恢复；

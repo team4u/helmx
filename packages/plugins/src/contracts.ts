@@ -433,6 +433,11 @@ export interface ManagedWorktreeRecord {
   conversationId?: number
   origin: 'native'
   status: 'active' | 'removed'
+  /**
+   * 当前会话经 `worktree_attach_current` 取得本工作树时的原始执行目录：detach 据此恢复，
+   * 子代理 / Swarm 成员派生的工作树不含此字段。
+   */
+  attachOrigin?: { nodeId: string; cwd: string }
   createdAt: number
   removedAt?: number
   /** 登记清除原因（目录缺失下 force 恢复路径：复核确证缺失后清除登记，git 侧经 prune 收敛）。 */

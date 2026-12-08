@@ -46,6 +46,7 @@ helmx workflows resume-failed --standalone
 
 ### 1. 模型工具（`subagent`、`SubagentWorkflow` 与动态 `workflow_steer`）
 
+- **派工门槛（每回合投影到 `prompt.tools.guidelines`）**：`subagent` / `SubagentWorkflow` 与 `builtin:swarm` 共用「默认在当前回合直接完成」的同一套指引；只有用户明确要求委派或协作、独立子任务明显并行、需要独立上下文（盲审、避免撑爆本会话）才委派。需要隔离工作树 / 分支是工作区要求而非委派理由：当前会话应自己取得受管工作树（[`builtin:worktree`](worktree.md) 的 `worktree_attach_current`，可用时）而不是为了拿工作树派子代理；`isolation: 'worktree'` 只在已经决定委派时为子代理分配隔离树。
 - **`subagent`（单子代理派生）**：
   - 支持 `agentType`（Profile ID 或插件外部运行时 `<namespace>:<kind>`，不得填 `tier/<id>` 或具体模型）、`model` / `effort`（支持 `tier/<id>` 或 `provider/model`）、`nodeId`（显式 `'local'` 切回 Hub 本机，远端节点需兼容 `cwd`，与 `resume` 互斥）、`cwd`、`fork`（从父会话上下文分叉，与 `resume` 互斥）、`isolation: 'worktree'`（经 `agent_spawn` 交 [`builtin:worktree`](worktree.md) 分配）、`schema`、`gate`（退出码非 0 判失败）、`attachments`（产物 ID 数组）、`maxSubagentDepth` 及 `resume`（凭 `runId`、`execution.conversationId` 或 `executionId` 续接已结束子代理；对仍运行中的子代理调用 `resume` 会被显式拒绝并提示等待自动汇报或改用 `workflow_steer`）。
   - **并发相同调用防护（`InflightSubagentRegistry`）**：同一父会话内若已存在语义完全相同的在途 `subagent` 调用或活跃后台子代理运行（`subagentCallSignature` 覆盖 `prompt`、`label`、`agentType`、`nodeId`、`cwd`、`isolation`、`fork`、`resume`、`model`、`effort`、`gate`、`maxSubagentDepth`、`schema`、`attachments`，排除 `callId`、`requestId`、`agentId` 与 `background`），第二次调用立即被拒绝（`duplicate_subagent_call`）。需要并行多份副本时，传入不同的 `label` 即可区分。
