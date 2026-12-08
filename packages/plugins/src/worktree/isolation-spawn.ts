@@ -56,6 +56,14 @@ function makeOnResolved(params: {
       params.ctx.allocator.bindConversation(params.record.path, params.record.nodeId, info.conversationId)
       params.ctx.store.recordAgentBinding(params.request.agentId, info.conversationId, params.request.parentConversationId)
     }
+    if (info.executionId !== undefined) {
+      params.ctx.allocator.bindExecution(
+        params.record.path,
+        params.record.nodeId,
+        info.executionId,
+        params.request.parentConversationId,
+      )
+    }
     params.ctx.store.updateLease(params.leaseToken, enriched)
     if (params.flushOnResolve) {
       void params.ctx.store.flush().catch((flushError: unknown) => {
@@ -153,10 +161,14 @@ export async function spawnWithWorktree(
   }
 }
 
+export type ResumeWorktreeTarget =
+  | { kind: 'conversation'; childId: number }
+  | { kind: 'execution'; executionId: string }
+
 export async function resumeWithWorktree(
   ctx: IsolationSpawnContext,
   request: AgentSpawnRequest,
-  childId: number,
+  target: ResumeWorktreeTarget,
   record: ManagedWorktreeRecord,
   next: (finalRequest: AgentSpawnRequest) => Promise<unknown>,
 ): Promise<unknown> {
@@ -168,6 +180,7 @@ export async function resumeWithWorktree(
       { nodeId: request.nodeId, resume: request.resume },
     )
   }
+  const subjectLabel = target.kind === 'conversation' ? '子会话' : `外部执行 ${target.executionId}`
   let currentRecord = record
   let leaseToken = ''
   await ctx.store.withWorktreeLock(record.id, async () => {
@@ -177,19 +190,21 @@ export async function resumeWithWorktree(
     }
     currentRecord = fresh
     if (fresh.status === 'removed') {
-      throw new HelmxError('worktree_missing', `子会话绑定的隔离 worktree '${fresh.path}' 已被清理（branch: ${fresh.branch}）`, 409)
+      throw new HelmxError('worktree_missing', `${subjectLabel}绑定的隔离 worktree '${fresh.path}' 已被清理（branch: ${fresh.branch}）`, 409)
     }
-    const conv = ctx.deps.host.getConversation(childId)
-    if ((conv.nodeId ?? 'local') !== fresh.nodeId) {
-      throw new HelmxError('resume_cwd_conflict', '隔离子会话必须在原节点和工作树上续接，不能切换节点', 409, {
-        conversationId: childId,
-        nodeId: fresh.nodeId,
-      })
+    if (target.kind === 'conversation') {
+      const conv = ctx.deps.host.getConversation(target.childId)
+      if ((conv.nodeId ?? 'local') !== fresh.nodeId) {
+        throw new HelmxError('resume_cwd_conflict', '隔离子会话必须在原节点和工作树上续接，不能切换节点', 409, {
+          conversationId: target.childId,
+          nodeId: fresh.nodeId,
+        })
+      }
     }
     if (request.cwd !== undefined && request.cwd !== fresh.path) {
       throw new HelmxError(
         'resume_cwd_conflict',
-        `子会话已绑定隔离 worktree '${fresh.path}'，不支持在 resume 时改写 cwd 为 '${request.cwd}'`,
+        `${subjectLabel}已绑定隔离 worktree '${fresh.path}'，不支持在 resume 时改写 cwd 为 '${request.cwd}'`,
         409,
         { existingCwd: fresh.path, requestedCwd: request.cwd },
       )
@@ -216,6 +231,7 @@ export async function resumeWithWorktree(
         record: currentRecord,
         fallbackNodeId: currentRecord.nodeId,
         leaseToken,
+        flushOnResolve: true,
         onCapture: (info) => {
           execution = info
         },

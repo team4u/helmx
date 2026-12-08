@@ -154,13 +154,14 @@ describe('运行租约释放（原生子会话失败路径）', { concurrent: tr
     })
   })
 
-  it('reconcileStoppedNativeLeases：仅回收无 executionId 的 pending 与已停止/不存在原生会话 running 租约；working 与外部 executionId 仍 fail-closed', async () => {
+  it('reconcileStoppedNativeLeases：回收非活跃 pending、已停止/不存在原生会话与重启孤儿外部 executionId 租约；working 会话与活跃执行仍 fail-closed', async () => {
     await withHarness('t21d', async ({ th }) => {
-      th.faux.setResponses(['idle-conv', 'notfound-conv', 'working-conv', 'ext-conv'].map((t) => fauxAssistantMessage(t)))
+      th.faux.setResponses(['idle-conv', 'notfound-conv', 'working-conv', 'ext-conv', 'ext-orphan'].map((t) => fauxAssistantMessage(t)))
       const { childId: idleId, record: idleRec } = await spawnOneWorktreeRecord(th, { prompt: 'idle', agentId: 'agent-idle', markIdle: true })
       const { childId: notFoundId, record: notFoundRec } = await spawnOneWorktreeRecord(th, { prompt: 'notfound' })
       const { childId: workingId, record: workingRec } = await spawnOneWorktreeRecord(th, { prompt: 'working' })
       const { childId: extId, record: extRec } = await spawnOneWorktreeRecord(th, { prompt: 'ext' })
+      const { childId: extOrphanId, record: extOrphanRec } = await spawnOneWorktreeRecord(th, { prompt: 'ext-orphan', markIdle: true })
 
       th.mirrors.delete(notFoundId)
       th.markWorking(workingId)
@@ -171,16 +172,18 @@ describe('运行租约释放（原生子会话失败路径）', { concurrent: tr
         'tok-idle-native': { phase: 'running', info: { nodeId: 'local', conversationId: idleId }, worktreeId: idleRec.id, createdAt: 2 },
         'tok-notfound-native': { phase: 'running', info: { nodeId: 'local', conversationId: notFoundId }, worktreeId: notFoundRec.id, createdAt: 3 },
         'tok-working-native': { phase: 'running', info: { nodeId: 'local', conversationId: workingId }, worktreeId: workingRec.id, createdAt: 4 },
-        'tok-ext-pending': { phase: 'pending', info: { nodeId: 'local', executionId: 'herdr-pane-9' }, worktreeId: extRec.id, createdAt: 5 },
-        'tok-ext-running': { phase: 'running', info: { nodeId: 'local', conversationId: extId, executionId: 'herdr-pane-10' }, worktreeId: extRec.id, createdAt: 6 },
+        'tok-ext-pending': { phase: 'pending', info: { nodeId: 'local', executionId: 'ext-pane-9' }, worktreeId: extOrphanRec.id, createdAt: 5 },
+        'tok-ext-orphan-running': { phase: 'running', info: { nodeId: 'local', executionId: 'ext-pane-11' }, worktreeId: extOrphanRec.id, createdAt: 6 },
+        'tok-ext-running-working-conv': { phase: 'running', info: { nodeId: 'local', conversationId: extId, executionId: 'ext-pane-10' }, worktreeId: extRec.id, createdAt: 7 },
       }
       for (const [token, lease] of Object.entries(seededLeases)) th.kvStore.setParsed('builtin:worktree', LEASES_KV_NAMESPACE, token, lease)
 
       await th.isolation.reconcileStoppedNativeLeases()
-      assert.deepEqual(Object.keys(leasesOf(th.kvStore)).sort(), ['tok-ext-pending', 'tok-ext-running', 'tok-working-native'])
+      assert.deepEqual(Object.keys(leasesOf(th.kvStore)).sort(), ['tok-ext-running-working-conv', 'tok-working-native'])
       assert.ok(th.allocator.getForConversation(idleId) && th.allocator.getForConversation(notFoundId))
       await assertHelmxReject(() => th.isolation.cleanup({ conversationId: extId }), 'worktree_execution_unknown')
       await allowCleanupOrEnvLimit(() => th.isolation.cleanup({ conversationId: idleId, deleteBranch: true }))
+      await allowCleanupOrEnvLimit(() => th.isolation.cleanup({ conversationId: extOrphanId, deleteBranch: true }))
     })
   })
 })
