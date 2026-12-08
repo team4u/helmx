@@ -51,20 +51,10 @@ const KEYBINDING_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,63}$/
 const KEYBINDING_ICON_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/
 const MOBILE_TOOLBAR_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,79}$/
 const MAX_PRESET_MODELS = 64
-const STATUS_STRATEGIES: ReadonlySet<string> = new Set([
-  'shell',
-  'agent-hook',
-  'agent-heuristic',
-])
+const STATUS_STRATEGIES: ReadonlySet<string> = new Set(['shell', 'agent-hook', 'agent-heuristic'])
 
 export const BUILTIN_TERMINAL_PRESETS: readonly TerminalPreset[] = Object.freeze([
-  Object.freeze({
-    id: 'shell',
-    name: 'Shell',
-    icon: 'terminal',
-    statusStrategy: 'shell' as const,
-    builtin: true,
-  }),
+  Object.freeze({ id: 'shell', name: 'Shell', icon: 'terminal', statusStrategy: 'shell' as const, builtin: true }),
   Object.freeze({
     id: 'agy',
     name: 'Agy',
@@ -130,9 +120,24 @@ export const BUILTIN_TERMINAL_PRESETS: readonly TerminalPreset[] = Object.freeze
   }),
 ])
 
-const BUILTIN_PRESET_MAP = new Map<string, TerminalPreset>(
-  BUILTIN_TERMINAL_PRESETS.map((p) => [p.id, p]),
-)
+const BUILTIN_PRESET_MAP = new Map<string, TerminalPreset>(BUILTIN_TERMINAL_PRESETS.map((p) => [p.id, p]))
+
+function validationError(message: string, details?: Record<string, unknown>): HelmxError {
+  return new HelmxError('validation_error', message, 400, details)
+}
+
+function assertValidDelayMs(delayMs: unknown, label: string): number {
+  if (
+    typeof delayMs !== 'number' ||
+    !Number.isFinite(delayMs) ||
+    !Number.isInteger(delayMs) ||
+    delayMs < 0 ||
+    delayMs > MAX_STEP_DELAY_MS
+  ) {
+    throw validationError(`${label} must be an integer between 0 and ${MAX_STEP_DELAY_MS}`)
+  }
+  return delayMs
+}
 
 function clonePreset(preset: TerminalPreset): TerminalPreset {
   return {
@@ -144,24 +149,13 @@ function clonePreset(preset: TerminalPreset): TerminalPreset {
     ...(preset.env !== undefined ? { env: { ...preset.env } } : {}),
     ...(preset.probeBinary !== undefined ? { probeBinary: preset.probeBinary } : {}),
     ...(preset.statusStrategy !== undefined ? { statusStrategy: preset.statusStrategy } : {}),
-    ...(preset.blockedPatterns !== undefined
-      ? { blockedPatterns: [...preset.blockedPatterns] }
-      : {}),
-    ...(preset.workingPatterns !== undefined
-      ? { workingPatterns: [...preset.workingPatterns] }
-      : {}),
+    ...(preset.blockedPatterns !== undefined ? { blockedPatterns: [...preset.blockedPatterns] } : {}),
+    ...(preset.workingPatterns !== undefined ? { workingPatterns: [...preset.workingPatterns] } : {}),
     ...(preset.modelFlag !== undefined ? { modelFlag: preset.modelFlag } : {}),
     ...(preset.defaultModel !== undefined ? { defaultModel: preset.defaultModel } : {}),
     ...(preset.models !== undefined ? { models: preset.models.map((m) => ({ ...m })) } : {}),
     ...(preset.builtin !== undefined ? { builtin: preset.builtin } : {}),
   }
-}
-
-/** Built-in preset launch configuration (code-defined defaults for `shell`, `agy`, `claude`, `codex`). */
-export function builtinPresetLaunch(presetId: string): TerminalLaunchConfig | undefined {
-  const builtin = BUILTIN_PRESET_MAP.get(presetId)
-  if (builtin === undefined) return undefined
-  return cloneLaunchConfig(builtin)
 }
 
 function cloneLaunchConfig(launch: TerminalLaunchConfig | undefined): TerminalLaunchConfig | undefined {
@@ -173,14 +167,14 @@ function cloneLaunchConfig(launch: TerminalLaunchConfig | undefined): TerminalLa
   }
 }
 
-function hasLaunchConfig(launch: TerminalLaunchConfig | undefined): boolean {
-  return (
-    launch !== undefined &&
-    (launch.command !== undefined || launch.args !== undefined || launch.env !== undefined)
-  )
+export function builtinPresetLaunch(presetId: string): TerminalLaunchConfig | undefined {
+  return cloneLaunchConfig(BUILTIN_PRESET_MAP.get(presetId))
 }
 
-/** Strip the sensitive launch configuration (`command` / `args` / `env`) from a preset for public projection. */
+function hasLaunchConfig(launch: TerminalLaunchConfig | undefined): boolean {
+  return launch !== undefined && (launch.command !== undefined || launch.args !== undefined || launch.env !== undefined)
+}
+
 export function toPublicPreset(preset: TerminalPreset): TerminalPublicPreset {
   const { command: _command, args: _args, env: _env, ...rest } = clonePreset(preset)
   void _command
@@ -196,18 +190,10 @@ export function toPublicPreset(preset: TerminalPreset): TerminalPublicPreset {
 export function validateTerminalTitle(raw: string): string {
   const trimmed = raw.trim()
   if (trimmed.length === 0 || trimmed.length > MAX_TITLE_LENGTH) {
-    throw new HelmxError(
-      'validation_error',
-      `Terminal title must be 1..${MAX_TITLE_LENGTH} characters`,
-      400,
-    )
+    throw validationError(`Terminal title must be 1..${MAX_TITLE_LENGTH} characters`)
   }
   if (hasControlChar(trimmed)) {
-    throw new HelmxError(
-      'validation_error',
-      'Terminal title must not contain control characters',
-      400,
-    )
+    throw validationError('Terminal title must not contain control characters')
   }
   return trimmed
 }
@@ -217,57 +203,27 @@ export function validateCommandAndArgs(
   args: readonly string[] | undefined,
 ): { command?: string; args?: string[] } {
   if (command !== undefined) {
-    if (typeof command !== 'string') {
-      throw new HelmxError('validation_error', 'command must be a string', 400)
-    }
+    if (typeof command !== 'string') throw validationError('command must be a string')
     const trimmed = command.trim()
     if (trimmed.length === 0 || trimmed.length > MAX_COMMAND_LENGTH) {
-      throw new HelmxError(
-        'validation_error',
-        `command must be 1..${MAX_COMMAND_LENGTH} characters`,
-        400,
-      )
+      throw validationError(`command must be 1..${MAX_COMMAND_LENGTH} characters`)
     }
     if (trimmed.includes('\0') || trimmed.includes('\n') || trimmed.includes('\r')) {
-      throw new HelmxError(
-        'validation_error',
-        'command must not contain NUL, CR, or LF bytes',
-        400,
-      )
+      throw validationError('command must not contain NUL, CR, or LF bytes')
     }
     command = trimmed
   }
 
   let validatedArgs: string[] | undefined
   if (args !== undefined) {
-    if (!Array.isArray(args)) {
-      throw new HelmxError('validation_error', 'args must be an array of strings', 400)
-    }
-    if (args.length > MAX_ARGS_COUNT) {
-      throw new HelmxError(
-        'validation_error',
-        `args exceeds maximum count of ${MAX_ARGS_COUNT}`,
-        400,
-      )
-    }
-    validatedArgs = []
-    for (let i = 0; i < args.length; i += 1) {
-      const arg = args[i]
-      if (typeof arg !== 'string') {
-        throw new HelmxError('validation_error', `args[${i}] must be a string`, 400)
-      }
-      if (arg.includes('\0')) {
-        throw new HelmxError('validation_error', `args[${i}] must not contain NUL bytes`, 400)
-      }
-      if (arg.length > MAX_ARG_LENGTH) {
-        throw new HelmxError(
-          'validation_error',
-          `args[${i}] exceeds maximum length of ${MAX_ARG_LENGTH}`,
-          400,
-        )
-      }
-      validatedArgs.push(arg)
-    }
+    if (!Array.isArray(args)) throw validationError('args must be an array of strings')
+    if (args.length > MAX_ARGS_COUNT) throw validationError(`args exceeds maximum count of ${MAX_ARGS_COUNT}`)
+    validatedArgs = args.map((arg, i) => {
+      if (typeof arg !== 'string') throw validationError(`args[${i}] must be a string`)
+      if (arg.includes('\0')) throw validationError(`args[${i}] must not contain NUL bytes`)
+      if (arg.length > MAX_ARG_LENGTH) throw validationError(`args[${i}] exceeds maximum length of ${MAX_ARG_LENGTH}`)
+      return arg
+    })
   }
 
   return {
@@ -276,63 +232,32 @@ export function validateCommandAndArgs(
   }
 }
 
-export function validateEnvMap(
-  env: Record<string, string> | undefined,
-): Record<string, string> | undefined {
+export function validateEnvMap(env: Record<string, string> | undefined): Record<string, string> | undefined {
   if (env === undefined) return undefined
   if (typeof env !== 'object' || env === null || Array.isArray(env)) {
-    throw new HelmxError('validation_error', 'env must be a plain string-to-string object', 400)
+    throw validationError('env must be a plain string-to-string object')
   }
   const entries = Object.entries(env)
   if (entries.length > MAX_ENV_ENTRIES) {
-    throw new HelmxError(
-      'validation_error',
-      `env exceeds maximum of ${MAX_ENV_ENTRIES} entries`,
-      400,
-    )
+    throw validationError(`env exceeds maximum of ${MAX_ENV_ENTRIES} entries`)
   }
 
   const sanitized: Record<string, string> = {}
   for (const [key, value] of entries) {
     if (!ENV_KEY_PATTERN.test(key)) {
-      throw new HelmxError(
-        'validation_error',
-        `Invalid environment variable name '${key}' (must match ${ENV_KEY_PATTERN.source})`,
-        400,
-        { key },
-      )
+      throw validationError(`Invalid environment variable name '${key}' (must match ${ENV_KEY_PATTERN.source})`, { key })
     }
     if (RESERVED_ENV_KEYS.has(key)) {
-      throw new HelmxError(
-        'validation_error',
-        `Environment variable '${key}' is reserved and cannot be set or overridden`,
-        400,
-        { key },
-      )
+      throw validationError(`Environment variable '${key}' is reserved and cannot be set or overridden`, { key })
     }
     if (typeof value !== 'string') {
-      throw new HelmxError(
-        'validation_error',
-        `Environment variable '${key}' value must be a string`,
-        400,
-        { key },
-      )
+      throw validationError(`Environment variable '${key}' value must be a string`, { key })
     }
     if (value.includes('\0')) {
-      throw new HelmxError(
-        'validation_error',
-        `Environment variable '${key}' value must not contain NUL bytes`,
-        400,
-        { key },
-      )
+      throw validationError(`Environment variable '${key}' value must not contain NUL bytes`, { key })
     }
     if (value.length > MAX_ENV_VALUE_LENGTH) {
-      throw new HelmxError(
-        'validation_error',
-        `Environment variable '${key}' value exceeds maximum length of ${MAX_ENV_VALUE_LENGTH}`,
-        400,
-        { key },
-      )
+      throw validationError(`Environment variable '${key}' value exceeds maximum length of ${MAX_ENV_VALUE_LENGTH}`, { key })
     }
     sanitized[key] = value
   }
@@ -340,25 +265,14 @@ export function validateEnvMap(
 }
 
 export function validateTerminalModel(raw: string): string {
-  if (typeof raw !== 'string') {
-    throw new HelmxError('validation_error', 'model must be a string', 400)
-  }
+  if (typeof raw !== 'string') throw validationError('model must be a string')
   const trimmed = raw.trim()
   if (!MODEL_ID_PATTERN.test(trimmed)) {
-    throw new HelmxError(
-      'validation_error',
-      `Invalid CLI model '${raw}' (must match ${MODEL_ID_PATTERN.source})`,
-      400,
-      { model: raw },
-    )
+    throw validationError(`Invalid CLI model '${raw}' (must match ${MODEL_ID_PATTERN.source})`, { model: raw })
   }
   return trimmed
 }
 
-/**
- * Strip any pre-existing `[modelFlag, value]` or `${modelFlag}=value` pair
- * (before `--`) and inject `[modelFlag, model]` cleanly into argv.
- */
 export function injectModelFlagArgs(
   args: readonly string[] | undefined,
   modelFlag: string,
@@ -369,38 +283,43 @@ export function injectModelFlagArgs(
   let passthroughIdx = -1
   for (let i = 0; i < source.length; i += 1) {
     const arg = source[i]!
-    if (arg === '--') {
-      passthroughIdx = i
-      break
-    }
+    if (arg === '--') { passthroughIdx = i; break }
     if (arg === modelFlag) {
-      // Skip the flag and its paired value if present.
-      if (i + 1 < source.length && source[i + 1] !== '--') {
-        i += 1
-      }
+      if (i + 1 < source.length && source[i + 1] !== '--') i += 1
       continue
     }
-    if (arg.startsWith(`${modelFlag}=`)) {
-      continue
-    }
+    if (arg.startsWith(`${modelFlag}=`)) continue
     result.push(arg)
   }
   result.push(modelFlag, model)
-  if (passthroughIdx !== -1) {
-    result.push(...source.slice(passthroughIdx))
-  }
+  if (passthroughIdx !== -1) result.push(...source.slice(passthroughIdx))
   return result
 }
 
 export type { PresetSaveInput } from './contracts.js'
 
+function validatePatternList(
+  raw: readonly string[] | undefined,
+  field: string,
+  minTrimLen: number,
+  maxLen: number,
+  itemError: string,
+): string[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw) || raw.length > 32) {
+    throw validationError(`${field} must be an array of at most 32 strings`)
+  }
+  return raw.map((pat) => {
+    if (typeof pat !== 'string' || pat.trim().length < minTrimLen || pat.length > maxLen || hasControlChar(pat)) {
+      throw validationError(itemError)
+    }
+    return pat
+  })
+}
+
 export function validatePresetSaveInput(input: PresetSaveInput): TerminalPreset {
   if (typeof input.id !== 'string' || !PRESET_ID_PATTERN.test(input.id.trim())) {
-    throw new HelmxError(
-      'validation_error',
-      `Invalid preset id '${String(input.id)}' (must match ${PRESET_ID_PATTERN.source})`,
-      400,
-    )
+    throw validationError(`Invalid preset id '${String(input.id)}' (must match ${PRESET_ID_PATTERN.source})`)
   }
   const id = input.id.trim()
   const name = validateTerminalTitle(input.name)
@@ -408,9 +327,7 @@ export function validatePresetSaveInput(input: PresetSaveInput): TerminalPreset 
   let icon: string | undefined
   if (input.icon !== undefined) {
     const trimmedIcon = input.icon.trim()
-    if (trimmedIcon.length > 64 || hasControlChar(trimmedIcon)) {
-      throw new HelmxError('validation_error', 'Invalid preset icon name', 400)
-    }
+    if (trimmedIcon.length > 64 || hasControlChar(trimmedIcon)) throw validationError('Invalid preset icon name')
     if (trimmedIcon.length > 0) icon = trimmedIcon
   }
 
@@ -420,115 +337,64 @@ export function validatePresetSaveInput(input: PresetSaveInput): TerminalPreset 
   let probeBinary: string | undefined
   if (input.probeBinary !== undefined && input.probeBinary.trim().length > 0) {
     const pb = input.probeBinary.trim()
-    if (!PROBE_BINARY_PATTERN.test(pb)) {
-      throw new HelmxError(
-        'validation_error',
-        `Invalid probeBinary '${pb}'`,
-        400,
-      )
-    }
+    if (!PROBE_BINARY_PATTERN.test(pb)) throw validationError(`Invalid probeBinary '${pb}'`)
     probeBinary = pb
   }
 
   let statusStrategy: TerminalStatusStrategy | undefined
   if (input.statusStrategy !== undefined) {
     if (!STATUS_STRATEGIES.has(input.statusStrategy)) {
-      throw new HelmxError(
-        'validation_error',
-        `Invalid statusStrategy '${String(input.statusStrategy)}'`,
-        400,
-      )
+      throw validationError(`Invalid statusStrategy '${String(input.statusStrategy)}'`)
     }
     statusStrategy = input.statusStrategy
   }
 
-  let blockedPatterns: string[] | undefined
-  if (input.blockedPatterns !== undefined) {
-    if (!Array.isArray(input.blockedPatterns) || input.blockedPatterns.length > 32) {
-      throw new HelmxError(
-        'validation_error',
-        'blockedPatterns must be an array of at most 32 strings',
-        400,
-      )
-    }
-    blockedPatterns = []
-    for (const pat of input.blockedPatterns) {
-      if (typeof pat !== 'string' || pat.trim().length === 0 || pat.length > 160 || hasControlChar(pat)) {
-        throw new HelmxError(
-          'validation_error',
-          'Each blockedPattern must be a non-empty printable string (<= 160 chars)',
-          400,
-        )
-      }
-      blockedPatterns.push(pat)
-    }
-  }
-
-  let workingPatterns: string[] | undefined
-  if (input.workingPatterns !== undefined) {
-    if (!Array.isArray(input.workingPatterns) || input.workingPatterns.length > 32) {
-      throw new HelmxError(
-        'validation_error',
-        'workingPatterns must be an array of at most 32 strings',
-        400,
-      )
-    }
-    workingPatterns = []
-    for (const pat of input.workingPatterns) {
-      if (
-        typeof pat !== 'string' ||
-        pat.trim().length < 3 ||
-        pat.length > 120 ||
-        hasControlChar(pat)
-      ) {
-        throw new HelmxError(
-          'validation_error',
-          'Each workingPattern must be a printable string (3..120 chars)',
-          400,
-        )
-      }
-      workingPatterns.push(pat)
-    }
-  }
+  const blockedPatterns = validatePatternList(
+    input.blockedPatterns,
+    'blockedPatterns',
+    1,
+    160,
+    'Each blockedPattern must be a non-empty printable string (<= 160 chars)',
+  )
+  const workingPatterns = validatePatternList(
+    input.workingPatterns,
+    'workingPatterns',
+    3,
+    120,
+    'Each workingPattern must be a printable string (3..120 chars)',
+  )
 
   let modelFlag: string | undefined
   if (input.modelFlag !== undefined && input.modelFlag.trim().length > 0) {
     const flag = input.modelFlag.trim()
     if (!MODEL_FLAG_PATTERN.test(flag)) {
-      throw new HelmxError(
-        'validation_error',
-        `Invalid modelFlag '${flag}' (must match ${MODEL_FLAG_PATTERN.source})`,
-        400,
-      )
+      throw validationError(`Invalid modelFlag '${flag}' (must match ${MODEL_FLAG_PATTERN.source})`)
     }
     modelFlag = flag
   }
 
-  let defaultModel: string | undefined
-  if (input.defaultModel !== undefined && input.defaultModel.trim().length > 0) {
-    defaultModel = validateTerminalModel(input.defaultModel)
-  }
+  const defaultModel =
+    input.defaultModel !== undefined && input.defaultModel.trim().length > 0
+      ? validateTerminalModel(input.defaultModel)
+      : undefined
 
   let models: TerminalPresetModelOption[] | undefined
   if (input.models !== undefined) {
     if (!Array.isArray(input.models) || input.models.length > MAX_PRESET_MODELS) {
-      throw new HelmxError(
-        'validation_error',
-        `models must be an array of at most ${MAX_PRESET_MODELS} entries`,
-        400,
-      )
+      throw validationError(`models must be an array of at most ${MAX_PRESET_MODELS} entries`)
     }
     const seenIds = new Set<string>()
     models = []
     for (const option of input.models) {
       if (option === null || typeof option !== 'object') {
-        throw new HelmxError('validation_error', 'Each model option must be an object', 400)
+        throw validationError('Each model option must be an object')
       }
       const optionId = validateTerminalModel(option.id)
       const optionLabel = validateTerminalTitle(option.label)
-      if (seenIds.has(optionId)) continue
-      seenIds.add(optionId)
-      models.push({ id: optionId, label: optionLabel })
+      if (!seenIds.has(optionId)) {
+        seenIds.add(optionId)
+        models.push({ id: optionId, label: optionLabel })
+      }
     }
   }
 
@@ -550,24 +416,15 @@ export function validatePresetSaveInput(input: PresetSaveInput): TerminalPreset 
   }
 }
 
-/**
- * Merge built-in presets with persisted custom presets / overrides / hidden builtins.
- * When `launch` (the private launch doc map) is provided the effective launch configuration is
- * joined back in for internal use; without it only the public projection is produced.
- */
 export function mergePresets(
   doc: TerminalPresetsDoc,
   launch?: Readonly<Record<string, TerminalLaunchConfig>>,
 ): TerminalPreset[] {
   const hidden = new Set(doc.hiddenBuiltinIds ?? [])
-  const customById = new Map<string, TerminalPublicPreset>()
-  for (const item of doc.items ?? []) {
-    customById.set(item.id, item)
-  }
+  const customById = new Map<string, TerminalPublicPreset>((doc.items ?? []).map((item) => [item.id, item]))
 
   const joinLaunch = (presetId: string, preset: TerminalPreset): TerminalPreset => {
-    if (launch === undefined) return preset
-    const config = launch[presetId]
+    const config = launch?.[presetId]
     if (config === undefined) return preset
     return clonePreset({
       ...preset,
@@ -588,28 +445,10 @@ export function mergePresets(
       result.push(joinLaunch(builtin.id, clonePreset(builtin)))
     }
   }
-
   for (const custom of customById.values()) {
     result.push(joinLaunch(custom.id, clonePreset({ ...custom, builtin: false })))
   }
   return result
-}
-
-function resolvePresetLaunch(
-  validated: TerminalPreset,
-  exists: boolean,
-  existingLaunch: TerminalLaunchConfig | undefined,
-): TerminalLaunchConfig | undefined {
-  // Omitted launch fields keep the existing configuration of an existing preset (so editing
-  // metadata from the public projection never silently resets the command to a login shell).
-  const command = validated.command ?? (exists ? existingLaunch?.command : undefined)
-  const args = validated.args ?? (exists ? existingLaunch?.args : undefined)
-  const env = validated.env ?? (exists ? existingLaunch?.env : undefined)
-  return cloneLaunchConfig({
-    ...(command !== undefined ? { command } : {}),
-    ...(args !== undefined ? { args } : {}),
-    ...(env !== undefined ? { env } : {}),
-  })
 }
 
 export function savePresetInDoc(
@@ -622,35 +461,31 @@ export function savePresetInDoc(
   const existingIdx = items.findIndex((p) => p.id === validated.id)
   const exists = existingIdx !== -1 || BUILTIN_PRESET_MAP.has(validated.id)
   if (existingIdx === -1 && items.length >= MAX_PRESETS) {
-    throw new HelmxError(
-      'validation_error',
-      `Maximum of ${MAX_PRESETS} custom presets reached`,
-      400,
-    )
+    throw validationError(`Maximum of ${MAX_PRESETS} custom presets reached`)
   }
-  const resolvedLaunch = resolvePresetLaunch(
-    validated,
-    exists,
-    launch[validated.id] ?? builtinPresetLaunch(validated.id),
-  )
+  const existingLaunch = launch[validated.id] ?? builtinPresetLaunch(validated.id)
+  const resolvedLaunch = cloneLaunchConfig({
+    ...((validated.command ?? (exists ? existingLaunch?.command : undefined)) !== undefined
+      ? { command: validated.command ?? existingLaunch?.command }
+      : {}),
+    ...((validated.args ?? (exists ? existingLaunch?.args : undefined)) !== undefined
+      ? { args: validated.args ?? existingLaunch?.args }
+      : {}),
+    ...((validated.env ?? (exists ? existingLaunch?.env : undefined)) !== undefined
+      ? { env: validated.env ?? existingLaunch?.env }
+      : {}),
+  })
   const publicItem = toPublicPreset(validated)
-  if (existingIdx === -1) {
-    items.push(publicItem)
-  } else {
-    items[existingIdx] = publicItem
-  }
+  if (existingIdx === -1) items.push(publicItem)
+  else items[existingIdx] = publicItem
+
   const hiddenBuiltinIds = (doc.hiddenBuiltinIds ?? []).filter((id) => id !== validated.id)
   const nextLaunch: Record<string, TerminalLaunchConfig> = { ...launch }
-  if (hasLaunchConfig(resolvedLaunch)) {
-    nextLaunch[validated.id] = resolvedLaunch!
-  } else {
-    delete nextLaunch[validated.id]
-  }
+  if (hasLaunchConfig(resolvedLaunch)) nextLaunch[validated.id] = resolvedLaunch!
+  else delete nextLaunch[validated.id]
+
   return {
-    nextDoc: {
-      items,
-      ...(hiddenBuiltinIds.length > 0 ? { hiddenBuiltinIds } : {}),
-    },
+    nextDoc: { items, ...(hiddenBuiltinIds.length > 0 ? { hiddenBuiltinIds } : {}) },
     nextLaunch,
     saved: toPublicPreset(validated),
   }
@@ -676,33 +511,19 @@ export function deletePresetFromDoc(
     const nextLaunch = { ...launch }
     delete nextLaunch[id]
     return {
-      nextDoc: {
-        items,
-        ...(doc.hiddenBuiltinIds ? { hiddenBuiltinIds: [...doc.hiddenBuiltinIds] } : {}),
-      },
+      nextDoc: { items, ...(doc.hiddenBuiltinIds ? { hiddenBuiltinIds: [...doc.hiddenBuiltinIds] } : {}) },
       nextLaunch,
       deleted: true,
       resetToBuiltin: isBuiltin,
     }
   }
-
   if (isBuiltin) {
-    throw new HelmxError(
-      'validation_error',
-      `Built-in preset '${id}' has no custom override to delete`,
-      400,
-      { id },
-    )
+    throw validationError(`Built-in preset '${id}' has no custom override to delete`, { id })
   }
-
   throw new HelmxError('not_found', `Preset '${id}' not found`, 404, { id })
 }
 
-/** Remove the private launch configuration of terminal sessions that no longer exist. */
-export function pruneSessionLaunch(
-  launch: TerminalLaunchDoc,
-  keep: ReadonlySet<string>,
-): TerminalLaunchDoc {
+export function pruneSessionLaunch(launch: TerminalLaunchDoc, keep: ReadonlySet<string>): TerminalLaunchDoc {
   const sessions: Record<string, TerminalLaunchConfig> = {}
   for (const [id, config] of Object.entries(launch.sessions ?? {})) {
     if (keep.has(id)) sessions[id] = config
@@ -733,205 +554,100 @@ function cloneKeybinding(kb: TerminalKeybinding): TerminalKeybinding {
   }
 }
 
-export function normalizePreferencesDoc(
-  raw: TerminalPreferencesDoc | undefined,
-): TerminalPreferencesDoc {
-  const keybindings =
-    Array.isArray(raw?.keybindings) && raw.keybindings.length > 0
-      ? raw.keybindings.map(cloneKeybinding)
-      : Array.isArray(raw?.keybindings)
-        ? []
-        : DEFAULT_TERMINAL_KEYBINDINGS.map(cloneKeybinding)
+export function normalizePreferencesDoc(raw: TerminalPreferencesDoc | undefined): TerminalPreferencesDoc {
+  const keybindings = Array.isArray(raw?.keybindings)
+    ? raw.keybindings.map(cloneKeybinding)
+    : DEFAULT_TERMINAL_KEYBINDINGS.map(cloneKeybinding)
   const mobileToolbarIds = Array.isArray(raw?.mobileToolbarIds)
     ? [...raw.mobileToolbarIds]
     : [...DEFAULT_MOBILE_TOOLBAR_IDS]
-  const updatedAt =
-    typeof raw?.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0
+  const updatedAt = typeof raw?.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0
   return { keybindings, mobileToolbarIds, updatedAt }
 }
 
 function validateKeybindingStep(raw: TerminalKeybindingStep, index: number): TerminalKeybindingStep {
-  if (raw === null || typeof raw !== 'object') {
-    throw new HelmxError('validation_error', `steps[${index}] must be an object`, 400)
-  }
+  if (raw === null || typeof raw !== 'object') throw validationError(`steps[${index}] must be an object`)
   const { kind, value, delayMs } = raw
   if (kind !== 'key' && kind !== 'text' && kind !== 'delay' && kind !== 'raw') {
-    throw new HelmxError(
-      'validation_error',
-      `steps[${index}].kind must be one of key, text, delay, raw`,
-      400,
-    )
+    throw validationError(`steps[${index}].kind must be one of key, text, delay, raw`)
   }
-  if (typeof value !== 'string') {
-    throw new HelmxError('validation_error', `steps[${index}].value must be a string`, 400)
-  }
+  if (typeof value !== 'string') throw validationError(`steps[${index}].value must be a string`)
 
   if (kind === 'key') {
     if (!isAllowedNamedKey(value)) {
-      throw new HelmxError(
-        'validation_error',
-        `steps[${index}].value '${value}' is not in the allowed named-key allowlist`,
-        400,
-        { key: value },
-      )
+      throw validationError(`steps[${index}].value '${value}' is not in the allowed named-key allowlist`, { key: value })
     }
     return { kind: 'key', value }
   }
-
   if (kind === 'delay') {
-    if (
-      typeof delayMs !== 'number' ||
-      !Number.isFinite(delayMs) ||
-      !Number.isInteger(delayMs) ||
-      delayMs < 0 ||
-      delayMs > MAX_STEP_DELAY_MS
-    ) {
-      throw new HelmxError(
-        'validation_error',
-        `steps[${index}].delayMs must be an integer between 0 and ${MAX_STEP_DELAY_MS}`,
-        400,
-      )
-    }
-    return { kind: 'delay', value: '', delayMs }
+    return { kind: 'delay', value: '', delayMs: assertValidDelayMs(delayMs, `steps[${index}].delayMs`) }
   }
-
-  // `text` or `raw`
   if (value.length === 0 || value.length > MAX_STEP_TEXT_LENGTH) {
-    throw new HelmxError(
-      'validation_error',
-      `steps[${index}].value must be 1..${MAX_STEP_TEXT_LENGTH} characters`,
-      400,
-    )
+    throw validationError(`steps[${index}].value must be 1..${MAX_STEP_TEXT_LENGTH} characters`)
   }
-  if (value.includes('\0')) {
-    throw new HelmxError('validation_error', `steps[${index}].value must not contain NUL bytes`, 400)
-  }
-  if (delayMs !== undefined) {
-    if (
-      typeof delayMs !== 'number' ||
-      !Number.isFinite(delayMs) ||
-      !Number.isInteger(delayMs) ||
-      delayMs < 0 ||
-      delayMs > MAX_STEP_DELAY_MS
-    ) {
-      throw new HelmxError(
-        'validation_error',
-        `steps[${index}].delayMs must be an integer between 0 and ${MAX_STEP_DELAY_MS}`,
-        400,
-      )
-    }
-    return { kind, value, delayMs }
-  }
-  return { kind, value }
+  if (value.includes('\0')) throw validationError(`steps[${index}].value must not contain NUL bytes`)
+  return delayMs !== undefined
+    ? { kind, value, delayMs: assertValidDelayMs(delayMs, `steps[${index}].delayMs`) }
+    : { kind, value }
 }
 
 export function validateKeybindingsList(raw: readonly TerminalKeybinding[]): TerminalKeybinding[] {
-  if (!Array.isArray(raw)) {
-    throw new HelmxError('validation_error', 'keybindings must be an array', 400)
-  }
-  if (raw.length > MAX_KEYBINDINGS) {
-    throw new HelmxError(
-      'validation_error',
-      `keybindings exceeds maximum count of ${MAX_KEYBINDINGS}`,
-      400,
-    )
-  }
+  if (!Array.isArray(raw)) throw validationError('keybindings must be an array')
+  if (raw.length > MAX_KEYBINDINGS) throw validationError(`keybindings exceeds maximum count of ${MAX_KEYBINDINGS}`)
 
   const seenIds = new Set<string>()
   const result: TerminalKeybinding[] = []
   for (let i = 0; i < raw.length; i += 1) {
     const item = raw[i]
-    if (item === null || typeof item !== 'object') {
-      throw new HelmxError('validation_error', `keybindings[${i}] must be an object`, 400)
-    }
+    if (item === null || typeof item !== 'object') throw validationError(`keybindings[${i}] must be an object`)
     if (typeof item.id !== 'string' || !KEYBINDING_ID_PATTERN.test(item.id.trim())) {
-      throw new HelmxError(
-        'validation_error',
-        `Invalid keybinding id '${String(item.id)}'`,
-        400,
-      )
+      throw validationError(`Invalid keybinding id '${String(item.id)}'`)
     }
     const id = item.id.trim()
-    if (seenIds.has(id)) {
-      throw new HelmxError('validation_error', `Duplicate keybinding id '${id}'`, 400, { id })
-    }
+    if (seenIds.has(id)) throw validationError(`Duplicate keybinding id '${id}'`, { id })
     seenIds.add(id)
 
-    if (typeof item.label !== 'string') {
-      throw new HelmxError('validation_error', `keybindings[${i}].label must be a string`, 400)
-    }
+    if (typeof item.label !== 'string') throw validationError(`keybindings[${i}].label must be a string`)
     const label = item.label.trim()
     if (label.length === 0 || label.length > 64 || hasControlChar(label)) {
-      throw new HelmxError(
-        'validation_error',
-        `keybindings[${i}].label must be 1..64 printable characters`,
-        400,
-      )
+      throw validationError(`keybindings[${i}].label must be 1..64 printable characters`)
     }
 
     let icon: string | undefined
     if (item.icon !== undefined) {
       if (typeof item.icon !== 'string' || !KEYBINDING_ICON_PATTERN.test(item.icon.trim())) {
-        throw new HelmxError(
-          'validation_error',
-          `keybindings[${i}].icon must be a valid icon identifier`,
-          400,
-        )
+        throw validationError(`keybindings[${i}].icon must be a valid icon identifier`)
       }
       icon = item.icon.trim()
     }
 
-    if (
-      !Array.isArray(item.steps) ||
-      item.steps.length === 0 ||
-      item.steps.length > MAX_KEYBINDING_STEPS
-    ) {
-      throw new HelmxError(
-        'validation_error',
-        `keybindings[${i}].steps must contain 1..${MAX_KEYBINDING_STEPS} steps`,
-        400,
-      )
+    if (!Array.isArray(item.steps) || item.steps.length === 0 || item.steps.length > MAX_KEYBINDING_STEPS) {
+      throw validationError(`keybindings[${i}].steps must contain 1..${MAX_KEYBINDING_STEPS} steps`)
     }
-    const steps = item.steps.map((s: TerminalKeybindingStep, idx: number) =>
-      validateKeybindingStep(s, idx),
-    )
-    const showInDesktop =
-      typeof item.showInDesktop === 'boolean' ? item.showInDesktop : undefined
+    const steps = item.steps.map((s: TerminalKeybindingStep, idx: number) => validateKeybindingStep(s, idx))
+    const showInDesktop = typeof item.showInDesktop === 'boolean' ? item.showInDesktop : undefined
+
     let presetIds: string[] | undefined
     if (item.presetIds !== undefined) {
       if (!Array.isArray(item.presetIds) || item.presetIds.length > 16) {
-        throw new HelmxError(
-          'validation_error',
-          `keybindings[${i}].presetIds must be an array of at most 16 preset IDs`,
-          400,
-        )
+        throw validationError(`keybindings[${i}].presetIds must be an array of at most 16 preset IDs`)
       }
       const seenPresets = new Set<string>()
       const validatedPresets: string[] = []
       for (const rawPresetId of item.presetIds) {
         if (typeof rawPresetId !== 'string' || !PRESET_ID_PATTERN.test(rawPresetId.trim())) {
-          throw new HelmxError(
-            'validation_error',
-            `keybindings[${i}].presetIds contains invalid preset id '${String(rawPresetId)}'`,
-            400,
-          )
+          throw validationError(`keybindings[${i}].presetIds contains invalid preset id '${String(rawPresetId)}'`)
         }
         const pid = rawPresetId.trim()
-        if (!seenPresets.has(pid)) {
-          seenPresets.add(pid)
-          validatedPresets.push(pid)
-        }
+        if (!seenPresets.has(pid)) { seenPresets.add(pid); validatedPresets.push(pid) }
       }
       if (validatedPresets.length > 0) presetIds = validatedPresets
     }
+
     let target: 'terminal' | 'sendbox' | undefined
     if (item.target !== undefined) {
       if (item.target !== 'terminal' && item.target !== 'sendbox') {
-        throw new HelmxError(
-          'validation_error',
-          `keybindings[${i}].target must be 'terminal' or 'sendbox'`,
-          400,
-        )
+        throw validationError(`keybindings[${i}].target must be 'terminal' or 'sendbox'`)
       }
       target = item.target
     }
@@ -952,31 +668,19 @@ export function validateKeybindingsList(raw: readonly TerminalKeybinding[]): Ter
 }
 
 export function validateMobileToolbarIds(raw: readonly string[]): string[] {
-  if (!Array.isArray(raw)) {
-    throw new HelmxError('validation_error', 'mobileToolbarIds must be an array of strings', 400)
-  }
+  if (!Array.isArray(raw)) throw validationError('mobileToolbarIds must be an array of strings')
   if (raw.length > MAX_MOBILE_TOOLBAR_IDS) {
-    throw new HelmxError(
-      'validation_error',
-      `mobileToolbarIds exceeds maximum count of ${MAX_MOBILE_TOOLBAR_IDS}`,
-      400,
-    )
+    throw validationError(`mobileToolbarIds exceeds maximum count of ${MAX_MOBILE_TOOLBAR_IDS}`)
   }
   const seen = new Set<string>()
   const result: string[] = []
   for (let i = 0; i < raw.length; i += 1) {
     const entry = raw[i]
     if (typeof entry !== 'string' || !MOBILE_TOOLBAR_ID_PATTERN.test(entry.trim())) {
-      throw new HelmxError(
-        'validation_error',
-        `Invalid mobileToolbarIds[${i}] value '${String(entry)}'`,
-        400,
-      )
+      throw validationError(`Invalid mobileToolbarIds[${i}] value '${String(entry)}'`)
     }
     const id = entry.trim()
-    if (seen.has(id)) continue
-    seen.add(id)
-    result.push(id)
+    if (!seen.has(id)) { seen.add(id); result.push(id) }
   }
   return result
 }
@@ -987,15 +691,10 @@ export function applyPreferencesSave(
   nowMs: number,
 ): TerminalPreferencesDoc {
   const base = normalizePreferencesDoc(current)
-  const keybindings =
-    input.keybindings !== undefined ? validateKeybindingsList(input.keybindings) : base.keybindings
-  const mobileToolbarIds =
-    input.mobileToolbarIds !== undefined
-      ? validateMobileToolbarIds(input.mobileToolbarIds)
-      : base.mobileToolbarIds
   return {
-    keybindings,
-    mobileToolbarIds,
+    keybindings: input.keybindings !== undefined ? validateKeybindingsList(input.keybindings) : base.keybindings,
+    mobileToolbarIds:
+      input.mobileToolbarIds !== undefined ? validateMobileToolbarIds(input.mobileToolbarIds) : base.mobileToolbarIds,
     updatedAt: nowMs,
   }
 }
@@ -1012,8 +711,8 @@ export interface TerminalScopeGuardContext {
   canonicalizePath?: (nodeId: string, targetPath: string) => Promise<string>
 }
 
-function isHomeRelative(rawPath: string): boolean {
-  return rawPath === '~' || rawPath.startsWith('~/') || rawPath.startsWith('~\\')
+function scopeError(message: string, details?: Record<string, unknown>): HelmxError {
+  return new HelmxError('path_outside_workspace', message, 403, details)
 }
 
 function stripTrailingSep(p: string, sep: '/' | '\\'): string {
@@ -1023,23 +722,13 @@ function stripTrailingSep(p: string, sep: '/' | '\\'): string {
   return p.slice(0, end)
 }
 
-/**
- * Containment check allowing `target === root` OR `target` strictly beneath `root`
- * (immune to `/repo-evil` sibling prefix collisions).
- */
-export function isEqualOrInsideDirectory(
-  target: string,
-  root: string,
-  shape: 'posix' | 'win32',
-): boolean {
+export function isEqualOrInsideDirectory(target: string, root: string, shape: 'posix' | 'win32'): boolean {
   const isWin = shape === 'win32'
   const sep = isWin ? '\\' : '/'
   const normTarget = stripTrailingSep(isWin ? target.toLowerCase() : target, sep)
   const normRoot = stripTrailingSep(isWin ? root.toLowerCase() : root, sep)
   if (normTarget === normRoot) return true
-  if (normRoot === sep || (isWin && /^[a-z]:\\$/.test(normRoot))) {
-    return normTarget.startsWith(normRoot)
-  }
+  if (normRoot === sep || (isWin && /^[a-z]:\\$/.test(normRoot))) return normTarget.startsWith(normRoot)
   return normTarget.startsWith(normRoot + sep)
 }
 
@@ -1048,19 +737,16 @@ function assertLexicalDirectoryContainment(
   rawRoot: string,
   platform: TargetPlatform,
 ): { normalizedTarget: string; normalizedRoot: string; shape: 'posix' | 'win32' } {
-  if (rawTarget.trim().length === 0 || isHomeRelative(rawTarget.trim())) {
-    throw new HelmxError(
-      'path_outside_workspace',
+  const trimmed = rawTarget.trim()
+  if (trimmed.length === 0 || trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    throw scopeError(
       `path_outside_workspace: '${rawTarget}' cannot be verified inside conversation cwd (${rawRoot})`,
-      403,
       { cwd: rawTarget },
     )
   }
   if (!isAbsoluteTargetPath(rawTarget)) {
-    throw new HelmxError(
-      'path_outside_workspace',
+    throw scopeError(
       `path_outside_workspace: relative path '${rawTarget}' is not allowed under Profile.restrictToCwd`,
-      403,
       { cwd: rawTarget },
     )
   }
@@ -1068,33 +754,32 @@ function assertLexicalDirectoryContainment(
   const normRoot = normalizeTargetPath(rawRoot, platform)
   const normTarget = normalizeTargetPath(rawTarget, platform)
   if (!normRoot.ok || !normTarget.ok) {
-    throw new HelmxError(
-      'path_outside_workspace',
+    throw scopeError(
       `path_outside_workspace: failed to normalize path '${rawTarget}' against conversation cwd (${rawRoot})`,
-      403,
       { cwd: rawTarget },
     )
   }
 
   const shape = platform === 'win32' ? 'win32' : targetPathShape(normRoot.path) ?? 'posix'
   if (!isEqualOrInsideDirectory(normTarget.path, normRoot.path, shape)) {
-    throw new HelmxError(
-      'path_outside_workspace',
+    throw scopeError(
       `path_outside_workspace: '${rawTarget}' resolves to '${normTarget.path}', outside conversation cwd (${normRoot.path}); this conversation is restricted by Profile.restrictToCwd`,
-      403,
       { cwd: rawTarget, resolved: normTarget.path, root: normRoot.path },
     )
   }
-
   return { normalizedTarget: normTarget.path, normalizedRoot: normRoot.path, shape }
 }
 
-/**
- * Full-chain `Profile.restrictToCwd` guard for `terminal.create`:
- * 1. Enforces identical `nodeId`;
- * 2. Enforces lexical AND canonical `cwd` containment within `conversation.cwd`;
- * 3. Forbids arbitrary non-preset `command` overrides.
- */
+function requireRestrictedScopeBounds(scope: TerminalScopeGuardContext): {
+  conversationNodeId: string
+  conversationCwd: string
+} {
+  if (!scope.conversationNodeId || !scope.conversationCwd) {
+    throw scopeError('path_outside_workspace: restricted profile requires conversation nodeId and cwd')
+  }
+  return { conversationNodeId: scope.conversationNodeId, conversationCwd: scope.conversationCwd }
+}
+
 export async function assertCreateAllowedByScope(params: {
   scope?: TerminalScopeGuardContext
   nodeId: string
@@ -1104,49 +789,32 @@ export async function assertCreateAllowedByScope(params: {
 }): Promise<void> {
   const { scope } = params
   if (scope === undefined || !scope.restricted) return
-
-  if (!scope.conversationNodeId || !scope.conversationCwd) {
-    throw new HelmxError(
-      'path_outside_workspace',
-      'path_outside_workspace: restricted profile requires conversation nodeId and cwd',
-      403,
+  const { conversationNodeId, conversationCwd } = requireRestrictedScopeBounds(scope)
+  if (params.nodeId !== conversationNodeId) {
+    throw scopeError(
+      `path_outside_workspace: target node '${params.nodeId}' differs from conversation node '${conversationNodeId}' (Profile.restrictToCwd)`,
+      { nodeId: params.nodeId, conversationNodeId },
     )
   }
 
-  if (params.nodeId !== scope.conversationNodeId) {
-    throw new HelmxError(
-      'path_outside_workspace',
-      `path_outside_workspace: target node '${params.nodeId}' differs from conversation node '${scope.conversationNodeId}' (Profile.restrictToCwd)`,
-      403,
-      { nodeId: params.nodeId, conversationNodeId: scope.conversationNodeId },
-    )
-  }
-
-  const platform = scope.platform ?? 'posix'
   const { normalizedTarget, normalizedRoot, shape } = assertLexicalDirectoryContainment(
     params.cwd,
-    scope.conversationCwd,
-    platform,
+    conversationCwd,
+    scope.platform ?? 'posix',
   )
 
-  // Disallow arbitrary command overrides not present in effective presets.
   if (params.commandOverride !== undefined && params.commandOverride.trim().length > 0) {
     const allowedCommands = new Set(
-      params.presets
-        .map((p) => p.command)
-        .filter((cmd): cmd is string => typeof cmd === 'string' && cmd.length > 0),
+      params.presets.map((p) => p.command).filter((cmd): cmd is string => typeof cmd === 'string' && cmd.length > 0),
     )
     if (!allowedCommands.has(params.commandOverride.trim())) {
-      throw new HelmxError(
-        'path_outside_workspace',
+      throw scopeError(
         `path_outside_workspace: arbitrary command override '${params.commandOverride}' is forbidden under Profile.restrictToCwd; use an allowlisted preset instead`,
-        403,
         { command: params.commandOverride },
       )
     }
   }
 
-  // Canonical containment check (defends against symlink escapes when node is online).
   if (scope.canonicalizePath !== undefined) {
     let canonRoot: string
     let canonTarget: string
@@ -1154,56 +822,35 @@ export async function assertCreateAllowedByScope(params: {
       canonRoot = await scope.canonicalizePath(params.nodeId, normalizedRoot)
       canonTarget = await scope.canonicalizePath(params.nodeId, normalizedTarget)
     } catch (err) {
-      throw new HelmxError(
-        'path_outside_workspace',
+      throw scopeError(
         `path_outside_workspace: failed to verify canonical containment for '${params.cwd}': ${err instanceof Error ? err.message : String(err)}`,
-        403,
         { cwd: params.cwd },
       )
     }
     if (!isEqualOrInsideDirectory(canonTarget, canonRoot, shape)) {
-      throw new HelmxError(
-        'path_outside_workspace',
+      throw scopeError(
         `path_outside_workspace: '${params.cwd}' canonically resolves to '${canonTarget}', outside conversation cwd (${canonRoot})`,
-        403,
         { cwd: params.cwd, canonicalTarget: canonTarget, canonicalRoot: canonRoot },
       )
     }
   }
 }
 
-/**
- * Enforce `Profile.restrictToCwd` on target-scoped actions (`read`, `send`,
- * `wait`, `restart`, `rename`, `close`).
- */
 export function assertTerminalAccessAllowedByScope(
   scope: TerminalScopeGuardContext | undefined,
   terminal: Pick<TerminalSession, 'id' | 'nodeId' | 'cwd'>,
 ): void {
   if (scope === undefined || !scope.restricted) return
-  if (!scope.conversationNodeId || !scope.conversationCwd) {
-    throw new HelmxError(
-      'path_outside_workspace',
-      'path_outside_workspace: restricted profile requires conversation nodeId and cwd',
-      403,
-    )
-  }
-  if (terminal.nodeId !== scope.conversationNodeId) {
-    throw new HelmxError(
-      'path_outside_workspace',
-      `path_outside_workspace: terminal '${terminal.id}' belongs to node '${terminal.nodeId}', outside conversation node '${scope.conversationNodeId}'`,
-      403,
+  const { conversationNodeId, conversationCwd } = requireRestrictedScopeBounds(scope)
+  if (terminal.nodeId !== conversationNodeId) {
+    throw scopeError(
+      `path_outside_workspace: terminal '${terminal.id}' belongs to node '${terminal.nodeId}', outside conversation node '${conversationNodeId}'`,
       { id: terminal.id, nodeId: terminal.nodeId },
     )
   }
-  assertLexicalDirectoryContainment(
-    terminal.cwd,
-    scope.conversationCwd,
-    scope.platform ?? 'posix',
-  )
+  assertLexicalDirectoryContainment(terminal.cwd, conversationCwd, scope.platform ?? 'posix')
 }
 
-/** Filter terminal lists to entries permitted under `Profile.restrictToCwd`. */
 export function filterTerminalsByScope<T extends Pick<TerminalSession, 'id' | 'nodeId' | 'cwd'>>(
   scope: TerminalScopeGuardContext | undefined,
   items: ReadonlyArray<T>,

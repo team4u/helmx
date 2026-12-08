@@ -1,22 +1,7 @@
 /**
- * Quiet Surface Composer-grade Single-Row Quick Input `SendBox` with `@` Workspace File
- * Completion and `tern`-style active 3-modifier (`Ctrl`/`Alt`/`Shift`) `beforeinput` passthrough:
- * - Mirrors Helmx's Conversation `Composer` aesthetic (compact single-row pill card, calm focus
- *   border, borderless auto-growing sans textarea, and Composer-style `.term-sendbox-split-send`
- *   pill button with primary Send + dropdown for Send / Insert);
- * - Desktop (`mode="desktop"`): zero-reflow floating overlay dock anchored inside the terminal
- *   canvas (`pointer-events: none` wrapper + `max-width: 820px` inner) so toggling NEVER resizes
- *   xterm or triggers tmux reflow; `Escape` dismisses cleanly and returns focus to xterm;
- * - Mobile (`mode="mobile"`): slim inline bar directly above the flow mobile keybar;
- * - When `activeModifiers` has any active (`once` / `locked`) modifier, intercepts single-key
- *   `beforeinput` (`insertText`, `deleteContentBackward`, `insertLineBreak`), `keydown`, and
- *   IME-bypass `onChange` diffs with a `30ms` dedup guard, prevents draft pollution, applies
- *   `applyMobileModifiersToInput`, calls `onModifierIntercept(seq)`, and consumes `once` modifiers;
- * - Auto-growing `<textarea>` (`30px`..`120px`) with strict IME `isComposing` guard, bracketed-paste
- *   sanitization + 40ms submit delay, and restrained `min(420px, 100%)` `@` file autocomplete.
- * - `@` mentions render through the shared `@helmx/ui` Radix Popover surface (virtual anchor on the
- *   SendBox card, portalled so the `container-type` terminal viewport never captures or clips it);
- *   open/close auto focus is suppressed so the `<textarea>` keeps focus and keeps owning Escape.
+ * Quiet Surface Composer-grade Quick Input `SendBox` with `@` Workspace File Completion,
+ * active 3-modifier (`Ctrl`/`Alt`/`Shift`) `beforeinput` passthrough, bracketed-paste warning,
+ * ArrowUp/Down history recall, and image attachment upload.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './terminal-input.css'
@@ -92,27 +77,18 @@ export interface SendBoxProps {
   onClose?: () => void
   autoFocus?: boolean
   className?: string
-  /** Optional debounce override for `@` workspace file lookup (default 120ms). */
   mentionDebounceMs?: number
-  /** Active 3-modifier state (`ctrl`/`alt`/`shift`) driving direct terminal key passthrough. */
   activeModifiers?: MobileModifierState
-  /** Invoked with the modifier-encoded escape sequence when SendBox intercepts a key under active modifiers. */
   onModifierIntercept?: (sequence: string) => void
-  /** Invoked after a modified key is intercepted so the host can clear `once` modifiers while keeping `locked`. */
   onConsumeOnceModifiers?: () => void
-  /** Optional handler to clear all active modifiers from the inline indicator banner. */
   onClearModifiers?: () => void
-  /** Pending macro text insertion (increment `seq` each time to insert & focus). */
   pendingInsert?: { seq: number; text: string } | null
-  /** Uploads pasted/dropped/selected images and returns target-node paths to insert at caret. */
   onUploadImages?: (files: readonly File[]) => Promise<readonly string[]>
-  /** Invoked when the user attempts to submit while `disabled` is true (e.g. to reveal a silent reconnect pill). */
   onBlockedAttempt?: () => void
 }
 
 const DEFAULT_MENTION_DEBOUNCE_MS = 120
 const MENTION_RESULT_LIMIT = 15
-/** Deduplication window (ms) preventing duplicate dispatch across keydown / beforeinput / change. */
 const INTERCEPT_DEDUP_MS = 30
 
 const PURE_MODIFIER_KEYS = new Set([
@@ -155,6 +131,31 @@ const KEYDOWN_SPECIAL_MAP: Readonly<Record<string, string>> = {
   F12: '\x1b[24~',
 }
 
+function focusAndSetCaret(el: HTMLTextAreaElement, pos: number): void {
+  el.focus()
+  try {
+    el.setSelectionRange(pos, pos)
+  } catch {
+    /* ignore detached input selection errors */
+  }
+}
+
+function spliceWithLeadingSpace(
+  prev: string,
+  start: number,
+  end: number,
+  chunk: string,
+): { next: string; cursor: number } {
+  const safeStart = Math.max(0, Math.min(start, prev.length))
+  const safeEnd = Math.max(safeStart, Math.min(end, prev.length))
+  const needsSpace = safeStart > 0 && !/\s/.test(prev.charAt(safeStart - 1))
+  const insertion = `${needsSpace ? ' ' : ''}${chunk}`
+  return {
+    next: `${prev.slice(0, safeStart)}${insertion}${prev.slice(safeEnd)}`,
+    cursor: safeStart + insertion.length,
+  }
+}
+
 export function SendBox({
   terminalId,
   disabled = false,
@@ -185,9 +186,9 @@ export function SendBox({
     tier: 'local',
     parse: parsePersistedSendBoxHistory,
   })
-  const historyIdxRef = useRef<number>(-1)
-  const historyDraftRef = useRef<string>('')
-  const lastInsertSeqRef = useRef<number>(0)
+  const historyIdxRef = useRef(-1)
+  const historyDraftRef = useRef('')
+  const lastInsertSeqRef = useRef(0)
 
   const [mention, setMention] = useState<AtMentionContext | null>(null)
   const [mentionItems, setMentionItems] = useState<WorkspaceFileItem[]>([])
@@ -198,7 +199,7 @@ export function SendBox({
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const skipAddMenuCloseFocusRef = useRef(false)
   const cardRef = useRef<HTMLDivElement | null>(null)
-  const textRef = useRef<string>(text)
+  const textRef = useRef(text)
   textRef.current = text
   const composingRef = useRef(false)
   const lastCompositionEndRef = useRef(0)
@@ -208,7 +209,7 @@ export function SendBox({
   const hasActiveMods = Boolean(activeModifiers && hasActiveMobileModifier(activeModifiers))
   const isModLocked = Boolean(activeModifiers && hasLockedMobileModifier(activeModifiers))
 
-  const activeModifiersRef = useRef<MobileModifierState | undefined>(activeModifiers)
+  const activeModifiersRef = useRef(activeModifiers)
   activeModifiersRef.current = activeModifiers
   const hasActiveModsRef = useRef(hasActiveMods)
   hasActiveModsRef.current = hasActiveMods
@@ -226,42 +227,25 @@ export function SendBox({
     if (!mods || !hasActiveMobileModifier(mods)) return
     const encoded = applyMobileModifiersToInput(rawKey, mods)
     lastInterceptedAtRef.current = Date.now()
-    if (onModifierInterceptRef.current) {
-      onModifierInterceptRef.current(encoded)
-    } else {
-      onSendSequenceRef.current(encoded)
-    }
+    if (onModifierInterceptRef.current) onModifierInterceptRef.current(encoded)
+    else onSendSequenceRef.current(encoded)
     onConsumeOnceModifiersRef.current?.()
   }, [])
 
   const processBeforeInput = useCallback(
-    (
-      inputType: string | undefined,
-      data: string | null | undefined,
-      preventDefault: () => void,
-    ): void => {
-      if (!hasActiveModsRef.current || disabledRef.current) {
-        return
-      }
-
+    (inputType: string | undefined, data: string | null | undefined, preventDefault: () => void): void => {
+      if (!hasActiveModsRef.current || disabledRef.current) return
       if (Date.now() - lastInterceptedAtRef.current < INTERCEPT_DEDUP_MS) {
         preventDefault()
         return
       }
-
       if (inputType === 'deleteContentBackward') {
         preventDefault()
         dispatchInterceptedRawKey('\x7f')
-        return
-      }
-
-      if (inputType === 'insertLineBreak') {
+      } else if (inputType === 'insertLineBreak') {
         preventDefault()
         dispatchInterceptedRawKey('\r')
-        return
-      }
-
-      if (inputType === 'insertText' && typeof data === 'string' && data.length === 1) {
+      } else if (inputType === 'insertText' && typeof data === 'string' && data.length === 1) {
         preventDefault()
         dispatchInterceptedRawKey(data)
       }
@@ -269,27 +253,17 @@ export function SendBox({
     [dispatchInterceptedRawKey],
   )
 
-  // Native `beforeinput` listener ensures reliable mobile browser interception for
-  // `insertText`, `deleteContentBackward`, and `insertLineBreak` under active modifiers.
   useEffect(() => {
     const el = textareaRef.current
     if (!el || !hasActiveMods) return
-
     const handleNativeBeforeInput = (event: Event): void => {
       const inputEvent = event as InputEvent
-      processBeforeInput(inputEvent.inputType, inputEvent.data, () => {
-        inputEvent.preventDefault()
-      })
+      processBeforeInput(inputEvent.inputType, inputEvent.data, () => inputEvent.preventDefault())
     }
-
     el.addEventListener('beforeinput', handleNativeBeforeInput)
-    return () => {
-      el.removeEventListener('beforeinput', handleNativeBeforeInput)
-    }
+    return () => el.removeEventListener('beforeinput', handleNativeBeforeInput)
   }, [hasActiveMods, processBeforeInput])
 
-  // One-shot auto-focus guard so `<Activity mode="hidden" -> "visible">` effect replays
-  // never steal focus or re-open the mobile keyboard when switching back to a kept-alive tab.
   const didAutoFocusRef = useRef(false)
   useEffect(() => {
     if (!autoFocus) {
@@ -301,7 +275,6 @@ export function SendBox({
     textareaRef.current?.focus()
   }, [autoFocus])
 
-  // Apply pending text insertion from SendBox-targeted macros.
   useEffect(() => {
     if (!pendingInsert || pendingInsert.seq === lastInsertSeqRef.current) return
     lastInsertSeqRef.current = pendingInsert.seq
@@ -313,36 +286,24 @@ export function SendBox({
       const el = textareaRef.current
       if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
         const start = el.selectionStart
-        const end = el.selectionEnd
-        const nextVal = `${prev.slice(0, start)}${insertion}${prev.slice(end)}`
         const nextCursor = start + insertion.length
-        setTimeout(() => {
-          el.focus()
-          try {
-            el.setSelectionRange(nextCursor, nextCursor)
-          } catch {
-            // Ignore selection errors on detached inputs.
-          }
-        }, 0)
-        return nextVal
+        setTimeout(() => focusAndSetCaret(el, nextCursor), 0)
+        return `${prev.slice(0, start)}${insertion}${prev.slice(el.selectionEnd)}`
       }
       setTimeout(() => textareaRef.current?.focus(), 0)
       return prev === '' ? insertion : `${prev}${insertion}`
     })
   }, [pendingInsert])
 
-  // Auto-grow textarea smoothly between 30px (single line) and 120px, matching TERN.
   useEffect(() => {
     const el = textareaRef.current
     if (!el) return
     el.style.height = 'auto'
     const rawScrollHeight = el.scrollHeight
-    const clamped = clampSendBoxHeight(rawScrollHeight)
-    el.style.height = `${clamped}px`
+    el.style.height = `${clampSendBoxHeight(rawScrollHeight)}px`
     el.style.overflowY = rawScrollHeight > MAX_SENDBOX_HEIGHT ? 'auto' : 'hidden'
   }, [text])
 
-  // Debounced `@` workspace file completion query.
   const mentionQuery = mention?.query ?? null
   useEffect(() => {
     if (mentionQuery === null || !terminalId) {
@@ -351,11 +312,9 @@ export function SendBox({
       setMentionError(false)
       return
     }
-
     const reqId = ++mentionReqSeqRef.current
     setMentionLoading(true)
     setMentionError(false)
-
     const timer = setTimeout(() => {
       void ctx
         .callAction('list_workspace_files', {
@@ -376,10 +335,7 @@ export function SendBox({
           setMentionError(true)
         })
     }, mentionDebounceMs)
-
-    return () => {
-      clearTimeout(timer)
-    }
+    return () => clearTimeout(timer)
   }, [ctx, terminalId, mentionQuery, mentionDebounceMs])
 
   const selectMentionItem = useCallback(
@@ -390,21 +346,12 @@ export function SendBox({
       setMention(null)
       setMentionItems([])
       setMentionError(false)
-      const el = textareaRef.current
-      if (el) {
-        el.focus()
-        try {
-          el.setSelectionRange(nextCursorPos, nextCursorPos)
-        } catch {
-          // Ignore selection range errors on detached inputs.
-        }
-      }
+      if (textareaRef.current) focusAndSetCaret(textareaRef.current, nextCursorPos)
     },
     [mention, text],
   )
 
   const mentionsOpen = mention !== null && Boolean(terminalId)
-
   const listNav = useListKeyboardNav({
     count: mentionItems.length,
     initialIndex: 0,
@@ -463,25 +410,13 @@ export function SendBox({
       const end = el?.selectionEnd ?? start
       setUploadingImages(true)
       try {
-        const paths = await onUploadImages(files)
-        const formatted = formatPastedImagePathsForTerminal(paths)
+        const formatted = formatPastedImagePathsForTerminal(await onUploadImages(files))
         if (formatted.length === 0) return
         setText((prev) => {
-          const safeStart = Math.max(0, Math.min(start, prev.length))
-          const safeEnd = Math.max(safeStart, Math.min(end, prev.length))
-          const needsLeadingSpace = safeStart > 0 && !/\s/.test(prev.charAt(safeStart - 1))
-          const insertion = `${needsLeadingSpace ? ' ' : ''}${formatted}`
-          const next = `${prev.slice(0, safeStart)}${insertion}${prev.slice(safeEnd)}`
-          const nextCursor = safeStart + insertion.length
+          const { next, cursor } = spliceWithLeadingSpace(prev, start, end, formatted)
           if (el) {
             queueMicrotask(() => {
-              if (!el.isConnected) return
-              el.focus()
-              try {
-                el.setSelectionRange(nextCursor, nextCursor)
-              } catch {
-                // Ignore selection range errors on detached inputs.
-              }
+              if (el.isConnected) focusAndSetCaret(el, cursor)
             })
           }
           return next
@@ -508,8 +443,7 @@ export function SendBox({
 
   const handleCardDragOver = useCallback(
     (e: ReactDragEvent<HTMLDivElement>): void => {
-      if (!onUploadImages || disabled) return
-      if (!dataTransferHasImageDrag(e.dataTransfer)) return
+      if (!onUploadImages || disabled || !dataTransferHasImageDrag(e.dataTransfer)) return
       e.preventDefault()
       e.stopPropagation()
       e.dataTransfer.dropEffect = 'copy'
@@ -533,8 +467,7 @@ export function SendBox({
     (e: ChangeEvent<HTMLInputElement>): void => {
       const files = e.target.files ? Array.from(e.target.files) : []
       e.target.value = ''
-      if (files.length === 0) return
-      void insertUploadedImagePaths(files)
+      if (files.length > 0) void insertUploadedImagePaths(files)
     },
     [insertUploadedImagePaths],
   )
@@ -544,40 +477,25 @@ export function SendBox({
     const el = textareaRef.current
     const current = textRef.current
     const start = el?.selectionStart ?? current.length
-    const end = el?.selectionEnd ?? start
-    const safeStart = Math.max(0, Math.min(start, current.length))
-    const safeEnd = Math.max(safeStart, Math.min(end, current.length))
-    const needsLeadingSpace = safeStart > 0 && !/\s/.test(current.charAt(safeStart - 1))
-    const insertion = needsLeadingSpace ? ' @' : '@'
-    const nextValue = `${current.slice(0, safeStart)}${insertion}${current.slice(safeEnd)}`
-    const nextCursor = safeStart + insertion.length
+    const { next, cursor } = spliceWithLeadingSpace(current, start, el?.selectionEnd ?? start, '@')
     historyIdxRef.current = -1
-    setText(nextValue)
+    setText(next)
     setPendingMultiLineSubmit(null)
-    setMention(extractAtMentionContext(nextValue, nextCursor))
+    setMention(extractAtMentionContext(next, cursor))
     if (el) {
       queueMicrotask(() => {
-        if (!el.isConnected) return
-        el.focus()
-        try {
-          el.setSelectionRange(nextCursor, nextCursor)
-        } catch {
-          // Ignore selection errors on detached inputs.
-        }
+        if (el.isConnected) focusAndSetCaret(el, cursor)
       })
     }
   }, [disabled, terminalId])
 
   const handleBeforeInput = (e: FormEvent<HTMLTextAreaElement>): void => {
     const nativeEvent = e.nativeEvent as InputEvent
-    processBeforeInput(nativeEvent.inputType, nativeEvent.data, () => {
-      e.preventDefault()
-    })
+    processBeforeInput(nativeEvent.inputType, nativeEvent.data, () => e.preventDefault())
   }
 
   const handleChange = (e: ChangeEvent<HTMLTextAreaElement>): void => {
     const nextValue = e.target.value
-
     const restoreDraftValue = (): void => {
       const prevLen = text.length
       const nextLen = nextValue.length
@@ -593,7 +511,7 @@ export function SendBox({
         try {
           e.target.setSelectionRange(restored, restored)
         } catch {
-          // Ignore selection restoration errors on unfocused inputs.
+          /* ignore */
         }
       }
     }
@@ -622,23 +540,18 @@ export function SendBox({
     historyIdxRef.current = -1
     setText(nextValue)
     setPendingMultiLineSubmit(null)
-    const cursor = e.target.selectionStart ?? nextValue.length
-    setMention(extractAtMentionContext(nextValue, cursor))
+    setMention(extractAtMentionContext(nextValue, e.target.selectionStart ?? nextValue.length))
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (hasActiveMods && !disabled) {
-      if (PURE_MODIFIER_KEYS.has(e.key)) {
-        return
-      }
-
+      if (PURE_MODIFIER_KEYS.has(e.key)) return
       const mappedSpecial = KEYDOWN_SPECIAL_MAP[e.key]
       if (mappedSpecial !== undefined) {
         e.preventDefault()
         dispatchInterceptedRawKey(mappedSpecial)
         return
       }
-
       if (!e.nativeEvent?.isComposing && e.keyCode !== 229 && e.key.length === 1) {
         e.preventDefault()
         dispatchInterceptedRawKey(e.key)
@@ -646,13 +559,11 @@ export function SendBox({
       }
     }
 
-    const recentlyComposed = Date.now() - lastCompositionEndRef.current < 50
     const isComposing =
       Boolean(e.nativeEvent?.isComposing) ||
       composingRef.current ||
-      recentlyComposed ||
+      Date.now() - lastCompositionEndRef.current < 50 ||
       e.keyCode === 229
-
     if (isComposing) return
 
     if (mentionsOpen) {
@@ -664,8 +575,7 @@ export function SendBox({
       if (mentionItems.length > 0) {
         if (e.key === 'Tab') {
           e.preventDefault()
-          const targetIdx = listNav.activeIndex >= 0 ? listNav.activeIndex : 0
-          const picked = mentionItems[targetIdx]
+          const picked = mentionItems[listNav.activeIndex >= 0 ? listNav.activeIndex : 0]
           if (picked) selectMentionItem(picked)
           return
         }
@@ -688,7 +598,6 @@ export function SendBox({
       return
     }
 
-    // Recall previously sent SendBox entries with ArrowUp / ArrowDown when caret is at line boundary.
     if (
       (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
       !e.altKey &&
@@ -706,14 +615,11 @@ export function SendBox({
         if (e.key === 'ArrowUp' && (text === '' || onFirstLine || historyIdxRef.current >= 0)) {
           const nextIdx =
             historyIdxRef.current === -1 ? history.length - 1 : Math.max(0, historyIdxRef.current - 1)
-          if (historyIdxRef.current === -1) {
-            historyDraftRef.current = text
-          }
+          if (historyIdxRef.current === -1) historyDraftRef.current = text
           if (nextIdx !== historyIdxRef.current) {
             e.preventDefault()
             historyIdxRef.current = nextIdx
-            const recalled = history[nextIdx] ?? ''
-            setText(recalled)
+            setText(history[nextIdx] ?? '')
             setPendingMultiLineSubmit(null)
             setMention(null)
             return
@@ -724,9 +630,8 @@ export function SendBox({
             historyIdxRef.current = -1
             setText(historyDraftRef.current)
           } else {
-            const nextIdx = historyIdxRef.current + 1
-            historyIdxRef.current = nextIdx
-            setText(history[nextIdx] ?? '')
+            historyIdxRef.current += 1
+            setText(history[historyIdxRef.current] ?? '')
           }
           setPendingMultiLineSubmit(null)
           setMention(null)
@@ -741,8 +646,7 @@ export function SendBox({
     }
   }
 
-  const hasContent = text.length > 0
-  const dispatchDisabled = disabled || sending || !hasContent
+  const dispatchDisabled = disabled || sending || text.length === 0
 
   return (
     <div
@@ -752,11 +656,7 @@ export function SendBox({
     >
       <div className="term-sendbox-inner">
         {mentionsOpen && mention ? (
-          <Popover open onOpenChange={(next) => {
-            if (!next) setMention(null)
-          }}>
-            {/* Virtual anchor = the SendBox card: keeps the legacy `bottom: calc(100% + 6px); left: 0`
-                placement above the card without adding a DOM wrapper or touching the xterm layout. */}
+          <Popover open onOpenChange={(next) => !next && setMention(null)}>
             <PopoverAnchor virtualRef={cardRef} />
             <PopoverPortal>
               <PopoverContent
@@ -767,11 +667,8 @@ export function SendBox({
                 className="term-sendbox-mentions"
                 aria-label={t(TERMINAL_INPUT_COPY.mentionsHeader)}
                 data-testid="terminal-sendbox-mentions"
-                // The textarea must keep focus: caret, IME and list navigation all stay in the draft.
                 onOpenAutoFocus={(e) => e.preventDefault()}
                 onCloseAutoFocus={(e) => e.preventDefault()}
-                // Escape stays owned by the textarea handler so only the mention layer closes
-                // (a second Escape closes the SendBox itself).
                 onEscapeKeyDown={(e) => e.preventDefault()}
                 onInteractOutside={(e) => {
                   const inputEl = textareaRef.current
@@ -786,13 +683,20 @@ export function SendBox({
                   divider
                 />
                 {mentionLoading ? (
-                  <LoadingState className="term-sendbox-mentions-status" label={t(TERMINAL_INPUT_COPY.mentionsLoading)} />
+                  <LoadingState
+                    className="term-sendbox-mentions-status"
+                    label={t(TERMINAL_INPUT_COPY.mentionsLoading)}
+                  />
                 ) : mentionError ? (
                   <div className="term-sendbox-mentions-status" role="alert">
                     <Callout tone="err">{t(TERMINAL_INPUT_COPY.mentionsUnavailable)}</Callout>
                   </div>
                 ) : mentionItems.length === 0 ? (
-                  <EmptyState compact className="term-sendbox-mentions-status" title={t(TERMINAL_INPUT_COPY.mentionsEmpty)} />
+                  <EmptyState
+                    compact
+                    className="term-sendbox-mentions-status"
+                    title={t(TERMINAL_INPUT_COPY.mentionsEmpty)}
+                  />
                 ) : (
                   <div
                     className="term-sendbox-mentions-list"
@@ -823,14 +727,10 @@ export function SendBox({
 
         {pendingMultiLineSubmit !== null ? (
           <Callout tone="warn">
-            <div className="term-sendbox-warn-row">
+            <div className="flex-between gap-2 flex-wrap">
               <span>{t(TERMINAL_INPUT_COPY.sendBoxMultiLineWarn)}</span>
-              <div className="term-sendbox-warn-actions">
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setPendingMultiLineSubmit(null)}
-                >
+              <div className="flex-row-sm shrink-0">
+                <Button variant="ghost" size="xs" onClick={() => setPendingMultiLineSubmit(null)}>
                   {t(TERMINAL_INPUT_COPY.cancel)}
                 </Button>
                 <Button
@@ -856,12 +756,12 @@ export function SendBox({
               className="term-sendbox-modifier-banner"
               data-testid="terminal-sendbox-modifier-banner"
             >
-              <div className="term-sendbox-modifier-banner-text">
+              <div className="flex-row-sm flex-wrap min-w-0">
                 <span>{t(TERMINAL_INPUT_COPY.sendBoxModifierDirect)}</span>
                 <span className="mono term-sendbox-modifier-badge">
                   {formatActiveModifiersLabel(activeModifiers)}
                 </span>
-                <span className="term-sendbox-modifier-hint">
+                <span className="text-muted">
                   {isModLocked
                     ? t(TERMINAL_INPUT_COPY.sendBoxModifierLockedHint)
                     : t(TERMINAL_INPUT_COPY.sendBoxModifierOnceHint)}
@@ -888,7 +788,7 @@ export function SendBox({
                 type="file"
                 accept="image/png,image/jpeg,image/gif,image/webp"
                 multiple
-                className="term-sendbox-file-input"
+                className="sr-only"
                 tabIndex={-1}
                 aria-hidden="true"
                 data-testid="terminal-sendbox-image-input"
