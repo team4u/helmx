@@ -26,14 +26,17 @@ import {
   MAX_CANDIDATE_ASSISTANT_CHARS,
   MAX_CANDIDATE_HUMAN_CHARS,
   boundHeadTailExcerpt,
+  buildDreamCompactSystemPrompt,
   buildDreamSystemPrompt,
   candidatePayloadChars,
   createDreamEngine,
   dreamBudgetChars,
+  dreamSafeTargetChars,
   extractCompactionSummaryText,
   looksLikeLowValueHumanInput,
   nextDailyRunAt,
   parseDreamModelOutput,
+  pruneCandidatesToCap,
   selectCandidatesForDream,
   stripExcerptNoise,
   stripFencedCodeBlocks,
@@ -340,9 +343,9 @@ test('dream 纯函数：parseDreamModelOutput 严格校验（单一裸 JSON 对�
   assert.equal(dreamBudgetChars(MAX_MEMORY_CHARS + 2_000), MAX_MEMORY_CHARS)
 })
 
-test('dream 纯函数：selectCandidatesForDream 新近优先选整条、按时间送出、预算内有界', () => {
-  const make = (id: string, collectedAt: number, humanText: string): DreamCandidate => ({
-    id, conversationId: 1, conversationTitle: 't', humanText, collectedAt,
+test('dream 纯函数：selectCandidatesForDream 与 pruneCandidatesToCap 优先保留 compaction 且新近优先、按时间送出', () => {
+  const make = (id: string, collectedAt: number, humanText: string, kind?: 'turn' | 'compaction'): DreamCandidate => ({
+    id, ...(kind ? { kind } : {}), conversationId: 1, conversationTitle: 't', humanText, collectedAt,
   })
   const [a, b, c, d] = [make('a', 1, 'x'.repeat(1_000)), make('b', 2, 'y'.repeat(2_500)), make('c', 3, 'w'.repeat(3_000)), make('d', 4, 'v'.repeat(4_000))]
   assert.equal(candidatePayloadChars(a), 1_001)
@@ -357,24 +360,54 @@ test('dream 纯函数：selectCandidatesForDream 新近优先选整条、按时�
   )
   assert.deepEqual(selectCandidatesForDream([a, make('huge', 9, 'h'.repeat(30_000))], 5_000).map((x) => x.id), ['huge'])
   assert.deepEqual(selectCandidatesForDream([], 20_000), [])
+
+  // 预算紧张时 compaction 摘要优先于更新的普通 turn，且输出仍保持时间正序。
+  const compOld = make('comp-old', 1, 'c'.repeat(3_000), 'compaction')
+  const turnMid = make('turn-mid', 2, 'm'.repeat(2_000), 'turn')
+  const turnNew = make('turn-new', 3, 'n'.repeat(3_000), 'turn')
+  assert.deepEqual(selectCandidatesForDream([compOld, turnMid, turnNew], 5_500).map((x) => x.id), ['comp-old', 'turn-mid'])
+
+  // 满池裁剪优先淘汰最旧的普通 turn，保护 compaction 摘要。
+  assert.deepEqual(
+    pruneCandidatesToCap([make('t1', 1, 'a', 'turn'), make('c1', 2, 'b', 'compaction'), make('t2', 3, 'c', 'turn'), make('t3', 4, 'd', 'turn')], 3).map((x) => x.id),
+    ['c1', 't2', 't3'],
+  )
+  assert.deepEqual(
+    pruneCandidatesToCap([make('c1', 1, 'a', 'compaction'), make('c2', 2, 'b', 'compaction'), make('c3', 3, 'c', 'compaction')], 2).map((x) => x.id),
+    ['c2', 'c3'],
+  )
 })
 
-test('dream 纯函数：stripExcerptNoise 剥离围栏代码块与命令/日志行', () => {
+test('dream 纯函数：stripExcerptNoise 剥离围栏代码块与命令/日志行，但保留 Markdown 标题/列表/加粗/引用', () => {
   assert.equal(stripExcerptNoise('请记住偏好深色主题\n```ts\nconst a = 1\n```\n以上代码不用记'), '请记住偏好深色主题\n\n以上代码不用记')
   assert.equal(stripExcerptNoise('先说结论\n```json\n{"a":1}\n'), '先说结论')
   const noisy = ['结论：以后用中文回复', '$ pnpm test', '2026-01-15T03:00:00.123Z server started', 'ERROR something failed', 'at foo (bar.js:1:1)', '偏好简洁回答'].join('\n')
   assert.equal(stripExcerptNoise(noisy), '结论：以后用中文回复\n偏好简洁回答')
   assert.equal(stripExcerptNoise('```\nls -la\n```'), '')
   assert.equal(stripFencedCodeBlocks('a\n```x\ny\n```\nb'), 'a\n\nb')
+  const markdownNotes = ['## 核心约束', '**重点**：Hub 端口固定 3202', '* 禁止在主仓直接改代码', '> 优先跑 pnpm check:changed', '// raw comment'].join('\n')
+  assert.equal(
+    stripExcerptNoise(markdownNotes),
+    ['## 核心约束', '**重点**：Hub 端口固定 3202', '* 禁止在主仓直接改代码', '> 优先跑 pnpm check:changed'].join('\n'),
+  )
 })
 
-test('dream 纯函数：低价值输入过滤（保守机械过滤，价值判断交给模型）', () => {
+test('dream 纯函数：低价值输入过滤（保留中文短纠偏与 Markdown 要点，过滤寒暄确认/纯命令/代码块）', () => {
   for (const [text, expected, label] of [
-    ['ok', true, '极短输入过滤'],
+    ['ok', true, '极短英文输入过滤'],
+    ['好的', true, '极短中文确认过滤'],
+    ['好的，搞定了', true, '纯确认短句过滤'],
+    ['收到，谢谢！', true, '纯寒暄短句过滤'],
+    ['sounds good!', true, '英文纯确认过滤'],
     ['/clear', true, '斜杠命令过滤'],
     ['git status', true, '纯 shell 命令过滤'],
     [['const a = 1', 'let b = 2', 'export default a', '}'].join('\n'), true, '代码块过滤'],
     [['at foo (bar.js:1:1)', 'at baz (bar.js:2:3)', 'at qux (bar.js:3:5)'].join('\n'), true, '堆栈过滤'],
+    ['别用表情', false, '4字中文硬纠偏保留'],
+    ['用中文答', false, '4字中文偏好保留'],
+    ['不要推远端', false, '5字中文禁令保留'],
+    ['谢谢，以后都用中文', false, '带偏好的礼貌输入保留'],
+    [['## 要求', '**重点**：用中文', '* 别用表情'].join('\n'), false, 'Markdown 列表要点保留'],
     ['以后回复都用中文，简洁一点', false, '用户偏好保留'],
     ['git 提交信息要用中文写', false, '命令开头含散文保留'],
     ['Please always use conventional commits.', false, '英文偏好保留'],
@@ -1089,8 +1122,13 @@ test('durable-scheduler 与 dream 并发收敛：在途运行期间 reschedule �
 
 test('dream 预算注入与诊断细节：buildDreamSystemPrompt + over_cap/over_budget details + 主题校验', () => {
   assert.equal(dreamBudgetChars(3_090), 3_090)
+  const safe3090 = dreamSafeTargetChars(3_090, DREAM_TARGET_CHARS)
   const prompt3090 = buildDreamSystemPrompt(3_090)
-  assert.ok(prompt3090.includes('3090 chars') && prompt3090.includes('1500 chars'))
+  assert.ok(prompt3090.includes(`${safe3090} chars`) && prompt3090.includes('3090 chars'))
+  assert.ok(prompt3090.includes('No-op stability') && prompt3090.includes('Preserve concrete specifics'))
+  assert.ok(!prompt3090.includes('repo docs'))
+  const compact3090 = buildDreamCompactSystemPrompt(3_090)
+  assert.ok(compact3090.includes(`${safe3090} chars`) && compact3090.includes('3090 chars') && compact3090.includes('Index-only topics'))
 
   const expectInvalid = (raw: string, budget: number, opts?: Parameters<typeof validateDreamModelOutput>[2]) => {
     const res = validateDreamModelOutput(raw, budget, opts)
@@ -1140,11 +1178,16 @@ test('dream 预算注入与诊断细节：buildDreamSystemPrompt + over_cap/over
   assert.equal(unseen.repairableDraft, undefined)
 })
 
-test('dream 修复轮：首次 over_cap/over_budget 时发压缩提示词重试一次（带原记忆基线且不重发候选）；分流进主题', async (t) => {
+test('dream 修复轮：首次 over_cap/over_budget 时发压缩提示词重试一次（带原记忆基线与主题清单且不重发候选）；分流进主题', async (t) => {
   const h = await makeHarness(t)
   const baseline = `# Memory\n- Baseline rule\n${'k'.repeat(3_065)}`
   assert.equal(baseline.length, 3_090)
   await h.store.updateMemory('assistant', baseline, 'replace')
+  // 构造 1 个可写主题 + 多个大主题触发 indexOnlyTopics，验证 Round 2 同时收到可写与只读主题清单。
+  await h.store.updateTopic('assistant', 'ports-guide', { description: 'Ports and services', text: 'Hub 3202\n' + 'p'.repeat(7_000), mode: 'replace' })
+  for (let i = 0; i < 6; i += 1) {
+    await h.store.updateTopic('assistant', `archive-${i}`, { description: `Archive ${i}`, text: 'a'.repeat(7_500), mode: 'replace' })
+  }
   await seedCandidate(h, 'assistant', '新增部署端口约定：Hub 运行在 3202，Web 运行在 3201。', 5)
 
   let round = 0
@@ -1153,8 +1196,15 @@ test('dream 修复轮：首次 over_cap/over_budget 时发压缩提示词重试�
       assert.ok(input.systemPrompt.includes('3090 chars') && input.text.includes('strict limit: 3090 chars'))
       return JSON.stringify({ memory: `# Memory\n${'m'.repeat(4_214)}` })
     }
-    assert.ok(input.systemPrompt.includes('compacting an oversized memory consolidation draft'))
-    assert.ok(input.text.includes('Rejection diagnostic:') && input.text.includes('Baseline rule') && !input.text.includes('Candidates (oldest first'))
+    assert.ok(input.systemPrompt.includes('compacting an oversized memory consolidation draft') && input.systemPrompt.includes('Index-only topics'))
+    assert.ok(
+      input.text.includes('Rejection diagnostic:') &&
+        input.text.includes('Baseline rule') &&
+        input.text.includes('Existing writable topics') &&
+        input.text.includes('ports-guide') &&
+        input.text.includes('Read-only index-only topics') &&
+        !input.text.includes('Candidates (oldest first'),
+    )
     return JSON.stringify({
       memory: '# Memory\n- Baseline rule (compacted)',
       topics: [{ topic: 'ports', op: 'upsert', description: 'Hub and Web ports', content: '# Ports\n- Hub 3202\n- Web 3201' }],
@@ -1162,7 +1212,7 @@ test('dream 修复轮：首次 over_cap/over_budget 时发压缩提示词重试�
   }
   const res = await act<{ ran: boolean; applied: boolean; topicsUpserted?: number; topicCount?: number }>(h, 'dream', { profileId: 'assistant' })
   assert.deepEqual({ round, ran: res.ran, applied: res.applied, topicsUpserted: res.topicsUpserted, topicCount: res.topicCount }, {
-    round: 2, ran: true, applied: true, topicsUpserted: 1, topicCount: 1,
+    round: 2, ran: true, applied: true, topicsUpserted: 1, topicCount: 8,
   })
   assert.equal(await h.store.getMemory('assistant'), '# Memory\n- Baseline rule (compacted)')
   assert.ok((await h.store.getTopic('assistant', 'ports')).content.includes('Hub 3202'))
@@ -1252,7 +1302,7 @@ test('dream 长会话采集与触发：assistantText 采集 / pi.compaction 摘�
 
   const compactedGate = deferred()
   h.backend.completeTextImpl = async (input) => {
-    assert.ok(input.text.includes('[compaction summary]') && input.text.includes('# Summary') && !input.text.includes('rm -rf') && input.text.includes('assistant (context only):'))
+    assert.ok(input.text.includes('[compaction summary]') && input.text.includes('# Summary') && !input.text.includes('rm -rf') && input.text.includes('assistant (outcome/context):'))
     compactedGate.resolve()
     return JSON.stringify({
       memory: '# Memory\n- Hub 3202',

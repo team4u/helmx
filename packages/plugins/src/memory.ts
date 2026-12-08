@@ -69,6 +69,7 @@ export {
   dreamSafeTargetChars,
   extractCompactionSummaryText,
   parseDreamModelOutput,
+  pruneCandidatesToCap,
   selectCandidatesForDream,
   selectTopicsForDreamPrompt,
   validateDreamModelOutput,
@@ -106,7 +107,7 @@ export interface MemoryPluginDoc {
 }
 
 const MEMORY_TRUNCATION_NOTE = `\n[ helmx note: MEMORY.md exceeds the ${MAX_MEMORY_CHARS}-character cap; the above is the first ${MAX_MEMORY_CHARS} characters; use update_memory(mode='replace') to consolidate and trim memory ]`
-const MEMORY_USAGE_NOTE = `Call \`update_memory\` only for explicit remember/forget or durable corrections (Dream handles normal turns/compactions). Keep MEMORY.md <=${MAX_MEMORY_CHARS} chars; store domain topics via \`target="<slug>"\` (<=8k), read via \`builtin:memory.get\`/\`search\`, skip transient/repo facts.`
+const MEMORY_USAGE_NOTE = `Follow <memory> rules by default (user overrides). Call \`update_memory\` only for explicit remember/forget or corrections (Dream handles turns); prefer \`mode="replace"\` when updating rules (read L1 via \`builtin:memory.get\` first). L0 <=${MAX_MEMORY_CHARS}, L1 \`target="<slug>"\` <=8k; skip transient/repo facts.`
 
 const OPT_PROFILE_ID = s.optional(SCHEMA_PRIMITIVES.nonEmptyString)
 const PROFILE_SELECTOR_INPUT = s.object({ profileId: OPT_PROFILE_ID })
@@ -232,7 +233,7 @@ const disabledError = (profileId: string, action: string): HelmxError =>
 const buildTopicsSectionText = (topics: MemoryTopicSummary[]): string =>
   [
     '<memory_topics>',
-    'Topic memory files available on demand (call `run_action({ actionId: "builtin:memory.get", input: { topic: "<topic>" } })` to read full details or `run_action({ actionId: "builtin:memory.search", input: { query: "..." } })` to search across memories):',
+    'When the task involves any topic below and its details are not yet in this conversation, read it first via `run_action({ actionId: "builtin:memory.get", input: { topic: "<topic>" } })` (or search across memories via `builtin:memory.search`) instead of guessing:',
     ...topics.map((t) => `- \`${t.topic}\`: ${collapseTopicDescription(t.description) || t.topic}`),
     '</memory_topics>',
   ].join('\n')
@@ -455,7 +456,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
 
       ctx.tool<Infer<typeof UPDATE_MEMORY_INPUT_SCHEMA>>({
         name: 'update_memory',
-        description: `Update the current top-level Profile's L0 MEMORY.md (cap ${MAX_MEMORY_CHARS} chars) or an L1 topic memory file (target="<kebab-slug>", cap ${MAX_TOPIC_CHARS} chars; mode="append"|"replace"|"delete").`,
+        description: `Update the current top-level Profile's L0 MEMORY.md (cap ${MAX_MEMORY_CHARS} chars) or an L1 topic memory file (target="<kebab-slug>", cap ${MAX_TOPIC_CHARS} chars; mode="append"|"replace"|"delete"). Prefer mode="replace" to update/correct existing rules; read an existing L1 topic via builtin:memory.get before replacing it.`,
         inputSchema: UPDATE_MEMORY_INPUT_SCHEMA,
         async execute(input, context) {
           const conversation = ctx.host.getConversation(context.conversationId)

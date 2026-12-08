@@ -66,15 +66,15 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 ### 3. 候选采集与 Dream 自动整理引擎
 
 1. **双源有界采集（`turn_settled` + `pi.compaction`）**：
-   - `turn_settled`（`outcome === 'completed'`、顶层 `ownedBy === 'human'`）：抽取并去噪脱敏人类输入（`<= 1,500` 字符），并从 `assistantText` 提取头尾有界助手结论摘要（`<= 500` 字符）。
-   - `conversation.entry`（`pi.compaction`）：提取 `role === 'user'` 压缩摘要，剥离围栏代码块后先脱敏再截断（`<= 4,000` 字符），按 `(conversationId, entryId)` 幂等去重入队。
+   - `turn_settled`（`outcome === 'completed'`、顶层 `ownedBy === 'human'`）：抽取并去噪脱敏人类输入（`<= 1,500` 字符，保留 Markdown 标题/列表/加粗要点与中文短纠偏，过滤纯寒暄确认词），并从 `assistantText` 提取头尾有界助手结果摘要（`<= 800` 字符）。
+   - `conversation.entry`（`pi.compaction`）：提取 `role === 'user'` 压缩摘要，剥离围栏代码块后先脱敏再截断（`<= 4,000` 字符），按 `(conversationId, entryId)` 幂等去重入队，并在满池淘汰与 `20,000` 字符发送预算挑选中优先保留。
    - 候选池落盘 `<dataDir>/plugins/builtin%3Amemory/dream/<profileId>/candidates.json`（上限 `64` 条、`14` 天 TTL）；文件损坏时显式报 `500 dream_candidates_corrupt` 且不清空原文件。
 2. **定时与事件自动触发**：
    - 每日本地 `03:00`（`createDurableScheduler` claim-before-sweep）扫掠清理过期候选并整理。
    - 全局开关与该 Profile 开关开启时，若刚入队 `pi.compaction` 摘要，或待整理候选达 `>= 32` 条 / 总字符 `>= 20,000` 字符，立即异步拉起单飞 `dreamFor`；在途期间新到触发通过尾随标记在 `applied: true` 收敛后补跑一轮；自动运行失败或 CAS 冲突后施加 `1` 小时冷却防空转（不阻塞手动与每日定时）。
 3. **动态预算注入、分流校验、修复轮与分级通知**：
-   - **预算透明化与主题分流**：系统与用户提示词明确告知 L0 防膨胀预算 `min(4000, max(3000, 当前长度))`（软目标 `1,500`）、安全余量及 L1 主题配额；现有主题按候选关键词重叠度在 `40,000` 字符读取预算内全文展示，超预算未展示主题标记只读索引并由代码硬拦截盲改/盲删（`unseen_topic_mutation`）。
-   - **脱敏后校验与单次压缩修复轮**：严格裸 JSON `{"memory": string, "topics"?: [...]}` 校验在 `redact` 之后执行并附完整诊断 `{ reason, target, length, budget, cap }`；若首轮仅因长度或篇数超限被拒（`over_cap` / `over_budget` / `over_topic_cap` / `too_many_topics`），在同一 `300s` 截止计时内发起一次独立压缩修复轮（携带基准 `MEMORY.md` 与已脱敏草稿，要求压至 `85%` 安全目标线，不重发 `20k` 候选）；写回锁内若遇二次脱敏超限同样映射到 `failRun` 落库。
+   - **预算透明化与主题分流**：系统与用户提示词明示当次目标线与硬拒绝上限 `min(4000, max(3000, 当前长度))`、保留优先级（硬红线/纠偏 > 身份与偏好 > 跨项目工作流与决策）、反空洞化保留精确值、无实质新增时原样返回（保住 Prompt Cache）及语言一致性；现有主题按候选关键词重叠度在 `40,000` 字符读取预算内全文展示，超预算未展示主题标记只读索引并由代码硬拦截盲改/盲删（`unseen_topic_mutation`）。
+   - **脱敏后校验与单次压缩修复轮**：严格裸 JSON `{"memory": string, "topics"?: [...]}` 校验在 `redact` 之后执行并附完整诊断 `{ reason, target, length, budget, cap }`；若首轮仅因长度或篇数超限被拒（`over_cap` / `over_budget` / `over_topic_cap` / `too_many_topics`），在同一 `300s` 截止计时内发起一次独立压缩修复轮（携带基准 `MEMORY.md`、可写/只读主题清单与已脱敏草稿，要求压至 `85%` 安全目标线，不重发 `20k` 候选）；写回锁内若遇二次脱敏超限同样映射到 `failRun` 落库。
    - **单飞统一分级通知**：模型输出被拒或 CAS 冲突仅发单条 `warning` 通知（附可操作建议与脱敏诊断，候选全部保留）；受控停机 `stop()` 产生的中止静默收敛，真实模型/IO 故障报 `error`。
 
 ## 动作、工具与 CLI 速查
