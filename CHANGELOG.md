@@ -68,6 +68,7 @@
 
 ### Swarm 与协同
 
+- **异构外部成员与空闲待命**：协作组可以招募 ACP 外部代理当正式成员（见 `builtin:acp`），Hub 为每个外部成员签发独立的受限过程令牌并经标准 MCP 端点（`/api/mcp`）开放动作；`dispatch-worker` 支持 `wake: false` 预建零回合待命成员，写手完工 `handoff` 时自动合包唤醒；成员可各自指定节点、目录、模型与访问级别，花名册里可见。
 - **运行中热切 worker 模型**：运行中的 worker 可热切或强切模型并显示思考等级；派发结果回传活跃 worker 数、每组上限与剩余名额。
 - DockTray 悬停与聚焦期间冻结排序，瞄准时不再跳位；同类看板汇报卡就地合并，多成员汇报聚合展示并可跳转成员抽屉。
 - 中止或失败回合后撤防待投递唤醒并等待成员结算空闲；协作组 `meta` 提交边界收紧；工具轨迹行按 `isError` 判失败。
@@ -82,7 +83,8 @@
 
 ### 节点与 CLI
 
-- **新增内置插件 `builtin:terminal`**：左侧「终端」入口在本机或远端 Linux / macOS / WSL2 节点上开持久化 Web 终端（`tmux -C` 承载，节点需 `tmux >= 3.0`），内置 `shell` / `agy` / `claude` / `codex` 预设并可自定义；关浏览器、Hub 重启、节点升级期间进程照常运行，回来时画面原样恢复。左侧角标区分「等待人工确认」与「未读」，`Mod+K` 可搜到待确认终端；可在对话右侧工作台就地拉起并把终端输出作为 `@` 上下文引用，支持图片粘贴 / 拖放上传传给 CLI Agent；能识别 `agy` 后台 Swarm 并解析 OSC 9;4 进度。移动端带快捷键条、可选软键盘与选区「问 Helmx」。助手可用 `wait` 等到终端出现指定文本或进入待确认再接管，万行回滚可分页检索。CLI：`helmx terminal probe|create|list|send|wait|read|clear|prune-exited|close`；Web 预设编辑器支持 `KEY=VALUE` 环境变量与静态模型列表。
+- **新增内置插件 `builtin:terminal`**：左侧「终端」入口在本机或远端 Linux / macOS / WSL2 节点上开持久化 Web 终端（`tmux -C` 承载，节点需 `tmux >= 3.0`），内置 `shell` / `agy` / `claude` / `codex` 预设并可自定义；关浏览器、Hub 重启、节点升级期间进程照常运行，回来时画面原样恢复。左侧角标区分「等待人工确认」与「未读」，`Mod+K` 可搜到待确认终端；可在对话右侧工作台就地拉起并把终端输出作为 `@` 上下文引用，支持任意附件粘贴 / 拖放上传（最大 50 MiB）传给 CLI Agent；能识别 `agy` 后台 Swarm 并解析 OSC 9;4 进度。移动端带快捷键条、可选软键盘与选区「问 Helmx」。助手可用 `wait` 等到终端出现指定文本或进入待确认再接管，万行回滚可分页检索。CLI：`helmx terminal probe|create|list|send|wait|read|clear|prune-exited|close`；Web 预设编辑器支持 `KEY=VALUE` 环境变量与静态模型列表。
+- **新增内置插件 `builtin:acp`（外部 ACP 编码代理）**：显式启用后，把标准 stdio ACP CLI（`agy`、`grok`、`claude-agent-acp`、`codex-acp` 或自定义 `generic`）接进现有编排——`subagent` / `SubagentWorkflow` / 工作树 / Swarm 都能用 `agentType: 'acp:<id>'` 派给它们，外部代理在目标节点 `(nodeId, cwd)` 用自己的原生工具读写代码和执行命令，自动后台唤醒、隔离工作树、验收门禁照常可用。左侧「ACP 代理」页用右侧抽屉配置方言、节点、环境变量（敏感项只写不回显）与审批模式（自动放行或转到父会话审批），「探测模型」拉取 CLI 版本、能力与可用模型后勾选白名单。默认不扫描、不注入提示词，启用前零打扰；只走标准 ACP JSON-RPC 与公开 CLI 参数。CLI：`helmx acp probe|save|list|park|inspect|remove`。
 - 控制 socket 迁入数据目录并精确清理过期端点；Docker Compose 恢复宿主机目录挂载；`helmx nodes env exec` 对 `--` 边界强校验，布尔参数帮助展示修正。
 - **会话动作补齐到 CLI 与 Agent**：`helmx conversations runtime-model [id]` 设置或清除会话的临时模型 / 思考等级覆写，与 Web 模型选择器同源；`conversations.bulk_delete` 批量删除会话（1..1000，逐条校验自删保护）；笔记、技能等动作在 HTTP / CLI / 工具 / 工作流 / Web 五端可达。
 
