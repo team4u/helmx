@@ -250,9 +250,9 @@
   --nav-active-fg: var(--fg);
   --nav-active-muted: var(--fg-muted);
 
-  --accent: #7eaafa;
+  --accent: #90b7fe;
   --accent-bg: #2b2c47;
-  --accent-border: rgba(126, 170, 250, 0.3);
+  --accent-border: rgba(144, 183, 254, 0.3);
   /* 状态灯光晕：浅色沿用淡色底；深色用本色半透明，6px 小点在低亮度屏幕上靠这圈同色光晕辨色 */
   --accent-halo: color-mix(in srgb, var(--accent) 30%, transparent);
 
