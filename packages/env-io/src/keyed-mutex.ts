@@ -93,3 +93,30 @@ export class KeyedAsyncMutex {
     }
   }
 }
+
+export interface KeyedMutex<K = string> {
+  run<T>(key: K, fn: () => Promise<T>): Promise<T>
+}
+
+/** Lightweight non-abortable per-key FIFO serializer (`createKeyedMutex<number | string>()`). */
+export function createKeyedMutex<K = string>(): KeyedMutex<K> {
+  const tails = new Map<K, Promise<void>>()
+  return {
+    async run<T>(key: K, fn: () => Promise<T>): Promise<T> {
+      const prev = tails.get(key) ?? Promise.resolve()
+      let release!: () => void
+      const next = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const tail = prev.then(() => next)
+      tails.set(key, tail)
+      await prev
+      try {
+        return await fn()
+      } finally {
+        release()
+        if (tails.get(key) === tail) tails.delete(key)
+      }
+    },
+  }
+}
