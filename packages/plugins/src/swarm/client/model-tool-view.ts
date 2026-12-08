@@ -35,6 +35,8 @@ export interface SwarmToolFacts {
   groupTitle?: string
   memberName?: string
   memberConversationId?: number
+  agentType?: string
+  executionId?: string
   taskExcerpt?: string
   postKind?: BoardPostKind
   postTargets?: string[]
@@ -71,6 +73,8 @@ export function resolveSwarmToolFacts(
       : isPosInt(meta?.['workerConversationId'])
         ? meta['workerConversationId']
         : undefined
+    facts.agentType = asTrimmed(meta?.['agentType'], 128) ?? asTrimmed(inp['agentType'], 128)
+    facts.executionId = asTrimmed(meta?.['executionId'], 128)
   }
 
   switch (toolName) {
@@ -119,7 +123,10 @@ export function resolveSwarmToolFacts(
   return facts
 }
 
-export type SwarmToolClickTarget = { kind: 'member'; conversationId: number } | { kind: 'group' }
+export type SwarmToolClickTarget =
+  | { kind: 'member'; conversationId: number }
+  | { kind: 'external-member'; memberName: string }
+  | { kind: 'group' }
 
 export function resolveSwarmToolClickTarget(
   facts: SwarmToolFacts,
@@ -127,7 +134,11 @@ export function resolveSwarmToolClickTarget(
 ): SwarmToolClickTarget | undefined {
   if (MEMBER_TOOLS.has(facts.toolName)) {
     const id = facts.memberConversationId ?? (facts.memberName ? options.memberLookup?.(facts.memberName) : undefined)
-    return id !== undefined ? { kind: 'member', conversationId: id } : undefined
+    if (id !== undefined) return { kind: 'member', conversationId: id }
+    if ((facts.executionId !== undefined || facts.agentType?.includes(':')) && facts.memberName !== undefined) {
+      return { kind: 'external-member', memberName: facts.memberName }
+    }
+    return undefined
   }
   return { kind: 'group' }
 }

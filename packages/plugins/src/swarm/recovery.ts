@@ -188,7 +188,7 @@ export async function reconcileOrphanConversations(
     if (group.status !== 'active') continue
     activeCoordinators.add(group.coordinatorConversationId)
     for (const member of group.members) {
-      if (member.lifecycle === 'active') activeWorkers.add(member.conversationId)
+      if (member.lifecycle === 'active' && member.conversationId !== undefined) activeWorkers.add(member.conversationId)
     }
   }
 

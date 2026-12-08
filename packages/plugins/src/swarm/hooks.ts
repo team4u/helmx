@@ -11,7 +11,7 @@ import {
   PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
   collectCapabilityToolNames,
 } from '../contracts.js'
-import { buildForkedChildContextBoundary, isTopLevelHumanConversation } from '../shared-helpers.js'
+import { isTopLevelHumanConversation } from '../shared-helpers.js'
 import {
   ACTIVE_SWARM_GROUP_SECTION_ID,
   ARCHIVED_WORKER_TAG,
@@ -20,12 +20,14 @@ import {
   SWARM_SKILL_ID,
   WORKER_TAG,
   coordinatorActiveSpawnError,
+  nativeRuntimeKey,
   type SwarmCoordinator,
-  type WorkerAccess,
-  type WorkerIsolation,
 } from './contracts.js'
+import { activeSwarmGroupWorkerSection } from './board-router.js'
 import { checkCoordinatorEligibility, ensureCoordinatorGroup, getInflightGroupCreation } from './actions.js'
 import { collectMemberLastReplySummary } from './recovery.js'
+
+export { activeSwarmGroupWorkerSection }
 
 const INELIGIBLE_SWARM_SLASH_REASON =
   '不能在子成员或后台会话中使用 /skill:swarm 发起协同，请在顶层对话输入 /skill:swarm <任务>'
@@ -59,44 +61,6 @@ export function activeSwarmGroupCoordinatorSection(
     `2. Do not write business code or sit inside long blocking builds yourself; stay on the single Swarm track while this group is active and delegate all implementation, deep reconnaissance ("readonly" scouts), blind verification, and integration checks through swarm_dispatch_worker on the shared board (never mix external subagents or workflows while active; quick read-only lookups to size and split the work are fine). Dynamically decide the squad for the task itself (never follow fixed role-name templates): choose worker count, lowercase names, directory access ("readwrite" / "readonly"), workspace isolation ("worktree" / "inherit"), and optional profileId / model via swarm_dispatch_worker, writing self-contained briefs (owned files, off-limits boundaries, acceptance criteria, and next-hop @peer or coordinator) and recovering or tuning workers in place via swarm_switch_worker_model / swarm_abort_worker (swarm_switch_worker_model supports live hot-switch on working workers and restart: true).${capSentence}`,
     '3. Workers dispatched via swarm_dispatch_worker run asynchronously in the background: finish your turn to respond to the user instead of sleeping or polling. A <swarm_board_report> arrives automatically whenever a worker posts to coordinator with wake=true (mid-flight review/handoff/brief/comment wakes immediately even while the sender keeps working; per-slice done wakes as soon as that sender settles without waiting for slower peers) or on any blocker / group-wide stall. Use swarm_board_read / swarm_board_status / swarm_inspect_worker only on demand (after a report, when the user asks, before merge/close, or to inspect a suspected stuck/blocked worker), cite #seq pointers in refs without copy-pasting diffs, keep wake=true strictly for the next actor who must act, and never close the group while activeWorkingMembers is non-empty.',
     '4. When all slices pass verification, merge worktree branches and call swarm_close_group (or pass keepWorktree: true to release holds while preserving unmerged branches; force: true closes past the uncommitted/unmerged guard and discards such content).',
-    '</active_swarm_group>',
-  ].join('\n')
-}
-
-const SWARM_FORKED_BOUNDARY = buildForkedChildContextBoundary({
-  priorTo: 'the swarm brief/wakeup',
-  priorNote: 'from the fork source',
-  executeLine: 'Execute your board brief directly without re-delegating.',
-})
-
-/** Byte-constant worker system section (immutable identity + collaboration rules). */
-export function activeSwarmGroupWorkerSection(
-  groupId: string,
-  memberName: string,
-  access: WorkerAccess,
-  isolation: WorkerIsolation,
-  forked = false,
-): string {
-  const rules = [
-    '1. Always publish your task outcome via swarm_board_post (handoff / review / done / blocker, citing #seq in refs) before ending an actionable turn; never exit silently.',
-    '2. Because wake=true wakes every target in "to", list only the actor(s) who must act now—never CC coordinator or bystanders on a peer handoff; use handoff or review if you will continue working in the same turn, reserve done for finishing your current turn, and never post pure acknowledgments.',
-    '3. Reference prior board items by #seq instead of copying diffs or full reports.',
-  ]
-  if (access === 'readonly') {
-    rules.push(
-      isolation === 'inherit'
-        ? `${rules.length + 1}. Your access is readonly: with isolation="inherit", your own cwd is the unmerged base directory—when verifying a worktree-isolated peer, inspect that peer's [worktree] branch or path (e.g. git diff against its branch or reading files in that worktree) rather than testing your unmodified base cwd, and post review/done/blocker via swarm_board_post without modifying files.`
-        : `${rules.length + 1}. Your access is readonly: run tests and checks via bash, inspect diffs, and post review/done/blocker via swarm_board_post without modifying files.`,
-    )
-  }
-  if (forked) {
-    rules.push(
-      `${rules.length + 1}. Context boundary: ${SWARM_FORKED_BOUNDARY.priorRule} ${SWARM_FORKED_BOUNDARY.delegationRule} ${SWARM_FORKED_BOUNDARY.executeRule}`,
-    )
-  }
-  return [
-    `<active_swarm_group id="${escapeXml(groupId)}" role="worker" name="${escapeXml(memberName)}" access="${access}" isolation="${isolation}">`,
-    ...rules,
     '</active_swarm_group>',
   ].join('\n')
 }
@@ -232,7 +196,8 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
       if (!readConversationOrUndefined(conv.id)?.tags.includes(WORKER_TAG)) return
 
       const { group, member } = participant
-      settlingWorkers.set(conv.id, (settlingWorkers.get(conv.id) ?? 0) + 1)
+      const memberKey = nativeRuntimeKey(conv.id)
+      settlingWorkers.set(memberKey, (settlingWorkers.get(memberKey) ?? 0) + 1)
       try {
         const lastReplySummary = payload.outcome === 'completed' ? await collectMemberLastReplySummary(ctx.host, conv.id) : ''
         const still = groups.findGroupByParticipant(conv.id)
@@ -247,6 +212,7 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
         await groups.onMemberTurnSettled({
           groupId: group.id,
           memberName: member.name,
+          memberKey,
           conversationId: conv.id,
           completionSeq: conv.completionSeq,
           outcome: payload.outcome,
@@ -254,12 +220,12 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
           lastReplySummary,
         })
       } finally {
-        const remaining = (settlingWorkers.get(conv.id) ?? 1) - 1
-        if (remaining === 0) settlingWorkers.delete(conv.id)
-        else settlingWorkers.set(conv.id, remaining)
+        const remaining = (settlingWorkers.get(memberKey) ?? 1) - 1
+        if (remaining === 0) settlingWorkers.delete(memberKey)
+        else settlingWorkers.set(memberKey, remaining)
       }
     } finally {
-      coordinator.noteTurnSettled?.(conv.id, conv.completionSeq)
+      coordinator.noteTurnSettled?.(nativeRuntimeKey(conv.id), conv.completionSeq)
     }
   })
 }

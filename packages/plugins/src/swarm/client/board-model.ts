@@ -114,18 +114,31 @@ export function parseBoardReceiptPost(raw: unknown): BoardReceiptPost | undefine
   return base ? { ...base, ...(raw.bodyTruncated === true ? { bodyTruncated: true } : {}) } : undefined
 }
 
+export function isExternalMemberView(member: Pick<BoardMemberView, 'driver' | 'executionId'>): boolean {
+  return member.driver === 'external' || (member.driver === undefined && member.executionId !== undefined)
+}
+
 function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
   if (!isPlainObject(m)) return undefined
   const liveState = readEnum(m.liveState, LIVE_STATES)
+  const driver = m.driver === 'native' || m.driver === 'external' ? m.driver : undefined
+  if (m.driver !== undefined && driver === undefined) return undefined
+  const isExternal = driver === 'external' || (driver === undefined && m.executionId !== undefined)
+  if (isExternal) {
+    if (!isNonEmptyStr(m.agentType) || !isNonEmptyStr(m.executionId) || m.conversationId !== undefined) return undefined
+  } else if (!isPosInt(m.conversationId)) {
+    return undefined
+  }
   if (
-    !isNonEmptyStr(m.name) || !isPosInt(m.conversationId) || !isNonEmptyStr(m.profileId) || !liveState ||
+    !isNonEmptyStr(m.name) || !isNonEmptyStr(m.profileId) || !liveState ||
     (m.access !== 'readwrite' && m.access !== 'readonly') || (m.isolation !== 'worktree' && m.isolation !== 'inherit') ||
     !isNonEmptyStr(m.nodeId) || typeof m.cwd !== 'string' || (m.worktreeId !== undefined && typeof m.worktreeId !== 'string') ||
     (m.lifecycle !== 'active' && m.lifecycle !== 'archived') || !isNonNegInt(m.readCursorSeq) || !isNonNegInt(m.pendingWakeupSeq) ||
     (m.lastPostSeq !== undefined && !isPosInt(m.lastPostSeq)) || (m.lastWakeTaskSeq !== undefined && !isPosInt(m.lastWakeTaskSeq)) ||
     (m.silentExitNudgeSeq !== undefined && !isPosInt(m.silentExitNudgeSeq)) || !isFinNum(m.createdAt) ||
     (m.archivedAt !== undefined && !isFinNum(m.archivedAt)) ||
-    (m.model !== undefined && typeof m.model !== 'string') || (m.thinkingLevel !== undefined && typeof m.thinkingLevel !== 'string')
+    (m.model !== undefined && typeof m.model !== 'string') || (m.thinkingLevel !== undefined && typeof m.thinkingLevel !== 'string') ||
+    (m.doing !== undefined && m.doing !== null && typeof m.doing !== 'string')
   ) return undefined
   let lastOutboundEdge: GroupMemberState['lastOutboundEdge']
   if (m.lastOutboundEdge !== undefined) {
@@ -139,7 +152,12 @@ function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
   const pendingAskSince = optNonNegFin(m.pendingAskSince)
   const turnCount = optNonNegInt(m.turnCount)
   return {
-    name: m.name, conversationId: m.conversationId, profileId: m.profileId, access: m.access, isolation: m.isolation,
+    name: m.name,
+    ...(driver !== undefined ? { driver } : {}),
+    ...(isPosInt(m.conversationId) ? { conversationId: m.conversationId } : {}),
+    ...(isNonEmptyStr(m.agentType) ? { agentType: m.agentType } : {}),
+    ...(isNonEmptyStr(m.executionId) ? { executionId: m.executionId } : {}),
+    profileId: m.profileId, access: m.access, isolation: m.isolation,
     nodeId: m.nodeId, cwd: m.cwd, lifecycle: m.lifecycle, readCursorSeq: m.readCursorSeq, pendingWakeupSeq: m.pendingWakeupSeq,
     createdAt: m.createdAt, liveState,
     ...(isNonEmptyStr(m.worktreeId) ? { worktreeId: m.worktreeId } : {}),
@@ -147,6 +165,7 @@ function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
     ...(m.lastWakeTaskSeq !== undefined ? { lastWakeTaskSeq: m.lastWakeTaskSeq } : {}),
     ...(m.silentExitNudgeSeq !== undefined ? { silentExitNudgeSeq: m.silentExitNudgeSeq } : {}),
     ...(lastOutboundEdge ? { lastOutboundEdge } : {}),
+    ...(m.doing !== undefined ? { doing: m.doing } : {}),
     ...(runDurationMs !== undefined ? { runDurationMs } : {}),
     ...(runStartedAt !== undefined ? { runStartedAt } : {}),
     ...(pendingAskSince !== undefined ? { pendingAskSince } : {}),

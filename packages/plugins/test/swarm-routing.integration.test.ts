@@ -1162,19 +1162,20 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       [10, { status: 'idle', completionSeq: 1 }],
       [workerConvId, { status: 'idle', completionSeq: 0 }],
     ])
-    const settlingWorkers = new Map<number, number>()
+    const settlingWorkers = new Map<string, number>()
+    const workerMemberKey = `conv:${workerConvId}`
     const cursorGate = deferred<void>()
     let runtime: CollabGroupRuntime | undefined
 
     // 模拟 hooks.ts 的 turn_settled 入口（含 settlingWorkers 计数），直接驱动 onMemberTurnSettled。
     const fireWorkerTurnSettled = (completionSeq: number, lastReplySummary: string): Promise<void> => {
-      settlingWorkers.set(workerConvId, (settlingWorkers.get(workerConvId) ?? 0) + 1)
+      settlingWorkers.set(workerMemberKey, (settlingWorkers.get(workerMemberKey) ?? 0) + 1)
       return runtime!.onMemberTurnSettled({
-        groupId, memberName: 'mute', conversationId: workerConvId, completionSeq, outcome: 'completed', lastReplySummary,
+        groupId, memberName: 'mute', memberKey: workerMemberKey, conversationId: workerConvId, completionSeq, outcome: 'completed', lastReplySummary,
       }).finally(() => {
-        const remaining = (settlingWorkers.get(workerConvId) ?? 1) - 1
-        if (remaining === 0) settlingWorkers.delete(workerConvId)
-        else settlingWorkers.set(workerConvId, remaining)
+        const remaining = (settlingWorkers.get(workerMemberKey) ?? 1) - 1
+        if (remaining === 0) settlingWorkers.delete(workerMemberKey)
+        else settlingWorkers.set(workerMemberKey, remaining)
       })
     }
 
@@ -1260,6 +1261,14 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
           status: entry.status, tags: [], createdAt: 1, updatedAt: 1, stateChangeSeq: 1, completionSeq: entry.completionSeq,
         }
       },
+      readMemberRuntime: (member: { conversationId?: number }) => {
+        const entry = member.conversationId !== undefined ? convs.get(member.conversationId) : undefined
+        if (!entry) return undefined
+        return {
+          status: entry.status, stateChangeSeq: 1, completionSeq: entry.completionSeq, model: 'faux/faux-1',
+        }
+      },
+      drivers: { disposeExternalMember: async () => {} },
     } as never
 
     const fixture: CollabGroupRecord = {

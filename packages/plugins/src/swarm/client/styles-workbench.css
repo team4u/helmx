@@ -81,3 +81,15 @@
 
 .sw-panel-post-toggle { align-self: flex-start; }
 .sw-panel-load-earlier { align-self: center; }
+
+.sw-ext-drawer-pre {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-secondary);
+  white-space: pre-wrap;
+  max-height: 280px;
+  overflow-y: auto;
+  cursor: var(--cursor-text, text);
+}

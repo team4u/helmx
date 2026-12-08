@@ -3,11 +3,12 @@
  */
 import { HelmxError, escapeXml, type LocalizedText } from '@helmx/protocol'
 import { truncate } from '../entry-text.js'
+import { buildForkedChildContextBoundary } from '../shared-helpers.js'
 import {
-  ACTIONABLE_WAKE_KINDS, COORDINATOR_ESCALATION_KINDS, swarmError, toGroupSummary,
+  ACTIONABLE_WAKE_KINDS, COORDINATOR_ESCALATION_KINDS, isExternalMember, swarmError, toGroupSummary,
   type BoardBadgeEntry, type BoardPost, type BoardPostKind, type BoardReceiptPost, type BoardViewDoc, type BoardViewHeadline,
   type BoardViewMember, type CollabGroupRecord, type CollabGroupSummary, type GroupMemberState, type MemberLiveSnapshot,
-  type WorktreeHandoffSnapshot,
+  type WorkerAccess, type WorkerIsolation, type WorktreeHandoffSnapshot,
 } from './contracts.js'
 
 export const MAX_BOARD_VIEW_POST_BODY_CHARS = 4_000
@@ -102,8 +103,53 @@ const groupHeaderLines = (group: CollabGroupRecord): string[] => [
   ...(group.objective?.trim() ? [`Objective: ${escapeXml(group.objective)}`] : []),
 ]
 
-export const formatWorkerWakeupEnvelope = (input: { group: CollabGroupRecord; member: GroupMemberState; posts: readonly BoardPost[]; fromSeq: number; toSeq: number }): string =>
-  [
+const SWARM_FORKED_BOUNDARY = buildForkedChildContextBoundary({
+  priorTo: 'the swarm brief/wakeup',
+  priorNote: 'from the fork source',
+  executeLine: 'Execute your board brief directly without re-delegating.',
+})
+
+/** Byte-constant worker system section (immutable identity + collaboration rules). */
+export function activeSwarmGroupWorkerSection(
+  groupId: string,
+  memberName: string,
+  access: WorkerAccess,
+  isolation: WorkerIsolation,
+  forked = false,
+): string {
+  const rules = [
+    '1. Always publish your task outcome via swarm_board_post (handoff / review / done / blocker, citing #seq in refs) before ending an actionable turn; never exit silently.',
+    '2. Because wake=true wakes every target in "to", list only the actor(s) who must act now—never CC coordinator or bystanders on a peer handoff; use handoff or review if you will continue working in the same turn, reserve done for finishing your current turn, and never post pure acknowledgments.',
+    '3. Reference prior board items by #seq instead of copying diffs or full reports.',
+  ]
+  if (access === 'readonly') {
+    rules.push(
+      isolation === 'inherit'
+        ? `${rules.length + 1}. Your access is readonly: with isolation="inherit", your own cwd is the unmerged base directory—when verifying a worktree-isolated peer, inspect that peer's [worktree] branch or path (e.g. git diff against its branch or reading files in that worktree) rather than testing your unmodified base cwd, and post review/done/blocker via swarm_board_post without modifying files.`
+        : `${rules.length + 1}. Your access is readonly: run tests and checks via bash, inspect diffs, and post review/done/blocker via swarm_board_post without modifying files.`,
+    )
+  }
+  if (forked) {
+    rules.push(
+      `${rules.length + 1}. Context boundary: ${SWARM_FORKED_BOUNDARY.priorRule} ${SWARM_FORKED_BOUNDARY.delegationRule} ${SWARM_FORKED_BOUNDARY.executeRule}`,
+    )
+  }
+  return [
+    `<active_swarm_group id="${escapeXml(groupId)}" role="worker" name="${escapeXml(memberName)}" access="${access}" isolation="${isolation}">`,
+    ...rules,
+    '</active_swarm_group>',
+  ].join('\n')
+}
+
+export const formatWorkerWakeupEnvelope = (input: { group: CollabGroupRecord; member: GroupMemberState; posts: readonly BoardPost[]; fromSeq: number; toSeq: number }): string => {
+  const prefixLines = isExternalMember(input.member)
+    ? [
+        activeSwarmGroupWorkerSection(input.group.id, input.member.name, input.member.access, input.member.isolation, false),
+        '',
+      ]
+    : []
+  return [
+    ...prefixLines,
     `<swarm_board_wakeup group="${escapeXml(input.group.id)}" worker="${escapeXml(input.member.name)}" seq="${input.fromSeq}..${input.toSeq}">`,
     ...groupHeaderLines(input.group),
     `Your role: @${escapeXml(input.member.name)} (access=${input.member.access}, isolation=${input.member.isolation})`,
@@ -112,6 +158,7 @@ export const formatWorkerWakeupEnvelope = (input: { group: CollabGroupRecord; me
     ANTI_ECHO_RULE_FOOTER,
     '</swarm_board_wakeup>',
   ].join('\n')
+}
 
 export const formatCoordinatorReportEnvelope = (input: {
   group: CollabGroupRecord; posts: readonly BoardPost[]; fromSeq: number; toSeq: number; activeWorkingMembers: readonly string[]; maxWorkersPerGroup?: number
@@ -274,11 +321,11 @@ export function buildBoardViewDoc(input: {
 }
 
 export function synthesizeBoardView(input: {
-  group: CollabGroupRecord; posts: readonly BoardPost[]; previewLimit: number; maxWorkersPerGroup?: number; resolveMemberLive: (id: number) => MemberLiveSnapshot
+  group: CollabGroupRecord; posts: readonly BoardPost[]; previewLimit: number; maxWorkersPerGroup?: number; resolveMemberLive: (member: GroupMemberState) => MemberLiveSnapshot
 }): { view: BoardViewDoc; digest: string; badge: BoardBadgeEntry; localizedHeadline: LocalizedText } {
   const { group, posts, previewLimit, maxWorkersPerGroup, resolveMemberLive } = input
   const members: BoardViewMember[] = group.members.map((m) => {
-    const live = resolveMemberLive(m.conversationId)
+    const live = resolveMemberLive(m)
     const archived = m.lifecycle === 'archived' || group.status === 'closed'
     const runDurationMs = archived ? (m.runDurationMs ?? live.runDurationMs) : (live.runDurationMs ?? m.runDurationMs)
     const turnCount = archived ? (m.turnCount ?? live.turnCount) : (live.turnCount ?? m.turnCount)
@@ -290,6 +337,7 @@ export function synthesizeBoardView(input: {
       ...(m.lastOutboundEdge ? { lastOutboundEdge: { ...m.lastOutboundEdge, to: [...m.lastOutboundEdge.to] } } : {}),
       liveState: live.liveState,
       ...(model !== undefined ? { model } : {}),
+      ...(liveActive && live.doing !== undefined ? { doing: live.doing } : {}),
       ...(runDurationMs !== undefined ? { runDurationMs } : {}),
       ...(liveActive && live.runStartedAt !== undefined ? { runStartedAt: live.runStartedAt } : {}),
       ...(liveActive && live.pendingAskSince !== undefined ? { pendingAskSince: live.pendingAskSince } : {}),
@@ -311,7 +359,8 @@ export function synthesizeBoardView(input: {
     coordinatorDetached: Boolean(group.coordinatorDetached), retainedWorktrees: group.retainedWorktrees ?? [],
     closeSummary: group.closeSummary ?? '', closedAt: group.closedAt ?? 0, previewLimit, maxWorkersPerGroup: maxWorkersPerGroup ?? 0,
     members: members.map((m) => [
-      m.name, m.lifecycle, m.liveState, m.model ?? '', m.thinkingLevel ?? '', m.access, m.isolation, m.worktreeId ?? '',
+      m.name, m.driver ?? 'native', m.agentType ?? '', m.executionId ?? '', m.lifecycle, m.liveState, m.model ?? '', m.thinkingLevel ?? '', m.doing ?? '',
+      m.access, m.isolation, m.worktreeId ?? '',
       m.readCursorSeq, m.pendingWakeupSeq, m.lastPostSeq ?? 0, m.lastWakeTaskSeq ?? 0, m.silentExitNudgeSeq ?? 0,
       m.runDurationMs ?? -1, m.runStartedAt ?? -1, m.pendingAskSince ?? -1, m.turnCount ?? -1,
     ]),

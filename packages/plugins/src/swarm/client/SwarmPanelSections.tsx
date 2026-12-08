@@ -26,9 +26,12 @@ const LIVE_STATE_LIGHT: Record<string, StatusLightTone> = {
 export interface SwarmMembersSectionProps {
   locale: HelmxLocale; effectiveBoard: BoardViewDoc; model: SwarmPanelModel
   nowMs: number | undefined; onOpenConversation: (conversationId: number) => void
+  onInspectExternalMember?: (member: SwarmPanelModel['rows'][number]) => void
 }
 
-export function SwarmMembersSection({ locale, effectiveBoard, model, nowMs, onOpenConversation }: SwarmMembersSectionProps): ReactNode {
+export function SwarmMembersSection({
+  locale, effectiveBoard, model, nowMs, onOpenConversation, onInspectExternalMember,
+}: SwarmMembersSectionProps): ReactNode {
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
 
   return (
@@ -48,6 +51,14 @@ export function SwarmMembersSection({ locale, effectiveBoard, model, nowMs, onOp
             const timing = resolvePanelMemberTimingView(row, effectiveBoard.group.status, nowMs, locale)
             const cardTone = row.liveState === 'error' ? 'error' : row.liveState === 'blocked' ? 'warn' : 'default'
             const liveText = row.doing ?? activityText
+            const isExternal = row.driver === 'external' || (row.conversationId === undefined && row.executionId !== undefined)
+            const navigation = isExternal
+              ? onInspectExternalMember
+                ? { label: C.panelExternalOpenLabel(row.name, locale), onClick: () => onInspectExternalMember(row) }
+                : undefined
+              : row.conversationId !== undefined
+                ? { label: C.panelRowOpenLabel(row.name, locale), onClick: () => onOpenConversation(row.conversationId!) }
+                : undefined
             return (
               <ExecutionCard
                 key={row.name}
@@ -55,9 +66,10 @@ export function SwarmMembersSection({ locale, effectiveBoard, model, nowMs, onOp
                 tone={cardTone}
                 status={<StatusLight tone={LIVE_STATE_LIGHT[row.liveState] ?? 'pending'} label={C.memberLiveStateLabel(row.liveState, locale)} />}
                 title={`@${row.name}`}
-                idTag={`#${row.conversationId}`}
+                idTag={row.conversationId !== undefined ? `#${row.conversationId}` : undefined}
                 badges={(
                   <>
+                    {isExternal && row.agentType ? <Badge tone="accent" mono>{row.agentType}</Badge> : null}
                     {row.lifecycle === 'archived' ? <Badge tone="neutral">{t(C.PANEL_MEMBER_ARCHIVED)}</Badge> : null}
                     <Badge tone="neutral">{C.memberAccessLabel(row.access, locale)}</Badge>
                   </>
@@ -71,7 +83,7 @@ export function SwarmMembersSection({ locale, effectiveBoard, model, nowMs, onOp
                     </Tooltip>
                   ) : undefined
                 }
-                navigation={{ label: C.panelRowOpenLabel(row.name, locale), onClick: () => onOpenConversation(row.conversationId) }}
+                navigation={navigation}
                 actions={
                   row.worktreeId !== undefined ? (
                     <PluginSlot

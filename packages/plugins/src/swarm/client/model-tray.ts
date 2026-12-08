@@ -24,7 +24,10 @@ import {
 export interface SwarmTrayItem {
   key: string
   name: string
-  conversationId: number
+  driver?: BoardMemberView['driver']
+  conversationId?: number
+  agentType?: string
+  executionId?: string
   liveState: BoardMemberView['liveState']
   isBlocked: boolean
   doing?: string
@@ -56,7 +59,9 @@ export interface SwarmTraySummary {
 
 function sortInFlightMembersById<T extends BoardMemberView>(members: readonly T[]): T[] {
   return [...members].sort(
-    (a, b) => a.conversationId - b.conversationId || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+    (a, b) =>
+      (a.conversationId ?? Number.MAX_SAFE_INTEGER) - (b.conversationId ?? Number.MAX_SAFE_INTEGER) ||
+      (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
   )
 }
 
@@ -66,12 +71,15 @@ export function buildSwarmTraySummary(
 ): SwarmTraySummary {
   const summaryById = new Map(conversations.map((c) => [c.id, c]))
   const items: SwarmTrayItem[] = sortInFlightMembersById(view.members.filter(isMemberInFlight)).map((member) => {
-    const summary = summaryById.get(member.conversationId)
-    const doing = summary?.doing?.trim() || undefined
+    const summary = member.conversationId !== undefined ? summaryById.get(member.conversationId) : undefined
+    const doing = summary?.doing?.trim() || (typeof member.doing === 'string' ? member.doing.trim() : '') || undefined
     return {
       key: member.name,
       name: member.name,
-      conversationId: member.conversationId,
+      ...(member.driver !== undefined ? { driver: member.driver } : {}),
+      ...(member.conversationId !== undefined ? { conversationId: member.conversationId } : {}),
+      ...(member.agentType !== undefined ? { agentType: member.agentType } : {}),
+      ...(member.executionId !== undefined ? { executionId: member.executionId } : {}),
       liveState: member.liveState,
       isBlocked: member.liveState === 'blocked',
       ...(doing !== undefined ? { doing } : {}),
