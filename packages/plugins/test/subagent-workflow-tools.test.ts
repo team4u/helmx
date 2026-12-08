@@ -1250,7 +1250,7 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
     }
   })
 
-  it('派工指引：默认当前回合直接完成，仅在并行、独立上下文或不阻塞三类收益下才委派；background 操作细则只留在参数描述', { timeout: 60_000 }, () => {
+  it('派工指引：默认当前回合直接完成，仅在并行、独立上下文或不阻塞三类收益下才委派；background 操作细则只留在参数描述', () => {
     const tools = captureWorkflowTools({})
     const subagentGuidelines = tools.get('subagent')!.promptGuidelines ?? []
     assert.ok(
