@@ -8,7 +8,10 @@ import {
   HelmxError,
   assertBoundedPresentationMeta,
   assertJsonSafe,
+  compileValidator,
+  formatValidationIssues,
   isPlainObject,
+  s,
   safeResultText,
   validateOrThrow,
   type JsonSchema,
@@ -46,19 +49,55 @@ const ALLOWED_TOOL_RESULT_KEYS = new Set([
   'usage',
   'control',
 ])
-const TEXT_CONTENT_KEYS = new Set(['type', 'text', 'textSignature'])
-const IMAGE_CONTENT_KEYS = new Set(['type', 'data', 'mimeType'])
-const DIAGNOSTIC_KEYS = new Set(['severity', 'message', 'code'])
-const DIAGNOSTIC_SEVERITIES = new Set(['info', 'warn', 'error'])
-const USAGE_REQUIRED_NUMBER_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'] as const
-const USAGE_OPTIONAL_NUMBER_KEYS = ['cacheWrite1h', 'reasoning'] as const
-const USAGE_KEYS = new Set<string>([...USAGE_REQUIRED_NUMBER_KEYS, ...USAGE_OPTIONAL_NUMBER_KEYS, 'cost'])
-const USAGE_COST_REQUIRED_NUMBER_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite', 'total'] as const
-const USAGE_COST_KEYS = new Set<string>([...USAGE_COST_REQUIRED_NUMBER_KEYS, 'totalFromProvider'])
-const CONTROL_KEYS = new Set(['addTools', 'terminate', 'handoff'])
-const PLUGIN_TOOL_CONTROL_KEYS = new Set(['handoff', 'terminate'])
 const PLUGIN_TOOL_CONTROL_HANDOFF_MAX_BYTES = 128 * 1024
 const utf8Encoder = new TextEncoder()
+
+const CONTENT_BLOCK_SCHEMA = s.union([
+  s.object({ type: s.literal('text'), text: s.string(), textSignature: s.optional(s.string()) }),
+  s.object({ type: s.literal('image'), data: s.string(), mimeType: s.string() }),
+])
+const TOOL_OUTPUT_VALIDATOR = compileValidator(s.array(CONTENT_BLOCK_SCHEMA))
+const TOOL_DIAGNOSTICS_VALIDATOR = compileValidator(
+  s.array(
+    s.object({
+      severity: s.enum(['info', 'warn', 'error'] as const),
+      message: s.string(),
+      code: s.optional(s.string()),
+    }),
+  ),
+)
+const TOOL_USAGE_VALIDATOR = compileValidator(
+  s.object({
+    input: s.number(),
+    output: s.number(),
+    cacheRead: s.number(),
+    cacheWrite: s.number(),
+    totalTokens: s.number(),
+    cacheWrite1h: s.optional(s.number()),
+    reasoning: s.optional(s.number()),
+    cost: s.object({
+      input: s.number(),
+      output: s.number(),
+      cacheRead: s.number(),
+      cacheWrite: s.number(),
+      total: s.number(),
+      totalFromProvider: s.optional(s.boolean()),
+    }),
+  }),
+)
+const TOOL_CONTROL_VALIDATOR = compileValidator(
+  s.object({
+    addTools: s.optional(s.array(s.string())),
+    terminate: s.optional(s.boolean()),
+    handoff: s.optional(s.string()),
+  }),
+)
+const PLUGIN_TOOL_CONTROL_VALIDATOR = compileValidator(
+  s.object({
+    handoff: s.optional(s.string()),
+    terminate: s.optional(s.boolean()),
+  }),
+)
 
 function formatToolWhere(options?: { toolName?: string; callId?: string }): string {
   return options?.toolName !== undefined
@@ -82,144 +121,23 @@ function assertStrictToolResultJson(
   })
 }
 
-function assertOnlyAllowedKeys(
-  record: Record<string, unknown>,
-  allowed: ReadonlySet<string>,
-  where: string,
-  path: string,
-): void {
-  for (const key of Object.keys(record)) {
-    if (!allowed.has(key)) {
-      throw new HelmxError('invalid_tool_result', `${where} ${path} contains unsupported field "${key}"`, 500, {
-        path,
-        key,
-      })
-    }
-  }
-}
-
-function validateOutputField(
+function validateSchemaField<T>(
   raw: unknown,
+  validator: ReturnType<typeof compileValidator<T>>,
   redact: (text: string) => string,
   where: string,
-): NonNullable<ToolExecutionResult['output']> {
-  const safe = assertStrictToolResultJson(raw, redact, where, 'output')
-  if (!Array.isArray(safe)) {
-    throw new HelmxError('invalid_tool_result', `${where} output must be an array of content blocks`, 500)
+  field: string,
+): T {
+  const safe = assertStrictToolResultJson(raw, redact, where, field)
+  if (!validator.check(safe)) {
+    throw new HelmxError(
+      'invalid_tool_result',
+      `${where} ${field} is invalid: ${formatValidationIssues(validator.errors(safe))}`,
+      500,
+      { path: field },
+    )
   }
-  for (let i = 0; i < safe.length; i += 1) {
-    const block = safe[i]
-    const blockPath = `output[${i}]`
-    if (!isPlainObject(block)) {
-      throw new HelmxError('invalid_tool_result', `${where} ${blockPath} must be a plain content block object`, 500)
-    }
-    if (block['type'] === 'text') {
-      assertOnlyAllowedKeys(block, TEXT_CONTENT_KEYS, where, blockPath)
-      if (typeof block['text'] !== 'string') {
-        throw new HelmxError('invalid_tool_result', `${where} ${blockPath}.text must be a string`, 500)
-      }
-      if ('textSignature' in block && typeof block['textSignature'] !== 'string') {
-        throw new HelmxError('invalid_tool_result', `${where} ${blockPath}.textSignature must be a string`, 500)
-      }
-    } else if (block['type'] === 'image') {
-      assertOnlyAllowedKeys(block, IMAGE_CONTENT_KEYS, where, blockPath)
-      if (typeof block['data'] !== 'string' || typeof block['mimeType'] !== 'string') {
-        throw new HelmxError('invalid_tool_result', `${where} ${blockPath} image block requires string data and mimeType`, 500)
-      }
-    } else {
-      throw new HelmxError('invalid_tool_result', `${where} ${blockPath} only accepts text or image content blocks`, 500)
-    }
-  }
-  return safe as NonNullable<ToolExecutionResult['output']>
-}
-
-function validateDiagnosticsField(
-  raw: unknown,
-  redact: (text: string) => string,
-  where: string,
-): NonNullable<ToolExecutionResult['diagnostics']> {
-  const safe = assertStrictToolResultJson(raw, redact, where, 'diagnostics')
-  if (!Array.isArray(safe)) {
-    throw new HelmxError('invalid_tool_result', `${where} diagnostics must be an array of ToolDiagnostic entries`, 500)
-  }
-  for (let i = 0; i < safe.length; i += 1) {
-    const entry = safe[i]
-    const entryPath = `diagnostics[${i}]`
-    if (!isPlainObject(entry)) {
-      throw new HelmxError('invalid_tool_result', `${where} ${entryPath} must be a plain object`, 500)
-    }
-    assertOnlyAllowedKeys(entry, DIAGNOSTIC_KEYS, where, entryPath)
-    if (typeof entry['severity'] !== 'string' || !DIAGNOSTIC_SEVERITIES.has(entry['severity'])) {
-      throw new HelmxError('invalid_tool_result', `${where} ${entryPath}.severity must be info, warn, or error`, 500)
-    }
-    if (typeof entry['message'] !== 'string') {
-      throw new HelmxError('invalid_tool_result', `${where} ${entryPath}.message must be a string`, 500)
-    }
-    if ('code' in entry && typeof entry['code'] !== 'string') {
-      throw new HelmxError('invalid_tool_result', `${where} ${entryPath}.code must be a string`, 500)
-    }
-  }
-  return safe as NonNullable<ToolExecutionResult['diagnostics']>
-}
-
-function validateUsageField(
-  raw: unknown,
-  redact: (text: string) => string,
-  where: string,
-): NonNullable<ToolExecutionResult['usage']> {
-  const safe = assertStrictToolResultJson(raw, redact, where, 'usage')
-  if (!isPlainObject(safe)) {
-    throw new HelmxError('invalid_tool_result', `${where} usage must be a plain object`, 500)
-  }
-  assertOnlyAllowedKeys(safe, USAGE_KEYS, where, 'usage')
-  for (const key of USAGE_REQUIRED_NUMBER_KEYS) {
-    if (typeof safe[key] !== 'number') {
-      throw new HelmxError('invalid_tool_result', `${where} usage.${key} must be a finite number`, 500)
-    }
-  }
-  for (const key of USAGE_OPTIONAL_NUMBER_KEYS) {
-    if (key in safe && typeof safe[key] !== 'number') {
-      throw new HelmxError('invalid_tool_result', `${where} usage.${key} must be a finite number`, 500)
-    }
-  }
-  const cost = safe['cost']
-  if (!isPlainObject(cost)) {
-    throw new HelmxError('invalid_tool_result', `${where} usage.cost must be a plain object`, 500)
-  }
-  assertOnlyAllowedKeys(cost, USAGE_COST_KEYS, where, 'usage.cost')
-  for (const key of USAGE_COST_REQUIRED_NUMBER_KEYS) {
-    if (typeof cost[key] !== 'number') {
-      throw new HelmxError('invalid_tool_result', `${where} usage.cost.${key} must be a finite number`, 500)
-    }
-  }
-  if ('totalFromProvider' in cost && typeof cost['totalFromProvider'] !== 'boolean') {
-    throw new HelmxError('invalid_tool_result', `${where} usage.cost.totalFromProvider must be a boolean`, 500)
-  }
-  return safe as unknown as NonNullable<ToolExecutionResult['usage']>
-}
-
-function validateControlField(
-  raw: unknown,
-  redact: (text: string) => string,
-  where: string,
-): NonNullable<ToolExecutionResult['control']> {
-  const safe = assertStrictToolResultJson(raw, redact, where, 'control')
-  if (!isPlainObject(safe)) {
-    throw new HelmxError('invalid_tool_result', `${where} control must be a plain object`, 500)
-  }
-  assertOnlyAllowedKeys(safe, CONTROL_KEYS, where, 'control')
-  if ('addTools' in safe) {
-    if (!Array.isArray(safe['addTools']) || safe['addTools'].some((item) => typeof item !== 'string')) {
-      throw new HelmxError('invalid_tool_result', `${where} control.addTools must be an array of strings`, 500)
-    }
-  }
-  if ('terminate' in safe && typeof safe['terminate'] !== 'boolean') {
-    throw new HelmxError('invalid_tool_result', `${where} control.terminate must be a boolean`, 500)
-  }
-  if ('handoff' in safe && typeof safe['handoff'] !== 'string') {
-    throw new HelmxError('invalid_tool_result', `${where} control.handoff must be a string`, 500)
-  }
-  return safe as NonNullable<ToolExecutionResult['control']>
+  return safe
 }
 
 function validatePluginToolControl(
@@ -235,16 +153,19 @@ function validatePluginToolControl(
     code: 'invalid_tool_result',
     status: 500,
   })
-  assertOnlyAllowedKeys(safe, PLUGIN_TOOL_CONTROL_KEYS, where, 'control')
-  if ('handoff' in safe) {
-    const handoff = safe['handoff']
-    if (typeof handoff !== 'string') {
-      throw new HelmxError('invalid_tool_result', `${where} control.handoff must be a string`, 500)
-    }
-    if (handoff.trim() === '') {
+  if (!PLUGIN_TOOL_CONTROL_VALIDATOR.check(safe)) {
+    throw new HelmxError(
+      'invalid_tool_result',
+      `${where} control is invalid: ${formatValidationIssues(PLUGIN_TOOL_CONTROL_VALIDATOR.errors(safe))}`,
+      500,
+      { path: 'control' },
+    )
+  }
+  if (safe.handoff !== undefined) {
+    if (safe.handoff.trim() === '') {
       throw new HelmxError('invalid_tool_result', `${where} control.handoff must be a non-empty string`, 500)
     }
-    const bytes = utf8Encoder.encode(handoff).byteLength
+    const bytes = utf8Encoder.encode(safe.handoff).byteLength
     if (bytes > PLUGIN_TOOL_CONTROL_HANDOFF_MAX_BYTES) {
       throw new HelmxError(
         'invalid_tool_result',
@@ -254,10 +175,7 @@ function validatePluginToolControl(
       )
     }
   }
-  if ('terminate' in safe && typeof safe['terminate'] !== 'boolean') {
-    throw new HelmxError('invalid_tool_result', `${where} control.terminate must be a boolean`, 500)
-  }
-  return safe as PluginToolControl
+  return safe
 }
 
 function validateAndRedactStructuredOutput(
@@ -629,7 +547,7 @@ export function guardToolExecutionResult(
         hasStructured = true
         break
       case 'output':
-        safeOutput = validateOutputField(rawValue, redact, where)
+        safeOutput = validateSchemaField(rawValue, TOOL_OUTPUT_VALIDATOR, redact, where, 'output')
         break
       case 'isError':
         if (typeof rawValue !== 'boolean') {
@@ -638,13 +556,19 @@ export function guardToolExecutionResult(
         safeIsError = rawValue
         break
       case 'diagnostics':
-        safeDiagnostics = validateDiagnosticsField(rawValue, redact, where)
+        safeDiagnostics = validateSchemaField(rawValue, TOOL_DIAGNOSTICS_VALIDATOR, redact, where, 'diagnostics')
         break
       case 'usage':
-        safeUsage = validateUsageField(rawValue, redact, where)
+        safeUsage = validateSchemaField(
+          rawValue,
+          TOOL_USAGE_VALIDATOR,
+          redact,
+          where,
+          'usage',
+        ) as unknown as NonNullable<ToolExecutionResult['usage']>
         break
       case 'control':
-        safeControl = validateControlField(rawValue, redact, where)
+        safeControl = validateSchemaField(rawValue, TOOL_CONTROL_VALIDATOR, redact, where, 'control')
         break
     }
   }

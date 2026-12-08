@@ -15,7 +15,6 @@ import type { JsonValue } from '@earendil-works/chord/json'
 import {
   defineTool,
   type ToolExecutionApi,
-  type ToolExecutionResult,
   type ToolRegistration,
 } from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
@@ -28,13 +27,15 @@ import {
 import { num, obj, opt, str } from '@earendil-works/pi-schema'
 import {
   READ_TOOL_TRUNCATION_SCHEMA,
+  checkSchema,
   isAbsoluteTargetPath,
+  s,
   type JsonSchema,
 } from '@helmx/protocol'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
 import { cwdScopeViolationText } from './cwd-scope.js'
 import { resolveTargetPath } from './target-path.js'
-import { acquireNodeFileEnv, isCwdRestricted, resolveToolTarget } from './tool-target.js'
+import { acquireNodeFileEnv, isCwdRestricted, resolveToolTarget, toolTextError } from './tool-target.js'
 
 const UNICODE_SPACES_RE = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g
 
@@ -44,30 +45,21 @@ const readParameters = obj({
   limit: opt(num({ description: 'Maximum lines to read' })),
 })
 
-const READ_STRUCTURED_OUTPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    path: {
-      type: 'string',
-      description: 'Actual resolved absolute path read (canonicalized remotely; not raw input)',
-    },
-    nodeId: { type: 'string', description: 'Node where file was read' },
-    content: { type: 'string' },
-    image: {
-      type: 'object',
-      properties: {
-        type: { const: 'image' },
-        data: { type: 'string' },
-        mimeType: { type: 'string' },
-      },
-      required: ['type', 'data', 'mimeType'],
-      additionalProperties: false,
-    },
-    truncation: READ_TOOL_TRUNCATION_SCHEMA,
-  },
-  required: ['path', 'nodeId'],
-  additionalProperties: false,
-}
+const READ_STRUCTURED_OUTPUT_SCHEMA: JsonSchema = s.object({
+  path: s.string({
+    description: 'Actual resolved absolute path read (canonicalized remotely; not raw input)',
+  }),
+  nodeId: s.string({ description: 'Node where file was read' }),
+  content: s.optional(s.string()),
+  image: s.optional(
+    s.object({
+      type: s.literal('image'),
+      data: s.string(),
+      mimeType: s.string(),
+    }),
+  ),
+  truncation: s.optional(READ_TOOL_TRUNCATION_SCHEMA),
+})
 
 let sharedPhotonPromise: Promise<ImageProcessor> | undefined
 
@@ -149,21 +141,10 @@ const innerReadTool = createDurableReadTool({ images: lazyPhotonImages })
 function extractTruncationMeta(raw: unknown): Record<string, JsonValue> | undefined {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const t = raw as Record<string, unknown>
-  if (
-    typeof t['truncated'] !== 'boolean' ||
-    typeof t['totalLines'] !== 'number' ||
-    typeof t['totalBytes'] !== 'number' ||
-    typeof t['outputLines'] !== 'number' ||
-    typeof t['outputBytes'] !== 'number' ||
-    typeof t['maxLines'] !== 'number' ||
-    typeof t['maxBytes'] !== 'number'
-  ) {
-    return undefined
-  }
-  const truncatedBy = t['truncatedBy']
-  return {
+  // Project only schema-allowed keys (omitting upstream `content` and `truncatedBy: null`) before schema validation.
+  const projected: Record<string, unknown> = {
     truncated: t['truncated'],
-    ...(truncatedBy === 'lines' || truncatedBy === 'bytes' ? { truncatedBy } : {}),
+    ...(t['truncatedBy'] === 'lines' || t['truncatedBy'] === 'bytes' ? { truncatedBy: t['truncatedBy'] } : {}),
     totalLines: t['totalLines'],
     totalBytes: t['totalBytes'],
     outputLines: t['outputLines'],
@@ -173,10 +154,7 @@ function extractTruncationMeta(raw: unknown): Record<string, JsonValue> | undefi
     maxLines: t['maxLines'],
     maxBytes: t['maxBytes'],
   }
-}
-
-function readFailureResult(text: string): ToolExecutionResult {
-  return { output: [{ type: 'text', text }], isError: true }
+  return checkSchema(READ_TOOL_TRUNCATION_SCHEMA, projected) ? (projected as Record<string, JsonValue>) : undefined
 }
 
 /**
@@ -200,13 +178,13 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
       const target0 = await resolveToolTarget(deps, api, ctx)
       throwIfToolAborted(ctx.abortSignal)
       if ('error' in target0) {
-        return readFailureResult(`read_failed: ${target0.error}`)
+        return toolTextError(`read_failed: ${target0.error}`)
       }
       const { nodeId, base, platform, agent } = target0
 
       const rawResolvedR = resolveTargetPath(raw, base, platform)
       if (!rawResolvedR.ok) {
-        return readFailureResult(`invalid_path: ${rawResolvedR.reason}`)
+        return toolTextError(`invalid_path: ${rawResolvedR.reason}`)
       }
       const rawLexicalAbs = rawResolvedR.abs
 
@@ -215,14 +193,14 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
       if (restricted) {
         const violation = cwdScopeViolationText(raw, base, platform)
         if (violation !== undefined) {
-          return readFailureResult(violation)
+          return toolTextError(violation)
         }
       }
 
       const acquired = acquireNodeFileEnv(deps, api, nodeId, base, 'read')
       if ('error' in acquired) {
         throwIfToolAborted(ctx.abortSignal)
-        return readFailureResult(acquired.error)
+        return toolTextError(acquired.error)
       }
       const env = acquired.env
 
@@ -236,7 +214,7 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
           if (idx > 0 && restricted) {
             const violation = cwdScopeViolationText(candidateRaw, base, platform)
             if (violation !== undefined) {
-              return readFailureResult(violation)
+              return toolTextError(violation)
             }
           }
           const candidateResolved = idx === 0 ? rawResolvedR : resolveTargetPath(candidateRaw, base, platform)
@@ -259,10 +237,10 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
           const infoR = await env.fileInfo(candidateStatTarget, ctx)
           if (infoR.ok) {
             if (infoR.value.kind === 'directory') {
-              return readFailureResult(`read_failed: ${raw} is directory; read only supports regular files`)
+              return toolTextError(`read_failed: ${raw} is directory; read only supports regular files`)
             }
             if (infoR.value.kind !== 'file') {
-              return readFailureResult(`read_failed: ${raw} is not ordinary file (kind=${infoR.value.kind})`)
+              return toolTextError(`read_failed: ${raw} is not ordinary file (kind=${infoR.value.kind})`)
             }
             resolvedDisplayPath = candidateDisplayPath
             resolvedStatTarget = candidateStatTarget
@@ -272,7 +250,7 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
             throwIfToolAborted(ctx.abortSignal)
           }
           if (infoR.error.code !== 'not_found') {
-            return readFailureResult(`read_failed: ${deps.redact(infoR.error.message)}`)
+            return toolTextError(`read_failed: ${deps.redact(infoR.error.message)}`)
           }
         }
 
@@ -395,7 +373,7 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
       } catch (error) {
         throwIfToolAborted(ctx.abortSignal)
         const msg = error instanceof Error ? error.message : String(error)
-        return readFailureResult(`read_failed: ${deps.redact(msg)}`)
+        return toolTextError(`read_failed: ${deps.redact(msg)}`)
       }
     },
   })

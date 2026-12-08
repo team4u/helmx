@@ -15,6 +15,7 @@ import { arr, bool, obj, opt, str, type Static } from '@earendil-works/pi-schema
 import {
   assertBoundedPresentationMeta,
   EDIT_TOOL_RESULT_SCHEMA,
+  s,
   WRITE_TOOL_META_SCHEMA,
   type EditToolResult,
 } from '@helmx/protocol'
@@ -22,7 +23,7 @@ import { computeMultiEditDiff } from '../tool-edit-diff.js'
 import type { HelmxToolDeps } from '../tool-deps.js'
 import { applyEditOperations, extractEditOperations, prepareEditArguments } from './edit-engine.js'
 import { resolveTargetPath } from './target-path.js'
-import { acquireNodeFileEnv, checkCwdScope, resolveToolTarget } from './tool-target.js'
+import { acquireNodeFileEnv, checkCwdScope, resolveToolTarget, toolTextError } from './tool-target.js'
 import {
   basenameForShape,
   createWritableFileEnv,
@@ -40,6 +41,15 @@ const writeParameters = obj({
   ),
 })
 
+const WRITE_STRUCTURED_OUTPUT_SCHEMA = s.object({
+  path: s.string({
+    description: 'Actual resolved absolute path written (canonicalized if pre-existing; not raw input)',
+  }),
+  nodeId: s.string({ description: 'Node where file was written' }),
+  bytesWritten: s.number(),
+  artifactId: s.optional(s.string()),
+})
+
 /** Shared `write`/`edit` confirmation text naming the node that performed the replacement (asserted verbatim by the tool tests). */
 const editOkText = (abs: string, nodeId: string, count: number): string =>
   `edit_ok: ${abs} (node ${nodeId}, replaced ${count} ${count === 1 ? 'occurrence' : 'occurrences'})`
@@ -51,44 +61,29 @@ export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof wr
     description:
       'Write a UTF-8 text file on the bound node (overwrites existing; creates missing parent directories). Pass artifact: true to also register as a conversation artifact for Web preview/download ([name](artifact:<id>)).',
     parameters: writeParameters,
-    structuredOutputSchema: {
-      type: 'object',
-      properties: {
-        path: { type: 'string', description: 'Actual resolved absolute path written (canonicalized if pre-existing; not raw input)' },
-        nodeId: { type: 'string', description: 'Node where file was written' },
-        bytesWritten: { type: 'number' },
-        artifactId: { type: 'string' },
-      },
-      required: ['path', 'nodeId', 'bytesWritten'],
-    },
+    structuredOutputSchema: WRITE_STRUCTURED_OUTPUT_SCHEMA,
     async execute(args, api, context) {
       const target0 = await resolveToolTarget(deps, api, context)
       if ('error' in target0) {
-        return { output: [{ type: 'text', text: `write_failed: ${target0.error}` }], isError: true }
+        return toolTextError(`write_failed: ${target0.error}`)
       }
       const { nodeId, base, platform } = target0
       // Profile.restrictToCwd guardrail: lexical escapes (absolute paths / ../) reject before any IO or dir creation.
       const violation = await checkCwdScope(deps, api.conversationId as number, args.path, base, platform)
       if (violation !== undefined) {
-        return { output: [{ type: 'text', text: violation }], isError: true }
+        return toolTextError(violation)
       }
       const acquired = acquireNodeFileEnv(deps, api, nodeId, base, 'write')
       if ('error' in acquired) {
-        return { output: [{ type: 'text', text: acquired.error }], isError: true }
+        return toolTextError(acquired.error)
       }
       try {
         const onWriteSuccess = async (targetAbs: string, bytes: number) => {
           if (args.artifact === true) {
             if (deps.artifacts.writeUploaded === undefined) {
-              return {
-                output: [
-                  {
-                    type: 'text' as const,
-                    text: 'write_failed: artifact service does not support writeUploaded; cannot register conversation artifact',
-                  },
-                ],
-                isError: true,
-              }
+              return toolTextError(
+                'write_failed: artifact service does not support writeUploaded; cannot register conversation artifact',
+              )
             }
             const fileName = basenameForShape(targetAbs)
             const meta = await deps.artifacts.writeUploaded(api.conversationId as number, {
@@ -123,7 +118,7 @@ export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof wr
         const writableEnv = createWritableFileEnv(acquired.env)
         const initialResolved = resolveTargetPath(args.path, base, platform)
         if (!initialResolved.ok) {
-          return { output: [{ type: 'text', text: `invalid_path: ${initialResolved.reason}` }], isError: true }
+          return toolTextError(`invalid_path: ${initialResolved.reason}`)
         }
         const bytes = Buffer.byteLength(args.content, 'utf8')
         // Mutex queue serializes read-modify-write windows across tools and plugins (see `@helmx/envfabric` `file-mutation-queue.ts`);
@@ -134,7 +129,7 @@ export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof wr
             // Re-resolve inside the mutex so symlink creations/retargets during queue wait update `target.abs` & `structured.path`.
             const target = await resolveWritableTarget(writableEnv.canonicalProbe, args.path, base, platform, context)
             if (!target.ok) {
-              return { output: [{ type: 'text', text: target.message }], isError: true }
+              return toolTextError(target.message)
             }
             assertBoundedPresentationMeta(
               {
@@ -152,10 +147,7 @@ export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof wr
           context,
         )
       } catch (error) {
-        return {
-          output: [{ type: 'text', text: `write_failed: ${deps.redact(String(error))}` }],
-          isError: true,
-        }
+        return toolTextError(`write_failed: ${deps.redact(String(error))}`)
       }
     },
   })
@@ -204,38 +196,32 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
     async execute(args, api, context) {
       const opsR = extractEditOperations(args)
       if (!opsR.ok) {
-        return { output: [{ type: 'text', text: opsR.error }], isError: true }
+        return toolTextError(opsR.error)
       }
       if (args.artifact === true && deps.artifacts.writeUploaded === undefined) {
-        return {
-          output: [
-            {
-              type: 'text',
-              text: 'edit_failed: artifact service does not support writeUploaded; cannot register conversation artifact',
-            },
-          ],
-          isError: true,
-        }
+        return toolTextError(
+          'edit_failed: artifact service does not support writeUploaded; cannot register conversation artifact',
+        )
       }
       const target0 = await resolveToolTarget(deps, api, context)
       if ('error' in target0) {
-        return { output: [{ type: 'text', text: `edit_failed: ${target0.error}` }], isError: true }
+        return toolTextError(`edit_failed: ${target0.error}`)
       }
       const { nodeId, base, platform } = target0
       // Profile.restrictToCwd guardrail: lexical escapes (absolute paths / ../) reject before any IO.
       const violation = await checkCwdScope(deps, api.conversationId as number, args.path, base, platform)
       if (violation !== undefined) {
-        return { output: [{ type: 'text', text: violation }], isError: true }
+        return toolTextError(violation)
       }
       const acquired = acquireNodeFileEnv(deps, api, nodeId, base, 'edit')
       if ('error' in acquired) {
-        return { output: [{ type: 'text', text: acquired.error }], isError: true }
+        return toolTextError(acquired.error)
       }
       try {
         const writableEnv = createWritableFileEnv(acquired.env)
         const initialResolved = resolveTargetPath(args.path, base, platform)
         if (!initialResolved.ok) {
-          return { output: [{ type: 'text', text: `invalid_path: ${initialResolved.reason}` }], isError: true }
+          return toolTextError(`invalid_path: ${initialResolved.reason}`)
         }
         // Mutex queue covers the entire read-modify-write window so concurrent mutations cannot interleave.
         return await writableEnv.withMutationQueue(
@@ -244,15 +230,12 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
             // Re-resolve inside the mutex so symlink retargets during queue wait update `target.abs` & `structured.path`.
             const target = await resolveWritableTarget(writableEnv.canonicalProbe, args.path, base, platform, context)
             if (!target.ok) {
-              return { output: [{ type: 'text', text: target.message }], isError: true }
+              return toolTextError(target.message)
             }
             const snapshot = await writableEnv.readFileSnapshot(target.abs, context)
             const applied = applyEditOperations(snapshot.text, opsR.operations, target.abs, deps.redact)
             if (!applied.ok) {
-              return {
-                output: [{ type: 'text', text: applied.error }],
-                isError: true,
-              }
+              return toolTextError(applied.error)
             }
             // Compute multi-hunk diff under lock before writing (pure function; throws cleanly without touching disk).
             const diff = computeMultiEditDiff(
@@ -291,15 +274,9 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
                 })
                 artifactMeta = { id: meta.id, name: meta.name }
               } catch (artifactError) {
-                return {
-                  output: [
-                    {
-                      type: 'text',
-                      text: `edit_failed: file was updated at ${target.abs}, but artifact registration failed: ${deps.redact(String(artifactError))}`,
-                    },
-                  ],
-                  isError: true,
-                }
+                return toolTextError(
+                  `edit_failed: file was updated at ${target.abs}, but artifact registration failed: ${deps.redact(String(artifactError))}`,
+                )
               }
             }
             const structured: EditToolResult = {
@@ -325,10 +302,7 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
           context,
         )
       } catch (error) {
-        return {
-          output: [{ type: 'text', text: `edit_failed: ${deps.redact(String(error))}` }],
-          isError: true,
-        }
+        return toolTextError(`edit_failed: ${deps.redact(String(error))}`)
       }
     },
   })

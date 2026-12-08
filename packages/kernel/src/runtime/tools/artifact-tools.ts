@@ -20,12 +20,12 @@ import type { JsonValue } from '@earendil-works/chord/json'
 import { defineTool, type ToolExecutionResult, type ToolRegistration } from '@earendil-works/pi-durable'
 import type { BinaryReader, ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { bool, int, obj, opt, str } from '@earendil-works/pi-schema'
-import type { JsonSchema } from '@helmx/protocol'
+import { s, type JsonSchema } from '@helmx/protocol'
 import { constants as fsConstants } from 'node:fs'
 import { BINARY_MIME, MAX_ARTIFACT_BYTES, detectWorkspaceFileMime, isTextMime } from '../../services/index.js'
 import { FileNotFoundError } from '@helmx/env-io'
 import { resolveTargetPath } from './target-path.js'
-import { acquireNodeFileEnv, checkCwdScope, resolveToolTarget } from './tool-target.js'
+import { acquireNodeFileEnv, checkCwdScope, resolveToolTarget, toolTextError } from './tool-target.js'
 import { basenameForShape } from './file-env.js'
 import type { HelmxToolDeps } from '../tool-deps.js'
 
@@ -112,10 +112,7 @@ export async function readArtifactBytesFromHandle(handle: ArtifactReadHandle): P
 const registerFailure = (
   text: string,
   redact: (value: string) => string = (value) => value,
-): ToolExecutionResult => ({
-  output: [{ type: 'text', text: redact(text) }],
-  isError: true,
-})
+): ToolExecutionResult => toolTextError(redact(text))
 
 /** Lexically resolved source file request shared by the local and remote readers. */
 interface ArtifactSourceRequest {
@@ -130,6 +127,23 @@ type ArtifactSourceRead =
   | { ok: true; bytes: Uint8Array; sourcePath: string }
   | { ok: false; error: ToolExecutionResult }
 
+function unwrapOrdinaryFileResult<T>(
+  res: { ok: true; value: T } | { ok: false; error: { code: string; message: string } },
+  request: ArtifactSourceRequest,
+): { ok: true; value: T } | { ok: false; error: ToolExecutionResult } {
+  if (res.ok) return res
+  if (res.error.code === 'invalid') {
+    return {
+      ok: false,
+      error: registerFailure(
+        `register_failed: ${request.displayPath} is not ordinary file (${res.error.message})`,
+        request.redact,
+      ),
+    }
+  }
+  throw new Error(res.error.message)
+}
+
 /** Unified `ExecutionEnv` source read (local and remote share the exact same preflight + bounded same-fd read). */
 async function readArtifactSourceFromEnv(
   env: ExecutionEnv,
@@ -141,20 +155,9 @@ async function readArtifactSourceFromEnv(
   const targetRealR = await env.canonicalPath(request.lexicalAbs, context)
   if (!targetRealR.ok) throw new Error(targetRealR.error.message)
   const canonicalPath = targetRealR.value
-  const infoR = await env.fileInfo(canonicalPath, context)
-  if (!infoR.ok) {
-    if (infoR.error.code === 'invalid') {
-      return {
-        ok: false,
-        error: registerFailure(
-          `register_failed: ${request.displayPath} is not ordinary file (${infoR.error.message})`,
-          request.redact,
-        ),
-      }
-    }
-    throw new Error(infoR.error.message)
-  }
-  const info = infoR.value
+  const infoRes = unwrapOrdinaryFileResult(await env.fileInfo(canonicalPath, context), request)
+  if (!infoRes.ok) return infoRes
+  const info = infoRes.value
   if (info.kind === 'directory') {
     return { ok: false, error: registerFailure(registerIsDirectoryText(request.displayPath), request.redact) }
   }
@@ -172,25 +175,17 @@ async function readArtifactSourceFromEnv(
   }
   // Bounded binary read: `openBinaryReader` performs positional reads on one fd (using `O_NONBLOCK` +
   // `O_NOFOLLOW` + `fstat` to reject special files and symlink swaps), avoiding unbounded `readBinaryFile` buffering.
-  const readerR = await env.openBinaryReader(canonicalPath, { noFollow: true }, context)
-  if (!readerR.ok) {
-    if (readerR.error.code === 'invalid') {
-      return {
-        ok: false,
-        error: registerFailure(
-          `register_failed: ${request.displayPath} is not ordinary file (${readerR.error.message})`,
-          request.redact,
-        ),
-      }
-    }
-    throw new Error(readerR.error.message)
-  }
+  const readerRes = unwrapOrdinaryFileResult(
+    await env.openBinaryReader(canonicalPath, { noFollow: true }, context),
+    request,
+  )
+  if (!readerRes.ok) return readerRes
   const sourcePath = preferCanonicalDisplayPath ? canonicalPath : request.lexicalAbs
   try {
-    return await readThroughBinaryReader(readerR.value, request, sourcePath, context)
+    return await readThroughBinaryReader(readerRes.value, request, sourcePath, context)
   } finally {
     // Release handle on cancel/error too (remote readers tie to connection lifecycle; explicit close frees immediately).
-    await readerR.value.close(BACKGROUND_CONTEXT).catch(() => undefined)
+    await readerRes.value.close(BACKGROUND_CONTEXT).catch(() => undefined)
   }
 }
 
@@ -259,6 +254,15 @@ const registerArtifactParameters = obj({
   mimeType: opt(str({ description: 'MIME type (inferred by default)' })),
 })
 
+const REGISTER_ARTIFACT_STRUCTURED_OUTPUT_SCHEMA: JsonSchema = s.object({
+  artifactId: s.string({ description: 'Artifact ID (renderable via [filename](artifact:<id>))' }),
+  path: s.string({ description: 'Source file absolute path (canonicalized remotely)' }),
+  nodeId: s.string({ description: 'Node where file was read' }),
+  name: s.string({ description: 'Artifact display name' }),
+  size: s.number({ description: 'Registered byte length (post-redaction size for text)' }),
+  mimeType: s.string({ description: 'Artifact MIME type' }),
+})
+
 /**
  * `register_artifact` tool: copies an existing regular file on the conversation's target node into the current
  * conversation's artifacts (written via `artifacts.writeUploaded` for Web preview/download).
@@ -273,18 +277,7 @@ export function createRegisterArtifactTool(
     description:
       'Register an existing file (<= 15 MiB) on the bound node as a conversation artifact for Web preview/download. Prefer write/edit(..., artifact: true) for creating or editing text files.',
     parameters: registerArtifactParameters,
-    structuredOutputSchema: {
-      type: 'object',
-      properties: {
-        artifactId: { type: 'string', description: 'Artifact ID (renderable via [filename](artifact:<id>))' },
-        path: { type: 'string', description: 'Source file absolute path (canonicalized remotely)' },
-        nodeId: { type: 'string', description: 'Node where file was read' },
-        name: { type: 'string', description: 'Artifact display name' },
-        size: { type: 'number', description: 'Registered byte length (post-redaction size for text)' },
-        mimeType: { type: 'string', description: 'Artifact MIME type' },
-      },
-      required: ['artifactId', 'path', 'nodeId', 'name', 'size', 'mimeType'],
-    },
+    structuredOutputSchema: REGISTER_ARTIFACT_STRUCTURED_OUTPUT_SCHEMA,
     async execute(args, api, context): Promise<ToolExecutionResult> {
       if (deps.artifacts.writeUploaded === undefined) {
         return registerFailure(
@@ -394,61 +387,35 @@ const readArtifactParameters = obj({
   ),
 })
 
+const READ_ARTIFACT_BASE_FIELDS = {
+  id: s.string(),
+  conversationId: s.integer(),
+  name: s.string(),
+  mimeType: s.string(),
+  size: s.integer(),
+} as const
+
 const READ_ARTIFACT_STRUCTURED_OUTPUT_SCHEMA: JsonSchema = {
   oneOf: [
-    {
-      type: 'object',
-      properties: {
-        id: { type: 'string' },
-        conversationId: { type: 'integer' },
-        name: { type: 'string' },
-        mimeType: { type: 'string' },
-        size: { type: 'integer' },
-        offset: { type: 'number' },
-        nextOffset: { type: 'number' },
-        chunk: { type: 'string' },
-      },
-      required: ['id', 'conversationId', 'name', 'mimeType', 'size', 'offset', 'chunk'],
-      additionalProperties: false,
-    },
-    {
-      type: 'object',
-      properties: {
-        id: { type: 'string' },
-        conversationId: { type: 'integer' },
-        name: { type: 'string' },
-        mimeType: { type: 'string' },
-        size: { type: 'integer' },
-        query: { type: 'string' },
-        matchCount: { type: 'integer' },
-        truncatedMatches: { type: 'boolean' },
-        matches: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              line: { type: 'integer' },
-              byteOffset: { type: 'integer' },
-              excerpt: { type: 'string' },
-            },
-            required: ['line', 'byteOffset', 'excerpt'],
-            additionalProperties: false,
-          },
-        },
-      },
-      required: [
-        'id',
-        'conversationId',
-        'name',
-        'mimeType',
-        'size',
-        'query',
-        'matchCount',
-        'truncatedMatches',
-        'matches',
-      ],
-      additionalProperties: false,
-    },
+    s.object({
+      ...READ_ARTIFACT_BASE_FIELDS,
+      offset: s.number(),
+      nextOffset: s.optional(s.number()),
+      chunk: s.string(),
+    }),
+    s.object({
+      ...READ_ARTIFACT_BASE_FIELDS,
+      query: s.string(),
+      matchCount: s.integer(),
+      truncatedMatches: s.boolean(),
+      matches: s.array(
+        s.object({
+          line: s.integer(),
+          byteOffset: s.integer(),
+          excerpt: s.string(),
+        }),
+      ),
+    }),
   ],
 }
 
@@ -545,30 +512,18 @@ async function checkTextArtifact(
         sample = Buffer.from(await deps.artifacts.readBuffer(id)).subarray(0, 8192)
       }
     } catch (error) {
-      return {
-        ok: false,
-        result: {
-          output: [{ type: 'text', text: `artifact_read_failed: ${deps.redact(String(error))}` }],
-          isError: true,
-        },
-      }
+      return { ok: false, result: toolTextError(`artifact_read_failed: ${deps.redact(String(error))}`) }
     }
     if (detectWorkspaceFileMime(meta.name, sample).isText) return { ok: true }
   }
   return {
     ok: false,
-    result: {
-      output: [
-        {
-          type: 'text',
-          text: deps.redact(
-            `artifact_not_text: artifact ${id} (${meta.name}, ${meta.mimeType}, ${meta.size} bytes) is binary; ` +
-              `use \`helmx artifacts get ${id} --output <path>\` in bash to save it`,
-          ),
-        },
-      ],
-      isError: true,
-    },
+    result: toolTextError(
+      deps.redact(
+        `artifact_not_text: artifact ${id} (${meta.name}, ${meta.mimeType}, ${meta.size} bytes) is binary; ` +
+          `use \`helmx artifacts get ${id} --output <path>\` in bash to save it`,
+      ),
+    ),
   }
 }
 
@@ -596,16 +551,10 @@ export function createReadArtifactTool(
     async execute(args, api, _context) {
       const id = args.id
       if (args.query !== undefined && args.offset !== undefined) {
-        return {
-          output: [{ type: 'text', text: 'invalid_arguments: offset and query are mutually exclusive' }],
-          isError: true,
-        }
+        return toolTextError('invalid_arguments: offset and query are mutually exclusive')
       }
       if (args.query !== undefined && args.query.length === 0) {
-        return {
-          output: [{ type: 'text', text: 'invalid_arguments: query must be a non-empty string' }],
-          isError: true,
-        }
+        return toolTextError('invalid_arguments: query must be a non-empty string')
       }
       const conversationId = api.conversationId as number
       // Honesty: only missing artifacts (`FileNotFoundError`) map to `artifact_not_found`;
@@ -615,29 +564,17 @@ export function createReadArtifactTool(
         meta = await deps.artifacts.get(id)
       } catch (error) {
         if (error instanceof FileNotFoundError) {
-          return {
-            output: [{ type: 'text', text: deps.redact(`artifact_not_found: ${id}`) }],
-            isError: true,
-          }
+          return toolTextError(deps.redact(`artifact_not_found: ${id}`))
         }
-        return {
-          output: [{ type: 'text', text: `artifact_read_failed: ${deps.redact(String(error))}` }],
-          isError: true,
-        }
+        return toolTextError(`artifact_read_failed: ${deps.redact(String(error))}`)
       }
       const safeId = deps.redact(id)
       const safeName = deps.redact(meta.name)
       const safeMime = deps.redact(meta.mimeType)
       if (!isAuthorized(conversationId, meta.conversationId)) {
-        return {
-          output: [
-            {
-              type: 'text',
-              text: `artifact_forbidden: artifact ${safeId} belongs to conversation ${meta.conversationId}; conversation ${conversationId} is not authorized to read it`,
-            },
-          ],
-          isError: true,
-        }
+        return toolTextError(
+          `artifact_forbidden: artifact ${safeId} belongs to conversation ${meta.conversationId}; conversation ${conversationId} is not authorized to read it`,
+        )
       }
 
       const textCheck = await checkTextArtifact(deps, id, meta)
@@ -734,10 +671,7 @@ export function createReadArtifactTool(
           })
           totalSize = scanned.totalSize
         } catch (error) {
-          return {
-            output: [{ type: 'text', text: `artifact_read_failed: ${deps.redact(String(error))}` }],
-            isError: true,
-          }
+          return toolTextError(`artifact_read_failed: ${deps.redact(String(error))}`)
         }
 
         // Flush any remaining in-flight matches whose trailing context reached EOF.
@@ -785,15 +719,7 @@ export function createReadArtifactTool(
       const offset = args.offset ?? 0
       const limit = args.limit ?? DEFAULT_ARTIFACT_PAGE_BYTES
       if (offset < 0 || limit < 1 || limit > MAX_ARTIFACT_PAGE_BYTES) {
-        return {
-          output: [
-            {
-              type: 'text',
-              text: `invalid_arguments: offset must be >= 0 and limit must be in 1..${MAX_ARTIFACT_PAGE_BYTES}`,
-            },
-          ],
-          isError: true,
-        }
+        return toolTextError(`invalid_arguments: offset must be >= 0 and limit must be in 1..${MAX_ARTIFACT_PAGE_BYTES}`)
       }
       let windowBuf: Buffer
       let totalSize: number
@@ -808,16 +734,10 @@ export function createReadArtifactTool(
           windowBuf = offset < totalSize ? full.subarray(offset, Math.min(totalSize, offset + limit + 8)) : Buffer.alloc(0)
         }
       } catch (error) {
-        return {
-          output: [{ type: 'text', text: `artifact_read_failed: ${deps.redact(String(error))}` }],
-          isError: true,
-        }
+        return toolTextError(`artifact_read_failed: ${deps.redact(String(error))}`)
       }
       if (offset > totalSize) {
-        return {
-          output: [{ type: 'text', text: `offset_out_of_range: ${offset} > ${totalSize}` }],
-          isError: true,
-        }
+        return toolTextError(`offset_out_of_range: ${offset} > ${totalSize}`)
       }
       if (offset === totalSize) {
         return {
