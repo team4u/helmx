@@ -1009,7 +1009,7 @@ test('stop 有界等待：在途请求永不收敛时超时放行并如实记录
   // 有界等待用 mock timers 驱动（真实 10s 不进测试）；仅 mock setTimeout。
   // 注：force disable 仍受 liveTasks 闸门拦截（保护不拆除在途请求）；无界等待
   // 的真实风险面是 dispose（close 语义无条件 stop），故性此路径验证。
-  vi.useFakeTimers({ toFake: ['setTimeout'] })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
     const disposing = h.host.dispose()
     await new Promise<void>((resolve) => setImmediate(resolve))

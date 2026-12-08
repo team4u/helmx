@@ -8,7 +8,9 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fsp from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import process from 'node:process';
+import { pathToFileURL } from 'node:url';
 import type { NodeInstallMode } from '@helmx/protocol';
 import { readCurrentRelease, readLogTailBounded, requireReleaseEntry, withCrossProcessFileLock } from '@helmx/env-io';
 import {
@@ -209,8 +211,19 @@ async function withStartLock<T>(dataDir: string, fn: () => Promise<T>): Promise<
 }
 
 /** Inherit loader flags (`--require`/`--import`) while stripping inspector/profiler flags. */
-function inheritExecArgv(): string[] {
-  return process.execArgv.filter((arg) => !/^-{1,2}(inspect|debug|cpu-prof|heap-prof)(-brk)?(-[a-z-]+)?(=.*)?$/.test(arg));
+function inheritExecArgv(entryPath: string): string[] {
+  const inherited = process.execArgv.filter(
+    (arg) => !/^-{1,2}(inspect|debug|cpu-prof|heap-prof)(-brk)?(-[a-z-]+)?(=.*)?$/.test(arg),
+  );
+  if (entryPath.endsWith('.ts') && !inherited.some((arg) => arg.includes('tsx'))) {
+    try {
+      const tsxLoader = createRequire(import.meta.url).resolve('tsx');
+      inherited.push('--import', pathToFileURL(tsxLoader).href);
+    } catch {
+      // Leave inherited unchanged when tsx is not installed.
+    }
+  }
+  return inherited;
 }
 
 /**
@@ -290,7 +303,7 @@ export async function startDaemon(
     const { pid, readyState, logPath } = await spawnDaemon({
       nodePath: process.execPath,
       args,
-      execArgv: target.entryPath === selfEntry ? inheritExecArgv() : [],
+      execArgv: target.entryPath === selfEntry ? inheritExecArgv(target.entryPath) : [],
       dataDir,
       env: {
         ...process.env,

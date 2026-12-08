@@ -414,7 +414,7 @@ console.log('CHILD_OK');
   const r1 = registerPluginTsRoot(refDir, { transform })
   const r2 = registerPluginTsRoot(refDir, { transform })
   r1()
-  assert.equal(((await import(`file://${join(refDir, 'still.js')}`)) as { v: number }).v, 1)
+  assert.equal(((await import(`file://${join(refDir, 'still.ts')}`)) as { v: number }).v, 1)
   r2()
   registerPluginTsRoot(refDir, { transform })()
 })

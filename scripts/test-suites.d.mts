@@ -5,8 +5,10 @@ export interface SuitePartition {
 }
 
 export interface SuiteSelection {
+  mode: 'unit' | 'integration' | 'all' | 'package' | 'files'
   label: string
   files: string[]
+  vitestArgs: string[]
   passthrough: string[]
   forceIsolate: boolean
 }

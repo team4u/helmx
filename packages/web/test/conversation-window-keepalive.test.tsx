@@ -474,6 +474,10 @@ describe("conversation-window-keepalive", () => {
     assert.ok(scrollerA.scrollTop === 240, '真实 App hash 往返后阅读位置应恢复')
 
     await navigateHash('#/settings/plugins')
+    // Settings screens are React.lazy chunks; wait for the Suspense transition to commit under Vite transform.
+    for (let i = 0; i < 40 && !stageElement().classList.contains('is-idle'); i += 1) {
+      await act(async () => { await new Promise((r) => setTimeout(r, 25)) })
+    }
     assert.ok(stageElement().classList.contains('is-idle'), '设置中心下舞台应折叠')
     await navigateHash('#/c/1')
     assert.ok(stageElement().classList.contains('is-idle') === false, '返回会话后舞台应恢复')

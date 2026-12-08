@@ -70,7 +70,9 @@ test('test-suites: assertSuitePartitionInvariant and resolveSuiteSelection enfor
   assert.equal(integrationSel.forceIsolate, true)
 
   const allSel = resolveSuiteSelection(['--', 'all', '--', '--bail=1'], repoRoot)
+  assert.equal(allSel.mode, 'all')
   assert.deepEqual(allSel.files, allFiles)
+  assert.deepEqual(allSel.vitestArgs, ['packages'])
   assert.deepEqual(allSel.passthrough, ['--bail=1'])
 
   const pkgSel = resolveSuiteSelection(['--package', 'test-kit'], repoRoot)

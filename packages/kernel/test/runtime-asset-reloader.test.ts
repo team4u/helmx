@@ -43,8 +43,8 @@ describe('AssetReloader unit tests', () => {
   })
 
   it('debounces providers/credentials changes over 200ms into a single reloadModels call', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout'] })
-    t.onTestFinished(() => vi.useRealTimers())
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    t.onTestFinished(() => { vi.useRealTimers() })
 
     let reloadCount = 0
     const reloader = new AssetReloader({
@@ -77,8 +77,8 @@ describe('AssetReloader unit tests', () => {
   })
 
   it('serializes two reloadModels calls so max concurrency is 1', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout'] })
-    t.onTestFinished(() => vi.useRealTimers())
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    t.onTestFinished(() => { vi.useRealTimers() })
 
     let concurrency = 0
     let maxConcurrency = 0
@@ -141,8 +141,8 @@ describe('AssetReloader unit tests', () => {
   })
 
   it('respects external ownership when externalModels is true and never triggers reloadModels', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout'] })
-    t.onTestFinished(() => vi.useRealTimers())
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    t.onTestFinished(() => { vi.useRealTimers() })
 
     let reloadCount = 0
     const reloader = new AssetReloader({
@@ -165,8 +165,8 @@ describe('AssetReloader unit tests', () => {
   })
 
   it('ignores non-hot-reloadable paths such as profiles and skills', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout'] })
-    t.onTestFinished(() => vi.useRealTimers())
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    t.onTestFinished(() => { vi.useRealTimers() })
 
     let reloadModelsCount = 0
     let reloadConfigCount = 0
@@ -197,8 +197,8 @@ describe('AssetReloader unit tests', () => {
   })
 
   it('cancels pending debounce timer on stop without triggering reload', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout'] })
-    t.onTestFinished(() => vi.useRealTimers())
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    t.onTestFinished(() => { vi.useRealTimers() })
 
     let reloadCount = 0
     const reloader = new AssetReloader({
@@ -223,8 +223,8 @@ describe('AssetReloader unit tests', () => {
   })
 
   it('ignores new asset events after stop', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout'] })
-    t.onTestFinished(() => vi.useRealTimers())
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    t.onTestFinished(() => { vi.useRealTimers() })
 
     let reloadModelsCount = 0
     let reloadConfigCount = 0
@@ -251,8 +251,8 @@ describe('AssetReloader unit tests', () => {
   })
 
   it('waits for in-flight reload completion after stop via waitForInflight', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout'] })
-    t.onTestFinished(() => vi.useRealTimers())
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    t.onTestFinished(() => { vi.useRealTimers() })
 
     const gateStarted = createDeferred<void>()
     const gate = createDeferred<void>()
@@ -282,8 +282,8 @@ describe('AssetReloader unit tests', () => {
   })
 
   it('notifies original error without unhandled rejections when in-flight reload fails after stop', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout'] })
-    t.onTestFinished(() => vi.useRealTimers())
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    t.onTestFinished(() => { vi.useRealTimers() })
 
     const notifications: Array<{ title: string; error: unknown }> = []
     const gateStarted = createDeferred<void>()
@@ -347,8 +347,8 @@ describe('AssetReloader unit tests', () => {
   })
 
   it('explicitly rejects shutdown barrier instead of pretending success if notifyError throws', async (t) => {
-    vi.useFakeTimers({ toFake: ['setTimeout'] })
-    t.onTestFinished(() => vi.useRealTimers())
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    t.onTestFinished(() => { vi.useRealTimers() })
     const started = createDeferred()
     const gate = createDeferred()
     const reloadFailure = new Error('reload failed')

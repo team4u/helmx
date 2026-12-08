@@ -52,7 +52,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
   const gitTemplate = createGitTemplate()
   afterAll(() => gitTemplate.cleanup())
 
-  describe('shared lifecycle runtime', () => {
+  describe('shared lifecycle runtime', { sequential: true }, () => {
     let sharedRoot = ''
     let sharedEnv: SwarmTestEnv | undefined
 

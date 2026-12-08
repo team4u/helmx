@@ -243,7 +243,7 @@ function captureStep(): FauxResponseStep {
 }
 
 describe('core integration', { concurrent: true }, () => {
-describe('shared mainEnv', () => {
+describe('shared mainEnv', { sequential: true }, () => {
 beforeAll(async () => {
   mainEnv = await openHubHttpEnv({
     prefix: 'helmx-core-main-',

@@ -71,7 +71,7 @@ export function assertSuitePartitionInvariant(root = repoRoot) {
  * Parse CLI arguments and resolve the selected test files and Vitest passthrough flags.
  * @param {string[]} rawArgs
  * @param {string} [root]
- * @returns {{ label: string, files: string[], passthrough: string[], forceIsolate: boolean }}
+ * @returns {{ mode: 'unit' | 'integration' | 'all' | 'package' | 'files', label: string, files: string[], vitestArgs: string[], passthrough: string[], forceIsolate: boolean }}
  */
 export function resolveSuiteSelection(rawArgs, root = repoRoot) {
   const args = rawArgs[0] === '--' ? rawArgs.slice(1) : [...rawArgs];
@@ -122,7 +122,14 @@ export function resolveSuiteSelection(rawArgs, root = repoRoot) {
       return rel;
     });
     const uniqueFiles = [...new Set(normalized)].sort();
-    return { label: `files(${uniqueFiles.length})`, files: uniqueFiles, passthrough: extraFlags, forceIsolate };
+    return {
+      mode: 'files',
+      label: `files(${uniqueFiles.length})`,
+      files: uniqueFiles,
+      vitestArgs: uniqueFiles,
+      passthrough: extraFlags,
+      forceIsolate,
+    };
   }
 
   if (mode === '--package') {
@@ -141,19 +148,42 @@ export function resolveSuiteSelection(rawArgs, root = repoRoot) {
       throw new Error(`unknown or test-empty package directory: ${pkg}`);
     }
     const extraFlags = [...positional.slice(2), ...passthrough];
-    return { label: `package(${pkg})`, files, passthrough: extraFlags, forceIsolate };
+    return {
+      mode: 'package',
+      label: `package(${pkg})`,
+      files,
+      vitestArgs: files,
+      passthrough: extraFlags,
+      forceIsolate,
+    };
   }
 
   if (mode === 'unit' || mode === 'integration' || mode === 'all') {
     const { unitFiles, integrationFiles, allFiles } = assertSuitePartitionInvariant(root);
     const extraFlags = [...positional.slice(1), ...passthrough];
     if (mode === 'unit') {
-      return { label: 'unit', files: unitFiles, passthrough: extraFlags, forceIsolate };
+      return { mode: 'unit', label: 'unit', files: unitFiles, vitestArgs: unitFiles, passthrough: extraFlags, forceIsolate };
     }
     if (mode === 'integration') {
-      return { label: 'integration', files: integrationFiles, passthrough: extraFlags, forceIsolate };
+      return {
+        mode: 'integration',
+        label: 'integration',
+        files: integrationFiles,
+        vitestArgs: integrationFiles,
+        passthrough: extraFlags,
+        forceIsolate,
+      };
     }
-    return { label: 'all(unit+integration)', files: allFiles, passthrough: extraFlags, forceIsolate };
+    // Avoid passing 600+ explicit file paths on the command line (Windows CreateProcess 32 KiB limit);
+    // `packages` matches every workspace test file while excluding `.helmx/test-scratch/**`.
+    return {
+      mode: 'all',
+      label: 'all(unit+integration)',
+      files: allFiles,
+      vitestArgs: ['packages'],
+      passthrough: extraFlags,
+      forceIsolate,
+    };
   }
 
   throw new Error(
@@ -172,7 +202,7 @@ if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
   const isoTag = selection.forceIsolate ? ' [force-process-isolation]' : '';
   log(`suite ${selection.label}: ${selection.files.length} file(s)${isoTag}`);
   const code = await runVitestSupervised({
-    argv: [...selection.passthrough, ...selection.files],
+    argv: [...selection.passthrough, ...selection.vitestArgs],
     forceIsolate: selection.forceIsolate,
     prefix: 'test-suites',
   });

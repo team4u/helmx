@@ -44,7 +44,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
   const gitTemplate = createGitTemplate()
   afterAll(() => gitTemplate.cleanup())
 
-  describe('shared worktree runtime', () => {
+  describe('shared worktree runtime', { sequential: true }, () => {
     let sharedRoot = ''
     let sharedEnv: SwarmTestEnv | undefined
 

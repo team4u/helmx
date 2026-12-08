@@ -273,7 +273,7 @@ test('conversations watch: settles while the SSE connection stays open (no res.e
         res.write(upsert(7, { status: 'done', unread: true, doing: undefined }))
         // A real Hub never ends the SSE stream after a settle frame: keep the connection open,
         // only closing it in teardown (registered later than the hub cleanup, so it runs first).
-        t.onTestFinished(() => res.end())
+        t.onTestFinished(() => { res.end() })
         return null
       },
     },

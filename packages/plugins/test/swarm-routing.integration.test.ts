@@ -66,7 +66,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
   const gitTemplate = createGitTemplate()
   afterAll(() => gitTemplate.cleanup())
 
-  describe('shared routing runtime', () => {
+  describe('shared routing runtime', { sequential: true }, () => {
     let sharedRoot = ''
     let sharedEnv: SwarmTestEnv | undefined
 

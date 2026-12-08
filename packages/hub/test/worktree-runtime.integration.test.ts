@@ -250,7 +250,7 @@ async function agentReports(
 // ---------------------------------------------------------------------------
 
 describe('worktree-runtime integration', { concurrent: true }, () => {
-describe('builtin:worktree disable matrix', () => {
+describe('builtin:worktree disable matrix', { sequential: true }, () => {
   it('停用 builtin:worktree：cleanup_worktree 工具即时消失、非隔离 subagent 正常、isolation:worktree 显式 unsupported_runtime 不静默降级', async () => {
     const dir = join(rootDir, 't-disable-matrix')
     const repo = gitTemplate.cloneTo(join(dir, 'repo'))
@@ -299,7 +299,7 @@ describe('builtin:worktree disable matrix', () => {
 // 1. real spawnAgent isolation:'worktree' all link (continuation fall back)
 // ---------------------------------------------------------------------------
 
-describe('shared-worktree-core', () => {
+describe('shared-worktree-core', { sequential: true }, () => {
 describe('builtin:worktree isolated derive (agent_spawn continuation)', () => {
   it('spawnAgent isolation:worktree: real isolated tree + managed id back pass + gate in tree inside via + action clean up by default keep branch', async () => {
     const { env, dir, repo } = await getSharedRuntime()
@@ -839,7 +839,7 @@ describe('same sub-conversation concurrency resume mutual exclusion', () => {
 // 7. createHelmx real background combine:subagent(background:true, isolation:worktree, gate)
 // ---------------------------------------------------------------------------
 
-describe('createHelmx background subagent all chain (background + worktree + gate + parent turn first end)', () => {
+describe('createHelmx background subagent all chain (background + worktree + gate + parent turn first end)', { sequential: true }, () => {
   it('background run phase:run running, sub-conversation in gate, clean up reject; release gate after settle and to parent conversation idempotent gather report runId/worktree', async () => {
     const { env, repo } = await getBgRuntime()
     const parentId = await createSharedParent(env, repo, 't9')

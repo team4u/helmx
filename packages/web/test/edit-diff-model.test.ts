@@ -174,7 +174,7 @@ test('buildPendingEditDiff：行数超上限截断且统计覆盖全部变更行
   // 「编辑距离在预算内」的输入误判为 skipped（产品防卡死属预期，但不是本用例验证的对象）。
   // 冻结 Date 后结果只由 maxEditLength 决定，断言保持确定性。
   vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-06-01T12:00:00.000Z') })
-  t.onTestFinished(() => vi.useRealTimers())
+  t.onTestFinished(() => { vi.useRealTimers() })
   const half = PENDING_DIFF_MAX_ROWS / 2 + 50 // remove+add 行数和 > 上限，编辑距离仍在预算内
   const oldText = Array.from({ length: half }, (_, i) => `old-${i}`).join('\n')
   const newText = Array.from({ length: half }, (_, i) => `new-${i}`).join('\n')
