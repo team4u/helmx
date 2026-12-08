@@ -6209,3 +6209,30 @@ describe('builtin:terminal review regression hardening', () => {
     }
   })
 })
+
+describe('SP-6a terminal backend refactor invariants', () => {
+  it('re-exports TerminalActor, TerminalManager, and hydration helpers cleanly from actor.ts', async () => {
+    const actorMod = await import('../src/terminal/actor.js')
+    const sessionMod = await import('../src/terminal/actor-session.js')
+    const managerMod = await import('../src/terminal/actor-manager.js')
+    assert.equal(actorMod.TerminalActor, sessionMod.TerminalActor)
+    assert.equal(actorMod.TerminalManager, managerMod.TerminalManager)
+    assert.equal(typeof actorMod.buildHydrationSnapshotPayload, 'function')
+    assert.equal(typeof actorMod.parseAgyModelsOutput, 'function')
+  })
+
+  it('preserves workingPatterns, blockedPatterns, and OSC 9;4 progress precedence in classifyAgentScreen', () => {
+    const blocked = classifyAgentScreen('claude', {
+      screenLines: ['Running tests...', 'Allow this tool? (y/n)'],
+      extraBlockedPatterns: ['Allow this tool?'],
+      extraWorkingPatterns: ['Running tests'],
+    })
+    assert.equal(blocked.kind, 'needs_attention')
+
+    const working = classifyAgentScreen('codex', {
+      screenLines: ['Compiling workspace', 'CustomSpinnerBusy'],
+      extraWorkingPatterns: ['CustomSpinnerBusy'],
+    })
+    assert.equal(working.kind, 'working')
+  })
+})

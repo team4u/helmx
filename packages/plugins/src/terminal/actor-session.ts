@@ -1,0 +1,1600 @@
+/**
+ * Single-session `TerminalActor`: owns the single `tmux -C` control pipe,
+ * per-client WS hydration & 512 KiB backpressure fan-out, debounced resize,
+ * live `capture-pane` reads, serialized input sending, and event-driven
+ * screen/process-tree inspection.
+ */
+import { randomUUID } from 'node:crypto'
+import { HelmxError } from '@helmx/protocol'
+import { errorMessageOf } from '../shared-helpers.js'
+import {
+  BG_PROCESS_PROBE_TIMEOUT_MS,
+  BG_PROCESS_WATCH_INTERVAL_MS,
+  DEFAULT_BRACKETED_ENTER_DELAY_MS,
+  DEFAULT_READ_CONTEXT_LINES,
+  DEFAULT_READ_LINES,
+  DEFAULT_TERMINAL_COLS,
+  DEFAULT_TERMINAL_ROWS,
+  MAX_CLIENT_BUFFERED_BYTES,
+  MAX_HYDRATION_QUEUE_BYTES,
+  MAX_HYDRATION_SNAPSHOT_BYTES,
+  MAX_LINE_SCAN_CHARS,
+  MAX_READ_CONTEXT_LINES,
+  MAX_READ_GREP_LENGTH,
+  MAX_READ_LINES,
+  MAX_READ_OFFSET,
+  MAX_SEND_KEYS,
+  MAX_SEND_STEP_TEXT_BYTES,
+  MAX_SEND_TEXT_BYTES,
+  RESIZE_DEBOUNCE_MS,
+  SCREEN_INSPECT_SETTLE_MS,
+  SCREEN_INSPECT_THROTTLE_MS,
+  SEND_FAST_RECHECK_MS,
+  isAllowedNamedKey,
+  type NodeTmuxCapabilities,
+  type TerminalBracketedPasteMode,
+  type TerminalClientControlMessage,
+  type TerminalDetailedRuntime,
+  type TerminalLaunchConfig,
+  type TerminalPreset,
+  type TerminalReadResult,
+  type TerminalSendStep,
+  type TerminalServerControlMessage,
+  type TerminalSession,
+  type TerminalStatusStrategy,
+} from './contracts.js'
+import { TerminalRingBuffer, stripAnsiAndControl } from './ring-buffer.js'
+import {
+  TerminalStateMachine,
+  detectAgentKindFromProcessArgs,
+  findEphemeralDescendantPids,
+  isInteractiveShellCommand,
+  parseDescendantProcessPids,
+  type StateMachineTimers,
+  type TerminalPresetPolicy,
+} from './state-machine.js'
+import {
+  buildAttachControlArgs,
+  buildControlCapturePaneCommand,
+  buildControlClearHistoryCommand,
+  buildControlContinuePaneCommand,
+  buildControlHydrationQueryCommand,
+  buildControlResizeCommand,
+  buildControlSendLiteralCommands,
+  buildControlSendNamedKeyCommand,
+  buildControlSubscriptionCommand,
+  clampCols,
+  clampRows,
+  parseHydrationQueryOutput,
+  parseSubscriptionMetadata,
+  wrapBracketedPaste,
+} from './tmux-commands.js'
+import { TmuxControlParser, type TmuxCommandResult } from './tmux-protocol.js'
+import {
+  abortableSleep,
+  boundLinesToByteBudget,
+  buildHydrationSnapshotPayload,
+  isPureMouseWheelInput,
+  linkAbortSignals,
+  utf8Decoder,
+  utf8Encoder,
+  type TerminalChannelClient,
+  type TerminalPipeHandle,
+  type TerminalPipeProvider,
+} from './actor.js'
+
+const RECONNECT_BACKOFF_MS = [1_000, 2_000, 5_000, 15_000] as const
+const SUBSCRIPTION_NAME = 'helmx_meta'
+const REHYDRATE_DEBOUNCE_MS = 120
+const MAX_PENDING_TERMINAL_INPUTS = 128
+
+type ActorTimerSlot =
+  | 'resize'
+  | 'reconnect'
+  | 'inspectThrottle'
+  | 'inspectSettle'
+  | 'pendingIdle'
+  | 'sendRecheck'
+  | 'bgWatch'
+
+interface ClientAttachment {
+  readonly clientId: string
+  readonly conn: TerminalChannelClient
+  phase: 'hydrating' | 'live' | 'desynced'
+  focused: boolean
+  cols?: number
+  rows?: number
+  hydrationQueue: Array<{ seq: number; bytes: Uint8Array }>
+  hydrationQueueBytes: number
+  rehydrateTimer: ReturnType<typeof setTimeout> | undefined
+  closed: boolean
+}
+
+export interface TerminalActorOptions {
+  session: TerminalSession
+  preset: TerminalPreset | undefined
+  /** Session-level launch override (private); takes precedence over the preset command for agent classification. */
+  launch?: TerminalLaunchConfig
+  capabilities: NodeTmuxCapabilities
+  provider: TerminalPipeProvider
+  debounceMs?: number
+  pendingIdleMs?: number
+  sendGraceMs?: number
+  silenceMs?: number
+  resizeDebounceMs?: number
+  bgProcessWatchIntervalMs?: number
+  timers?: Partial<StateMachineTimers>
+  resolveForegroundPresetPolicy?: (command: string) => TerminalPresetPolicy | null
+  onStateChange: (actor: TerminalActor, discreteChanged: boolean) => void
+  onClientCountChange: (actor: TerminalActor) => void
+}
+
+function assertBoundedInt(value: number, min: number, max: number, label: string): number {
+  if (!Number.isFinite(value) || !Number.isInteger(value) || value < min || value > max) {
+    throw new HelmxError(
+      'validation_error',
+      `${label} must be an integer between ${min} and ${max}`,
+      400,
+      { [label.split(' ').pop() ?? 'value']: value },
+    )
+  }
+  return value
+}
+
+export class TerminalActor {
+  #session: TerminalSession
+  #capabilities: NodeTmuxCapabilities
+  readonly #provider: TerminalPipeProvider
+  readonly #ringBuffer = new TerminalRingBuffer()
+  readonly #stateMachine: TerminalStateMachine
+  #statusStrategy: TerminalStatusStrategy
+  readonly #resizeDebounceMs: number
+  readonly #now: () => number
+  readonly #resolveForegroundPresetPolicy?: (command: string) => TerminalPresetPolicy | null
+  readonly #onStateChange: (actor: TerminalActor, discreteChanged: boolean) => void
+  readonly #onClientCountChange: (actor: TerminalActor) => void
+
+  readonly #clients = new Map<string, ClientAttachment>()
+  readonly #disposeController = new AbortController()
+  readonly #timers = new Map<ActorTimerSlot, ReturnType<typeof setTimeout>>()
+  #pipe: TerminalPipeHandle | undefined
+  #parser: TmuxControlParser | undefined
+  #paneId: string | undefined
+  #panePid: number | undefined
+  #alternateOn = false
+  #seq = 0
+  #cols = DEFAULT_TERMINAL_COLS
+  #rows = DEFAULT_TERMINAL_ROWS
+  #lastHumanInteractionAt = 0
+  #disposed = false
+  #attachingPromise: Promise<void> | undefined
+  #inputTail: Promise<void> = Promise.resolve()
+  #pendingInputs = 0
+
+  #pendingResize: { cols: number; rows: number } | undefined
+  #reconnectAttempt = 0
+  #stateListeners = new Set<() => void>()
+  #outputListeners = new Set<(lines: readonly string[]) => void>()
+
+  #outputDirtyForInspect = false
+  #lastScreenInspectAt = 0
+  #screenInspectInFlight = false
+  readonly #pendingIdleRecheckMs: number
+  readonly #bgWatchIntervalMs: number
+  #runtimeProbeSeq = 0
+  #lastProbedForeground: string | undefined
+  #baselineDescendantPids: Set<number> | undefined
+  #lastObservedDescendantPids: Set<number> | undefined
+  #baselineDirty = false
+  #baselineCaptureSeq = 0
+  #bgCheckInFlight = false
+  #bgCheckSeq = 0
+  #pendingShellBgCheck = false
+
+  constructor(options: TerminalActorOptions) {
+    this.#session = { ...options.session }
+    this.#capabilities = options.capabilities
+    this.#provider = options.provider
+    this.#statusStrategy = options.preset?.statusStrategy ?? 'shell'
+    this.#resizeDebounceMs = options.resizeDebounceMs ?? RESIZE_DEBOUNCE_MS
+    this.#pendingIdleRecheckMs =
+      options.pendingIdleMs !== undefined && options.pendingIdleMs > 0 && options.pendingIdleMs < 250
+        ? Math.max(15, Math.floor(options.pendingIdleMs / 2))
+        : 250
+    this.#bgWatchIntervalMs = options.bgProcessWatchIntervalMs ?? BG_PROCESS_WATCH_INTERVAL_MS
+    this.#now = options.timers?.now ?? (() => Date.now())
+    this.#resolveForegroundPresetPolicy = options.resolveForegroundPresetPolicy
+    this.#onStateChange = options.onStateChange
+    this.#onClientCountChange = options.onClientCountChange
+
+    this.#stateMachine = new TerminalStateMachine({
+      presetId: options.session.presetId,
+      presetCommand: options.launch?.command ?? options.preset?.command,
+      statusStrategy: options.preset?.statusStrategy ?? 'shell',
+      blockedPatterns: options.preset?.blockedPatterns,
+      workingPatterns: options.preset?.workingPatterns,
+      debounceMs: options.debounceMs,
+      pendingIdleMs: options.pendingIdleMs,
+      sendGraceMs: options.sendGraceMs,
+      silenceMs: options.silenceMs,
+      timers: options.timers,
+      getTailLines: (count) => this.#ringBuffer.getTailLines(count),
+      onChange: (snapshot, discreteChanged) => {
+        if (snapshot.agentSignal.kind === 'working') {
+          this.#baselineCaptureSeq += 1
+        } else if (
+          snapshot.processState === 'running' &&
+          snapshot.agentSignal.kind === 'idle_hint' &&
+          !this.#stateMachine.isBackgroundWorkActive() &&
+          !this.#stateMachine.isInSendGrace() &&
+          !this.#pendingShellBgCheck &&
+          (discreteChanged || this.#baselineDirty || this.#baselineDescendantPids === undefined)
+        ) {
+          this.#baselineDirty = false
+          void this.#refreshProcessBaseline()
+        }
+        this.#broadcastRuntime()
+        this.#notifyWaiters()
+        this.#onStateChange(this, discreteChanged)
+      },
+      onPendingIdleChange: (active) => {
+        if (active) {
+          this.#schedulePendingIdleRecheck()
+          void this.#runBgProcessCheck('pending_idle')
+        } else {
+          this.#clearTimer('pendingIdle')
+        }
+      },
+    })
+  }
+
+  get id(): string { return this.#session.id }
+  get session(): TerminalSession { return this.#session }
+  get isPipeAttached(): boolean { return this.#pipe !== undefined }
+  get attachedClients(): number { return this.#clients.size }
+  get currentSeq(): number { return this.#seq }
+  get lastHumanInteractionAt(): number { return this.#lastHumanInteractionAt }
+  get alternateOn(): boolean { return this.#alternateOn }
+
+  updateSession(next: TerminalSession): void {
+    this.#session = { ...next }
+  }
+
+  updateCapabilities(caps: NodeTmuxCapabilities): void {
+    this.#capabilities = caps
+  }
+
+  isInSendGrace(): boolean {
+    return this.#stateMachine.isInSendGrace()
+  }
+
+  /** True when the active session is a known CLI agent (`agy`/`claude`/`codex`) or non-shell agent strategy. */
+  isKnownTuiOrAgentSession(): boolean {
+    return this.#stateMachine.isHeuristicAgentActive() || this.#stateMachine.effectiveStatusStrategy !== 'shell'
+  }
+
+  /** Hot-update the base preset policy for this running terminal (triggered by `preset_save` / `preset_delete`). */
+  updatePresetPolicy(policy: TerminalPresetPolicy): void {
+    this.#statusStrategy = policy.statusStrategy ?? 'shell'
+    const baseChanged = this.#stateMachine.updatePresetPolicy(policy)
+    const runtimeChanged = this.#syncRuntimePresetPolicy(this.#stateMachine.snapshot.foregroundCommand)
+    if ((baseChanged || runtimeChanged) && this.#shouldInspectScreen()) {
+      void this.#inspectScreen().catch(() => undefined)
+    }
+  }
+
+  /** Re-evaluate any runtime foreground preset policy after global preset changes. */
+  refreshRuntimePresetPolicy(): void {
+    if (this.#syncRuntimePresetPolicy(this.#stateMachine.snapshot.foregroundCommand) && this.#shouldInspectScreen()) {
+      void this.#inspectScreen().catch(() => undefined)
+    }
+  }
+
+  #syncRuntimePresetPolicy(foregroundCommand: string | undefined): boolean {
+    if (this.#resolveForegroundPresetPolicy === undefined) return false
+    const trimmed = foregroundCommand?.trim() ?? ''
+    if (trimmed.length === 0 || isInteractiveShellCommand(trimmed) || this.#statusStrategy !== 'shell') {
+      return this.#stateMachine.setRuntimePresetPolicy(null)
+    }
+    return this.#stateMachine.setRuntimePresetPolicy(this.#resolveForegroundPresetPolicy(trimmed))
+  }
+
+  getDetailedRuntime(): TerminalDetailedRuntime {
+    const snap = this.#stateMachine.snapshot
+    return {
+      id: this.#session.id,
+      processState: snap.processState,
+      agentSignal: snap.agentSignal,
+      unreadAttention: snap.unreadAttention,
+      attachedClients: this.#clients.size,
+      ...(snap.foregroundCommand !== undefined ? { foregroundCommand: snap.foregroundCommand } : {}),
+      ...(snap.paneTitle !== undefined ? { paneTitle: snap.paneTitle } : {}),
+      cols: this.#cols,
+      rows: this.#rows,
+      ...(snap.exitCode !== undefined ? { exitCode: snap.exitCode } : {}),
+      ...(snap.lastActivityAt !== undefined ? { lastActivityAt: snap.lastActivityAt } : {}),
+      ...(snap.errorMessage !== undefined ? { errorMessage: snap.errorMessage } : {}),
+    }
+  }
+
+  getRingBufferText(lines: number): { content: string; lines: number; truncated: boolean } {
+    return this.#ringBuffer.getText(lines)
+  }
+
+  getRingBufferLines(limit?: number): string[] {
+    return this.#ringBuffer.getLines(limit)
+  }
+
+  subscribeState(listener: () => void): () => void {
+    this.#stateListeners.add(listener)
+    return () => { this.#stateListeners.delete(listener) }
+  }
+
+  subscribeOutput(listener: (lines: readonly string[]) => void): () => void {
+    this.#outputListeners.add(listener)
+    return () => { this.#outputListeners.delete(listener) }
+  }
+
+  async captureVisibleScreenLines(): Promise<string[]> {
+    if (this.#disposed || this.#pipe === undefined) return []
+    const res = await this.#sendControlCommand(
+      buildControlCapturePaneCommand(this.#paneTarget(), { ansi: false }),
+    )
+    return res.lines
+  }
+
+  markProcessState(
+    state: 'starting' | 'running' | 'exited' | 'offline' | 'error',
+    meta?: { exitCode?: number | null; errorMessage?: string },
+  ): void {
+    this.#stateMachine.setProcessState(state, meta)
+    if (state === 'offline') {
+      this.#broadcastControl({ type: 'status', phase: 'reconnecting', reason: 'node_restarting' })
+    }
+  }
+
+  /** Attach the single `tmux -C` control pipe for this terminal. */
+  async attach(): Promise<void> {
+    if (this.#disposed || this.#pipe !== undefined) return
+    if (this.#attachingPromise !== undefined) return this.#attachingPromise
+    const run = this.#doAttach().finally(() => {
+      if (this.#attachingPromise === run) this.#attachingPromise = undefined
+    })
+    this.#attachingPromise = run
+    return run
+  }
+
+  async #doAttach(): Promise<void> {
+    this.#clearTimer('reconnect')
+    const node = this.#provider.getNodeInfo(this.#session.nodeId)
+    if (!node?.online) {
+      this.#stateMachine.setProcessState('offline')
+      return
+    }
+
+    const args = buildAttachControlArgs(this.#session.ownerId, this.#session.tmuxSessionName, {
+      pauseAfterSec: this.#capabilities.supportsPauseAfter ? 5 : undefined,
+    })
+    const pipe = await this.#provider.openPipeProcess(this.#session.nodeId, {
+      command: 'tmux',
+      args,
+      cwd: this.#session.cwd,
+      detachable: true,
+    })
+
+    if (this.#disposed) {
+      pipe.exited.catch(() => undefined)
+      pipe.close()
+      return
+    }
+
+    const parser = new TmuxControlParser({
+      onOutput: (event) => {
+        if (this.#paneId === undefined) this.#paneId = event.paneId
+        this.#handleTmuxOutput(event.data)
+      },
+      onSubscriptionChanged: (event) => {
+        if (event.name !== SUBSCRIPTION_NAME) return
+        const parsed = parseSubscriptionMetadata(event.value)
+        if (parsed === undefined) return
+        const prevFg = this.#stateMachine.snapshot.foregroundCommand
+        if (parsed.foregroundCommand !== prevFg) {
+          this.#syncRuntimePresetPolicy(parsed.foregroundCommand)
+        }
+        this.#stateMachine.onTmuxMetadata(parsed)
+        if (parsed.foregroundCommand !== prevFg) {
+          this.#handleForegroundTransition(parsed.foregroundCommand)
+        }
+      },
+      onPause: (paneId) => {
+        void this.#sendControlCommand(buildControlContinuePaneCommand(paneId)).catch(() => undefined)
+      },
+      onExit: () => undefined,
+    })
+
+    this.#pipe = pipe
+    this.#parser = parser
+    this.#reconnectAttempt = 0
+
+    pipe.stdout.on('data', (chunk: Buffer | Uint8Array) => {
+      parser.feed(chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk))
+    })
+    void pipe.exited.then(
+      () => this.#handlePipeDisconnected(pipe, false),
+      (err: unknown) =>
+        this.#handlePipeDisconnected(pipe, err instanceof HelmxError && err.code === 'node_pipe_closed'),
+    )
+
+    try {
+      await this.refreshMetadata()
+      if (this.#capabilities.supportsSubscription && this.#paneId !== undefined) {
+        await this.#sendControlCommand(
+          buildControlSubscriptionCommand(SUBSCRIPTION_NAME, this.#paneId),
+        ).catch(() => undefined)
+      }
+      this.#rehydrateAllClients()
+    } catch {
+      // Pipe may have disconnected mid-bootstrap; exit handler manages reconnect.
+    }
+  }
+
+  #handlePipeDisconnected(pipe: TerminalPipeHandle, isTransportDrop: boolean): void {
+    if (this.#pipe !== pipe) return
+    this.#pipe = undefined
+    const parser = this.#parser
+    this.#parser = undefined
+    parser?.failPendingCommands(new HelmxError('node_pipe_closed', 'tmux control pipe disconnected', 503))
+
+    if (this.#disposed || this.#session.desiredState === 'closing') return
+
+    const node = this.#provider.getNodeInfo(this.#session.nodeId)
+    if (!node?.online || isTransportDrop) {
+      this.#stateMachine.setProcessState('offline')
+      this.#broadcastControl({ type: 'status', phase: 'reconnecting', reason: 'node_restarting' })
+      if (node?.online) this.#scheduleReconnect()
+      return
+    }
+    this.#scheduleReconnect()
+  }
+
+  #scheduleReconnect(): void {
+    if (this.#disposed || this.#timers.has('reconnect') || this.#pipe !== undefined) return
+    const delay = RECONNECT_BACKOFF_MS[Math.min(this.#reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1)]!
+    this.#reconnectAttempt += 1
+    this.#setTimer('reconnect', delay, () => {
+      if (this.#disposed || this.#pipe !== undefined) return
+      if (!this.#provider.getNodeInfo(this.#session.nodeId)?.online) return
+      void this.attach().catch(() => {
+        if (!this.#disposed && this.#pipe === undefined) this.#scheduleReconnect()
+      })
+    })
+  }
+
+  /** Detach ONLY the Hub `tmux -C` control pipe (never kills the node tmux session or server). */
+  detach(): void {
+    this.#clearTimer('reconnect')
+    this.#clearTimer('resize')
+    this.#clearInspectTimers()
+    this.#runtimeProbeSeq += 1
+    const pipe = this.#pipe
+    const parser = this.#parser
+    this.#pipe = undefined
+    this.#parser = undefined
+    parser?.failPendingCommands(new HelmxError('terminal_detached', 'Terminal actor detached', 409))
+    if (pipe !== undefined) {
+      try {
+        pipe.close()
+      } catch {
+        // Best effort close on detach.
+      }
+    }
+  }
+
+  /** Permanently dispose actor resources and close attached browser WS connections. */
+  dispose(wsCloseCode = 4009, wsCloseReason = 'plugin_stopped'): void {
+    this.#disposed = true
+    if (!this.#disposeController.signal.aborted) this.#disposeController.abort()
+    this.detach()
+    this.#stateMachine.dispose()
+    for (const client of this.#clients.values()) {
+      this.#cleanupClient(client, wsCloseCode, wsCloseReason)
+    }
+    this.#clients.clear()
+    this.#notifyWaiters()
+    this.#stateListeners.clear()
+    this.#outputListeners.clear()
+  }
+
+  /** Attach an interactive browser WS client and start best-effort hydration. */
+  attachClient(
+    conn: TerminalChannelClient,
+    initialSize?: { cols: number; rows: number },
+  ): string {
+    const clientId = randomUUID()
+    const hasInitialSize =
+      initialSize !== undefined &&
+      Number.isFinite(initialSize.cols) &&
+      Number.isFinite(initialSize.rows) &&
+      initialSize.cols > 0 &&
+      initialSize.rows > 0
+    const attachment: ClientAttachment = {
+      clientId,
+      conn,
+      phase: 'hydrating',
+      focused: false,
+      ...(hasInitialSize ? { cols: clampCols(initialSize.cols), rows: clampRows(initialSize.rows) } : {}),
+      hydrationQueue: [],
+      hydrationQueueBytes: 0,
+      rehydrateTimer: undefined,
+      closed: false,
+    }
+    this.#clients.set(clientId, attachment)
+    this.#onClientCountChange(this)
+
+    conn.onMessage((data) => this.#handleClientMessage(attachment, data))
+    conn.onClose(() => {
+      if (attachment.closed) return
+      attachment.closed = true
+      this.#clearClientRehydrateTimer(attachment)
+      this.#clients.delete(clientId)
+      this.#syncFocusedCount()
+      this.#onClientCountChange(this)
+    })
+
+    if (this.#pipe !== undefined) {
+      this.#beginClientHydration(attachment)
+    } else {
+      const node = this.#provider.getNodeInfo(this.#session.nodeId)
+      this.#sendJsonToClient(attachment, {
+        type: 'status',
+        phase: 'reconnecting',
+        reason: node?.online ? 'attaching' : 'node_restarting',
+      })
+      this.#sendJsonToClient(attachment, { type: 'runtime', detail: this.getDetailedRuntime() })
+      if (node?.online) void this.attach().catch(() => undefined)
+    }
+    return clientId
+  }
+
+  /** Close all attached WS clients (e.g. on terminal close or plugin stop). */
+  closeAllClients(code: number, reason: string): void {
+    for (const client of [...this.#clients.values()]) {
+      this.#cleanupClient(client, code, reason)
+    }
+    this.#clients.clear()
+    this.#syncFocusedCount()
+    this.#onClientCountChange(this)
+  }
+
+  #cleanupClient(client: ClientAttachment, code: number, reason: string): void {
+    if (client.closed) return
+    client.closed = true
+    this.#clearClientRehydrateTimer(client)
+    client.hydrationQueue = []
+    client.hydrationQueueBytes = 0
+    try {
+      client.conn.close(code, reason)
+    } catch {
+      // Ignore already-closed client connections.
+    }
+  }
+
+  #clearClientRehydrateTimer(client: ClientAttachment): void {
+    if (client.rehydrateTimer !== undefined) {
+      clearTimeout(client.rehydrateTimer)
+      client.rehydrateTimer = undefined
+    }
+  }
+
+  /** Perform an on-demand `display-message` query over the control pipe for authoritative pane state. */
+  async refreshMetadata(): Promise<void> {
+    if (this.#pipe === undefined) return
+    const res = await this.#sendControlCommand(buildControlHydrationQueryCommand(this.#paneTarget()))
+    const meta = parseHydrationQueryOutput(res.lines[0] ?? '')
+    if (meta === undefined) return
+    if (meta.paneId.length > 0) this.#paneId = meta.paneId
+    if (meta.panePid !== undefined) this.#setPanePid(meta.panePid)
+    this.#alternateOn = meta.alternateOn
+    this.#cols = meta.cols
+    this.#rows = meta.rows
+    const prevFg = this.#stateMachine.snapshot.foregroundCommand
+    if (meta.foregroundCommand !== prevFg) {
+      this.#syncRuntimePresetPolicy(meta.foregroundCommand)
+    }
+    this.#stateMachine.onTmuxMetadata({
+      foregroundCommand: meta.foregroundCommand,
+      paneTitle: meta.paneTitle,
+      paneDead: meta.paneDead,
+      exitCode: meta.exitCode,
+      hookStateRaw: meta.hookStateRaw,
+    })
+    if (!meta.paneDead) {
+      if (meta.foregroundCommand !== prevFg) {
+        this.#handleForegroundTransition(meta.foregroundCommand)
+      }
+      if (this.#stateMachine.isHeuristicAgentActive()) {
+        await this.#inspectScreen().catch(() => undefined)
+      } else if (this.#pendingShellBgCheck) {
+        this.#pendingShellBgCheck = false
+        if (isInteractiveShellCommand(meta.foregroundCommand)) {
+          void this.#runBgProcessCheck('shell')
+        }
+      }
+    }
+    this.#stateMachine.flushPendingTransition()
+  }
+
+  /**
+   * Authoritative `read`: queries full live `tmux capture-pane -p [-e] -S - -E -`
+   * with deterministic pagination, linear `O(N)` substring `grep` (zero RegExp),
+   * and honest `cached_tail` fallback for offline plain tail reads.
+   */
+  async readOutput(options?: {
+    lines?: number
+    ansi?: boolean
+    offset?: number
+    grep?: string
+    caseSensitive?: boolean
+    contextLines?: number
+  }): Promise<TerminalReadResult> {
+    const requestedLines = Math.max(1, Math.min(MAX_READ_LINES, Math.floor(options?.lines ?? DEFAULT_READ_LINES)))
+    const offset = assertBoundedInt(options?.offset ?? 0, 0, MAX_READ_OFFSET, 'read offset')
+    let grep: string | undefined
+    if (options?.grep !== undefined) {
+      if (typeof options.grep !== 'string' || options.grep.length < 1 || options.grep.length > MAX_READ_GREP_LENGTH) {
+        throw new HelmxError(
+          'validation_error',
+          `read grep must be a string between 1 and ${MAX_READ_GREP_LENGTH} characters`,
+          400,
+        )
+      }
+      grep = options.grep
+    }
+    const contextLines = assertBoundedInt(
+      options?.contextLines ?? DEFAULT_READ_CONTEXT_LINES,
+      0,
+      MAX_READ_CONTEXT_LINES,
+      'read contextLines',
+    )
+    const caseSensitive = options?.caseSensitive === true
+    const ansi = options?.ansi === true
+    const hasHistoryQuery = offset > 0 || grep !== undefined
+
+    const runtime = this.getDetailedRuntime()
+    const node = this.#provider.getNodeInfo(this.#session.nodeId)
+
+    const paginateLive = (lines: readonly string[], matchCount?: number): TerminalReadResult => {
+      const totalLines = lines.length
+      const end = Math.max(0, totalLines - offset)
+      const start = Math.max(0, end - requestedLines)
+      const slice = lines.slice(start, end)
+      return {
+        id: this.#session.id,
+        content: slice.join('\n'),
+        lines: slice.length,
+        truncated: start > 0 || offset > 0,
+        source: 'live_tmux',
+        processState: this.getDetailedRuntime().processState,
+        generation: this.#session.generation,
+        offset,
+        totalLines,
+        hasMore: start > 0,
+        alternateScreen: this.#alternateOn,
+        ...(matchCount !== undefined ? { matchCount } : {}),
+      }
+    }
+
+    if (node?.online && this.#pipe !== undefined) {
+      const target = this.#paneTarget()
+      try {
+        const metaRes = await this.#sendControlCommand(buildControlHydrationQueryCommand(target))
+        const meta = parseHydrationQueryOutput(metaRes.lines[0] ?? '')
+        if (meta !== undefined) {
+          if (meta.paneId.length > 0) this.#paneId = meta.paneId
+          if (meta.panePid !== undefined) this.#setPanePid(meta.panePid)
+          this.#alternateOn = meta.alternateOn
+          this.#cols = meta.cols
+          this.#rows = meta.rows
+        }
+
+        const res = await this.#sendControlCommand(
+          buildControlCapturePaneCommand(target, { ansi, startLine: '-', endLine: '-' }),
+        )
+        const allLines = [...res.lines]
+        while (allLines.length > 0 && allLines[allLines.length - 1] === '') allLines.pop()
+
+        if (grep === undefined) return paginateLive(allLines)
+
+        const needle = caseSensitive ? grep : grep.toLowerCase()
+        const matchedIndices: number[] = []
+        for (let i = 0; i < allLines.length; i += 1) {
+          const rawLine = allLines[i]!
+          const scanSource = ansi ? stripAnsiAndControl(rawLine, false) : rawLine
+          const bounded = scanSource.length > MAX_LINE_SCAN_CHARS ? scanSource.slice(0, MAX_LINE_SCAN_CHARS) : scanSource
+          if ((caseSensitive ? bounded : bounded.toLowerCase()).includes(needle)) {
+            matchedIndices.push(i)
+          }
+        }
+
+        const intervals: Array<[number, number]> = []
+        for (const idx of matchedIndices) {
+          const lo = Math.max(0, idx - contextLines)
+          const hi = Math.min(allLines.length - 1, idx + contextLines)
+          const prev = intervals[intervals.length - 1]
+          if (prev !== undefined && lo <= prev[1] + 1) prev[1] = Math.max(prev[1], hi)
+          else intervals.push([lo, hi])
+        }
+
+        const excerptLines: string[] = []
+        for (let h = 0; h < intervals.length; h += 1) {
+          if (h > 0) excerptLines.push('---')
+          const [lo, hi] = intervals[h]!
+          for (let idx = lo; idx <= hi; idx += 1) excerptLines.push(`L${idx + 1}: ${allLines[idx]!}`)
+        }
+        return paginateLive(excerptLines, matchedIndices.length)
+      } catch {
+        if (hasHistoryQuery) {
+          throw new HelmxError(
+            'node_offline',
+            `Terminal '${this.#session.id}' lost live tmux connection; history pagination and grep require an online attached terminal`,
+            409,
+            { id: this.#session.id, nodeId: this.#session.nodeId },
+          )
+        }
+      }
+    }
+
+    if (hasHistoryQuery) {
+      throw new HelmxError(
+        'node_offline',
+        `Terminal '${this.#session.id}' is offline or detached; history pagination (offset=${offset}) and grep require live tmux`,
+        409,
+        { id: this.#session.id, nodeId: this.#session.nodeId },
+      )
+    }
+
+    const cached = this.#ringBuffer.getText(requestedLines)
+    return {
+      id: this.#session.id,
+      content: cached.content,
+      lines: cached.lines,
+      truncated: cached.truncated,
+      source: 'cached_tail',
+      processState: runtime.processState,
+      generation: this.#session.generation,
+      offset: 0,
+      totalLines: this.#ringBuffer.lineCount,
+      hasMore: cached.truncated,
+      alternateScreen: false,
+    }
+  }
+
+  /** Send literal UTF-8 text, allowlisted named keys, and/or controlled multi-step sequences. */
+  async sendInput(input: {
+    text?: string | Uint8Array
+    enter?: boolean
+    keys?: readonly string[]
+    bracketedPaste?: TerminalBracketedPasteMode
+    enterDelayMs?: number
+    steps?: readonly TerminalSendStep[]
+    humanInteraction?: boolean
+    signal?: AbortSignal
+  }): Promise<void> {
+    if (this.#pendingInputs >= MAX_PENDING_TERMINAL_INPUTS) {
+      throw new HelmxError(
+        'terminal_input_queue_full',
+        `Terminal '${this.#session.id}' input queue is full`,
+        429,
+        { id: this.#session.id, maxPendingInputs: MAX_PENDING_TERMINAL_INPUTS },
+      )
+    }
+    this.#pendingInputs += 1
+    const run = this.#inputTail.then(() => this.#sendInputNow(input))
+    this.#inputTail = run.then(
+      () => undefined,
+      () => undefined,
+    ).finally(() => {
+      this.#pendingInputs -= 1
+    })
+    return run
+  }
+
+  async #sendInputNow(input: {
+    text?: string | Uint8Array
+    enter?: boolean
+    keys?: readonly string[]
+    bracketedPaste?: TerminalBracketedPasteMode
+    enterDelayMs?: number
+    steps?: readonly TerminalSendStep[]
+    humanInteraction?: boolean
+    signal?: AbortSignal
+  }): Promise<void> {
+    const linked = linkAbortSignals([input.signal, this.#disposeController.signal])
+    const assertNotAborted = (): void => {
+      if (linked.signal.aborted || this.#disposed) {
+        throw new HelmxError('aborted', 'Terminal send aborted', 499)
+      }
+    }
+    const sleepOrAbort = async (ms: number): Promise<void> => {
+      if (ms <= 0) return
+      const completed = await abortableSleep(ms, linked.signal)
+      if (!completed || this.#disposed) throw new HelmxError('aborted', 'Terminal send aborted', 499)
+    }
+
+    try {
+      assertNotAborted()
+      if (this.#pipe === undefined) {
+        if (!this.#provider.getNodeInfo(this.#session.nodeId)?.online) {
+          throw new HelmxError('node_offline', `Node '${this.#session.nodeId}' is offline`, 409, {
+            nodeId: this.#session.nodeId,
+          })
+        }
+        await this.attach()
+        if (this.#pipe === undefined) {
+          throw new HelmxError('terminal_not_attached', `Terminal '${this.#session.id}' is not attached to tmux`, 409)
+        }
+      }
+      assertNotAborted()
+
+      const target = this.#paneTarget()
+      const bpMode: TerminalBracketedPasteMode =
+        input.bracketedPaste ?? (input.humanInteraction === true ? false : 'auto')
+
+      const encodeLiteral = (
+        raw: string | Uint8Array,
+        maxBytes: number,
+      ): { commands: string[]; usedBracketedPaste: boolean } => {
+        const rawBytes = typeof raw === 'string' ? utf8Encoder.encode(raw) : raw
+        if (rawBytes.length > maxBytes) {
+          throw new HelmxError('validation_error', `Input text exceeds maximum limit of ${maxBytes} bytes`, 400)
+        }
+        const usedBracketedPaste =
+          typeof raw === 'string' &&
+          (bpMode === true || (bpMode === 'auto' && raw.includes('\n') && this.isKnownTuiOrAgentSession()))
+        const bytes = usedBracketedPaste ? utf8Encoder.encode(wrapBracketedPaste(raw)) : rawBytes
+        return {
+          commands: buildControlSendLiteralCommands(target, bytes, this.#capabilities.supportsSendKeysHexUtf8),
+          usedBracketedPaste,
+        }
+      }
+
+      const encodedText = input.text !== undefined ? encodeLiteral(input.text, MAX_SEND_TEXT_BYTES) : undefined
+      const textCommands = encodedText?.commands ?? []
+      const usedBracketedPaste = encodedText?.usedBracketedPaste ?? false
+      const keyCommands = (input.keys ?? []).map((k) => buildControlSendNamedKeyCommand(target, k))
+      const steps = input.steps ?? []
+      if (textCommands.length === 0 && input.enter !== true && keyCommands.length === 0 && steps.length === 0) {
+        return
+      }
+
+      const textHasEnter =
+        input.text !== undefined &&
+        (typeof input.text === 'string'
+          ? input.text.includes('\r') || input.text.includes('\n')
+          : input.text.includes(0x0d) || input.text.includes(0x0a))
+      const submitted =
+        input.enter === true ||
+        input.keys?.includes('Enter') === true ||
+        textHasEnter ||
+        steps.some((s) => s.key === 'Enter' || (s.text !== undefined && (s.text.includes('\r') || s.text.includes('\n'))))
+
+      if (!isPureMouseWheelInput(input)) {
+        if (input.humanInteraction) this.#lastHumanInteractionAt = this.#now()
+        if (submitted) {
+          this.#baselineCaptureSeq += 1
+          if (this.#stateMachine.isBackgroundWorkActive() && this.#lastObservedDescendantPids !== undefined) {
+            this.#baselineDescendantPids = new Set(this.#lastObservedDescendantPids)
+          }
+          if (this.#stateMachine.activeAgentKind === null) this.#pendingShellBgCheck = true
+        }
+        this.#stateMachine.onUserInput({ submitted })
+      }
+
+      for (const cmd of textCommands) {
+        assertNotAborted()
+        await this.#sendControlCommand(cmd)
+      }
+
+      if (input.enter === true) {
+        const isMultiLineText = typeof input.text === 'string' && input.text.includes('\n')
+        const effectiveEnterDelayMs =
+          input.enterDelayMs ?? (usedBracketedPaste || isMultiLineText ? DEFAULT_BRACKETED_ENTER_DELAY_MS : 0)
+        await sleepOrAbort(effectiveEnterDelayMs)
+        assertNotAborted()
+        await this.#sendControlCommand(buildControlSendNamedKeyCommand(target, 'Enter'))
+      }
+
+      for (const cmd of keyCommands) {
+        assertNotAborted()
+        await this.#sendControlCommand(cmd)
+      }
+
+      for (const step of steps) {
+        assertNotAborted()
+        if (step.text !== undefined && step.text.length > 0) {
+          for (const cmd of encodeLiteral(step.text, MAX_SEND_STEP_TEXT_BYTES).commands) {
+            assertNotAborted()
+            await this.#sendControlCommand(cmd)
+          }
+        }
+        if (step.key !== undefined) {
+          assertNotAborted()
+          await this.#sendControlCommand(buildControlSendNamedKeyCommand(target, step.key))
+        }
+        if (step.delayMs !== undefined && step.delayMs > 0) {
+          await sleepOrAbort(step.delayMs)
+        }
+      }
+
+      if (submitted) this.#scheduleSendFastRecheck()
+    } finally {
+      linked.cleanup()
+    }
+  }
+
+  /** Schedule an `80ms` debounced `refresh-client -C` resize (`window-size latest`). */
+  scheduleResize(cols: number, rows: number): void {
+    this.#pendingResize = { cols: clampCols(cols), rows: clampRows(rows) }
+    this.#setTimer('resize', this.#resizeDebounceMs, () => {
+      const pending = this.#pendingResize
+      this.#pendingResize = undefined
+      if (pending === undefined || this.#disposed || this.#pipe === undefined) return
+      this.#cols = pending.cols
+      this.#rows = pending.rows
+      void this.#sendControlCommand(buildControlResizeCommand(pending.cols, pending.rows)).catch(() => undefined)
+    })
+  }
+
+  /** Trigger a lossless redraw (`SIGWINCH`) and re-hydrate the requesting client(s). */
+  async triggerRedraw(client?: ClientAttachment): Promise<void> {
+    if (this.#pipe === undefined) return
+    const cols = this.#cols
+    const rows = this.#rows
+    if (cols > 11) {
+      await this.#sendControlCommand(buildControlResizeCommand(cols - 1, rows)).catch(() => undefined)
+    }
+    await this.#sendControlCommand(buildControlResizeCommand(cols, rows)).catch(() => undefined)
+    if (client !== undefined && !client.closed) this.#beginClientHydration(client)
+    else this.#rehydrateAllClients()
+  }
+
+  /** Authoritative server-side clear (safe in alternateScreen). */
+  async clearScreen(): Promise<{ clearedHistory: boolean; alternateScreen: boolean }> {
+    if (this.#pipe === undefined) {
+      throw new HelmxError(
+        'node_offline',
+        `Terminal '${this.#session.id}' control pipe is detached or node '${this.#session.nodeId}' is offline`,
+        409,
+        { id: this.#session.id, nodeId: this.#session.nodeId },
+      )
+    }
+    await this.refreshMetadata().catch(() => undefined)
+    if (this.#alternateOn) {
+      await this.triggerRedraw()
+      return { clearedHistory: false, alternateScreen: true }
+    }
+    const target = this.#paneTarget()
+    if (this.#stateMachine.snapshot.processState !== 'exited') {
+      await this.#sendControlCommand(buildControlSendNamedKeyCommand(target, 'C-l')).catch(() => undefined)
+    }
+    await this.#sendControlCommand(buildControlClearHistoryCommand(target))
+    this.#ringBuffer.clear()
+    this.#rehydrateAllClients()
+    return { clearedHistory: true, alternateScreen: false }
+  }
+
+  #handleTmuxOutput(data: Uint8Array): void {
+    if (data.length === 0) return
+    const seq = ++this.#seq
+
+    this.#ringBuffer.append(data)
+    this.#stateMachine.onOutputBytes(data)
+    if (this.#outputListeners.size > 0) {
+      const chunkLines = stripAnsiAndControl(utf8Decoder.decode(data), false).split(/\r?\n/)
+      this.#notifyOutputListeners([...chunkLines, ...this.#ringBuffer.getLines(40)])
+    }
+    this.#scheduleThrottledScreenInspect()
+
+    for (const client of this.#clients.values()) {
+      if (client.closed || client.phase === 'desynced') continue
+      if (client.phase === 'hydrating') {
+        if (client.hydrationQueueBytes + data.length > MAX_HYDRATION_QUEUE_BYTES) {
+          this.#markClientDesynced(client, 'hydration_queue_overflow')
+        } else {
+          client.hydrationQueue.push({ seq, bytes: data })
+          client.hydrationQueueBytes += data.length
+        }
+        continue
+      }
+      if (client.conn.bufferedAmount() > MAX_CLIENT_BUFFERED_BYTES) {
+        this.#markClientDesynced(client, 'client_backpressure')
+        continue
+      }
+      try {
+        client.conn.send(data)
+      } catch {
+        this.#markClientDesynced(client, 'send_failed')
+      }
+    }
+  }
+
+  #beginClientHydration(client: ClientAttachment): void {
+    if (client.closed || this.#pipe === undefined) return
+    this.#clearClientRehydrateTimer(client)
+    client.phase = 'hydrating'
+    client.hydrationQueue = []
+    client.hydrationQueueBytes = 0
+    this.#sendJsonToClient(client, { type: 'status', phase: 'hydrating' })
+
+    const target = this.#paneTarget()
+    void (async () => {
+      try {
+        // Resize tmux before capture-pane ONLY for focused (or sole) client.
+        if (
+          client.cols !== undefined &&
+          client.rows !== undefined &&
+          (client.focused || this.#focusedClientCount() === 0)
+        ) {
+          const targetCols = clampCols(client.cols)
+          const targetRows = clampRows(client.rows)
+          if (targetCols !== this.#cols || targetRows !== this.#rows) {
+            this.#clearTimer('resize')
+            this.#pendingResize = undefined
+            await this.#sendControlCommand(buildControlResizeCommand(targetCols, targetRows))
+            if (client.closed || client.phase !== 'hydrating') return
+            this.#cols = targetCols
+            this.#rows = targetRows
+          }
+        }
+
+        const metaRes = await this.#sendControlCommand(buildControlHydrationQueryCommand(target))
+        if (client.closed || client.phase !== 'hydrating') return
+        const meta = parseHydrationQueryOutput(metaRes.lines[0] ?? '')
+        if (meta?.paneId && meta.paneId.length > 0) this.#paneId = meta.paneId
+        if (meta?.panePid !== undefined) this.#setPanePid(meta.panePid)
+        const alternateOn = meta?.alternateOn ?? false
+        const cols = meta?.cols ?? this.#cols
+        const rows = meta?.rows ?? this.#rows
+        const cursorX = meta?.cursorX ?? 0
+        const cursorY = meta?.cursorY ?? 0
+        const cursorVisible = meta?.cursorVisible ?? true
+
+        this.#alternateOn = alternateOn
+        this.#cols = cols
+        this.#rows = rows
+        if (meta !== undefined) {
+          this.#stateMachine.onTmuxMetadata({
+            foregroundCommand: meta.foregroundCommand,
+            paneTitle: meta.paneTitle,
+            paneDead: meta.paneDead,
+            exitCode: meta.exitCode,
+            hookStateRaw: meta.hookStateRaw,
+          })
+        }
+
+        let snapshotSeq = this.#seq
+        const captureRes = await this.#sendControlCommand(
+          buildControlCapturePaneCommand(target, { ansi: true, startLine: alternateOn ? undefined : -2000 }),
+          () => { snapshotSeq = this.#seq },
+        )
+        if (client.closed || client.phase !== 'hydrating') return
+
+        const snapshotLines = boundLinesToByteBudget(captureRes.lines, MAX_HYDRATION_SNAPSHOT_BYTES)
+        const snapshotBytes = utf8Encoder.encode(
+          buildHydrationSnapshotPayload({ lines: snapshotLines, rows, alternateOn, cursorX, cursorY, cursorVisible }),
+        )
+
+        if (this.#ringBuffer.byteLength === 0 && snapshotLines.length > 0) {
+          const firstNonBlank = snapshotLines.findIndex((l) => stripAnsiAndControl(l, false).trim() !== '')
+          if (firstNonBlank !== -1) {
+            this.#ringBuffer.replaceFromSnapshot(snapshotLines.slice(firstNonBlank).join('\n'))
+          }
+        }
+
+        if (client.conn.bufferedAmount() + snapshotBytes.length > MAX_CLIENT_BUFFERED_BYTES) {
+          this.#markClientDesynced(client, 'client_backpressure')
+          return
+        }
+
+        this.#sendJsonToClient(client, {
+          type: 'reset',
+          seq: snapshotSeq,
+          cols,
+          rows,
+          alternateOn,
+          cursorX,
+          cursorY,
+          cursorVisible,
+        })
+        if (snapshotBytes.length > 0) client.conn.send(snapshotBytes)
+
+        const queued = client.hydrationQueue
+        client.hydrationQueue = []
+        client.hydrationQueueBytes = 0
+        for (const item of queued) {
+          if (item.seq <= snapshotSeq) continue
+          if (client.conn.bufferedAmount() > MAX_CLIENT_BUFFERED_BYTES) {
+            this.#markClientDesynced(client, 'client_backpressure')
+            return
+          }
+          client.conn.send(item.bytes)
+        }
+
+        client.phase = 'live'
+        this.#sendJsonToClient(client, { type: 'seq', seq: this.#seq, sync: true })
+        this.#sendJsonToClient(client, { type: 'status', phase: 'ready' })
+        this.#sendJsonToClient(client, { type: 'runtime', detail: this.getDetailedRuntime() })
+      } catch {
+        if (!client.closed && this.#pipe !== undefined) {
+          this.#markClientDesynced(client, 'hydration_failed')
+        }
+      }
+    })()
+  }
+
+  #markClientDesynced(client: ClientAttachment, reason: string): void {
+    if (client.closed) return
+    client.phase = 'desynced'
+    client.hydrationQueue = []
+    client.hydrationQueueBytes = 0
+    this.#sendJsonToClient(client, { type: 'desynced', reason, seq: this.#seq })
+    if (client.rehydrateTimer !== undefined) return
+    client.rehydrateTimer = setTimeout(() => {
+      client.rehydrateTimer = undefined
+      if (client.closed || this.#disposed || this.#pipe === undefined) return
+      if (client.conn.bufferedAmount() > MAX_CLIENT_BUFFERED_BYTES) {
+        this.#markClientDesynced(client, 'client_backpressure')
+        return
+      }
+      this.#beginClientHydration(client)
+    }, REHYDRATE_DEBOUNCE_MS)
+    client.rehydrateTimer.unref?.()
+  }
+
+  #handleClientMessage(client: ClientAttachment, raw: string | Uint8Array): void {
+    if (client.closed) return
+    if (raw instanceof Uint8Array) {
+      void this.sendInput({ text: raw, bracketedPaste: false, humanInteraction: true }).catch(() => undefined)
+      return
+    }
+    let msg: TerminalClientControlMessage
+    try {
+      msg = JSON.parse(raw) as TerminalClientControlMessage
+    } catch {
+      return
+    }
+    if (msg === null || typeof msg !== 'object') return
+
+    switch (msg.type) {
+      case 'data':
+        if (typeof msg.data === 'string') {
+          void this.sendInput({ text: msg.data, bracketedPaste: false, humanInteraction: true }).catch(() => undefined)
+        }
+        break
+      case 'keys':
+        if (
+          Array.isArray(msg.keys) &&
+          msg.keys.length > 0 &&
+          msg.keys.length <= MAX_SEND_KEYS &&
+          msg.keys.every((k): k is string => typeof k === 'string' && isAllowedNamedKey(k))
+        ) {
+          void this.sendInput({ keys: msg.keys, humanInteraction: true }).catch(() => undefined)
+        }
+        break
+      case 'resize':
+        if (typeof msg.cols === 'number' && typeof msg.rows === 'number') {
+          client.cols = msg.cols
+          client.rows = msg.rows
+          if (client.focused) this.scheduleResize(msg.cols, msg.rows)
+        }
+        break
+      case 'focus':
+        if (typeof msg.focused === 'boolean') {
+          client.focused = msg.focused
+          this.#syncFocusedCount()
+          if (
+            msg.focused &&
+            client.cols !== undefined &&
+            client.rows !== undefined &&
+            (client.cols !== this.#cols || client.rows !== this.#rows)
+          ) {
+            this.scheduleResize(client.cols, client.rows)
+          }
+        }
+        break
+      case 'redraw':
+        void this.triggerRedraw(client).catch(() => undefined)
+        break
+      case 'resync':
+        this.#beginClientHydration(client)
+        break
+      case 'reconnect':
+        if (this.#pipe === undefined) void this.attach().catch(() => undefined)
+        break
+      case 'ping':
+        this.#sendJsonToClient(client, { type: 'pong' })
+        break
+    }
+  }
+
+  #paneTarget(): string {
+    return this.#paneId ?? this.#session.tmuxSessionName
+  }
+
+  #rehydrateAllClients(): void {
+    for (const client of this.#clients.values()) this.#beginClientHydration(client)
+  }
+
+  #syncFocusedCount(): void {
+    this.#stateMachine.setFocusedClients(this.#focusedClientCount())
+  }
+
+  #focusedClientCount(): number {
+    let focused = 0
+    for (const client of this.#clients.values()) {
+      if (!client.closed && client.focused) focused += 1
+    }
+    return focused
+  }
+
+  #sendControlCommand(commandLine: string, onSettledSync?: () => void): Promise<TmuxCommandResult> {
+    const pipe = this.#pipe
+    const parser = this.#parser
+    if (pipe === undefined || parser === undefined) {
+      return Promise.reject(new HelmxError('node_pipe_closed', 'tmux control pipe is not connected', 503))
+    }
+    const promise = parser.enqueueCommand(onSettledSync)
+    try {
+      pipe.stdin.write(`${commandLine}\n`)
+    } catch (err) {
+      const wrapped = new HelmxError(
+        'node_pipe_closed',
+        `Failed to write tmux control command: ${errorMessageOf(err)}`,
+        503,
+      )
+      parser.failPendingCommands(wrapped)
+      return Promise.reject(wrapped)
+    }
+    return promise
+  }
+
+  #writeRawToClient(client: ClientAttachment, payload: string): void {
+    if (client.closed) return
+    try {
+      client.conn.send(payload)
+    } catch {
+      // Ignore send errors on closing sockets.
+    }
+  }
+
+  #sendJsonToClient(client: ClientAttachment, msg: TerminalServerControlMessage): void {
+    this.#writeRawToClient(client, JSON.stringify(msg))
+  }
+
+  #broadcastControl(msg: TerminalServerControlMessage): void {
+    if (this.#clients.size === 0) return
+    const encoded = JSON.stringify(msg)
+    for (const client of this.#clients.values()) this.#writeRawToClient(client, encoded)
+  }
+
+  #broadcastRuntime(): void {
+    if (this.#clients.size > 0) {
+      this.#broadcastControl({ type: 'runtime', detail: this.getDetailedRuntime() })
+    }
+  }
+
+  #notifyWaiters(): void {
+    for (const listener of [...this.#stateListeners]) listener()
+  }
+
+  #notifyOutputListeners(lines: readonly string[]): void {
+    if (lines.length === 0 || this.#outputListeners.size === 0) return
+    for (const listener of [...this.#outputListeners]) listener(lines)
+  }
+
+  #setTimer(slot: ActorTimerSlot, delayMs: number, fn: () => void): void {
+    this.#clearTimer(slot)
+    const timer = setTimeout(() => {
+      this.#timers.delete(slot)
+      fn()
+    }, delayMs)
+    timer.unref?.()
+    this.#timers.set(slot, timer)
+  }
+
+  #clearTimer(slot: ActorTimerSlot): void {
+    const timer = this.#timers.get(slot)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      this.#timers.delete(slot)
+    }
+  }
+
+  #clearInspectTimers(): void {
+    this.#outputDirtyForInspect = false
+    for (const slot of ['inspectThrottle', 'inspectSettle', 'pendingIdle', 'bgWatch', 'sendRecheck'] as const) {
+      this.#clearTimer(slot)
+    }
+    this.#bgCheckSeq += 1
+    this.#baselineCaptureSeq += 1
+    this.#bgCheckInFlight = false
+    this.#pendingShellBgCheck = false
+  }
+
+  #schedulePendingIdleRecheck(): void {
+    if (this.#disposed || this.#pipe === undefined) return
+    if (!this.#stateMachine.isPendingIdleActive()) {
+      this.#clearTimer('pendingIdle')
+      return
+    }
+    if (this.#timers.has('pendingIdle')) return
+    this.#setTimer('pendingIdle', this.#pendingIdleRecheckMs, () => {
+      if (this.#disposed || this.#pipe === undefined || !this.#stateMachine.isPendingIdleActive()) return
+      if (this.#shouldInspectScreen()) void this.#inspectScreen().catch(() => undefined)
+    })
+  }
+
+  #shouldInspectScreen(): boolean {
+    if (this.#disposed || this.#pipe === undefined) return false
+    if (this.#stateMachine.snapshot.processState !== 'running') return false
+    if (this.#stateMachine.isHeuristicAgentActive()) return true
+    const fg = this.#stateMachine.snapshot.foregroundCommand
+    return fg !== undefined && fg.trim().length > 0 && !isInteractiveShellCommand(fg)
+  }
+
+  #scheduleThrottledScreenInspect(): void {
+    const canInspect = this.#shouldInspectScreen()
+    const needsMetadataSettleFallback =
+      !this.#capabilities.supportsSubscription &&
+      !this.#disposed &&
+      this.#pipe !== undefined &&
+      this.#stateMachine.snapshot.processState === 'running'
+    if (!canInspect && !needsMetadataSettleFallback) return
+
+    if (canInspect) {
+      this.#outputDirtyForInspect = true
+      if (!this.#timers.has('inspectThrottle') && !this.#screenInspectInFlight) {
+        const elapsed = this.#now() - this.#lastScreenInspectAt
+        const delay = elapsed >= SCREEN_INSPECT_THROTTLE_MS ? 20 : SCREEN_INSPECT_THROTTLE_MS - elapsed
+        this.#setTimer('inspectThrottle', delay, () => {
+          if (this.#outputDirtyForInspect && this.#shouldInspectScreen()) {
+            void this.#inspectScreen().catch(() => undefined)
+          }
+        })
+      }
+    }
+
+    this.#setTimer('inspectSettle', SCREEN_INSPECT_SETTLE_MS, () => {
+      if (this.#disposed || this.#pipe === undefined) return
+      if (!this.#capabilities.supportsSubscription) {
+        void this.refreshMetadata().catch(() => undefined)
+      } else if (this.#shouldInspectScreen()) {
+        void this.#inspectScreen().catch(() => undefined)
+      }
+    })
+  }
+
+  #scheduleSendFastRecheck(): void {
+    if (this.#disposed || this.#pipe === undefined) return
+    this.#setTimer('sendRecheck', SEND_FAST_RECHECK_MS, () => {
+      if (!this.#disposed && this.#pipe !== undefined) {
+        void this.refreshMetadata().catch(() => undefined)
+      }
+    })
+  }
+
+  async #inspectScreen(): Promise<void> {
+    if (this.#disposed || this.#pipe === undefined || this.#screenInspectInFlight) return
+    if (this.#stateMachine.snapshot.processState !== 'running') return
+    this.#screenInspectInFlight = true
+    this.#outputDirtyForInspect = false
+    this.#lastScreenInspectAt = this.#now()
+    try {
+      const res = await this.#sendControlCommand(
+        buildControlCapturePaneCommand(this.#paneTarget(), { ansi: false }),
+      )
+      if (!this.#disposed) {
+        this.#stateMachine.onScreenCapture(res.lines)
+        this.#notifyOutputListeners(res.lines)
+      }
+    } finally {
+      this.#screenInspectInFlight = false
+      if (!this.#disposed && this.#stateMachine.isPendingIdleActive()) {
+        this.#schedulePendingIdleRecheck()
+      } else {
+        this.#clearTimer('pendingIdle')
+      }
+    }
+  }
+
+  #handleForegroundTransition(nextFg: string): void {
+    const trimmed = nextFg.trim()
+    if (trimmed.length === 0 || isInteractiveShellCommand(trimmed)) {
+      this.#lastProbedForeground = undefined
+      this.#runtimeProbeSeq += 1
+      if (this.#stateMachine.activeAgentKind === null) {
+        if (this.#baselineDescendantPids !== undefined) {
+          void this.#runBgProcessCheck('shell')
+        } else if (
+          this.#stateMachine.snapshot.processState === 'running' &&
+          this.#stateMachine.snapshot.agentSignal.kind === 'idle_hint' &&
+          !this.#stateMachine.isInSendGrace() &&
+          !this.#pendingShellBgCheck
+        ) {
+          this.#baselineDirty = false
+          void this.#refreshProcessBaseline()
+        }
+      } else {
+        this.#baselineDirty = true
+      }
+      return
+    }
+    if (this.#stateMachine.isHeuristicAgentActive()) {
+      this.#baselineDirty = true
+      if (this.#stateMachine.snapshot.agentSignal.kind !== 'working' && !this.#stateMachine.isBackgroundWorkActive()) {
+        void this.#refreshProcessBaseline({ allowDuringSendGrace: true })
+      }
+      void this.#inspectScreen().catch(() => undefined)
+      return
+    }
+    if (this.#lastProbedForeground === trimmed) return
+    this.#lastProbedForeground = trimmed
+    void this.#probeRuntimeAgent(++this.#runtimeProbeSeq, trimmed)
+  }
+
+  #setPanePid(pid: number): void {
+    if (this.#panePid === pid) return
+    this.#panePid = pid
+    this.#baselineDescendantPids = undefined
+    this.#lastObservedDescendantPids = undefined
+    this.#baselineDirty = true
+    if (
+      this.#stateMachine.snapshot.processState === 'running' &&
+      this.#stateMachine.snapshot.agentSignal.kind !== 'working' &&
+      !this.#stateMachine.isBackgroundWorkActive() &&
+      !this.#stateMachine.isInSendGrace()
+    ) {
+      this.#baselineDirty = false
+      void this.#refreshProcessBaseline()
+    }
+  }
+
+  async #queryDescendantPids(): Promise<Set<number> | null> {
+    const pid = this.#panePid
+    if (this.#disposed || pid === undefined) return null
+    const node = this.#provider.getNodeInfo(this.#session.nodeId)
+    if (!node?.online || node.platform === 'win32') return null
+    try {
+      const res = await this.#provider.exec(this.#session.nodeId, 'ps', ['-eo', 'pid=,ppid=,stat='], {
+        timeoutMs: BG_PROCESS_PROBE_TIMEOUT_MS,
+        detachable: true,
+      })
+      return res.exitCode === 0 ? parseDescendantProcessPids(res.stdout, pid) : null
+    } catch {
+      return null
+    }
+  }
+
+  async #refreshProcessBaseline(options?: { allowDuringSendGrace?: boolean }): Promise<void> {
+    const allowDuringSendGrace = options?.allowDuringSendGrace === true
+    const canCapture = (): boolean => {
+      const snap = this.#stateMachine.snapshot
+      return (
+        snap.processState === 'running' &&
+        snap.agentSignal.kind !== 'working' &&
+        !this.#stateMachine.isBackgroundWorkActive() &&
+        (allowDuringSendGrace || !this.#stateMachine.isInSendGrace())
+      )
+    }
+    if (this.#disposed || this.#panePid === undefined || !canCapture()) return
+    const seq = ++this.#baselineCaptureSeq
+    const pids = await this.#queryDescendantPids()
+    if (this.#disposed || seq !== this.#baselineCaptureSeq || pids === null || !canCapture()) return
+    this.#baselineDescendantPids = pids
+    this.#lastObservedDescendantPids = new Set(pids)
+  }
+
+  async #runBgProcessCheck(mode: 'pending_idle' | 'shell'): Promise<void> {
+    if (
+      this.#disposed ||
+      this.#panePid === undefined ||
+      this.#baselineDescendantPids === undefined ||
+      this.#bgCheckInFlight ||
+      this.#stateMachine.isBackgroundWorkActive() ||
+      (mode === 'shell' && this.#stateMachine.activeAgentKind !== null)
+    ) {
+      return
+    }
+    const node = this.#provider.getNodeInfo(this.#session.nodeId)
+    if (!node?.online || node.platform === 'win32') return
+
+    this.#bgCheckInFlight = true
+    const seq = ++this.#bgCheckSeq
+    if (mode === 'pending_idle') this.#stateMachine.setIdleVerificationPending(true)
+    try {
+      const current = await this.#queryDescendantPids()
+      if (this.#disposed || seq !== this.#bgCheckSeq || current === null) return
+      this.#lastObservedDescendantPids = new Set(current)
+      if (findEphemeralDescendantPids(current, this.#baselineDescendantPids).length > 0) {
+        this.#stateMachine.setBackgroundWorkActive(true)
+        this.#scheduleBgProcessWatch()
+      }
+    } finally {
+      this.#bgCheckInFlight = false
+      if (mode === 'pending_idle' && !this.#disposed && seq === this.#bgCheckSeq) {
+        this.#stateMachine.setIdleVerificationPending(false)
+      }
+    }
+  }
+
+  #scheduleBgProcessWatch(): void {
+    if (this.#disposed || this.#pipe === undefined) return
+    if (!this.#stateMachine.isBackgroundWorkActive()) {
+      this.#clearTimer('bgWatch')
+      return
+    }
+    if (this.#timers.has('bgWatch')) return
+    this.#setTimer('bgWatch', this.#bgWatchIntervalMs, () => {
+      void this.#pollBgProcessesOnce()
+    })
+  }
+
+  async #pollBgProcessesOnce(): Promise<void> {
+    if (
+      this.#disposed ||
+      this.#pipe === undefined ||
+      !this.#stateMachine.isBackgroundWorkActive() ||
+      this.#stateMachine.snapshot.processState !== 'running'
+    ) {
+      return
+    }
+    const seq = ++this.#bgCheckSeq
+    const current = await this.#queryDescendantPids()
+    if (this.#disposed || seq !== this.#bgCheckSeq || !this.#stateMachine.isBackgroundWorkActive()) return
+    if (current === null) {
+      this.#stateMachine.setBackgroundWorkActive(false)
+      return
+    }
+    this.#lastObservedDescendantPids = new Set(current)
+    const ephemeral = findEphemeralDescendantPids(current, this.#baselineDescendantPids ?? new Set<number>())
+    if (ephemeral.length > 0) this.#scheduleBgProcessWatch()
+    else this.#stateMachine.setBackgroundWorkActive(false)
+  }
+
+  async #probeRuntimeAgent(seq: number, expectedFg: string): Promise<void> {
+    if (this.#disposed || this.#pipe === undefined) return
+    const pid = this.#panePid
+    if (pid !== undefined && this.#provider.getNodeInfo(this.#session.nodeId)?.online) {
+      try {
+        const res = await this.#provider.exec(
+          this.#session.nodeId,
+          'ps',
+          ['-o', 'args=', '--ppid', String(pid)],
+          { timeoutMs: 3_000, detachable: true },
+        )
+        if (this.#disposed || seq !== this.#runtimeProbeSeq) return
+        if (this.#stateMachine.snapshot.foregroundCommand?.trim() !== expectedFg) return
+        if (res.exitCode === 0 && res.stdout.trim().length > 0) {
+          const detected = detectAgentKindFromProcessArgs(res.stdout)
+          if (detected !== null) {
+            this.#stateMachine.setDetectedRuntimeAgent(detected)
+            this.#baselineDirty = true
+            if (
+              this.#stateMachine.snapshot.agentSignal.kind !== 'working' &&
+              !this.#stateMachine.isBackgroundWorkActive()
+            ) {
+              void this.#refreshProcessBaseline({ allowDuringSendGrace: true })
+            }
+            await this.#inspectScreen().catch(() => undefined)
+            return
+          }
+        }
+      } catch {
+        // Fall through cleanly to screen/OSC signature check.
+      }
+    }
+    if (this.#disposed || seq !== this.#runtimeProbeSeq) return
+    if (this.#stateMachine.snapshot.foregroundCommand?.trim() !== expectedFg) return
+    await this.#inspectScreen().catch(() => undefined)
+  }
+}
