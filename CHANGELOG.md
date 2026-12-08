@@ -96,6 +96,8 @@
 - 内核瘦身：HTTP/SSE 传输、EnvFabric、平台服务（Profile / 模板 / 凭据 / 账户 / 技能 / CLI 安装器）与外部插件管理分别独立为 `@helmx/hub-http` / `@helmx/envfabric` / `@helmx/platform` / `@helmx/plugin-build`，伴生技能套件迁为 `builtin:skill-kits` 插件；CLI、HTTP 与 Action 契约不变。
 - 配置文件读写统一走跨进程锁并加最终提交守卫（宿主关闭中拒绝写入）；技能保存改为 staging + 目录换名发布，不再出现半写入的技能包；节点升级能力改由注册握手声明。
 - 升级 `@earendil-works/pi-*` 与 `chord` 至 1.7.0。
+- **测试基座迁移到 Vitest**：628 个测试文件统一迁移并剥离手写超时样板，新增全量对外能力与 SSE / URL Hash / Storage 协议的防回退基线锁；跨 worktree 共享构建缓存。
+- **动作契约单一真源**：全仓 Action 输入 / 输出 Schema 迁到零依赖 Schema Builder（`s.*`），CLI 表格与前置校验复用同一份规则，清零手写 JSON Schema；校验器接入编译缓存并表驱动化。
 - 门面与文档中心按任务导向重写，新增日常对话、角色 / 技能 / 记忆等指南。
 
 ## v0.8.0 (2026-12-01)
