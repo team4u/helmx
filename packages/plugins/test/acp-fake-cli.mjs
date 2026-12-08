@@ -1,0 +1,447 @@
+#!/usr/bin/env node
+/**
+ * Deterministic Fake ACP JSON-RPC 2.0 CLI over stdio for `builtin:acp` tests.
+ * Zero external network calls, zero real accounts; behavior controlled via env vars.
+ */
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { createInterface } from 'node:readline'
+
+const env = process.env
+const resumable = env['FAKE_ACP_RESUMABLE'] !== '0'
+const loadable = env['FAKE_ACP_LOADABLE'] === '1'
+const supportsImages = env['FAKE_ACP_IMAGES'] !== '0'
+const supportsMcpHttp = env['FAKE_ACP_MCP_HTTP'] !== '0'
+const requireAuth = env['FAKE_ACP_AUTH'] === '1'
+const grokMeta = env['FAKE_ACP_GROK_META'] === '1'
+const stateFile = env['FAKE_ACP_STATE_FILE']
+
+let logFilePath
+for (let i = 2; i < process.argv.length; i += 1) {
+  if (process.argv[i] === '--log-file' && process.argv[i + 1]) {
+    logFilePath = process.argv[i + 1]
+  }
+}
+
+let authenticated = !requireAuth
+let currentModel = 'fake-model-1'
+let currentThinking = ''
+let sessionCounter = 0
+let turnCount = 0
+let cancelled = false
+let nextServerReqId = 1000
+const pendingClientResponses = new Map()
+const activeSessions = new Map()
+
+function recordEvent(ev) {
+  if (!stateFile) return
+  try {
+    const prev = (() => {
+      try {
+        return JSON.parse(readFileSync(stateFile, 'utf8'))
+      } catch {
+        return []
+      }
+    })()
+    prev.push({ pid: process.pid, ...ev })
+    writeFileSync(stateFile, JSON.stringify(prev), 'utf8')
+  } catch {
+    // Ignore test trace write errors.
+  }
+}
+
+function send(frame) {
+  process.stdout.write(`${JSON.stringify(frame)}\n`)
+}
+
+function notify(method, params) {
+  send({ jsonrpc: '2.0', method, params })
+}
+
+function callClient(method, params) {
+  const id = nextServerReqId++
+  return new Promise((resolve, reject) => {
+    pendingClientResponses.set(id, { resolve, reject })
+    send({ jsonrpc: '2.0', id, method, params })
+  })
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+
+rl.on('line', (line) => {
+  const trimmed = line.trim()
+  if (!trimmed) return
+  let msg
+  try {
+    msg = JSON.parse(trimmed)
+  } catch {
+    return
+  }
+
+  // Response to our server-to-client request
+  if ((typeof msg.id === 'number' || typeof msg.id === 'string') && !msg.method) {
+    const entry = pendingClientResponses.get(msg.id)
+    if (entry) {
+      pendingClientResponses.delete(msg.id)
+      if (msg.error) entry.reject(new Error(msg.error.message || 'client error'))
+      else entry.resolve(msg.result)
+    }
+    return
+  }
+
+  // Notification from client
+  if (msg.id === undefined && msg.method) {
+    if (msg.method === 'session/cancel') {
+      cancelled = true
+      recordEvent({ event: 'session/cancel', params: msg.params })
+    }
+    return
+  }
+
+  void handleRequest(msg.id, msg.method, msg.params)
+})
+
+async function handleRequest(id, method, params) {
+  try {
+    if (method === 'initialize') {
+      recordEvent({ event: 'initialize', clientInfo: params?.clientInfo, argv: process.argv.slice(2), disableAutoUpdate: env['AGY_CLI_DISABLE_AUTO_UPDATE'] })
+      const result = {
+        protocolVersion: 1,
+        agentInfo: { name: 'fake-acp', version: '1.2.3' },
+        authMethods: requireAuth ? [{ id: 'api-key', name: 'API Key' }] : [],
+        agentCapabilities: {
+          loadSession: loadable,
+          sessionCapabilities: {
+            ...(resumable ? { resume: {} } : {}),
+            ...(loadable ? { load: {} } : {}),
+          },
+          promptCapabilities: {
+            image: supportsImages,
+          },
+          mcpCapabilities: {
+            http: supportsMcpHttp,
+          },
+        },
+        ...(grokMeta
+          ? {
+              _meta: {
+                modelState: {
+                  availableModels: [
+                    { id: 'grok-code-fast', name: 'Grok Code Fast', contextWindow: 131072 },
+                    { id: 'grok-4', name: 'Grok 4', contextWindow: 262144 },
+                  ],
+                  thinkingLevels: ['low', 'high'],
+                },
+              },
+            }
+          : {}),
+      }
+      send({ jsonrpc: '2.0', id, result })
+      return
+    }
+
+    if (method === 'authenticate') {
+      recordEvent({ event: 'authenticate', params })
+      authenticated = true
+      send({ jsonrpc: '2.0', id, result: {} })
+      return
+    }
+
+    if (!authenticated) {
+      send({ jsonrpc: '2.0', id, error: { code: -32001, message: 'Authentication required' } })
+      return
+    }
+
+    if (method === 'session/new') {
+      const sessionId = `sess_${process.pid}_${++sessionCounter}`
+      activeSessions.set(sessionId, { cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
+      recordEvent({ event: 'session/new', sessionId, cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          sessionId,
+          configOptions: [
+            {
+              id: 'model',
+              category: 'model',
+              currentValue: 'fake-model-1',
+              options: [
+                { value: 'fake-model-1', name: 'Fake Model 1' },
+                { value: 'fake-model-2', name: 'Fake Model 2' },
+              ],
+            },
+            {
+              id: 'thought_level',
+              category: 'thought_level',
+              currentValue: 'medium',
+              options: [
+                { value: 'low', name: 'Low' },
+                { value: 'medium', name: 'Medium' },
+                { value: 'high', name: 'High' },
+              ],
+            },
+          ],
+        },
+      })
+      return
+    }
+
+    if (method === 'session/resume') {
+      recordEvent({ event: 'session/resume', sessionId: params?.sessionId, cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
+      if (env['FAKE_ACP_FAIL_RESUME'] === '1') {
+        send({ jsonrpc: '2.0', id, error: { code: -32002, message: 'session expired' } })
+        return
+      }
+      activeSessions.set(params.sessionId, { cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
+      send({ jsonrpc: '2.0', id, result: { sessionId: params.sessionId } })
+      return
+    }
+
+    if (method === 'session/load') {
+      recordEvent({ event: 'session/load', sessionId: params?.sessionId, cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
+      if (env['FAKE_ACP_FAIL_LOAD'] === '1') {
+        send({ jsonrpc: '2.0', id, error: { code: -32002, message: 'session load failed' } })
+        return
+      }
+      // Emit historical replay chunk during load (client must suppress while loading=true!)
+      notify('session/update', {
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'REPLAYED_HISTORY_SHOULD_NOT_APPEAR' },
+        },
+      })
+      activeSessions.set(params.sessionId, { cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
+      send({ jsonrpc: '2.0', id, result: { sessionId: params.sessionId } })
+      return
+    }
+
+    if (method === 'session/set_config_option') {
+      recordEvent({ event: 'session/set_config_option', params })
+      if (params?.configId === 'model') currentModel = String(params.value)
+      if (params?.configId === 'thought_level') currentThinking = String(params.value)
+      send({ jsonrpc: '2.0', id, result: {} })
+      return
+    }
+
+    if (method === 'session/set_model') {
+      recordEvent({ event: 'session/set_model', params })
+      currentModel = String(params?.modelId ?? '')
+      send({ jsonrpc: '2.0', id, result: {} })
+      return
+    }
+
+    if (method === 'session/prompt') {
+      cancelled = false
+      turnCount += 1
+      const promptBlocks = Array.isArray(params?.prompt) ? params.prompt : []
+      const textPrompt = promptBlocks
+        .filter((b) => b && b.type === 'text')
+        .map((b) => b.text)
+        .join('\n')
+      const imageBlocks = promptBlocks.filter((b) => b && b.type === 'image')
+      recordEvent({
+        event: 'session/prompt',
+        sessionId: params?.sessionId,
+        turnCount,
+        model: currentModel,
+        thinking: currentThinking,
+        textLength: textPrompt.length,
+        imageCount: imageBlocks.length,
+        promptText: textPrompt,
+      })
+
+      if (env['FAKE_ACP_HANG_MS']) {
+        const hangMs = Number(env['FAKE_ACP_HANG_MS'])
+        await new Promise((r) => setTimeout(r, hangMs))
+        if (cancelled) {
+          send({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } })
+          return
+        }
+      }
+
+      if (env['FAKE_ACP_STDERR_SECRET']) {
+        process.stderr.write(`debug leak: ${env['FAKE_ACP_STDERR_SECRET']}\n`)
+      }
+
+      if (env['FAKE_ACP_SOFT_ERROR'] === '1') {
+        if (logFilePath) {
+          appendFileSync(
+            logFilePath,
+            `ERROR upstream failed: ${env['FAKE_ACP_LOG_SECRET'] || 'quota exceeded'}\n`,
+            'utf8',
+          )
+        }
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: '⚠ Agent execution terminated due to error.' },
+          },
+        })
+        send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } })
+        return
+      }
+
+      if (env['FAKE_ACP_PERMISSION'] === '1') {
+        const permResp = await callClient('session/request_permission', {
+          sessionId: params.sessionId,
+          toolCall: { toolCallId: 'tool_write_1', title: 'Write file foo.ts', kind: 'edit' },
+          options: [
+            { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+            { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
+          ],
+        })
+        recordEvent({ event: 'permission_result', permResp })
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: `perm:${JSON.stringify(permResp.outcome)}` },
+          },
+        })
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 } },
+        })
+        return
+      }
+
+      if (env['FAKE_ACP_INTERACTION'] === '1') {
+        const qResp = await callClient('session/request_permission', {
+          sessionId: params.sessionId,
+          toolCall: { toolCallId: 'interaction_ask_1', title: 'Which database should we use?' },
+          options: [
+            { optionId: 'sqlite', name: 'SQLite' },
+            { optionId: 'postgres', name: 'PostgreSQL' },
+          ],
+        })
+        recordEvent({ event: 'interaction_result', qResp })
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: `interaction:${JSON.stringify(qResp.outcome)}` },
+          },
+        })
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 } },
+        })
+        return
+      }
+
+      if (env['FAKE_ACP_ELICITATION'] === '1') {
+        const elResp = await callClient('elicitation/create', {
+          message: 'Confirm target environment',
+          requestedSchema: {
+            type: 'object',
+            properties: {
+              envName: { type: 'string', title: 'Environment', enum: ['staging', 'prod'] },
+            },
+            required: ['envName'],
+          },
+        })
+        recordEvent({ event: 'elicitation_result', elResp })
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: `elicitation:${JSON.stringify(elResp)}` },
+          },
+        })
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 } },
+        })
+        return
+      }
+
+      if (env['FAKE_ACP_SCHEMA_RETRY'] === '1') {
+        const reply = turnCount === 1
+          ? 'not valid json at all'
+          : JSON.stringify({ status: 'ok', count: 42 })
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } },
+        })
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: { stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 10 } },
+        })
+        return
+      }
+
+      if (env['FAKE_ACP_SCHEMA_DIRECT'] === '1') {
+        const items = env['MY_SECRET_KEY'] ? ['a', `leaked=${env['MY_SECRET_KEY']}`] : ['a', 'b']
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: JSON.stringify({ status: 'direct', items }) },
+          },
+        })
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: { stopReason: 'end_turn', usage: { inputTokens: 15, outputTokens: 8 } },
+        })
+        return
+      }
+
+      if (env['FAKE_ACP_DELAY_MS']) {
+        const ms = Number(env['FAKE_ACP_DELAY_MS'])
+        await new Promise((r) => setTimeout(r, ms))
+      }
+
+      notify('session/update', {
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: 'agent_thought_chunk',
+          content: { type: 'text', text: 'Analyzing request...' },
+        },
+      })
+      notify('session/update', {
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc_1',
+          title: 'Read files',
+          kind: 'read',
+          status: 'completed',
+          rawInput: { path: 'README.md' },
+          rawOutput: { ok: true },
+        },
+      })
+      const secretEcho = env['MY_SECRET_KEY'] ? ` secret=${env['MY_SECRET_KEY']}` : ''
+      const reply = `pid=${process.pid} turn=${turnCount} model=${currentModel} thinking=${currentThinking} images=${imageBlocks.length} echo=${textPrompt.slice(0, 80)}${secretEcho}`
+      notify('session/update', {
+        sessionId: params.sessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } },
+      })
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          stopReason: 'end_turn',
+          usage: {
+            inputTokens: 100,
+            cacheReadTokens: 20,
+            cacheWriteTokens: 10,
+            outputTokens: 50,
+            thoughtTokens: 30,
+          },
+        },
+      })
+      return
+    }
+
+    send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } })
+  } catch (err) {
+    send({ jsonrpc: '2.0', id, error: { code: -32000, message: err instanceof Error ? err.message : String(err) } })
+  }
+}

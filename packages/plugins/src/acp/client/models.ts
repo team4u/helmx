@@ -1,0 +1,438 @@
+/**
+ * Pure data models, doc parsers, draft helpers, and validation for `builtin:acp` client UI.
+ * Zero component exports (Fast Refresh friendly); zero runtime `@helmx/protocol` imports.
+ */
+import type { HelmxLocale, HostNodesSlice } from '@helmx/protocol/browser'
+import type { SelectOption, StatusLightTone } from '@helmx/ui'
+
+export const ACP_PLUGIN_ID = 'builtin:acp'
+export const ACP_SCREEN_ID = 'acp'
+export const ACP_AGENTS_DOC = 'agents'
+export const ACP_STATUS_DOC = 'status'
+
+export type AcpDialect = 'agy' | 'grok' | 'generic'
+export type AcpApprovalMode = 'auto' | 'ask'
+export type AcpFilter = 'all' | 'enabled' | 'disabled'
+
+export interface AcpModelOption {
+  id: string
+  displayName?: string
+  thinkingOptionId?: string
+  supportedThinkingValues?: string[]
+  contextWindow?: number
+}
+
+export interface AcpProbeSnapshot {
+  at: number
+  nodeId: string
+  ok: boolean
+  agentVersion?: string
+  resumable?: boolean
+  loadable?: boolean
+  supportsImages?: boolean
+  supportsMcpHttp?: boolean
+  availableModels?: AcpModelOption[]
+  error?: string
+}
+
+export interface AcpAgentConfig {
+  id: string
+  name: string
+  dialect: AcpDialect
+  enabled: boolean
+  defaultNodeId: string
+  command: string
+  args: string[]
+  env: Record<string, string>
+  secretEnvKeys: string[]
+  approvalMode: AcpApprovalMode
+  idleTimeoutSec: number
+  maxConcurrentSessions: number
+  selectedModels: AcpModelOption[]
+  defaultModelId?: string
+  defaultThinkingLevel?: string
+  lastProbe?: AcpProbeSnapshot
+}
+
+export interface AcpStatusCounts {
+  active: number
+  idle: number
+}
+
+export interface AcpAgentRow extends AcpAgentConfig {
+  activeExecutions: number
+  warmIdleProcesses: number
+  statusTone: StatusLightTone
+}
+
+export interface EnvRowDraft {
+  key: string
+  value: string
+}
+
+export interface AcpAgentDraft {
+  id: string
+  name: string
+  dialect: AcpDialect
+  enabled: boolean
+  defaultNodeId: string
+  command: string
+  argsText: string
+  envRows: EnvRowDraft[]
+  /** Write-only new/updated secret env inputs (never populated with existing secret values). */
+  secretWriteRows: EnvRowDraft[]
+  /** Existing stored secret key names marked for deletion (`null` on save). */
+  secretDeleteKeys: string[]
+  approvalMode: AcpApprovalMode
+  idleTimeoutSec: string
+  maxConcurrentSessions: string
+  /** Union of probed models and currently selected models available for checkbox toggling. */
+  candidateModels: AcpModelOption[]
+  selectedModelIds: string[]
+  defaultModelId: string
+  defaultThinkingLevel: string
+}
+
+export interface AcpProbeResultDto {
+  ok: boolean
+  nodeId: string
+  agentVersion?: string
+  resumable: boolean
+  loadable: boolean
+  supportsImages: boolean
+  supportsMcpHttp?: boolean
+  availableModels: AcpModelOption[]
+  diagnostics: string[]
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+
+const asStr = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
+const asNum = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) ? v : undefined
+
+export const AGENT_ID_REGEX = /^[a-z0-9][a-z0-9_-]{0,31}$/
+
+export function defaultCommandForDialect(dialect: AcpDialect): string {
+  if (dialect === 'agy') return 'agy'
+  if (dialect === 'grok') return 'grok'
+  return ''
+}
+
+export function defaultArgsTextForDialect(dialect: AcpDialect): string {
+  if (dialect === 'agy') return 'acp'
+  if (dialect === 'grok') return 'agent stdio'
+  return ''
+}
+
+export function parseArgsText(text: string): string[] {
+  return text
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+}
+
+function parseModelOptions(raw: unknown): AcpModelOption[] {
+  if (!Array.isArray(raw)) return []
+  const out: AcpModelOption[] = []
+  for (const item of raw) {
+    if (!isRecord(item)) continue
+    const id = asStr(item['id'])
+    if (!id) continue
+    const displayName = asStr(item['displayName'])
+    const thinkingOptionId = asStr(item['thinkingOptionId'])
+    const supportedThinkingValues = Array.isArray(item['supportedThinkingValues'])
+      ? item['supportedThinkingValues'].filter((v): v is string => typeof v === 'string' && v.length > 0)
+      : undefined
+    const contextWindow = asNum(item['contextWindow'])
+    out.push({
+      id,
+      ...(displayName ? { displayName } : {}),
+      ...(thinkingOptionId ? { thinkingOptionId } : {}),
+      ...(supportedThinkingValues && supportedThinkingValues.length > 0 ? { supportedThinkingValues } : {}),
+      ...(contextWindow !== undefined && contextWindow > 0 ? { contextWindow } : {}),
+    })
+  }
+  return out
+}
+
+export function parseAgentsDoc(raw: unknown): AcpAgentConfig[] {
+  if (!isRecord(raw) || !Array.isArray(raw['agents'])) return []
+  const out: AcpAgentConfig[] = []
+  for (const item of raw['agents']) {
+    if (!isRecord(item)) continue
+    const id = asStr(item['id'])
+    const name = asStr(item['name'])
+    const command = asStr(item['command'])
+    if (!id || !name || !command) continue
+    const dialect: AcpDialect =
+      item['dialect'] === 'agy' || item['dialect'] === 'grok' || item['dialect'] === 'generic'
+        ? item['dialect']
+        : 'generic'
+    const env: Record<string, string> = {}
+    if (isRecord(item['env'])) {
+      for (const [k, v] of Object.entries(item['env'])) {
+        if (typeof v === 'string') env[k] = v
+      }
+    }
+    const secretEnvKeys = Array.isArray(item['secretEnvKeys'])
+      ? item['secretEnvKeys'].filter((k): k is string => typeof k === 'string')
+      : []
+    const lastProbeRaw = isRecord(item['lastProbe']) ? item['lastProbe'] : undefined
+    const lastProbe: AcpProbeSnapshot | undefined =
+      lastProbeRaw &&
+      typeof lastProbeRaw['at'] === 'number' &&
+      typeof lastProbeRaw['nodeId'] === 'string' &&
+      typeof lastProbeRaw['ok'] === 'boolean'
+        ? {
+            at: lastProbeRaw['at'],
+            nodeId: lastProbeRaw['nodeId'],
+            ok: lastProbeRaw['ok'],
+            ...(asStr(lastProbeRaw['agentVersion']) ? { agentVersion: asStr(lastProbeRaw['agentVersion']) } : {}),
+            ...(typeof lastProbeRaw['resumable'] === 'boolean' ? { resumable: lastProbeRaw['resumable'] } : {}),
+            ...(typeof lastProbeRaw['loadable'] === 'boolean' ? { loadable: lastProbeRaw['loadable'] } : {}),
+            ...(typeof lastProbeRaw['supportsImages'] === 'boolean'
+              ? { supportsImages: lastProbeRaw['supportsImages'] }
+              : {}),
+            ...(typeof lastProbeRaw['supportsMcpHttp'] === 'boolean'
+              ? { supportsMcpHttp: lastProbeRaw['supportsMcpHttp'] }
+              : {}),
+            availableModels: parseModelOptions(lastProbeRaw['availableModels']),
+            ...(asStr(lastProbeRaw['error']) ? { error: asStr(lastProbeRaw['error']) } : {}),
+          }
+        : undefined
+
+    out.push({
+      id,
+      name,
+      dialect,
+      enabled: item['enabled'] === true,
+      defaultNodeId: asStr(item['defaultNodeId']) ?? 'local',
+      command,
+      args: Array.isArray(item['args'])
+        ? item['args'].filter((a): a is string => typeof a === 'string')
+        : [],
+      env,
+      secretEnvKeys,
+      approvalMode: item['approvalMode'] === 'ask' ? 'ask' : 'auto',
+      idleTimeoutSec: asNum(item['idleTimeoutSec']) ?? 600,
+      maxConcurrentSessions: asNum(item['maxConcurrentSessions']) ?? 4,
+      selectedModels: parseModelOptions(item['selectedModels']),
+      ...(asStr(item['defaultModelId']) ? { defaultModelId: asStr(item['defaultModelId']) } : {}),
+      ...(asStr(item['defaultThinkingLevel']) ? { defaultThinkingLevel: asStr(item['defaultThinkingLevel']) } : {}),
+      ...(lastProbe ? { lastProbe } : {}),
+    })
+  }
+  return out
+}
+
+export function parseStatusDoc(raw: unknown): Record<string, AcpStatusCounts> {
+  if (!isRecord(raw) || !isRecord(raw['byAgent'])) return {}
+  const out: Record<string, AcpStatusCounts> = {}
+  for (const [id, entry] of Object.entries(raw['byAgent'])) {
+    if (!isRecord(entry)) continue
+    out[id] = {
+      active: asNum(entry['active']) ?? 0,
+      idle: asNum(entry['idle']) ?? 0,
+    }
+  }
+  return out
+}
+
+export function synthesizeAgentRows(
+  agents: readonly AcpAgentConfig[],
+  statusByAgent: Record<string, AcpStatusCounts>,
+): AcpAgentRow[] {
+  return agents.map((agent) => {
+    const counts = statusByAgent[agent.id] ?? { active: 0, idle: 0 }
+    const statusTone: StatusLightTone = !agent.enabled
+      ? 'idle'
+      : counts.active > 0
+        ? 'working'
+        : agent.selectedModels.length === 0
+          ? 'blocked'
+          : 'done'
+    return {
+      ...agent,
+      activeExecutions: counts.active,
+      warmIdleProcesses: counts.idle,
+      statusTone,
+    }
+  })
+}
+
+export function mergeCandidateModels(
+  existing: readonly AcpModelOption[],
+  incoming: readonly AcpModelOption[],
+): AcpModelOption[] {
+  const byId = new Map<string, AcpModelOption>()
+  for (const m of existing) byId.set(m.id, m)
+  for (const m of incoming) byId.set(m.id, m)
+  return [...byId.values()]
+}
+
+export function createEmptyDraft(): AcpAgentDraft {
+  return {
+    id: '',
+    name: '',
+    dialect: 'agy',
+    enabled: true,
+    defaultNodeId: 'local',
+    command: defaultCommandForDialect('agy'),
+    argsText: defaultArgsTextForDialect('agy'),
+    envRows: [],
+    secretWriteRows: [],
+    secretDeleteKeys: [],
+    approvalMode: 'auto',
+    idleTimeoutSec: '600',
+    maxConcurrentSessions: '4',
+    candidateModels: [],
+    selectedModelIds: [],
+    defaultModelId: '',
+    defaultThinkingLevel: '',
+  }
+}
+
+export function agentToDraft(agent: AcpAgentConfig): AcpAgentDraft {
+  const candidates = mergeCandidateModels(
+    agent.lastProbe?.availableModels ?? [],
+    agent.selectedModels,
+  )
+  return {
+    id: agent.id,
+    name: agent.name,
+    dialect: agent.dialect,
+    enabled: agent.enabled,
+    defaultNodeId: agent.defaultNodeId,
+    command: agent.command,
+    argsText: agent.args.join(' '),
+    envRows: Object.entries(agent.env).map(([key, value]) => ({ key, value })),
+    secretWriteRows: [],
+    secretDeleteKeys: [],
+    approvalMode: agent.approvalMode,
+    idleTimeoutSec: String(agent.idleTimeoutSec),
+    maxConcurrentSessions: String(agent.maxConcurrentSessions),
+    candidateModels: candidates,
+    selectedModelIds: agent.selectedModels.map((m) => m.id),
+    defaultModelId: agent.defaultModelId ?? agent.selectedModels[0]?.id ?? '',
+    defaultThinkingLevel: agent.defaultThinkingLevel ?? '',
+  }
+}
+
+export function buildNodeOptions(
+  nodes: HostNodesSlice | undefined,
+  currentNodeId: string,
+  locale: HelmxLocale,
+): SelectOption[] {
+  const seen = new Set<string>()
+  const options: SelectOption[] = []
+  const list = nodes ?? []
+  for (const n of list) {
+    seen.add(n.id)
+    const statusText = n.online
+      ? (locale === 'zh-CN' ? '在线' : 'online')
+      : (locale === 'zh-CN' ? '离线' : 'offline')
+    options.push({
+      value: n.id,
+      label: n.id === 'local' ? `local (${statusText})` : `${n.id} (${statusText})`,
+    })
+  }
+  if (!seen.has('local')) {
+    options.unshift({ value: 'local', label: 'local' })
+    seen.add('local')
+  }
+  if (currentNodeId !== '' && !seen.has(currentNodeId)) {
+    options.push({ value: currentNodeId, label: currentNodeId })
+  }
+  return options
+}
+
+export function buildSavePayloadFromDraft(draft: AcpAgentDraft): {
+  ok: true
+  payload: Record<string, unknown>
+} | {
+  ok: false
+  error: string
+} {
+  const id = draft.id.trim()
+  if (!AGENT_ID_REGEX.test(id)) {
+    return { ok: false, error: 'Invalid agent ID (use lowercase a-z, 0-9, -, _ starting with a-z/0-9).' }
+  }
+  const name = draft.name.trim()
+  if (name === '') {
+    return { ok: false, error: 'Display name is required.' }
+  }
+  const command = draft.command.trim()
+  if (command === '') {
+    return { ok: false, error: 'CLI command is required.' }
+  }
+  const idleTimeoutSec = Number.parseInt(draft.idleTimeoutSec, 10)
+  if (!Number.isSafeInteger(idleTimeoutSec) || idleTimeoutSec < 30 || idleTimeoutSec > 7200) {
+    return { ok: false, error: 'Idle timeout must be an integer between 30 and 7200 seconds.' }
+  }
+  const maxConcurrentSessions = Number.parseInt(draft.maxConcurrentSessions, 10)
+  if (!Number.isSafeInteger(maxConcurrentSessions) || maxConcurrentSessions < 1 || maxConcurrentSessions > 16) {
+    return { ok: false, error: 'Max concurrent sessions must be an integer between 1 and 16.' }
+  }
+
+  const env: Record<string, string> = {}
+  for (const row of draft.envRows) {
+    const k = row.key.trim()
+    if (k !== '') env[k] = row.value
+  }
+
+  const secretEnv: Record<string, string | null> = {}
+  for (const delKey of draft.secretDeleteKeys) {
+    secretEnv[delKey] = null
+  }
+  for (const row of draft.secretWriteRows) {
+    const k = row.key.trim()
+    if (k !== '' && row.value !== '') {
+      secretEnv[k] = row.value
+    }
+  }
+
+  const candidateById = new Map(draft.candidateModels.map((m) => [m.id, m]))
+  const selectedModels: AcpModelOption[] = []
+  for (const modelId of draft.selectedModelIds) {
+    const found = candidateById.get(modelId)
+    if (found) selectedModels.push(found)
+    else if (modelId.trim() !== '') selectedModels.push({ id: modelId.trim() })
+  }
+
+  const defaultModelId =
+    draft.defaultModelId !== '' && selectedModels.some((m) => m.id === draft.defaultModelId)
+      ? draft.defaultModelId
+      : selectedModels[0]?.id
+
+  const defaultThinkingLevel = draft.defaultThinkingLevel.trim()
+
+  return {
+    ok: true,
+    payload: {
+      id,
+      name,
+      dialect: draft.dialect,
+      enabled: draft.enabled,
+      defaultNodeId: draft.defaultNodeId || 'local',
+      command,
+      args: parseArgsText(draft.argsText),
+      env,
+      ...(Object.keys(secretEnv).length > 0 ? { secretEnv } : {}),
+      approvalMode: draft.approvalMode,
+      idleTimeoutSec,
+      maxConcurrentSessions,
+      selectedModels,
+      ...(defaultModelId ? { defaultModelId } : {}),
+      ...(defaultThinkingLevel !== '' ? { defaultThinkingLevel } : {}),
+    },
+  }
+}
+
+export function buildScreenTarget(params?: { create?: boolean; edit?: string }): string {
+  const base = `screen:${ACP_PLUGIN_ID}/${ACP_SCREEN_ID}`
+  if (params?.create) return `${base}?create=1`
+  if (params?.edit) return `${base}?edit=${encodeURIComponent(params.edit)}`
+  return base
+}

@@ -1,0 +1,21 @@
+/**
+ * Quiet Surface domain styles for `builtin:acp`.
+ * All `:hover` rules sit strictly inside `@media (hover: hover)`.
+ */
+.acp-row-disabled { opacity: 0.72; }
+.acp-meta-strip { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--fg-muted); }
+.acp-form-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.acp-kv-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: var(--space-2); align-items: center; }
+.acp-model-list { display: flex; flex-direction: column; gap: var(--space-2); }
+.acp-model-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); }
+.acp-model-meta { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--fg-muted); }
+.acp-manual-model-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; }
+.acp-stored-secrets { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.acp-settings-header { display: inline-flex; align-items: center; gap: 6px; }
+@media (hover: hover) {
+  .acp-row-delete-btn:hover:not(:disabled) { color: var(--err); }
+}
+@media (max-width: 680px) {
+  .acp-form-pair { grid-template-columns: 1fr; }
+  .acp-kv-row { grid-template-columns: minmax(0, 1fr) auto; }
+}

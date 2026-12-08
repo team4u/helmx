@@ -1,0 +1,484 @@
+/**
+ * Standard ACP dialect adapters (`agy` / `grok` / `generic`), model/thinking catalog extraction,
+ * official ACP usage settlement (non-double-counted), and `agy` `--log-file` soft-error extraction.
+ *
+ * Compliance guarantees:
+ * - Zero binary patching, zero `zed` `clientInfo` spoofing (`{ name: 'helmx', version }`),
+ *   zero hidden/undocumented flags, zero private SQLite/CloudCode access, zero `PATH` hijacking.
+ */
+import { mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { DEFAULT_NODE_ID, isJsonObject } from '@helmx/protocol'
+import {
+  ACP_CLIENT_NAME,
+  ACP_CLIENT_VERSION,
+  sanitizeModelOptions,
+  type AcpAgentConfig,
+  type AcpDialect,
+  type AcpModelOption,
+  type AcpUsage,
+} from './contracts.js'
+
+export const AGY_SOFT_ERROR_MARKER = '⚠ Agent execution terminated due to error.'
+
+export interface PreparedLaunchSpec {
+  command: string
+  args: string[]
+  env: Record<string, string>
+  logFilePath?: string
+  cleanupLogFile?: () => void
+}
+
+export interface ParsedInitializeInfo {
+  agentVersion?: string
+  authMethods: Array<{ id: string; name?: string }>
+  resumable: boolean
+  loadable: boolean
+  supportsImages: boolean
+  supportsMcpHttp: boolean
+  initModels: AcpModelOption[]
+}
+
+export interface ParsedSessionCatalog {
+  sessionId: string
+  models: AcpModelOption[]
+  modelConfigOptionId?: string
+  thinkingConfigOptionId?: string
+}
+
+export function buildInitializeParams(): Record<string, unknown> {
+  return {
+    protocolVersion: 1,
+    clientInfo: {
+      name: ACP_CLIENT_NAME,
+      version: ACP_CLIENT_VERSION,
+    },
+    clientCapabilities: {
+      fs: {
+        readTextFile: false,
+        writeTextFile: false,
+      },
+      terminal: false,
+    },
+  }
+}
+
+export function shouldAuthenticateDialect(dialect: AcpDialect, authMethods: ReadonlyArray<{ id: string }>): boolean {
+  if (dialect === 'agy') return false
+  return authMethods.length > 0
+}
+
+export function prepareDialectLaunch(input: {
+  dialect: AcpDialect
+  command: string
+  args: readonly string[]
+  env: Record<string, string>
+  secretEnv: Record<string, string>
+  nodeId: string
+  dataDir?: string
+  logKey?: string
+}): PreparedLaunchSpec {
+  const args = [...input.args]
+  const env: Record<string, string> = {
+    ...input.env,
+    ...input.secretEnv,
+  }
+
+  let logFilePath: string | undefined
+  let cleanupLogFile: (() => void) | undefined
+
+  if (input.dialect === 'agy') {
+    if (env['AGY_CLI_DISABLE_AUTO_UPDATE'] === undefined) {
+      env['AGY_CLI_DISABLE_AUTO_UPDATE'] = 'true'
+    }
+    const existingLogFlagIdx = args.findIndex((a) => a === '--log-file' || a.startsWith('--log-file='))
+    if (existingLogFlagIdx !== -1) {
+      const arg = args[existingLogFlagIdx]!
+      if (arg.startsWith('--log-file=')) {
+        logFilePath = arg.slice('--log-file='.length)
+      } else if (existingLogFlagIdx + 1 < args.length) {
+        logFilePath = args[existingLogFlagIdx + 1]
+      }
+    } else if (input.nodeId === DEFAULT_NODE_ID && input.dataDir !== undefined && input.logKey !== undefined) {
+      const logsDir = join(input.dataDir, 'logs')
+      mkdirSync(logsDir, { recursive: true })
+      const safeKey = input.logKey.replace(/[^a-zA-Z0-9._-]/g, '_')
+      logFilePath = join(logsDir, `${safeKey}.log`)
+      args.push('--log-file', logFilePath)
+      const createdPath = logFilePath
+      cleanupLogFile = () => {
+        try {
+          rmSync(createdPath, { force: true })
+        } catch {
+          // Best-effort log cleanup.
+        }
+      }
+    }
+  }
+
+  return {
+    command: input.command,
+    args,
+    env,
+    ...(logFilePath !== undefined ? { logFilePath } : {}),
+    ...(cleanupLogFile !== undefined ? { cleanupLogFile } : {}),
+  }
+}
+
+export function extractAgySoftErrorDetail(
+  text: string,
+  usage: AcpUsage | undefined,
+  logFilePath: string | undefined,
+  redact: (s: string) => string,
+): string | undefined {
+  const hasMarker = text.includes(AGY_SOFT_ERROR_MARKER)
+  if (!hasMarker) return undefined
+  const hasValidUsage = usage !== undefined && usage.totalTokens > 0
+  if (hasValidUsage) return undefined
+
+  let logTail = ''
+  if (logFilePath !== undefined && logFilePath !== '') {
+    try {
+      const raw = readFileSync(logFilePath, 'utf8')
+      const lines = raw
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0)
+      logTail = lines.slice(-20).join('\n')
+      if (logTail.length > 2000) {
+        logTail = logTail.slice(logTail.length - 2000)
+      }
+    } catch {
+      // Log file may not have been created or accessible on remote node.
+    }
+  }
+
+  const redactedTail = redact(logTail)
+  return redactedTail !== ''
+    ? `${AGY_SOFT_ERROR_MARKER}\n${redactedTail}`
+    : AGY_SOFT_ERROR_MARKER
+}
+
+/**
+ * Settle official ACP token usage WITHOUT double-counting thoughtTokens.
+ * In ACP, `outputTokens` already includes `thoughtTokens`, so:
+ * `totalTokens = inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens`.
+ */
+export function settleAcpUsage(raw: unknown): AcpUsage | undefined {
+  if (!isJsonObject(raw)) return undefined
+  const readInt = (...keys: string[]): number | undefined => {
+    for (const k of keys) {
+      const val = raw[k]
+      if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+        return Math.trunc(val)
+      }
+    }
+    return undefined
+  }
+
+  const inputTokens = readInt('inputTokens', 'input_tokens', 'promptTokens', 'prompt_tokens')
+  const outputTokens = readInt('outputTokens', 'output_tokens', 'completionTokens', 'completion_tokens')
+  const cacheReadTokens = readInt('cacheReadTokens', 'cachedReadTokens', 'cache_read_tokens', 'cache_read_input_tokens')
+  const cacheWriteTokens = readInt('cacheWriteTokens', 'cachedWriteTokens', 'cache_write_tokens', 'cache_creation_input_tokens')
+  const thoughtTokens = readInt('thoughtTokens', 'thought_tokens', 'reasoningTokens', 'reasoning_tokens')
+
+  if (
+    inputTokens === undefined &&
+    outputTokens === undefined &&
+    cacheReadTokens === undefined &&
+    cacheWriteTokens === undefined &&
+    thoughtTokens === undefined
+  ) {
+    return undefined
+  }
+
+  const safeInput = inputTokens ?? 0
+  const safeOutput = outputTokens ?? 0
+  const safeCacheRead = cacheReadTokens ?? 0
+  const safeCacheWrite = cacheWriteTokens ?? 0
+  const totalTokens = safeInput + safeCacheRead + safeCacheWrite + safeOutput
+
+  return {
+    inputTokens: safeInput,
+    outputTokens: safeOutput,
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens: safeCacheRead } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens: safeCacheWrite } : {}),
+    ...(thoughtTokens !== undefined ? { thoughtTokens } : {}),
+    totalTokens,
+  }
+}
+
+function asPositiveInt(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : undefined
+}
+
+function parseRawModelArray(
+  rawList: unknown,
+  sharedThinking?: { optionId?: string; values?: string[] },
+): AcpModelOption[] {
+  if (!Array.isArray(rawList)) return []
+  const models: AcpModelOption[] = []
+  for (const item of rawList) {
+    if (typeof item === 'string' && item.trim() !== '') {
+      models.push({
+        id: item.trim(),
+        ...(sharedThinking?.optionId ? { thinkingOptionId: sharedThinking.optionId } : {}),
+        ...(sharedThinking?.values && sharedThinking.values.length > 0
+          ? { supportedThinkingValues: [...sharedThinking.values] }
+          : {}),
+      })
+      continue
+    }
+    if (!isJsonObject(item)) continue
+    const id =
+      typeof item['modelId'] === 'string'
+        ? item['modelId']
+        : typeof item['id'] === 'string'
+          ? item['id']
+          : typeof item['value'] === 'string'
+            ? item['value']
+            : ''
+    if (id.trim() === '') continue
+    const displayName =
+      typeof item['name'] === 'string'
+        ? item['name']
+        : typeof item['displayName'] === 'string'
+          ? item['displayName']
+          : typeof item['label'] === 'string'
+            ? item['label']
+            : undefined
+    const contextWindow =
+      asPositiveInt(item['contextWindow']) ??
+      asPositiveInt(item['context_window']) ??
+      asPositiveInt(item['maxContextTokens'])
+    const perModelThinking = Array.isArray(item['supportedThinkingValues'])
+      ? item['supportedThinkingValues'].filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+      : Array.isArray(item['thinkingLevels'])
+        ? item['thinkingLevels'].filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+        : Array.isArray(item['reasoningEfforts'])
+          ? item['reasoningEfforts'].filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+          : undefined
+    const thinkingOptionId =
+      typeof item['thinkingOptionId'] === 'string'
+        ? item['thinkingOptionId']
+        : sharedThinking?.optionId
+    const supportedThinkingValues =
+      perModelThinking !== undefined && perModelThinking.length > 0
+        ? perModelThinking
+        : sharedThinking?.values
+
+    models.push({
+      id: id.trim(),
+      ...(displayName !== undefined && displayName.trim() !== '' ? { displayName: displayName.trim() } : {}),
+      ...(thinkingOptionId !== undefined ? { thinkingOptionId } : {}),
+      ...(supportedThinkingValues !== undefined && supportedThinkingValues.length > 0
+        ? { supportedThinkingValues: [...supportedThinkingValues] }
+        : {}),
+      ...(contextWindow !== undefined ? { contextWindow } : {}),
+    })
+  }
+  return sanitizeModelOptions(models)
+}
+
+function parseConfigOptions(rawOptions: unknown): {
+  models: AcpModelOption[]
+  modelConfigOptionId?: string
+  thinkingConfigOptionId?: string
+  thinkingValues?: string[]
+} {
+  if (!Array.isArray(rawOptions)) return { models: [] }
+
+  let modelConfigOptionId: string | undefined
+  let thinkingConfigOptionId: string | undefined
+  let thinkingValues: string[] | undefined
+  let rawModelItems: unknown[] = []
+
+  for (const opt of rawOptions) {
+    if (!isJsonObject(opt)) continue
+    const id = typeof opt['id'] === 'string' ? opt['id'] : ''
+    const category = typeof opt['category'] === 'string' ? opt['category'] : ''
+    const options = Array.isArray(opt['options']) ? opt['options'] : []
+
+    if (category === 'thought_level' || id === 'thought_level' || id === 'thinking_level' || id === 'reasoning_effort') {
+      thinkingConfigOptionId = id || 'thought_level'
+      const vals: string[] = []
+      for (const choice of options) {
+        if (typeof choice === 'string' && choice.trim() !== '') vals.push(choice.trim())
+        else if (isJsonObject(choice) && typeof choice['value'] === 'string' && choice['value'].trim() !== '') {
+          vals.push(choice['value'].trim())
+        }
+      }
+      if (vals.length > 0) thinkingValues = [...new Set(vals)]
+    } else if (category === 'model' || id === 'model') {
+      modelConfigOptionId = id || 'model'
+      rawModelItems = options
+    }
+  }
+
+  const models = parseRawModelArray(rawModelItems, {
+    ...(thinkingConfigOptionId ? { optionId: thinkingConfigOptionId } : {}),
+    ...(thinkingValues ? { values: thinkingValues } : {}),
+  })
+
+  return {
+    models,
+    ...(modelConfigOptionId ? { modelConfigOptionId } : {}),
+    ...(thinkingConfigOptionId ? { thinkingConfigOptionId } : {}),
+    ...(thinkingValues ? { thinkingValues } : {}),
+  }
+}
+
+export function parseInitializeResult(raw: unknown): ParsedInitializeInfo {
+  const obj = isJsonObject(raw) ? raw : {}
+  const agentInfo = isJsonObject(obj['agentInfo']) ? obj['agentInfo'] : undefined
+  const agentVersion =
+    agentInfo && typeof agentInfo['version'] === 'string' && agentInfo['version'].trim() !== ''
+      ? agentInfo['version'].trim()
+      : undefined
+
+  const authMethods: Array<{ id: string; name?: string }> = []
+  if (Array.isArray(obj['authMethods'])) {
+    for (const m of obj['authMethods']) {
+      if (isJsonObject(m) && typeof m['id'] === 'string' && m['id'].trim() !== '') {
+        authMethods.push({
+          id: m['id'].trim(),
+          ...(typeof m['name'] === 'string' ? { name: m['name'] } : {}),
+        })
+      }
+    }
+  }
+
+  const caps = isJsonObject(obj['agentCapabilities']) ? obj['agentCapabilities'] : {}
+  const sessionCaps = isJsonObject(caps['sessionCapabilities']) ? caps['sessionCapabilities'] : {}
+  const promptCaps = isJsonObject(caps['promptCapabilities']) ? caps['promptCapabilities'] : {}
+  const mcpCaps = isJsonObject(caps['mcpCapabilities']) ? caps['mcpCapabilities'] : {}
+
+  const resumable = Boolean(sessionCaps['resume'])
+  const loadable = Boolean(caps['loadSession'] || sessionCaps['load'])
+  const supportsImages = Boolean(promptCaps['image'])
+  const supportsMcpHttp = mcpCaps['http'] === true
+
+  // Grok (and other dialects) may report models in `initialize._meta.modelState`.
+  const meta = isJsonObject(obj['_meta']) ? obj['_meta'] : undefined
+  const modelState = meta && isJsonObject(meta['modelState']) ? meta['modelState'] : undefined
+  const sharedThinkingValues =
+    modelState && Array.isArray(modelState['thinkingLevels'])
+      ? modelState['thinkingLevels'].filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+      : undefined
+  const initModels = modelState
+    ? parseRawModelArray(modelState['availableModels'] ?? modelState['models'], {
+        ...(sharedThinkingValues && sharedThinkingValues.length > 0
+          ? { optionId: 'thought_level', values: sharedThinkingValues }
+          : {}),
+      })
+    : []
+
+  return {
+    ...(agentVersion !== undefined ? { agentVersion } : {}),
+    authMethods,
+    resumable,
+    loadable,
+    supportsImages,
+    supportsMcpHttp,
+    initModels,
+  }
+}
+
+export function parseSessionOpenResult(
+  raw: unknown,
+  fallbackModels: readonly AcpModelOption[] = [],
+): ParsedSessionCatalog {
+  const obj = isJsonObject(raw) ? raw : {}
+  const sessionId = typeof obj['sessionId'] === 'string' ? obj['sessionId'] : ''
+  const fromConfig = parseConfigOptions(obj['configOptions'])
+
+  let fromModelsField: AcpModelOption[] = []
+  if (isJsonObject(obj['models'])) {
+    fromModelsField = parseRawModelArray(obj['models']['availableModels'] ?? obj['models']['models'], {
+      ...(fromConfig.thinkingConfigOptionId ? { optionId: fromConfig.thinkingConfigOptionId } : {}),
+      ...(fromConfig.thinkingValues ? { values: fromConfig.thinkingValues } : {}),
+    })
+  } else if (Array.isArray(obj['models'])) {
+    fromModelsField = parseRawModelArray(obj['models'], {
+      ...(fromConfig.thinkingConfigOptionId ? { optionId: fromConfig.thinkingConfigOptionId } : {}),
+      ...(fromConfig.thinkingValues ? { values: fromConfig.thinkingValues } : {}),
+    })
+  }
+
+  const merged = mergeModelOptions(
+    fromConfig.models.length > 0 ? fromConfig.models : fromModelsField,
+    fromModelsField,
+    fallbackModels,
+    fromConfig.thinkingConfigOptionId,
+    fromConfig.thinkingValues,
+  )
+
+  return {
+    sessionId,
+    models: merged,
+    ...(fromConfig.modelConfigOptionId ? { modelConfigOptionId: fromConfig.modelConfigOptionId } : {}),
+    ...(fromConfig.thinkingConfigOptionId ? { thinkingConfigOptionId: fromConfig.thinkingConfigOptionId } : {}),
+  }
+}
+
+function mergeModelOptions(
+  primary: readonly AcpModelOption[],
+  secondary: readonly AcpModelOption[],
+  fallback: readonly AcpModelOption[],
+  sharedThinkingOptionId?: string,
+  sharedThinkingValues?: string[],
+): AcpModelOption[] {
+  const byId = new Map<string, AcpModelOption>()
+  const ingest = (list: readonly AcpModelOption[]): void => {
+    for (const m of list) {
+      const existing = byId.get(m.id)
+      if (!existing) {
+        byId.set(m.id, {
+          ...m,
+          ...(m.thinkingOptionId === undefined && sharedThinkingOptionId
+            ? { thinkingOptionId: sharedThinkingOptionId }
+            : {}),
+          ...(m.supportedThinkingValues === undefined && sharedThinkingValues && sharedThinkingValues.length > 0
+            ? { supportedThinkingValues: [...sharedThinkingValues] }
+            : {}),
+        })
+      } else {
+        byId.set(m.id, {
+          ...existing,
+          ...(existing.displayName === undefined && m.displayName !== undefined ? { displayName: m.displayName } : {}),
+          ...(existing.thinkingOptionId === undefined && m.thinkingOptionId !== undefined
+            ? { thinkingOptionId: m.thinkingOptionId }
+            : {}),
+          ...(existing.supportedThinkingValues === undefined && m.supportedThinkingValues !== undefined
+            ? { supportedThinkingValues: [...m.supportedThinkingValues] }
+            : {}),
+          ...(existing.contextWindow === undefined && m.contextWindow !== undefined
+            ? { contextWindow: m.contextWindow }
+            : {}),
+        })
+      }
+    }
+  }
+  ingest(primary)
+  ingest(secondary)
+  if (byId.size === 0) ingest(fallback)
+  return sanitizeModelOptions([...byId.values()])
+}
+
+export function isAgentConfigDirtyForPool(prev: AcpAgentConfig, next: AcpAgentConfig, secretChanged: boolean): boolean {
+  if (secretChanged) return true
+  if (prev.dialect !== next.dialect) return true
+  if (prev.command !== next.command) return true
+  if (prev.defaultNodeId !== next.defaultNodeId) return true
+  if (prev.approvalMode !== next.approvalMode) return true
+  if (prev.enabled !== next.enabled) return true
+  if (prev.args.length !== next.args.length || prev.args.some((a, i) => a !== next.args[i])) return true
+  const prevKeys = Object.keys(prev.env).sort()
+  const nextKeys = Object.keys(next.env).sort()
+  if (prevKeys.length !== nextKeys.length) return true
+  for (let i = 0; i < prevKeys.length; i += 1) {
+    const k = prevKeys[i]!
+    if (k !== nextKeys[i] || prev.env[k] !== next.env[k]) return true
+  }
+  return false
+}

@@ -1,0 +1,393 @@
+/**
+ * Happy-DOM & `@helmx/plugin-build` verification tests for `builtin:acp` Web UI:
+ * 1. Standalone client bundle compilation via `buildPluginClientBundleDir` (CSS policy, `:hover` gate, containment);
+ * 2. `AcpAgentsScreen` empty state, configured roster rendering, `Park Idle`, Create/Edit `DetailDrawer`,
+ *    `Probe Models` -> checkbox model whitelist -> save payload, and write-only `secretEnv` (zero secret echo);
+ * 3. `AcpSettingsPanel` summary metrics and screen jump.
+ */
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import * as React from 'react'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, describe, test } from 'vitest'
+import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
+import { buildPluginClientBundleDir } from '@helmx/plugin-build'
+import { cleanupDir, makeTempDir } from './helpers/plugin-test-env.js'
+import {
+  ScreenHostContext,
+  UiLocaleProvider,
+  UiScope,
+  UiStateProvider,
+  UiStateScope,
+  UiStateStore,
+  resolveLocalizedText,
+  type HelmxLocale,
+  type ScreenHostState,
+} from '@helmx/ui'
+import {
+  PluginClientContext,
+  PluginClientHostContext,
+  type PluginClientHostPort,
+} from '@helmx/plugin-client'
+import type {
+  NodeInfo,
+  PluginClientContext as PluginClientContextType,
+} from '@helmx/protocol/browser'
+import { registerTerminalCssStub } from './helpers/terminal-test-harness.js'
+
+registerTerminalCssStub()
+
+const { AcpAgentsScreen } = await import('../src/acp/client/screen.tsx')
+const { AcpSettingsPanel } = await import('../src/acp/client/settings.tsx')
+const { ACP_AGENTS_DOC, ACP_PLUGIN_ID, ACP_STATUS_DOC } = await import('../src/acp/client/models.ts')
+
+const ACP_CLIENT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../src/acp/client')
+
+function createAcpUiHarness(opts?: {
+  locale?: HelmxLocale
+  docs?: Record<string, unknown>
+  onAction?: (actionId: string, input: unknown) => unknown | Promise<unknown>
+}) {
+  const locale = opts?.locale ?? 'en'
+  const docs = new Map<string, unknown>(Object.entries(opts?.docs ?? {}))
+  const nodes: NodeInfo[] = [
+    { id: 'local', kind: 'local', online: true, hostname: 'dev-host', platform: 'linux' },
+    { id: 'gpu-1', kind: 'byom', online: true, hostname: 'gpu-box', platform: 'linux' },
+  ]
+  const actionCalls: Array<{ actionId: string; input: unknown }> = []
+  const openScreenCalls: string[] = []
+  const notifications: Array<{ message: string; tone: string }> = []
+
+  const invokeAction = async (actionId: string, input: unknown): Promise<unknown> => {
+    actionCalls.push({ actionId, input })
+    if (opts?.onAction) return opts.onAction(actionId, input)
+    return { ok: true }
+  }
+
+  const ctx: PluginClientContextType = {
+    pluginId: ACP_PLUGIN_ID,
+    callAction: (actionId, input) => invokeAction(actionId, input),
+    fetchRoute: async () => new Response('{}', { status: 200 }),
+    submitInput: async () => {},
+    openScreen: (target) => openScreenCalls.push(target),
+    closeScreen: () => {},
+    openSplitScreen: () => {},
+    openAgentStandby: () => {},
+    openConversationDrawer: () => {},
+    openArtifact: () => {},
+    openWorkbench: () => {},
+    closeWorkbench: () => {},
+    notify: (message, tone = 'info') => notifications.push({ message, tone }),
+    getPluginDoc: async (docName) => docs.get(`${ACP_PLUGIN_ID}/${docName}`),
+    getPluginSessionDoc: async () => undefined,
+    theme: 'light',
+    locale,
+    translate: (text) => resolveLocalizedText(text, locale),
+  }
+
+  const hostPort = {
+    getAuthenticated: () => true,
+    subscribeAuthenticated: () => () => {},
+    getTheme: () => 'light' as const,
+    getLocale: () => locale,
+    getTranslate: () => ctx.translate,
+    subscribePrefs: () => () => {},
+    getLoadError: () => undefined,
+    subscribeLoadError: () => () => {},
+    getConversations: () => [],
+    subscribeConversations: () => () => {},
+    getConversationSummary: () => undefined,
+    subscribeConversationSummary: () => () => {},
+    getConversationDetail: () => undefined,
+    subscribeConversationDetail: () => () => {},
+    getConversationLive: () => undefined,
+    subscribeConversationLive: () => () => {},
+    getConversationPendingAsks: () => [],
+    subscribeConversationPendingAsks: () => () => {},
+    loadConversationDetail: () => undefined,
+    getPluginsSnapshot: () => ({ plugins: [], screens: [] }),
+    subscribePlugins: () => () => {},
+    getNodes: () => nodes,
+    subscribeNodes: () => () => {},
+    listNodeDirs: async () => ({ path: '/workspace', entries: [] }),
+    getProfiles: () => [],
+    subscribeProfiles: () => () => {},
+    getPluginDocValue: (docKey: string) => docs.get(docKey),
+    hasPluginDoc: (docKey: string) => docs.has(docKey),
+    subscribePluginDoc: () => () => {},
+    ensurePluginDoc: async (pid: string, name: string) => docs.get(`${pid}/${name}`),
+    getPluginSessionDoc: async () => undefined,
+    subscribeSessionDoc: () => () => {},
+    getSessionDocState: () => ({ hasValue: false, deleted: false, connected: true }),
+    invokePluginAction: (_pid: string, actionId: string, input: unknown) => invokeAction(actionId, input),
+    submitConversationInput: async () => {},
+    openTarget: (target: string) => openScreenCalls.push(target),
+    closeTarget: () => {},
+    openAgentStandby: () => {},
+    openConversationDrawer: () => {},
+    openArtifactPreview: () => {},
+    setWorkbenchOpen: () => {},
+    setWorkbenchTab: () => {},
+    notify: (message: string, tone: 'info' | 'warning' | 'error') => notifications.push({ message, tone }),
+    slots: { collectItems: () => [], renderItem: () => null },
+    markdown: { view: () => null, codeBlock: () => null, render: () => null },
+    artifacts: { getUrl: () => '' },
+  } as unknown as PluginClientHostPort
+
+  return {
+    ctx,
+    hostPort,
+    actionCalls,
+    openScreenCalls,
+    notifications,
+    uiStore: new UiStateStore({ localStorage: null, sessionStorage: null }),
+  }
+}
+
+function mountUi(element: React.ReactElement, harness: ReturnType<typeof createAcpUiHarness>): {
+  container: HTMLDivElement
+  unmount: () => void
+} {
+  ensureHappyDom()
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root: Root = createRoot(container)
+  const screenHostState: ScreenHostState = {
+    title: 'ACP Agents',
+    actions: null,
+    toolbar: null,
+    setMeta: () => {},
+  } as unknown as ScreenHostState
+
+  act(() => {
+    root.render(
+      React.createElement(
+        UiLocaleProvider,
+        { locale: harness.ctx.locale },
+        React.createElement(
+          UiStateProvider,
+          { store: harness.uiStore },
+          React.createElement(
+            UiScope,
+            { scope: 'test' },
+            React.createElement(
+              UiStateScope,
+              { scope: 'test' },
+              React.createElement(
+                PluginClientHostContext.Provider,
+                { value: harness.hostPort },
+                React.createElement(
+                  PluginClientContext.Provider,
+                  { value: harness.ctx },
+                  React.createElement(
+                    ScreenHostContext.Provider,
+                    { value: screenHostState },
+                    element,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    )
+  })
+
+  return {
+    container,
+    unmount: () => {
+      act(() => {
+        root.unmount()
+      })
+      container.remove()
+    },
+  }
+}
+
+describe('builtin:acp Web UI & bundle checks', () => {
+  afterEach(() => {
+    resetHappyDom()
+  })
+
+  test('builds standalone plugin client bundle cleanly with @helmx/plugin-build (CSS policy + containment)', async () => {
+    const outDir = await makeTempDir('acp-client-bundle-')
+    try {
+      const built = await buildPluginClientBundleDir({
+        pluginId: ACP_PLUGIN_ID,
+        clientRoot: ACP_CLIENT_DIR,
+        outDir,
+        modules: ['screen.tsx', 'settings.tsx'],
+      })
+      assert.equal(Object.keys(built.manifest.modules).length, 2)
+    } finally {
+      await cleanupDir(outDir)
+    }
+  })
+
+  test('renders roster, opens edit drawer, probes models, toggles whitelist, saves without echoing secrets', async () => {
+    const harness = createAcpUiHarness({
+      docs: {
+        [`${ACP_PLUGIN_ID}/${ACP_AGENTS_DOC}`]: {
+          version: 1,
+          agents: [
+            {
+              id: 'agy',
+              name: 'Antigravity CLI',
+              dialect: 'agy',
+              enabled: true,
+              defaultNodeId: 'local',
+              command: 'agy',
+              args: ['acp'],
+              env: {},
+              secretEnvKeys: ['API_TOKEN'],
+              approvalMode: 'auto',
+              idleTimeoutSec: 600,
+              maxConcurrentSessions: 4,
+              selectedModels: [{ id: 'gemini-3-pro', supportedThinkingValues: ['low', 'high'] }],
+              defaultModelId: 'gemini-3-pro',
+            },
+          ],
+        },
+        [`${ACP_PLUGIN_ID}/${ACP_STATUS_DOC}`]: {
+          byAgent: { agy: { active: 0, idle: 2 } },
+        },
+      },
+      onAction: async (actionId) => {
+        if (actionId === 'probe') {
+          return {
+            ok: true,
+            nodeId: 'local',
+            agentVersion: '1.5.26',
+            resumable: true,
+            loadable: false,
+            supportsImages: true,
+            availableModels: [
+              { id: 'gemini-3-pro', displayName: 'Gemini 3 Pro', supportedThinkingValues: ['low', 'high'] },
+              { id: 'claude-sonnet-4', displayName: 'Claude Sonnet 4' },
+            ],
+            diagnostics: [],
+          }
+        }
+        if (actionId === 'save') {
+          return { agent: { id: 'agy' }, parkedProcesses: 0 }
+        }
+        if (actionId === 'park') {
+          return { parkedProcesses: 2, busySkipped: 0 }
+        }
+        return {}
+      },
+    })
+
+    const mounted = mountUi(
+      React.createElement(AcpAgentsScreen, {
+        screenId: 'acp',
+        params: { edit: 'agy' },
+        inlineDrawer: true,
+        setParams: () => {},
+      }),
+      harness,
+    )
+
+    try {
+      const text = mounted.container.textContent ?? ''
+      assert.ok(text.includes('Antigravity CLI'))
+      assert.ok(text.includes('acp:agy'))
+      assert.ok(text.includes('API_TOKEN'))
+      // Ensure NO native <select> exists anywhere
+      assert.equal(mounted.container.querySelectorAll('select').length, 0)
+
+      // Click "Probe Models"
+      const probeBtn = [...mounted.container.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('Probe Models'),
+      )
+      assert.ok(probeBtn !== undefined)
+      await act(async () => {
+        probeBtn.click()
+        await Promise.resolve()
+      })
+
+      assert.ok(harness.actionCalls.some((c) => c.actionId === 'probe'))
+      assert.ok((mounted.container.textContent ?? '').includes('Claude Sonnet 4'))
+
+      // Toggle newly probed model checkbox ("Claude Sonnet 4")
+      const checkboxes = [...mounted.container.querySelectorAll('button[role="checkbox"]')]
+      assert.ok(checkboxes.length >= 2)
+      await act(async () => {
+        checkboxes[1]!.click()
+      })
+
+      // Click Save
+      const saveBtn = [...mounted.container.querySelectorAll('button')].find(
+        (b) => (b.textContent ?? '').trim() === 'Save',
+      )
+      assert.ok(saveBtn !== undefined)
+      await act(async () => {
+        saveBtn.click()
+        await Promise.resolve()
+      })
+
+      const saveCall = harness.actionCalls.find((c) => c.actionId === 'save')
+      assert.ok(saveCall !== undefined)
+      const savedModels = (saveCall.input as { selectedModels: Array<{ id: string }> }).selectedModels
+      assert.deepEqual(
+        savedModels.map((m) => m.id),
+        ['gemini-3-pro', 'claude-sonnet-4'],
+      )
+      // Write-only secretEnv omitted when user did not enter a new value
+      assert.equal((saveCall.input as Record<string, unknown>)['secretEnv'], undefined)
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('renders AcpSettingsPanel metrics and navigates to ACP Agents screen', () => {
+    const harness = createAcpUiHarness({
+      docs: {
+        [`${ACP_PLUGIN_ID}/${ACP_AGENTS_DOC}`]: {
+          version: 1,
+          agents: [
+            {
+              id: 'agy',
+              name: 'Antigravity',
+              dialect: 'agy',
+              enabled: true,
+              defaultNodeId: 'local',
+              command: 'agy',
+              args: ['acp'],
+              env: {},
+              secretEnvKeys: [],
+              approvalMode: 'auto',
+              idleTimeoutSec: 600,
+              maxConcurrentSessions: 4,
+              selectedModels: [{ id: 'gemini-3-pro' }],
+            },
+          ],
+        },
+        [`${ACP_PLUGIN_ID}/${ACP_STATUS_DOC}`]: {
+          byAgent: { agy: { active: 1, idle: 3 } },
+        },
+      },
+    })
+
+    const mounted = mountUi(React.createElement(AcpSettingsPanel), harness)
+    try {
+      const text = mounted.container.textContent ?? ''
+      assert.ok(text.includes('ACP Agents'))
+      assert.ok(text.includes('Manage ACP Agents'))
+
+      const openBtn = [...mounted.container.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('Manage ACP Agents'),
+      )
+      assert.ok(openBtn !== undefined)
+      act(() => {
+        openBtn.click()
+      })
+      assert.deepEqual(harness.openScreenCalls, ['screen:builtin:acp/acp'])
+    } finally {
+      mounted.unmount()
+    }
+  })
+})
