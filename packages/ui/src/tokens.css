@@ -136,12 +136,10 @@
   --accent: #4f46e5;
   --accent-bg: #eeedfd;
   --accent-border: rgba(79, 70, 229, 0.25);
-  --accent-halo: var(--accent-bg);
 
   --ok: #147638;
   --ok-bg: #e4f6ec;
   --ok-border: rgba(20, 118, 56, 0.24);
-  --ok-halo: var(--ok-bg);
 
   --warn: #a14a07;
   --warn-bg: #fbf0df;
@@ -150,6 +148,16 @@
   --err: #c53030;
   --err-bg: #fbe9e9;
   --err-border: rgba(197, 48, 48, 0.24);
+
+  /* 6px 状态指示灯专用色与同色半透明光晕：与白底文字语义色解耦，避免小圆点发暗难分 */
+  --status-accent: #2f81f7;
+  --status-accent-halo: color-mix(in srgb, var(--status-accent) 20%, transparent);
+  --status-ok: #14b04f;
+  --status-ok-halo: color-mix(in srgb, var(--status-ok) 20%, transparent);
+  --status-warn: #d97706;
+  --status-warn-halo: color-mix(in srgb, var(--status-warn) 20%, transparent);
+  --status-err: #e53935;
+  --status-err-halo: color-mix(in srgb, var(--status-err) 20%, transparent);
 
   /* 阴影层次 */
   --shadow-sm: 0 1px 1px rgba(0, 0, 0, 0.04);
@@ -257,13 +265,10 @@
   --accent: #90b7fe;
   --accent-bg: #2b2c47;
   --accent-border: rgba(144, 183, 254, 0.3);
-  /* 状态灯光晕：浅色沿用淡色底；深色用本色半透明，6px 小点在低亮度屏幕上靠这圈同色光晕辨色 */
-  --accent-halo: color-mix(in srgb, var(--accent) 30%, transparent);
 
   --ok: #44e994;
   --ok-bg: #1e3a2b;
   --ok-border: rgba(68, 233, 148, 0.28);
-  --ok-halo: color-mix(in srgb, var(--ok) 30%, transparent);
 
   --warn: #f2b544;
   --warn-bg: #3f3220;
@@ -272,6 +277,16 @@
   --err: #f28b82;
   --err-bg: #45272a;
   --err-border: rgba(242, 139, 130, 0.3);
+
+  /* 6px 状态指示灯专用色与同色半透明光晕：蓝灯比文本强调蓝更纯，低亮度屏幕仍易与绿灯分辨 */
+  --status-accent: #6cb2ff;
+  --status-accent-halo: color-mix(in srgb, var(--status-accent) 30%, transparent);
+  --status-ok: var(--ok);
+  --status-ok-halo: color-mix(in srgb, var(--status-ok) 30%, transparent);
+  --status-warn: var(--warn);
+  --status-warn-halo: color-mix(in srgb, var(--status-warn) 30%, transparent);
+  --status-err: var(--err);
+  --status-err-halo: color-mix(in srgb, var(--status-err) 30%, transparent);
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
   --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.4), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
