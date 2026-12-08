@@ -18,7 +18,9 @@ test('concurrent native-spawn structured output subagents isolate validation and
   let release!: () => void
   let rejectBarrier!: (error: Error) => void
   const bothGenerating = new Promise<void>((resolve, reject) => { release = resolve; rejectBarrier = reject })
-  const barrierTimeout = setTimeout(() => rejectBarrier(new Error('both subagents did not enter generation concurrently')), 5_000)
+  // The barrier itself asserts concurrency; the timeout is only an upper bound. On a slow Windows CI
+  // box the second native spawn may take more than 5s to enter generation under worker contention.
+  const barrierTimeout = setTimeout(() => rejectBarrier(new Error('both subagents did not enter generation concurrently')), 30_000)
   const response: FauxResponseFactory = async (context) => {
     if (context.messages.some((message) => message.role === 'toolResult')) return fauxAssistantMessage('committed structured result')
     arrived += 1
