@@ -28,6 +28,7 @@ import {
   type SchemaFieldDraftValue,
   type SchemaFieldSpec,
 } from '../src/index.js'
+import { buildResourceSelectOptions } from '../src/ui/schema-field-model.js'
 
 const e = React.createElement
 
@@ -496,4 +497,20 @@ test('SchemaFieldControl: { kind: "file", nodeId } SSR without provider + DOM fi
     })
     container.remove()
   }
+})
+
+test('buildResourceSelectOptions preserves unset option and unknown current value across node/profile catalogs', () => {
+  const options = buildResourceSelectOptions(
+    [{ id: 'n1', label: 'Node 1' }],
+    'stale-node',
+    { allowUnset: true, unsetLabel: 'Default', missingLabel: (id) => `${id} (missing)` },
+  )
+  assert.deepEqual(
+    options.map((o) => ({ value: o.value, label: o.label })),
+    [
+      { value: '', label: 'Default' },
+      { value: 'stale-node', label: 'stale-node (missing)' },
+      { value: 'n1', label: 'Node 1' },
+    ],
+  )
 })

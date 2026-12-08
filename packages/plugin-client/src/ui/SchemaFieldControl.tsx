@@ -1,12 +1,13 @@
 /**
  * Shared schema-driven field control (`<SchemaFieldControl />`) consumed by both
- * `@helmx/web` PluginConfigForm and plugin forms (e.g. `builtin:workflow`).
+ * `@helmx/web` PluginConfigForm and plugin forms.
  *
- * Host catalog subscriptions (`model` / `node` / `profile`) live inside
- * dedicated leaf subcomponents mounted only when needed; node / profile slices
- * come from the shared optional host slice hooks so standalone SSR/unit renders
- * outside `<PluginClientHostContext.Provider>` never crash and unrelated field
- * rows incur zero catalog re-renders.
+ * Host catalog subscriptions (`model` / `node` / `profile`) stay isolated in
+ * dedicated leaf subcomponents so standalone SSR/unit renders outside
+ * `<PluginClientHostContext.Provider>` never crash and unrelated field rows
+ * incur zero catalog re-renders.
+ *
+ * Exports only `SchemaFieldControl` and its props type (Fast Refresh compliant).
  */
 import React, { useContext, useMemo } from 'react'
 import type { HelmxLocale } from '@helmx/protocol/browser'
@@ -26,11 +27,11 @@ import {
   type SchemaFieldControlCopy,
   type SchemaFieldControlCopyOverride,
   type SchemaFieldDraftValue,
+  type SchemaFieldSelectOption,
   type SchemaFieldSpec,
 } from './schema-field-model.js'
 import { useOptionalHostNodes, useOptionalHostProfiles } from './use-optional-host-slice.js'
 
-/** Text shown by single-valued controls (`string` / `number` drafts; `undefined` renders as empty). */
 function formatScalarDraft(value: SchemaFieldDraftValue | number | undefined): string {
   return typeof value === 'string' ? value : value === undefined ? '' : String(value)
 }
@@ -47,11 +48,85 @@ export interface SchemaFieldControlProps {
   disabled?: boolean
   inline?: boolean
   popoverClassName?: string
-  /** Optional compute node ID used when rendering `spec.kind === 'directory'` (overridden by `spec.nodeId`). */
   browseNodeId?: string
   locale?: HelmxLocale
   copy?: SchemaFieldControlCopyOverride
   onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
+}
+
+interface SelectFieldBaseProps {
+  id?: string
+  ariaLabel?: string
+  placeholder?: string
+  size: 'sm' | 'md'
+  invalid?: boolean
+  disabled: boolean
+  inline: boolean
+  popoverClassName: string
+  value: string
+  onChange: (next: string) => void
+}
+
+function CatalogSelectField({
+  base,
+  options,
+}: {
+  base: SelectFieldBaseProps
+  options: ReadonlyArray<SchemaFieldSelectOption>
+}): React.JSX.Element {
+  return (
+    <Select
+      id={base.id}
+      size={base.size}
+      inline={base.inline}
+      invalid={base.invalid}
+      disabled={base.disabled}
+      popoverClassName={base.popoverClassName}
+      aria-label={base.ariaLabel}
+      placeholder={base.placeholder}
+      value={base.value}
+      options={options}
+      onChange={(event) => base.onChange(event.target.value)}
+    />
+  )
+}
+
+function NodeCatalogField({
+  spec,
+  copy,
+  base,
+}: {
+  spec: Extract<SchemaFieldSpec, { kind: 'node' }>
+  copy: SchemaFieldControlCopy
+  base: SelectFieldBaseProps
+}): React.JSX.Element {
+  const nodes = useOptionalHostNodes() ?? []
+  const options = useMemo(
+    () => buildNodeSelectOptions(nodes, base.value, copy, { allowUnset: spec.allowUnset, unsetLabel: spec.unsetLabel }),
+    [nodes, base.value, copy, spec.allowUnset, spec.unsetLabel],
+  )
+  return <CatalogSelectField base={base} options={options} />
+}
+
+function ProfileCatalogField({
+  spec,
+  copy,
+  base,
+}: {
+  spec: Extract<SchemaFieldSpec, { kind: 'profile' }>
+  copy: SchemaFieldControlCopy
+  base: SelectFieldBaseProps
+}): React.JSX.Element {
+  const profiles = useOptionalHostProfiles() ?? []
+  const options = useMemo(
+    () =>
+      buildProfileSelectOptions(profiles, base.value, copy, {
+        allowUnset: spec.allowUnset,
+        unsetLabel: spec.unsetLabel,
+      }),
+    [profiles, base.value, copy, spec.allowUnset, spec.unsetLabel],
+  )
+  return <CatalogSelectField base={base} options={options} />
 }
 
 function ModelFieldControl({
@@ -79,9 +154,6 @@ function ModelFieldControl({
 }): React.JSX.Element {
   const port = useContext(PluginClientHostContext)
   const unsetText = spec.placeholderLabel ?? copy.modelUnset
-  const resetLabel = spec.resetLabel ?? copy.modelUnset
-  const resetTitle = spec.resetTitle ?? copy.modelResetTitle
-
   if (port === null) {
     return (
       <Input
@@ -97,7 +169,6 @@ function ModelFieldControl({
       />
     )
   }
-
   return (
     <ModelPickerControl
       variant="field"
@@ -110,121 +181,15 @@ function ModelFieldControl({
       effectiveModel={value || undefined}
       activeThinkingLevel=""
       showResetDefault={spec.allowReset !== false}
-      resetLabel={resetLabel}
-      resetTitle={resetTitle}
+      resetLabel={spec.resetLabel ?? copy.modelUnset}
+      resetTitle={spec.resetTitle ?? copy.modelResetTitle}
       enableShortcut={false}
       showThinkingLevels={false}
       disabled={disabled}
       copy={copy.modelPicker}
       onNotice={onNotice}
-      onApply={(modelId) => onChange(modelId)}
+      onApply={onChange}
       onResetDefault={() => onChange('')}
-    />
-  )
-}
-
-function NodeFieldControl({
-  spec,
-  value,
-  id,
-  ariaLabel,
-  placeholder,
-  size,
-  invalid,
-  disabled,
-  inline,
-  popoverClassName,
-  copy,
-  onChange,
-}: {
-  spec: Extract<SchemaFieldSpec, { kind: 'node' }>
-  value: string
-  id?: string
-  ariaLabel?: string
-  placeholder?: string
-  size: 'sm' | 'md'
-  invalid?: boolean
-  disabled: boolean
-  inline: boolean
-  popoverClassName: string
-  copy: SchemaFieldControlCopy
-  onChange: (next: string) => void
-}): React.JSX.Element {
-  const nodes = useOptionalHostNodes() ?? []
-  const options = useMemo(
-    () =>
-      buildNodeSelectOptions(nodes, value, copy, {
-        allowUnset: spec.allowUnset,
-        unsetLabel: spec.unsetLabel,
-      }),
-    [nodes, value, copy, spec.allowUnset, spec.unsetLabel],
-  )
-  return (
-    <Select
-      id={id}
-      size={size}
-      inline={inline}
-      invalid={invalid}
-      disabled={disabled}
-      popoverClassName={popoverClassName}
-      aria-label={ariaLabel}
-      placeholder={placeholder}
-      value={value}
-      options={options}
-      onChange={(event) => onChange(event.target.value)}
-    />
-  )
-}
-
-function ProfileFieldControl({
-  spec,
-  value,
-  id,
-  ariaLabel,
-  placeholder,
-  size,
-  invalid,
-  disabled,
-  inline,
-  popoverClassName,
-  copy,
-  onChange,
-}: {
-  spec: Extract<SchemaFieldSpec, { kind: 'profile' }>
-  value: string
-  id?: string
-  ariaLabel?: string
-  placeholder?: string
-  size: 'sm' | 'md'
-  invalid?: boolean
-  disabled: boolean
-  inline: boolean
-  popoverClassName: string
-  copy: SchemaFieldControlCopy
-  onChange: (next: string) => void
-}): React.JSX.Element {
-  const profiles = useOptionalHostProfiles() ?? []
-  const options = useMemo(
-    () =>
-      buildProfileSelectOptions(profiles, value, copy, {
-        allowUnset: spec.allowUnset,
-        unsetLabel: spec.unsetLabel,
-      }),
-    [profiles, value, copy, spec.allowUnset, spec.unsetLabel],
-  )
-  return (
-    <Select
-      id={id}
-      size={size}
-      inline={inline}
-      invalid={invalid}
-      disabled={disabled}
-      popoverClassName={popoverClassName}
-      aria-label={ariaLabel}
-      placeholder={placeholder}
-      value={value}
-      options={options}
-      onChange={(event) => onChange(event.target.value)}
     />
   )
 }
@@ -248,10 +213,9 @@ export function SchemaFieldControl({
   onNotice,
 }: SchemaFieldControlProps): React.JSX.Element {
   const hostLocale = usePluginLocale()
-  const locale = localeProp ?? hostLocale
   const copy = useMemo(
-    () => mergeSchemaFieldCopy(resolveSchemaFieldCopy(locale), copyOverride),
-    [locale, copyOverride],
+    () => mergeSchemaFieldCopy(resolveSchemaFieldCopy(localeProp ?? hostLocale), copyOverride),
+    [localeProp, hostLocale, copyOverride],
   )
 
   if (spec.kind === 'boolean') {
@@ -262,7 +226,7 @@ export function SchemaFieldControl({
         checked={checked}
         invalid={invalid}
         disabled={disabled}
-        onChange={(nextChecked) => onChange(nextChecked)}
+        onChange={onChange}
         label={spec.switchLabel ?? (checked ? copy.switchOn : copy.switchOff)}
       />
     )
@@ -282,7 +246,7 @@ export function SchemaFieldControl({
         placeholder={placeholder}
         value={selected}
         options={buildEnumSelectOptions(spec.options, selected, copy)}
-        onValuesChange={(next) => onChange(next)}
+        onValuesChange={onChange}
       />
     )
   }
@@ -301,25 +265,31 @@ export function SchemaFieldControl({
     )
   }
 
-  if (spec.kind === 'select') {
-    const strValue = formatScalarDraft(value)
+  const scalar = formatScalarDraft(value)
+
+  if (spec.kind === 'select' || spec.kind === 'node' || spec.kind === 'profile') {
+    const base: SelectFieldBaseProps = {
+      id,
+      ariaLabel,
+      placeholder,
+      size,
+      invalid,
+      disabled,
+      inline,
+      popoverClassName,
+      value: scalar,
+      onChange,
+    }
+    if (spec.kind === 'node') return <NodeCatalogField spec={spec} copy={copy} base={base} />
+    if (spec.kind === 'profile') return <ProfileCatalogField spec={spec} copy={copy} base={base} />
     return (
-      <Select
-        id={id}
-        size={size}
-        inline={inline}
-        invalid={invalid}
-        disabled={disabled}
-        popoverClassName={popoverClassName}
-        aria-label={ariaLabel}
-        placeholder={placeholder}
-        value={strValue}
-        options={buildEnumSelectOptions(spec.options, strValue === '' ? [] : [strValue], copy, {
+      <CatalogSelectField
+        base={base}
+        options={buildEnumSelectOptions(spec.options, scalar === '' ? [] : [scalar], copy, {
           allowUnset: spec.allowUnset,
           unsetValue: spec.unsetValue,
           unsetLabel: spec.unsetLabel,
         })}
-        onChange={(event) => onChange(event.target.value)}
       />
     )
   }
@@ -336,7 +306,7 @@ export function SchemaFieldControl({
         max={spec.maximum}
         step={spec.integer === true ? 1 : 'any'}
         placeholder={placeholder}
-        value={formatScalarDraft(value)}
+        value={scalar}
         onChange={(e) => onChange(e.target.value)}
       />
     )
@@ -346,7 +316,7 @@ export function SchemaFieldControl({
     return (
       <ModelFieldControl
         spec={spec}
-        value={formatScalarDraft(value)}
+        value={scalar}
         id={id}
         ariaLabel={ariaLabel}
         size={size}
@@ -354,45 +324,7 @@ export function SchemaFieldControl({
         disabled={disabled}
         copy={copy}
         onNotice={onNotice}
-        onChange={(next) => onChange(next)}
-      />
-    )
-  }
-
-  if (spec.kind === 'node') {
-    return (
-      <NodeFieldControl
-        spec={spec}
-        value={formatScalarDraft(value)}
-        id={id}
-        ariaLabel={ariaLabel}
-        placeholder={placeholder}
-        size={size}
-        invalid={invalid}
-        disabled={disabled}
-        inline={inline}
-        popoverClassName={popoverClassName}
-        copy={copy}
-        onChange={(next) => onChange(next)}
-      />
-    )
-  }
-
-  if (spec.kind === 'profile') {
-    return (
-      <ProfileFieldControl
-        spec={spec}
-        value={formatScalarDraft(value)}
-        id={id}
-        ariaLabel={ariaLabel}
-        placeholder={placeholder}
-        size={size}
-        invalid={invalid}
-        disabled={disabled}
-        inline={inline}
-        popoverClassName={popoverClassName}
-        copy={copy}
-        onChange={(next) => onChange(next)}
+        onChange={onChange}
       />
     )
   }
@@ -410,8 +342,8 @@ export function SchemaFieldControl({
         placeholder={placeholder}
         nodeId={spec.nodeId ?? browseNodeId ?? 'local'}
         locale={localeProp}
-        value={formatScalarDraft(value)}
-        onChange={(next) => onChange(next)}
+        value={scalar}
+        onChange={onChange}
       />
     )
   }
@@ -425,7 +357,7 @@ export function SchemaFieldControl({
       invalid={invalid}
       disabled={disabled}
       placeholder={placeholder}
-      value={formatScalarDraft(value)}
+      value={scalar}
       onChange={(e) => onChange(e.target.value)}
     />
   )

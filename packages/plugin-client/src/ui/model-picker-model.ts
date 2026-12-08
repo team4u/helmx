@@ -1,11 +1,29 @@
 /**
- * Pure display/thinking-level helpers and the host panel-shortcut listener for
- * the shared ModelPickerControl (no component exports, Fast Refresh
- * compliant). The host and plugins share this single implementation; the web
- * app re-exports instead of keeping a private copy.
+ * Pure display/thinking-level helpers, popover state hook, and the host
+ * panel-shortcut listener for the shared `ModelPickerControl` (pure `.ts`
+ * module, Fast Refresh compliant).
  */
-import { useEffect, useRef } from 'react'
-import { formatModelShortName, parseModelTierRef, type HelmxLocale, type HostModelsSlice } from '@helmx/protocol/browser'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react'
+import {
+  MODEL_TIER_PREFIX,
+  formatModelShortName,
+  parseModelTierRef,
+  type HelmxLocale,
+  type HostModelEntry,
+  type HostModelsSlice,
+  type ModelTierCatalogEntry,
+  type PromptModelScope,
+} from '@helmx/protocol/browser'
+import type { PluginClientModelsPort } from '../host-port.js'
 
 export { formatModelShortName }
 
@@ -15,8 +33,7 @@ export type HelmxPanel = 'primary' | 'split'
 /**
  * Host panel shortcut bridge event: the host global keydown layer dispatches
  * it on window (e.g. Ctrl+L -> `toggle-model-picker`); shared controls listen
- * and answer only for their own panel. This is a host DOM contract, not a
- * plugin ABI.
+ * and answer only for their own panel.
  */
 export const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
 
@@ -41,12 +58,6 @@ export interface ModelRowDisplay {
   source: string
 }
 
-/**
- * Split a model catalog entry into primary display name and secondary
- * source/route label: nested route prefixes (e.g. `magpie` + `auto/deepseek`)
- * move into the secondary line so the model name itself stays readable inside
- * narrow rows and alongside inline thinking-level chips.
- */
 export function formatModelRowDisplay(model: { provider: string; modelId: string }): ModelRowDisplay {
   const provider = model.provider.trim()
   const rawModelId = model.modelId.trim()
@@ -57,10 +68,7 @@ export function formatModelRowDisplay(model: { provider: string; modelId: string
     const source = prefix !== '' ? (provider !== '' ? `${provider}/${prefix}` : prefix) : provider
     return { name, source }
   }
-  return {
-    name: rawModelId !== '' ? rawModelId : provider,
-    source: provider,
-  }
+  return { name: rawModelId !== '' ? rawModelId : provider, source: provider }
 }
 
 /** Canonical thinking-level order, lowest to highest (pi-ai `EXTENDED_THINKING_LEVELS`). */
@@ -68,15 +76,7 @@ const THINKING_LEVEL_ORDER: ReadonlyArray<string> = ['off', 'minimal', 'low', 'm
 
 /**
  * Resolve the effective thinking level against the model's capability list,
- * mirroring the kernel's convergence (pi-ai `clampThinkingLevel`) so a stale
- * or preset level never displays as a different level than the one that runs:
- * a supported level passes through; an unsupported one clamps to the nearest
- * supported level (searching upward first, then downward); an explicit `'off'`
- * always passes (the kernel omits the reasoning parameter for it). An empty
- * level (unconfigured) stays empty — what runs is the SDK's own default, which
- * is never fabricated into a display level; a level outside the canonical order
- * and a model without declared levels yield `''` as well. The default chain
- * itself stays server-authoritative; this only converges display.
+ * mirroring the kernel's convergence (pi-ai `clampThinkingLevel`).
  */
 export function resolveEffectiveThinkingLevel(levels: ReadonlyArray<string>, activeLevel: string): string {
   if (levels.length === 0 || activeLevel === '') return ''
@@ -94,24 +94,6 @@ export function resolveEffectiveThinkingLevel(levels: ReadonlyArray<string>, act
   return ''
 }
 
-/**
- * Kernel default chains below an explicit conversation override, each named after its
- * resolution site, for displaying the level a `tier/<id>` or `'provider/modelId'`
- * reference will actually run at:
- * - `'conversation'` (`ConversationProfileService.resolveEffectiveThinkingLevel`):
- *   tier preset > per-model default > the level configured beside the reference
- *   (Profile / global level);
- * - `'compaction'` (compaction routing in `Models.completeSimple`): the configured
- *   compaction level > tier preset > per-model default;
- * - `'tier'` (tier target model binding in `TiersManagerScreen`): the tier's
- *   explicit preset > per-model default.
- *
- * The first non-empty candidate of the chain converges against the target model's
- * supported levels. Returns `''` when nothing can be shown honestly: no reference,
- * an empty chain (the SDK default runs), or a tier whose preset or target capability
- * is still unknown; a concrete reference outside the catalog keeps its chain result
- * merely unconverged.
- */
 export type DefaultThinkingLevelChain = 'conversation' | 'compaction' | 'tier'
 
 export function resolveDefaultChainThinkingLevel(
@@ -141,35 +123,23 @@ export function resolveDefaultChainThinkingLevel(
   return resolveEffectiveThinkingLevel(tier?.thinkingLevels ?? [], raw)
 }
 
-/**
- * When the picker opens with no search filter, leave activeIndex at -1 so no
- * row carries a forced hover/focus highlight by default; once the user types a
- * query, pre-highlight the first match for instant Enter.
- */
 export function initialModelActiveIndex(models: ReadonlyArray<{ id: string }>, query = ''): number {
   if (models.length === 0) return -1
   return query.trim() !== '' ? 0 : -1
 }
 
-/** Step the picker highlight index cyclically with up/down arrows. */
 export function stepActiveIndex(current: number, length: number, delta: 1 | -1): number {
   if (length <= 0) return -1
   if (current < 0 || current >= length) return delta > 0 ? 0 : length - 1
   return (current + delta + length) % length
 }
 
-/** Read the owning panel from a DOM ancestor `[data-helmx-panel]`, falling back to `fallback`. */
 export function resolveElementPanel(el: Element | null | undefined, fallback: HelmxPanel = 'primary'): HelmxPanel {
   const attr = el?.closest?.('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
   if (attr === 'primary' || attr === 'split') return attr
   return fallback
 }
 
-/**
- * Whether the current component should answer a `helmx:shortcut` event for the
- * target panel (a child-conversation drawer must not mis-answer main-panel
- * shortcuts).
- */
 export function isShortcutPanelMatch(
   el: Element | null | undefined,
   targetPanel: unknown,
@@ -179,11 +149,6 @@ export function isShortcutPanelMatch(
   return resolveElementPanel(el, fallback) === targetPanel
 }
 
-/**
- * Listen for window `helmx:shortcut` host events; the callback fires only when
- * `detail.action` matches and the current DOM's `[data-helmx-panel]` panel
- * matches the event (split views never mis-trigger each other).
- */
 export function usePanelShortcut(
   rootRef: { current: Element | null },
   action: HelmxShortcutEventDetail['action'],
@@ -206,66 +171,38 @@ export function usePanelShortcut(
   }, [rootRef, action, fallback])
 }
 
-/**
- * Control-internal display copy for ModelPickerControl. The control reads no
- * locale context (stable-render discipline): English SDK defaults live here,
- * and hosts pass their own localized strings via the `copy` prop.
- */
 export interface ModelPickerControlCopy {
-  /** Trigger aria-label template ({model}/{level}). */
   buttonAria: string
-  /** Level suffix inside the trigger aria-label ({level}). */
   levelSuffix: string
-  /** Trigger label when no model is effective and no placeholder was provided. */
   defaultLabel: string
-  /** Optional segmented tab label for the default persistent model-switch mode. */
   defaultModeLabel?: string
-  /** Optional segmented tab label for the one-turn override mode (`nextTurnMode`). */
   nextTurnModeLabel?: string
-  /** Optional footer hint when one-turn override mode is active. */
   nextTurnModeHint?: string
-  /** Optional footer hint when session preset scope is active. */
   sessionModeHint?: string
-  /** Optional badge text shown inside the composer trigger for a staged one-turn draft or active transient runtime override. */
   tempOverrideBadge?: string
-  /** Optional badge text shown for a staged session switch or session-scoped preset. */
   sessionPresetBadge?: string
-  /** Optional button label/title to clear a staged one-turn override. */
   clearNextTurnLabel?: string
-  /** Optional button label/title to clear a staged session model switch. */
   clearStagedSessionLabel?: string
-  /** Optional aria-label for the mode switcher segmented bar. */
   modeBarAria?: string
   searchAria: string
   searchPlaceholder: string
   refreshCatalog: string
-  /** Optional header for the model tiers section above the model list. */
   tiersHeader: string
-  /** Tier row tooltip template ({tier}/{model}). */
   tierRowTitle: string
   listHeader: string
-  /** Keyboard hint shown in the popover header. */
   navHint: string
-  /** Loaded catalog with zero usable models. */
   emptyCatalog: string
-  /** Optional button label to jump to Models & credentials from an empty catalog. */
   openModelsCenter?: string
-  /** Search matched nothing. */
   noMatches: string
-  /** Level-chip group aria-label. */
   thinkingHeader: string
-  /** Row body title ({model}). */
   rowDefaultTitle: string
-  /** Level chip title ({model}/{level}). */
   levelChipTitle: string
-  /** Catalog facts unknowable (capability absent or first load in flight). */
   catalogUnavailable: string
   catalogPartialFailure: string
   catalogRefreshed: string
   catalogRefreshFailed: string
 }
 
-/** English SDK defaults (hosts localize via the copy prop). */
 export const DEFAULT_MODEL_PICKER_COPY: Readonly<ModelPickerControlCopy> = Object.freeze({
   buttonAria: 'Model and thinking level: {model}{level}',
   levelSuffix: ' · {level}',
@@ -298,7 +235,6 @@ export const DEFAULT_MODEL_PICKER_COPY: Readonly<ModelPickerControlCopy> = Objec
   catalogRefreshFailed: 'Failed to refresh model catalog',
 })
 
-/** Simplified Chinese SDK defaults for ModelPickerControl (zero context reads). */
 export const ZH_CN_MODEL_PICKER_COPY: Readonly<ModelPickerControlCopy> = Object.freeze({
   buttonAria: '模型与思考档位：{model}{level}',
   levelSuffix: ' · {level}',
@@ -331,16 +267,404 @@ export const ZH_CN_MODEL_PICKER_COPY: Readonly<ModelPickerControlCopy> = Object.
   catalogRefreshFailed: '刷新模型目录失败',
 })
 
-/** Resolve built-in SDK copy for ModelPickerControl by locale (reads no React context). */
 export function resolveModelPickerCopy(locale: HelmxLocale): ModelPickerControlCopy {
   return locale === 'zh-CN' ? ZH_CN_MODEL_PICKER_COPY : DEFAULT_MODEL_PICKER_COPY
 }
 
-/** Interpolate `{key}` placeholders in a copy string. */
 export function formatModelPickerCopy(text: string, params: Record<string, string | number>): string {
   let out = text
   for (const [key, value] of Object.entries(params)) {
     out = out.replaceAll(`{${key}}`, String(value))
   }
   return out
+}
+
+// ---------------------------------------------------------------------------
+// ModelPickerControl public prop types & popover state hook
+// ---------------------------------------------------------------------------
+
+export interface ModelPickerNextTurnMode {
+  model?: string
+  thinkingLevel?: string
+  scope?: PromptModelScope
+  disabled?: boolean
+  busy?: boolean
+  onChange: (override: { model?: string; thinkingLevel?: string } | null) => void
+}
+
+export interface ModelPickerPresetScopeMode {
+  scope: PromptModelScope
+  onScopeChange: (scope: PromptModelScope) => void
+}
+
+export interface ModelPickerInitialMode {
+  enabled?: boolean
+  defaultModel?: string
+  onChange?: (model: string | null) => void
+}
+
+export type ModelPickerVariant = 'composer' | 'field'
+export type ModelPickerSize = 'sm' | 'md'
+
+export interface ModelPickerControlProps {
+  effectiveModel: string | undefined
+  effectiveTierRef?: string
+  activeThinkingLevel: string
+  variant?: ModelPickerVariant
+  size?: ModelPickerSize
+  invalid?: boolean
+  className?: string
+  fallbackPanel?: HelmxPanel
+  resetLabel?: string
+  resetTitle?: string
+  buttonTitle?: string
+  buttonId?: string
+  buttonAriaLabel?: string
+  placeholderLabel?: string
+  copy?: Partial<ModelPickerControlCopy>
+  popoverSide?: 'top' | 'bottom'
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  showResetDefault?: boolean
+  renderTrigger?: (state: { open: boolean; disabled: boolean; pending: boolean }) => ReactNode
+  enableShortcut?: boolean
+  nextTurnMode?: ModelPickerNextTurnMode
+  presetScopeMode?: ModelPickerPresetScopeMode
+  runtimeOverride?: boolean
+  initialMode?: ModelPickerInitialMode
+  showThinkingLevels?: boolean
+  allowTiers?: boolean
+  disabled?: boolean
+  pending?: boolean
+  onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
+  onApply: (model: string, thinkingLevel: string | null) => void | Promise<void>
+  onResetDefault?: () => void | Promise<void>
+  onCatalogRefreshed?: () => void | Promise<void>
+  onOpenModelsCenter?: () => void
+  onReturnFocus?: () => boolean | void
+}
+
+export interface ModelPickerFilteredCatalog {
+  filteredTiers: ReadonlyArray<ModelTierCatalogEntry>
+  filteredModels: ReadonlyArray<HostModelEntry>
+  navItems: ReadonlyArray<{ id: string }>
+  syncKey: string
+  initialActiveIndex: number
+  allUnavailable: boolean
+}
+
+export const EMPTY_TIERS: ReadonlyArray<ModelTierCatalogEntry> = []
+export const EMPTY_MODELS: ReadonlyArray<HostModelEntry> = []
+const CLOSED_FILTERED_CATALOG: ModelPickerFilteredCatalog = {
+  filteredTiers: EMPTY_TIERS,
+  filteredModels: EMPTY_MODELS,
+  navItems: [],
+  syncKey: '',
+  initialActiveIndex: -1,
+  allUnavailable: false,
+}
+
+export function filterModelPickerCatalog(
+  open: boolean,
+  query: string,
+  rawTiers: ReadonlyArray<ModelTierCatalogEntry>,
+  models: ReadonlyArray<HostModelEntry>,
+): ModelPickerFilteredCatalog {
+  if (!open) return CLOSED_FILTERED_CATALOG
+  const queryLower = query.toLowerCase()
+  const filteredTiers = rawTiers.filter((tier) => {
+    if (!tier.available || tier.disabled === true) return false
+    if (queryLower === '') return true
+    const tierRef = `${MODEL_TIER_PREFIX}/${tier.id}`
+    return (
+      tierRef.toLowerCase().includes(queryLower) ||
+      tier.model.toLowerCase().includes(queryLower) ||
+      (tier.description?.toLowerCase().includes(queryLower) ?? false)
+    )
+  })
+  const filteredModels = models.filter(
+    (model) => model.available && model.disabled !== true && model.id.toLowerCase().includes(queryLower),
+  )
+  const navItems: Array<{ id: string }> = [
+    ...filteredTiers.map((tier) => ({ id: `${MODEL_TIER_PREFIX}/${tier.id}` })),
+    ...filteredModels.map((model) => ({ id: model.id })),
+  ]
+  const allUnavailable =
+    models.every((model) => !model.available || model.disabled === true) &&
+    rawTiers.every((tier) => !tier.available || tier.disabled === true)
+  return {
+    filteredTiers,
+    filteredModels,
+    navItems,
+    syncKey: `${query}\0${navItems.map((item) => item.id).join('|')}`,
+    initialActiveIndex: initialModelActiveIndex(navItems, query),
+    allUnavailable,
+  }
+}
+
+export interface UseModelPickerStateOptions {
+  catalog: HostModelsSlice | undefined
+  host: PluginClientModelsPort
+  copy: ModelPickerControlCopy
+  fallbackPanel: HelmxPanel
+  openProp: boolean | undefined
+  onOpenChange?: (open: boolean) => void
+  enableShortcut: boolean
+  nextTurnMode?: ModelPickerNextTurnMode
+  initialMode?: ModelPickerInitialMode
+  allowTiers: boolean
+  disabled: boolean
+  pending: boolean
+  onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
+  onApply: (model: string, thinkingLevel: string | null) => void | Promise<void>
+  onResetDefault?: () => void | Promise<void>
+  onCatalogRefreshed?: () => void | Promise<void>
+}
+
+export interface ModelPickerState {
+  open: boolean
+  setOpen: (next: boolean | ((prev: boolean) => boolean)) => void
+  handlePopoverOpenChange: (nextOpen: boolean) => void
+  setPickerScope: (scope: 'default' | 'nextTurn') => void
+  activeNextTurnTab: boolean
+  hasStagedNextTurn: boolean
+  stagedNextTurnModel: string | undefined
+  stagedNextTurnThinking: string | undefined
+  isNextTurnDisabled: boolean
+  refreshing: boolean
+  query: string
+  setQuery: (next: string) => void
+  activeIndex: number
+  setActiveIndex: (next: number) => void
+  filtered: ModelPickerFilteredCatalog
+  rootRef: RefObject<HTMLSpanElement | null>
+  contentRef: RefObject<HTMLDivElement | null>
+  searchInputRef: RefObject<HTMLInputElement | null>
+  interactedOutsideRef: RefObject<boolean>
+  setItemRef: (index: number, node: HTMLElement | null) => void
+  refreshCatalog: () => Promise<void>
+  applySelection: (model: string | undefined, level: string | null) => void
+  resetDefault: () => void
+  handleSearchKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void
+}
+
+export function useModelPickerState(options: UseModelPickerStateOptions): ModelPickerState {
+  const {
+    catalog,
+    host,
+    copy,
+    fallbackPanel,
+    openProp,
+    onOpenChange,
+    enableShortcut,
+    nextTurnMode,
+    initialMode,
+    allowTiers,
+    disabled,
+    pending,
+    onNotice,
+    onApply,
+    onResetDefault,
+    onCatalogRefreshed,
+  } = options
+
+  const models = catalog?.models ?? EMPTY_MODELS
+  const stagedNextTurnModel = nextTurnMode?.model || undefined
+  const stagedNextTurnThinking = nextTurnMode?.thinkingLevel || undefined
+  const hasStagedNextTurn =
+    nextTurnMode !== undefined &&
+    (stagedNextTurnModel !== undefined || stagedNextTurnThinking !== undefined)
+  const isNextTurnDisabled = nextTurnMode?.disabled === true || nextTurnMode?.busy === true
+
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
+  const [pickerScope, setPickerScope] = useState<'default' | 'nextTurn'>('default')
+  const activeNextTurnTab = nextTurnMode !== undefined && !isNextTurnDisabled && pickerScope === 'nextTurn'
+  const defaultOpenScope: 'default' | 'nextTurn' =
+    hasStagedNextTurn && !isNextTurnDisabled && (nextTurnMode?.scope ?? 'nextTurn') !== 'session'
+      ? 'nextTurn'
+      : 'default'
+  const isControlled = openProp !== undefined
+  const open = isControlled ? openProp : uncontrolledOpen
+  const openRef = useRef(open)
+  openRef.current = open
+
+  const setOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)): void => {
+      const resolved = typeof next === 'function' ? next(openRef.current) : next
+      if (!resolved) setPickerScope('default')
+      if (!isControlled) setUncontrolledOpen(resolved)
+      onOpenChange?.(resolved)
+    },
+    [isControlled, onOpenChange],
+  )
+
+  const handlePopoverOpenChange = useCallback(
+    (nextOpen: boolean): void => {
+      setPickerScope(nextOpen ? defaultOpenScope : 'default')
+      setOpen(nextOpen)
+    },
+    [defaultOpenScope, setOpen],
+  )
+
+  const [refreshing, setRefreshing] = useState(false)
+  const [query, setQuery] = useState('')
+  const rootRef = useRef<HTMLSpanElement | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const itemRefs = useRef<Array<HTMLElement | null>>([])
+  const interactedOutsideRef = useRef(false)
+  const mountedRef = useRef(true)
+  const refreshGenRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      refreshGenRef.current += 1
+    }
+  }, [])
+
+  usePanelShortcut(
+    rootRef,
+    'toggle-model-picker',
+    () => {
+      if (!enableShortcut) return
+      if (disabled || pending) {
+        setPickerScope('default')
+        setOpen(false)
+        return
+      }
+      setPickerScope(!openRef.current ? defaultOpenScope : 'default')
+      setOpen((prev) => !prev)
+    },
+    fallbackPanel,
+  )
+
+  useEffect(() => {
+    if (!open || nextTurnMode === undefined || isNextTurnDisabled) {
+      setPickerScope('default')
+    }
+  }, [open, nextTurnMode, isNextTurnDisabled])
+
+  const rawTiers = useMemo(
+    () => (allowTiers ? (catalog?.modelTiers ?? EMPTY_TIERS) : EMPTY_TIERS),
+    [allowTiers, catalog?.modelTiers],
+  )
+  const filtered = useMemo(
+    () => filterModelPickerCatalog(open, query, rawTiers, models),
+    [open, query, rawTiers, models],
+  )
+  const [activeIndex, setActiveIndex] = useState(-1)
+
+  useEffect(() => {
+    setQuery('')
+    interactedOutsideRef.current = false
+  }, [open])
+
+  useEffect(() => {
+    setActiveIndex(filtered.syncKey === '' ? -1 : filtered.initialActiveIndex)
+  }, [filtered.syncKey, filtered.initialActiveIndex])
+
+  useEffect(() => {
+    if (!open || activeIndex < 0) return
+    itemRefs.current[activeIndex]?.scrollIntoView?.({ block: 'nearest' })
+  }, [open, activeIndex])
+
+  const refreshCatalog = async (): Promise<void> => {
+    const refreshModels = host.refreshModels
+    if (refreshModels === undefined) return
+    const gen = ++refreshGenRef.current
+    setRefreshing(true)
+    try {
+      const res = await refreshModels()
+      if (!mountedRef.current || gen !== refreshGenRef.current) return
+      await onCatalogRefreshed?.()
+      if (!mountedRef.current || gen !== refreshGenRef.current) return
+      const errors = Object.entries(res?.errors ?? {})
+      if (errors.length > 0) {
+        onNotice?.(`${copy.catalogPartialFailure} — ${errors.map(([p, err]) => `${p}: ${err}`).join('; ')}`, 'warning')
+      } else {
+        onNotice?.(copy.catalogRefreshed, 'info')
+      }
+    } catch (err) {
+      if (!mountedRef.current || gen !== refreshGenRef.current) return
+      onNotice?.(`${copy.catalogRefreshFailed} — ${err instanceof Error ? err.message : String(err)}`, 'error')
+    } finally {
+      if (mountedRef.current && gen === refreshGenRef.current) setRefreshing(false)
+    }
+  }
+
+  const applySelection = (model: string | undefined, level: string | null): void => {
+    if (!model) return
+    const isNextTurn = activeNextTurnTab && nextTurnMode !== undefined
+    setPickerScope('default')
+    setOpen(false)
+    if (isNextTurn) {
+      nextTurnMode.onChange({
+        model,
+        ...(level !== null && level !== '' ? { thinkingLevel: level } : {}),
+      })
+      return
+    }
+    if (initialMode?.enabled) initialMode.onChange?.(model)
+    void onApply(model, level)
+  }
+
+  const resetDefault = (): void => {
+    const isNextTurn = activeNextTurnTab && nextTurnMode !== undefined
+    setPickerScope('default')
+    setOpen(false)
+    if (isNextTurn) {
+      nextTurnMode.onChange(null)
+      return
+    }
+    if (initialMode?.enabled) initialMode.onChange?.(null)
+    void onResetDefault?.()
+  }
+
+  const setItemRef = useCallback((index: number, node: HTMLElement | null): void => {
+    itemRefs.current[index] = node
+  }, [])
+
+  const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (event.nativeEvent?.isComposing === true || event.keyCode === 229) return
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      setActiveIndex((prev) => stepActiveIndex(prev, filtered.navItems.length, event.key === 'ArrowDown' ? 1 : -1))
+    } else if (event.key === 'Enter') {
+      const chosen = filtered.navItems[activeIndex]
+      if (chosen !== undefined) {
+        event.preventDefault()
+        event.stopPropagation()
+        applySelection(chosen.id, null)
+      }
+    }
+  }
+
+  return {
+    open,
+    setOpen,
+    handlePopoverOpenChange,
+    setPickerScope,
+    activeNextTurnTab,
+    hasStagedNextTurn,
+    stagedNextTurnModel,
+    stagedNextTurnThinking,
+    isNextTurnDisabled,
+    refreshing,
+    query,
+    setQuery,
+    activeIndex,
+    setActiveIndex,
+    filtered,
+    rootRef,
+    contentRef,
+    searchInputRef,
+    interactedOutsideRef,
+    setItemRef,
+    refreshCatalog,
+    applySelection,
+    resetDefault,
+    handleSearchKeyDown,
+  }
 }
