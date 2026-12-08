@@ -98,6 +98,7 @@ export function createPluginHostFixture(opts: {
   eventPayloads: Array<{ type: string; payload: unknown }>
   config?: PluginConfigStore
   buildProvider?: PluginBuildProvider
+  deferServices?: boolean
 }): PluginHost {
   return new PluginHost({
     buildProvider: opts.buildProvider ?? createPluginBuildProvider(),
@@ -105,7 +106,51 @@ export function createPluginHostFixture(opts: {
     host: makeHostApi(opts.events, opts.eventPayloads),
     docs: opts.docs,
     config: opts.config,
+    ...(opts.deferServices !== undefined ? { deferServices: opts.deferServices } : {}),
   })
+}
+
+/** Builds a minimal `PluginDefinition` with optional dependencies and custom `definePlugin` body. */
+export function makeTestPlugin(
+  id: string,
+  definePlugin: PluginDefinition['definePlugin'] = () => {},
+  extra: Omit<PluginDefinition, 'id' | 'definePlugin'> = {},
+): PluginDefinition {
+  return { id, ...extra, definePlugin }
+}
+
+/** Creates a self-contained `PluginHost` test fixture with pre-wired event capture and `MemoryDocStore`. */
+export function createTestPluginHost(opts: {
+  dataDir: string
+  docs?: MemoryDocStore
+  events?: string[]
+  eventPayloads?: Array<{ type: string; payload: unknown }>
+  config?: PluginConfigStore
+  buildProvider?: PluginBuildProvider
+  deferServices?: boolean
+  hostOverrides?: Partial<PluginHostBackend>
+}): {
+  host: PluginHost
+  docs: MemoryDocStore
+  events: string[]
+  eventPayloads: Array<{ type: string; payload: unknown }>
+} {
+  const docs = opts.docs ?? new MemoryDocStore()
+  const events = opts.events ?? []
+  const eventPayloads = opts.eventPayloads ?? []
+  const backend: PluginHostBackend = {
+    ...makeHostApi(events, eventPayloads),
+    ...(opts.hostOverrides ?? {}),
+  }
+  const host = new PluginHost({
+    buildProvider: opts.buildProvider ?? createPluginBuildProvider(),
+    dataDir: opts.dataDir,
+    host: backend,
+    docs,
+    config: opts.config,
+    ...(opts.deferServices !== undefined ? { deferServices: opts.deferServices } : {}),
+  })
+  return { host, docs, events, eventPayloads }
 }
 
 /** Filter captured `plugin.changed` event payloads. */

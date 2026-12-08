@@ -18,12 +18,9 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { HelmxError, type PluginDefinition, type PluginSummary, type PluginUiContribution } from '@helmx/protocol'
-import {
-  PluginHost,
-  type PluginHostBackend,
-} from '../src/plugins/index.js'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { createPluginHostBackendFixture, MemoryDocStore, assertRejectsCode, cleanupDir, makeTempDir } from './helpers.js'
+import { PluginHost } from '../src/plugins/index.js'
+import { MemoryDocStore, assertRejectsCode, cleanupDir, makeTempDir } from './helpers.js'
+import { createTestPluginHost, makeTestPlugin } from './helpers/plugins-fixture.js'
 
 // ---------------------------------------------------------------------------
 // Test fixture setup
@@ -33,30 +30,17 @@ let dataDir: string
 let docs: MemoryDocStore
 let events: Array<{ type: string; payload: unknown }>
 
-function makeBackend(): PluginHostBackend {
-  return {
-    ...createPluginHostBackendFixture(),
-    emitEvent(type: string, payload: unknown) {
-      events.push({ type, payload })
-    },
-  }
-}
-
 function makeHost(options: { deferServices?: boolean } = {}): PluginHost {
-  return new PluginHost({ buildProvider: createPluginBuildProvider(),
+  return createTestPluginHost({
     dataDir,
-    host: makeBackend(),
     docs,
-    ...(options.deferServices !== undefined ? { deferServices: options.deferServices } : {}),
-  })
+    eventPayloads: events,
+    deferServices: options.deferServices,
+  }).host
 }
 
 function def(id: string, dependencies?: string[], define?: PluginDefinition['definePlugin']): PluginDefinition {
-  return {
-    id,
-    ...(dependencies !== undefined && dependencies.length > 0 ? { dependencies } : {}),
-    definePlugin: define ?? (() => {}),
-  }
+  return makeTestPlugin(id, define, dependencies !== undefined && dependencies.length > 0 ? { dependencies } : {})
 }
 
 beforeEach(async () => {
@@ -296,11 +280,10 @@ test('failed-while-enabled dependent clears clientHashes, ui, capabilities, and 
   writeFileSync(join(clientRoot, 'index.tsx'), 'export function DepScreen() { return "dep-ok"; }\n')
 
   const configs = new Map<string, Record<string, unknown>>()
-  const host = new PluginHost({
-    buildProvider: createPluginBuildProvider(),
+  const { host } = createTestPluginHost({
     dataDir,
-    host: makeBackend(),
     docs,
+    eventPayloads: events,
     config: {
       get: (pluginId) => ({ ...(configs.get(pluginId) ?? {}) }),
       set: (pluginId, value) => {

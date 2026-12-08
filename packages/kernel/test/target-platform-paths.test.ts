@@ -26,7 +26,6 @@ import { join } from 'node:path'
 import { WebSocket } from 'ws'
 import { createBirpc } from 'birpc'
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
-import { LineScanner, type LineScan } from '@earendil-works/pi-durable/env'
 import type { NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol'
 import { attachNodeWsGateway, createEnvFabric, type EnvFabric, type HubConnectionLocal } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from '@helmx/kernel'
@@ -43,9 +42,13 @@ import {
 } from '../src/runtime/target-platform.js'
 import { NodeManager } from '../src/runtime/node-manager.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import { ArtifactService, InMemoryArtifactRepository, SecretStash, ensureDataDir } from '../src/services/index.js'
 import { HelmxError } from '@helmx/protocol'
 import { testRegistryOf } from '@helmx/envfabric/testing'
+import {
+  makeMockToolApi as makeApi,
+  makeRecordingFileEnv as makeSharedRecordingFileEnv,
+  makeTestToolDeps,
+} from './helpers/runtime-fixture.js'
 
 let rootDir: string
 
@@ -87,84 +90,8 @@ function makeRecordingShellEnv(): {
 }
 
 /** Controlled file env for read/write/edit (includes the minimal set required by the file mutation queue). */
-function makeRecordingFileEnv(files: Map<string, string>): {
-  env: Record<string, unknown>
-  calls: Array<{ method: string; path: string }>
-} {
-  const calls: Array<{ method: string; path: string }> = []
-  const record = (method: string, path: string): void => {
-    calls.push({ method, path })
-  }
-  return {
-    calls,
-    env: {
-      id: 'remote:rec-file-node',
-      async absolutePath(path: string) {
-        return { ok: true, value: path }
-      },
-      async joinPath(parts: string[]) {
-        return { ok: true, value: parts.join('/') }
-      },
-      async canonicalPath(path: string, _context: Context) {
-        record('canonicalPath', path)
-        return { ok: true, value: path }
-      },
-      async exists(path: string, _context: Context) {
-        record('exists', path)
-        return { ok: true, value: files.has(path) }
-      },
-      async fileInfo(path: string, _context: Context) {
-        record('fileInfo', path)
-        const content = files.get(path)
-        if (content === undefined) {
-          return { ok: false, error: { code: 'not_found', message: `ENOENT: ${path}` } }
-        }
-        return { ok: true, value: { kind: 'file', size: Buffer.byteLength(content, 'utf8') } }
-      },
-      async readTextFile(path: string, _context: Context) {
-        record('readTextFile', path)
-        const content = files.get(path)
-        if (content === undefined) {
-          return { ok: false, error: { code: 'not_found', message: `ENOENT: ${path}` } }
-        }
-        return { ok: true, value: content }
-      },
-      async openBinaryReader(path: string, _opts: { noFollow?: boolean } | undefined, _context: Context) {
-        record('openBinaryReader', path)
-        const content = files.get(path)
-        if (content === undefined) {
-          return { ok: false, error: { code: 'not_found', message: `ENOENT: ${path}` } }
-        }
-        const bytes = Buffer.from(content, 'utf8')
-        return {
-          ok: true,
-          value: {
-            async info() {
-              return { ok: true, value: { name: path, path, kind: 'file', size: bytes.length, mtimeMs: 1 } }
-            },
-            async read(offset: number, length: number) {
-              return { ok: true, value: bytes.subarray(offset, offset + length) }
-            },
-            async scanLines(scanOpts: { startLine: number; endLine?: number }): Promise<{ ok: true; value: LineScan }> {
-              const scanner = new LineScanner(scanOpts.startLine, scanOpts.endLine)
-              scanner.push(bytes)
-              return { ok: true, value: scanner.finish() }
-            },
-            async close() {},
-          },
-        }
-      },
-      async writeFile(path: string, content: string, _context: Context) {
-        record('writeFile', path)
-        files.set(path, content)
-        return { ok: true, value: void 0 }
-      },
-      async createDir(path: string, _options: { recursive?: boolean }, _context: Context) {
-        record('createDir', path)
-        return { ok: true, value: void 0 }
-      },
-    },
-  }
+function makeRecordingFileEnv(files: Map<string, string>) {
+  return makeSharedRecordingFileEnv({ files, missingFileInfoAsNotFound: true })
 }
 
 /** Platform-controllable EnvFabric double: returns parameterized nodePlatformOf / isOnline / env*. */
@@ -193,53 +120,8 @@ function makePlatformFabric(options: {
   } as never
 }
 
-/** Shared local-only fabric: remote nodes are simply offline (never a local fallback). */
-const localExecution = createEnvFabric({}).execution
-
-async function makeDeps(dir: string, envFabric: ExecutionTargetPort = localExecution, nodeIdOf?: (id: number) => string): Promise<HelmxToolDeps> {
-  await ensureDataDir(dir)
-  const stash = new SecretStash()
-  const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
-  return {
-    dataDir: dir,
-    defaultCwd: dir,
-    hubUrl: 'http://127.0.0.1:3202',
-    redact: (t) => stash.redact(t),
-    artifacts,
-    envFabric,
-    ...(nodeIdOf !== undefined ? { nodeIdOf } : {}),
-  }
-}
-
-function makeApi(cwd: string, conversationId = 1) {
-  return {
-    taskId: 'test-task',
-    conversationId,
-    callId: 'call-test-1',
-    registry: { tools: [] },
-    agent: async () => ({ cwd }),
-    models: {},
-    env: undefined,
-    now: () => Date.now(),
-    output: () => {},
-    outputWindow: undefined,
-    retainedOutput: () => ({ text: '', truncated: false }),
-    diagnostic: () => {},
-    details: async () => undefined,
-    commit: async (change: () => unknown) => change(),
-    memo: async () => undefined,
-    createTask: async () => {
-      throw new Error('not used in test')
-    },
-    getTask: async () => undefined,
-    waitForTask: async () => {
-      throw new Error('not used in test')
-    },
-    conversation: async () => undefined,
-    executeTool: async () => {
-      throw new Error('not used in test')
-    },
-  } as never
+function makeDeps(dir: string, envFabric?: ExecutionTargetPort, nodeIdOf?: (id: number) => string): Promise<HelmxToolDeps> {
+  return makeTestToolDeps(dir, { envFabric, nodeIdOf })
 }
 
 // ---------------------------------------------------------------------------

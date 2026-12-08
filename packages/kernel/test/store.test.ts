@@ -23,6 +23,7 @@ import {
   buildSearchSnippet,
 } from '../src/runtime/fts-search.js'
 import { deferred } from './helpers.js'
+import { openStoreAt, withTempStore } from './helpers/runtime-fixture.js'
 
 async function openStore(): Promise<{ store: HelmxStore; database: HelmxDatabase; dir: string }> {
   const dir = await mkdtemp(join(tmpdir(), 'helmx-store-test-'))
@@ -122,122 +123,112 @@ describe('HelmxStore durability layer (real SQLite)', () => {
   })
 
   it('flushPublic awaits real drain: writes are immediately readable in a reopened store', async () => {
-    const base = await mkdtemp(join(dir, 'drain-'))
-    const { store, database } = await openStoreAt(base)
-    store.upsertConv(conv(7, { title: 'drain-me' }))
-    store.putPluginDoc('p', 'k', '{"v":1}')
-    await store.flushPublic() // Must not return early: persisted on disk right now
-    await database.close()
-    const reopened = await openStoreAt(base)
-    assert.equal(reopened.store.getConv(7)?.title, 'drain-me')
-    assert.equal(reopened.store.getPluginDoc('p', 'k'), '{"v":1}')
-    await reopened.database.close()
-    await rm(base, { recursive: true, force: true })
+    await withTempStore(async ({ store, database, reopen }) => {
+      store.upsertConv(conv(7, { title: 'drain-me' }))
+      store.putPluginDoc('p', 'k', '{"v":1}')
+      await store.flushPublic() // Must not return early: persisted on disk right now
+      await database.close()
+      const reopened = await reopen()
+      assert.equal(reopened.store.getConv(7)?.title, 'drain-me')
+      assert.equal(reopened.store.getPluginDoc('p', 'k'), '{"v":1}')
+    }, { parentDir: dir, prefix: 'drain-' })
   })
 
   it('deleteGlobalPluginDocs: exact prefix purge (colon-bearing IDs and kernel keys untouched, no restart resurrection)', async () => {
-    const base = await mkdtemp(join(dir, 'purge-doc-'))
-    const { store, database } = await openStoreAt(base)
-    // Simulate createGlobalDocumentStore layout: global docs stored under __global with name = `${pluginId}:${doc}`
-    store.putPluginDoc('__global', 'foo:records', '{"n":1}')
-    store.putPluginDoc('__global', 'foo:cfg', '{"n":2}')
-    store.putPluginDoc('__global', 'foo:bar:records', '{"n":3}') // Plugin foo:bar's data must not be harmed by deleting foo
-    store.putPluginDoc('__global', 'conversation-ownership', '{}') // Kernel metadata (no colon); belongs to no plugin
-    store.putPluginDoc('__global', 'other:records', '{"n":4}')
-    await store.flushPublic()
+    await withTempStore(async ({ store, database, reopen }) => {
+      // Simulate createGlobalDocumentStore layout: global docs stored under __global with name = `${pluginId}:${doc}`
+      store.putPluginDoc('__global', 'foo:records', '{"n":1}')
+      store.putPluginDoc('__global', 'foo:cfg', '{"n":2}')
+      store.putPluginDoc('__global', 'foo:bar:records', '{"n":3}') // Plugin foo:bar's data must not be harmed by deleting foo
+      store.putPluginDoc('__global', 'conversation-ownership', '{}') // Kernel metadata (no colon); belongs to no plugin
+      store.putPluginDoc('__global', 'other:records', '{"n":4}')
+      await store.flushPublic()
 
-    store.deleteGlobalPluginDocs('foo')
-    await store.flushPublic()
-    assert.equal(store.getPluginDoc('__global', 'foo:records'), undefined)
-    assert.equal(store.getPluginDoc('__global', 'foo:cfg'), undefined)
-    assert.equal(store.getPluginDoc('__global', 'foo:bar:records'), '{"n":3}', 'colon-bearing plugin ID data must not be cross-deleted')
-    assert.equal(store.getPluginDoc('__global', 'conversation-ownership'), '{}', 'colonless kernel metadata must stay untouched')
-    assert.equal(store.getPluginDoc('__global', 'other:records'), '{"n":4}')
+      store.deleteGlobalPluginDocs('foo')
+      await store.flushPublic()
+      assert.equal(store.getPluginDoc('__global', 'foo:records'), undefined)
+      assert.equal(store.getPluginDoc('__global', 'foo:cfg'), undefined)
+      assert.equal(store.getPluginDoc('__global', 'foo:bar:records'), '{"n":3}', 'colon-bearing plugin ID data must not be cross-deleted')
+      assert.equal(store.getPluginDoc('__global', 'conversation-ownership'), '{}', 'colonless kernel metadata must stay untouched')
+      assert.equal(store.getPluginDoc('__global', 'other:records'), '{"n":4}')
 
-    // Deleting colon-bearing ID foo:bar cleans its data while leaving others intact
-    store.deleteGlobalPluginDocs('foo:bar')
-    await store.flushPublic()
-    assert.equal(store.getPluginDoc('__global', 'foo:bar:records'), undefined)
-    assert.equal(store.getPluginDoc('__global', 'conversation-ownership'), '{}')
-    await database.close()
+      // Deleting colon-bearing ID foo:bar cleans its data while leaving others intact
+      store.deleteGlobalPluginDocs('foo:bar')
+      await store.flushPublic()
+      assert.equal(store.getPluginDoc('__global', 'foo:bar:records'), undefined)
+      assert.equal(store.getPluginDoc('__global', 'conversation-ownership'), '{}')
+      await database.close()
 
-    const reopened = await openStoreAt(base)
-    assert.equal(reopened.store.getPluginDoc('__global', 'foo:records'), undefined, 'must not reappear after restart')
-    assert.equal(reopened.store.getPluginDoc('__global', 'foo:bar:records'), undefined)
-    assert.equal(reopened.store.getPluginDoc('__global', 'other:records'), '{"n":4}')
-    await reopened.database.close()
-    await rm(base, { recursive: true, force: true })
+      const reopened = await reopen()
+      assert.equal(reopened.store.getPluginDoc('__global', 'foo:records'), undefined, 'must not reappear after restart')
+      assert.equal(reopened.store.getPluginDoc('__global', 'foo:bar:records'), undefined)
+      assert.equal(reopened.store.getPluginDoc('__global', 'other:records'), '{"n":4}')
+    }, { parentDir: dir, prefix: 'purge-doc-' })
   })
 
   it('deletePluginSessionDocs: deletes all session docs for plugin (others preserved, no resurrection)', async () => {
-    const base = await mkdtemp(join(dir, 'purge-session-'))
-    const { store, database } = await openStoreAt(base)
-    store.putPluginSessionDoc('foo', 'runs', 1, '{"a":1}')
-    store.putPluginSessionDoc('foo', 'runs', 2, '{"a":2}')
-    store.putPluginDoc('__global', 'unused', '{}') // keep clean
-    store.putPluginSessionDoc('foo', 'notes', 1, '{"b":1}')
-    store.putPluginSessionDoc('foobar', 'runs', 1, '{"c":1}') // Prefix-adjacent plugin must not be deleted
-    await store.flushPublic()
+    await withTempStore(async ({ store, database, reopen }) => {
+      store.putPluginSessionDoc('foo', 'runs', 1, '{"a":1}')
+      store.putPluginSessionDoc('foo', 'runs', 2, '{"a":2}')
+      store.putPluginDoc('__global', 'unused', '{}') // keep clean
+      store.putPluginSessionDoc('foo', 'notes', 1, '{"b":1}')
+      store.putPluginSessionDoc('foobar', 'runs', 1, '{"c":1}') // Prefix-adjacent plugin must not be deleted
+      await store.flushPublic()
 
-    store.deletePluginSessionDocs('foo')
-    await store.flushPublic()
-    assert.equal(store.getPluginSessionDoc('foo', 'runs', 1), undefined)
-    assert.equal(store.getPluginSessionDoc('foo', 'runs', 2), undefined)
-    assert.equal(store.getPluginSessionDoc('foo', 'notes', 1), undefined)
-    assert.equal(store.getPluginSessionDoc('foobar', 'runs', 1), '{"c":1}', 'prefix-adjacent plugin must not be deleted')
-    assert.deepEqual(store.listPluginSessionDocConversations('foo', 'runs'), [])
-    await database.close()
+      store.deletePluginSessionDocs('foo')
+      await store.flushPublic()
+      assert.equal(store.getPluginSessionDoc('foo', 'runs', 1), undefined)
+      assert.equal(store.getPluginSessionDoc('foo', 'runs', 2), undefined)
+      assert.equal(store.getPluginSessionDoc('foo', 'notes', 1), undefined)
+      assert.equal(store.getPluginSessionDoc('foobar', 'runs', 1), '{"c":1}', 'prefix-adjacent plugin must not be deleted')
+      assert.deepEqual(store.listPluginSessionDocConversations('foo', 'runs'), [])
+      await database.close()
 
-    const reopened = await openStoreAt(base)
-    assert.equal(reopened.store.getPluginSessionDoc('foo', 'runs', 1), undefined, 'must not reappear after restart')
-    assert.equal(reopened.store.getPluginSessionDoc('foobar', 'runs', 1), '{"c":1}')
-    await reopened.database.close()
-    await rm(base, { recursive: true, force: true })
+      const reopened = await reopen()
+      assert.equal(reopened.store.getPluginSessionDoc('foo', 'runs', 1), undefined, 'must not reappear after restart')
+      assert.equal(reopened.store.getPluginSessionDoc('foobar', 'runs', 1), '{"c":1}')
+    }, { parentDir: dir, prefix: 'purge-session-' })
   })
 
   it('SQL failure: flushPublic throws explicitly (never fakes success) and subsequent writes reject', async () => {
-    const base = await mkdtemp(join(dir, 'fail-'))
-    const { store, database } = await openStoreAt(base)
-    const fixture = attachFaults(database)
-    fixture.failNext('INSERT INTO helmx_conversations')
-    store.upsertConv(conv(8))
-    await assert.rejects(() => store.flushPublic(), (e: unknown) => {
-      assert.ok(e instanceof HelmxError)
-      assert.equal(e.code, 'store_flush_failed')
-      return true
-    })
-    // New writes after failure must be rejected (failed state cannot keep faking success).
-    assert.throws(() => store.upsertConv(conv(9)), (e: unknown) => {
-      assert.ok(e instanceof HelmxError)
-      assert.equal(e.code, 'store_flush_failed')
-      return true
-    })
-    assert.throws(() => store.putPluginDoc('p', 'k', '{}'), (e: unknown) => {
-      assert.ok(e instanceof HelmxError)
-      return true
-    })
-    // close() also surfaces the error (used by runtime to throw HelmxError).
-    const closeError = await store.close()
-    assert.ok(closeError !== undefined)
-    await database.close()
-    await rm(base, { recursive: true, force: true })
+    await withTempStore(async ({ store, database }) => {
+      const fixture = attachFaults(database)
+      fixture.failNext('INSERT INTO helmx_conversations')
+      store.upsertConv(conv(8))
+      await assert.rejects(() => store.flushPublic(), (e: unknown) => {
+        assert.ok(e instanceof HelmxError)
+        assert.equal(e.code, 'store_flush_failed')
+        return true
+      })
+      // New writes after failure must be rejected (failed state cannot keep faking success).
+      assert.throws(() => store.upsertConv(conv(9)), (e: unknown) => {
+        assert.ok(e instanceof HelmxError)
+        assert.equal(e.code, 'store_flush_failed')
+        return true
+      })
+      assert.throws(() => store.putPluginDoc('p', 'k', '{}'), (e: unknown) => {
+        assert.ok(e instanceof HelmxError)
+        return true
+      })
+      // close() also surfaces the error (used by runtime to throw HelmxError).
+      const closeError = await store.close()
+      assert.ok(closeError !== undefined)
+    }, { parentDir: dir, prefix: 'fail-' })
   })
 
   it('close awaits in-flight flush completion (tail chain drops no writes)', async () => {
-    const base = await mkdtemp(join(dir, 'close-'))
-    const { store, database } = await openStoreAt(base)
-    store.upsertConv(conv(10))
-    store.indexFts(10, 1, 't', 'body text')
-    const closing = store.close() // Do not await first: close runs concurrently with in-flight write
-    await closing
-    await database.close()
-    // Reopening after close returns must observe the flushed writes (close didn't exit early).
-    const reopened = await openStoreAt(base)
-    assert.ok(reopened.store.getConv(10))
-    const hits = await reopened.store.search('body')
-    assert.equal(hits.length, 1)
-    await reopened.database.close()
-    await rm(base, { recursive: true, force: true })
+    await withTempStore(async ({ store, database, reopen }) => {
+      store.upsertConv(conv(10))
+      store.indexFts(10, 1, 't', 'body text')
+      const closing = store.close() // Do not await first: close runs concurrently with in-flight write
+      await closing
+      await database.close()
+      // Reopening after close returns must observe the flushed writes (close didn't exit early).
+      const reopened = await reopen()
+      assert.ok(reopened.store.getConv(10))
+      const hits = await reopened.store.search('body')
+      assert.equal(hits.length, 1)
+    }, { parentDir: dir, prefix: 'close-' })
   })
 
   it('Ask terminal state restart consistency: settled status/spec/result never revert to pending', async () => {
@@ -1655,9 +1646,4 @@ function hasUnpairedSurrogate(text: string): boolean {
 
 // ---- test fixture helpers ----
 
-async function openStoreAt(dir: string): Promise<{ store: HelmxStore; database: HelmxDatabase }> {
-  const database = await openHelmxDatabase(dir)
-  const store = new HelmxStore(database)
-  await store.load()
-  return { store, database }
-}
+

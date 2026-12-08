@@ -29,265 +29,13 @@ import {
 import { ProfileService } from '@helmx/platform'
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 
-type CallLog = Record<string, unknown[]>
-
-function newCallLog(): CallLog {
-  return {
-    authSetup: [], authLogin: [], credentialSet: [], providersSave: [],
-    pluginDisable: [], pluginConfig: [], actionInvoke: [], submitInput: [],
-    runtimeModel: [], skillSave: [], skillDelete: [],
-    resetConversation: [], forkConversation: [], listAsks: [], answerAsk: [], withdrawQueuedInput: [], promoteQueuedInput: [],
-    setDefaultModel: [], setModelThinkingDefault: [], setDisabledModels: [], issueNodeToken: [],
-    upgradeNode: [], startNodeForward: [], execEnv: [],
-  }
-}
-
-function makeKernel(calls: CallLog = newCallLog()): CoreRoutesTarget {
-  /** Mutable per-model defaults mirror so GET/PUT echoes reflect the setModelThinkingDefault calls. */
-  const modelThinkingLevels: Record<string, string> = {}
-  const kernel = {
-    dataDir: '/tmp/helmx-schema-parity',
-    auth: {
-      status: async () => ({ configured: true }),
-      verifyToken: async () => true,
-      setup: async (password: string) => {
-        calls.authSetup!.push(password)
-        return { token: 'issued-token' } as never
-      },
-      login: async (password: string) => {
-        calls.authLogin!.push(password)
-        return { token: 'issued-token' } as never
-      },
-    },
-    events: { response: () => new Response(null, { status: 200 }) },
-    profiles: {
-      list: async () => [],
-      get: async () => undefined,
-      save: async (p: unknown) => p,
-      delete: async () => {},
-      getSystem: async () => '',
-      // Guarded catalog operations (`ProfileCatalogPort`): HTTP routes and `core:profiles.*` share them.
-      getEnriched: async (id: string) => ({ id }),
-      createProfile: async (p: unknown) => p,
-      replaceProfile: async (id: string, p: unknown) => ({ ...(p as object), id }),
-      patchProfile: async (id: string, _raw: unknown, p: unknown) => ({ ...(p as object), id }),
-      deleteProfile: async () => {},
-      ensureDefault: async () => ({ id: 'assistant' }),
-      mutationEpoch: 0,
-      invalidateCache: () => {},
-    },
-    skills: {
-      list: async () => [],
-      readFile: async () => '',
-      saveCustomSkill: async (id: string, input: unknown) => {
-        calls.skillSave!.push([id, input])
-        return { id, name: id, references: [] }
-      },
-      deleteCustomSkill: async (id: string) => {
-        calls.skillDelete!.push(id)
-      },
-    },
-    credentials: {
-      list: async () => [],
-      set: async (id: string, value: string) => {
-        calls.credentialSet!.push([id, value])
-      },
-      delete: async () => {},
-    },
-    providers: {
-      list: async () => [],
-      save: async (items: unknown) => {
-        calls.providersSave!.push(items)
-        return items
-      },
-    },
-    artifacts: {
-      get: async () => { throw new HelmxError('not_found', 'x', 404) },
-      list: async () => [],
-      writeUploaded: async () => { throw new HelmxError('not_found', 'x', 404) },
-    },
-    plugins: {
-      list: async () => [],
-      enable: async () => {},
-      disable: async (id: string, opts?: { force?: boolean }) => {
-        calls.pluginDisable!.push([id, opts])
-      },
-      listActions: async () => [],
-      invokeAction: async (pluginId: string, actionId: string, input: unknown, ctx?: { conversationId?: number }) => {
-        calls.actionInvoke!.push([pluginId, actionId, input, ctx])
-        return null
-      },
-      getConfig: () => ({}),
-      getConfigSchema: () => ({}),
-      setConfig: (id: string, values: unknown) => {
-        calls.pluginConfig!.push([id, values])
-      },
-      listRoutes: () => [],
-      getPublicDoc: async () => ({ pluginId: 'p', name: 'n', value: {} }),
-      getPublicSessionDoc: () => {
-        throw new HelmxError('not_found', 'doc not found', 404)
-      },
-      getClientModule: async () => {
-        throw new HelmxError('not_implemented', 'not wired', 501)
-      },
-    },
-    conversations: {
-      listConversations: () => [],
-      getConversationDetail: async (id: number) => { throw new HelmxError('not_found', `conversation not found: ${id}`, 404) },
-      getConversationEntry: async (id: number, entryId: number) => { throw new HelmxError('not_found', `entry ${entryId} not found in conversation ${id}`, 404) },
-      createConversation: async () => { throw new HelmxError('not_found', 'x', 404) },
-      updateConversation: async () => { throw new HelmxError('not_found', 'x', 404) },
-      setConversationRuntimeModel: async (id: number, target: unknown) => {
-        calls.runtimeModel!.push([id, target])
-        return { id, runtimeModelOverride: target !== null ? true : undefined } as never
-      },
-      deleteConversation: async () => { throw new HelmxError('not_found', 'x', 404) },
-      submitInput: async (id: number, text: string, opts?: unknown) => {
-        calls.submitInput!.push([id, text, opts])
-        return { submissionId: 'sub-1' }
-      },
-      withdrawQueuedInput: async (id: number, opts: { submissionId: number }) => {
-        calls.withdrawQueuedInput!.push([id, opts])
-        return { status: 'withdrawn' } as never
-      },
-      promoteQueuedInput: async (id: number, opts: { submissionId: number }) => {
-        calls.promoteQueuedInput!.push([id, opts])
-        return { status: 'promoted' } as never
-      },
-      waitForInput: async () => { throw new HelmxError('not_found', 'x', 404) },
-      abortConversation: async () => {},
-      resetConversation: async (id: number, opts?: unknown) => {
-        calls.resetConversation!.push([id, opts])
-        return { id }
-      },
-      compactConversation: async () => { throw new HelmxError('not_found', 'x', 404) },
-      forkConversation: async (id: number, opts: unknown) => {
-        calls.forkConversation!.push([id, opts])
-        return { id: id + 100 }
-      },
-      search: async () => [],
-    },
-    asks: {
-      listAsks: (filter?: unknown) => {
-        calls.listAsks!.push(filter)
-        return []
-      },
-      answerAsk: async (id: string, answers: unknown, expectedStateSeq?: number) => {
-        calls.answerAsk!.push([id, answers, expectedStateSeq])
-        return { id } as never
-      },
-      cancelAsk: async () => ({ id: 'x' } as never),
-    },
-    models: {
-      listModels: async () => ({
-        models: [],
-        thinkingLevels: {},
-        ...(Object.keys(modelThinkingLevels).length > 0 ? { modelThinkingLevels: { ...modelThinkingLevels } } : {}),
-      }),
-      setDisabledModels: async (provider: string | undefined, disabledModels: string[]) => {
-        calls.setDisabledModels!.push([provider, disabledModels])
-        return { models: [], thinkingLevels: {} }
-      },
-      setDefaultModel: async (
-        model?: string,
-        thinkingLevel?: string,
-        compactionModel?: string,
-        compactionThinkingLevel?: string,
-        levels?: Record<string, string>,
-        update?: { model: string; level: string },
-      ) => {
-        const args: unknown[] = compactionThinkingLevel !== undefined
-          ? [model, thinkingLevel, compactionModel, compactionThinkingLevel]
-          : compactionModel !== undefined
-            ? [model, thinkingLevel, compactionModel]
-            : [model, thinkingLevel]
-        if (levels !== undefined) args.push(levels)
-        if (update !== undefined) args.push(update)
-        calls.setDefaultModel!.push(args)
-        if (levels !== undefined) {
-          for (const key of Object.keys(modelThinkingLevels)) delete modelThinkingLevels[key]
-          Object.assign(modelThinkingLevels, levels)
-        }
-        if (update !== undefined) {
-          if (update.level === '') delete modelThinkingLevels[update.model]
-          else modelThinkingLevels[update.model] = update.level
-        }
-      },
-      setModelThinkingDefault: async (model: string, level: string) => {
-        calls.setModelThinkingDefault!.push([model, level])
-        if (level === '') delete modelThinkingLevels[model]
-        else modelThinkingLevels[model] = level
-      },
-      listModelProviders: () => [],
-    },
-    nodes: {
-      listNodes: async () => [],
-      issueNodeToken: async (nodeId: string, opts?: { hubUrl?: string }) => {
-        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(nodeId)) {
-          throw new HelmxError('validation_error', 'nodeId must match node ID format', 400, { nodeId })
-        }
-        calls.issueNodeToken!.push(opts !== undefined ? [nodeId, opts] : nodeId)
-        return { nodeId, token: 'node-token', createdAt: 0 } as never
-      },
-      removeNode: async () => {},
-      checkNodeUpgrade: async () => ({ currentVersion: '1.0.0', latestVersion: '1.0.0', updateAvailable: false }),
-      upgradeNode: async (nodeId: string, input?: unknown) => {
-        calls.upgradeNode!.push([nodeId, input])
-        return { ok: true, previousVersion: '1.0.0', targetVersion: '1.1.0', upgraded: true } as never
-      },
-      execEnv: async (req: unknown) => {
-        calls.execEnv!.push(req)
-        return { ok: true, exitCode: 0, stdout: '', stderr: '', timedOut: false } as never
-      },
-    },
-    nodeForward: {
-      start: async (nodeId: string, input: unknown) => {
-        calls.startNodeForward!.push([nodeId, input])
-        return {
-          forwardId: 'fwd-11111111-2222-3333-4444-555555555555',
-          nodeId, listenHost: '127.0.0.1', listenPort: 1, targetPort: 2,
-          activeConnections: 0, totalConnections: 0,
-        } as never
-      },
-      stop: async () => {},
-      get: () => undefined,
-      list: () => [],
-      onEvent: () => () => {},
-    },
-  }
-  return kernel as unknown as CoreRoutesTarget
-}
-
-async function call(
-  kernel: CoreRoutesTarget,
-  method: string,
-  path: string,
-  body?: unknown,
-): Promise<{ status: number; code?: string; json: any }> {
-  try {
-    const response = await handleApi(
-      new Request(`http://hub${path}`, {
-        method,
-        ...(body === undefined
-          ? {}
-          : { body: typeof body === 'string' ? body : JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
-      }),
-      kernel,
-    )
-    const json = (await response.json().catch(() => undefined)) as any
-    return { status: response.status, code: json?.error?.code, json }
-  } catch (error) {
-    // ValidationError / HelmxError thrown directly (mapped uniformly into structured responses by hub.ts).
-    if (error instanceof HelmxError) return { status: error.status, code: error.code, json: undefined }
-    throw error
-  }
-}
-
-async function expect400(kernel: CoreRoutesTarget, method: string, path: string, body?: unknown, why?: string) {
-  const res = await call(kernel, method, path, body)
-  assert.equal(res.status, 400, `should reject with 400: ${why ?? JSON.stringify(body)}`)
-  assert.equal(res.code, 'validation_error')
-}
+import {
+  callMockApi as call,
+  createMockRoutesKernel as makeKernel,
+  expectAll400,
+  expectMock400 as expect400,
+  newMockCallLog as newCallLog,
+} from './helpers/mock-kernel.js'
 
 // ---------------------------------------------------------------------------
 // Conversation bodies
@@ -350,34 +98,15 @@ test('input body: empty text allowed (202); attachment ID dedupe/empty array, en
   assert.equal(emptyRefs.status, 202)
   assert.deepEqual(submitted[6]![2], {})
 
-  for (const bad of [
-    {},
-    { text: 1 },
-    { text: 'x', whenBusy: 'nope' },
-    { text: 'x', whenPendingAsk: 'answer' },
-    { text: 'x', whenPendingAsk: null },
-    { text: 'x', origin: 'robot' },
-    { text: 'x', meta: [1] },
-    { text: 'x', meta: 'str' },
-    { text: 'x', attachments: 'a' },
-    { text: 'x', attachments: ['bad id!'] },
-    { text: 'x', references: 'not-array' },
-    { text: 'x', references: [{ provider: '', id: 'a', label: 'A' }] },
+  await expectAll400(kernel, 'POST', '/api/conversations/1/input', [
+    {}, { text: 1 }, { text: 'x', whenBusy: 'nope' }, { text: 'x', whenPendingAsk: 'answer' },
+    { text: 'x', whenPendingAsk: null }, { text: 'x', origin: 'robot' }, { text: 'x', meta: [1] },
+    { text: 'x', meta: 'str' }, { text: 'x', attachments: 'a' }, { text: 'x', attachments: ['bad id!'] },
+    { text: 'x', references: 'not-array' }, { text: 'x', references: [{ provider: '', id: 'a', label: 'A' }] },
     { text: 'x', references: [{ provider: 'core:workspace', id: 'a', label: 'line1\nline2' }] },
-    {
-      text: 'x',
-      references: Array.from({ length: 21 }, (_, idx) => ({
-        provider: 'core:workspace',
-        id: `f-${idx}.ts`,
-        label: `f-${idx}.ts`,
-      })),
-    },
-    { text: 'x', replaceFromEntryId: 2 ** 60 },
-    { text: 'x', replaceFromEntryId: 0 },
-    { text: 'x', unknown: 1 },
-  ]) {
-    await expect400(kernel, 'POST', '/api/conversations/1/input', bad)
-  }
+    { text: 'x', references: Array.from({ length: 21 }, (_, idx) => ({ provider: 'core:workspace', id: `f-${idx}.ts`, label: `f-${idx}.ts` })) },
+    { text: 'x', replaceFromEntryId: 2 ** 60 }, { text: 'x', replaceFromEntryId: 0 }, { text: 'x', unknown: 1 },
+  ])
 })
 
 test('fork/withdraw: optional entryId clean anchor; safe positive integer upper bound rejects 2^60; rejects unknown fields and empty title', async () => {
@@ -399,31 +128,20 @@ test('fork/withdraw: optional entryId clean anchor; safe positive integer upper 
   assert.equal(okNoBody.status, 201)
   assert.deepEqual(calls.forkConversation![3], [1, { ownedBy: 'human' }])
 
-  for (const bad of [
-    { entryId: 1.5 },
-    { entryId: 0 },
-    { entryId: -1 },
-    { entryId: 2 ** 60 },
-    { entryId: '5' },
-    { entryId: null },
-    { title: '' },
-    { entryId: 1, title: '' },
-    { extra: 2 },
-    { entryId: 1, extra: 2 },
-  ]) {
-    await expect400(kernel, 'POST', '/api/conversations/1/fork', bad)
-  }
+  await expectAll400(kernel, 'POST', '/api/conversations/1/fork', [
+    { entryId: 1.5 }, { entryId: 0 }, { entryId: -1 }, { entryId: 2 ** 60 }, { entryId: '5' },
+    { entryId: null }, { title: '' }, { entryId: 1, title: '' }, { extra: 2 }, { entryId: 1, extra: 2 },
+  ])
   const w = await call(kernel, 'POST', '/api/conversations/1/withdraw', { submissionId: 9 })
   assert.equal(w.status, 200)
-  await expect400(kernel, 'POST', '/api/conversations/1/withdraw', { submissionId: 2 ** 60 })
-  await expect400(kernel, 'POST', '/api/conversations/1/withdraw', {})
+  await expectAll400(kernel, 'POST', '/api/conversations/1/withdraw', [{ submissionId: 2 ** 60 }, {}])
 
   const p = await call(kernel, 'POST', '/api/conversations/1/promote', { submissionId: 10 })
   assert.equal(p.status, 200)
   assert.deepEqual(calls.promoteQueuedInput![0], [1, { submissionId: 10 }])
-  await expect400(kernel, 'POST', '/api/conversations/1/promote', { submissionId: 2 ** 60 })
-  await expect400(kernel, 'POST', '/api/conversations/1/promote', {})
-  await expect400(kernel, 'POST', '/api/conversations/1/promote', { submissionId: 1, extra: true })
+  await expectAll400(kernel, 'POST', '/api/conversations/1/promote', [
+    { submissionId: 2 ** 60 }, {}, { submissionId: 1, extra: true },
+  ])
 })
 
 test('reset body: empty handoff string allowed; unknown field rejected', async () => {
@@ -493,17 +211,11 @@ test('ask answer: every answer value must be string, expectedStateSeq non-negati
   const ok = await call(kernel, 'POST', '/api/asks/ask-1/answer', { answers: { a: 'x', b: '' }, expectedStateSeq: 0 })
   assert.equal(ok.status, 200)
   assert.deepEqual(calls.answerAsk![0], ['ask-1', { a: 'x', b: '' }, 0])
-  for (const bad of [
-    {},
-    { answers: [] },
-    { answers: 'x' },
-    { answers: { a: 1 } },
-    { answers: { a: 'x' }, expectedStateSeq: -1 },
-    { answers: { a: 'x' }, expectedStateSeq: 1.5 },
+  await expectAll400(kernel, 'POST', '/api/asks/ask-1/answer', [
+    {}, { answers: [] }, { answers: 'x' }, { answers: { a: 1 } },
+    { answers: { a: 'x' }, expectedStateSeq: -1 }, { answers: { a: 'x' }, expectedStateSeq: 1.5 },
     { answers: { a: 'x' }, extra: 1 },
-  ]) {
-    await expect400(kernel, 'POST', '/api/asks/ask-1/answer', bad)
-  }
+  ])
 })
 
 test('GET /api/asks: optional conversationId and status query filters validate and forward cleanly', async () => {
@@ -556,24 +268,13 @@ test('models/default: empty object/empty body/explicit null/wrong type/unknown f
   const compactionOnly = await call(kernel, 'PUT', '/api/models/default', { compactionModel: 'faux/faux-2', compactionThinkingLevel: 'low' })
   assert.equal(compactionOnly.status, 200)
   assert.deepEqual(calls.setDefaultModel![2], [undefined, undefined, 'faux/faux-2', 'low'])
-  for (const bad of [
-    {},
-    { model: null },
-    { compactionModel: null },
-    { compactionThinkingLevel: 1 },
-    { thinkingLevel: 3 },
-    { other: 'high' },
-    '"str"',
-    '[]',
-    { modelThinking: 'faux/faux-1' },
-    { modelThinkingLevel: 'high' },
-    { modelThinking: 1, modelThinkingLevel: 'high' },
-    { modelThinkingLevels: [] },
+  await expectAll400(kernel, 'PUT', '/api/models/default', [
+    {}, { model: null }, { compactionModel: null }, { compactionThinkingLevel: 1 }, { thinkingLevel: 3 },
+    { other: 'high' }, '"str"', '[]', { modelThinking: 'faux/faux-1' }, { modelThinkingLevel: 'high' },
+    { modelThinking: 1, modelThinkingLevel: 'high' }, { modelThinkingLevels: [] },
     { modelThinkingLevels: { 'faux/faux-1': 1 } },
     { modelThinking: 'faux/faux-1', modelThinkingLevel: 'high', modelThinkingLevels: {} },
-  ]) {
-    await expect400(kernel, 'PUT', '/api/models/default', bad)
-  }
+  ])
   const rawEmpty = await call(kernel, 'PUT', '/api/models/default', undefined)
   assert.equal(rawEmpty.status, 400)
   assert.equal(calls.setDefaultModel!.length, 3)
@@ -628,16 +329,10 @@ test('models/filter: disabledModels required string array; unknown field/wrong t
   const ok = await call(kernel, 'PUT', '/api/models/filter', { provider: 'p', disabledModels: ['m1'] })
   assert.equal(ok.status, 200)
   assert.deepEqual(calls.setDisabledModels![0], ['p', ['m1']])
-  for (const bad of [
-    {},
-    undefined,
-    { disabledModels: 'x' },
-    { disabledModels: [1] },
-    { provider: 1, disabledModels: [] },
-    { disabledModels: [], extra: 1 },
-  ]) {
-    await expect400(kernel, 'PUT', '/api/models/filter', bad)
-  }
+  await expectAll400(kernel, 'PUT', '/api/models/filter', [
+    {}, undefined, { disabledModels: 'x' }, { disabledModels: [1] },
+    { provider: 1, disabledModels: [] }, { disabledModels: [], extra: 1 },
+  ])
 })
 
 test('models/refresh: rejects === "" only (preserves whitespace string); merges provider+providers; rejects invalid force type', async () => {
@@ -663,16 +358,10 @@ test('models/refresh: rejects === "" only (preserves whitespace string); merges 
   const merged = await call(kernel, 'POST', '/api/models/refresh', { provider: 'a', providers: ['b', 'c'], force: true })
   assert.equal(merged.status, 200)
   assert.deepEqual(refreshCalls[3], { providers: ['a', 'b', 'c'], force: true })
-  for (const bad of [
-    { provider: '' },
-    { providers: ['a', ''] },
-    { providers: 'a' },
-    { force: 1 },
-    { force: 'yes' },
-    { extra: true },
-  ]) {
-    await expect400(kernel, 'POST', '/api/models/refresh', bad)
-  }
+  await expectAll400(kernel, 'POST', '/api/models/refresh', [
+    { provider: '' }, { providers: ['a', ''] }, { providers: 'a' },
+    { force: 1 }, { force: 'yes' }, { extra: true },
+  ])
 })
 
 test('providers PUT: requires { providers } object; rejects raw array and wrong/unknown item fields with 400', async () => {
@@ -689,21 +378,14 @@ test('providers PUT: requires { providers } object; rejects raw array and wrong/
     assert.equal(res.status, 400, `non-object body should reject with 400: ${JSON.stringify(nonObj)}`)
     assert.equal(res.code, 'invalid_json')
   }
-  for (const bad of [
-    {},
-    { providers: 'x' },
-    { providers: [{}] },
-    { providers: [{ ...good, id: 'bad id!' }] },
-    { providers: [{ ...good, protocol: 'grpc' }] },
-    { providers: [{ ...good, baseUrl: 'ftp://x' }] },
-    { providers: [{ ...good, models: 'm' }] },
-    { providers: [{ ...good, enabled: 'yes' }] },
-    { providers: [{ ...good, extra: 1 }] },
+  await expectAll400(kernel, 'PUT', '/api/providers', [
+    {}, { providers: 'x' }, { providers: [{}] },
+    { providers: [{ ...good, id: 'bad id!' }] }, { providers: [{ ...good, protocol: 'grpc' }] },
+    { providers: [{ ...good, baseUrl: 'ftp://x' }] }, { providers: [{ ...good, models: 'm' }] },
+    { providers: [{ ...good, enabled: 'yes' }] }, { providers: [{ ...good, extra: 1 }] },
     { providers: [{ id: 'faux', protocol: 'openai', baseUrl: 'https://x', models: [] }] },
     { providers: [good], extra: 1 },
-  ]) {
-    await expect400(kernel, 'PUT', '/api/providers', bad)
-  }
+  ])
 })
 
 test('credentials PUT: value 1..64k required; unknown field rejected', async () => {
@@ -712,10 +394,9 @@ test('credentials PUT: value 1..64k required; unknown field rejected', async () 
   const ok = await call(kernel, 'PUT', '/api/credentials/faux', { value: 'k' })
   assert.equal(ok.status, 200)
   assert.deepEqual(calls.credentialSet![0], ['faux', 'k'])
-  await expect400(kernel, 'PUT', '/api/credentials/faux', { value: '' })
-  await expect400(kernel, 'PUT', '/api/credentials/faux', { value: 'k', extra: 1 })
-  await expect400(kernel, 'PUT', '/api/credentials/faux', {})
-  await expect400(kernel, 'PUT', '/api/credentials/faux', { value: 'x'.repeat(64 * 1024 + 1) })
+  await expectAll400(kernel, 'PUT', '/api/credentials/faux', [
+    { value: '' }, { value: 'k', extra: 1 }, {}, { value: 'x'.repeat(64 * 1024 + 1) },
+  ])
 })
 
 // ---------------------------------------------------------------------------
@@ -732,15 +413,10 @@ test('actions invoke: input required (null allowed); conversationId positive int
   const withCtx = await call(kernel, 'POST', '/api/actions/builtin:x/echo', { input: { a: 1 }, conversationId: 3 })
   assert.equal(withCtx.status, 200)
   assert.deepEqual(invoked[1]![3], { conversationId: 3 })
-  for (const bad of [
-    {},
-    { conversationId: 3 },
-    { input: {}, conversationId: 1.5 },
-    { input: {}, conversationId: 0 },
-    { input: {}, extra: 1 },
-  ]) {
-    await expect400(kernel, 'POST', '/api/actions/builtin:x/echo', bad)
-  }
+  await expectAll400(kernel, 'POST', '/api/actions/builtin:x/echo', [
+    {}, { conversationId: 3 }, { input: {}, conversationId: 1.5 },
+    { input: {}, conversationId: 0 }, { input: {}, extra: 1 },
+  ])
 })
 
 test('plugins disable body: accepts force boolean only; body and query force share semantics', async () => {
@@ -762,16 +438,10 @@ test('plugins config PUT: values map scalars; arrays, nested objects, and unknow
   const ok = await call(kernel, 'PUT', '/api/plugins/builtin:x/config', { values: { a: 'x', b: 1, c: null, d: true } })
   assert.equal(ok.status, 200)
   assert.deepEqual(calls.pluginConfig![0], ['builtin:x', { a: 'x', b: 1, c: null, d: true }])
-  for (const bad of [
-    {},
-    { values: [] },
-    { values: 'x' },
-    { values: { nested: { deep: 1 } } },
-    { values: { arr: [1] } },
-    { values: {}, extra: 1 },
-  ]) {
-    await expect400(kernel, 'PUT', '/api/plugins/builtin:x/config', bad)
-  }
+  await expectAll400(kernel, 'PUT', '/api/plugins/builtin:x/config', [
+    {}, { values: [] }, { values: 'x' }, { values: { nested: { deep: 1 } } },
+    { values: { arr: [1] } }, { values: {}, extra: 1 },
+  ])
 })
 
 // ---------------------------------------------------------------------------
@@ -787,13 +457,11 @@ test('nodes issue: non-empty nodeId required; optional hubUrl validated; unknown
   const withHub = await call(kernel, 'POST', '/api/nodes/issue', { nodeId: 'node.a-2', hubUrl: 'https://hub.example.com:3202' })
   assert.equal(withHub.status, 201)
   assert.deepEqual(calls.issueNodeToken![1], ['node.a-2', { hubUrl: 'https://hub.example.com:3202' }])
-  await expect400(kernel, 'POST', '/api/nodes/issue', {})
-  await expect400(kernel, 'POST', '/api/nodes/issue', { nodeId: '' })
-  await expect400(kernel, 'POST', '/api/nodes/issue', { nodeId: 1 })
-  await expect400(kernel, 'POST', '/api/nodes/issue', { nodeId: 'node.a-1', hubUrl: 'not-a-url' })
-  await expect400(kernel, 'POST', '/api/nodes/issue', { nodeId: 'node.a-1', hubUrl: 'ftp://hub.example.com' })
-  await expect400(kernel, 'POST', '/api/nodes/issue', { nodeId: 'node.a-1', hubUrl: 123 })
-  await expect400(kernel, 'POST', '/api/nodes/issue', { nodeId: 'x', extra: 1 })
+  await expectAll400(kernel, 'POST', '/api/nodes/issue', [
+    {}, { nodeId: '' }, { nodeId: 1 }, { nodeId: 'node.a-1', hubUrl: 'not-a-url' },
+    { nodeId: 'node.a-1', hubUrl: 'ftp://hub.example.com' }, { nodeId: 'node.a-1', hubUrl: 123 },
+    { nodeId: 'x', extra: 1 },
+  ])
 })
 
 test('nodes endpoints: returns 501 not_implemented when stub omits getHubAccess and 404 on wrong methods', async () => {
@@ -914,20 +582,12 @@ test('nodes upgrade: attemptId disallowed; targetVersion preserves leading/trail
   const spaced = await call(kernel, 'POST', '/api/nodes/node-a/upgrade', { targetVersion: '  v1.2.3  ' })
   assert.equal(spaced.status, 200)
   assert.deepEqual(calls.upgradeNode![1], ['node-a', { targetVersion: '  v1.2.3  ' }])
-  for (const bad of [
-    { attemptId: 'user-controlled' },
-    { force: 'yes' },
-    { registryUrl: 'javascript:alert(1)' },
-    { registryUrl: 'ftp://x' },
-    { targetVersion: null },
-    { targetVersion: 1 },
-    { targetVersion: 'x'.repeat(65) },
-    { targetVersion: '   ' },
-    { targetVersion: '1.2' },
+  await expectAll400(kernel, 'POST', '/api/nodes/node-a/upgrade', [
+    { attemptId: 'user-controlled' }, { force: 'yes' }, { registryUrl: 'javascript:alert(1)' },
+    { registryUrl: 'ftp://x' }, { targetVersion: null }, { targetVersion: 1 },
+    { targetVersion: 'x'.repeat(65) }, { targetVersion: '   ' }, { targetVersion: '1.2' },
     { targetVersion: '1.2.3-+bad' },
-  ]) {
-    await expect400(kernel, 'POST', '/api/nodes/node-a/upgrade', bad)
-  }
+  ])
   // upgrade/check?registryUrl rejects non-http(s) URLs as well.
   const badCheck = await call(kernel, 'GET', '/api/nodes/node-a/upgrade/check?registryUrl=ftp://x')
   assert.equal(badCheck.status, 400)
@@ -949,22 +609,15 @@ test('nodes forward: host names forbid whitespace and control chars, port 1..655
   assert.deepEqual(forwards[1]![1], {
     listenHost: 'db.internal', listenPort: 1, targetHost: 'remote', targetPort: 2,
   })
-  for (const bad of [
-    {},
-    { listenHost: '127.0.0.1', listenPort: 18080 },
+  await expectAll400(kernel, 'POST', '/api/nodes/node-a/forward', [
+    {}, { listenHost: '127.0.0.1', listenPort: 18080 },
     { listenHost: 'x', listenPort: 1, targetPort: 2, targetHost: 'bad host' },
     { listenHost: 'x', listenPort: 1, targetPort: 2, targetHost: ' leading' },
-    { listenHost: 'a b', listenPort: 1, targetPort: 2 },
-    { listenHost: 'a\tb', listenPort: 1, targetPort: 2 },
-    { listenHost: 'a\x01b', listenPort: 1, targetPort: 2 },
-    { listenHost: '', listenPort: 1, targetPort: 2 },
-    { listenHost: 'x', listenPort: 0, targetPort: 2 },
-    { listenHost: 'x', listenPort: 65536, targetPort: 2 },
-    { listenHost: 'x', listenPort: 1.5, targetPort: 2 },
-    { listenHost: 'x', listenPort: 1, targetPort: 2, extra: true },
-  ]) {
-    await expect400(kernel, 'POST', '/api/nodes/node-a/forward', bad)
-  }
+    { listenHost: 'a b', listenPort: 1, targetPort: 2 }, { listenHost: 'a\tb', listenPort: 1, targetPort: 2 },
+    { listenHost: 'a\x01b', listenPort: 1, targetPort: 2 }, { listenHost: '', listenPort: 1, targetPort: 2 },
+    { listenHost: 'x', listenPort: 0, targetPort: 2 }, { listenHost: 'x', listenPort: 65536, targetPort: 2 },
+    { listenHost: 'x', listenPort: 1.5, targetPort: 2 }, { listenHost: 'x', listenPort: 1, targetPort: 2, extra: true },
+  ])
 })
 
 test('env exec: command shape, env key/value, absolute cwd, numeric bounds, and unknown fields', async () => {
@@ -983,29 +636,14 @@ test('env exec: command shape, env key/value, absolute cwd, numeric bounds, and 
   assert.equal(unc.status, 200)
   const maxTimeout = await call(kernel, 'POST', '/api/env/exec', { command: 'x', timeoutMs: 1800000 })
   assert.equal(maxTimeout.status, 200)
-  for (const bad of [
-    {},
-    { command: '' },
-    { command: ' ' },
-    { command: [] },
-    { command: [1] },
-    { command: 1 },
-    { command: 'x', nodeId: 'bad node!' },
-    { command: 'x', nodeId: '' },
-    { command: 'x', cwd: 'relative/dir' },
-    { command: 'x', cwd: 'C:relative' },
-    { command: 'x', conversationId: 0 },
-    { command: 'x', conversationId: 1.5 },
-    { command: 'x', env: { 'bad-key': 'v' } },
-    { command: 'x', env: { A: 1 } },
-    { command: 'x', env: { A: 'v\u0000w' } },
-    { command: 'x', timeoutMs: 0 },
-    { command: 'x', timeoutMs: 1800001 },
-    { command: 'x', stream: 'yes' },
+  await expectAll400(kernel, 'POST', '/api/env/exec', [
+    {}, { command: '' }, { command: ' ' }, { command: [] }, { command: [1] }, { command: 1 },
+    { command: 'x', nodeId: 'bad node!' }, { command: 'x', nodeId: '' }, { command: 'x', cwd: 'relative/dir' },
+    { command: 'x', cwd: 'C:relative' }, { command: 'x', conversationId: 0 }, { command: 'x', conversationId: 1.5 },
+    { command: 'x', env: { 'bad-key': 'v' } }, { command: 'x', env: { A: 1 } }, { command: 'x', env: { A: 'v\u0000w' } },
+    { command: 'x', timeoutMs: 0 }, { command: 'x', timeoutMs: 1800001 }, { command: 'x', stream: 'yes' },
     { command: 'x', unknown: 1 },
-  ]) {
-    await expect400(kernel, 'POST', '/api/env/exec', bad)
-  }
+  ])
 })
 
 // ---------------------------------------------------------------------------
@@ -1340,21 +978,11 @@ test('plugins & skills router parity: unwired 501 not_supported, static routes, 
   const rtClear = await call(kernel, 'PUT', '/api/conversations/1/runtime-model', { clear: true })
   assert.equal(rtClear.status, 200)
   assert.deepEqual(calls.runtimeModel![1], [1, null])
-  for (const bad of [
-    {},
-    { clear: false },
-    { clear: true, model: 'faux/alt' },
-    { clear: true, thinkingLevel: 'high' },
-    { clear: true, resetOnRunEnd: true },
-    { clear: false, model: 'faux/alt' },
-    { thinkingLevel: 'high' },
-    { resetOnRunEnd: true },
-    { model: 'no-slash' },
-    { model: '' },
-    { model: 'faux/alt', extra: 1 },
-  ]) {
-    await expect400(kernel, 'PUT', '/api/conversations/1/runtime-model', bad)
-  }
+  await expectAll400(kernel, 'PUT', '/api/conversations/1/runtime-model', [
+    {}, { clear: false }, { clear: true, model: 'faux/alt' }, { clear: true, thinkingLevel: 'high' },
+    { clear: true, resetOnRunEnd: true }, { clear: false, model: 'faux/alt' }, { thinkingLevel: 'high' },
+    { resetOnRunEnd: true }, { model: 'no-slash' }, { model: '' }, { model: 'faux/alt', extra: 1 },
+  ])
   const rtGet = await call(kernel, 'GET', '/api/conversations/1/runtime-model')
   assert.equal(rtGet.status, 405)
 
@@ -1371,17 +999,10 @@ test('plugins & skills router parity: unwired 501 not_supported, static routes, 
   const deletedSkill = await call(kernel, 'DELETE', '/api/skills/custom-1')
   assert.equal(deletedSkill.status, 200)
   assert.deepEqual(calls.skillDelete, ['custom-1'])
-  for (const bad of [
-    {},
-    { skillMd: '' },
-    { skillMd: '   ' },
-    { skillMd: 123 },
-    { skillMd: 'ok', references: [] },
-    { skillMd: 'ok', references: { 'references/a.md': 1 } },
-    { skillMd: 'ok', extra: true },
-  ]) {
-    await expect400(kernel, 'PUT', '/api/skills/custom-1', bad)
-  }
+  await expectAll400(kernel, 'PUT', '/api/skills/custom-1', [
+    {}, { skillMd: '' }, { skillMd: '   ' }, { skillMd: 123 }, { skillMd: 'ok', references: [] },
+    { skillMd: 'ok', references: { 'references/a.md': 1 } }, { skillMd: 'ok', extra: true },
+  ])
   await expect400(kernel, 'PUT', '/api/skills/bad:colon', { skillMd: 'ok' })
   await expect400(kernel, 'DELETE', '/api/skills/bad:colon')
   const postSkill = await call(kernel, 'POST', '/api/skills/custom-1', {})

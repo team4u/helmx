@@ -384,22 +384,18 @@ test('RPC input validation rejects non-objects, unknown fields, and bad types as
     const call = (fn: unknown, input: unknown): Promise<{ ok: boolean; error?: { code: string; message: string } }> =>
       (fn as (i: unknown) => Promise<{ ok: boolean; error?: { code: string; message: string } }>)(input);
 
-    const badArray = await call(rpc.nodeCheckUpgrade, ['not', 'object']);
-    assert.equal(badArray.ok, false);
-    assert.equal(badArray.error?.code, 'invalid');
-    const badField = await call(rpc.nodeCheckUpgrade, { registryUrl: 'https://registry.npmjs.org', extra: 1 });
-    assert.equal(badField.ok, false);
-    assert.equal(badField.error?.code, 'invalid');
-
-    // Untrusted remote registry source rejected by allowlist (filterRpcRegistryUrl)
-    const evil = await call(rpc.nodeUpgrade, { registryUrl: 'https://evil.example.com' });
-    assert.equal(evil.ok, false);
-    assert.equal(evil.error?.code, 'invalid');
-    assert.match(evil.error?.message ?? '', /untrusted npm registry rejected/);
-
-    const badForce = await call(rpc.nodeUpgrade, { force: 'yes' });
-    assert.equal(badForce.ok, false);
-    assert.equal(badForce.error?.code, 'invalid');
+    for (const { fn, input, match } of [
+      { fn: rpc.nodeCheckUpgrade, input: ['not', 'object'] },
+      { fn: rpc.nodeCheckUpgrade, input: { registryUrl: 'https://registry.npmjs.org', extra: 1 } },
+      // Untrusted remote registry source rejected by allowlist (filterRpcRegistryUrl)
+      { fn: rpc.nodeUpgrade, input: { registryUrl: 'https://evil.example.com' }, match: /untrusted npm registry rejected/ },
+      { fn: rpc.nodeUpgrade, input: { force: 'yes' } },
+    ]) {
+      const res = await call(fn, input);
+      assert.equal(res.ok, false);
+      assert.equal(res.error?.code, 'invalid');
+      if (match) assert.match(res.error?.message ?? '', match);
+    }
 
     // Active update-blocked.json cooldown returns structured code='cooldown' + positive retryAfterMs
     const { writeBlockedRelease } = await import('../src/index.js');

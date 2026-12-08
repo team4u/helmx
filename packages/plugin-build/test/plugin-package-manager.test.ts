@@ -101,63 +101,28 @@ test('parsePluginSource: npm normalization and rejection', () => {
 })
 
 test('parsePluginSource: git shorthand / SCP / https with @ref / #subdirectory', () => {
-  const short = parsePluginSource('git:github.com/user/repo@v1', '/wd')
-  assert.ok(short.kind === 'git')
-  if (short.kind !== 'git') return
-  assert.equal(short.repo, 'github.com/user/repo')
-  assert.equal(short.ref, 'v1')
-
-  const scp = parsePluginSource('git:git@github.com:user/repo.git', '/wd')
-  assert.ok(scp.kind === 'git')
-  assert.equal((scp as { repo: string }).repo, 'git@github.com:user/repo.git')
-
-  const https = parsePluginSource('https://github.com/user/repo.git', '/wd')
-  assert.ok(https.kind === 'git')
-  assert.equal((https as { repo: string }).repo, 'https://github.com/user/repo.git')
-
-  const httpsRef = parsePluginSource('https://github.com/user/repo.git#v2.0.0', '/wd')
-  assert.ok(httpsRef.kind === 'git')
-  if (httpsRef.kind !== 'git') return
-  assert.equal(httpsRef.ref, 'v2.0.0')
-  assert.equal(httpsRef.subdirectory, undefined)
-
-  const httpsSub = parsePluginSource('https://github.com/user/monorepo#packages/foo', '/wd')
-  assert.ok(httpsSub.kind === 'git')
-  if (httpsSub.kind !== 'git') return
-  assert.equal(httpsSub.subdirectory, 'packages/foo')
-  assert.equal(httpsSub.ref, undefined)
-
-  const both = parsePluginSource('https://github.com/user/monorepo#v1#packages/foo', '/wd')
-  assert.ok(both.kind === 'git')
-  if (both.kind !== 'git') return
-  assert.equal(both.ref, 'v1')
-  assert.equal(both.subdirectory, 'packages/foo')
-
-  const gitSub = parsePluginSource('git:github.com/user/repo@main#sub/dir', '/wd')
-  assert.ok(gitSub.kind === 'git')
-  if (gitSub.kind !== 'git') return
-  assert.equal(gitSub.repo, 'github.com/user/repo')
-  assert.equal(gitSub.ref, 'main')
-  assert.equal(gitSub.subdirectory, 'sub/dir')
-
-  const httpsRefSub = parsePluginSource('https://github.com/user/repo@v1#packages/foo', '/wd')
-  assert.ok(httpsRefSub.kind === 'git')
-  if (httpsRefSub.kind === 'git') {
-    assert.equal(httpsRefSub.ref, 'v1')
-    assert.equal(httpsRefSub.subdirectory, 'packages/foo')
+  for (const tc of [
+    { raw: 'git:github.com/user/repo@v1', repo: 'github.com/user/repo', ref: 'v1' },
+    { raw: 'git:git@github.com:user/repo.git', repo: 'git@github.com:user/repo.git' },
+    { raw: 'https://github.com/user/repo.git', repo: 'https://github.com/user/repo.git' },
+    { raw: 'https://github.com/user/repo.git#v2.0.0', ref: 'v2.0.0', subdirectory: undefined },
+    { raw: 'https://github.com/user/monorepo#packages/foo', ref: undefined, subdirectory: 'packages/foo' },
+    { raw: 'https://github.com/user/monorepo#v1#packages/foo', ref: 'v1', subdirectory: 'packages/foo' },
+    { raw: 'git:github.com/user/repo@main#sub/dir', repo: 'github.com/user/repo', ref: 'main', subdirectory: 'sub/dir' },
+    { raw: 'https://github.com/user/repo@v1#packages/foo', ref: 'v1', subdirectory: 'packages/foo' },
+  ]) {
+    const parsed = parsePluginSource(tc.raw, '/wd')
+    assert.equal(parsed.kind, 'git', tc.raw)
+    if (parsed.kind !== 'git') continue
+    if (tc.repo !== undefined) assert.equal(parsed.repo, tc.repo, tc.raw)
+    if ('ref' in tc) assert.equal(parsed.ref, tc.ref, tc.raw)
+    if ('subdirectory' in tc) assert.equal(parsed.subdirectory, tc.subdirectory, tc.raw)
   }
 
   for (const bad of [
-    'git:',
-    'git:repo@',
-    'git:repo#',
-    'git:repo#sub#more',
-    'git:repo#../escape',
-    'https://',
-    'https://github.com/user/repo#sub#more#extra',
-    'https://github.com/user/repo@v1#v2',
-    'https://github.com/user/repo/../../evil',
-    'git:repo@ref#sub#x',
+    'git:', 'git:repo@', 'git:repo#', 'git:repo#sub#more', 'git:repo#../escape',
+    'https://', 'https://github.com/user/repo#sub#more#extra', 'https://github.com/user/repo@v1#v2',
+    'https://github.com/user/repo/../../evil', 'git:repo@ref#sub#x',
   ]) {
     assert.throws(() => parsePluginSource(bad, '/wd'), (err: unknown) => err instanceof HelmxError, `should reject: ${bad}`)
   }
@@ -179,20 +144,15 @@ test('parsePluginSource: strict git repo validation (rejects path traversal and 
 
 test('parsePluginSource: resolves absolute and relative local paths', () => {
   // Local paths resolve with the host's native semantics (drive roots and separators on Windows).
-  const abs = parsePluginSource(resolve('/abs/plugins/foo'), resolve('/wd'))
-  assert.ok(abs.kind === 'local')
-  if (abs.kind !== 'local') return
-  assert.equal(abs.path, resolve('/abs/plugins/foo'))
-
-  const rel = parsePluginSource('./packages/foo', resolve('/wd'))
-  assert.ok(rel.kind === 'local')
-  if (rel.kind !== 'local') return
-  assert.equal(rel.path, resolve('/wd/packages/foo'))
-
-  const up = parsePluginSource('../foo', resolve('/wd/sub'))
-  assert.ok(up.kind === 'local')
-  if (up.kind !== 'local') return
-  assert.equal(up.path, resolve('/wd/foo'))
+  for (const [raw, cwd, expected] of [
+    [resolve('/abs/plugins/foo'), resolve('/wd'), resolve('/abs/plugins/foo')],
+    ['./packages/foo', resolve('/wd'), resolve('/wd/packages/foo')],
+    ['../foo', resolve('/wd/sub'), resolve('/wd/foo')],
+  ] as const) {
+    const parsed = parsePluginSource(raw, cwd)
+    assert.equal(parsed.kind, 'local', raw)
+    if (parsed.kind === 'local') assert.equal(parsed.path, expected, raw)
+  }
 
   for (const win of ['C:\\Users\\me\\my-plugin', 'C:/Users/me/my-plugin', '\\\\server\\share\\my-plugin']) {
     const parsed = parsePluginSource(win, resolve('/wd'))

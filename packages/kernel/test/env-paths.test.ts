@@ -10,7 +10,7 @@
  */
 
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context'
-import { LineScanner, type BinaryReader, type DirReader, type FileError, type LineScan, type Result } from '@earendil-works/pi-durable/env'
+import { type DirReader, type FileError, type Result } from '@earendil-works/pi-durable/env'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
@@ -20,12 +20,6 @@ import { basename, join, parse } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
-import {
-  ArtifactService,
-  InMemoryArtifactRepository,
-  SecretStash,
-  ensureDataDir,
-} from '../src/services/index.js'
 import {
   buildManagedEnv,
   buildToolEnv,
@@ -37,108 +31,17 @@ import {
   targetPathShape,
 } from '../src/runtime/tools.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import { composeExecutionEnv, createEnvFabric, createLocalExecutionEnv } from '@helmx/envfabric'
+import { composeExecutionEnv, createLocalExecutionEnv } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from '@helmx/kernel'
 import type { DirScanIo, ShellProbeIo } from '@helmx/env-io'
+import {
+  makeMockToolApi as makeApi,
+  makeRecordingFileEnv,
+  makeTestToolDeps as makeDeps,
+} from './helpers/runtime-fixture.js'
 
-/** Recording ExecutionEnv: captures exact paths and Context passed in, never faking results. */
-interface RecordedCall {
-  method: string
-  path: string
-  context: Context
-}
-
-function makeRecordingEnv(options: {
-  canonical: (path: string) => string
-  files?: Map<string, string>
-}): {
-  env: {
-    id: string
-    absolutePath(path: string, context: Context): Promise<{ ok: true; value: string } | { ok: false; error: { code: string; message: string } }>
-    joinPath(parts: string[], context: Context): Promise<{ ok: true; value: string } | { ok: false; error: { code: string; message: string } }>
-    canonicalPath(path: string, context: Context): Promise<{ ok: true; value: string } | { ok: false; error: { code: string; message: string } }>
-    exists(path: string, context: Context): Promise<{ ok: true; value: boolean } | { ok: false; error: { code: string; message: string } }>
-    fileInfo(path: string, context: Context): Promise<{ ok: true; value: { kind: 'file' | 'directory'; size: number } } | { ok: false; error: { code: string; message: string } }>
-    readTextFile(path: string, context: Context): Promise<{ ok: true; value: string } | { ok: false; error: { code: string; message: string } }>
-    openBinaryReader(path: string, options: { noFollow?: boolean } | undefined, context: Context): Promise<{ ok: true; value: BinaryReader } | { ok: false; error: { code: string; message: string } }>
-    writeFile(path: string, content: string, context: Context): Promise<{ ok: true; value: void } | { ok: false; error: { code: string; message: string } }>
-    createDir(path: string, options: { recursive?: boolean }, context: Context): Promise<{ ok: true; value: void } | { ok: false; error: { code: string; message: string } }>
-  }
-  calls: RecordedCall[]
-} {
-  const calls: RecordedCall[] = []
-  const record = (method: string, path: string, context: Context): void => {
-    calls.push({ method, path, context })
-  }
-  return {
-    calls,
-    env: {
-      // Mutex key uses the minimal subset (see @helmx/envfabric file-mutation-queue.ts): constant-like
-      // absolutePath/joinPath + controllable canonical; path syntax is controlled by the test itself.
-      id: 'remote:stub-node',
-      async absolutePath(path, _context) {
-        return { ok: true, value: path }
-      },
-      async joinPath(parts, _context) {
-        return { ok: true, value: parts.join('/') }
-      },
-      async canonicalPath(path, context) {
-        record('canonicalPath', path, context)
-        return { ok: true, value: options.canonical(path) }
-      },
-      async exists(path, context) {
-        record('exists', path, context)
-        return { ok: true, value: options.files?.has(path) ?? false }
-      },
-      async fileInfo(path, context) {
-        record('fileInfo', path, context)
-        const content = options.files?.get(path)
-        return { ok: true, value: { kind: 'file', size: content === undefined ? 16 : Buffer.byteLength(content, 'utf8') } }
-      },
-      async readTextFile(path, context) {
-        record('readTextFile', path, context)
-        const content = options.files?.get(path)
-        if (content === undefined) {
-          return { ok: false, error: { code: 'not_found', message: `ENOENT: ${path}` } }
-        }
-        return { ok: true, value: content }
-      },
-      async openBinaryReader(path, _opts, context) {
-        record('openBinaryReader', path, context)
-        const content = options.files?.get(path)
-        if (content === undefined) {
-          return { ok: false, error: { code: 'not_found', message: `ENOENT: ${path}` } as never }
-        }
-        const bytes = Buffer.from(content, 'utf8')
-        return {
-          ok: true,
-          value: {
-            async info() {
-              return { ok: true, value: { name: path, path, kind: 'file', size: bytes.length, mtimeMs: 1 } }
-            },
-            async read(offset, length) {
-              return { ok: true, value: bytes.subarray(offset, offset + length) }
-            },
-            async scanLines(scanOpts): Promise<{ ok: true; value: LineScan }> {
-              const scanner = new LineScanner(scanOpts.startLine, scanOpts.endLine)
-              scanner.push(bytes)
-              return { ok: true, value: scanner.finish() }
-            },
-            async close() {},
-          },
-        }
-      },
-      async writeFile(path, content, context) {
-        record('writeFile', path, context)
-        options.files?.set(path, content)
-        return { ok: true, value: void 0 }
-      },
-      async createDir(path, _options, context) {
-        record('createDir', path, context)
-        return { ok: true, value: void 0 }
-      },
-    },
-  }
+function makeRecordingEnv(options: { canonical: (path: string) => string; files?: Map<string, string> }) {
+  return makeRecordingFileEnv({ id: 'remote:stub-node', canonical: options.canonical, files: options.files })
 }
 
 /** Minimal execution-port stub: envFor returns the recording env; isOnline is always true; no registry surface. */
@@ -160,55 +63,6 @@ function makeStubFabric(env: ReturnType<typeof makeRecordingEnv>['env']): Execut
       throw new Error('test does not use inspectPathUsage')
     },
     evictConversation: () => undefined,
-  } as never
-}
-
-/** Shared local-only fabric: remote nodes are simply offline (never a local fallback). */
-const localExecution = createEnvFabric({}).execution
-
-async function makeDeps(dir: string, options: { envFabric?: ExecutionTargetPort; nodeIdOf?: (id: number) => string } = {}): Promise<HelmxToolDeps> {
-  await ensureDataDir(dir)
-  const stash = new SecretStash()
-  const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
-  return {
-    dataDir: dir,
-    defaultCwd: dir,
-    hubUrl: 'http://127.0.0.1:3202',
-    redact: (t) => stash.redact(t),
-    artifacts,
-    envFabric: options.envFabric ?? localExecution,
-    ...(options.nodeIdOf !== undefined ? { nodeIdOf: options.nodeIdOf } : {}),
-  }
-}
-
-function makeApi(cwd: string, conversationId = 1) {
-  return {
-    taskId: 'test-task',
-    conversationId,
-    callId: 'call-test-1',
-    registry: { tools: [] },
-    agent: async () => ({ cwd }),
-    models: {},
-    env: undefined,
-    now: () => Date.now(),
-    output: () => {},
-    outputWindow: undefined,
-    retainedOutput: () => ({ text: '', truncated: false }),
-    diagnostic: () => {},
-    details: async () => {},
-    commit: async (change: () => unknown) => change(),
-    memo: async () => undefined,
-    createTask: async () => {
-      throw new Error('test does not use')
-    },
-    getTask: async () => undefined,
-    waitForTask: async () => {
-      throw new Error('test does not use')
-    },
-    conversation: async () => undefined,
-    executeTool: async () => {
-      throw new Error('test does not use')
-    },
   } as never
 }
 

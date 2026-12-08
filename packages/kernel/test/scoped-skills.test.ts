@@ -34,6 +34,7 @@ import {
 } from '@earendil-works/pi-durable/env'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { createPluginHostBackendFixture, makeConversationSummary, MemoryDocStore } from './helpers.js'
+import { makeSkillFixtureDir } from './helpers/runtime-fixture.js'
 import { ProfileService, SkillService } from '@helmx/platform'
 import {
   MAX_NODE_SKILL_FILE_BYTES,
@@ -227,21 +228,11 @@ function writeNodeSkill(
   skillMd: string,
   references: Record<string, string> = {},
 ): string {
-  const dir = join(workspace, NODE_SKILLS_RELATIVE_DIR, id)
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'SKILL.md'), skillMd)
-  for (const [rel, content] of Object.entries(references)) {
-    const target = join(dir, rel)
-    mkdirSync(dirname(target), { recursive: true })
-    writeFileSync(target, content)
-  }
-  return dir
+  return makeSkillFixtureDir(join(workspace, NODE_SKILLS_RELATIVE_DIR), id, skillMd, references)
 }
 
 function writeHubSkill(dataDir: string, id: string, skillMd: string): void {
-  const dir = join(dataDir, 'skills', id)
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'SKILL.md'), skillMd)
+  makeSkillFixtureDir(join(dataDir, 'skills'), id, skillMd)
 }
 
 const SKILL_MD = (name: string, description: string): string =>

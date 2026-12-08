@@ -26,8 +26,6 @@ import {
   type EditToolResult,
 } from '@helmx/protocol'
 import { createLocalExecutionEnv, createEnvFabric } from '@helmx/envfabric'
-import { KernelRuntime } from '../src/runtime/index.js'
-import { createPlatform } from '@helmx/platform'
 import {
   ArtifactService,
   InMemoryArtifactRepository,
@@ -49,22 +47,8 @@ import {
 } from '../src/runtime/tools.js'
 import { buildManagedEnv } from '../src/runtime/tools/managed-env.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
-
-type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
-
-async function openRuntime(dir: string) {
-  const { models, faux } = makeFauxModels()
-  const runtime = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: dir,
-    cwd: dir,
-    model: 'faux/faux-1',
-    models,
-  })
-  return Object.assign(runtime, { __faux: faux })
-}
+import { cleanupDir, makeTempDir } from './helpers.js'
+import { openRuntime, type FauxHandle } from './helpers/runtime-fixture.js'
 
 /** real service dependency: real ArtifactService(Promise signature)+ real SecretStash. */
 async function makeRealDeps(dir: string, stash = new SecretStash(), overrides: Partial<HelmxToolDeps> = {}): Promise<HelmxToolDeps> {
