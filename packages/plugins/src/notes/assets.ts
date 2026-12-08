@@ -24,8 +24,10 @@ import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import {
   HelmxError,
+  s,
   type EnvScanTreeOptions,
   type EnvScanTreeResult,
+  type Infer,
   type ScopedFsBinaryStreamResult,
   type ScopedNodeFs,
   type TargetPathRef,
@@ -105,32 +107,118 @@ const NON_INLINE_EXT_MIME_MAP: Readonly<Record<string, string>> = {
   '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 }
 
+export const NOTE_ASSET_SUMMARY_SCHEMA = s.object({
+  path: s.string({ description: 'POSIX relative path under assets/ inside the Vault' }),
+  name: s.string({ description: 'Stored asset filename basename' }),
+  mime: s.string({ description: 'Sniffed MIME type of the asset' }),
+  inlineSafe: s.boolean({ description: 'Whether the asset is safe for inline browser display' }),
+  size: s.integer({ description: 'Asset file size in bytes' }),
+  modifiedAt: s.number({ description: 'Last modified timestamp in epoch milliseconds' }),
+  existsOnDisk: s.optional(
+    s.boolean({ description: 'Whether the referenced asset currently exists inside assets/' }),
+  ),
+  referencedBy: s.optional(
+    s.array(s.string(), {
+      description: 'Note paths referencing this asset when includeReferences is requested',
+    }),
+  ),
+})
+
+export const LIST_ASSETS_INPUT_SCHEMA = s.object({
+  vault: s.optional(VAULT_ID_PARAM_SCHEMA),
+  notePath: s.optional(
+    s.string({
+      minLength: 1,
+      description: 'Optional note path to inspect only attachments referenced by that note',
+    }),
+  ),
+  includeReferences: s.optional(
+    s.boolean({
+      description: 'When true, include referencing note paths and full-vault scan completeness',
+    }),
+  ),
+})
+
+export const LIST_ASSETS_OUTPUT_SCHEMA = s.object({
+  vaultDir: s.optional(s.string({ description: 'Effective local Vault root directory path' })),
+  assets: s.array(NOTE_ASSET_SUMMARY_SCHEMA, {
+    description: 'Visible binary assets under assets/ ordered newest first (or document order for notePath)',
+  }),
+  referenceScanComplete: s.optional(
+    s.boolean({
+      description: 'Whether full-vault note reference scan completed without skipped or limit-capped files',
+    }),
+  ),
+})
+
+export const IMPORT_ASSET_INPUT_SCHEMA = s.object({
+  vault: s.optional(VAULT_ID_PARAM_SCHEMA),
+  sourcePath: s.string({
+    minLength: 1,
+    description: 'Absolute local filesystem path of the regular file to import into Vault assets/',
+  }),
+  filename: s.optional(
+    s.string({
+      minLength: 1,
+      description: 'Optional target filename override (defaults to the source file basename)',
+    }),
+  ),
+  notePath: s.optional(
+    s.string({
+      minLength: 1,
+      description: 'Optional Vault-relative Markdown note path used to compute a relative Markdown link',
+    }),
+  ),
+})
+
+export const IMPORT_ASSET_OUTPUT_SCHEMA = s.object({
+  path: s.string({ description: 'Allocated POSIX relative path under assets/ inside the Vault' }),
+  name: s.string({ description: 'Stored asset filename basename' }),
+  mime: s.string({ description: 'Sniffed MIME type of the stored asset' }),
+  inlineSafe: s.boolean({ description: 'Whether the asset is safe for inline browser display' }),
+  size: s.integer({ description: 'Stored asset file size in bytes' }),
+  sha256: s.string({ description: 'SHA-256 hex digest of the stored asset bytes' }),
+  modifiedAt: s.number({ description: 'Last modified timestamp in epoch milliseconds' }),
+  relativePath: s.optional(
+    s.string({
+      description: 'Encoded POSIX relative path from notePath to the stored asset when notePath is provided',
+    }),
+  ),
+  markdownLink: s.optional(
+    s.string({
+      description: 'Ready-to-insert Markdown image or file link when notePath is provided',
+    }),
+  ),
+})
+
+export const DELETE_ASSET_INPUT_SCHEMA = s.object({
+  vault: s.optional(VAULT_ID_PARAM_SCHEMA),
+  path: s.string({
+    minLength: 1,
+    description: 'Vault-relative POSIX asset path under assets/ to delete',
+  }),
+  force: s.optional(
+    s.boolean({
+      description: 'Bypass full-vault reference protection and delete the asset unconditionally',
+    }),
+  ),
+})
+
+export const DELETE_ASSET_OUTPUT_SCHEMA = s.object({
+  path: s.string({ description: 'Deleted Vault-relative POSIX asset path' }),
+  deleted: s.literal(true, { description: 'Always true on successful asset deletion' }),
+})
+
 export interface SniffedAssetMime {
   mime: string
   inlineSafe: boolean
 }
 
-export interface NoteAssetSummary {
-  path: string
-  name: string
-  mime: string
-  inlineSafe: boolean
-  size: number
-  modifiedAt: number
-  existsOnDisk?: boolean
-  referencedBy?: string[]
-}
+export type NoteAssetSummary = Infer<typeof NOTE_ASSET_SUMMARY_SCHEMA>
+export type ListVaultAssetsInput = Infer<typeof LIST_ASSETS_INPUT_SCHEMA>
 
-export interface ListVaultAssetsInput {
-  vault?: string
-  notePath?: string
-  includeReferences?: boolean
-}
-
-export interface NotesListAssetsResult {
+export interface NotesListAssetsResult extends Omit<Infer<typeof LIST_ASSETS_OUTPUT_SCHEMA>, 'vaultDir'> {
   vaultDir: string
-  assets: NoteAssetSummary[]
-  referenceScanComplete?: boolean
 }
 
 export interface WriteVaultAssetInput {
@@ -151,157 +239,12 @@ export interface ReadVaultAssetResult extends NoteAssetSummary {
   sha256: string
 }
 
-export interface ImportVaultAssetInput {
-  vault?: string
-  sourcePath: string
-  filename?: string
-  notePath?: string
+export interface ImportVaultAssetInput extends Infer<typeof IMPORT_ASSET_INPUT_SCHEMA> {
   now?: Date
 }
 
-export interface DeleteVaultAssetResult {
-  path: string
-  deleted: true
-}
-
-export interface DeleteVaultAssetInput {
-  vault?: string
-  path: string
-  force?: boolean
-}
-
-export const NOTE_ASSET_SUMMARY_SCHEMA = {
-  type: 'object',
-  required: ['path', 'name', 'mime', 'inlineSafe', 'size', 'modifiedAt'],
-  additionalProperties: false,
-  properties: {
-    path: { type: 'string', description: 'POSIX relative path under assets/ inside the Vault' },
-    name: { type: 'string', description: 'Stored asset filename basename' },
-    mime: { type: 'string', description: 'Sniffed MIME type of the asset' },
-    inlineSafe: { type: 'boolean', description: 'Whether the asset is safe for inline browser display' },
-    size: { type: 'integer', description: 'Asset file size in bytes' },
-    modifiedAt: { type: 'number', description: 'Last modified timestamp in epoch milliseconds' },
-    existsOnDisk: {
-      type: 'boolean',
-      description: 'Whether the referenced asset currently exists inside assets/',
-    },
-    referencedBy: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'Note paths referencing this asset when includeReferences is requested',
-    },
-  },
-} as const
-
-export const LIST_ASSETS_INPUT_SCHEMA = {
-  type: 'object',
-  properties: {
-    vault: VAULT_ID_PARAM_SCHEMA,
-    notePath: {
-      type: 'string',
-      minLength: 1,
-      description: 'Optional note path to inspect only attachments referenced by that note',
-    },
-    includeReferences: {
-      type: 'boolean',
-      description: 'When true, include referencing note paths and full-vault scan completeness',
-    },
-  },
-  additionalProperties: false,
-} as const
-
-export const LIST_ASSETS_OUTPUT_SCHEMA = {
-  type: 'object',
-  required: ['assets'],
-  additionalProperties: false,
-  properties: {
-    vaultDir: { type: 'string', description: 'Effective local Vault root directory path' },
-    assets: {
-      type: 'array',
-      items: NOTE_ASSET_SUMMARY_SCHEMA,
-      description: 'Visible binary assets under assets/ ordered newest first (or document order for notePath)',
-    },
-    referenceScanComplete: {
-      type: 'boolean',
-      description: 'Whether full-vault note reference scan completed without skipped or limit-capped files',
-    },
-  },
-} as const
-
-export const IMPORT_ASSET_INPUT_SCHEMA = {
-  type: 'object',
-  required: ['sourcePath'],
-  additionalProperties: false,
-  properties: {
-    vault: VAULT_ID_PARAM_SCHEMA,
-    sourcePath: {
-      type: 'string',
-      minLength: 1,
-      description: 'Absolute local filesystem path of the regular file to import into Vault assets/',
-    },
-    filename: {
-      type: 'string',
-      minLength: 1,
-      description: 'Optional target filename override (defaults to the source file basename)',
-    },
-    notePath: {
-      type: 'string',
-      minLength: 1,
-      description: 'Optional Vault-relative Markdown note path used to compute a relative Markdown link',
-    },
-  },
-} as const
-
-export const IMPORT_ASSET_OUTPUT_SCHEMA = {
-  type: 'object',
-  required: ['path', 'name', 'mime', 'inlineSafe', 'size', 'sha256', 'modifiedAt'],
-  additionalProperties: false,
-  properties: {
-    path: { type: 'string', description: 'Allocated POSIX relative path under assets/ inside the Vault' },
-    name: { type: 'string', description: 'Stored asset filename basename' },
-    mime: { type: 'string', description: 'Sniffed MIME type of the stored asset' },
-    inlineSafe: { type: 'boolean', description: 'Whether the asset is safe for inline browser display' },
-    size: { type: 'integer', description: 'Stored asset file size in bytes' },
-    sha256: { type: 'string', description: 'SHA-256 hex digest of the stored asset bytes' },
-    modifiedAt: { type: 'number', description: 'Last modified timestamp in epoch milliseconds' },
-    relativePath: {
-      type: 'string',
-      description: 'Encoded POSIX relative path from notePath to the stored asset when notePath is provided',
-    },
-    markdownLink: {
-      type: 'string',
-      description: 'Ready-to-insert Markdown image or file link when notePath is provided',
-    },
-  },
-} as const
-
-export const DELETE_ASSET_INPUT_SCHEMA = {
-  type: 'object',
-  required: ['path'],
-  additionalProperties: false,
-  properties: {
-    vault: VAULT_ID_PARAM_SCHEMA,
-    path: {
-      type: 'string',
-      minLength: 1,
-      description: 'Vault-relative POSIX asset path under assets/ to delete',
-    },
-    force: {
-      type: 'boolean',
-      description: 'Bypass full-vault reference protection and delete the asset unconditionally',
-    },
-  },
-} as const
-
-export const DELETE_ASSET_OUTPUT_SCHEMA = {
-  type: 'object',
-  required: ['path', 'deleted'],
-  additionalProperties: false,
-  properties: {
-    path: { type: 'string', description: 'Deleted Vault-relative POSIX asset path' },
-    deleted: { type: 'boolean', description: 'Always true on successful asset deletion' },
-  },
-} as const
+export type DeleteVaultAssetResult = Infer<typeof DELETE_ASSET_OUTPUT_SCHEMA>
+export type DeleteVaultAssetInput = Infer<typeof DELETE_ASSET_INPUT_SCHEMA>
 
 function isErrnoCode(err: unknown, code: string): boolean {
   return typeof err === 'object' && err !== null && (err as NodeJS.ErrnoException).code === code

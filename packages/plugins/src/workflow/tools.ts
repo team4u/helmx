@@ -9,6 +9,7 @@ import {
   NODE_ID_PATTERN,
   agentTypeSyntaxError,
   isValidNodeId,
+  s,
   safeResultText,
   type AgentExecutionInfo,
   type AgentSpawnRequest,
@@ -158,86 +159,157 @@ export interface WorkflowToolDeps {
   syncRunsDoc?: () => void
 }
 
-const subagentOutputSchema = {
-  type: 'object',
-  properties: {
-    ok: { type: 'boolean' },
-    background: { type: 'boolean' },
-    runId: { type: 'string' },
-    status: { type: 'string' },
-    result: {},
-    execution: {
-      type: 'object',
-      properties: {
-        nodeId: { type: 'string' },
-        conversationId: { type: 'number' },
-        executionId: { type: 'string' },
-        effectiveCwd: { type: 'string' },
-        worktree: {
-          type: 'object',
-          properties: { path: { type: 'string' }, branch: { type: 'string' } },
-          required: ['path', 'branch'],
+const subagentOutputSchema = s.object(
+  {
+    ok: s.boolean(),
+    background: s.optional(s.boolean()),
+    runId: s.optional(s.string()),
+    status: s.optional(s.string()),
+    result: s.optional(s.unknown()),
+    execution: s.optional(
+      s.object(
+        {
+          nodeId: s.optional(s.string()),
+          conversationId: s.optional(s.number()),
+          executionId: s.optional(s.string()),
+          effectiveCwd: s.optional(s.string()),
+          worktree: s.optional(
+            s.object({ path: s.string(), branch: s.string() }, { additionalProperties: true }),
+          ),
         },
-      },
-    },
+        { additionalProperties: true },
+      ),
+    ),
   },
-  required: ['ok'],
-} as const
+  { additionalProperties: true },
+)
 
-const subagentPresentationMetaSchema = {
-  type: 'object',
-  properties: {
-    ok: { type: 'boolean' },
-    background: { type: 'boolean' },
-    runId: { type: 'string' },
-    status: { type: 'string' },
-    execution: {
-      type: 'object',
-      properties: {
-        nodeId: { type: 'string' },
-        conversationId: { type: 'number' },
-        executionId: { type: 'string' },
-        effectiveCwd: { type: 'string' },
-        worktree: {
-          type: 'object',
-          properties: {
-            id: { type: 'string' },
-            path: { type: 'string' },
-            branch: { type: 'string' },
-          },
-          required: ['path', 'branch'],
-          additionalProperties: false,
-        },
-      },
-      additionalProperties: false,
-    },
-  },
-  required: ['ok'],
-  additionalProperties: false,
-} as const
+const subagentPresentationMetaSchema = s.object({
+  ok: s.boolean(),
+  background: s.optional(s.boolean()),
+  runId: s.optional(s.string()),
+  status: s.optional(s.string()),
+  execution: s.optional(
+    s.object({
+      nodeId: s.optional(s.string()),
+      conversationId: s.optional(s.number()),
+      executionId: s.optional(s.string()),
+      effectiveCwd: s.optional(s.string()),
+      worktree: s.optional(
+        s.object({
+          id: s.optional(s.string()),
+          path: s.string(),
+          branch: s.string(),
+        }),
+      ),
+    }),
+  ),
+})
 
-const workflowOutputSchema = {
-  type: 'object',
-  properties: {
-    ok: { type: 'boolean' },
-    background: { type: 'boolean' },
-    summary: {},
+const workflowOutputSchema = s.object(
+  {
+    ok: s.boolean(),
+    background: s.optional(s.boolean()),
+    summary: s.optional(s.unknown()),
   },
-  required: ['ok'],
-} as const
+  { additionalProperties: true },
+)
 
-const workflowPresentationMetaSchema = {
-  type: 'object',
-  properties: {
-    ok: { type: 'boolean' },
-    background: { type: 'boolean' },
-    runId: { type: 'string' },
-    status: { type: 'string' },
-    label: { type: 'string' },
-  },
-  required: ['ok'],
-  additionalProperties: false,
-} as const
+const workflowPresentationMetaSchema = s.object({
+  ok: s.boolean(),
+  background: s.optional(s.boolean()),
+  runId: s.optional(s.string()),
+  status: s.optional(s.string()),
+  label: s.optional(s.string()),
+})
+
+const subagentInputSchema = s.object({
+  prompt: s.string({ description: 'Task instructions' }),
+  label: s.optional(s.string({ description: 'Short descriptive label (4-40 chars)' })),
+  agentType: s.optional(
+    s.string({
+      description:
+        "Profile ID from <available_profiles> (default assistant; fork inherits parent) or plugin external runtime '<namespace>:<kind>'. Never pass tier/<id> or provider/model here.",
+    }),
+  ),
+  nodeId: s.optional(
+    s.string({
+      minLength: 1,
+      maxLength: 128,
+      pattern: NODE_ID_PATTERN,
+      description:
+        'Optional target compute node ID (omit to inherit current/parent node; "local" refers to the Hub process host, not the Docker host if Hub runs in a container; mutually exclusive with resume)',
+    }),
+  ),
+  cwd: s.optional(
+    s.string({ description: 'Absolute working directory override (never pass a manual git worktree path)' }),
+  ),
+  fork: s.optional(
+    s.boolean({
+      description:
+        'Fork from parent context (native only; mutually exclusive with resume; defaults to leaf unless maxSubagentDepth is set)',
+    }),
+  ),
+  background: s.optional(
+    s.boolean({
+      description:
+        'Omit by default (human conversations auto-run in background and auto-report; automated/worker sessions run synchronously with parallel calls in one turn already concurrent). Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries',
+    }),
+  ),
+  isolation: s.optional(
+    s.enum(['worktree'] as const, {
+      description:
+        'Allocate a managed Git worktree (always use this for isolated edits instead of manual git worktree add + cwd)',
+    }),
+  ),
+  schema: s.optional(s.anyObject({ description: 'JSON Schema for structured output' })),
+  gate: s.optional(s.string({ description: 'Acceptance shell command (exit != 0 fails)' })),
+  resume: s.optional(
+    s.string({
+      description:
+        'Prior runId (wf_*), execution.conversationId, or executionId to continue a finished subagent (do not resume a running subagent; wait for automatic steer report, use workflow_steer for guidance, or use workflow_switch_model to change its model live/restart)',
+    }),
+  ),
+  model: s.optional(
+    s.string({
+      description:
+        "Model override: semantic tier 'tier/<id>' (see <available_model_tiers>) or 'provider/model'; inherits tier effort unless effort is set",
+    }),
+  ),
+  effort: s.optional(
+    s.enum(EFFORT_LEVELS, { description: 'Reasoning effort override (overrides tier preset)' }),
+  ),
+  maxSubagentDepth: s.optional(
+    s.number({
+      minimum: 1,
+      maximum: HARD_MAX_SUBAGENT_DEPTH,
+      description: `Subtree spawn-depth ceiling (1..${HARD_MAX_SUBAGENT_DEPTH}; default ${DEFAULT_MAX_SUBAGENT_DEPTH})`,
+    }),
+  ),
+  attachments: s.optional(
+    s.array(s.string(), { description: 'Artifact IDs passed to the subagent' }),
+  ),
+})
+
+const workflowToolInputSchema = s.object({
+  script: s.optional(s.string({ description: 'Inline DSL script source' })),
+  scriptPath: s.optional(
+    s.string({
+      description: 'Script file path on the conversation node (relative paths resolve against conversation cwd)',
+    }),
+  ),
+  name: s.optional(s.string({ description: 'Saved workflow name' })),
+  skill: s.optional(WORKFLOW_SKILL_SOURCE_SCHEMA),
+  label: s.optional(s.string({ description: 'Display label override' })),
+  args: s.optional(s.unknown({ description: 'JSON input passed as args' })),
+  resumeFromRunId: s.optional(s.string({ description: 'Existing runId to replay from checkpoint' })),
+  background: s.optional(
+    s.boolean({
+      description:
+        'Omit by default (human conversations auto-run in background and auto-report; automated/worker sessions run synchronously with parallel calls in one turn already concurrent). Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries',
+    }),
+  ),
+})
 
 function presentationExecutionOf(info: AgentExecutionInfo): Record<string, unknown> | undefined {
   const full = executionOf(info)
@@ -327,69 +399,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
     ],
     description:
       'Spawn a subagent for one self-contained task (use SubagentWorkflow for fixed multi-step/parallel graphs). Omit background by default: human conversations auto-run in background and auto-report; automated sessions run synchronously (and parallel calls in one turn run concurrently); never pass background: true. Concurrent identical calls are rejected (pass distinct label values for parallel probes). See load_skill({ skillId: "workflow", path: "references/subagents.md" }).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        prompt: { type: 'string', description: 'Task instructions' },
-        label: { type: 'string', description: 'Short descriptive label (4-40 chars)' },
-        agentType: {
-          type: 'string',
-          description:
-            "Profile ID from <available_profiles> (default assistant; fork inherits parent) or plugin external runtime '<namespace>:<kind>'. Never pass tier/<id> or provider/model here.",
-        },
-        nodeId: {
-          type: 'string',
-          minLength: 1,
-          maxLength: 128,
-          pattern: NODE_ID_PATTERN,
-          description:
-            'Optional target compute node ID (omit to inherit current/parent node; "local" refers to the Hub process host, not the Docker host if Hub runs in a container; mutually exclusive with resume)',
-        },
-        cwd: {
-          type: 'string',
-          description: 'Absolute working directory override (never pass a manual git worktree path)',
-        },
-        fork: {
-          type: 'boolean',
-          description: 'Fork from parent context (native only; mutually exclusive with resume; defaults to leaf unless maxSubagentDepth is set)',
-        },
-        background: {
-          type: 'boolean',
-          description:
-            'Omit by default (human conversations auto-run in background and auto-report; automated/worker sessions run synchronously with parallel calls in one turn already concurrent). Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries',
-        },
-        isolation: {
-          type: 'string',
-          enum: ['worktree'],
-          description: 'Allocate a managed Git worktree (always use this for isolated edits instead of manual git worktree add + cwd)',
-        },
-        schema: { type: 'object', description: 'JSON Schema for structured output' },
-        gate: { type: 'string', description: 'Acceptance shell command (exit != 0 fails)' },
-        resume: {
-          type: 'string',
-          description:
-            'Prior runId (wf_*), execution.conversationId, or executionId to continue a finished subagent (do not resume a running subagent; wait for automatic steer report, use workflow_steer for guidance, or use workflow_switch_model to change its model live/restart)',
-        },
-        model: {
-          type: 'string',
-          description: "Model override: semantic tier 'tier/<id>' (see <available_model_tiers>) or 'provider/model'; inherits tier effort unless effort is set",
-        },
-        effort: {
-          type: 'string',
-          enum: [...EFFORT_LEVELS],
-          description: 'Reasoning effort override (overrides tier preset)',
-        },
-        maxSubagentDepth: {
-          type: 'number',
-          minimum: 1,
-          maximum: HARD_MAX_SUBAGENT_DEPTH,
-          description: `Subtree spawn-depth ceiling (1..${HARD_MAX_SUBAGENT_DEPTH}; default ${DEFAULT_MAX_SUBAGENT_DEPTH})`,
-        },
-        attachments: { type: 'array', items: { type: 'string' }, description: 'Artifact IDs passed to the subagent' },
-      },
-      required: ['prompt'],
-      additionalProperties: false,
-    },
+    inputSchema: subagentInputSchema,
     structuredOutputSchema: subagentOutputSchema,
     presentationMetaSchema: subagentPresentationMetaSchema,
     async execute(args, context) {
@@ -744,27 +754,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
     ],
     description:
       'Run a deterministic SubagentWorkflow JS script when the execution graph is fixed upfront. Provide exactly one of script, scriptPath, name, or skill ({ skillId, path }) (or only resumeFromRunId to replay). Omit background by default: human conversations auto-run in background and auto-report; automated sessions run synchronously (and parallel calls in one turn run concurrently); never pass background: true.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        script: { type: 'string', description: 'Inline DSL script source' },
-        scriptPath: {
-          type: 'string',
-          description: 'Script file path on the conversation node (relative paths resolve against conversation cwd)',
-        },
-        name: { type: 'string', description: 'Saved workflow name' },
-        skill: WORKFLOW_SKILL_SOURCE_SCHEMA,
-        label: { type: 'string', description: 'Display label override' },
-        args: { description: 'JSON input passed as args' },
-        resumeFromRunId: { type: 'string', description: 'Existing runId to replay from checkpoint' },
-        background: {
-          type: 'boolean',
-          description:
-            'Omit by default (human conversations auto-run in background and auto-report; automated/worker sessions run synchronously with parallel calls in one turn already concurrent). Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries',
-        },
-      },
-      additionalProperties: false,
-    },
+    inputSchema: workflowToolInputSchema,
     structuredOutputSchema: workflowOutputSchema,
     presentationMetaSchema: workflowPresentationMetaSchema,
     async execute(args, context) {

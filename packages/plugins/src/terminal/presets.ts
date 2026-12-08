@@ -29,11 +29,13 @@ import {
   MODEL_ID_PATTERN,
   RESERVED_ENV_KEYS,
   isAllowedNamedKey,
+  type PresetSaveInput,
   type TerminalKeybinding,
   type TerminalKeybindingStep,
   type TerminalLaunchConfig,
   type TerminalLaunchDoc,
   type TerminalPreferencesDoc,
+  type TerminalPreferencesSaveInput,
   type TerminalPreset,
   type TerminalPresetModelOption,
   type TerminalPresetsDoc,
@@ -384,20 +386,7 @@ export function injectModelFlagArgs(
   return result
 }
 
-export interface PresetSaveInput {
-  id: string
-  name: string
-  icon?: string
-  command?: string
-  args?: string[]
-  env?: Record<string, string>
-  probeBinary?: string
-  statusStrategy?: TerminalStatusStrategy
-  blockedPatterns?: string[]
-  modelFlag?: string
-  defaultModel?: string
-  models?: TerminalPresetModelOption[]
-}
+export type { PresetSaveInput } from './contracts.js'
 
 export function validatePresetSaveInput(input: PresetSaveInput): TerminalPreset {
   if (typeof input.id !== 'string' || !PRESET_ID_PATTERN.test(input.id.trim())) {
@@ -691,10 +680,7 @@ export function pruneSessionLaunch(
 // Server-synced preferences validation & sanitization
 // ---------------------------------------------------------------------------
 
-export interface TerminalPreferencesSaveInput {
-  keybindings?: TerminalKeybinding[]
-  mobileToolbarIds?: string[]
-}
+export type { TerminalPreferencesSaveInput } from './contracts.js'
 
 function cloneKeybinding(kb: TerminalKeybinding): TerminalKeybinding {
   return {

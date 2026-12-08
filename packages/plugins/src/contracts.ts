@@ -9,24 +9,27 @@
  * - AgentSpawnRequest.meta / AgentExecutionInfo.meta 的 'builtin:workflow' 与
  *   'builtin:worktree' 命名空间业务形状（runId / 派生深度上限 / worktree 描述）及其边界校验。
  *
- * 纪律：本模块只做形状定义、边界校验（复用 @helmx/protocol 的 AJV 基础设施）与
+ * 纪律：本模块只做形状定义、边界校验（复用 @helmx/protocol 的 Schema 校验基础设施）与
  * 跨插件能力契约的纯投影 helper，不携带运行时服务；业务值在消费方边界用这里的
  * schema 显式验证，非法输入显式拒绝、诊断不退化。protocol 不再出口这些类型。
  */
 import {
   DISPATCH_TOOLS_CAPABILITY_ID,
   HelmxError,
+  SCHEMA_PRIMITIVES,
+  isAbsoluteAgentPath,
+  parseOrThrow,
+  s,
   sanitizeAgentNamespacedMeta,
-  validateOrThrow,
   type AgentExecutionInfo,
   type AgentNamespacedMeta,
   type HelmxPluginContext,
+  type Infer,
   type JsonSafeObject,
   type JsonSafeValue,
   type JsonSchema,
   type LocalizedText,
 } from '@helmx/protocol'
-import { isAbsoluteAgentPath } from '@helmx/protocol'
 import type {
   GitDiffCommitEntry,
   GitDiffFileEntry,
@@ -258,31 +261,33 @@ export const WORKTREE_PLUGIN_ID = 'builtin:worktree' as const
 export const WORKTREE_META_NAMESPACE = WORKTREE_PLUGIN_ID
 export const SWARM_PLUGIN_ID = 'builtin:swarm' as const
 
+const workflowSpawnMetaSchema = s.object({
+  runId: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+  maxSubagentDepth: s.optional(s.integer({ minimum: 1, maximum: HARD_MAX_SUBAGENT_DEPTH })),
+})
+
 /** spawn meta 业务形状（meta['builtin:workflow']；派生请求侧）。 */
-type WorkflowSpawnMeta = {
-  /** 发起本次派生的 run ID（引擎注入）。 */
-  runId?: string
-  /**
-   * 显式授予本次派生子代理子树的派生深度上限（1..HARD_MAX_SUBAGENT_DEPTH）。
-   * 缺省继承父会话生效上限；受管子代理不能提高继承的上限（由 depth 守卫
-   * 钩子校验，本 schema 只做形状与硬上限校验）。
-   */
-  maxSubagentDepth?: number
-}
+type WorkflowSpawnMeta = Infer<typeof workflowSpawnMetaSchema>
+
+const worktreeDescriptorSchema = s.object({
+  path: SCHEMA_PRIMITIVES.nonEmptyString,
+  branch: SCHEMA_PRIMITIVES.nonEmptyString,
+  id: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+  repoRoot: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+  baseCommit: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+  baseBranch: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+  parentWorktreeId: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+  dirtySource: s.optional(s.boolean()),
+})
+
+const worktreeExecutionMetaSchema = s.object({
+  worktree: s.optional(worktreeDescriptorSchema),
+})
 
 /** execution meta 业务形状（meta['builtin:worktree']；onResolved 回传侧，仅隔离工作树描述）。 */
 export type WorktreeExecutionMeta = {
   /** isolation: 'worktree' 兑现后的隔离工作树描述。 */
   worktree?: WorktreeExecutionDescriptor
-}
-
-const workflowSpawnMetaSchema: JsonSchema = {
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    runId: { type: 'string', minLength: 1 },
-    maxSubagentDepth: { type: 'integer', minimum: 1, maximum: HARD_MAX_SUBAGENT_DEPTH },
-  },
 }
 
 /**
@@ -297,18 +302,17 @@ export function parseWorkflowSpawnMeta(meta: AgentNamespacedMeta | undefined): W
   if (meta === undefined) return {}
   const sanitized = sanitizeAgentNamespacedMeta(meta, {
     agentId: WORKFLOW_META_NAMESPACE,
-    field: "spawn request meta",
+    field: 'spawn request meta',
   })
   const slot = sanitized[WORKFLOW_META_NAMESPACE]
   if (slot === undefined) return {}
-  validateOrThrow(
+  return parseOrThrow(
     workflowSpawnMetaSchema,
     slot,
     `spawn meta['${WORKFLOW_META_NAMESPACE}'] 业务值非法`,
     'validation_error',
     400,
   )
-  return slot as unknown as WorkflowSpawnMeta
 }
 
 /**
@@ -336,39 +340,6 @@ function metaInvalidError(namespace: string, reason: string): HelmxError {
   )
 }
 
-/** 校验并克隆受管 worktree 描述（绝对路径 / 非空分支 / 可选登记字段）。 */
-function sanitizeWorktreeDescriptor(value: unknown): WorktreeExecutionDescriptor {
-  const err = (reason: string): HelmxError => metaInvalidError(WORKTREE_META_NAMESPACE, reason)
-  const source = value as Partial<WorktreeExecutionDescriptor> | null
-  if (
-    source === null ||
-    typeof source !== 'object' ||
-    Array.isArray(source) ||
-    typeof source.path !== 'string' ||
-    source.path.length === 0 ||
-    !isAbsoluteAgentPath(source.path) ||
-    typeof source.branch !== 'string' ||
-    source.branch.length === 0
-  ) {
-    throw err('worktree 必须是 { path: 绝对路径, branch: 非空 }')
-  }
-  const out: WorktreeExecutionDescriptor = { path: source.path, branch: source.branch }
-  for (const key of ['id', 'repoRoot', 'baseCommit', 'baseBranch', 'parentWorktreeId'] as const) {
-    const field = source[key]
-    if (field !== undefined) {
-      if (typeof field !== 'string' || field === '' || (key === 'repoRoot' && !isAbsoluteAgentPath(field))) {
-        throw err(`worktree.${key} 非法`)
-      }
-      out[key] = field
-    }
-  }
-  if (source.dirtySource !== undefined) {
-    if (typeof source.dirtySource !== 'boolean') throw err('worktree.dirtySource 必须是布尔值')
-    out.dirtySource = source.dirtySource
-  }
-  return out
-}
-
 /**
  * 读取并校验 execution meta 的 worktree 命名空间业务值（消费方边界）。
  * 入参为已过内核 envelope 校验的 AgentExecutionInfo；命名空间缺失返回
@@ -384,18 +355,23 @@ export function extractWorktreeExecutionMeta(info: AgentExecutionInfo): Worktree
   })
   const slot = sanitized[WORKTREE_META_NAMESPACE]
   if (slot === undefined) return {}
-  if (slot === null || typeof slot !== 'object' || Array.isArray(slot)) {
-    throw metaInvalidError(WORKTREE_META_NAMESPACE, '命名空间的值必须是普通对象')
+  const parsed = parseOrThrow(
+    worktreeExecutionMetaSchema,
+    slot,
+    `execution meta['${WORKTREE_META_NAMESPACE}'] 业务值非法`,
+    'meta_invalid',
+    502,
+    { namespace: WORKTREE_META_NAMESPACE },
+  )
+  const wt = parsed.worktree
+  if (wt === undefined) return {}
+  if (!isAbsoluteAgentPath(wt.path)) {
+    throw metaInvalidError(WORKTREE_META_NAMESPACE, 'worktree 必须是 { path: 绝对路径, branch: 非空 }')
   }
-  for (const key of Object.keys(slot)) {
-    if (key !== 'worktree') {
-      throw metaInvalidError(WORKTREE_META_NAMESPACE, `未知字段 "${key}"`)
-    }
+  if (wt.repoRoot !== undefined && !isAbsoluteAgentPath(wt.repoRoot)) {
+    throw metaInvalidError(WORKTREE_META_NAMESPACE, 'worktree.repoRoot 非法')
   }
-  const out: WorktreeExecutionMeta = {}
-  const raw = slot as Record<string, unknown>
-  if (raw['worktree'] !== undefined) out.worktree = sanitizeWorktreeDescriptor(raw['worktree'])
-  return out
+  return { worktree: { ...wt } }
 }
 
 /**

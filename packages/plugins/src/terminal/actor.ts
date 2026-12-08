@@ -64,7 +64,10 @@ import {
   TERMINAL_SCREEN_ID,
   isAllowedNamedKey,
   toPublicSession,
+  type CreateTerminalInput,
   type NodeTmuxCapabilities,
+  type ReadTerminalInput,
+  type SendTerminalInput,
   type TerminalBracketedPasteMode,
   type TerminalClearResult,
   type TerminalClientControlMessage,
@@ -92,6 +95,7 @@ import {
   type TerminalWaitMatchedTarget,
   type TerminalWaitResult,
   type TerminalWaitTarget,
+  type WaitTerminalInput,
 } from './contracts.js'
 import {
   assertCreateAllowedByScope,
@@ -2486,51 +2490,12 @@ export interface TerminalManagerOptions {
   onSessionsRemoved?: (removed: ReadonlyArray<TerminalSession>) => Promise<void> | void
 }
 
-export interface CreateTerminalInput {
-  nodeId: string
-  cwd: string
-  presetId?: string
-  title?: string
-  command?: string
-  args?: string[]
-  env?: Record<string, string>
-  cols?: number
-  rows?: number
-  model?: string
-  requestId?: string
-  conversationId?: number
-}
-
-export interface ReadTerminalInput {
-  id: string
-  lines?: number
-  ansi?: boolean
-  offset?: number
-  grep?: string
-  caseSensitive?: boolean
-  contextLines?: number
-}
-
-export interface SendTerminalInput {
-  id: string
-  text?: string
-  enter?: boolean
-  keys?: string[]
-  bracketedPaste?: TerminalBracketedPasteMode
-  enterDelayMs?: number
-  steps?: TerminalSendStep[]
-  requestId?: string
-  expectedGeneration?: number
-}
-
-export interface WaitTerminalInput {
-  id: string
-  targets?: TerminalWaitTarget[]
-  timeoutMs?: number
-  includeTailLines?: number
-  matchText?: string
-  matchCaseSensitive?: boolean
-}
+export type {
+  CreateTerminalInput,
+  ReadTerminalInput,
+  SendTerminalInput,
+  WaitTerminalInput,
+} from './contracts.js'
 
 interface ActiveWaitRecord {
   waitId: string
