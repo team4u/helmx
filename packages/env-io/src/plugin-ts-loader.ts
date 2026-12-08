@@ -7,7 +7,7 @@
  * process-wide ref-counted hook instance. Lives in `@helmx/env-io` because neither consumer may
  * depend on the other; it depends only on `@helmx/protocol` and `node:*`.
  *
- * - Transpiles `.ts`/`.tsx`/`.mts`/`.cts` source files inside registered plugin roots (via realpath)
+ * - Transpiles `.ts`/`.tsx`/`.mts`/`.cts` source files inside registered plugin roots (via native realpath, matching the entry path spelling produced by `@helmx/plugin-build`)
  *   using Node `module.registerHooks` + the host build port's `transformBackendTs`;
  * - Preserves real source URLs so `import.meta.url` points to real files, and ESM cache keeps
  *   explicitly allowlisted public `@helmx/*` contract singletons consistent with the host while
@@ -18,10 +18,11 @@
  * - Fails explicitly (`501 unsupported_backend_ts_build`) when no transpiler is injected.
  */
 import { registerHooks, type ModuleHooks, type ResolveFnOutput, type ResolveHookContext } from 'node:module';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HelmxError, type PluginBuildProvider } from '@helmx/protocol';
+import { nativeRealpathSync } from './path-containment.js';
 
 /** Transpilation function signature (`PluginBuildProvider.transformBackendTs`). */
 export type BackendTsTransformFn = PluginBuildProvider['transformBackendTs'];
@@ -88,7 +89,7 @@ function withGenerationQuery(url: string, generation: number): string {
  * and bare-specifier dependencies stay shared with the host.
  */
 export function nextPluginGeneration(rootDir: string): number {
-  realpathSync(rootDir);
+  nativeRealpathSync(rootDir);
   generationCounter += 1;
   return generationCounter;
 }
@@ -105,7 +106,23 @@ function isInsideRoot(root: string, target: string): boolean {
   return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel));
 }
 
-/** Returns the most specific registered root containing `url`, or `undefined` if outside all roots. */
+/** Returns the most specific registered root containing `path`, or `undefined` if outside all roots. */
+function mostSpecificRoot(path: string): string | undefined {
+  let best: string | undefined;
+  for (const root of rootRefCounts.keys()) {
+    if (isInsideRoot(root, path) && (best === undefined || root.length > best.length)) {
+      best = root;
+    }
+  }
+  return best;
+}
+
+/**
+ * Returns the most specific registered root containing `url`, or `undefined` if outside all roots.
+ * A lexical miss is retried against the native real path: callers of `registerPluginTsRoot` may import
+ * through a `file:` URL spelled with a Windows 8.3 short name, and Node keeps that spelling as the
+ * `parentURL` although it is the same file on disk.
+ */
 function rootOfUrl(url: string): string | undefined {
   if (rootRefCounts.size === 0 || !url.startsWith('file:')) return undefined;
   let path: string;
@@ -114,13 +131,10 @@ function rootOfUrl(url: string): string | undefined {
   } catch {
     return undefined;
   }
-  let best: string | undefined;
-  for (const root of rootRefCounts.keys()) {
-    if (isInsideRoot(root, path) && (best === undefined || root.length > best.length)) {
-      best = root;
-    }
-  }
-  return best;
+  const lexical = mostSpecificRoot(path);
+  if (lexical !== undefined) return lexical;
+  const real = realpathIfPresent(path);
+  return real === undefined ? undefined : mostSpecificRoot(real);
 }
 
 function fileExtension(path: string): string {
@@ -174,10 +188,10 @@ function privateHelmxPackageError(specifier: string, parent: string): HelmxError
   );
 }
 
-/** `realpathSync` that treats a missing path (`ENOENT` / `ENOTDIR`) as absent and rethrows every other error. */
+/** `nativeRealpathSync` that treats a missing path (`ENOENT` / `ENOTDIR`) as absent and rethrows every other error. */
 function realpathIfPresent(path: string): string | undefined {
   try {
-    return realpathSync(path);
+    return nativeRealpathSync(path);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
@@ -395,7 +409,7 @@ function ensureHooks(): void {
         return nextLoad(url, context);
       }
       const file = fileURLToPath(url);
-      const real = realpathSync(file);
+      const real = nativeRealpathSync(file);
       if (!isInsideRoot(owningRoot, real)) {
         throw rootEscapeError(file, url, real);
       }
@@ -448,7 +462,10 @@ export function registerPluginTsRoot(
   rootDir: string,
   options: { transform?: BackendTsTransformFn } = {},
 ): () => void {
-  const root = realpathSync(rootDir);
+  // Node's ESM loader canonicalizes module URLs with the JS realpath (keeping Windows 8.3 short-name
+  // spelling), while `@helmx/plugin-build` produces entry paths in native realpath spelling; the root
+  // must share that spelling or parentURLs from a short `%TEMP%` never lexically fall inside it.
+  const root = nativeRealpathSync(rootDir);
   const entry = rootRefCounts.get(root);
   if (entry === undefined) {
     rootRefCounts.set(root, { count: 1, transform: options.transform });
