@@ -326,4 +326,5 @@ export {
   type AcpUsage,
   type CreateAcpPluginOptions,
   type SwarmMemberDriverCapability,
+  type SwarmMemberDriverDefaultTarget,
 } from './acp.js';

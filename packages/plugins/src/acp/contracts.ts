@@ -6,6 +6,7 @@ import {
   DEFAULT_NODE_ID,
   HelmxError,
   SCHEMA_PRIMITIVES,
+  isAbsoluteTargetPath,
   isValidNodeId,
   parseModelTierRef,
   s,
@@ -83,6 +84,8 @@ export interface AcpAgentConfig {
   enabled: boolean
   /** Default compute node ID (defaults to `'local'`; explicit `request.nodeId` takes precedence). */
   defaultNodeId: string
+  /** Optional default working directory on `defaultNodeId` (absolute path; applies only when resolved node === `defaultNodeId`). */
+  defaultCwd?: string
   /** Executable filename or path (`agy` default `'agy'`, `grok` default `'grok'`, `generic` required). */
   command: string
   /** CLI arguments (`agy` default `['acp']`, `grok` default `['agent', 'stdio']`). */
@@ -218,6 +221,7 @@ export const ACP_AGENT_SUMMARY_SCHEMA = s.object({
   dialect: s.enum(ACP_DIALECTS),
   enabled: s.boolean(),
   defaultNodeId: SCHEMA_PRIMITIVES.nonEmptyString,
+  defaultCwd: s.optional(s.string()),
   command: SCHEMA_PRIMITIVES.nonEmptyString,
   args: s.array(s.string()),
   env: s.record(s.string()),
@@ -245,6 +249,7 @@ export const ACP_LIST_OUTPUT_SCHEMA = s.object({
 export const ACP_PROBE_INPUT_SCHEMA = s.object({
   id: s.optional(s.string({ minLength: 1, description: 'Existing agent ID to probe (merges stored config and secrets)' })),
   nodeId: s.optional(s.string({ minLength: 1, description: 'Target compute node ID (defaults to agent defaultNodeId or local)' })),
+  cwd: s.optional(s.string({ description: 'Optional working directory on the target node (absolute path; falls back to agent defaultCwd on matching node)' })),
   dialect: s.optional(s.enum(ACP_DIALECTS, { description: 'ACP dialect (agy | grok | generic)' })),
   command: s.optional(s.string({ minLength: 1, description: 'CLI executable name or path' })),
   args: s.optional(s.array(s.string(), { description: 'CLI arguments' })),
@@ -274,6 +279,11 @@ export const ACP_SAVE_INPUT_SCHEMA = s.object({
   dialect: s.enum(ACP_DIALECTS, { description: 'ACP dialect (agy | grok | generic)' }),
   enabled: s.optional(s.boolean({ description: 'Whether the agent is enabled for dispatch (defaults to true)' })),
   defaultNodeId: s.optional(s.string({ minLength: 1, description: 'Default compute node ID (defaults to local)' })),
+  defaultCwd: s.optional(
+    s.string({
+      description: 'Optional default working directory on defaultNodeId (absolute path; empty string clears)',
+    }),
+  ),
   command: s.string({ minLength: 1, description: 'Executable name or absolute path' }),
   args: s.optional(s.array(s.string(), { description: 'CLI arguments (defaults by dialect when omitted)' })),
   env: s.optional(s.record(s.string(), { description: 'Non-sensitive environment variables' })),
@@ -430,6 +440,40 @@ export function assertValidNodeIdOrDefault(nodeId: string | undefined): string {
     )
   }
   return effective
+}
+
+export function assertValidOptionalCwd(raw: string | undefined, fieldName = 'defaultCwd'): string | undefined {
+  if (raw === undefined) return undefined
+  const trimmed = raw.trim()
+  if (trimmed === '') return undefined
+  if (!isAbsoluteTargetPath(trimmed)) {
+    throw new HelmxError(
+      'validation_error',
+      `${fieldName} must be an absolute path (starting with / on POSIX, drive letter C:\\ or UNC \\\\server\\share on Windows): received '${trimmed}'`,
+      400,
+      { field: fieldName, cwd: trimmed },
+    )
+  }
+  return trimmed
+}
+
+/**
+ * Single authoritative target pre-resolution for ACP agent spawns:
+ * - `nodeId`: explicit `request.nodeId` > `agent.defaultNodeId`;
+ * - `cwd`: explicit `request.cwd` > `agent.defaultCwd` (eligible only when resolved `nodeId === agent.defaultNodeId`).
+ */
+export function resolveAcpRequestedTarget(
+  agent: Pick<AcpAgentConfig, 'defaultNodeId' | 'defaultCwd'>,
+  request: { nodeId?: string; cwd?: string },
+): { nodeId: string; cwd?: string } {
+  const nodeId = request.nodeId ?? agent.defaultNodeId
+  const cwd =
+    request.cwd !== undefined
+      ? request.cwd
+      : nodeId === agent.defaultNodeId
+        ? agent.defaultCwd
+        : undefined
+  return cwd !== undefined ? { nodeId, cwd } : { nodeId }
 }
 
 export function assertValidEnvRecord(
@@ -602,6 +646,8 @@ export function sanitizeAgentsDoc(raw: unknown): AcpAgentsDoc {
       typeof rec['defaultNodeId'] === 'string' && isValidNodeId(rec['defaultNodeId'].trim())
         ? rec['defaultNodeId'].trim()
         : DEFAULT_NODE_ID
+    const rawDefaultCwd = typeof rec['defaultCwd'] === 'string' ? rec['defaultCwd'].trim() : ''
+    const defaultCwd = rawDefaultCwd !== '' && isAbsoluteTargetPath(rawDefaultCwd) ? rawDefaultCwd : undefined
     const command =
       typeof rec['command'] === 'string' && rec['command'].trim() !== ''
         ? rec['command'].trim()
@@ -651,6 +697,7 @@ export function sanitizeAgentsDoc(raw: unknown): AcpAgentsDoc {
       dialect,
       enabled: rec['enabled'] === true,
       defaultNodeId,
+      ...(defaultCwd !== undefined ? { defaultCwd } : {}),
       command,
       args,
       env,

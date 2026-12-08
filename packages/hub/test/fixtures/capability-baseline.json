@@ -1209,6 +1209,7 @@
       "inputFields": [
         "args",
         "command",
+        "cwd",
         "dialect",
         "env",
         "id",
@@ -1230,6 +1231,7 @@
         "approvalMode",
         "args",
         "command",
+        "defaultCwd",
         "defaultModelId",
         "defaultNodeId",
         "defaultThinkingLevel",

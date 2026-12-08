@@ -21,7 +21,7 @@ import {
   Stack,
   Switch,
 } from '@helmx/ui'
-import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { DirectoryInput, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import {
   buildNodeOptions,
   defaultArgsTextForDialect,
@@ -47,6 +47,10 @@ import {
   ACP_FIELD_APPROVAL_MODE,
   ACP_FIELD_ARGS,
   ACP_FIELD_COMMAND,
+  ACP_FIELD_CWD,
+  ACP_FIELD_CWD_HINT,
+  ACP_FIELD_CWD_PLACEHOLDER,
+  ACP_FIELD_CWD_REMOTE_EMPTY_HINT,
   ACP_FIELD_DEFAULT_MODEL,
   ACP_FIELD_DEFAULT_THINKING,
   ACP_FIELD_DIALECT,
@@ -294,6 +298,25 @@ export function AcpAgentDrawer({
                     />
                   </Field>
                 </div>
+
+                <Field
+                  label={t(ACP_FIELD_CWD)}
+                  hint={
+                    draft.defaultNodeId !== 'local' && draft.defaultCwd.trim() === ''
+                      ? t(ACP_FIELD_CWD_REMOTE_EMPTY_HINT)
+                      : t(ACP_FIELD_CWD_HINT)
+                  }
+                >
+                  <DirectoryInput
+                    mode="directory"
+                    nodeId={draft.defaultNodeId || 'local'}
+                    value={draft.defaultCwd}
+                    placeholder={t(ACP_FIELD_CWD_PLACEHOLDER)}
+                    inline={inline}
+                    resetKey={draft.defaultNodeId || 'local'}
+                    onChange={(next) => onPatchDraft({ defaultCwd: next })}
+                  />
+                </Field>
 
                 <div className="acp-form-pair">
                   <Field label={t(ACP_FIELD_COMMAND)} required>

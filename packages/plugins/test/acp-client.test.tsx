@@ -42,7 +42,13 @@ registerTerminalCssStub()
 
 const { AcpAgentsScreen } = await import('../src/acp/client/screen.tsx')
 const { AcpSettingsPanel } = await import('../src/acp/client/settings.tsx')
-const { ACP_AGENTS_DOC, ACP_PLUGIN_ID, ACP_STATUS_DOC } = await import('../src/acp/client/models.ts')
+const {
+  ACP_AGENTS_DOC,
+  ACP_PLUGIN_ID,
+  ACP_STATUS_DOC,
+  buildSavePayloadFromDraft,
+  createEmptyDraft,
+} = await import('../src/acp/client/models.ts')
 
 const ACP_CLIENT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../src/acp/client')
 
@@ -238,7 +244,8 @@ describe('builtin:acp Web UI & bundle checks', () => {
               name: 'Antigravity CLI',
               dialect: 'agy',
               enabled: true,
-              defaultNodeId: 'local',
+              defaultNodeId: 'gpu-1',
+              defaultCwd: '/srv/remote-repo',
               command: 'agy',
               args: ['acp'],
               env: {},
@@ -295,6 +302,7 @@ describe('builtin:acp Web UI & bundle checks', () => {
       const text = mounted.container.textContent ?? ''
       assert.ok(text.includes('Antigravity CLI'))
       assert.ok(text.includes('acp:agy'))
+      assert.ok(text.includes('/srv/remote-repo'))
       assert.ok(text.includes('API_TOKEN'))
       // Ensure NO native <select> exists anywhere
       assert.equal(mounted.container.querySelectorAll('select').length, 0)
@@ -309,7 +317,9 @@ describe('builtin:acp Web UI & bundle checks', () => {
         await Promise.resolve()
       })
 
-      assert.ok(harness.actionCalls.some((c) => c.actionId === 'probe'))
+      const probeCall = harness.actionCalls.find((c) => c.actionId === 'probe')
+      assert.ok(probeCall !== undefined)
+      assert.equal((probeCall.input as Record<string, unknown>)['cwd'], '/srv/remote-repo')
       assert.ok((mounted.container.textContent ?? '').includes('Claude Sonnet 4'))
 
       // Toggle newly probed model checkbox ("Claude Sonnet 4")
@@ -336,8 +346,17 @@ describe('builtin:acp Web UI & bundle checks', () => {
         savedModels.map((m) => m.id),
         ['gemini-3-pro', 'claude-sonnet-4'],
       )
-      // Write-only secretEnv omitted when user did not enter a new value
+      // Write-only secretEnv omitted when user did not enter a new value; defaultCwd preserved
       assert.equal((saveCall.input as Record<string, unknown>)['secretEnv'], undefined)
+      assert.equal((saveCall.input as Record<string, unknown>)['defaultCwd'], '/srv/remote-repo')
+
+      // Client-side draft validation rejects relative defaultCwd and accepts empty / absolute paths
+      const badDraft = { ...createEmptyDraft(), id: 'agy', name: 'AGY', defaultCwd: './rel' }
+      assert.equal(buildSavePayloadFromDraft(badDraft).ok, false)
+      const emptyDraft = { ...createEmptyDraft(), id: 'agy', name: 'AGY', defaultCwd: '   ' }
+      const emptyBuilt = buildSavePayloadFromDraft(emptyDraft)
+      assert.equal(emptyBuilt.ok, true)
+      if (emptyBuilt.ok) assert.equal(emptyBuilt.payload['defaultCwd'], undefined)
     } finally {
       mounted.unmount()
     }
@@ -354,7 +373,8 @@ describe('builtin:acp Web UI & bundle checks', () => {
               name: 'Antigravity',
               dialect: 'agy',
               enabled: true,
-              defaultNodeId: 'local',
+              defaultNodeId: 'gpu-1',
+              defaultCwd: '/srv/remote-repo',
               command: 'agy',
               args: ['acp'],
               env: {},

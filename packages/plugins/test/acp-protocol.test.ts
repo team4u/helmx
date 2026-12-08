@@ -13,13 +13,17 @@ import { extractAndValidateJsonForSchema } from '../src/acp/ask-bridge.js'
 import { renderAvailableAcpAgentsSection } from '../src/acp/catalog-prompt.js'
 import {
   ACP_CLIENT_NAME,
+  assertValidOptionalCwd,
+  resolveAcpRequestedTarget,
   resolveAgentModelAndThinking,
+  sanitizeAgentsDoc,
   type AcpAgentConfig,
 } from '../src/acp/contracts.js'
 import {
   AGY_SOFT_ERROR_MARKER,
   buildInitializeParams,
   extractAgySoftErrorDetail,
+  isAgentConfigDirtyForPool,
   parseInitializeResult,
   parseSessionOpenResult,
   prepareDialectLaunch,
@@ -350,5 +354,67 @@ describe('acp model whitelist, schema extraction, and byte-constant catalog', ()
     assert.equal(first, second)
     assert.ok(first.indexOf('acp:agy') < first.indexOf('acp:grok'))
     assert.ok(!first.includes('999999999'))
+
+    // Remote agent with defaultCwd vs remote agent without defaultCwd
+    const remoteWithCwd: AcpAgentConfig = {
+      ...sampleAgent,
+      id: 'code2-repo',
+      defaultNodeId: 'code2',
+      defaultCwd: '/srv/repo',
+    }
+    const remoteNoCwd: AcpAgentConfig = {
+      ...sampleAgent,
+      id: 'code2-raw',
+      defaultNodeId: 'code2',
+    }
+    const localWithCwd: AcpAgentConfig = {
+      ...sampleAgent,
+      id: 'local-repo',
+      defaultNodeId: 'local',
+      defaultCwd: '/srv/local-repo',
+    }
+    const rendered = renderAvailableAcpAgentsSection([remoteNoCwd, remoteWithCwd, localWithCwd])!
+    assert.ok(rendered.includes('defaultNode: "code2", defaultCwd: "/srv/repo"'))
+    assert.ok(rendered.includes('defaultNode: "code2" (requires explicit cwd from other nodes)'))
+    assert.ok(rendered.includes('defaultNode: "local", defaultCwd: "/srv/local-repo"'))
+    assert.equal(rendered, renderAvailableAcpAgentsSection([localWithCwd, remoteWithCwd, remoteNoCwd]))
+  })
+
+  test('defaultCwd validation, resolveAcpRequestedTarget single source, and pool dirty check', () => {
+    assert.equal(assertValidOptionalCwd(undefined), undefined)
+    assert.equal(assertValidOptionalCwd('   '), undefined)
+    assert.equal(assertValidOptionalCwd(' /srv/repo '), '/srv/repo')
+    assert.equal(assertValidOptionalCwd('C:\\work\\app'), 'C:\\work\\app')
+    assert.equal(assertValidOptionalCwd('\\\\srv\\share\\repo'), '\\\\srv\\share\\repo')
+    assert.throws(
+      () => assertValidOptionalCwd('./relative'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    assert.throws(
+      () => assertValidOptionalCwd('~/repo'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+
+    const sanitized = sanitizeAgentsDoc({
+      version: 1,
+      agents: [
+        { ...sampleAgent, id: 'valid-cwd', defaultNodeId: 'code2', defaultCwd: ' /srv/repo ' },
+        { ...sampleAgent, id: 'invalid-cwd', defaultNodeId: 'code2', defaultCwd: './bad' },
+      ],
+    })
+    assert.equal(sanitized.agents.find((a) => a.id === 'valid-cwd')?.defaultCwd, '/srv/repo')
+    assert.equal(sanitized.agents.find((a) => a.id === 'invalid-cwd')?.defaultCwd, undefined)
+
+    const remoteAgent = { defaultNodeId: 'code2', defaultCwd: '/srv/repo' }
+    assert.deepEqual(resolveAcpRequestedTarget(remoteAgent, {}), { nodeId: 'code2', cwd: '/srv/repo' })
+    assert.deepEqual(resolveAcpRequestedTarget(remoteAgent, { nodeId: 'code2' }), { nodeId: 'code2', cwd: '/srv/repo' })
+    assert.deepEqual(resolveAcpRequestedTarget(remoteAgent, { nodeId: 'other' }), { nodeId: 'other' })
+    assert.deepEqual(resolveAcpRequestedTarget(remoteAgent, { cwd: '/srv/custom' }), { nodeId: 'code2', cwd: '/srv/custom' })
+
+    // Changing defaultCwd does NOT mark warm pool dirty (only affects newly spawned sessions)
+    assert.equal(
+      isAgentConfigDirtyForPool(sampleAgent, { ...sampleAgent, defaultCwd: '/srv/new-dir' }, false),
+      false,
+    )
   })
 })

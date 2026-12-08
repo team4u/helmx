@@ -41,6 +41,7 @@ export interface AcpAgentConfig {
   dialect: AcpDialect
   enabled: boolean
   defaultNodeId: string
+  defaultCwd?: string
   command: string
   args: string[]
   env: Record<string, string>
@@ -76,6 +77,7 @@ export interface AcpAgentDraft {
   dialect: AcpDialect
   enabled: boolean
   defaultNodeId: string
+  defaultCwd: string
   command: string
   argsText: string
   envRows: EnvRowDraft[]
@@ -113,6 +115,13 @@ const asNum = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : undefined
 
 export const AGENT_ID_REGEX = /^[a-z0-9][a-z0-9_-]{0,31}$/
+
+export function isAbsolutePathInput(value: string): boolean {
+  if (value.startsWith('/')) return true
+  if (/^[A-Za-z]:[\\/]/.test(value)) return true
+  if (/^\\\\[^\\]+\\[^\\]+/.test(value)) return true
+  return false
+}
 
 export function defaultCommandForDialect(dialect: AcpDialect): string {
   if (dialect === 'agy') return 'agy'
@@ -209,6 +218,7 @@ export function parseAgentsDoc(raw: unknown): AcpAgentConfig[] {
       dialect,
       enabled: item['enabled'] === true,
       defaultNodeId: asStr(item['defaultNodeId']) ?? 'local',
+      ...(asStr(item['defaultCwd'])?.trim() ? { defaultCwd: asStr(item['defaultCwd'])!.trim() } : {}),
       command,
       args: Array.isArray(item['args'])
         ? item['args'].filter((a): a is string => typeof a === 'string')
@@ -279,6 +289,7 @@ export function createEmptyDraft(): AcpAgentDraft {
     dialect: 'agy',
     enabled: true,
     defaultNodeId: 'local',
+    defaultCwd: '',
     command: defaultCommandForDialect('agy'),
     argsText: defaultArgsTextForDialect('agy'),
     envRows: [],
@@ -305,6 +316,7 @@ export function agentToDraft(agent: AcpAgentConfig): AcpAgentDraft {
     dialect: agent.dialect,
     enabled: agent.enabled,
     defaultNodeId: agent.defaultNodeId,
+    defaultCwd: agent.defaultCwd ?? '',
     command: agent.command,
     argsText: agent.args.join(' '),
     envRows: Object.entries(agent.env).map(([key, value]) => ({ key, value })),
@@ -367,6 +379,10 @@ export function buildSavePayloadFromDraft(draft: AcpAgentDraft): {
   if (command === '') {
     return { ok: false, error: 'CLI command is required.' }
   }
+  const defaultCwd = draft.defaultCwd.trim()
+  if (defaultCwd !== '' && !isAbsolutePathInput(defaultCwd)) {
+    return { ok: false, error: 'Default working directory must be an absolute path (or leave empty).' }
+  }
   const idleTimeoutSec = Number.parseInt(draft.idleTimeoutSec, 10)
   if (!Number.isSafeInteger(idleTimeoutSec) || idleTimeoutSec < 30 || idleTimeoutSec > 7200) {
     return { ok: false, error: 'Idle timeout must be an integer between 30 and 7200 seconds.' }
@@ -416,6 +432,7 @@ export function buildSavePayloadFromDraft(draft: AcpAgentDraft): {
       dialect: draft.dialect,
       enabled: draft.enabled,
       defaultNodeId: draft.defaultNodeId || 'local',
+      ...(defaultCwd !== '' ? { defaultCwd } : {}),
       command,
       args: parseArgsText(draft.argsText),
       env,

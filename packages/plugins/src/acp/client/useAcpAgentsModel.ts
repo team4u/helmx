@@ -97,7 +97,8 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
         row.id.toLowerCase().includes(q) ||
         row.name.toLowerCase().includes(q) ||
         row.dialect.toLowerCase().includes(q) ||
-        row.defaultNodeId.toLowerCase().includes(q)
+        row.defaultNodeId.toLowerCase().includes(q) ||
+        (row.defaultCwd?.toLowerCase().includes(q) ?? false)
       )
     })
   }, [rows, filter, query])
@@ -120,9 +121,11 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
       const k = row.key.trim()
       if (k !== '' && row.value !== '') secretEnv[k] = row.value
     }
+    const probeCwd = draft.defaultCwd.trim()
     const input: Record<string, unknown> = {
       ...(!creating && editingAgent ? { id: editingAgent.id } : {}),
       nodeId: draft.defaultNodeId || 'local',
+      ...(probeCwd !== '' ? { cwd: probeCwd } : {}),
       dialect: draft.dialect,
       command: draft.command.trim(),
       args: parseArgsText(draft.argsText),
@@ -161,6 +164,7 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
       dialect: row.dialect,
       enabled: nextEnabled,
       defaultNodeId: row.defaultNodeId,
+      ...(row.defaultCwd ? { defaultCwd: row.defaultCwd } : {}),
       command: row.command,
       args: row.args,
       env: row.env,

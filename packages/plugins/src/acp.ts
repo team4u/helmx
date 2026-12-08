@@ -45,7 +45,9 @@ import {
   assertValidAgentId,
   assertValidEnvRecord,
   assertValidNodeIdOrDefault,
+  assertValidOptionalCwd,
   defaultArgsForDialect,
+  resolveAcpRequestedTarget,
   sanitizeAgentsDoc,
   sanitizeModelOptions,
   secretEnvKey,
@@ -76,6 +78,7 @@ import { AcpProcessPool } from './acp/pool.js'
 import {
   SWARM_MEMBER_DRIVER_CAPABILITY_ID,
   type SwarmMemberDriverCapability,
+  type SwarmMemberDriverDefaultTarget,
 } from './contracts.js'
 import {
   AcpSwarmMemberDriver,
@@ -113,6 +116,7 @@ export {
   type AcpToolCallRecord,
   type AcpUsage,
   type SwarmMemberDriverCapability,
+  type SwarmMemberDriverDefaultTarget,
 }
 
 export interface CreateAcpPluginOptions {
@@ -248,7 +252,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
 
       // -----------------------------------------------------------------------
       // `onAgentSpawn` Two Hooks:
-      // 1) priority: 250 — pre-worktree `defaultNodeId` fill + `Profile.restrictToCwd` check
+      // 1) priority: 250 — pre-worktree `defaultNodeId`/`defaultCwd` fill + `Profile.restrictToCwd` check
       // 2) priority: 100 — `acp:<id>` execution handler
       // -----------------------------------------------------------------------
 
@@ -256,7 +260,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         async (request) => {
           if (
             request.resume !== undefined ||
-            request.nodeId !== undefined ||
+            request.reattach !== undefined ||
             !request.agentType ||
             !request.agentType.startsWith('acp:')
           ) {
@@ -264,20 +268,30 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           }
           const agentId = request.agentType.slice(4)
           const agent = getAgent(agentId)
-          if (!agent || !agent.defaultNodeId) {
+          if (!agent) {
+            return { action: 'continue' }
+          }
+          const target = resolveAcpRequestedTarget(agent, {
+            nodeId: request.nodeId,
+            cwd: request.cwd,
+          })
+          const nodeFilled = request.nodeId === undefined && target.nodeId !== undefined
+          const cwdFilled = request.cwd === undefined && target.cwd !== undefined
+          if (!nodeFilled && !cwdFilled) {
             return { action: 'continue' }
           }
           await ctx.host.resolveSpawnTarget({
             parentConversationId: request.parentConversationId,
             profileId: request.agentType,
-            requestNodeId: agent.defaultNodeId,
-            ...(request.cwd !== undefined ? { requestCwd: request.cwd } : {}),
+            requestNodeId: target.nodeId,
+            ...(target.cwd !== undefined ? { requestCwd: target.cwd } : {}),
           })
           return {
             action: 'transform',
             value: {
               ...request,
-              nodeId: agent.defaultNodeId,
+              nodeId: target.nodeId,
+              ...(target.cwd !== undefined ? { cwd: target.cwd } : {}),
             },
           }
         },
@@ -418,6 +432,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
               throw new HelmxError('validation_error', 'Agent command must not be empty', 400)
             }
             const defaultNodeId = assertValidNodeIdOrDefault(input.defaultNodeId)
+            const defaultCwd = assertValidOptionalCwd(input.defaultCwd, 'defaultCwd')
             const env = assertValidEnvRecord(input.env, 'env')
             const selectedModels = sanitizeModelOptions(input.selectedModels)
             const defaultModelId =
@@ -481,6 +496,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
               dialect: input.dialect,
               enabled: input.enabled !== false,
               defaultNodeId,
+              ...(defaultCwd !== undefined ? { defaultCwd } : {}),
               command,
               args: input.args ?? defaultArgsForDialect(input.dialect),
               env,

@@ -655,6 +655,7 @@ export class RuntimeAgentSpawn {
       parentCwd: parent.cwd,
       defaultCwd: this.deps.toolDeps.defaultCwd,
       forkSameProfile,
+      isExternalRuntime,
       normalize: (cwd, targetNodeId) =>
         normalizeSessionCwd(cwd, {
           nodeId: targetNodeId,

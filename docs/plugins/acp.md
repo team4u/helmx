@@ -16,7 +16,7 @@
 
 1. 点击左侧 Activity Rail 的「**ACP 代理**」（路由 `#/views/builtin:acp/acp`），或按 `Mod+K` 执行「**新建 ACP 代理**」，也可在设置页的「ACP 代理」摘要卡片跳转。
 2. 点击顶栏「新建代理」打开右侧 `<DetailDrawer>`：
-   - 选择方言（`agy` / `grok` / `generic`，自动预填官方默认命令与参数）与默认运行节点（`local` 或在线远端 `@helmx/node`）；
+   - 选择方言（`agy` / `grok` / `generic`，自动预填官方默认命令与参数）、默认运行节点（`local` 或在线远端 `@helmx/node`）及可选默认工作目录 `defaultCwd`（远端节点留空时，跨节点派工须显式传入 `cwd`）；
    - 按需填写非敏感 `env` 与敏感 `secretEnv`（只写不回显，存 `ctx.host.secrets`）；
    - 选择审批模式：`auto`（普通工具权限自动放行）或 `ask`（转发至父会话 `AskDoc` 审批）；
    - 点击「探测模型」实时调用 `builtin:acp.probe` 拉取该节点 CLI 版本、恢复/图片/HTTP MCP 能力与可用模型列表；
@@ -28,12 +28,13 @@
 # 探测本机 agy 的版本、能力与可用模型
 helmx acp probe --node-id local --dialect agy --command agy --json
 
-# 保存配置并勾选允许的模型白名单（敏感变量仅在终端 CLI 或 Web UI 录入）
+# 保存配置并勾选允许的模型白名单（敏感变量仅在终端 CLI 或 Web UI 录入；远端节点建议同时配置 --default-cwd）
 helmx acp save \
   --id agy \
   --name "Antigravity CLI" \
   --dialect agy \
   --default-node-id local \
+  --default-cwd /srv/repo \
   --command agy \
   --selected-models '[{"id":"gemini-3-pro","displayName":"Gemini 3 Pro"}]' \
   --default-model-id gemini-3-pro
@@ -53,15 +54,15 @@ helmx acp remove --id agy
 
 配置启用后，即可直接通过既有编排能力派工：
 
-- **单次子代理 / 工作树隔离 / 门禁**：`subagent({ agentType: 'acp:agy', model: '<已勾选模型>', effort?, isolation: 'worktree', gate?, schema?, prompt })`
+- **单次子代理 / 工作树隔离 / 门禁**：`subagent({ agentType: 'acp:agy', model: '<已勾选模型>', effort?, nodeId?, cwd?, isolation: 'worktree', gate?, schema?, prompt })`（省略 `nodeId` 时回退 `defaultNodeId`；省略 `cwd` 且目标节点等于 `defaultNodeId` 时回退 `defaultCwd`，显式 `cwd` 始终优先；远端节点未配 `defaultCwd` 时须显式传 `cwd`）
 - **多轮追问与重启后冷恢复**：`subagent({ agentType: 'acp:agy', resume: '<executionId>', prompt })`（热进程优先复用，空闲回收或 Hub 重启后自动走 `session/resume` / `session/load` 并无条件重设模型与思考档位；禁止变更 `nodeId`/`cwd`，否则报 `409 resume_cwd_conflict`）
-- **Swarm 异构成员**：`swarm_dispatch_worker({ name: 'coder', agentType: 'acp:agy', model: '<已勾选模型>', isolation: 'worktree', prompt })`（需目标 CLI 声明 `mcpCapabilities.http: true`）
+- **Swarm 异构成员**：`swarm_dispatch_worker({ name: 'coder', agentType: 'acp:agy', model: '<已勾选模型>', nodeId?, cwd?, isolation: 'worktree', prompt })`（需目标 CLI 声明 `mcpCapabilities.http: true`，同样复用 `defaultNodeId` / `defaultCwd` 规则）
 
 ## 核心能力与工作机制
 
 ### 1. 两段 `onAgentSpawn` 协同与进程池治理
 
-- **前置节点补齐（`priority: 250`）**：在 `builtin:worktree`（`priority: 200`）之前为未指定 `nodeId` 的新建 `acp:<id>` 请求补齐 `agent.defaultNodeId` 并复核父会话 `Profile.restrictToCwd`，确保隔离工作树始终分配在正确计算节点，零跨节点路径错配。
+- **前置节点与目录补齐（`priority: 250`）**：在 `builtin:worktree`（`priority: 200`）之前为新建 `acp:<id>` 请求按单真源规则补齐 `agent.defaultNodeId` 与同节点 `agent.defaultCwd`（仅当目标节点等于 `defaultNodeId` 且未显式传 `cwd` 时生效，绝不跨节点泄漏），并复核父会话 `Profile.restrictToCwd`，确保隔离工作树始终分配在正确节点与目录。
 - **主执行认领（`priority: 100`）**：校验代理启用状态、模型白名单（拒绝 `tier/*` 引用并显式报 `400 acp_model_not_allowed`）、思考档位合法性及 `resume` 目标不可变性。
 - **`detachable: true` + `liveTasks` 精确阻断**：子进程以 `detachable: true` 托管，空闲热保活进程不阻塞插件停用与节点排空；在途（`running` / `awaiting_ask`）执行由 `acp-pool` 的 `liveTasks()` 精确上报，硬阻断停用/重载（`409 plugin_has_live_tasks`）。
 - **单槽位串行与容量上限**：同一 `executionId` 并发重入报 `409 subagent_in_use`；单代理活进程达到 `maxConcurrentSessions`（默认 `4`）时按 LRU 关闭最久未活跃的空闲进程，全忙时报 `429 acp_agent_capacity_exhausted`。
@@ -90,8 +91,8 @@ helmx acp remove --id agy
 | 动作 | CLI 命令 | 幂等 | 说明 |
 | :--- | :--- | :---: | :--- |
 | `list` | `helmx acp list` | 是 | 列出全部已配置 ACP 代理摘要（不含明文密钥）及在途/热保活进程计数 |
-| `probe` | `helmx acp probe [--id <id>] [--node-id <id>] [--dialect <d>] [--command <cmd>] [--args <json>]` | 是 | 探测目标节点 ACP CLI 版本、恢复/图片/HTTP MCP 能力与可用模型（对话内禁传 `secretEnv`） |
-| `save` | `helmx acp save --id <id> --name <name> --dialect <d> --command <cmd> --selected-models <json>` | 否 | 新增或更新代理配置、模型白名单与可选 `secretEnv`（有在途执行改运行参数时报 `409 acp_agent_busy`） |
+| `probe` | `helmx acp probe [--id <id>] [--node-id <id>] [--cwd <path>] [--dialect <d>] [--command <cmd>] [--args <json>]` | 是 | 探测目标节点 ACP CLI 版本、恢复/图片/HTTP MCP 能力与可用模型（对话内禁传 `secretEnv`） |
+| `save` | `helmx acp save --id <id> --name <name> --dialect <d> [--default-node-id <id>] [--default-cwd <path>] --command <cmd> --selected-models <json>` | 否 | 新增或更新代理配置、默认节点/目录、模型白名单与可选 `secretEnv`（有在途执行改运行参数时报 `409 acp_agent_busy`） |
 | `remove` | `helmx acp remove --id <id>` | 否 | 删除代理配置、关闭空闲进程并清理关联密钥（有在途执行时报 `409 acp_agent_busy`） |
 | `park` | `helmx acp park [--agent-id <id>] [--node-id <id>]` | 否 | 优雅关闭空闲热保活进程（可选按代理或节点过滤，跳过在途执行） |
 | `inspect` | `helmx acp inspect --execution-id <id>` | 是 | 查询指定外部执行的工具调用轨迹、思考摘要、输出预览与 token 用量 |

@@ -671,11 +671,16 @@ export interface SwarmMemberDriverSettledEvent {
   lastReplySummary: string
 }
 
+export interface SwarmMemberDriverDefaultTarget {
+  nodeId?: string
+  cwd?: string
+}
+
 export interface SwarmMemberDriverCapability {
   /** 判断该驱动是否承接指定 `<namespace>:<kind>` 外部运行时。 */
   supportsAgentType(agentType: string): boolean
-  /** 可选：在 worktree 分配前解析该外部运行时的默认节点 ID（缺省回退主控/Profile 节点）。 */
-  resolveDefaultNodeId?(agentType: string): string | undefined
+  /** 可选：在 worktree 分配前解析该外部运行时的默认节点与默认工作目录（cwd 仅在解析节点与默认节点一致时生效）。 */
+  resolveDefaultTarget?(agentType: string): SwarmMemberDriverDefaultTarget | undefined
   /** 为 Swarm 外部成员创建独立会话与受限令牌绑定（返回时处于空闲态，等待 `deliverInput` 投递首轮简报）。 */
   spawn(request: SwarmMemberDriverSpawnRequest): Promise<SwarmMemberDriverSpawnResult>
   /** 同步读取外部成员实时状态快照（不存在或已销毁返回 `undefined`）。 */

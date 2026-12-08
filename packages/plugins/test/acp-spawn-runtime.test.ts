@@ -140,6 +140,8 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
 
   async function setupHost(overrides?: {
     restrictToNode?: string
+    restrictToCwd?: string
+    strictRemoteCwd?: boolean
     remoteHubUrl?: string
     artifacts?: Map<string, { name: string; mimeType: string; bytes: Uint8Array }>
     gateResult?: { ok: boolean; output: string; exitCode?: number | null; timedOut?: boolean }
@@ -201,6 +203,26 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
             'path_outside_workspace',
             `restricted to node ${overrides.restrictToNode}`,
             403,
+          )
+        }
+        if (
+          overrides?.restrictToCwd &&
+          input.requestCwd !== undefined &&
+          input.requestCwd !== overrides.restrictToCwd &&
+          !input.requestCwd.startsWith(`${overrides.restrictToCwd}/`)
+        ) {
+          throw new HelmxError(
+            'path_outside_workspace',
+            `cwd '${input.requestCwd}' escapes restricted workspace '${overrides.restrictToCwd}'`,
+            403,
+          )
+        }
+        if (overrides?.strictRemoteCwd && targetNode !== 'local' && input.requestCwd === undefined) {
+          throw new HelmxError(
+            'validation_error',
+            `spawn targets remote node '${targetNode}' without a cwd (request.cwd, runtime default cwd, and same-node parent cwd are all unavailable; specify cwd explicitly)`,
+            400,
+            { nodeId: targetNode },
           )
         }
         return {
@@ -307,6 +329,7 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     extra?: {
       dialect?: 'agy' | 'grok' | 'generic'
       defaultNodeId?: string
+      defaultCwd?: string
       env?: Record<string, string>
       approvalMode?: 'auto' | 'ask'
     },
@@ -317,6 +340,7 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       dialect: extra?.dialect ?? 'generic',
       enabled: true,
       defaultNodeId: extra?.defaultNodeId ?? 'local',
+      ...(extra?.defaultCwd !== undefined ? { defaultCwd: extra.defaultCwd } : {}),
       command: process.execPath,
       args: [FAKE_CLI_PATH],
       env: extra?.env ?? {},
@@ -686,7 +710,16 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     const driver = provided[0]!.impl
     assert.equal(driver.supportsAgentType('acp:swarm-worker'), true)
     assert.equal(driver.supportsAgentType('native-profile'), false)
-    assert.equal(driver.resolveDefaultNodeId?.('acp:swarm-worker'), 'local')
+    assert.deepEqual(driver.resolveDefaultTarget?.('acp:swarm-worker'), { nodeId: 'local' })
+    await saveFakeAgent(host, 'remote-swarm-worker', {
+      defaultNodeId: 'remote-1',
+      defaultCwd: '/srv/remote-repo',
+      env: { FAKE_ACP_MCP_HTTP: '1' },
+    })
+    assert.deepEqual(driver.resolveDefaultTarget?.('acp:remote-swarm-worker'), {
+      nodeId: 'remote-1',
+      cwd: '/srv/remote-repo',
+    })
 
     // Remote node without hubUrl -> 409 acp_remote_hub_url_unconfigured (never falls back to 127.0.0.1!)
     await assert.rejects(
@@ -829,5 +862,172 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     const agyInit = agyEvents.find((e) => e['event'] === 'initialize')!
     assert.equal(agyInit['disableAutoUpdate'], 'true')
     assert.ok((agyInit['argv'] as string[]).includes('--log-file'))
+  })
+
+  test('defaultCwd: save validation, pre-worktree cross-node fill, explicit nodeId alignment, no cross-node leak, Option A precedence, restrictToCwd, probe cwd, and non-dirty update', async () => {
+    const { host, tmp, pipes } = await setupHost({ strictRemoteCwd: true })
+    const remoteRepoDir = join(tmp, 'remote-repo')
+    const otherRepoDir = join(tmp, 'other-repo')
+    const localPinnedDir = join(tmp, 'local-pinned')
+    const { mkdirSync } = await import('node:fs')
+    mkdirSync(remoteRepoDir, { recursive: true })
+    mkdirSync(otherRepoDir, { recursive: true })
+    mkdirSync(localPinnedDir, { recursive: true })
+
+    // 1. save rejects relative defaultCwd
+    await assert.rejects(
+      saveFakeAgent(host, 'bad-cwd', { defaultNodeId: 'remote-1', defaultCwd: './relative/repo' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+
+    // 2. save remote agent WITH defaultCwd
+    const savedRemote = (await saveFakeAgent(host, 'code2-agy', {
+      defaultNodeId: 'remote-1',
+      defaultCwd: remoteRepoDir,
+    })) as { agent: { defaultCwd?: string }; parkedProcesses: number }
+    assert.equal(savedRemote.agent.defaultCwd, remoteRepoDir)
+
+    let observedAt200: { nodeId?: string; cwd?: string } = {}
+    await host.register({
+      id: 'test:worktree-cwd-observer',
+      definePlugin(ctx) {
+        ctx.hook.onAgentSpawn(
+          async (req, next) => {
+            observedAt200 = { nodeId: req.nodeId, cwd: req.cwd }
+            return next(req)
+          },
+          { priority: 200 },
+        )
+      },
+    })
+
+    // 3. Cross-node spawn omitting both nodeId and cwd succeeds using defaultNodeId + defaultCwd (observed at priority 200)
+    const resolved1: AgentExecutionInfo[] = []
+    await host.runHookAround(
+      'agent_spawn',
+      {
+        parentConversationId: 1,
+        prompt: 'cross-node default cwd',
+        agentType: 'acp:code2-agy',
+        onResolved: (info) => resolved1.push(info),
+      } satisfies AgentSpawnRequest,
+      async () => 'fallback',
+    )
+    assert.deepEqual(observedAt200, { nodeId: 'remote-1', cwd: remoteRepoDir })
+    assert.equal(resolved1[0]!.nodeId, 'remote-1')
+    assert.equal(resolved1[0]!.effectiveCwd, remoteRepoDir)
+
+    // 4. Updating defaultCwd while a warm idle process exists does NOT park it (non-dirty)
+    const updatedRemote = (await saveFakeAgent(host, 'code2-agy', {
+      defaultNodeId: 'remote-1',
+      defaultCwd: otherRepoDir,
+    })) as { agent: { defaultCwd?: string }; parkedProcesses: number }
+    assert.equal(updatedRemote.agent.defaultCwd, otherRepoDir)
+    assert.equal(updatedRemote.parkedProcesses, 0)
+
+    // 5. Explicit nodeId === defaultNodeId without cwd STILL fills defaultCwd (no early-return bug)
+    observedAt200 = {}
+    const resolved2: AgentExecutionInfo[] = []
+    await host.runHookAround(
+      'agent_spawn',
+      {
+        parentConversationId: 1,
+        prompt: 'explicit matching nodeId',
+        agentType: 'acp:code2-agy',
+        nodeId: 'remote-1',
+        onResolved: (info) => resolved2.push(info),
+      } satisfies AgentSpawnRequest,
+      async () => 'fallback',
+    )
+    assert.deepEqual(observedAt200, { nodeId: 'remote-1', cwd: otherRepoDir })
+    assert.equal(resolved2[0]!.effectiveCwd, otherRepoDir)
+
+    // 6. Explicit request.cwd always overrides defaultCwd
+    const resolved3: AgentExecutionInfo[] = []
+    await host.runHookAround(
+      'agent_spawn',
+      {
+        parentConversationId: 1,
+        prompt: 'explicit cwd override',
+        agentType: 'acp:code2-agy',
+        cwd: remoteRepoDir,
+        onResolved: (info) => resolved3.push(info),
+      } satisfies AgentSpawnRequest,
+      async () => 'fallback',
+    )
+    assert.equal(resolved3[0]!.effectiveCwd, remoteRepoDir)
+
+    // 7. Explicit nodeId !== defaultNodeId NEVER leaks defaultCwd across nodes (400 validation_error, no Profile.cwd)
+    await assert.rejects(
+      host.runHookAround(
+        'agent_spawn',
+        {
+          parentConversationId: 1,
+          prompt: 'different remote node without cwd',
+          agentType: 'acp:code2-agy',
+          nodeId: 'remote-2',
+        } satisfies AgentSpawnRequest,
+        async () => 'fallback',
+      ),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'validation_error' &&
+        err.status === 400 &&
+        !err.message.includes('Profile.cwd'),
+    )
+
+    // 8. Option A same-node precedence: local agent with defaultCwd wins over parentCwd when request.cwd omitted
+    await saveFakeAgent(host, 'local-pinned', {
+      defaultNodeId: 'local',
+      defaultCwd: localPinnedDir,
+    })
+    const resolvedLocal: AgentExecutionInfo[] = []
+    await host.runHookAround(
+      'agent_spawn',
+      {
+        parentConversationId: 1,
+        prompt: 'local pinned default cwd',
+        agentType: 'acp:local-pinned',
+        onResolved: (info) => resolvedLocal.push(info),
+      } satisfies AgentSpawnRequest,
+      async () => 'fallback',
+    )
+    assert.equal(resolvedLocal[0]!.effectiveCwd, localPinnedDir)
+
+    // 9. Clearing defaultCwd with empty string removes it cleanly
+    const cleared = (await saveFakeAgent(host, 'local-pinned', {
+      defaultNodeId: 'local',
+      defaultCwd: '',
+    })) as { agent: { defaultCwd?: string } }
+    assert.equal(cleared.agent.defaultCwd, undefined)
+
+    // 10. probe validates optional cwd and reuses existing defaultCwd on matching node
+    await assert.rejects(
+      host.invokeAction(ACP_PLUGIN_ID, 'probe', { id: 'code2-agy', cwd: './bad' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    const beforeProbeCalls = pipes.openedInputs.length
+    const probeRes = (await host.invokeAction(ACP_PLUGIN_ID, 'probe', { id: 'code2-agy' })) as { ok: boolean }
+    assert.equal(probeRes.ok, true)
+    assert.equal(pipes.openedInputs[beforeProbeCalls]!.input.cwd, otherRepoDir)
+
+    // 11. Profile.restrictToCwd blocks defaultCwd outside parent workspace
+    const restricted = await setupHost({ restrictToCwd: join(tmp, 'sandbox-only') })
+    await saveFakeAgent(restricted.host, 'escaped-local', {
+      defaultNodeId: 'local',
+      defaultCwd: localPinnedDir,
+    })
+    await assert.rejects(
+      restricted.host.runHookAround(
+        'agent_spawn',
+        {
+          parentConversationId: 1,
+          prompt: 'should be blocked by restrictToCwd',
+          agentType: 'acp:escaped-local',
+        } satisfies AgentSpawnRequest,
+        async () => 'fallback',
+      ),
+      (err: unknown) => err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403,
+    )
   })
 })

@@ -19,6 +19,7 @@ import {
   SWARM_MEMBER_DRIVER_CAPABILITY_ID,
   type SwarmMemberDriverAbortOptions,
   type SwarmMemberDriverCapability,
+  type SwarmMemberDriverDefaultTarget,
   type SwarmMemberDriverDeliverOptions,
   type SwarmMemberDriverInspectResult,
   type SwarmMemberDriverLiveSnapshot,
@@ -45,6 +46,7 @@ export {
   SWARM_MEMBER_DRIVER_CAPABILITY_ID,
   type SwarmMemberDriverAbortOptions,
   type SwarmMemberDriverCapability,
+  type SwarmMemberDriverDefaultTarget,
   type SwarmMemberDriverDeliverOptions,
   type SwarmMemberDriverInspectResult,
   type SwarmMemberDriverLiveSnapshot,
@@ -123,7 +125,7 @@ export class AcpSwarmMemberDriver {
 
     this.capability = {
       supportsAgentType: (agentType) => this.supportsAgentType(agentType),
-      resolveDefaultNodeId: (agentType) => this.resolveDefaultNodeId(agentType),
+      resolveDefaultTarget: (agentType) => this.resolveDefaultTarget(agentType),
       spawn: (request) => this.spawn(request),
       getLiveSnapshot: (executionId) => this.getLiveSnapshot(executionId),
       deliverInput: (executionId, envelope, opts) => this.deliverInput(executionId, envelope, opts),
@@ -216,10 +218,14 @@ export class AcpSwarmMemberDriver {
     return typeof agentType === 'string' && agentType.startsWith('acp:') && agentType.length > 4
   }
 
-  resolveDefaultNodeId(agentType: string): string | undefined {
+  resolveDefaultTarget(agentType: string): SwarmMemberDriverDefaultTarget | undefined {
     if (!this.supportsAgentType(agentType)) return undefined
-    const agentId = agentType.slice(4)
-    return this.getAgent(agentId)?.defaultNodeId
+    const agent = this.getAgent(agentType.slice(4))
+    if (!agent) return undefined
+    return {
+      nodeId: agent.defaultNodeId,
+      ...(agent.defaultCwd !== undefined ? { cwd: agent.defaultCwd } : {}),
+    }
   }
 
   async spawn(request: SwarmMemberDriverSpawnRequest): Promise<SwarmMemberDriverSpawnResult> {

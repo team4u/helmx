@@ -280,7 +280,16 @@ export function createWorkerHandlers(
           : undefined
         const coordRestricted = coordProfile?.restrictToCwd === true
         const coordNodeId = activeCoord?.nodeId ?? 'local'
-        const effectiveRequestedNodeId = requestedNodeId ?? (isExternal ? externalDriver?.resolveDefaultNodeId?.(rawAgentType!) : undefined)
+        const externalDefaultTarget = isExternal ? externalDriver?.resolveDefaultTarget?.(rawAgentType!) : undefined
+        const effectiveRequestedNodeId = requestedNodeId ?? externalDefaultTarget?.nodeId
+        const predictedExternalNodeId = effectiveRequestedNodeId ?? coordNodeId
+        const defaultTargetNodeId = externalDefaultTarget?.nodeId ?? 'local'
+        const effectiveRequestedCwd =
+          requestedCwd ??
+          (externalDefaultTarget?.cwd !== undefined && predictedExternalNodeId === defaultTargetNodeId
+            ? externalDefaultTarget.cwd
+            : undefined)
+        const resolveTargetProfileId = isExternal ? rawAgentType! : targetProfile
 
         if (coordRestricted) {
           const activeSource = readConversationOrUndefined(sourceConvId!) ?? sourceSummary
@@ -289,17 +298,17 @@ export function createWorkerHandlers(
         }
 
         const resolvedTarget = await ctx.host.resolveSpawnTarget({
-          parentConversationId: baseConvId, profileId: targetProfile,
+          parentConversationId: baseConvId, profileId: resolveTargetProfileId,
           ...(effectiveRequestedNodeId ? { requestNodeId: effectiveRequestedNodeId } : {}),
-          ...(requestedCwd ? { requestCwd: requestedCwd } : {}),
+          ...(effectiveRequestedCwd ? { requestCwd: effectiveRequestedCwd } : {}),
           ...(sourceConvId !== undefined ? { fork: true } : {}),
         })
         if (coordRestricted) {
           assertRestrictedNodeMatch(admission.coordinatorConversationId, coordNodeId, resolvedTarget.nodeId, effectiveRequestedNodeId)
-          if (requestedCwd) {
+          if (effectiveRequestedCwd) {
             await ctx.host.resolveSpawnTarget({
-              parentConversationId: admission.coordinatorConversationId, profileId: targetProfile,
-              requestNodeId: resolvedTarget.nodeId, requestCwd: requestedCwd,
+              parentConversationId: admission.coordinatorConversationId, profileId: resolveTargetProfileId,
+              requestNodeId: resolvedTarget.nodeId, requestCwd: effectiveRequestedCwd,
             })
           }
         }
@@ -321,9 +330,9 @@ export function createWorkerHandlers(
             const wt = (await ctx.host.invokeAction(
               WORKTREE_PLUGIN_ID, 'acquire_worktree',
               {
-                parentConversationId: baseConvId, profileId: targetProfile,
+                parentConversationId: baseConvId, profileId: resolveTargetProfileId,
                 ...(effectiveRequestedNodeId ? { requestNodeId: effectiveRequestedNodeId } : {}),
-                ...(requestedCwd ? { requestCwd: requestedCwd } : {}),
+                ...(effectiveRequestedCwd ? { requestCwd: effectiveRequestedCwd } : {}),
                 hold: {
                   holdId: `${admission.groupId}:${memberName}`,
                   label: `Swarm group "${admission.groupTitle}" (${admission.groupId}) external member @${memberName} (${rawAgentType})`,

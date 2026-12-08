@@ -32,6 +32,19 @@ export const ACP_FIELD_ID_HINT: LocalizedText = {
 export const ACP_FIELD_NAME: LocalizedText = { en: 'Display Name', 'zh-CN': '显示名称' }
 export const ACP_FIELD_DIALECT: LocalizedText = { en: 'Dialect', 'zh-CN': '协议方言' }
 export const ACP_FIELD_NODE: LocalizedText = { en: 'Default Compute Node', 'zh-CN': '默认运行节点' }
+export const ACP_FIELD_CWD: LocalizedText = { en: 'Default Working Directory (Optional)', 'zh-CN': '默认工作目录（可选）' }
+export const ACP_FIELD_CWD_PLACEHOLDER: LocalizedText = {
+  en: 'Absolute path on default node, e.g. /srv/repo',
+  'zh-CN': '默认节点上的绝对路径，例如 /srv/repo',
+}
+export const ACP_FIELD_CWD_HINT: LocalizedText = {
+  en: 'Used when callers omit cwd and target the default node. Explicit cwd always overrides.',
+  'zh-CN': '调用方省略 cwd 且目标节点为默认节点时生效；显式传入 cwd 始终优先。',
+}
+export const ACP_FIELD_CWD_REMOTE_EMPTY_HINT: LocalizedText = {
+  en: 'Optional, but leaving this empty on a remote node requires callers from other nodes to pass cwd explicitly.',
+  'zh-CN': '可留空；远端节点未配置默认目录时，从其他节点派工必须显式传入 cwd。',
+}
 export const ACP_FIELD_COMMAND: LocalizedText = { en: 'CLI Command', 'zh-CN': '可执行命令' }
 export const ACP_FIELD_ARGS: LocalizedText = { en: 'Arguments', 'zh-CN': '启动参数' }
 export const ACP_FIELD_APPROVAL_MODE: LocalizedText = { en: 'Tool Approval Mode', 'zh-CN': '工具审批模式' }

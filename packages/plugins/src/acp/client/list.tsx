@@ -120,6 +120,12 @@ export function AcpAgentList({
                   <HelmxIcon name={row.defaultNodeId === 'local' ? 'laptop' : 'server'} size={11} />
                   <span className="mono">{row.defaultNodeId}</span>
                 </span>
+                {row.defaultCwd && (
+                  <span className="acp-meta-strip">
+                    <HelmxIcon name="folder" size={11} />
+                    <span className="mono">{row.defaultCwd}</span>
+                  </span>
+                )}
                 <span className="tabular-nums">{modelsText}</span>
                 <Badge tone={row.approvalMode === 'ask' ? 'warn' : 'neutral'}>
                   {t(row.approvalMode === 'ask' ? ACP_APPROVAL_ASK : ACP_APPROVAL_AUTO)}

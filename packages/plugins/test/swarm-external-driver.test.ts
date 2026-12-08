@@ -79,6 +79,7 @@ interface MockExternalSession {
 class MockSwarmMemberDriver implements SwarmMemberDriverCapability {
   readonly prefix: string
   readonly defaultNodeId?: string
+  readonly defaultCwd?: string
   readonly sessions = new Map<string, MockExternalSession>()
   readonly spawnRequests: SwarmMemberDriverSpawnRequest[] = []
   readonly deliveries: Array<{ executionId: string; envelope: string; opts: SwarmMemberDriverDeliverOptions }> = []
@@ -92,17 +93,23 @@ class MockSwarmMemberDriver implements SwarmMemberDriverCapability {
   failNextAbortCasOnce = false
   failSpawnWith?: Error
 
-  constructor(prefix = 'ext:', defaultNodeId?: string) {
+  constructor(prefix = 'ext:', defaultNodeId?: string, defaultCwd?: string) {
     this.prefix = prefix
     if (defaultNodeId !== undefined) this.defaultNodeId = defaultNodeId
+    if (defaultCwd !== undefined) this.defaultCwd = defaultCwd
   }
 
   supportsAgentType(agentType: string): boolean {
     return agentType.startsWith(this.prefix)
   }
 
-  resolveDefaultNodeId(agentType: string): string | undefined {
-    return this.supportsAgentType(agentType) ? this.defaultNodeId : undefined
+  resolveDefaultTarget(agentType: string): { nodeId?: string; cwd?: string } | undefined {
+    if (!this.supportsAgentType(agentType)) return undefined
+    if (this.defaultNodeId === undefined && this.defaultCwd === undefined) return undefined
+    return {
+      ...(this.defaultNodeId !== undefined ? { nodeId: this.defaultNodeId } : {}),
+      ...(this.defaultCwd !== undefined ? { cwd: this.defaultCwd } : {}),
+    }
   }
 
   async spawn(request: SwarmMemberDriverSpawnRequest): Promise<SwarmMemberDriverSpawnResult> {
@@ -277,10 +284,13 @@ interface TestHarnessOptions {
   maxPeerHopsWithoutCoordinator?: number
   worktreeDirty?: boolean
   worktreeUnmergedCommits?: number
+  strictRemoteCwd?: boolean
+  restrictToCwd?: string
 }
 
 function createSwarmExternalHarness(dataDir: string, options: TestHarnessOptions = {}) {
   const driver = options.driver ?? new MockSwarmMemberDriver('ext:')
+  const resolveSpawnTargetCalls: Array<{ profileId?: string; requestNodeId?: string; requestCwd?: string }> = []
   const convs = new Map<number, ConversationSummary>([
     [1, makeConversationSummary({ id: 1, title: 'Coord', profileId: 'coder-profile', nodeId: 'local', cwd: dataDir, status: 'idle', tags: [COORDINATOR_TAG] })],
   ])
@@ -398,11 +408,38 @@ function createSwarmExternalHarness(dataDir: string, options: TestHarnessOptions
       ],
       nodeIpc: { isOnline: () => true },
       executionEnv: () => ({ fileInfo: async () => ({ ok: true, value: { kind: 'directory' } }) }),
-      resolveSpawnTarget: async (req: { requestNodeId?: string; requestCwd?: string }) => ({
-        nodeId: req.requestNodeId ?? 'local',
-        sourceCwd: req.requestCwd ?? dataDir,
-        parentCwd: dataDir,
-      }),
+      resolveSpawnTarget: async (req: { profileId?: string; requestNodeId?: string; requestCwd?: string }) => {
+        resolveSpawnTargetCalls.push(req)
+        const nodeId = req.requestNodeId ?? 'local'
+        if (
+          options.restrictToCwd &&
+          req.requestCwd !== undefined &&
+          req.requestCwd !== options.restrictToCwd &&
+          !req.requestCwd.startsWith(`${options.restrictToCwd}/`)
+        ) {
+          throw new HelmxError(
+            'path_outside_workspace',
+            `cwd '${req.requestCwd}' escapes restricted workspace '${options.restrictToCwd}'`,
+            403,
+          )
+        }
+        if (options.strictRemoteCwd && nodeId !== 'local' && req.requestCwd === undefined) {
+          const isExternalRuntime = typeof req.profileId === 'string' && req.profileId.includes(':')
+          throw new HelmxError(
+            'validation_error',
+            isExternalRuntime
+              ? `spawn targets remote node '${nodeId}' without a cwd (request.cwd, runtime default cwd, and same-node parent cwd are all unavailable; specify cwd explicitly)`
+              : `spawn targets remote node '${nodeId}' without a cwd (request.cwd, compatible Profile.cwd, and same-node parent cwd are all unavailable; specify cwd explicitly)`,
+            400,
+            { nodeId },
+          )
+        }
+        return {
+          nodeId,
+          sourceCwd: req.requestCwd ?? dataDir,
+          parentCwd: dataDir,
+        }
+      },
       withFileLock: async <T>(lockPath: string, fn: () => Promise<T>): Promise<T> => {
         const prev = locks.get(lockPath) ?? Promise.resolve()
         const run = prev.then(fn, fn)
@@ -596,6 +633,7 @@ function createSwarmExternalHarness(dataDir: string, options: TestHarnessOptions
     boardHandlers,
     worktrees,
     worktreeCalls,
+    resolveSpawnTargetCalls,
     deliveredReports,
     errors,
     sessionState,
@@ -1127,4 +1165,97 @@ test('swarm-external-driver: UI models and SwarmWorkbenchPanel render external a
   await act(async () => {
     root.unmount()
   })
+})
+
+test('swarm-external-driver: remote defaultNodeId + defaultCwd flows into resolveSpawnTarget, worktree, and restrictToCwd without cross-node leak', async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-swarm-ext-cwd-'))
+  const remoteCwd = '/srv/remote-repo'
+  const remoteDriver = new MockSwarmMemberDriver('ext:', 'remote-1', remoteCwd)
+  const h = createSwarmExternalHarness(dataDir, {
+    driver: remoteDriver,
+    strictRemoteCwd: true,
+  })
+  t.onTestFinished(() => {
+    h.cleanup()
+    rmSync(dataDir, { recursive: true, force: true })
+  })
+
+  const { group } = await h.groupHandlers.createGroup({ title: 'Remote Default Cwd Group' }, 1)
+
+  // 1. Dispatch without nodeId/cwd (isolation: inherit) -> inherits remote-1 + /srv/remote-repo, passes external profileId
+  await h.workerHandlers.dispatchWorker(
+    {
+      groupId: group.id,
+      name: 'remote-plain',
+      agentType: 'ext:code2',
+      prompt: 'Work in default remote cwd',
+      isolation: 'inherit',
+    },
+    1,
+  )
+  assert.equal(remoteDriver.spawnRequests.length, 1)
+  assert.equal(remoteDriver.spawnRequests[0]!.nodeId, 'remote-1')
+  assert.equal(remoteDriver.spawnRequests[0]!.cwd, remoteCwd)
+  assert.equal(h.resolveSpawnTargetCalls[0]!.profileId, 'ext:code2')
+  assert.equal(h.resolveSpawnTargetCalls[0]!.requestNodeId, 'remote-1')
+  assert.equal(h.resolveSpawnTargetCalls[0]!.requestCwd, remoteCwd)
+
+  // 2. Dispatch with isolation: worktree -> acquire_worktree also receives external profileId + defaultCwd
+  await h.workerHandlers.dispatchWorker(
+    {
+      groupId: group.id,
+      name: 'remote-wt',
+      agentType: 'ext:code2',
+      prompt: 'Work in remote worktree',
+      isolation: 'worktree',
+    },
+    1,
+  )
+  const acquireCall = h.worktreeCalls.find((c) => c.actionId === 'acquire_worktree')
+  assert.ok(acquireCall !== undefined)
+  assert.equal(acquireCall.input['profileId'], 'ext:code2')
+  assert.equal(acquireCall.input['requestNodeId'], 'remote-1')
+  assert.equal(acquireCall.input['requestCwd'], remoteCwd)
+
+  // 3. Explicit different nodeId ('remote-2') without cwd -> must NOT leak defaultCwd, fails 400 without Profile.cwd
+  await assert.rejects(
+    h.workerHandlers.dispatchWorker(
+      {
+        groupId: group.id,
+        name: 'remote-other',
+        agentType: 'ext:code2',
+        nodeId: 'remote-2',
+        prompt: 'Wrong node without cwd',
+        isolation: 'inherit',
+      },
+      1,
+    ),
+    (err: unknown) =>
+      err instanceof HelmxError &&
+      err.code === 'validation_error' &&
+      err.status === 400 &&
+      !err.message.includes('Profile.cwd'),
+  )
+
+  // 4. Coordinator restrictToCwd blocks external defaultCwd outside allowed workspace
+  const restrictedDriver = new MockSwarmMemberDriver('ext:', 'local', '/outside/workspace')
+  const restrictedHarness = createSwarmExternalHarness(dataDir, {
+    driver: restrictedDriver,
+    restrictToCwd: dataDir,
+  })
+  t.onTestFinished(() => restrictedHarness.cleanup())
+  const { group: restrictedGroup } = await restrictedHarness.groupHandlers.createGroup({ title: 'Restricted' }, 1)
+  await assert.rejects(
+    restrictedHarness.workerHandlers.dispatchWorker(
+      {
+        groupId: restrictedGroup.id,
+        name: 'blocked-ext',
+        agentType: 'ext:local',
+        prompt: 'Should be blocked by restrictToCwd',
+        isolation: 'inherit',
+      },
+      1,
+    ),
+    (err: unknown) => err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403,
+  )
 })

@@ -32,10 +32,12 @@ import {
   ACP_INACTIVITY_TIMEOUT_MS,
   ACP_PIPE_OPEN_TIMEOUT_MS,
   ACP_PROBE_TIMEOUT_MS,
+  assertValidOptionalCwd,
   boundExecutionRecord,
   defaultArgsForDialect,
   defaultCommandForDialect,
   generateExecutionId,
+  resolveAcpRequestedTarget,
   resolveAgentModelAndThinking,
   secretEnvKey,
   type AcpAgentConfig,
@@ -516,6 +518,8 @@ export class AcpProcessPool {
 
     const dialect: AcpDialect = input.dialect ?? existing?.dialect ?? 'generic'
     const nodeId = input.nodeId ?? existing?.defaultNodeId ?? DEFAULT_NODE_ID
+    const explicitCwd = assertValidOptionalCwd(input.cwd, 'cwd')
+    const defaultCwd = existing && nodeId === existing.defaultNodeId ? existing.defaultCwd : undefined
     const command = (input.command ?? existing?.command ?? defaultCommandForDialect(dialect)).trim()
     if (command === '') {
       throw new HelmxError('validation_error', 'command is required to probe an ACP agent', 400)
@@ -540,7 +544,7 @@ export class AcpProcessPool {
     let launchCleanup: (() => void) | undefined
 
     try {
-      const cwd = nodeId === DEFAULT_NODE_ID ? process.cwd() : '.'
+      const cwd = explicitCwd ?? defaultCwd ?? (nodeId === DEFAULT_NODE_ID ? process.cwd() : '.')
       const launch = prepareDialectLaunch({
         dialect,
         command,
@@ -690,12 +694,15 @@ export class AcpProcessPool {
       nodeId = existingRecord.nodeId
       effectiveCwd = existingRecord.cwd
     } else {
-      const targetNodeId = request.nodeId ?? agent.defaultNodeId
+      const target = resolveAcpRequestedTarget(agent, {
+        nodeId: request.nodeId,
+        cwd: request.cwd,
+      })
       const resolved = await this.ctx.host.resolveSpawnTarget({
         parentConversationId: request.parentConversationId,
         profileId: `acp:${agentId}`,
-        requestNodeId: targetNodeId,
-        ...(request.cwd !== undefined ? { requestCwd: request.cwd } : {}),
+        requestNodeId: target.nodeId,
+        ...(target.cwd !== undefined ? { requestCwd: target.cwd } : {}),
       })
       nodeId = resolved.nodeId
       effectiveCwd = resolved.sourceCwd

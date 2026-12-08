@@ -154,3 +154,43 @@ test('resolveSpawnTarget strictly enforces parent Profile.restrictToCwd for exte
   )
   assert.deepEqual(readProfileCalls, [])
 })
+
+test('resolveSpawnTarget remote missing-cwd error omits Profile.cwd for external runtimes and keeps it for native profiles', async () => {
+  const { resolve } = makeTargetResolver({
+    parent: { cwd: '/workspace/repo', nodeId: 'local', profileId: 'assistant' },
+    platforms: { code2: 'linux' },
+    hubPlatform: 'linux',
+    restricted: false,
+  })
+
+  await assert.rejects(
+    resolve({
+      parentConversationId: 1,
+      profileId: 'acp:code2-agy',
+      requestNodeId: 'code2',
+    }),
+    (err: unknown) => {
+      assert.ok(err instanceof HelmxError)
+      assert.equal(err.code, 'validation_error')
+      assert.equal(err.status, 400)
+      assert.ok(err.message.includes('runtime default cwd'))
+      assert.equal(err.message.includes('Profile.cwd'), false)
+      return true
+    },
+  )
+
+  await assert.rejects(
+    resolve({
+      parentConversationId: 1,
+      profileId: 'assistant',
+      requestNodeId: 'code2',
+    }),
+    (err: unknown) => {
+      assert.ok(err instanceof HelmxError)
+      assert.equal(err.code, 'validation_error')
+      assert.equal(err.status, 400)
+      assert.ok(err.message.includes('compatible Profile.cwd'))
+      return true
+    },
+  )
+})

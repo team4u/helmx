@@ -43,6 +43,8 @@ interface SpawnTargetChainInput {
   defaultCwd: string
   /** Whether this is a same-Profile fork (if true, parent conversation nodeId/cwd take precedence over Profile defaults). */
   forkSameProfile?: boolean
+  /** Whether `profileId` names a plugin-managed external runtime (`<namespace>:<kind>`), omitting Profile references in diagnostics. */
+  isExternalRuntime?: boolean
   /** Platform normalization closure: `normalize(rawCwd, nodeId) -> normalizedCwd` (throws if invalid). */
   normalize: (cwd: string, nodeId: string) => string
 }
@@ -82,9 +84,13 @@ export function resolveSpawnTargetChain(input: SpawnTargetChainInput): SpawnTarg
       ? (input.requestCwd ?? usableParentCwd ?? usableProfileCwd ?? fallbackDefaultCwd)
       : (input.requestCwd ?? usableProfileCwd ?? usableParentCwd ?? fallbackDefaultCwd)
   if (rawCwd === undefined) {
+    const message =
+      input.isExternalRuntime === true
+        ? `spawn targets remote node '${nodeId}' without a cwd (request.cwd, runtime default cwd, and same-node parent cwd are all unavailable; specify cwd explicitly)`
+        : `spawn targets remote node '${nodeId}' without a cwd (request.cwd, compatible Profile.cwd, and same-node parent cwd are all unavailable; specify cwd explicitly)`
     throw new HelmxError(
       'validation_error',
-      `spawn targets remote node '${nodeId}' without a cwd (request.cwd, compatible Profile.cwd, and same-node parent cwd are all unavailable; specify cwd explicitly)`,
+      message,
       400,
       { nodeId },
     )
