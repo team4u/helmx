@@ -32,7 +32,12 @@ import {
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { compressGzip, markStreamingJsonBody } from './gzip.js'
 import { errorResponse, jsonOk, readJsonBody, type JsonRedactor } from './http-utils.js'
-import { assertProcessRequestAuth } from './process-auth.js'
+import {
+  assertProcessRequestAuth,
+  assertScopedProcessActionAllowed,
+  isActionAllowedByProcessScope,
+  isScopedProcessToken,
+} from './process-auth.js'
 import { decodeSegment, findPluginRoute } from './route-match.js'
 import { snapshotDocOf } from './session-doc-routes.js'
 import { eventStreamResponse } from './sse.js'
@@ -249,6 +254,16 @@ export async function handleActionsDomain(
   const fourth = segments[3]
   if (second === undefined && method === 'GET') {
     const actions = await kernel.plugins.listActions()
+    if (ctx.authKind === 'process' && isScopedProcessToken(ctx.processScope)) {
+      return jsonOk(
+        redactor,
+        actions.filter(
+          (action) =>
+            action.visibility === 'public' &&
+            isActionAllowedByProcessScope(ctx.processScope, action.pluginId, action.id),
+        ),
+      )
+    }
     return jsonOk(
       redactor,
       actions.filter((action) => action.visibility !== 'internal'),
@@ -257,7 +272,26 @@ export async function handleActionsDomain(
   const pluginId = requireIdParam(second ?? '', 'pluginId')
   const actionId = requireIdParam(third ?? '', 'actionId')
   if (method === 'POST' && fourth === undefined) {
+    const isScoped = ctx.authKind === 'process' && isScopedProcessToken(ctx.processScope)
     if (ctx.authKind === 'process') {
+      if (isScoped) {
+        assertScopedProcessActionAllowed(ctx, pluginId, actionId)
+        const actions = await kernel.plugins.listActions()
+        const targetManifest = actions.find((a) => a.pluginId === pluginId && a.id === actionId)
+        if (targetManifest !== undefined && targetManifest.visibility !== 'public') {
+          throw new HelmxError(
+            'process_token_action_forbidden',
+            `Scoped process token cannot invoke non-public action ${pluginId}.${actionId}`,
+            403,
+            {
+              pluginId,
+              actionId,
+              visibility: targetManifest.visibility,
+              ...(ctx.processScope?.principal !== undefined ? { principal: ctx.processScope.principal } : {}),
+            },
+          )
+        }
+      }
       const coreOp = CORE_OPERATION_BY_ACTION.get(`${pluginId}:${actionId}`)
       if (coreOp !== undefined) {
         const policy = coreOp.http.processAuth ?? 'allow'
@@ -268,19 +302,34 @@ export async function handleActionsDomain(
             coreOp.http.method === 'GET' ||
             (coreOp.action !== false && coreOp.action.idempotent === true),
         })
+      } else if (ctx.processScope?.conversationId !== undefined) {
+        const actions = await kernel.plugins.listActions()
+        const targetManifest = actions.find((a) => a.pluginId === pluginId && a.id === actionId)
+        await assertProcessRequestAuth(ctx, 'allow', {
+          pluginId,
+          actionId,
+          idempotent: targetManifest?.idempotent === true,
+        })
       }
     }
     const body = await readJsonBody(ctx.request)
     const { input, conversationId: bodyConversationId } = parseActionInvokeBody(body)
     const scopedConversationId =
       ctx.authKind === 'process' ? ctx.processScope?.conversationId : undefined
-    const effectiveConversationId = scopedConversationId ?? bodyConversationId
+    // Scoped (`hxr~`) process tokens must never accept caller-supplied conversationId from the HTTP body.
+    const effectiveConversationId = isScoped ? scopedConversationId : (scopedConversationId ?? bodyConversationId)
     const result = await kernel.plugins.invokeAction(
       pluginId,
       actionId,
       input,
       effectiveConversationId !== undefined ? { conversationId: effectiveConversationId } : undefined,
-      { surface: 'http', ...(ctx.authKind !== undefined ? { authKind: ctx.authKind } : {}) },
+      {
+        surface: 'http',
+        ...(ctx.authKind !== undefined ? { authKind: ctx.authKind } : {}),
+        ...(ctx.authKind === 'process' && ctx.processScope?.principal !== undefined
+          ? { callerPrincipal: ctx.processScope.principal }
+          : {}),
+      },
     )
     // Null is a valid action output; undefined violates the output contract so reject it explicitly.
     return jsonOk(redactor, result)

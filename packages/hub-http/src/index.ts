@@ -56,6 +56,19 @@ export {
   type PluginRoutesTarget,
   type PluginRoutesStash,
 } from './plugin-routes.js'
+export {
+  handleMcpDomain,
+  MCP_DIRECT_TOOL_LIMIT,
+  MCP_META_TOOL_NAME,
+  type McpRoutesTarget,
+} from './mcp.js'
+export {
+  assertProcessAuth,
+  assertProcessRequestAuth,
+  assertScopedProcessActionAllowed,
+  isActionAllowedByProcessScope,
+  isScopedProcessToken,
+} from './process-auth.js'
 export { handleProfilesDomain, type ProfileRoutesTarget } from './profile-routes.js'
 export {
   DEFAULT_KEEPALIVE_MS,
@@ -69,6 +82,7 @@ export { handleTemplatesDomain, type TemplateRoutesTarget } from './template-rou
 export { handleSessionDocsDomain, type SessionDocRoutesTarget } from './session-doc-routes.js'
 export {
   DEFAULT_MAX_BODY_BYTES,
+  isStrictSameOriginAllowed,
   jsonOk,
   errorResponse,
   errorToResponse,

@@ -32,6 +32,7 @@ export type {
   CoreOperationProcessAuth,
   CoreOperationSpec,
   ProcessTokenScope,
+  ScopedProcessTokenHandle,
 } from './types.js'
 export {
   CORE_NODE_ID_SCHEMA,

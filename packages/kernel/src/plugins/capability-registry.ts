@@ -248,7 +248,11 @@ export class CapabilityRegistry {
       // decisions of the delegating core identity alone (already enforced above with the caller's true surface).
       return this.invokeAction(entry.delegate.pluginId, entry.delegate.actionId, input, context, {
         ...options,
-        caller: { surface: 'delegate', callerPluginId: pluginId },
+        caller: {
+          surface: 'delegate',
+          callerPluginId: pluginId,
+          ...(caller.callerPrincipal !== undefined ? { callerPrincipal: caller.callerPrincipal } : {}),
+        },
       });
     }
     const handler = entry.handler;
@@ -258,12 +262,15 @@ export class CapabilityRegistry {
         actionId,
       });
     }
-    // Construct a fresh sanitized context: never trust caller-supplied `callerPluginId`, `callId`, or `authKind`.
-    // `callerPluginId` and `authKind` are stamped exclusively from host-trusted invocation channels.
+    // Construct a fresh sanitized context: never trust caller-supplied `callerPluginId`, `callId`, `authKind`, or `callerPrincipal`.
+    // `callerPluginId`, `authKind`, and `callerPrincipal` are stamped exclusively from host-trusted invocation channels.
     const effectiveContext: PluginActionContext = {
       ...(context.conversationId !== undefined ? { conversationId: context.conversationId } : {}),
       ...(context.signal !== undefined ? { signal: context.signal } : {}),
       ...(caller.authKind !== undefined ? { authKind: caller.authKind } : {}),
+      ...(typeof caller.callerPrincipal === 'string' && caller.callerPrincipal.trim().length > 0
+        ? { callerPrincipal: caller.callerPrincipal }
+        : {}),
       ...((caller.surface === 'plugin' || caller.surface === 'delegate') &&
       typeof caller.callerPluginId === 'string' &&
       caller.callerPluginId.trim().length > 0

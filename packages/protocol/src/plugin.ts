@@ -10,6 +10,7 @@ import type { Provider } from '@earendil-works/pi-ai'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type { Duplex } from 'node:stream'
 import type { AskAnswers, AskCreateSpec, AskResult, AskSpec, AskStatus } from './ask.js'
+import type { ProcessTokenScope, ScopedProcessTokenHandle } from './core-ops/types.js'
 import type {
   ConversationDetail,
   ConversationForkOptions,
@@ -280,6 +281,11 @@ export interface PluginActionContext {
   readonly callId?: string
   /** Trusted HTTP caller credential kind stamped by host (`'user' | 'process'`), if invoked over HTTP. */
   readonly authKind?: 'user' | 'process'
+  /**
+   * Host-stamped unforgeable caller principal verified from a scoped (`hxr~`) process token
+   * (e.g. `plugin:<pluginId>:<subjectId>`); caller-supplied values are always ignored.
+   */
+  readonly callerPrincipal?: string
 }
 
 /**
@@ -805,6 +811,13 @@ export interface HelmxHostCoreApi {
   ): MaybePromise<void>
   /** Publish a custom plugin/workflow event and await internal listeners; `broadcast: false` dispatches in-process only. */
   emitEvent(type: string, payload: unknown, options?: { broadcast?: boolean }): MaybePromise<void>
+  /**
+   * Issue an in-memory scoped/restricted (`hxr~`) process token bound to `scope.nodeId`,
+   * an unforgeable `principal`, and an exact `allowActions` whitelist.
+   * Automatically registered in the plugin's lifecycle release set and `SecretStash` redaction;
+   * revoked immediately on `handle.dispose()`, plugin disable/reload, or host shutdown.
+   */
+  issueScopedProcessToken(scope: ProcessTokenScope): ScopedProcessTokenHandle
 }
 
 /** `ctx.host` 外部事件域：外部触发信封的统一投递入口（无显式目标时选最新无父链 human-owned assistant 会话）。 */

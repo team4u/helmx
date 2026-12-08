@@ -123,6 +123,46 @@ export function isSetupOriginAllowed(request: Request, origin: string | null): b
   return originHost === extractHostHostname(request)
 }
 
+/**
+ * Strict same-origin guard for `/api/mcp`:
+ * - Absent `Origin` header (`null`): allowed (CLI / external agent direct HTTP clients).
+ * - Malformed, `'null'`, or non-HTTP(S) `Origin`: rejected.
+ * - Valid HTTP(S) `Origin` matching the exact scheme + host + port of the request target: allowed.
+ * - Any cross-origin browser `Origin` (different host, port, or scheme): rejected with `403`.
+ */
+export function isStrictSameOriginAllowed(request: Request, origin: string | null): boolean {
+  if (origin === null) return true
+  const trimmed = origin.trim()
+  if (trimmed === '' || trimmed.toLowerCase() === 'null') return false
+  let parsedOrigin: URL
+  try {
+    parsedOrigin = new URL(trimmed)
+  } catch {
+    return false
+  }
+  if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') return false
+  if (
+    parsedOrigin.username !== '' ||
+    parsedOrigin.password !== '' ||
+    parsedOrigin.pathname !== '/' ||
+    parsedOrigin.search !== '' ||
+    parsedOrigin.hash !== ''
+  ) {
+    return false
+  }
+  const requestUrl = new URL(request.url)
+  const hostHeader = request.headers.get('host')?.trim()
+  let expectedOrigin = requestUrl.origin
+  if (hostHeader !== undefined && hostHeader !== '') {
+    try {
+      expectedOrigin = new URL(`${requestUrl.protocol}//${hostHeader}`).origin
+    } catch {
+      return false
+    }
+  }
+  return parsedOrigin.origin.toLowerCase() === expectedOrigin.toLowerCase()
+}
+
 function corsHeaders(origin: string | null): Record<string, string> {
   if (origin === null) return {}
   return {
