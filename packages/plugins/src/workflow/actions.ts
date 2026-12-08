@@ -210,6 +210,9 @@ const PRESET_SAVE_INPUT_SCHEMA = s.object({
   confirmBeforeRun: s.optional(
     s.boolean({ description: 'Require explicit confirmation dialog before launching in Web UI' }),
   ),
+  pinned: s.optional(
+    s.boolean({ description: 'Pin this preset to the top of Quick Presets and Omnibox suggestions' }),
+  ),
   overwrite: s.optional(s.boolean({ description: 'Allow updating an existing preset with the same ID' })),
   fromRunId: s.optional(
     s.string({

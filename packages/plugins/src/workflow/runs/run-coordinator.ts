@@ -404,6 +404,7 @@ export class WorkflowService {
         ...(profileId !== undefined ? { profileId } : {}),
         ...(args !== undefined ? { args } : {}),
         ...(request.confirmBeforeRun !== undefined ? { confirmBeforeRun: request.confirmBeforeRun } : {}),
+        ...(request.pinned !== undefined ? { pinned: request.pinned } : {}),
         ...(request.overwrite !== undefined ? { overwrite: request.overwrite } : {}),
       },
       this.latestRunMapByPresetId(),

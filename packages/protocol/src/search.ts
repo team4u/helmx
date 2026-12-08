@@ -75,6 +75,14 @@ export interface PluginSearchSuggestQuery {
   surface: OmniboxSurfaceContext
 }
 
+/** Optional declarative secondary navigation action on a plugin `helmx.search` item (e.g. `Alt+Enter`). */
+export interface PluginSearchItemSecondaryAction {
+  label: LocalizedText
+  target: string
+  icon?: string
+  focusAnchor?: string
+}
+
 /** Single search item returned by a plugin `helmx.search` provider. */
 export interface PluginSearchItem {
   id: string
@@ -86,6 +94,7 @@ export interface PluginSearchItem {
   badge?: LocalizedText
   target: string
   focusAnchor?: string
+  secondaryAction?: PluginSearchItemSecondaryAction
   score?: number
 }
 

@@ -2245,6 +2245,7 @@
         "name",
         "nodeId",
         "overwrite",
+        "pinned",
         "profileId",
         "workflowName"
       ]

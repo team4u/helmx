@@ -1794,4 +1794,68 @@ describe('omnibox-model', () => {
     assert.equal(convSearch.rows[1]?.conv?.id, 11)
     assert.equal(convSearch.rows[2]?.conv?.id, 12)
   })
+
+  test('buildAsyncPluginResourceItems maps declarative secondaryAction into Alt+Enter navigate intent and drops invalid targets', () => {
+    const plugins: PluginSummary[] = [
+      {
+        id: 'builtin:workflow',
+        name: { en: 'Workflows', 'zh-CN': '工作流' },
+        version: '0.1.0',
+        enabled: true,
+        hooks: [],
+        actions: [],
+        tools: [],
+      },
+    ]
+    const items = buildAsyncPluginResourceItems(
+      [
+        {
+          pluginId: 'builtin:workflow',
+          itemId: 'preset:deploy',
+          id: 'builtin:workflow/preset:deploy',
+          kind: 'resource',
+          title: 'Deploy API',
+          target: 'screen:builtin:workflow/library?preset=deploy',
+          secondaryAction: {
+            label: { en: 'Run', 'zh-CN': '运行' },
+            icon: 'play',
+            target: 'screen:builtin:workflow/library?preset=deploy&autorun=1',
+          },
+          score: 96,
+        },
+        {
+          pluginId: 'builtin:workflow',
+          itemId: 'preset:bad-secondary',
+          id: 'builtin:workflow/preset:bad-secondary',
+          kind: 'resource',
+          title: 'Bad Secondary',
+          target: 'screen:builtin:workflow/library?preset=bad',
+          secondaryAction: {
+            label: 'Run',
+            target: 'javascript:alert(1)',
+          },
+          score: 80,
+        },
+      ],
+      [],
+      plugins,
+      'zh-CN',
+    )
+
+    assert.equal(items.length, 2)
+    assert.deepEqual(items[0]?.secondaryAction, {
+      label: '运行',
+      icon: 'play',
+      intent: {
+        type: 'navigate',
+        target: {
+          kind: 'screen',
+          pluginId: 'builtin:workflow',
+          screenId: 'library',
+          params: { preset: 'deploy', autorun: '1' },
+        },
+      },
+    })
+    assert.equal(items[1]?.secondaryAction, undefined)
+  })
 })

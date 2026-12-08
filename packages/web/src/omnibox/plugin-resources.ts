@@ -14,7 +14,7 @@ import {
 import { resolveTargetString, type QualifiedUiSpec } from '../lib/types.js'
 import { targetToWorkspaceTabKey } from '../shell/workspace-tabs-model.js'
 import { dedupeStrings, extractLocalizedStrings, resolveOptionalLocalizedText } from './item-helpers.js'
-import type { DedicatedOmniboxScope, OmniboxItem, OmniboxKind } from './types.js'
+import type { DedicatedOmniboxScope, OmniboxItem, OmniboxKind, OmniboxSecondaryAction } from './types.js'
 
 export function buildAsyncPluginResourceItems(
   hits: ReadonlyArray<OmniboxPluginHit>,
@@ -56,6 +56,25 @@ export function buildAsyncPluginResourceItems(
         ? targetToWorkspaceTabKey(resolvedTarget, screens)
         : undefined
 
+    let secondaryAction: OmniboxSecondaryAction | undefined
+    if (hit.secondaryAction !== undefined) {
+      const secondaryLabel = resolveLocalizedText(hit.secondaryAction.label, locale).trim()
+      const secondaryTarget = resolveTargetString(hit.secondaryAction.target, [...conversations])
+      if (secondaryLabel !== '' && secondaryTarget !== null) {
+        secondaryAction = {
+          label: secondaryLabel,
+          ...(hit.secondaryAction.icon !== undefined ? { icon: hit.secondaryAction.icon } : {}),
+          intent: {
+            type: 'navigate',
+            target: secondaryTarget,
+            ...(typeof hit.secondaryAction.focusAnchor === 'string' && hit.secondaryAction.focusAnchor.trim() !== ''
+              ? { focusAnchor: hit.secondaryAction.focusAnchor.trim() }
+              : {}),
+          },
+        }
+      }
+    }
+
     out.push({
       id: `plugin-hit:${hit.id}`,
       kind,
@@ -70,6 +89,7 @@ export function buildAsyncPluginResourceItems(
       ...(typeof hit.score === 'number' && Number.isFinite(hit.score) ? { providerScore: hit.score } : {}),
       ...(hit.contextMatch !== undefined ? { contextMatch: hit.contextMatch } : {}),
       ...(workspaceTabKey !== undefined ? { workspaceTabKey } : {}),
+      ...(secondaryAction !== undefined ? { secondaryAction } : {}),
       affinity: {
         pluginId: hit.pluginId,
       },

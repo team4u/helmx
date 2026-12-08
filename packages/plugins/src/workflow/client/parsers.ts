@@ -674,6 +674,7 @@ export function parseWorkflowPresetView(raw: unknown): WorkflowPresetView | unde
     ...(profileId !== undefined ? { profileId } : {}),
     ...(args !== undefined ? { args } : {}),
     ...(rec['confirmBeforeRun'] === true ? { confirmBeforeRun: true } : {}),
+    ...(rec['pinned'] === true ? { pinned: true } : {}),
     health: {
       status: healthStatus,
       ...(healthMessage !== undefined ? { message: healthMessage } : {}),

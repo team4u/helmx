@@ -50,6 +50,7 @@ export interface SavePresetPayload {
   profileId?: string
   args?: Record<string, unknown>
   confirmBeforeRun?: boolean
+  pinned?: boolean
   overwrite?: boolean
 }
 
@@ -89,6 +90,9 @@ function validatePersistedPreset(key: string, value: unknown): WorkflowPreset {
   }
   if (value['confirmBeforeRun'] !== undefined && typeof value['confirmBeforeRun'] !== 'boolean') {
     throw new HelmxError('workflow_preset_corrupt', `workflow preset ${key} confirmBeforeRun invalid`, 500, { presetId: key })
+  }
+  if (value['pinned'] !== undefined && typeof value['pinned'] !== 'boolean') {
+    throw new HelmxError('workflow_preset_corrupt', `workflow preset ${key} pinned invalid`, 500, { presetId: key })
   }
   if (typeof value['createdAt'] !== 'number' || !Number.isFinite(value['createdAt'])) {
     throw new HelmxError('workflow_preset_corrupt', `workflow preset ${key} createdAt invalid`, 500, { presetId: key })
@@ -192,8 +196,15 @@ export class PresetStore {
   list(latestByPresetId?: ReadonlyMap<string, WorkflowPresetLastRun>): WorkflowPresetView[] {
     this.ensureHydrated()
     const workflowsByName = this.workflowsMap()
+    const activityAt = (preset: WorkflowPreset): number =>
+      Math.max(latestByPresetId?.get(preset.id)?.createdAt ?? 0, preset.updatedAt)
     return [...this.presets.values()]
-      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+      .sort(
+        (a, b) =>
+          (b.pinned === true ? 1 : 0) - (a.pinned === true ? 1 : 0) ||
+          activityAt(b) - activityAt(a) ||
+          a.id.localeCompare(b.id),
+      )
       .map((preset) => this.toView(preset, workflowsByName, latestByPresetId))
   }
 
@@ -380,6 +391,7 @@ export class PresetStore {
       ...(profileId !== undefined ? { profileId } : {}),
       ...(normalizedArgs !== undefined ? { args: normalizedArgs } : {}),
       ...(payload.confirmBeforeRun === true ? { confirmBeforeRun: true } : {}),
+      ...(payload.pinned === true ? { pinned: true } : {}),
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     }

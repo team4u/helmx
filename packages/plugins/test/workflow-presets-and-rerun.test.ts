@@ -25,6 +25,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore, MemoryKvStore, MemorySessionDocStore, makeConversationSummary } from './helpers/plugin-test-env.js'
 import type { WorkflowPreset } from '../src/contracts.js'
 import { createWorkflowPlugin, WORKFLOW_PLUGIN_ID } from '../src/workflow.js'
+import { createWorkflowSearchProvider } from '../src/workflow/search.js'
 import {
   createMemoryKvStore,
   WorkflowService,
@@ -501,6 +502,208 @@ test('插件边界契约：preset_* 动作五端元数据、侧栏 standaloneRun
       filteredRuns.runs.map((r) => r.id),
       [started.run.id],
     )
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('helmx.search 索引工作流运行明细/参数字段/secondaryAction，过滤子代理，折叠历史运行并支持 pinned 预设置顶排序', async () => {
+  const dataDir = mkdtempSync(join(tmpRoot, 'wf-search-runs-'))
+  class SearchTestBackend extends PluginHostBackendFixtureBase {
+    override listConversations() {
+      return []
+    }
+    override getConversation(): never {
+      throw new HelmxError('not_found', 'no conv', 404)
+    }
+    override getConversationOwnership() {
+      return 'human' as const
+    }
+    override redact(text: string): string {
+      return text
+    }
+    override onEvent() {
+      return () => {}
+    }
+    override emitEvent() {}
+    override skills = {
+      ensureSkill: async () => {},
+      readFile: async () => {
+        throw new HelmxError('not_found', 'no skill', 404)
+      },
+      list: async () => [],
+    }
+    nodeIpc = {
+      isOnline: () => true,
+      listNodes: () => [],
+    }
+  }
+  const host = new PluginHost({
+    buildProvider: createPluginBuildProvider(),
+    dataDir,
+    host: new SearchTestBackend(),
+    docs: new MemoryDocStore(),
+    sessionDocs: new MemorySessionDocStore(),
+    kv: new MemoryKvStore(),
+  })
+  await host.register(createWorkflowPlugin())
+  try {
+    const REQUIRED_ARG_SCRIPT = `export const meta = {
+  name: "sync-billing",
+  description: "Sync monthly billing rows",
+  inputSchema: {
+    type: "object",
+    properties: {
+      tenantCode: { type: "string", title: "Tenant Code", description: "Target billing tenant slug" },
+      dryRun: { type: "boolean", default: true },
+    },
+    required: ["tenantCode"],
+  },
+}
+if (args.tenantCode === "boom") throw new Error("billing_gateway_timeout_504")
+return { synced: "invoice-batch-2026-q4", tenant: args.tenantCode }
+`
+    const ZERO_ARG_SCRIPT = `export const meta = {
+  name: "quick-ping",
+  description: "Health ping without required args",
+  phases: [{ title: "Probe", detail: "Check cluster heartbeat latency" }],
+}
+return { pong: "cluster-green-ok" }
+`
+    await host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script: REQUIRED_ARG_SCRIPT })
+    await host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script: ZERO_ARG_SCRIPT })
+
+    await host.invokeAction(WORKFLOW_PLUGIN_ID, 'preset_save', {
+      id: 'preset-regular',
+      name: '普通账单同步',
+      workflowName: 'sync-billing',
+      args: { tenantCode: 'acme-prod', dryRun: true },
+    })
+    await host.invokeAction(WORKFLOW_PLUGIN_ID, 'preset_save', {
+      id: 'preset-pinned',
+      name: '置顶健康检查',
+      workflowName: 'quick-ping',
+      pinned: true,
+    })
+
+    // Pinned preset always ranks first in preset_list
+    const presetsRes = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'preset_list', {})) as {
+      presets: Array<{ id: string; pinned?: boolean }>
+    }
+    assert.equal(presetsRes.presets[0]!.id, 'preset-pinned')
+    assert.equal(presetsRes.presets[0]!.pinned, true)
+
+    // Launch multiple completed runs and one failed run
+    const r1 = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'run', {
+      preset: 'preset-regular',
+      wait: true,
+    })) as { run: { id: string } }
+    await host.invokeAction(WORKFLOW_PLUGIN_ID, 'run', { preset: 'preset-regular', wait: true })
+    await host.invokeAction(WORKFLOW_PLUGIN_ID, 'run', { preset: 'preset-regular', wait: true })
+    let failedRunId: string | undefined
+    try {
+      await host.invokeAction(WORKFLOW_PLUGIN_ID, 'run', {
+        name: 'sync-billing',
+        args: { tenantCode: 'boom' },
+        wait: true,
+      })
+    } catch (err) {
+      failedRunId = (err as { details?: { runId?: string } }).details?.runId
+    }
+    assert.ok(failedRunId !== undefined, 'failed run should record runId')
+
+    const providers = host.consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID)
+    const searchProvider = providers[0]!.impl
+    const signal = new AbortController().signal
+
+    // 1) Search by runId hits the exact workflow run with ?tab=runs&run=<id>
+    const byId = await searchProvider.search({ query: r1.run.id, limit: 8 }, signal)
+    assert.equal(byId[0]?.id, `run:${r1.run.id}`)
+    assert.equal(byId[0]?.target, `screen:builtin:workflow/library?tab=runs&run=${encodeURIComponent(r1.run.id)}`)
+
+    // 2) Search by run error detail surfaces failed run
+    const byError = await searchProvider.search({ query: 'billing_gateway_timeout_504', limit: 8 }, signal)
+    assert.ok(byError.some((item) => item.id === `run:${failedRunId}`))
+
+    // 3) Search by run resultPreview detail surfaces matching run
+    const byResult = await searchProvider.search({ query: 'invoice-batch-2026-q4', limit: 8 }, signal)
+    assert.ok(byResult.some((item) => item.id.startsWith('run:')))
+
+    // 4) Search by inputSchema description & phase detail & preset args
+    const bySchema = await searchProvider.search({ query: 'tenant slug', limit: 8 }, signal)
+    assert.ok(bySchema.some((item) => item.id === 'workflow:sync-billing'))
+    const byPhaseDetail = await searchProvider.search({ query: 'heartbeat latency', limit: 8 }, signal)
+    assert.ok(byPhaseDetail.some((item) => item.id === 'workflow:quick-ping'))
+    const byPresetArg = await searchProvider.search({ query: 'acme-prod', limit: 8 }, signal)
+    assert.ok(byPresetArg.some((item) => item.id === 'preset:preset-regular'))
+
+    // 5) Preset & definition rank ahead of collapsed completed runs; secondaryAction matches quick-run rules
+    const byName = await searchProvider.search({ query: 'sync-billing', limit: 8 }, signal)
+    assert.equal(byName[0]?.id, 'workflow:sync-billing')
+    assert.equal(byName[0]?.secondaryAction, undefined, 'required-arg workflow must omit autorun secondaryAction')
+    const presetHit = byName.find((item) => item.id === 'preset:preset-regular')
+    assert.equal(
+      presetHit?.secondaryAction?.target,
+      'screen:builtin:workflow/library?preset=preset-regular&autorun=1',
+    )
+    const quickPingHit = (await searchProvider.search({ query: 'quick-ping', limit: 8 }, signal)).find(
+      (item) => item.id === 'workflow:quick-ping',
+    )
+    assert.equal(
+      quickPingHit?.secondaryAction?.target,
+      'screen:builtin:workflow/library?wf=quick-ping&autorun=1',
+    )
+    const completedRunHits = byName.filter((item) => item.id.startsWith('run:') && item.id !== `run:${failedRunId}`)
+    assert.ok(completedRunHits.length <= 2, 'settled runs of the same group must be collapsed to <= 2')
+
+    // 6) suggest() on tab=runs surfaces attention/recent runs first; default tab surfaces failed run + pinned preset first
+    const runsTabSuggest = await searchProvider.suggest!(
+      {
+        limit: 8,
+        surface: { kind: 'screen', pluginId: WORKFLOW_PLUGIN_ID, screenId: 'library', params: { tab: 'runs' } },
+      },
+      signal,
+    )
+    assert.equal(runsTabSuggest[0]?.id, `run:${failedRunId}`)
+    const defsTabSuggest = await searchProvider.suggest!(
+      { limit: 8, surface: { kind: 'screen', pluginId: WORKFLOW_PLUGIN_ID, screenId: 'library' } },
+      signal,
+    )
+    assert.equal(defsTabSuggest[0]?.id, `run:${failedRunId}`)
+    assert.equal(defsTabSuggest[1]?.id, 'preset:preset-pinned')
+
+    // 7) Direct provider guard: excludes kind='subagent' runs (already covered by kernel conversation FTS5)
+    const isolatedProvider = createWorkflowSearchProvider({
+      listPresets: () => [],
+      listDefinitions: () => [],
+      listRuns: () => [
+        {
+          id: 'wf_subagent_hidden',
+          name: 'secret-subagent-marker',
+          kind: 'subagent',
+          conversationId: 9,
+          status: 'completed',
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+        {
+          id: 'wf_node_visible',
+          name: 'node-backup',
+          kind: 'workflow',
+          runtime: 'node',
+          status: 'completed',
+          resultPreview: 'backup-snapshot-99',
+          createdAt: 900,
+          updatedAt: 900,
+        },
+      ],
+      redact: (s) => s,
+    })
+    assert.deepEqual(await isolatedProvider.search({ query: 'secret-subagent-marker', limit: 8 }, signal), [])
+    const nodeHits = await isolatedProvider.search({ query: 'backup-snapshot-99', limit: 8 }, signal)
+    assert.equal(nodeHits.length, 1)
+    assert.equal(nodeHits[0]?.id, 'run:wf_node_visible')
+    assert.equal(nodeHits[0]?.icon, 'terminal')
   } finally {
     await host.dispose()
   }

@@ -69,6 +69,7 @@ export interface WorkflowRunDrawerProps {
   onOpenWorkflow?: (name: string) => void
   onOpenPreset?: (presetId: string) => void
   onSaveAsPreset?: (run: WorkflowRunSummary) => void
+  onEditRerun?: (run: WorkflowRunSummary) => void
   onMutated?: () => void
 }
 
@@ -92,6 +93,7 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
     onOpenWorkflow,
     onOpenPreset,
     onSaveAsPreset,
+    onEditRerun,
     onMutated,
   } = props
   const ctx = usePluginContext()
@@ -364,6 +366,11 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
     displayRun.kind !== 'subagent' &&
     displayRun.savedName !== undefined &&
     onSaveAsPreset !== undefined
+  const canEditRerun =
+    displayRun !== undefined &&
+    displayRun.kind !== 'subagent' &&
+    displayRun.savedName !== undefined &&
+    onEditRerun !== undefined
   const headerStatus =
     displayRun !== undefined ? resolveRunDisplayStatus(displayRun, conversationsById) : 'pending'
   const title = displayRun !== undefined ? resolveRunDisplayName(displayRun) : runId
@@ -458,6 +465,15 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
                 />
               </DropdownMenuTrigger>
               <DropdownMenuContent portalled inline={inline} align="start">
+                {canEditRerun && displayRun !== undefined ? (
+                  <DropdownMenuItem
+                    icon="sliders"
+                    disabled={actionCtl.pending}
+                    onSelect={() => onEditRerun(displayRun)}
+                  >
+                    {t(COPY.runDrawerEditRerun)}
+                  </DropdownMenuItem>
+                ) : null}
                 {canSaveAsPreset && displayRun !== undefined ? (
                   <DropdownMenuItem
                     icon="bookmark-plus"
@@ -488,7 +504,7 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
                     {t(COPY.runDrawerDiscuss)}
                   </DropdownMenuItem>
                 ) : null}
-                {canSaveAsPreset || canReplay || canResume ? <DropdownMenuSeparator /> : null}
+                {canEditRerun || canSaveAsPreset || canReplay || canResume ? <DropdownMenuSeparator /> : null}
                 <DropdownMenuItem
                   icon="rotate-cw"
                   disabled={loading}

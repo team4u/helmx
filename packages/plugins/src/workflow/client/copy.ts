@@ -279,7 +279,15 @@ export const COPY = {
     en: 'Prompt for confirmation before launching (recommended for production or destructive scripts on mobile).',
     'zh-CN': '点击运行前弹出确认框，防止在手机端误触高危脚本。',
   },
+  presetsFieldPinned: { en: 'Pin to top', 'zh-CN': '置顶预设' },
+  presetsFieldPinnedHint: {
+    en: 'Keep this preset pinned at the top of Quick Presets and Omnibox suggestions.',
+    'zh-CN': '将该预设固定在快捷预设列表与全局搜索推荐顶部。',
+  },
   presetsBadgeConfirm: { en: 'Confirm', 'zh-CN': '需确认' },
+  presetsBadgePinned: { en: 'Pinned', 'zh-CN': '置顶' },
+  presetsPinAction: { en: 'Pin preset', 'zh-CN': '置顶预设' },
+  presetsUnpinAction: { en: 'Unpin preset', 'zh-CN': '取消置顶' },
   presetsBadgeUnhealthy: { en: 'Needs attention', 'zh-CN': '配置异常' },
   presetsBadgeLocal: { en: 'local', 'zh-CN': '本机' },
   presetsNeverRun: { en: 'Never run', 'zh-CN': '尚未运行' },
@@ -307,7 +315,10 @@ export const COPY = {
   runDrawerCopyResult: { en: 'Copy result', 'zh-CN': '复制结果' },
   runDrawerOpenConv: { en: 'Open conversation', 'zh-CN': '打开所属会话' },
   runDrawerDiscuss: { en: 'Discuss result', 'zh-CN': '带结果进对话' },
+  runDrawerEditRerun: { en: 'Edit args & rerun', 'zh-CN': '改参重跑' },
   runDrawerReplayTitle: { en: 'Checkpoint replay', 'zh-CN': '断点重放' },
+  libImportOverwriteTitle: { en: 'Overwrite existing workflow?', 'zh-CN': '覆盖已有工作流？' },
+  libImportOverwriteBtn: { en: 'Overwrite', 'zh-CN': '确认覆盖' },
   runDrawerPendingAskTitle: {
     en: 'Approval required in child agent',
     'zh-CN': '子代理存在待审批请求',
@@ -448,6 +459,18 @@ export function presetRunStartedNotice(
 ): string {
   const suffix = runId !== undefined ? ` (${runId})` : ''
   return zh(locale) ? `已启动预设「${name}」${suffix}` : `Started preset "${name}"${suffix}`
+}
+
+export function libImportOverwriteDesc(name: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  return zh(locale)
+    ? `工作流「${name}」已存在。确认覆盖更新其源码定义吗？历史运行记录与预设绑定会保留。`
+    : `Workflow "${name}" already exists. Overwrite its saved definition? Run history and preset bindings will be kept.`
+}
+
+export function libAutorunBlockedNotice(name: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  return zh(locale)
+    ? `工作流「${name}」需要填写必填参数或存在元数据异常，已为你打开运行表单。`
+    : `Workflow "${name}" requires arguments or has a metadata issue; opened the launch form instead.`
 }
 
 export function resumeInitiatedNotice(newRunId: string | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {

@@ -163,6 +163,7 @@ export interface WorkflowPresetSaveRequest {
   profileId?: string
   args?: Record<string, unknown>
   confirmBeforeRun?: boolean
+  pinned?: boolean
   overwrite?: boolean
   /** 可选：从指定历史独立运行克隆 workflowName / nodeId / cwd / profileId / args（拦截已脱敏参数）。 */
   fromRunId?: string

@@ -233,6 +233,7 @@ export interface WorkflowPreset {
   profileId?: string
   args?: Record<string, unknown>
   confirmBeforeRun?: boolean
+  pinned?: boolean
   createdAt: number
   updatedAt: number
 }

@@ -18,6 +18,7 @@ import {
   type OmniboxSearchResponse,
   type OmniboxSuggestResponse,
   type PluginConfigCatalogEntry,
+  type PluginSearchItem,
   type PluginSearchProvider,
   type PluginSearchQuery,
   type PluginSearchSuggestQuery,
@@ -1011,4 +1012,62 @@ test('runOmniboxSuggest & GET /api/omnibox/suggest: surface affinity filtering, 
 
   const extraSuggest = await apiJson<{ error: { code: string } }>(kernel, 'GET', '/api/omnibox/suggest/extra')
   assert.equal(extraSuggest.status, 404)
+})
+
+test('runOmniboxSearch: validates and redacts plugin secondaryAction, dropping malformed entries', async () => {
+  const SECRET = 'sk-secondary-secret-9988'
+  const redact = (text: string) => text.replaceAll(SECRET, '[REDACTED]')
+  const res = await runOmniboxSearch(
+    {
+      conversations: { search: async () => [] },
+      plugins: {
+        consumeCapability: () => [
+          {
+            pluginId: 'demo:wf',
+            impl: {
+              search: () => [
+                {
+                  id: 'ok-item',
+                  kind: 'resource',
+                  title: 'Deploy Script',
+                  target: 'screen:demo:wf/library?preset=p1',
+                  secondaryAction: {
+                    label: { en: `Run ${SECRET}`, 'zh-CN': '运行' },
+                    icon: 'play',
+                    target: `screen:demo:wf/library?preset=p1&autorun=1&tok=${SECRET}`,
+                    focusAnchor: `anchor-${SECRET}`,
+                  },
+                  score: 95,
+                },
+                {
+                  id: 'bad-secondary',
+                  kind: 'resource',
+                  title: 'Broken Secondary',
+                  target: 'screen:demo:wf/library?preset=p2',
+                  secondaryAction: {
+                    label: '',
+                    target: 'screen:demo:wf/library?preset=p2&autorun=1',
+                  } as unknown as PluginSearchItem['secondaryAction'],
+                  score: 90,
+                },
+              ],
+            },
+          },
+        ] as never,
+      },
+    },
+    { q: 'deploy' },
+    { redact },
+  )
+
+  assert.equal(res.pluginItems.length, 1)
+  const hit = res.pluginItems[0]!
+  assert.equal(hit.itemId, 'ok-item')
+  assert.deepEqual(hit.secondaryAction, {
+    label: { en: 'Run [REDACTED]', 'zh-CN': '运行' },
+    icon: 'play',
+    target: 'screen:demo:wf/library?preset=p1&autorun=1&tok=[REDACTED]',
+    focusAnchor: 'anchor-[REDACTED]',
+  })
+  assert.ok(!JSON.stringify(res).includes(SECRET))
 })

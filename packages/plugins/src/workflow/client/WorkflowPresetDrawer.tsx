@@ -87,6 +87,7 @@ export interface PresetDraftSeed {
   profileId?: string
   args?: Record<string, unknown>
   confirmBeforeRun?: boolean
+  pinned?: boolean
 }
 
 export interface WorkflowPresetDrawerProps {
@@ -190,6 +191,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
   const [confirmBeforeRun, setConfirmBeforeRun] = useState(
     preset?.confirmBeforeRun ?? initialDraft?.confirmBeforeRun ?? false,
   )
+  const [pinned, setPinned] = useState(preset?.pinned ?? initialDraft?.pinned ?? false)
 
   const selectedWorkflow = useMemo(
     () => savedWorkflows.find((w) => w.name === workflowName),
@@ -251,6 +253,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
     setTargetCwd(preset?.cwd ?? initialDraft?.cwd ?? '')
     setTargetProfileId(preset?.profileId ?? initialDraft?.profileId ?? PROFILE_DEFAULT_OPTION)
     setConfirmBeforeRun(preset?.confirmBeforeRun ?? initialDraft?.confirmBeforeRun ?? false)
+    setPinned(preset?.pinned ?? initialDraft?.pinned ?? false)
     setArgsMode(initArgs.mode)
     setArgsJsonDraft(initArgs.jsonDraft)
     setArgsFormValues(initArgs.formValues)
@@ -420,6 +423,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
       name: trimmedName,
       workflowName: workflowName.trim(),
       confirmBeforeRun,
+      pinned,
       ...(preset !== undefined ? { id: preset.id, overwrite: true } : {}),
       ...(trimmedDesc !== '' ? { description: trimmedDesc } : {}),
       ...(targetNodeId !== '' && targetNodeId !== 'local' ? { nodeId: targetNodeId } : {}),
@@ -447,6 +451,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
     targetCwd,
     targetProfileId,
     confirmBeforeRun,
+    pinned,
     extractedSchema,
     argsMode,
     argsFormValues,
@@ -587,6 +592,17 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
             />
           </div>
         </Field>
+
+        <Field htmlFor={false} hint={t(COPY.presetsFieldPinnedHint)}>
+          <div className="wf-preset-confirm-row">
+            <span>{t(COPY.presetsFieldPinned)}</span>
+            <Switch
+              checked={pinned}
+              aria-label={t(COPY.presetsFieldPinned)}
+              onChange={setPinned}
+            />
+          </div>
+        </Field>
       </Stack>
 
       {saveCtl.error ? <Callout tone="err">{saveCtl.error}</Callout> : null}
@@ -606,6 +622,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
       titleExtra={
         !isCreate ? (
           <>
+            {preset.pinned ? <Badge tone="accent">{t(COPY.presetsBadgePinned)}</Badge> : null}
             {unhealthy ? (
               <Badge tone="warn">{t(COPY.presetsBadgeUnhealthy)}</Badge>
             ) : preset.confirmBeforeRun ? (

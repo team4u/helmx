@@ -12,16 +12,9 @@ import {
   HelmxError,
   type DispatchToolsCapability,
   type PluginDefinition,
-  type PluginSearchItem,
   type PluginSearchProvider,
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
-import {
-  compactOneLine,
-  descendingSuggestScore,
-  normalizeSearchLimit,
-  rankSearchCandidates,
-} from './search-utils.js'
 import {
   CONVERSATION_DEPTH_CAPABILITY_ID,
   CONVERSATION_SPAWN_GUARD_CAPABILITY_ID,
@@ -35,8 +28,6 @@ import {
   type ConversationDepthCapability,
   type ConversationSpawnGuardCapability,
   type PlanningOrchestrationToolsCapability,
-  type SavedWorkflowSummary,
-  type WorkflowPresetView,
   type WorkflowRunSessionDocState,
   type WorkflowRunsSignalDocState,
 } from './contracts.js'
@@ -58,6 +49,7 @@ import {
   WorkflowService,
   type RunHeader,
 } from './workflow/runs/index.js'
+import { createWorkflowSearchProvider } from './workflow/search.js'
 import { registerWorkflowTools, WORKFLOW_DISPATCH_TOOL_NAMES } from './workflow/tools.js'
 import { registerWorkflowUi } from './workflow/ui.js'
 
@@ -228,132 +220,15 @@ export function createWorkflowPlugin(): PluginDefinition {
         toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES, WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME],
       })
 
-      const toPresetSearchItem = (preset: WorkflowPresetView, score: number): PluginSearchItem => {
-        const targetParts = [preset.workflowName]
-        if (preset.nodeId !== undefined) targetParts.push(preset.nodeId)
-        if (preset.cwd !== undefined) targetParts.push(preset.cwd)
-        const subtitle =
-          preset.description !== undefined
-            ? compactOneLine(ctx.host.redact(preset.description))
-            : compactOneLine(targetParts.join(' · '))
-        const badge =
-          preset.health.status !== 'ok'
-            ? { en: 'Needs attention', 'zh-CN': '配置异常' }
-            : preset.lastRun?.status === 'running'
-              ? { en: 'Running', 'zh-CN': '运行中' }
-              : preset.lastRun?.status === 'failed'
-                ? { en: 'Last failed', 'zh-CN': '上次失败' }
-                : { en: 'Preset', 'zh-CN': '快捷预设' }
-        return {
-          id: `preset:${preset.id}`,
-          kind: 'resource',
-          title: preset.name,
-          subtitle,
-          breadcrumb: [
-            { en: 'Workflow Library', 'zh-CN': '工作流库' },
-            { en: 'Quick Presets', 'zh-CN': '快捷预设' },
-          ],
-          icon: 'zap',
-          badge,
-          target: `screen:${WORKFLOW_PLUGIN_ID}/library?preset=${encodeURIComponent(preset.id)}`,
-          score,
-        }
-      }
-
-      const toWorkflowSearchItem = (wf: SavedWorkflowSummary, score: number): PluginSearchItem => {
-        const description =
-          wf.description !== undefined ? compactOneLine(ctx.host.redact(wf.description)) : undefined
-        const whenToUse =
-          wf.whenToUse !== undefined ? compactOneLine(ctx.host.redact(wf.whenToUse)) : undefined
-        const phaseTitles = wf.phases?.map((phase) => ctx.host.redact(phase.title)) ?? []
-        const subtitle =
-          description ??
-          whenToUse ??
-          (phaseTitles.length > 0 ? compactOneLine(phaseTitles.join(' -> ')) : undefined)
-        const badge =
-          wf.metadataError !== undefined
-            ? { en: 'Metadata issue', 'zh-CN': '元数据异常' }
-            : wf.phases !== undefined && wf.phases.length > 0
-              ? { en: `${wf.phases.length} phases`, 'zh-CN': `${wf.phases.length} 阶段` }
-              : undefined
-        return {
-          id: `workflow:${wf.name}`,
-          kind: 'resource',
-          title: wf.name,
-          ...(subtitle !== undefined ? { subtitle } : {}),
-          breadcrumb: [{ en: 'Workflow Library', 'zh-CN': '工作流库' }],
-          icon: 'workflow',
-          ...(badge !== undefined ? { badge } : {}),
-          target: `screen:${WORKFLOW_PLUGIN_ID}/library?wf=${encodeURIComponent(wf.name)}`,
-          score,
-        }
-      }
-
-      type SearchCandidate =
-        | { kind: 'preset'; preset: WorkflowPresetView }
-        | { kind: 'workflow'; wf: SavedWorkflowSummary }
-
-      ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
-        meta: {
-          label: { en: 'Workflow Library', 'zh-CN': '工作流库' },
-          icon: 'git-branch',
-        },
-        search(input, signal) {
-          if (signal.aborted) return []
-          const candidates: SearchCandidate[] = [
-            ...workflows.listPresets().map((preset) => ({ kind: 'preset' as const, preset })),
-            ...workflows.list().map((wf) => ({ kind: 'workflow' as const, wf })),
-          ]
-          return rankSearchCandidates<SearchCandidate, PluginSearchItem>({
-            query: input.query,
-            limit: input.limit,
-            signal,
-            items: candidates,
-            fields: (item) => {
-              if (item.kind === 'preset') {
-                const p = item.preset
-                return {
-                  primary: [p.name, p.id],
-                  secondary: [p.workflowName, p.description, p.nodeId, p.cwd],
-                  keywords: ['preset', 'quick', 'shortcut', 'workflow', 'workflows', '预设', '快捷', '快捷预设', '工作流'],
-                }
-              }
-              const wf = item.wf
-              const description =
-                wf.description !== undefined ? compactOneLine(ctx.host.redact(wf.description)) : undefined
-              const whenToUse =
-                wf.whenToUse !== undefined ? compactOneLine(ctx.host.redact(wf.whenToUse)) : undefined
-              const phaseTitles = wf.phases?.map((phase) => ctx.host.redact(phase.title)) ?? []
-              return {
-                primary: [wf.name],
-                secondary: [description, whenToUse, ...phaseTitles],
-                keywords: ['workflow', 'workflows', 'library', 'template', 'subagent', '工作流', '工作流库', '模板'],
-              }
-            },
-            tieBreaker: (item) => (item.kind === 'preset' ? `0:${item.preset.name}:${item.preset.id}` : `1:${item.wf.name}`),
-            toResult: (item, score) =>
-              item.kind === 'preset' ? toPresetSearchItem(item.preset, score) : toWorkflowSearchItem(item.wf, score),
-          })
-        },
-        suggest(input, signal) {
-          if (signal.aborted) return []
-          const maxResults = normalizeSearchLimit(input.limit)
-          if (maxResults === 0) return []
-          const presets = workflows.listPresets()
-          const saved = [...workflows.list()].sort((a, b) => a.name.localeCompare(b.name))
-          if (signal.aborted) return []
-          const results: PluginSearchItem[] = []
-          for (let i = 0; i < presets.length && results.length < maxResults; i += 1) {
-            if (signal.aborted) return []
-            results.push(toPresetSearchItem(presets[i]!, descendingSuggestScore(results.length)))
-          }
-          for (let i = 0; i < saved.length && results.length < maxResults; i += 1) {
-            if (signal.aborted) return []
-            results.push(toWorkflowSearchItem(saved[i]!, descendingSuggestScore(results.length)))
-          }
-          return results
-        },
-      })
+      ctx.provide<PluginSearchProvider>(
+        HELMX_SEARCH_CAPABILITY_ID,
+        createWorkflowSearchProvider({
+          listPresets: () => workflows.listPresets(),
+          listDefinitions: () => workflows.list(),
+          listRuns: () => workflows.listRuns(),
+          redact: (text) => ctx.host.redact(text),
+        }),
+      )
 
       registerWorkflowActions(ctx, {
         workflows,

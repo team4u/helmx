@@ -77,6 +77,8 @@ import PanelRight from 'lucide-react/icons/panel-right'
 import PanelRightClose from 'lucide-react/icons/panel-right-close'
 import PanelsTopLeft from 'lucide-react/icons/panels-top-left'
 import Paperclip from 'lucide-react/icons/paperclip'
+import Pin from 'lucide-react/icons/pin'
+import PinOff from 'lucide-react/icons/pin-off'
 import Play from 'lucide-react/icons/play'
 import Plug from 'lucide-react/icons/plug'
 import Plus from 'lucide-react/icons/plus'
@@ -157,6 +159,8 @@ export type HelmxIconName =
   | 'folder-open'
   | 'home'
   | 'paperclip'
+  | 'pin'
+  | 'pin-off'
   | 'send'
   | 'sliders'
   | 'chevron-right'
@@ -274,6 +278,8 @@ const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   'folder-open': FolderOpen,
   home: Home,
   paperclip: Paperclip,
+  pin: Pin,
+  'pin-off': PinOff,
   send: Send,
   sliders: Sliders,
   'chevron-right': ChevronRight,

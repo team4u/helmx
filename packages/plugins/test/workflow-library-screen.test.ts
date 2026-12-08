@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { NodeInfo, Profile, ScreenProps } from '@helmx/protocol'
-import type { WorkflowRunSummary } from '../src/contracts.js'
+import type { WorkflowPresetView, WorkflowRunSummary } from '../src/contracts.js'
 import {
   React,
   act,
@@ -1867,6 +1867,151 @@ test('WorkflowRunDrawer 展示运行参数、支持全新重跑（rerunFromRunId
     assert.match(redactedDrawer.textContent ?? '', /Redacted/)
     const disabledRerunBtn = exactButton(redactedDrawer, 'Re-run')
     assert.equal(disabledRerunBtn.disabled, true, '含已脱敏参数的历史运行必须禁用一键全新重跑')
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('工作流库高频脚本交互：?autorun=1 单次安全触发、改参重跑预填表单、预设一键置顶与同名覆盖导入确认', async () => {
+  const presetsState: WorkflowPresetView[] = [
+    {
+      id: 'p_confirm',
+      name: '高危发布预设',
+      workflowName: 'release',
+      nodeId: 'local',
+      cwd: '/srv/app',
+      args: { env: 'prod' },
+      confirmBeforeRun: true,
+      pinned: false,
+      createdAt: 100,
+      updatedAt: 100,
+      health: { status: 'ok' },
+    },
+  ]
+  const nodeRun: WorkflowRunSummary = {
+    id: 'wf_node_edit_1',
+    name: 'release',
+    savedName: 'release',
+    runtime: 'node',
+    nodeId: 'gpu-1',
+    cwd: '/srv/app',
+    args: { env: 'staging' },
+    status: 'completed',
+    createdAt: 200,
+    updatedAt: 250,
+    settledAt: 250,
+  }
+  const saveCalls: Array<{ script?: string; overwrite?: boolean }> = []
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [makeConvSummary(1)],
+    nodes: [
+      { id: 'local', kind: 'local', online: true },
+      { id: 'gpu-1', kind: 'byom', online: true },
+    ],
+    locale: 'zh-CN',
+    onAction: (_pluginId, actionId, input) => {
+      if (actionId === 'list') return LIST_RAW
+      if (actionId === 'get') return GET_RESULT
+      if (actionId === 'preset_list') return { presets: presetsState }
+      if (actionId === 'preset_save') {
+        const rec = input as { id?: string; pinned?: boolean }
+        const target = presetsState.find((item) => item.id === rec.id)
+        if (target !== undefined) target.pinned = rec.pinned === true
+        return { created: false, preset: target ?? presetsState[0] }
+      }
+      if (actionId === 'inspect') return { run: nodeRun }
+      if (actionId === 'run') {
+        return { run: { id: 'wf_autorun_started', name: 'release', savedName: 'release', status: 'running', createdAt: 300, updatedAt: 300 } }
+      }
+      if (actionId === 'save') {
+        const rec = input as { script?: string; overwrite?: boolean }
+        saveCalls.push(rec)
+        if (rec.overwrite !== true) {
+          const err = new Error('a workflow named release already exists') as Error & {
+            code?: string
+            status?: number
+            details?: Record<string, unknown>
+          }
+          err.code = 'workflow_already_exists'
+          err.status = 409
+          err.details = { name: 'release' }
+          throw err
+        }
+        return { created: false, workflow: LIST_RAW.workflows[0] }
+      }
+      return undefined
+    },
+  })
+
+  // 1) ?preset=p_confirm&autorun=1 clears autorun param and opens ConfirmDialog (never bypassing confirmBeforeRun)
+  const props = makeScreenProps({ preset: 'p_confirm', autorun: '1' })
+  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+  try {
+    await act(async () => {})
+    await act(async () => {})
+    assert.equal(props.params['autorun'], undefined, 'autorun=1 消费后必须立即清空防刷新重复执行')
+    assert.equal(h.log.actions.filter((a) => a.actionId === 'run').length, 0, 'confirmBeforeRun 预设不得绕过确认弹窗')
+    assert.match(ui.container.textContent ?? '', /确认运行预设/)
+    const confirmRunBtn = exactButton(ui.container, '确认运行')
+    await act(async () => { confirmRunBtn.click() })
+    await act(async () => {})
+    assert.deepEqual(h.log.actions.find((a) => a.actionId === 'run')?.input, { preset: 'p_confirm' })
+
+    // 2) Pin toggle button updates preset via preset_save with pinned: true
+    props.setParams({ run: undefined, preset: undefined })
+    await act(async () => { ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true })) })
+    await act(async () => {})
+    const pinBtn = ui.container.querySelector<HTMLButtonElement>('button[aria-label="置顶预设"]')!
+    assert.ok(pinBtn !== null)
+    await act(async () => { pinBtn.click() })
+    await act(async () => {})
+    const pinCall = h.log.actions.find((a) => a.actionId === 'preset_save')
+    assert.equal((pinCall?.input as { pinned?: boolean } | undefined)?.pinned, true)
+    assert.equal((pinCall?.input as { overwrite?: boolean } | undefined)?.overwrite, true)
+
+    // 3) Edit args & rerun from RunDrawer opens WorkflowLibraryDrawer seeded with prior run's nodeId/cwd/args
+    props.setParams({ run: nodeRun.id })
+    await act(async () => { ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true })) })
+    await act(async () => {})
+    const runDrawer = ui.container.querySelector('.wf-run-drawer')!
+    const moreBtn = runDrawer.querySelector<HTMLButtonElement>('button[aria-label="更多操作"]')!
+    await act(async () => {
+      moreBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    await act(async () => {})
+    const editRerunItem = [...ui.container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+      el.textContent?.includes('改参重跑'),
+    )
+    assert.ok(editRerunItem !== undefined, '··· 菜单应包含 改参重跑')
+    await act(async () => { editRerunItem.click() })
+    await act(async () => { ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true })) })
+    await act(async () => {})
+    assert.equal(props.params['wf'], 'release')
+    assert.equal(props.params['run'], undefined)
+    const defDrawer = ui.container.querySelector('.wf-lib-drawer')!
+    assert.ok(defDrawer !== null)
+    const cwdInput = defDrawer.querySelector<HTMLInputElement>('input[placeholder*="例如"]')
+    assert.equal(cwdInput?.value, '/srv/app', '改参重跑应带入原运行 cwd')
+
+    // 4) Importing an existing workflow opens overwrite ConfirmDialog and retries with overwrite: true
+    const fileInput = ui.container.querySelector<HTMLInputElement>('input[type="file"]')!
+    const fakeFile = new File(['export const meta = { name: "release", description: "v2" }\nreturn { ok: true }'], 'release.js', {
+      type: 'text/javascript',
+    })
+    Object.defineProperty(fileInput, 'files', { value: [fakeFile], configurable: true })
+    await act(async () => {
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await act(async () => {})
+    assert.equal(saveCalls.length, 1)
+    assert.equal(saveCalls[0]?.overwrite, undefined)
+    assert.match(ui.container.textContent ?? '', /覆盖已有工作流/)
+    const overwriteBtn = exactButton(ui.container, '确认覆盖')
+    await act(async () => { overwriteBtn.click() })
+    await act(async () => {})
+    assert.equal(saveCalls.length, 2)
+    assert.equal(saveCalls[1]?.overwrite, true)
   } finally {
     ui.unmount()
   }

@@ -32,6 +32,7 @@ import {
   type OmniboxSurfaceContext,
   type PluginSearchItem,
   type PluginSearchItemKind,
+  type PluginSearchItemSecondaryAction,
   type PluginSearchProvider,
   type PluginSearchQuery,
   type PluginSearchSuggestQuery,
@@ -398,6 +399,32 @@ function validateAndProjectPluginHit(
     if (focusAnchor === undefined) return undefined
   }
 
+  let secondaryAction: PluginSearchItemSecondaryAction | undefined
+  if (raw['secondaryAction'] !== undefined) {
+    const rawSecondary = raw['secondaryAction']
+    if (!isPlainObject(rawSecondary)) return undefined
+    const secLabel = parseNonEmptyLocalizedText(rawSecondary['label'])
+    if (secLabel === undefined) return undefined
+    const secTarget = parseBoundedSingleLineString(rawSecondary['target'], MAX_TARGET_LENGTH)
+    if (secTarget === undefined) return undefined
+    let secIcon: string | undefined
+    if (rawSecondary['icon'] !== undefined) {
+      secIcon = parseBoundedSingleLineString(rawSecondary['icon'], MAX_ICON_LENGTH)
+      if (secIcon === undefined) return undefined
+    }
+    let secFocusAnchor: string | undefined
+    if (rawSecondary['focusAnchor'] !== undefined) {
+      secFocusAnchor = parseBoundedSingleLineString(rawSecondary['focusAnchor'], MAX_FOCUS_ANCHOR_LENGTH)
+      if (secFocusAnchor === undefined) return undefined
+    }
+    secondaryAction = {
+      label: redactLocalizedText(secLabel, redact),
+      target: redact(secTarget),
+      ...(secIcon !== undefined ? { icon: secIcon } : {}),
+      ...(secFocusAnchor !== undefined ? { focusAnchor: redact(secFocusAnchor) } : {}),
+    }
+  }
+
   let score: number | undefined
   if (raw['score'] !== undefined) {
     if (typeof raw['score'] !== 'number' || !Number.isFinite(raw['score'])) return undefined
@@ -416,6 +443,7 @@ function validateAndProjectPluginHit(
     ...(badge !== undefined ? { badge: redactLocalizedText(badge, redact) } : {}),
     target: redact(target),
     ...(focusAnchor !== undefined ? { focusAnchor: redact(focusAnchor) } : {}),
+    ...(secondaryAction !== undefined ? { secondaryAction } : {}),
     ...(score !== undefined ? { score } : {}),
     ...(contextMatch !== undefined ? { contextMatch } : {}),
   }

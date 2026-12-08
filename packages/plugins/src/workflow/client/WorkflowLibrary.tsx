@@ -74,11 +74,13 @@ import {
   SPIN_CLASS,
   actionFailedNotice,
   formHydrateError,
+  libAutorunBlockedNotice,
   libDeleteConfirmDesc,
   libDeletedNotice,
   libDetailInvalid,
   libImportEmptyFile,
   libImportInvalidResponse,
+  libImportOverwriteDesc,
   libImportReadFailed,
   libImportSavedNotice,
   libImportTooLarge,
@@ -254,8 +256,62 @@ function WorkflowRunListRow(props: {
   )
 }
 
+interface WorkflowRunSeed {
+  workflowName: string
+  mode: RunTargetMode
+  nodeId?: string
+  cwd?: string
+  profileId?: string
+  conversationId?: number
+  args?: Record<string, unknown>
+  argsRedacted?: boolean
+  nonce: number
+}
+
+function isWorkflowAlreadyExistsError(err: unknown): boolean {
+  if (err === null || typeof err !== 'object') return false
+  const rec = err as { code?: unknown; status?: unknown; message?: unknown }
+  if (rec.code === 'workflow_already_exists') return true
+  if (rec.status === 409 && typeof rec.message === 'string' && rec.message.includes('already exists')) return true
+  return false
+}
+
+function readErrorDetailName(err: unknown): string | undefined {
+  if (err === null || typeof err !== 'object') return undefined
+  const details = (err as { details?: unknown }).details
+  if (details === null || typeof details !== 'object') return undefined
+  const name = (details as { name?: unknown }).name
+  return typeof name === 'string' && name.trim() !== '' ? name.trim() : undefined
+}
+
+function hydrateDrawerArgsFromSeed(
+  inputSchema: Record<string, unknown> | undefined,
+  seedArgs: Record<string, unknown> | undefined,
+): {
+  mode: ArgsInputMode
+  jsonDraft: string
+  values: Record<string, ArgsFormValue>
+  touched: Record<string, boolean>
+} {
+  const extracted = extractSchemaFormFields(inputSchema)
+  if (seedArgs !== undefined && Object.keys(seedArgs).length > 0) {
+    const json = JSON.stringify(seedArgs, null, 2)
+    if (extracted.supported) {
+      const hydrated = hydrateFormValuesFromJson(extracted.fields, json)
+      if (hydrated.ok) {
+        return { mode: 'form', jsonDraft: json, values: hydrated.values, touched: hydrated.touched }
+      }
+    }
+    const base = buildInitialFormState(extracted.fields)
+    return { mode: 'json', jsonDraft: json, values: base.values, touched: base.touched }
+  }
+  const base = buildInitialFormState(extracted.fields)
+  return { mode: extracted.supported ? 'form' : 'json', jsonDraft: '', values: base.values, touched: base.touched }
+}
+
 function WorkflowLibraryDrawer(props: {
   item: SavedWorkflowView
+  initialRunSeed?: WorkflowRunSeed
   inline?: boolean
   onClose: () => void
   onDeleted: () => void
@@ -266,7 +322,7 @@ function WorkflowLibraryDrawer(props: {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
-  const { item, onClose, onDeleted, onRunStarted, onOpenRun, onSaveAsPreset } = props
+  const { item, initialRunSeed, onClose, onDeleted, onRunStarted, onOpenRun, onSaveAsPreset } = props
 
   const [drawerTab, setDrawerTab] = useState<DefinitionDrawerTab>('run')
   const [detail, setDetail] = useState<SavedWorkflowDetailView | undefined>(undefined)
@@ -306,6 +362,8 @@ function WorkflowLibraryDrawer(props: {
   localeRef.current = locale
   const itemSchemaRef = useRef(item.inputSchema)
   itemSchemaRef.current = item.inputSchema
+  const initialRunSeedRef = useRef(initialRunSeed)
+  initialRunSeedRef.current = initialRunSeed
 
   const runCtl = usePluginAction({
     notifyError: true,
@@ -335,28 +393,37 @@ function WorkflowLibraryDrawer(props: {
     }
   }, [item.name])
 
-  useEffect(() => {
-    const initialFields = extractSchemaFormFields(itemSchemaRef.current).fields
-    const init = buildInitialFormState(initialFields)
+  const applyRunSeedOrReset = useCallback((seed: WorkflowRunSeed | undefined, schema: Record<string, unknown> | undefined) => {
+    const matchedSeed = seed !== undefined && seed.workflowName === item.name ? seed : undefined
+    const init = hydrateDrawerArgsFromSeed(schema, matchedSeed?.args)
     setDrawerTab('run')
-    setDetail(undefined)
-    setDetailError(undefined)
-    setDetailLoading(true)
-    setRunMode('standalone')
-    setTargetNodeId('local')
-    setTargetCwd('')
-    setTargetProfileId('')
-    setConversationId('')
-    setArgsMode('form')
-    setArgsJsonDraft('')
+    setRunMode(matchedSeed?.mode ?? 'standalone')
+    setTargetNodeId(matchedSeed?.nodeId ?? 'local')
+    setTargetCwd(matchedSeed?.cwd ?? '')
+    setTargetProfileId(matchedSeed?.profileId ?? '')
+    setConversationId(matchedSeed?.conversationId !== undefined ? String(matchedSeed.conversationId) : '')
+    setArgsMode(init.mode)
+    setArgsJsonDraft(init.jsonDraft)
     setArgsFormValues(init.values)
     setArgsTouched(init.touched)
     setArgsFieldErrors({})
     setArgsError(undefined)
+  }, [item.name])
+
+  useEffect(() => {
+    setDetail(undefined)
+    setDetailError(undefined)
+    setDetailLoading(true)
     setConfirmOpen(false)
     clearDeleteErrorRef.current()
+    applyRunSeedOrReset(initialRunSeedRef.current, itemSchemaRef.current)
     void loadDetail()
-  }, [item.name, loadDetail])
+  }, [item.name, loadDetail, applyRunSeedOrReset])
+
+  useEffect(() => {
+    if (initialRunSeed === undefined || initialRunSeed.workflowName !== item.name) return
+    applyRunSeedOrReset(initialRunSeed, detail?.inputSchema ?? itemSchemaRef.current)
+  }, [initialRunSeed?.nonce, item.name, applyRunSeedOrReset])
 
   // If `get` returned richer inputSchema defaults while user hasn't typed, hydrate form defaults cleanly.
   useEffect(() => {
@@ -917,7 +984,12 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
   )
   const [cachedRunsById, setCachedRunsById] = useState<Record<string, WorkflowRunSummary>>({})
   const [presetDraftSeed, setPresetDraftSeed] = useState<PresetDraftSeed | undefined>(undefined)
+  const [runDraftSeed, setRunDraftSeed] = useState<WorkflowRunSeed | undefined>(undefined)
+  const runSeedNonceRef = useRef(0)
   const [confirmRunPreset, setConfirmRunPreset] = useState<WorkflowPresetView | undefined>(undefined)
+  const [pendingOverwriteImport, setPendingOverwriteImport] = useState<{ script: string; name: string } | undefined>(
+    undefined,
+  )
 
   const drawer = useScreenDrawer({
     param: 'wf',
@@ -970,13 +1042,17 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     formatError: (err) => actionFailedNotice(t(COPY.resume), err instanceof Error ? err.message : String(err), locale),
   })
   const importCtl = usePluginAction({
-    notifyError: true,
+    notifyError: false,
     formatError: (err) =>
       actionFailedNotice(t(COPY.libImportScript), err instanceof Error ? err.message : String(err), locale),
   })
   const quickRunCtl = usePluginAction({
     notifyError: true,
     formatError: (err) => actionFailedNotice(t(COPY.run), err instanceof Error ? err.message : String(err), locale),
+  })
+  const pinCtl = usePluginAction({
+    notifyError: true,
+    formatError: (err) => actionFailedNotice(t(COPY.save), err instanceof Error ? err.message : String(err), locale),
   })
 
   const importError = localImportError ?? importCtl.error
@@ -991,6 +1067,40 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     if (inputEl === null) return
     inputEl.value = ''
     inputEl.click()
+  }
+
+  const submitImportScript = (script: string, overwrite: boolean, fallbackName: string): void => {
+    void importCtl.run(
+      'save',
+      overwrite ? { script, overwrite: true } : { script },
+      {
+        onSuccess: (raw) => {
+          setPendingOverwriteImport(undefined)
+          const parsed = parseWorkflowSaveResult(raw)
+          if (parsed === undefined) {
+            const message = libImportInvalidResponse(locale)
+            setLocalImportError(message)
+            ctx.notify(message, 'error')
+            void reload()
+            return
+          }
+          ctx.notify(libImportSavedNotice(parsed.workflow.name, locale))
+          void reload()
+          void presetsQuery.reload()
+          drawer.openItem(parsed.workflow.name, { tab: undefined, run: undefined, preset: undefined, autorun: undefined })
+        },
+        onError: (message, err) => {
+          if (!overwrite && isWorkflowAlreadyExistsError(err)) {
+            importCtl.clearError()
+            const conflictName = readErrorDetailName(err) ?? fallbackName
+            setPendingOverwriteImport({ script, name: conflictName })
+            return
+          }
+          setPendingOverwriteImport(undefined)
+          ctx.notify(message, 'error')
+        },
+      },
+    )
   }
 
   const handleImportFileChange = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
@@ -1029,26 +1139,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
       ctx.notify(message, 'error')
       return
     }
-    void importCtl.run(
-      'save',
-      { script },
-      {
-        onSuccess: (raw) => {
-          const parsed = parseWorkflowSaveResult(raw)
-          if (parsed === undefined) {
-            const message = libImportInvalidResponse(locale)
-            setLocalImportError(message)
-            ctx.notify(message, 'error')
-            void reload()
-            return
-          }
-          ctx.notify(libImportSavedNotice(parsed.workflow.name, locale))
-          void reload()
-          void presetsQuery.reload()
-          drawer.openItem(parsed.workflow.name, { tab: undefined, run: undefined, preset: undefined })
-        },
-      },
-    )
+    submitImportScript(script, false, file.name.replace(/\.(?:m?js)$/i, ''))
   }
 
   const filteredPresets = useMemo(
@@ -1087,6 +1178,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     if (keep !== 'wf' && props.params['wf'] !== undefined) extra['wf'] = undefined
     if (keep !== 'run' && props.params['run'] !== undefined) extra['run'] = undefined
     if (keep !== 'preset' && props.params['preset'] !== undefined) extra['preset'] = undefined
+    if (props.params['autorun'] !== undefined) extra['autorun'] = undefined
     if (resetTab && props.params['tab'] !== undefined) extra['tab'] = undefined
     return Object.keys(extra).length > 0 ? extra : undefined
   }
@@ -1097,6 +1189,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
   }
 
   const handleOpenWorkflow = (name: string): void => {
+    setRunDraftSeed(undefined)
     drawer.openItem(name, clearOtherDrawerParams('wf', true))
   }
 
@@ -1164,6 +1257,97 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
       ...(rawArgs !== undefined ? { args: rawArgs } : {}),
     })
   }
+
+  const handleEditRerun = (run: WorkflowRunSummary): void => {
+    if (run.savedName === undefined) return
+    if (run.argsRedacted === true) {
+      ctx.notify(t(COPY.runArgsRedactedNotice), 'warning')
+    }
+    const rawArgs = !run.argsRedacted ? asPlainRecord(run.args) : undefined
+    setRunDraftSeed({
+      workflowName: run.savedName,
+      mode: run.conversationId !== undefined ? 'conversation' : 'standalone',
+      ...(run.conversationId !== undefined ? { conversationId: run.conversationId } : {}),
+      ...(run.nodeId !== undefined ? { nodeId: run.nodeId } : {}),
+      ...(run.cwd !== undefined ? { cwd: run.cwd } : {}),
+      ...(run.profileId !== undefined ? { profileId: run.profileId } : {}),
+      ...(rawArgs !== undefined ? { args: rawArgs } : {}),
+      ...(run.argsRedacted === true ? { argsRedacted: true } : {}),
+      nonce: ++runSeedNonceRef.current,
+    })
+    drawer.openItem(run.savedName, clearOtherDrawerParams('wf', true))
+  }
+
+  const handleTogglePresetPin = (preset: WorkflowPresetView): void => {
+    void pinCtl.run(
+      'preset_save',
+      {
+        id: preset.id,
+        overwrite: true,
+        name: preset.name,
+        workflowName: preset.workflowName,
+        pinned: !preset.pinned,
+        ...(preset.description !== undefined ? { description: preset.description } : {}),
+        ...(preset.nodeId !== undefined ? { nodeId: preset.nodeId } : {}),
+        ...(preset.cwd !== undefined ? { cwd: preset.cwd } : {}),
+        ...(preset.profileId !== undefined ? { profileId: preset.profileId } : {}),
+        ...(preset.args !== undefined ? { args: preset.args } : {}),
+        ...(preset.confirmBeforeRun === true ? { confirmBeforeRun: true } : {}),
+      },
+      {
+        key: `pin:${preset.id}`,
+        onSuccess: () => void presetsQuery.reload(),
+      },
+    )
+  }
+
+  // One-shot declarative `?autorun=1` trigger (e.g. from Omnibox secondaryAction Alt+Enter):
+  // clears `autorun` immediately to avoid double-launch on refresh and preserves `confirmBeforeRun`.
+  const autorunParam = props.params['autorun'] === '1'
+  const consumedAutorunKeyRef = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!autorunParam) {
+      consumedAutorunKeyRef.current = undefined
+      return
+    }
+    if (selectedPresetId !== undefined && !isCreatingPreset) {
+      if (presetsQuery.presets === undefined) return
+      const key = `preset:${selectedPresetId}`
+      if (consumedAutorunKeyRef.current === key) return
+      consumedAutorunKeyRef.current = key
+      props.setParams({ autorun: undefined })
+      if (selectedPreset !== undefined && selectedPreset.health.status === 'ok') {
+        handlePresetQuickRunClick(selectedPreset)
+      }
+      return
+    }
+    if (selectedName !== undefined) {
+      if (items === undefined) return
+      const key = `wf:${selectedName}`
+      if (consumedAutorunKeyRef.current === key) return
+      consumedAutorunKeyRef.current = key
+      props.setParams({ autorun: undefined })
+      if (selectedItem !== undefined) {
+        if (canQuickRunWorkflow(selectedItem)) {
+          handleWorkflowQuickRun(selectedItem)
+        } else {
+          ctx.notify(libAutorunBlockedNotice(selectedItem.name, locale), 'warning')
+        }
+      }
+      return
+    }
+    props.setParams({ autorun: undefined })
+  }, [
+    autorunParam,
+    selectedPresetId,
+    isCreatingPreset,
+    presetsQuery.presets,
+    selectedPreset,
+    selectedName,
+    items,
+    selectedItem,
+    locale,
+  ])
 
   const handleResumeFailedStandalone = (): void => {
     void batchResumeCtl.run(
@@ -1353,6 +1537,9 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                           <span className="mono text-muted" title={preset.cwd ?? targetText}>
                             {targetText}
                           </span>
+                          {preset.pinned ? (
+                            <Badge tone="accent">{t(COPY.presetsBadgePinned)}</Badge>
+                          ) : null}
                           {preset.confirmBeforeRun ? (
                             <Badge tone="neutral">{t(COPY.presetsBadgeConfirm)}</Badge>
                           ) : null}
@@ -1413,6 +1600,21 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                                   )
                                 : t(COPY.presetsNeverRun)
                           }
+                        />
+                      }
+                      actions={
+                        <IconButton
+                          variant="ghost"
+                          size="xs"
+                          icon={preset.pinned ? 'pin-off' : 'pin'}
+                          pending={pinCtl.pendingKey === `pin:${preset.id}`}
+                          disabled={pinCtl.pending}
+                          label={preset.pinned ? t(COPY.presetsUnpinAction) : t(COPY.presetsPinAction)}
+                          title={preset.pinned ? t(COPY.presetsUnpinAction) : t(COPY.presetsPinAction)}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleTogglePresetPin(preset)
+                          }}
                         />
                       }
                       onSelect={() => handleOpenPreset(preset.id)}
@@ -1634,11 +1836,34 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
         />
       ) : null}
 
+      {pendingOverwriteImport !== undefined ? (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setPendingOverwriteImport(undefined)
+          }}
+          inline={props.inlineDrawer}
+          pending={importCtl.pending}
+          title={t(COPY.libImportOverwriteTitle)}
+          description={libImportOverwriteDesc(pendingOverwriteImport.name, locale)}
+          confirmText={importCtl.pending ? t(COPY.libImporting) : t(COPY.libImportOverwriteBtn)}
+          cancelText={t(COPY.cancel)}
+          onConfirm={() => {
+            const target = pendingOverwriteImport
+            submitImportScript(target.script, true, target.name)
+          }}
+        />
+      ) : null}
+
       {selectedItem !== undefined ? (
         <WorkflowLibraryDrawer
           item={selectedItem}
+          initialRunSeed={runDraftSeed}
           inline={props.inlineDrawer}
-          onClose={() => drawer.close()}
+          onClose={() => {
+            setRunDraftSeed(undefined)
+            drawer.close()
+          }}
           onDeleted={() => {
             void reload()
             void presetsQuery.reload()
@@ -1688,6 +1913,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
           onOpenWorkflow={handleOpenWorkflow}
           onOpenPreset={handleOpenPreset}
           onSaveAsPreset={handleSaveRunAsPreset}
+          onEditRerun={handleEditRerun}
           onMutated={() => {
             if (activeTab === 'runs') void runsQuery.reload()
             void presetsQuery.reload()
