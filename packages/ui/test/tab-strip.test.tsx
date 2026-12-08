@@ -1878,3 +1878,128 @@ test('TabStrip keyboard reorder: Alt+Shift+ArrowLeft/Right reorders non-fixed ta
     host.remove()
   }
 })
+
+test('TabStrip click tolerance: sub-threshold drift activates normally, slight horizontal drift without crossing a slot still activates once, and round-trip drag across a slot does not activate', async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  const activated: string[] = []
+  const reordered: Array<[string, number]> = []
+
+  const items: TabStripItem[] = [
+    { key: 'fixed', label: 'Fixed', fixed: true },
+    { key: 't1', label: 'Tab 1' },
+    { key: 't2', label: 'Tab 2' },
+    { key: 't3', label: 'Tab 3' },
+  ]
+
+  const stubGeometry = (): void => {
+    const listEl = host.querySelector<HTMLDivElement>('.helmx-tab-strip-list')!
+    listEl.getBoundingClientRect = () =>
+      ({ left: 0, right: 400, top: 0, bottom: 40, width: 400, height: 40, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    const widths: Record<string, [number, number]> = {
+      fixed: [0, 80],
+      t1: [82, 100],
+      t2: [184, 100],
+      t3: [286, 100],
+    }
+    for (const [key, [left, width]] of Object.entries(widths)) {
+      const el = host.querySelector<HTMLDivElement>(`.helmx-tab-strip-item[data-tab-key="${key}"]`)!
+      el.getBoundingClientRect = () =>
+        ({
+          left: left - listEl.scrollLeft,
+          right: left + width - listEl.scrollLeft,
+          top: 0,
+          bottom: 40,
+          width,
+          height: 40,
+          x: left - listEl.scrollLeft,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect
+    }
+  }
+
+  try {
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: 't1',
+          variant: 'workspace',
+          ariaLabel: 'Click tolerance tabs',
+          onActivate: (key: string) => activated.push(key),
+          onReorder: (fromKey: string, toIndex: number) => reordered.push([fromKey, toIndex]),
+        }),
+      )
+    })
+    stubGeometry()
+    const stripEl = host.querySelector<HTMLDivElement>('.helmx-tab-strip')!
+    const t2Item = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="t2"]')!
+    const t2Btn = t2Item.querySelector<HTMLButtonElement>('[role="tab"]')!
+
+    // 1. Sub-threshold horizontal drift (7px < 8px) never enters drag mode and activates on click.
+    await act(async () => {
+      t2Item.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 10, pointerType: 'mouse', clientX: 220, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 10, pointerType: 'mouse', clientX: 227, clientY: 20, bubbles: true }))
+    })
+    assert.equal(stripEl.getAttribute('data-reordering'), null)
+    await act(async () => {
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 10, pointerType: 'mouse', clientX: 227, clientY: 20, bubbles: true }))
+      t2Btn.click()
+    })
+    assert.deepEqual(activated, ['t2'])
+    assert.deepEqual(reordered, [])
+
+    // 2. Slight horizontal drift past threshold (12px >= 8px) without crossing any neighbor midpoint
+    //    activates on pointerup even when pointer capture prevents synthetic click from reaching the button.
+    await act(async () => {
+      t2Item.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 11, pointerType: 'mouse', clientX: 220, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 11, pointerType: 'mouse', clientX: 232, clientY: 20, bubbles: true }))
+    })
+    assert.equal(stripEl.getAttribute('data-reordering'), 'true')
+    await act(async () => {
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 11, pointerType: 'mouse', clientX: 232, clientY: 20, bubbles: true }))
+    })
+    assert.equal(stripEl.getAttribute('data-reordering'), null)
+    assert.deepEqual(activated, ['t2', 't2'], 'slight drift without slot crossing still activates the tab')
+    assert.deepEqual(reordered, [])
+
+    // 3. If a trailing synthetic click also fires on the button after slight-drift activation,
+    //    click suppression prevents double activation.
+    await settleContextMenuClose()
+    await act(async () => {
+      t2Item.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 12, pointerType: 'mouse', clientX: 220, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 12, pointerType: 'mouse', clientX: 232, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 12, pointerType: 'mouse', clientX: 232, clientY: 20, bubbles: true }))
+      t2Btn.click()
+    })
+    assert.deepEqual(activated, ['t2', 't2', 't2'], 'trailing click is suppressed so onActivate runs once')
+
+    // 4. Vertical drag-out beyond abort threshold (|dy| > 48px) does not activate on release.
+    await settleContextMenuClose()
+    await act(async () => {
+      t2Item.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 13, pointerType: 'mouse', clientX: 220, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 13, pointerType: 'mouse', clientX: 232, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 13, pointerType: 'mouse', clientX: 232, clientY: 90, bubbles: true }))
+      t2Btn.click()
+    })
+    assert.equal(activated.length, 3, 'vertical pull-off release must not activate the tab')
+
+    // 5. Dragging across a neighbor midpoint and returning to original slot neither reorders nor activates.
+    await settleContextMenuClose()
+    await act(async () => {
+      t2Item.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 14, pointerType: 'mouse', clientX: 220, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 14, pointerType: 'mouse', clientX: 290, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 14, pointerType: 'mouse', clientX: 225, clientY: 20, bubbles: true }))
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 14, pointerType: 'mouse', clientX: 225, clientY: 20, bubbles: true }))
+      t2Btn.click()
+    })
+    assert.equal(activated.length, 3, 'round-trip drag across a neighbor slot must not activate background tab')
+    assert.deepEqual(reordered, [])
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+  }
+})

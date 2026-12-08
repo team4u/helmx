@@ -185,6 +185,13 @@
   color: var(--fg);
   border-color: var(--border);
   box-shadow: none;
+  transition: none;
+}
+
+.helmx-tab-strip-workspace:not([data-reordering='true']) .helmx-tab-strip-item:not(.is-active):has(.helmx-tab-strip-trigger:active) {
+  background: var(--bg-active);
+  color: var(--fg);
+  transition: none;
 }
 
 /* 激活页签左右下沿反向外圆角（与 1px 侧边及底部顶轨发丝线无缝衔接） */
@@ -275,6 +282,13 @@
 .helmx-tab-strip-panel .helmx-tab-strip-item.is-active {
   color: var(--fg);
   border-bottom-color: var(--fg);
+  transition: none;
+}
+
+.helmx-tab-strip-panel:not([data-reordering='true']) .helmx-tab-strip-item:not(.is-active):has(.helmx-tab-strip-trigger:active) {
+  color: var(--fg);
+  background: var(--bg-active);
+  transition: none;
 }
 
 .helmx-tab-strip-item.is-active .helmx-tab-strip-trigger {

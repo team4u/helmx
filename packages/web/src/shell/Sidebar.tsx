@@ -446,12 +446,18 @@ function ActivityRail({
         <div className="activity-rail-quick">
           {quickEntries.map((entry) => {
             const entryActive = matchesScreenEntryTarget(store.primaryTarget, entry.target)
+            const entryKey = targetToWorkspaceTabKey(entry.target, store.groupedUi.screens)
+            const isMultiDocEntry = isMultiDocBaseTabKey(entryKey, store.groupedUi.screens)
+            // In mobile drawer mode, switching from another space into a multi-doc quickEntry
+            // (which hosts its own `<Screen sidebar>` item list, e.g. Terminals/Notes) keeps the
+            // drawer open just like the 3 base spaces so the user can pick a concrete item directly.
+            const keepDrawerOpenOnSwitch = drawerMode && isMultiDocEntry
             const badge = quickEntryBadges.get(entry.key) ?? null
             const entryLabel = composeSidebarBadgeLabel(entry.label, badge)
             const openPinnedEntry = () => {
               onQuickEntrySelect?.()
               openSidebarTarget(entryActive ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
-              onNavigate?.()
+              if (!keepDrawerOpenOnSwitch) onNavigate?.()
             }
             return (
               <Tooltip content={entryLabel} side="right" key={entry.key}>
@@ -468,9 +474,8 @@ function ActivityRail({
                         if (hasActivePluginSidebar) onExpandSidebar?.()
                         return
                       }
-                      const entryKey = targetToWorkspaceTabKey(entry.target, store.groupedUi.screens)
                       if (
-                        isMultiDocBaseTabKey(entryKey, store.groupedUi.screens) &&
+                        isMultiDocEntry &&
                         !isSameResolvedTarget(store.primaryTarget, entry.target)
                       ) {
                         onQuickEntrySelect?.()
@@ -484,7 +489,7 @@ function ActivityRail({
                       pinned && entryActive ? store.primaryTarget : entry.target,
                       pinned ? { tabMode: 'pinned' } : undefined,
                     )
-                    onNavigate?.()
+                    if (!keepDrawerOpenOnSwitch) onNavigate?.()
                   }}
                   onDoubleClick={openPinnedEntry}
                   onMouseDown={(e) => {

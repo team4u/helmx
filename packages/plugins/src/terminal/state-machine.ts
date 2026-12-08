@@ -98,6 +98,8 @@ const SIGNAL_SOURCE_PRIORITY: Record<TerminalAgentSignalSource, number> = {
 const GENERIC_SPINNER_WORKING_RE = /^\s*[\u2800-\u28FF]+\s+\S/
 const GENERIC_BG_TASKS_WORKING_RE = /·\s*[1-9]\d*\s+(?:task|subagent)/i
 const AGY_AGENT_DOCK_RE = /^\s*[●○◐◑◒◓]\s+Agent\(/
+const HORIZONTAL_RULE_RE = /^\s*[─━]{8,}\s*$/
+const COMPOSER_PROMPT_RE = /^>(?:\s.*)?$/
 const GENERIC_TITLE_WORKING_RE = /^[\u2800-\u28FF\u25D0-\u25D3] /
 
 const PENDING_IDLE_CONFIRMATIONS = 3
@@ -564,11 +566,43 @@ function findMatchingLineSummary(lines: readonly string[], needle: string): stri
   return undefined
 }
 
-function findBackgroundTasksWorkingSummary(bottom5: readonly string[]): string | undefined {
+/**
+ * Return the live TUI chrome lines rendered strictly below the bordered `>` composer
+ * input box (`─── / > ... / ───`), isolating the status dock from chat history above.
+ */
+function extractLinesBelowComposerBox(bottomLines: readonly string[]): readonly string[] {
+  const ruleIndices: number[] = []
+  for (let i = 0; i < bottomLines.length; i += 1) {
+    if (HORIZONTAL_RULE_RE.test(bottomLines[i]!)) {
+      ruleIndices.push(i)
+    }
+  }
+  for (let r = ruleIndices.length - 1; r >= 1; r -= 1) {
+    const topIdx = ruleIndices[r - 1]!
+    const bottomIdx = ruleIndices[r]!
+    if (bottomIdx - topIdx <= 1) continue
+    if (COMPOSER_PROMPT_RE.test(bottomLines[topIdx + 1]!)) {
+      return bottomLines.slice(bottomIdx + 1)
+    }
+  }
+  return []
+}
+
+function findBackgroundTasksWorkingSummary(bottom15: readonly string[]): string | undefined {
+  // 1. Live subagent/swarm dock rows strictly below the composer box work even on narrow
+  //    mobile viewports (e.g. 50 cols) where the footer drops `· N subagent(s)`.
+  const belowComposer = extractLinesBelowComposerBox(bottom15)
+  const dockAgentLine = belowComposer.find((line) => AGY_AGENT_DOCK_RE.test(line))
+  if (dockAgentLine !== undefined) {
+    return sanitizeSignalSummary(dockAgentLine) ?? ''
+  }
+
+  // 2. Wide-screen footer task / subagent counter fallback (e.g. `· 1 task`, `· 2 subagent(s)`).
+  const bottom5 = bottom15.slice(-5)
   const tasksLine = bottom5.find((line) => GENERIC_BG_TASKS_WORKING_RE.test(line))
   if (tasksLine === undefined) return undefined
-  const agentDockLine = [...bottom5].reverse().find((line) => AGY_AGENT_DOCK_RE.test(line))
-  return sanitizeSignalSummary(agentDockLine ?? tasksLine) ?? ''
+  const fallbackAgentLine = [...bottom5].reverse().find((line) => AGY_AGENT_DOCK_RE.test(line))
+  return sanitizeSignalSummary(fallbackAgentLine ?? tasksLine) ?? ''
 }
 
 /**
@@ -585,9 +619,9 @@ export function classifyGenericAgentScreen(input: {
     .map((line) => stripAnsiAndControl(line, false))
     .filter((line) => line.trim().length > 0)
   const recent = nonEmpty.slice(-60)
+  const bottom15 = nonEmpty.slice(-15)
   const bottom8 = nonEmpty.slice(-8)
   const bottom6 = nonEmpty.slice(-6)
-  const bottom5 = nonEmpty.slice(-5)
   const paneTitle = input.paneTitle ?? ''
 
   const blockedTail = matchBlockedTailHeuristic(bottom8, input.extraBlockedPatterns)
@@ -621,7 +655,7 @@ export function classifyGenericAgentScreen(input: {
     }
   }
 
-  const bgSummary = findBackgroundTasksWorkingSummary(bottom5)
+  const bgSummary = findBackgroundTasksWorkingSummary(bottom15)
   if (bgSummary !== undefined) {
     return {
       kind: 'working',
@@ -673,10 +707,10 @@ export function classifyAgentScreen(
   // Full visible pane scan (`whole_recent`, up to 60 non-empty lines) matching herdr manifests.
   const recent = nonEmpty.slice(-60)
   const recentLower = recent.join('\n').toLowerCase()
+  const bottom15 = nonEmpty.slice(-15)
   const bottom12 = nonEmpty.slice(-12)
   const bottom8 = nonEmpty.slice(-8)
   const bottom6 = nonEmpty.slice(-6)
-  const bottom5 = nonEmpty.slice(-5)
   const bottom3 = nonEmpty.slice(-3)
   const paneTitle = input.paneTitle ?? ''
 
@@ -734,7 +768,7 @@ export function classifyAgentScreen(
       }
     }
 
-    const bgSummary = findBackgroundTasksWorkingSummary(bottom5)
+    const bgSummary = findBackgroundTasksWorkingSummary(bottom15)
     if (bgSummary !== undefined) {
       return {
         kind: 'working',

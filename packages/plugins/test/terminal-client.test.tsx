@@ -6059,6 +6059,7 @@ describe('builtin:terminal client frontend', () => {
       harness,
       {
         hosted: true,
+        multiDocHosted: true,
         sidebarSlot,
         closeMobileSidebar: () => {
           mobileCloseCalls += 1
@@ -6077,6 +6078,35 @@ describe('builtin:terminal client frontend', () => {
         assert.equal(btn.getAttribute('data-sidebar-nav-close'), 'true')
       }
 
+      // Entire terminal row (including padding / trailing slot outside .term-sidebar-row-main)
+      // switches terminal and opts into mobile drawer close, while .term-sidebar-row-actions opts out.
+      const sessionRows = [...sidebarSlot.querySelectorAll<HTMLElement>('.term-sidebar-row[role="listitem"]')]
+      assert.equal(sessionRows.length, 2)
+      for (const row of sessionRows) {
+        assert.equal(row.getAttribute('data-sidebar-nav-close'), 'true')
+        const actionsWrap = row.querySelector<HTMLElement>('.term-sidebar-row-actions')
+        assert.ok(actionsWrap !== null)
+        assert.equal(actionsWrap.getAttribute('data-sidebar-nav-close'), 'false')
+      }
+      const betaRow = sessionRows[1]!
+      const betaTrailing = betaRow.querySelector<HTMLElement>('.term-sidebar-row-trailing')
+      assert.ok(betaTrailing !== null)
+      assert.equal(betaTrailing.closest('[data-sidebar-nav-close]')?.getAttribute('data-sidebar-nav-close'), 'true')
+      const openCallsBefore = harness.openScreenCalls.length
+      await act(async () => {
+        betaTrailing.click()
+      })
+      assert.equal(harness.openScreenCalls.length, openCallsBefore + 1)
+      assert.ok(harness.openScreenCalls[harness.openScreenCalls.length - 1]!.includes('id=term-sb-2'))
+
+      const betaActions = betaRow.querySelector<HTMLElement>('.term-sidebar-row-actions')!
+      assert.equal(betaActions.closest('[data-sidebar-nav-close]')?.getAttribute('data-sidebar-nav-close'), 'false')
+      const openCallsAfterSelect = harness.openScreenCalls.length
+      await act(async () => {
+        betaActions.click()
+      })
+      assert.equal(harness.openScreenCalls.length, openCallsAfterSelect, 'clicking actions container must not select terminal')
+
       const groupToggle = sidebarSlot.querySelector<HTMLButtonElement>('.term-node-group-toggle')
       assert.ok(groupToggle !== null)
       assert.equal(groupToggle.getAttribute('data-sidebar-nav-close'), null)
@@ -6090,6 +6120,7 @@ describe('builtin:terminal client frontend', () => {
       const closeRowBtn = sidebarSlot.querySelector<HTMLButtonElement>('button[aria-label="Close Terminal"]')
       assert.ok(closeRowBtn !== null)
       assert.equal(closeRowBtn.getAttribute('data-sidebar-nav-close'), null)
+      assert.equal(closeRowBtn.closest('[data-sidebar-nav-close]')?.getAttribute('data-sidebar-nav-close'), 'false')
       await act(async () => {
         closeRowBtn.click()
       })

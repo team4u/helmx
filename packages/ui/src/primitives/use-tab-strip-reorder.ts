@@ -27,7 +27,7 @@ import {
 } from 'react'
 import type { TabStripItem } from './tab-strip-model.js'
 
-const DRAG_THRESHOLD_PX = 5
+const DRAG_THRESHOLD_PX = 8
 const VERTICAL_ABORT_PX = 24
 const AUTO_SCROLL_EDGE_PX = 36
 const AUTO_SCROLL_MAX_STEP_PX = 10
@@ -170,6 +170,7 @@ interface PendingDragSession {
   itemEl: HTMLDivElement
   listEl: HTMLDivElement
   active: boolean
+  hasCrossedSlot: boolean
   movable: TabReorderSnapshotItem[]
   dragPos: number
   fromIndex: number
@@ -179,6 +180,7 @@ interface PendingDragSession {
 export interface UseTabStripReorderOptions {
   items: ReadonlyArray<TabStripItem>
   visible: boolean
+  onActivate?: (key: string) => void
   onReorder?: (fromKey: string, toIndex: number) => void
   listRef: RefObject<HTMLDivElement | null>
   itemRefs: RefObject<Map<string, HTMLDivElement>>
@@ -226,6 +228,7 @@ function measureMovableSnapshot(
 export function useTabStripReorder({
   items,
   visible,
+  onActivate,
   onReorder,
   listRef,
   itemRefs,
@@ -234,6 +237,8 @@ export function useTabStripReorder({
 
   const itemsRef = useRef(items)
   itemsRef.current = items
+  const onActivateRef = useRef(onActivate)
+  onActivateRef.current = onActivate
   const onReorderRef = useRef(onReorder)
   onReorderRef.current = onReorder
 
@@ -296,6 +301,9 @@ export function useTabStripReorder({
     const rawDx = clientX - session.startClientX + (session.listEl.scrollLeft - session.startScrollLeft)
     const geometry = computeTabReorderGeometry(session.movable, session.dragPos, rawDx)
     session.targetIndex = geometry.targetIndex
+    if (geometry.targetIndex !== session.fromIndex) {
+      session.hasCrossedSlot = true
+    }
     setDragState({
       fromKey: session.key,
       fromIndex: session.fromIndex,
@@ -397,6 +405,7 @@ export function useTabStripReorder({
         itemEl,
         listEl,
         active: false,
+        hasCrossedSlot: false,
         movable: [],
         dragPos: -1,
         fromIndex: -1,
@@ -458,14 +467,24 @@ export function useTabStripReorder({
         const cur = sessionRef.current
         if (cur === null || upEvent.pointerId !== cur.pointerId) return
         const wasActive = cur.active
+        const hasCrossedSlot = cur.hasCrossedSlot
         const fromKey = cur.key
         const fromIndex = cur.fromIndex
         const targetIndex = cur.targetIndex
+        const startClientY = cur.startClientY
         abortSession()
         if (wasActive) {
           armSuppressClick()
           if (targetIndex !== fromIndex) {
             onReorderRef.current?.(fromKey, targetIndex)
+          } else if (
+            !hasCrossedSlot &&
+            Math.abs(upEvent.clientY - startClientY) <= VERTICAL_ABORT_PX
+          ) {
+            // Slight horizontal drift while clicking a tab never crossed a neighbor midpoint:
+            // activate explicitly because `setPointerCapture` on `itemEl` redirects the browser's
+            // synthetic `click` away from the inner `<button role="tab">`.
+            onActivateRef.current?.(fromKey)
           }
         }
       }

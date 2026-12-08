@@ -1187,6 +1187,78 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
       sm.onScreenCapture(swarmSettledScreen)
     }
     assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
+
+    // Mobile narrow-screen (50 cols): footer truncates `· N subagent(s)` down to `? for shortcuts`,
+    // yet live `● Agent(...)` dock rows strictly below the `>` composer box MUST still classify as working.
+    const mobileNarrowSwarmScreen = [
+      '  Run /swarm board (default shortcut alt+s) to',
+      '  open the live board.',
+      '──────────────────────────────────────────────────',
+      '>',
+      '──────────────────────────────────────────────────',
+      '  ● coordinator: @s… · alt+s board · alt+x dismiss',
+      '  ● Agent(worker: Swarm Worker (plugins-6d-rest...',
+      '  ● Agent(worker: Swarm Worker (plugins-6c-note...',
+      '  ↓ 2 more',
+      '──────────────────────────────────────────────────',
+      '? for shortcuts',
+    ]
+    const mobileWorking = classifyAgentScreen('agy', { screenLines: mobileNarrowSwarmScreen })
+    assert.equal(mobileWorking.kind, 'working')
+    assert.ok(
+      mobileWorking.summary?.includes('Agent(worker: Swarm Worker (plugins-6d-rest'),
+      `expected mobile Agent dock summary, got: ${mobileWorking.summary}`,
+    )
+
+    // Multi-line draft in composer + autocomplete menu below dock still detects live Agent dock row.
+    const mobileDraftAndPopupScreen = [
+      '──────────────────────────────────────────────────',
+      '> check status of',
+      '  remaining workers',
+      '──────────────────────────────────────────────────',
+      '  ● Swarm(SP-6)  coordinator: @s… · alt+s board',
+      '  ● Agent(worker: Swarm Worker (monitor))   · 4...',
+      '──────────────────────────────────────────────────',
+      '  /swarm  Open swarm board',
+      '  ↑/↓ Navigate · enter Select · tab Complete',
+      '? for shortcuts',
+    ]
+    assert.equal(
+      classifyAgentScreen('agy', { screenLines: mobileDraftAndPopupScreen }).kind,
+      'working',
+    )
+
+    // Mobile narrow-screen settled: only `● Swarm(...)` remains below composer -> idle_hint.
+    const mobileNarrowSettledScreen = [
+      '──────────────────────────────────────────────────',
+      '>',
+      '──────────────────────────────────────────────────',
+      '  ● Swarm(SP-5 U…)  sp5-verifier: @… · alt+s board',
+      '──────────────────────────────────────────────────',
+      '? for shortcuts',
+    ]
+    assert.equal(
+      classifyAgentScreen('agy', { screenLines: mobileNarrowSettledScreen }).kind,
+      'idle_hint',
+    )
+
+    // Chat history isolation: an idle conversation discussing `● Agent(` right above the composer
+    // box MUST NEVER false-positive as `working`.
+    const chatHistoryWithAgentSnippetScreen = [
+      '  Example live dock output:',
+      '    ● Agent(worker: Swarm Worker (plugins-6d-rest...',
+      '    ● Agent(worker: Swarm Worker (plugins-6c-note...',
+      '  The line above is only inside a markdown code block.',
+      '──────────────────────────────────────────────────',
+      '>',
+      '──────────────────────────────────────────────────',
+      '? for shortcuts',
+    ]
+    assert.equal(
+      classifyAgentScreen('agy', { screenLines: chatHistoryWithAgentSnippetScreen }).kind,
+      'idle_hint',
+    )
+
     sm.dispose()
   })
 

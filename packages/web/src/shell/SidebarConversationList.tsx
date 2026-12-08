@@ -712,24 +712,25 @@ export function SidebarConversationList({
     return map
   }, [renderedCards, expandedCardIds, activeConversationIds, search])
 
+  const openTarget = store.openTarget
   const openStandby = useCallback(
     (profileId: string, opts?: { flush?: boolean }) =>
       openStandbyWithFocus(
         { panel: 'primary', profileId },
-        () => openAgentStandby(store, profileId, onNavigate),
+        () => openAgentStandby({ openTarget }, profileId, onNavigate),
         opts,
       ),
-    [store, onNavigate],
+    [openTarget, onNavigate],
   )
   const openConversation = useCallback(
     (conversationId: number, opts?: { pinned?: boolean }) => {
-      store.openTarget(
+      openTarget(
         { kind: 'conversation', conversationId },
         opts?.pinned ? { tabMode: 'pinned' } : undefined,
       )
       onNavigate?.()
     },
-    [store, onNavigate],
+    [openTarget, onNavigate],
   )
   const openSplit = useCallback(
     (conversationId: number) => {
@@ -740,10 +741,10 @@ export function SidebarConversationList({
   )
   const openOverview = useCallback(
     (params?: Record<string, string>) => {
-      store.openTarget(params !== undefined ? { kind: 'overview', params } : { kind: 'overview' })
+      openTarget(params !== undefined ? { kind: 'overview', params } : { kind: 'overview' })
       onNavigate?.()
     },
-    [store, onNavigate],
+    [openTarget, onNavigate],
   )
 
   const dataReady = store.conversations.length > 0 || (assetsLoaded && sseConnected)
