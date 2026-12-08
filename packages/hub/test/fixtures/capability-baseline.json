@@ -2974,7 +2974,7 @@
   "pluginRoutes": [
     "builtin:notes:GET /api/plugins/builtin%3Anotes/routes/assets",
     "builtin:notes:POST /api/plugins/builtin%3Anotes/routes/assets",
-    "builtin:terminal:POST /api/plugins/builtin%3Aterminal/routes/terminals/:id/paste-image",
+    "builtin:terminal:POST /api/plugins/builtin%3Aterminal/routes/terminals/:id/attachments",
     "builtin:triggers:POST /api/plugins/builtin%3Atriggers/routes/webhook/:id [public]"
   ],
   "activeToolNames": [

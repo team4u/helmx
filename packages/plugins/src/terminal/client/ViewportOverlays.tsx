@@ -555,8 +555,8 @@ export function ViewportSearchPill({
 }
 
 export interface ViewportNoticePillsProps {
-  uploadingImageCount: number
-  imageDragOver: boolean
+  uploadingAttachmentCount: number
+  fileDragOver: boolean
   selectMode: boolean
   touchSelecting: boolean
   copiedNotice: boolean
@@ -568,8 +568,8 @@ export interface ViewportNoticePillsProps {
 }
 
 export function ViewportNoticePills({
-  uploadingImageCount,
-  imageDragOver,
+  uploadingAttachmentCount,
+  fileDragOver,
   selectMode,
   touchSelecting,
   copiedNotice,
@@ -585,10 +585,10 @@ export function ViewportNoticePills({
 
   return (
     <>
-      {uploadingImageCount > 0 ? (
-        <div className={rightPillClass} role="status" data-testid="terminal-image-uploading-indicator">
+      {uploadingAttachmentCount > 0 ? (
+        <div className={rightPillClass} role="status" data-testid="terminal-attachment-uploading-indicator">
           <HelmxIcon name="loader" size={12} className="term-shortcut-running-spin" />
-          <span>{t(TERMINAL_COPY.imageUploading)}</span>
+          <span>{t(TERMINAL_COPY.attachmentUploading)}</span>
         </div>
       ) : touchSelecting ? (
         <div className={rightPillClass} role="status" data-testid="terminal-touch-selecting-indicator">
@@ -602,11 +602,11 @@ export function ViewportNoticePills({
         </div>
       ) : null}
 
-      {imageDragOver && !selectMode ? (
-        <div className="term-image-drop-overlay" data-testid="terminal-image-drop-overlay">
+      {fileDragOver && !selectMode ? (
+        <div className="term-image-drop-overlay" data-testid="terminal-file-drop-overlay">
           <div className="term-floating-pill term-image-drop-pill">
             <HelmxIcon name="upload" size={14} />
-            <span>{t(TERMINAL_COPY.imageDropHint)}</span>
+            <span>{t(TERMINAL_COPY.attachmentDropHint)}</span>
           </div>
         </div>
       ) : null}

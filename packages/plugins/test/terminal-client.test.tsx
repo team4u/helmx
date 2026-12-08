@@ -76,11 +76,12 @@ const {
   copyTextPreservingFocus,
   createTerminalKeyEventHandler,
   decodeOsc52Payload,
-  extractDroppedImageFiles,
-  extractPastedImagesFromClipboardData,
+  extractDroppedFiles,
+  extractPastedFilesFromClipboardData,
   extractTerminalUrls,
-  formatPastedImagePath,
-  formatPastedImagePathsForTerminal,
+  formatAttachedPath,
+  formatAttachedPathsForTerminal,
+  uploadTerminalAttachment,
 } = await import('../src/terminal/client/clipboard-links.ts')
 const {
   CONSECUTIVE_FLICK_CARRY_FACTOR,
@@ -6527,10 +6528,11 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('image paste helpers disambiguate rich-text copies, reject SVG, and quote paths only when needed', () => {
+  test('attachment paste/drop helpers support arbitrary files, guard rich-text copies, skip directories, and format paths', async () => {
     const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'screenshot.png', {
       type: 'image/png',
     })
+    const pdfFile = new File(['%PDF-1.7'], '需求.pdf', { type: 'application/pdf' })
     const svgFile = new File(['<svg/>'], 'icon.svg', { type: 'image/svg+xml' })
     const makeClipboardData = (files: File[], plainText: string): DataTransfer =>
       ({
@@ -6539,44 +6541,96 @@ describe('builtin:terminal client frontend', () => {
         getData: (mime: string) => (mime === 'text/plain' ? plainText : ''),
       }) as unknown as DataTransfer
 
-    // 1. Pure screenshot (empty text/plain) -> extracted
-    assert.equal(extractPastedImagesFromClipboardData(makeClipboardData([pngFile], '')).length, 1)
+    // 1. Pure screenshot or arbitrary file paste (empty text/plain) -> extracted
+    assert.equal(extractPastedFilesFromClipboardData(makeClipboardData([pngFile], '')).length, 1)
+    assert.equal(extractPastedFilesFromClipboardData(makeClipboardData([pdfFile, svgFile], '')).length, 2)
 
-    // 2. Finder/Explorer file copy (text/plain equals filename) -> extracted
-    assert.equal(extractPastedImagesFromClipboardData(makeClipboardData([pngFile], 'screenshot.png')).length, 1)
+    // 2. Finder/Explorer file copy (including percent-encoded file:// URI for Chinese filename) -> extracted
+    assert.equal(extractPastedFilesFromClipboardData(makeClipboardData([pngFile], 'screenshot.png')).length, 1)
+    assert.equal(
+      extractPastedFilesFromClipboardData(
+        makeClipboardData([pdfFile], `file:///Users/alice/${encodeURIComponent('需求.pdf')}`),
+      ).length,
+      1,
+    )
 
     // 3. Rich-text / Excel table copy (substantive text/plain + companion image/png) -> text wins!
     assert.equal(
-      extractPastedImagesFromClipboardData(makeClipboardData([pngFile], 'col1\tcol2\n1\t2')).length,
+      extractPastedFilesFromClipboardData(makeClipboardData([pngFile], 'col1\tcol2\n1\t2')).length,
       0,
     )
 
-    // 4. SVG markup rejected on both paste and drop
-    assert.equal(extractPastedImagesFromClipboardData(makeClipboardData([svgFile], '')).length, 0)
-    assert.equal(extractDroppedImageFiles(makeClipboardData([svgFile, pngFile], '')).length, 1)
+    // 4. Dropped files include arbitrary formats and synchronously separate directories via webkitGetAsEntry
+    const dropWithDir = {
+      items: [
+        { kind: 'file', type: '', webkitGetAsEntry: () => ({ isDirectory: true, name: 'src-folder' }), getAsFile: () => new File([], 'src-folder') },
+        { kind: 'file', type: 'application/pdf', webkitGetAsEntry: () => ({ isDirectory: false, name: '需求.pdf' }), getAsFile: () => pdfFile },
+        { kind: 'file', type: 'image/svg+xml', getAsFile: () => svgFile },
+      ],
+      files: [pdfFile, svgFile],
+    } as unknown as DataTransfer
+    const dropped = extractDroppedFiles(dropWithDir)
+    assert.equal(dropped.files.length, 2)
+    assert.deepEqual(dropped.skippedDirectories, ['src-folder'])
 
-    // 5. Path quoting & multi-image spacing
+    // 5. Path quoting & multi-file spacing (Unicode filenames stay unquoted; spaces/quotes are shell-quoted)
     assert.equal(
-      formatPastedImagePath('/root/.helmx/plugins/builtin%3Aterminal/paste-images/t1/paste-1.png'),
-      '/root/.helmx/plugins/builtin%3Aterminal/paste-images/t1/paste-1.png',
+      formatAttachedPath('/root/.helmx/plugins/builtin%3Aterminal/attachments/t1/20261208-120000-cafebabe-需求_文档.pdf'),
+      '/root/.helmx/plugins/builtin%3Aterminal/attachments/t1/20261208-120000-cafebabe-需求_文档.pdf',
     )
     assert.equal(
-      formatPastedImagePath("/Users/alice/My Project/it's.png"),
-      "'/Users/alice/My Project/it'\\''s.png'",
+      formatAttachedPath("/Users/alice/My Project/it's.pdf"),
+      "'/Users/alice/My Project/it'\\''s.pdf'",
     )
     assert.equal(
-      formatPastedImagePath('C:\\Users\\Alice Smith\\paste.png'),
-      '"C:\\Users\\Alice Smith\\paste.png"',
+      formatAttachedPath('C:\\Users\\Alice Smith\\report.pdf'),
+      '"C:\\Users\\Alice Smith\\report.pdf"',
     )
     assert.equal(
-      formatPastedImagePathsForTerminal(['/a/one.png', '/b/two img.png']),
-      "/a/one.png '/b/two img.png' ",
+      formatAttachedPathsForTerminal(['/a/one.pdf', '/b/two doc.csv']),
+      "/a/one.pdf '/b/two doc.csv' ",
+    )
+
+    // 6. uploadTerminalAttachment sends `?name=` to `/terminals/:id/attachments` and maps 413 cleanly
+    let capturedUrl = ''
+    const uploaded = await uploadTerminalAttachment(
+      async (routePath) => {
+        capturedUrl = routePath
+        return new Response(
+          JSON.stringify({
+            path: '/cache/20261208-120000-cafebabe-需求.pdf',
+            filename: '20261208-120000-cafebabe-需求.pdf',
+            mime: 'application/pdf',
+            size: pdfFile.size,
+            restricted: false,
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        )
+      },
+      'term_1',
+      pdfFile,
+    )
+    assert.equal(capturedUrl, `/terminals/term_1/attachments?name=${encodeURIComponent('需求.pdf')}`)
+    assert.equal(uploaded.path, '/cache/20261208-120000-cafebabe-需求.pdf')
+
+    await assert.rejects(
+      () =>
+        uploadTerminalAttachment(
+          async () =>
+            new Response(
+              JSON.stringify({ error: { code: 'terminal_attachment_too_large', message: 'too large' } }),
+              { status: 413, headers: { 'content-type': 'application/json' } },
+            ),
+          'term_1',
+          pdfFile,
+        ),
+      (err: unknown) => err instanceof Error && err.message === 'attachment_too_large',
     )
   })
 
-  test('createTerminalKeyEventHandler routes agent Ctrl+V without breaking shell Ctrl+V and upgrades Shift+V for images', async () => {
+  test('createTerminalKeyEventHandler routes agent Ctrl+V without breaking shell Ctrl+V and upgrades Shift+V for files', async () => {
     const fakeTerm = { hasSelection: () => false, getSelection: () => '', clearSelection: () => {} } as never
-    const pastedImages: File[][] = []
+    const pastedFiles: File[][] = []
     const pastedTexts: string[] = []
     let insecureHints = 0
     const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'clip.png', { type: 'image/png' })
@@ -6586,7 +6640,7 @@ describe('builtin:terminal client frontend', () => {
       getTerminal: () => fakeTerm,
       isMac: false,
       isAgentTerminal: () => false,
-      onPasteImages: (files) => pastedImages.push(files),
+      onPasteFiles: (files) => pastedFiles.push(files),
     })
     const shellEv = new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, cancelable: true })
     assert.equal(shellHandler(shellEv), true, 'shell Ctrl+V must pass straight through to PTY')
@@ -6597,34 +6651,34 @@ describe('builtin:terminal client frontend', () => {
       getTerminal: () => fakeTerm,
       isMac: false,
       isAgentTerminal: () => true,
-      onPasteImages: (files) => pastedImages.push(files),
+      onPasteFiles: (files) => pastedFiles.push(files),
     })
     const linuxEv = new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, cancelable: true })
     assert.equal(linuxAgentHandler(linuxEv), false, 'agent Linux/Win Ctrl+V must stop xterm \\x16')
     assert.equal(linuxEv.defaultPrevented, false, 'must NOT preventDefault so browser emits native paste')
 
-    // 3. Agent terminal on macOS: Ctrl+V prevents default and reads clipboard image via Clipboard API
+    // 3. Agent terminal on macOS: Ctrl+V prevents default and reads clipboard content via Clipboard API
     const macAgentHandler = createTerminalKeyEventHandler({
       getTerminal: () => fakeTerm,
       isMac: true,
       isAgentTerminal: () => true,
-      onPasteImages: (files) => pastedImages.push(files),
+      onPasteFiles: (files) => pastedFiles.push(files),
       onPaste: (text) => pastedTexts.push(text),
-      readClipboardContentImpl: async () => ({ kind: 'images', files: [pngFile] }),
+      readClipboardContentImpl: async () => ({ kind: 'files', files: [pngFile] }),
     })
     const macEv = new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, cancelable: true })
     assert.equal(macAgentHandler(macEv), false)
     assert.equal(macEv.defaultPrevented, true)
     await new Promise((r) => setTimeout(r, 10))
-    assert.equal(pastedImages.length, 1)
-    assert.equal(pastedImages[0]?.[0]?.name, 'clip.png')
+    assert.equal(pastedFiles.length, 1)
+    assert.equal(pastedFiles[0]?.[0]?.name, 'clip.png')
 
     // 4. macOS Ctrl+V on insecure HTTP LAN surfaces dedicated Cmd+V / drag-drop hint
     const macInsecureHandler = createTerminalKeyEventHandler({
       getTerminal: () => fakeTerm,
       isMac: true,
       isAgentTerminal: () => true,
-      onPasteImages: (files) => pastedImages.push(files),
+      onPasteFiles: (files) => pastedFiles.push(files),
       onAgentCtrlVInsecureHint: () => {
         insecureHints += 1
       },
@@ -6634,11 +6688,11 @@ describe('builtin:terminal client frontend', () => {
     await new Promise((r) => setTimeout(r, 10))
     assert.equal(insecureHints, 1)
 
-    // 5. Ctrl/Cmd+Shift+V reads images when clipboard holds an image, and text otherwise
+    // 5. Ctrl/Cmd+Shift+V reads files when clipboard holds a file/image, and text otherwise
     const shiftVTextHandler = createTerminalKeyEventHandler({
       getTerminal: () => fakeTerm,
       isMac: false,
-      onPasteImages: (files) => pastedImages.push(files),
+      onPasteFiles: (files) => pastedFiles.push(files),
       onPaste: (text) => pastedTexts.push(text),
       readClipboardContentImpl: async () => ({ kind: 'text', text: 'hello' }),
     })
@@ -6647,14 +6701,14 @@ describe('builtin:terminal client frontend', () => {
     assert.deepEqual(pastedTexts, ['hello'])
   })
 
-  test('XtermManager capture-phase paste intercepts images before xterm bubble stopPropagation and SendBox inserts uploaded paths at caret', async () => {
+  test('XtermManager capture-phase paste intercepts arbitrary files before xterm bubble stopPropagation and SendBox inserts uploaded paths safely', async () => {
     const fake = createFakeXtermCtors()
-    const capturedImages: File[][] = []
+    const capturedFiles: File[][] = []
     const mgr = new XtermManager({
       leaseId: 'paste-capture-test',
       theme: 'dark',
       ctors: fake.ctors,
-      onPasteImages: (files) => capturedImages.push(files),
+      onPasteFiles: (files) => capturedFiles.push(files),
     })
 
     const host = document.createElement('div')
@@ -6671,35 +6725,38 @@ describe('builtin:terminal client frontend', () => {
         ev.stopPropagation()
       })
 
-      const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'cap.png', { type: 'image/png' })
+      const pdfFile = new File(['%PDF-1.7'], 'spec.pdf', { type: 'application/pdf' })
       const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as Event & {
         clipboardData?: DataTransfer
       }
       pasteEvent.clipboardData = {
-        items: [{ kind: 'file', type: 'image/png', getAsFile: () => pngFile }],
-        files: [pngFile],
+        items: [{ kind: 'file', type: 'application/pdf', getAsFile: () => pdfFile }],
+        files: [pdfFile],
         getData: () => '',
       } as unknown as DataTransfer
 
       textarea.dispatchEvent(pasteEvent)
-      assert.equal(capturedImages.length, 1, 'capture-phase handler receives image paste first')
-      assert.equal(bubbleReachedTextarea, false, 'image paste stops before xterm bubble handler')
+      assert.equal(capturedFiles.length, 1, 'capture-phase handler receives file paste first')
+      assert.equal(bubbleReachedTextarea, false, 'file paste stops before xterm bubble handler')
     } finally {
       mgr.dispose()
       host.remove()
     }
 
-    // Verify SendBox inserts uploaded image path into textarea at caret without sending to PTY prematurely
+    // Verify SendBox accepts arbitrary files (no accept attribute), blocks dispatch mid-upload, and inserts at live caret
     const sent: string[] = []
     const uploadedBatches: File[][] = []
+    let releaseUpload: ((paths: readonly string[]) => void) | null = null
     const mounted = await mountInHost(
       React.createElement(SendBox, {
         mode: 'desktop',
-        terminalId: 'term_sb_img',
+        terminalId: 'term_sb_file',
         onSendSequence: (seq) => sent.push(seq),
-        onUploadImages: async (files) => {
+        onUploadAttachments: async (files) => {
           uploadedBatches.push([...files])
-          return ['/home/u/.helmx/paste-images/term_sb_img/paste-1.png']
+          return new Promise<readonly string[]>((resolve) => {
+            releaseUpload = resolve
+          })
         },
       }),
       createHarness({ locale: 'en' }),
@@ -6709,10 +6766,16 @@ describe('builtin:terminal client frontend', () => {
         '[data-testid="terminal-sendbox-input"]',
       )
       assert.ok(textarea !== null, 'SendBox textarea renders')
+      const fileInput = mounted.container.querySelector<HTMLInputElement>(
+        '[data-testid="terminal-sendbox-file-input"]',
+      )
+      assert.ok(fileInput !== null, 'SendBox hidden file input renders')
+      assert.equal(fileInput.getAttribute('accept'), null, 'SendBox file input must allow arbitrary files')
+
       const addMenuBtn = mounted.container.querySelector<HTMLButtonElement>(
         '[data-testid="terminal-sendbox-add-menu"]',
       )
-      assert.ok(addMenuBtn !== null, 'SendBox renders unified [+] add menu when both terminalId and onUploadImages are wired')
+      assert.ok(addMenuBtn !== null, 'SendBox renders unified [+] add menu when both terminalId and onUploadAttachments are wired')
 
       await act(async () => {
         const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
@@ -6721,25 +6784,40 @@ describe('builtin:terminal client frontend', () => {
         textarea.setSelectionRange(10, 10)
       })
 
-      const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'sb.png', { type: 'image/png' })
+      const csvFile = new File(['a,b\n1,2'], 'metrics.csv', { type: 'text/csv' })
       await act(async () => {
         const ev = new Event('paste', { bubbles: true, cancelable: true }) as Event & {
           clipboardData?: DataTransfer
         }
         ev.clipboardData = {
-          items: [{ kind: 'file', type: 'image/png', getAsFile: () => pngFile }],
-          files: [pngFile],
+          items: [{ kind: 'file', type: 'text/csv', getAsFile: () => csvFile }],
+          files: [csvFile],
           getData: () => '',
         } as unknown as DataTransfer
         textarea.dispatchEvent(ev)
-        await new Promise((r) => setTimeout(r, 10))
       })
 
       assert.equal(uploadedBatches.length, 1)
-      assert.equal(sent.length, 0, 'SendBox image paste must NOT dispatch directly to PTY before user submits')
+      const sendBtn = mounted.container.querySelector<HTMLButtonElement>('[data-testid="terminal-sendbox-send"]')
+      assert.equal(sendBtn?.disabled, true, 'Send button must stay disabled while attachment upload is in flight')
+
+      // User continues typing while attachment uploads -> insertion uses live caret instead of splitting stale offset
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+        setter?.call(textarea, 'check this file:')
+        textarea.dispatchEvent(new Event('input', { bubbles: true }))
+        textarea.setSelectionRange(16, 16)
+      })
+
+      await act(async () => {
+        releaseUpload?.(['/home/u/.helmx/attachments/term_sb_file/20261208-120000-cafebabe-metrics.csv'])
+        await new Promise((r) => setTimeout(r, 10))
+      })
+
+      assert.equal(sent.length, 0, 'SendBox file paste must NOT dispatch directly to PTY before user submits')
       assert.equal(
         textarea.value,
-        'check this /home/u/.helmx/paste-images/term_sb_img/paste-1.png ',
+        'check this file: /home/u/.helmx/attachments/term_sb_file/20261208-120000-cafebabe-metrics.csv ',
       )
     } finally {
       await mounted.unmount()

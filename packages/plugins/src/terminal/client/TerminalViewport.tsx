@@ -72,11 +72,11 @@ import {
 } from './mobile-helpers.ts'
 import {
   copyTextPreservingFocus,
-  dataTransferHasImageDrag,
-  extractDroppedImageFiles,
-  formatPastedImagePathsForTerminal,
+  dataTransferHasFileDrag,
+  extractDroppedFiles,
+  formatAttachedPathsForTerminal,
   isLocalhostHostname,
-  uploadTerminalPasteImage,
+  uploadTerminalAttachment,
   type ExtractedTerminalUrl,
 } from './clipboard-links.ts'
 import {
@@ -269,9 +269,10 @@ export function TerminalViewport({
   const [pageVisible, setPageVisible] = useState<boolean>(() =>
     typeof document === 'undefined' ? true : document.visibilityState === 'visible',
   )
-  const [uploadingImageCount, setUploadingImageCount] = useState(0)
-  const [imageDragOver, setImageDragOver] = useState(false)
-  const imageDragDepthRef = useRef(0)
+  const [uploadingAttachmentCount, setUploadingAttachmentCount] = useState(0)
+  const [fileDragOver, setFileDragOver] = useState(false)
+  const fileDragDepthRef = useRef(0)
+  const uploadAbortControllersRef = useRef<Set<AbortController>>(new Set())
 
   const mobilePanBus = useMemo(() => createMobileStagePanBus(), [])
   const stageRef = useRef<HTMLDivElement | null>(null)
@@ -374,38 +375,70 @@ export function TerminalViewport({
 
   useEffect(() => () => {
     if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current)
+    for (const controller of uploadAbortControllersRef.current) {
+      controller.abort()
+    }
+    uploadAbortControllersRef.current.clear()
   }, [])
 
-  const uploadTerminalImages = useCallback(
+  const uploadTerminalAttachments = useCallback(
     async (files: readonly File[]): Promise<string[]> => {
       const targetTerminalId = latestRef.current.terminalId
       if (files.length === 0 || targetTerminalId === '') return []
-      setUploadingImageCount((prev) => prev + files.length)
+      const controller = new AbortController()
+      uploadAbortControllersRef.current.add(controller)
+      let remaining = files.length
+      setUploadingAttachmentCount((prev) => prev + files.length)
       const uploadedPaths: string[] = []
-      for (const file of files) {
-        try {
-          const uploaded = await uploadTerminalPasteImage((p, init) => ctx.fetchRoute(p, init), targetTerminalId, file)
-          if (latestRef.current.terminalId === targetTerminalId) uploadedPaths.push(uploaded.path)
-        } catch (err) {
-          const rawMsg = err instanceof Error ? err.message : formatErrorMessage(err)
-          const detail = rawMsg === 'image_too_large' ? latestRef.current.t(TERMINAL_COPY.imageUploadTooLarge) : rawMsg
-          ctx.notify(`${latestRef.current.t(TERMINAL_COPY.imageUploadFailed)}: ${detail}`, 'error')
-        } finally {
-          setUploadingImageCount((prev) => Math.max(0, prev - 1))
+      try {
+        for (const file of files) {
+          if (controller.signal.aborted || latestRef.current.terminalId !== targetTerminalId) {
+            break
+          }
+          try {
+            const uploaded = await uploadTerminalAttachment(
+              (p, init) => ctx.fetchRoute(p, init),
+              targetTerminalId,
+              file,
+              controller.signal,
+            )
+            if (!controller.signal.aborted && latestRef.current.terminalId === targetTerminalId) {
+              uploadedPaths.push(uploaded.path)
+            }
+          } catch (err) {
+            if (controller.signal.aborted) break
+            const rawMsg = err instanceof Error ? err.message : formatErrorMessage(err)
+            const detail =
+              rawMsg === 'attachment_too_large'
+                ? latestRef.current.t(TERMINAL_COPY.attachmentUploadTooLarge)
+                : rawMsg
+            ctx.notify(`${latestRef.current.t(TERMINAL_COPY.attachmentUploadFailed)}: ${detail}`, 'error')
+          } finally {
+            remaining -= 1
+            setUploadingAttachmentCount((prev) => Math.max(0, prev - 1))
+          }
         }
+      } finally {
+        if (remaining > 0) {
+          setUploadingAttachmentCount((prev) => Math.max(0, prev - remaining))
+        }
+        uploadAbortControllersRef.current.delete(controller)
+      }
+      if (controller.signal.aborted || latestRef.current.terminalId !== targetTerminalId) {
+        return []
       }
       return uploadedPaths
     },
     [ctx],
   )
 
-  const handlePasteImagesToTerminal = useCallback(
+  const handlePasteFilesToTerminal = useCallback(
     async (files: readonly File[]): Promise<void> => {
       if (wsClientRef.current?.isInputLocked) return
       const targetTerminalId = latestRef.current.terminalId
-      const paths = await uploadTerminalImages(files)
+      const paths = await uploadTerminalAttachments(files)
       if (paths.length === 0 || latestRef.current.terminalId !== targetTerminalId) return
-      const formatted = formatPastedImagePathsForTerminal(paths)
+      const formatted = formatAttachedPathsForTerminal(paths)
       if (formatted.length === 0) return
       await dispatchSendBoxText({
         term: managerRef.current?.getTerminal() ?? null,
@@ -414,43 +447,48 @@ export function TerminalViewport({
         sendSequence: (seq) => wsClientRef.current?.sendData(seq),
       })
     },
-    [uploadTerminalImages],
+    [uploadTerminalAttachments],
   )
 
   const handleCanvasDragEnter = useCallback((e: ReactDragEvent<HTMLDivElement>): void => {
-    if (wsClientRef.current?.isInputLocked || !dataTransferHasImageDrag(e.dataTransfer)) return
+    if (wsClientRef.current?.isInputLocked || !dataTransferHasFileDrag(e.dataTransfer)) return
     e.preventDefault()
-    imageDragDepthRef.current += 1
-    setImageDragOver(true)
+    fileDragDepthRef.current += 1
+    setFileDragOver(true)
   }, [])
 
   const handleCanvasDragOver = useCallback(
     (e: ReactDragEvent<HTMLDivElement>): void => {
-      if (wsClientRef.current?.isInputLocked || !dataTransferHasImageDrag(e.dataTransfer)) return
+      if (wsClientRef.current?.isInputLocked || !dataTransferHasFileDrag(e.dataTransfer)) return
       e.preventDefault()
       e.dataTransfer.dropEffect = 'copy'
-      if (!imageDragOver) setImageDragOver(true)
+      if (!fileDragOver) setFileDragOver(true)
     },
-    [imageDragOver],
+    [fileDragOver],
   )
 
   const handleCanvasDragLeave = useCallback((): void => {
-    imageDragDepthRef.current = Math.max(0, imageDragDepthRef.current - 1)
-    if (imageDragDepthRef.current === 0) setImageDragOver(false)
+    fileDragDepthRef.current = Math.max(0, fileDragDepthRef.current - 1)
+    if (fileDragDepthRef.current === 0) setFileDragOver(false)
   }, [])
 
   const handleCanvasDrop = useCallback(
     (e: ReactDragEvent<HTMLDivElement>): void => {
-      imageDragDepthRef.current = 0
-      setImageDragOver(false)
+      fileDragDepthRef.current = 0
+      setFileDragOver(false)
       if (wsClientRef.current?.isInputLocked) return
-      const images = extractDroppedImageFiles(e.dataTransfer)
-      if (images.length === 0) return
+      const { files, skippedDirectories } = extractDroppedFiles(e.dataTransfer)
+      if (files.length === 0 && skippedDirectories.length === 0) return
       e.preventDefault()
       e.stopPropagation()
-      void handlePasteImagesToTerminal(images)
+      if (skippedDirectories.length > 0) {
+        ctx.notify(latestRef.current.t(TERMINAL_COPY.attachmentDirectoryUnsupported), 'warning')
+      }
+      if (files.length > 0) {
+        void handlePasteFilesToTerminal(files)
+      }
     },
-    [handlePasteImagesToTerminal],
+    [ctx, handlePasteFilesToTerminal],
   )
 
   useEffect(() => {
@@ -540,7 +578,7 @@ export function TerminalViewport({
     handleResetFontSize,
     handleToggleSendBox,
     handleClearTerminal,
-    handlePasteImagesToTerminal,
+    handlePasteFilesToTerminal,
     revealTransientStatusNow,
   })
   actionsRef.current = {
@@ -548,7 +586,7 @@ export function TerminalViewport({
     handleResetFontSize,
     handleToggleSendBox,
     handleClearTerminal,
-    handlePasteImagesToTerminal,
+    handlePasteFilesToTerminal,
     revealTransientStatusNow,
   }
 
@@ -727,7 +765,7 @@ export function TerminalViewport({
         if (focused && latestRef.current.isViewportVisible) wsClient.sendFocus(true)
       },
       onClipboardCopy: () => flashCopiedNotice(),
-      onPasteImages: (files) => void actionsRef.current.handlePasteImagesToTerminal(files),
+      onPasteFiles: (files) => void actionsRef.current.handlePasteFilesToTerminal(files),
       isAgentTerminal: () => latestRef.current.terminalPresetId !== 'shell',
       onAgentCtrlVInsecureHint: () => ctx.notify(latestRef.current.t(TERMINAL_COPY.pasteAgentCtrlVInsecureHint), 'warning'),
       onPasteError: (reason) => {
@@ -1304,7 +1342,7 @@ export function TerminalViewport({
 
       <div
         ref={canvasHostRef}
-        className={`term-canvas-host${imageDragOver ? ' term-canvas-host--drag-over' : ''}`}
+        className={`term-canvas-host${fileDragOver ? ' term-canvas-host--drag-over' : ''}`}
         data-activity-scroll="manual"
         onDragEnter={handleCanvasDragEnter}
         onDragOver={handleCanvasDragOver}
@@ -1350,8 +1388,8 @@ export function TerminalViewport({
         ) : null}
 
         <ViewportNoticePills
-          uploadingImageCount={uploadingImageCount}
-          imageDragOver={imageDragOver}
+          uploadingAttachmentCount={uploadingAttachmentCount}
+          fileDragOver={fileDragOver}
           selectMode={selectMode}
           touchSelecting={touchSelecting}
           copiedNotice={copiedNotice}
@@ -1393,7 +1431,7 @@ export function TerminalViewport({
             }}
             autoFocus
             pendingInsert={pendingSendBoxInsert}
-            onUploadImages={uploadTerminalImages}
+            onUploadAttachments={uploadTerminalAttachments}
           />
         ) : null}
 
@@ -1426,7 +1464,7 @@ export function TerminalViewport({
         onOpenSelectMode={handleOpenSelectMode}
         onOpenToolbarManager={onOpenToolbarManager}
         onOpenKeybindingManager={onOpenShortcutsManager}
-        onUploadImages={uploadTerminalImages}
+        onUploadAttachments={uploadTerminalAttachments}
       />
 
       <UrlExtractorDrawer
