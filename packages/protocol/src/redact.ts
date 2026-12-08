@@ -15,7 +15,24 @@ export function safeResultText(value: unknown, redact: (text: string) => string 
   return JSON.stringify(redactJsonValue(value, redact))
 }
 
-export function redactJsonValue(value: unknown, redact: (text: string) => string): unknown {
+export interface RedactJsonOptions {
+  /**
+   * Optional mode for omitting own object properties whose value is `undefined` during the same
+   * traversal (avoiding a separate pre-pass deep clone):
+   * - `'object-proto-only'`: omit `undefined` properties on `Object.prototype` objects only (matching
+   *   `pruneUndefined` semantics so `null`-prototype objects with `undefined` still fail explicitly);
+   * - `'plain'`: omit `undefined` properties on both `Object.prototype` and `null`-prototype objects.
+   * Arrays never strip `undefined` elements (they continue to reject with `invalid_json_value`).
+   */
+  readonly stripUndefined?: 'object-proto-only' | 'plain'
+}
+
+export function redactJsonValue(
+  value: unknown,
+  redact: (text: string) => string,
+  options?: RedactJsonOptions,
+): unknown {
+  const stripMode = options?.stripUndefined
   const visiting = new WeakSet<object>()
   function visit(current: unknown): unknown {
     if (current === null || typeof current === 'boolean') return current
@@ -27,10 +44,11 @@ export function redactJsonValue(value: unknown, redact: (text: string) => string
     visiting.add(current)
     try {
       if (Array.isArray(current)) {
-        const result: unknown[] = []
-        for (let i = 0; i < current.length; i++) {
+        const len = current.length
+        const result = new Array<unknown>(len)
+        for (let i = 0; i < len; i++) {
           if (!Object.hasOwn(current, i)) throw new HelmxError('invalid_json_value', 'Output must not contain sparse arrays', 500)
-          result.push(visit(current[i]))
+          result[i] = visit(current[i])
         }
         return result
       }
@@ -38,11 +56,31 @@ export function redactJsonValue(value: unknown, redact: (text: string) => string
       if (prototype !== Object.prototype && prototype !== null) {
         throw new HelmxError('invalid_json_value', 'Output must not contain non-JSON objects', 500)
       }
-      const entries = Object.entries(current).map(([key, item]) => [redact(key), visit(item)] as const)
-      if (new Set(entries.map(([key]) => key)).size !== entries.length) {
-        throw new HelmxError('redacted_key_conflict', 'Redacted output fields collide', 500)
+      const stripUndefinedHere =
+        stripMode === 'plain' || (stripMode === 'object-proto-only' && prototype === Object.prototype)
+      const record = current as Record<string, unknown>
+      const out: Record<string, unknown> = {}
+      for (const key in record) {
+        if (!Object.hasOwn(record, key)) continue
+        const item = record[key]
+        if (stripUndefinedHere && item === undefined) continue
+        const redactedKey = redact(key)
+        if (Object.hasOwn(out, redactedKey)) {
+          throw new HelmxError('redacted_key_conflict', 'Redacted output fields collide', 500)
+        }
+        const redactedItem = visit(item)
+        if (redactedKey === '__proto__') {
+          Object.defineProperty(out, '__proto__', {
+            value: redactedItem,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          })
+        } else {
+          out[redactedKey] = redactedItem
+        }
       }
-      return Object.fromEntries(entries)
+      return out
     } finally {
       visiting.delete(current)
     }

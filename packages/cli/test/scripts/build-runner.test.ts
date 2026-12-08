@@ -20,7 +20,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -56,6 +56,20 @@ import {
   pruneTsxCacheIfBloated,
   pruneV8CompileCacheIfBloated,
 } from '../../../../scripts/lib/tsx-cache-hygiene.mjs'
+import {
+  readCasJson,
+  resolveGitCommonDir,
+  resolveSharedCasRoot,
+  restoreDirectoryFromCas,
+  restoreFileFromCas,
+  saveDirectoryToCas,
+  saveFileToCas,
+  writeCasJson,
+} from '../../../../scripts/lib/shared-cas.mjs'
+import {
+  acquireWorktreeRunnerBudget,
+  scaleBudgetForActivePeers,
+} from '../../../../scripts/lib/worktree-concurrency.mjs'
 
 function touch(root: string, rel: string, content = ''): string {
   const abs = path.join(root, rel)
@@ -251,8 +265,8 @@ test('ok', { timeout: 60_000 }, () => {
   }
 })
 
-test('test concurrency: defaults to twelve workers, honors explicit overrides, and rejects invalid values', { timeout: 60_000 }, () => {
-  assert.equal(resolveTestConcurrency(undefined, 16), 12)
+test('test concurrency: defaults to eight workers, honors explicit overrides, and rejects invalid values', { timeout: 60_000 }, () => {
+  assert.equal(resolveTestConcurrency(undefined, 16), 8)
   assert.equal(resolveTestConcurrency(undefined, 2), 2)
   assert.equal(resolveTestConcurrency('7', 16), 7)
   assert.equal(explicitTestConcurrency([]), undefined)
@@ -262,6 +276,152 @@ test('test concurrency: defaults to twelve workers, honors explicit overrides, a
   assert.deepEqual(withDefaultTestConcurrency(['--test-concurrency=6', 'foo.test.ts'], 4), ['--test-concurrency=6', 'foo.test.ts'])
   assert.throws(() => resolveTestConcurrency('0', 16), /positive integer/)
   assert.throws(() => explicitTestConcurrency(['--test-concurrency=bad']), /positive integer/)
+})
+
+test('shared-cas: resolves git common dir across linked worktrees, isolates restored copies, detects corruption, and enforces LRU cap', { timeout: 60_000 }, () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'helmx-shared-cas-'))
+  try {
+    // Non-git dir returns null
+    const plainDir = path.join(root, 'plain')
+    mkdirSync(plainDir, { recursive: true })
+    assert.equal(resolveGitCommonDir(plainDir), null)
+    assert.equal(resolveSharedCasRoot(plainDir, {}), null)
+
+    // Main repo + linked worktree share the same git common dir
+    const mainRepo = path.join(root, 'main')
+    const commonGit = path.join(mainRepo, '.git')
+    const wtGitDir = path.join(commonGit, 'worktrees', 'wt1')
+    mkdirSync(wtGitDir, { recursive: true })
+    writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n')
+    const linkedWt = path.join(root, 'wt1')
+    mkdirSync(linkedWt, { recursive: true })
+    writeFileSync(path.join(linkedWt, '.git'), `gitdir: ${wtGitDir}\n`)
+
+    assert.equal(resolveGitCommonDir(mainRepo), commonGit)
+    assert.equal(resolveGitCommonDir(linkedWt), commonGit)
+    assert.equal(resolveSharedCasRoot(mainRepo, {}), resolveSharedCasRoot(linkedWt, {}))
+    assert.equal(resolveSharedCasRoot(mainRepo, { HELMX_SHARED_CAS: '0' }), null)
+
+    const casRoot = resolveSharedCasRoot(mainRepo, {})
+    assert.ok(casRoot !== null)
+
+    // Directory save + restore + inode isolation on overwrite
+    const srcDir = path.join(root, 'src-art')
+    touch(srcDir, 'nested/a.js', 'export const v = 1;\n')
+    assert.equal(saveDirectoryToCas({ casRoot, namespace: 'dir-ns', key: 'k1', srcDir, maxEntries: 2 }), true)
+    const dstDir = path.join(root, 'dst-art')
+    const restoredDir = restoreDirectoryFromCas({ casRoot, namespace: 'dir-ns', key: 'k1', destDir: dstDir })
+    assert.ok(restoredDir !== null)
+    assert.equal(restoredDir.files.length, 1)
+    // Mutating restored file in worktree must NOT mutate CAS payload
+    writeFileSync(path.join(dstDir, 'nested/a.js'), 'MUTATED\n')
+    const dstDir2 = path.join(root, 'dst-art-2')
+    assert.ok(restoreDirectoryFromCas({ casRoot, namespace: 'dir-ns', key: 'k1', destDir: dstDir2 }) !== null)
+    assert.equal(
+      readFileSync(path.join(dstDir2, 'nested/a.js'), 'utf8'),
+      'export const v = 1;\n',
+    )
+
+    // File save + SHA-256 tamper detection
+    const srcFile = touch(root, 'single.js', 'console.log("ok")\n')
+    assert.equal(saveFileToCas({ casRoot, namespace: 'file-ns', key: 'f1', srcFile, extra: { n: 7 } }), true)
+    const dstFile = path.join(root, 'out-single.js')
+    const restoredFile = restoreFileFromCas({ casRoot, namespace: 'file-ns', key: 'f1', destFile: dstFile })
+    assert.equal(restoredFile?.extra.n, 7)
+    // Corrupt cached payload -> restore returns null
+    writeFileSync(path.join(casRoot, 'file-ns', 'f1', 'payload.bin'), 'CORRUPTED')
+    assert.equal(restoreFileFromCas({ casRoot, namespace: 'file-ns', key: 'f1', destFile: dstFile }), null)
+
+    // JSON round-trip & bounded LRU pruning (maxEntries = 2)
+    assert.equal(writeCasJson({ casRoot, namespace: 'json-ns', key: 'j1', value: { a: 1 }, maxEntries: 2 }), true)
+    utimesSync(path.join(casRoot, 'json-ns', 'j1.json'), new Date(1000), new Date(1000))
+    assert.equal(writeCasJson({ casRoot, namespace: 'json-ns', key: 'j2', value: { a: 2 }, maxEntries: 2 }), true)
+    utimesSync(path.join(casRoot, 'json-ns', 'j2.json'), new Date(2000), new Date(2000))
+    assert.equal(writeCasJson({ casRoot, namespace: 'json-ns', key: 'j3', value: { a: 3 }, maxEntries: 2 }), true)
+    assert.equal(readCasJson({ casRoot, namespace: 'json-ns', key: 'j1' }), null)
+    assert.deepEqual(readCasJson({ casRoot, namespace: 'json-ns', key: 'j3' }), { a: 3 })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('worktree-concurrency: scales budget across live sibling runners, prunes dead PIDs, and avoids nested deadlock', { timeout: 60_000 }, () => {
+  assert.equal(scaleBudgetForActivePeers(8, 1), 8)
+  assert.equal(scaleBudgetForActivePeers(8, 2), 4)
+  assert.equal(scaleBudgetForActivePeers(8, 4), 2)
+  assert.equal(scaleBudgetForActivePeers(8, 10, 2), 2)
+
+  const root = mkdtempSync(path.join(tmpdir(), 'helmx-wt-conc-'))
+  try {
+    const cacheRoot = path.join(root, 'cache')
+    const alive = new Set([1001, 2002, 3003, 4004])
+    const isAlive = (p: number) => alive.has(p)
+
+    // Stale dead-PID lease is pruned automatically
+    touch(cacheRoot, 'active-runners/test-suites-9999.json', JSON.stringify({ pid: 9999, ppid: 1, kind: 'test-suites' }))
+
+    const lease1 = acquireWorktreeRunnerBudget({
+      repoRoot: root,
+      kind: 'test-suites',
+      baseBudget: 8,
+      cacheRoot,
+      pid: 1001,
+      ppid: 1,
+      isAlive,
+    })
+    assert.equal(lease1.activePeers, 1)
+    assert.equal(lease1.budget, 8)
+    assert.equal(lease1.nested, false)
+
+    // Second sibling worktree smoothly divides budget 8 -> 4
+    const lease2 = acquireWorktreeRunnerBudget({
+      repoRoot: root,
+      kind: 'test-suites',
+      baseBudget: 8,
+      cacheRoot,
+      pid: 2002,
+      ppid: 1,
+      isAlive,
+    })
+    assert.equal(lease2.activePeers, 2)
+    assert.equal(lease2.budget, 4)
+    assert.equal(lease2.nested, false)
+
+    // Nested meta-test runner (ppid === 1001) does NOT double-count as a third peer and never blocks
+    const nested = acquireWorktreeRunnerBudget({
+      repoRoot: root,
+      kind: 'test-suites',
+      baseBudget: 8,
+      minBudget: 2,
+      cacheRoot,
+      pid: 3003,
+      ppid: 1001,
+      isAlive,
+    })
+    assert.equal(nested.nested, true)
+    assert.equal(nested.activePeers, 2)
+    assert.equal(nested.budget, 2)
+
+    // Explicit override keeps caller's requested budget
+    const explicit = acquireWorktreeRunnerBudget({
+      repoRoot: root,
+      kind: 'test-suites',
+      baseBudget: 6,
+      explicitOverride: true,
+      cacheRoot,
+      pid: 4004,
+      ppid: 1,
+      isAlive,
+    })
+    assert.equal(explicit.budget, 6)
+
+    nested.release()
+    explicit.release()
+    lease2.release()
+    lease1.release()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('test-sharding: recursive helper tracing (with cycle guard), flag fallback conditions, and balanced LPT sharding', { timeout: 60_000 }, () => {

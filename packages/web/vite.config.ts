@@ -94,9 +94,24 @@ const MARKDOWN_PKGS = new Set([
   'unified',
 ])
 
+function externalizePrebuiltLucidePlugin(): Plugin {
+  return {
+    name: 'helmx-prebuilt-lucide-vendor',
+    enforce: 'pre',
+    apply: 'build',
+    resolveId(source) {
+      const vendorUrl = process.env.HELMX_LUCIDE_VENDOR_URL
+      if (vendorUrl && source === 'lucide-react') {
+        return { id: vendorUrl, external: true }
+      }
+      return null
+    },
+  }
+}
+
 export default defineConfig({
   clearScreen: false,
-  plugins: [splitWebLocalesPlugin(), react()],
+  plugins: [splitWebLocalesPlugin(), externalizePrebuiltLucidePlugin(), react()],
   resolve: {
     alias: [
       { find: '@helmx/protocol/browser', replacement: fileURLToPath(new URL('../protocol/src/browser.ts', import.meta.url)) },

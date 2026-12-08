@@ -11,7 +11,8 @@
  * or `HELMX_CLEAN_DIST=1` runs a full `vite build`.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -21,8 +22,15 @@ import {
   isRealDirectory,
   isRegularFile,
 } from '../../../scripts/lib/fs-hash.mjs';
+import {
+  resolveSharedCasRoot,
+  restoreDirectoryFromCas,
+  restoreFileFromCas,
+  saveDirectoryToCas,
+  saveFileToCas,
+} from '../../../scripts/lib/shared-cas.mjs';
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 /** Dependency, VCS and nested dist directories are never web build inputs or outputs (pruned at every depth). */
 const IGNORED_DIR_NAMES = new Set(['node_modules', '.git', 'dist']);
 const TREE_OPTIONS = { ignoredDirNames: IGNORED_DIR_NAMES };
@@ -180,6 +188,93 @@ function writeCacheRecordAtomic(cacheFile, record) {
 }
 
 /**
+ * Pre-bundles the lazy external-plugin `lucide-react` namespace once per installed version using
+ * esbuild (~95ms vs Rollup transforming 1,600+ icon modules on every Vite build) and caches the
+ * artifact in local + cross-worktree CAS. Preserves the exact `globalThis.__helmx_shared_react`
+ * singleton and `import('lucide-react')` lazy browser semantics.
+ */
+async function ensurePrebuiltLucideVendor({ pkgRoot, repoRoot, casRoot }) {
+  let lucideVersion = 'unknown';
+  let esbuildMod;
+  try {
+    const webReq = createRequire(join(pkgRoot, 'package.json'));
+    const lucidePkg = JSON.parse(readFileSync(webReq.resolve('lucide-react/package.json'), 'utf8'));
+    if (typeof lucidePkg?.version === 'string') lucideVersion = lucidePkg.version;
+    try {
+      esbuildMod = webReq('esbuild');
+    } catch {
+      const pbReq = createRequire(join(repoRoot, 'packages', 'plugin-build', 'package.json'));
+      esbuildMod = pbReq('esbuild');
+    }
+  } catch {
+    return null;
+  }
+
+  const vendorKey = createHash('sha256')
+    .update(`lucide-vendor-v2\0${lucideVersion}\0${esbuildMod.version ?? ''}\0`)
+    .digest('hex')
+    .slice(0, 16);
+  const fileName = `vendor-lucide-${vendorKey}.js`;
+  const localCacheFile = join(repoRoot, 'node_modules', '.cache', 'helmx-build', fileName);
+
+  if (!isRegularFile(localCacheFile)) {
+    const restored = restoreFileFromCas({
+      casRoot,
+      namespace: 'web-lucide-vendor',
+      key: vendorKey,
+      destFile: localCacheFile,
+    });
+    if (!restored) {
+      const built = await esbuildMod.build({
+        stdin: {
+          contents: "export * from 'lucide-react';",
+          resolveDir: pkgRoot,
+          loader: 'js',
+        },
+        bundle: true,
+        minify: true,
+        format: 'esm',
+        platform: 'browser',
+        mainFields: ['module', 'browser', 'main'],
+        target: 'es2023',
+        write: false,
+        plugins: [
+          {
+            name: 'helmx-shared-react-shim',
+            setup(b) {
+              b.onResolve({ filter: /^react$/ }, () => ({ path: 'react', namespace: 'helmx-shared-react' }));
+              b.onLoad({ filter: /.*/, namespace: 'helmx-shared-react' }, () => ({
+                contents: 'module.exports = globalThis.__helmx_shared_react;',
+                loader: 'js',
+              }));
+            },
+          },
+        ],
+      });
+      const out = built.outputFiles?.[0];
+      if (!out) return null;
+      mkdirSync(dirname(localCacheFile), { recursive: true });
+      const tmp = `${localCacheFile}.${process.pid}.${Date.now()}.tmp`;
+      writeFileSync(tmp, out.contents);
+      renameSync(tmp, localCacheFile);
+      saveFileToCas({
+        casRoot,
+        namespace: 'web-lucide-vendor',
+        key: vendorKey,
+        srcFile: localCacheFile,
+        maxEntries: 4,
+      });
+    }
+  }
+
+  return {
+    fileName,
+    url: `/assets/${fileName}`,
+    localCacheFile,
+  };
+}
+
+/**
  * Runs `@helmx/web` build with deterministic fingerprint skipping.
  */
 export async function runWebBuild(options = {}) {
@@ -194,6 +289,7 @@ export async function runWebBuild(options = {}) {
   const argv = options.argv ?? [];
   const force = options.force === true || argv.includes('--force') || argv.includes('-f') || env.HELMX_CLEAN_DIST === '1';
   const quiet = options.quiet === true;
+  const casRoot = options.casRoot !== undefined ? options.casRoot : resolveSharedCasRoot(repoRoot, env);
 
   const fingerprint = computeWebBuildFingerprint({ pkgRoot, repoRoot, env });
 
@@ -217,19 +313,68 @@ export async function runWebBuild(options = {}) {
         };
       }
     }
+
+    const restored = restoreDirectoryFromCas({
+      casRoot,
+      namespace: 'web-dist',
+      key: fingerprint,
+      destDir: distDir,
+    });
+    if (restored) {
+      const check = verifyWebDistOutputs(distDir, { publicDir });
+      if (check.ok) {
+        const outputs = snapshotDistOutputs(distDir);
+        writeCacheRecordAtomic(cacheFile, {
+          schemaVersion: SCHEMA_VERSION,
+          fingerprint,
+          outputs,
+        });
+        if (!quiet) {
+          console.log(
+            `[web] restored dist from shared cache (${fingerprint.slice(0, 12)}, ${outputs.length} files), skipping vite build`,
+          );
+        }
+        return {
+          status: 'cached',
+          fingerprint,
+          outputCount: outputs.length,
+        };
+      }
+    }
   } else {
     rmSync(cacheFile, { force: true });
     rmSync(distDir, { recursive: true, force: true });
   }
 
+  const useDefaultVite = options.runVite === undefined;
+  const lucideVendor = useDefaultVite
+    ? await ensurePrebuiltLucideVendor({ pkgRoot, repoRoot, casRoot })
+    : null;
+
   const runVite =
     options.runVite ??
     (async () => {
-      const { build } = await import('vite');
-      await build({
-        root: pkgRoot,
-        configFile: join(pkgRoot, 'vite.config.ts'),
-      });
+      const prevVendorUrl = process.env.HELMX_LUCIDE_VENDOR_URL;
+      if (lucideVendor) {
+        process.env.HELMX_LUCIDE_VENDOR_URL = lucideVendor.url;
+      } else {
+        delete process.env.HELMX_LUCIDE_VENDOR_URL;
+      }
+      try {
+        const { build } = await import('vite');
+        await build({
+          root: pkgRoot,
+          configFile: join(pkgRoot, 'vite.config.ts'),
+        });
+      } finally {
+        if (prevVendorUrl === undefined) delete process.env.HELMX_LUCIDE_VENDOR_URL;
+        else process.env.HELMX_LUCIDE_VENDOR_URL = prevVendorUrl;
+      }
+      if (lucideVendor && existsSync(lucideVendor.localCacheFile)) {
+        const destAsset = join(distDir, 'assets', lucideVendor.fileName);
+        mkdirSync(dirname(destAsset), { recursive: true });
+        copyFileSync(lucideVendor.localCacheFile, destAsset);
+      }
     });
 
   try {
@@ -250,6 +395,13 @@ export async function runWebBuild(options = {}) {
     schemaVersion: SCHEMA_VERSION,
     fingerprint,
     outputs,
+  });
+  saveDirectoryToCas({
+    casRoot,
+    namespace: 'web-dist',
+    key: fingerprint,
+    srcDir: distDir,
+    maxEntries: 6,
   });
 
   if (!quiet) {

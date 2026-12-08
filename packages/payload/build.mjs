@@ -56,6 +56,11 @@ import { fileURLToPath } from 'node:url';
 import { scanPeerOverrides, resolveDepRealDir } from './src/dep-closure.mjs';
 import { assembleCliArtifact, cliPackageName } from './src/assemble-cli.mjs';
 import { assembleNodeArtifact, nodePackageName } from './src/assemble-node.mjs';
+import {
+  resolveSharedCasRoot,
+  restoreMultiDirFromCas,
+  saveMultiDirToCas,
+} from '../../scripts/lib/shared-cas.mjs';
 
 const payloadPkgRoot = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(payloadPkgRoot, '../..');
@@ -210,6 +215,7 @@ function computeOutputsFingerprint() {
 }
 
 const forceClean = process.env.HELMX_CLEAN_DIST === '1' || process.argv.includes('--force');
+const casRoot = resolveSharedCasRoot(repoRoot, process.env);
 const inputSha256 = computeInputFingerprint();
 if (!forceClean && existsSync(fingerprintCachePath)) {
   try {
@@ -223,6 +229,34 @@ if (!forceClean && existsSync(fingerprintCachePath)) {
     }
   } catch {
     // Re-assemble cleanly on unreadable cache
+  }
+}
+if (!forceClean && casRoot) {
+  const restored = restoreMultiDirFromCas({
+    casRoot,
+    namespace: 'payload-dist',
+    key: inputSha256,
+    dirs: { dist: stagingDir, 'dist-cli': cliStagingDir, 'dist-node': nodeStagingDir },
+  });
+  if (restored) {
+    const currentOutputSha256 = computeOutputsFingerprint();
+    if (
+      currentOutputSha256 !== null &&
+      (typeof restored.extra.outputSha256 !== 'string' || currentOutputSha256 === restored.extra.outputSha256)
+    ) {
+      try {
+        mkdirSync(path.dirname(fingerprintCachePath), { recursive: true });
+        writeFileSync(
+          fingerprintCachePath,
+          `${JSON.stringify({ inputSha256, outputSha256: currentOutputSha256 }, null, 2)}\n`,
+          'utf8',
+        );
+      } catch {
+        // Non-fatal if node_modules/.cache is read-only
+      }
+      console.log(`[payload] restored dist/dist-cli/dist-node from shared cache (sha256=${inputSha256.slice(0, 12)}); skipping re-assembly`);
+      process.exit(0);
+    }
   }
 }
 
@@ -530,6 +564,14 @@ if (outputSha256 !== null) {
   } catch {
     // Non-fatal if node_modules/.cache is read-only
   }
+  saveMultiDirToCas({
+    casRoot,
+    namespace: 'payload-dist',
+    key: inputSha256,
+    dirs: { dist: stagingDir, 'dist-cli': cliStagingDir, 'dist-node': nodeStagingDir },
+    extra: { outputSha256 },
+    maxEntries: 4,
+  });
 }
 
 const stats = walkStats(stagingDir);

@@ -4,85 +4,44 @@
     "noEmit": true,
     "incremental": true,
     "tsBuildInfoFile": "./node_modules/.cache/tsconfig.check.tsbuildinfo",
+    "disableSourceOfProjectReferenceRedirect": true,
     "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
     "baseUrl": ".",
     "paths": {
-      "@helmx/protocol": [
-        "packages/protocol/src/index.ts"
-      ],
-      "@helmx/protocol/browser": [
-        "packages/protocol/src/browser.ts"
-      ],
-      "@helmx/env-io": [
-        "packages/env-io/src/index.ts"
-      ],
-      "@helmx/env-io/hub-payload": [
-        "packages/env-io/src/hub-payload.ts"
-      ],
-      "@helmx/envfabric": [
-        "packages/envfabric/src/index.ts"
-      ],
-      "@helmx/envfabric/testing": [
-        "packages/envfabric/src/testing.ts"
-      ],
-      "@helmx/node": [
-        "packages/node/src/index.ts"
-      ],
       "@helmx/test-kit": [
         "packages/test-kit/src/index.ts"
       ],
       "@helmx/test-kit/*": [
         "packages/test-kit/src/*.ts"
-      ],
-      "@helmx/kernel": [
-        "packages/kernel/src/index.ts"
-      ],
-      "@helmx/kernel/testing": [
-        "packages/kernel/src/testing.ts"
-      ],
-      "@helmx/hub-http": [
-        "packages/hub-http/src/index.ts"
-      ],
-      "@helmx/platform": [
-        "packages/platform/src/index.ts"
-      ],
-      "@helmx/platform/testing": [
-        "packages/platform/src/testing.ts"
-      ],
-      "@helmx/plugins": [
-        "packages/plugins/src/index.ts"
-      ],
-      "@helmx/plugins/*": [
-        "packages/plugins/src/*"
-      ],
-      "@helmx/plugin-build": [
-        "packages/plugin-build/src/index.ts"
       ]
     }
   },
+  "references": [
+    { "path": "./packages/protocol" },
+    { "path": "./packages/env-io" },
+    { "path": "./packages/envfabric" },
+    { "path": "./packages/node" },
+    { "path": "./packages/platform" },
+    { "path": "./packages/plugin-build" },
+    { "path": "./packages/kernel" },
+    { "path": "./packages/hub-http" },
+    { "path": "./packages/plugins" },
+    { "path": "./packages/hub" }
+  ],
   "include": [
-    "packages/protocol/src/**/*.ts",
     "packages/protocol/test/**/*.ts",
-    "packages/env-io/src/**/*.ts",
     "packages/env-io/test/**/*.ts",
-    "packages/envfabric/src/**/*.ts",
     "packages/envfabric/test/**/*.ts",
     "packages/test-kit/src/**/*.ts",
     "packages/test-kit/test/**/*.ts",
-    "packages/plugin-build/src/**/*.ts",
     "packages/plugin-build/test/**/*.ts",
-    "packages/platform/src/**/*.ts",
     "packages/platform/test/**/*.ts",
-    "packages/kernel/src/**/*.ts",
     "packages/kernel/test/**/*.ts",
-    "packages/hub-http/src/**/*.ts",
     "packages/hub-http/test/**/*.ts",
-    "packages/plugins/src/**/*.ts",
+    "packages/plugins/src/client-css.d.ts",
     "packages/plugins/test/**/*.ts",
-    "packages/hub/src/**/*.ts",
     "packages/hub/test/**/*.ts",
-    "packages/node/src/**/*.ts",
     "packages/node/test/**/*.ts",
     "packages/cli/src/**/*.ts",
     "packages/cli/test/**/*.ts",

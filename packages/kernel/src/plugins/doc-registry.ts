@@ -23,6 +23,8 @@ import {
 import { isPlainObject, redactJsonValue } from '@helmx/protocol'
 import { assertValidId, jsonClone } from './shared.js'
 
+const IDENTITY_REDACT = (text: string): string => text
+
 export interface PluginDocStore {
   get<T>(key: string, initial: T): T;
   set<T>(key: string, value: T): void;
@@ -105,10 +107,9 @@ export class PluginDocRegistry {
     private readonly options: PluginDocRegistryOptions = {},
   ) {}
 
-  private redactValue<T>(value: T): T {
-    const redactText = this.options.redactText;
-    if (redactText === undefined) return value;
-    return redactJsonValue(value, redactText) as T;
+  /** Single-pass JSON structural validation, deep clone, and SecretStash redaction. */
+  private cloneAndRedact<T>(value: T): T {
+    return redactJsonValue(value, this.options.redactText ?? IDENTITY_REDACT) as T;
   }
 
   /**
@@ -270,14 +271,14 @@ export class PluginDocRegistry {
     const durable = opts?.durable !== false;
     const key = `${pluginId}:${name}`;
     const store = this.store;
-    const normalizedInitial = this.redactValue(jsonClone(initial));
+    const normalizedInitial = this.cloneAndRedact(initial);
     this.serializeBoundedJson(pluginId, 'doc', name, normalizedInitial);
 
     const readCurrent = (): TState =>
       this.readDocValue(pluginId, name, durable, normalizedInitial) as TState;
 
     const writeNext = (next: TState): void => {
-      const safe = this.redactValue(jsonClone(next));
+      const safe = this.cloneAndRedact(next);
       // Enforce payload limit in a single serialization pass and forward the serialized JSON straight to durable storage.
       const json = this.serializeBoundedJson(pluginId, 'doc', name, safe);
       if (durable) {
@@ -369,7 +370,7 @@ export class PluginDocRegistry {
     }
 
     const isPublic = opts?.public === true;
-    const normalizedInitial = this.redactValue(jsonClone(initial));
+    const normalizedInitial = this.cloneAndRedact(initial);
     this.serializeBoundedJson(pluginId, 'sessionDoc', name, normalizedInitial);
     const handle = this.createSessionDocHandle(
       pluginId,
@@ -439,8 +440,8 @@ export class PluginDocRegistry {
       const raw = store!.get(pluginId, name, conversationId);
       return raw === undefined ? structuredClone(initial) : (JSON.parse(raw) as TState);
     };
-    const writeNext = (conversationId: number, rawSafe: TState): void => {
-      const safe = this.redactValue(rawSafe);
+    const writeNext = (conversationId: number, next: TState): void => {
+      const safe = this.cloneAndRedact(next);
       // Enforce payload limit before touching storage/memory or emitting public events.
       const maxBytes = this.options.maxDocJsonBytes ?? PLUGIN_DOC_MAX_JSON_BYTES;
       const json = this.serializeBoundedJson(pluginId, 'sessionDoc', name, safe, maxBytes, {
@@ -466,11 +467,11 @@ export class PluginDocRegistry {
       },
       set: (conversationId, next) => {
         assertTupleUsable(conversationId);
-        writeNext(conversationId, jsonClone(next));
+        writeNext(conversationId, next);
       },
       update: (conversationId, fn) => {
         assertTupleUsable(conversationId);
-        writeNext(conversationId, jsonClone(fn(readRaw(conversationId))));
+        writeNext(conversationId, fn(readRaw(conversationId)));
       },
       delete: (conversationId) => {
         assertTupleUsable(conversationId);

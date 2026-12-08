@@ -71,6 +71,13 @@ export const RESIZE_DEBOUNCE_MS = 80
 export const REMOTE_REPORT_DEBOUNCE_MS = 150
 export { MOBILE_HEIGHT_SETTLE_MS }
 
+let defaultMobileHeightSettleMsOverride: number | null = null
+
+/** Test-only override for the default mobile height settle window (pass `undefined` to restore `MOBILE_HEIGHT_SETTLE_MS = 180`). */
+export function setMobileHeightSettleMsForTest(ms: number | undefined): void {
+  defaultMobileHeightSettleMsOverride = ms === undefined ? null : Math.max(1, Math.floor(ms))
+}
+
 const TERMINAL_QUERY_RESPONSE_RE =
   /\x1b\[\?[0-9;]*\$y|\x1b\[[?>][0-9;]*c|\x1b\]1[012];rgb:[^\x07\x1b]*(?:\x07|\x1b\\)/g
 
@@ -775,7 +782,8 @@ export class XtermManager {
     this.leaseId = options.leaseId
     this.active = options.active
     this.remoteReportDebounceMs = options.resizeDebounceMs ?? REMOTE_REPORT_DEBOUNCE_MS
-    this.mobileHeightSettleMs = options.mobileHeightSettleMs ?? MOBILE_HEIGHT_SETTLE_MS
+    this.mobileHeightSettleMs =
+      options.mobileHeightSettleMs ?? defaultMobileHeightSettleMsOverride ?? MOBILE_HEIGHT_SETTLE_MS
     this.isMobileFn = options.isMobile ?? isMobileViewport
     this.copyOnSelectEnabled = options.copyOnSelectEnabled ?? true
     this.onResizeCb = options.onResize

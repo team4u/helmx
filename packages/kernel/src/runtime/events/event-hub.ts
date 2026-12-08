@@ -48,7 +48,6 @@ import type {
 import type { KernelDiagnosticEmitter } from '../diagnostics.js'
 import {
   assembleHelmxEvent,
-  pruneUndefined,
   validateAndRedactConversationLive,
   validateConversationStreamEvent,
   validateConversationTurnContextEvent,
@@ -431,7 +430,9 @@ export class EventHub {
    * recursive redaction, injecting this instance's bootId as the single source of truth for the event epoch. */
   currentSnapshot(): HelmxSnapshot {
     const snap = this.snapshot()
-    const redacted = redactJsonValue(pruneUndefined(snap, new WeakSet()), (t) => this.redact(t)) as HelmxSnapshot
+    const redacted = redactJsonValue(snap, (t) => this.redact(t), {
+      stripUndefined: 'object-proto-only',
+    }) as HelmxSnapshot
     // Align snapshot conversationLives with the active SSE delta baseline (carrying exact `rev`) so newly
     // connecting clients seamlessly consume subsequent shared `conversation.live.delta` frames.
     if (this.latestLiveDeltaBase.size > 0) {

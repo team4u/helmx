@@ -40,4 +40,18 @@ export declare function prepareBuildDist(
   plan: Pick<BuildPlan, 'cleanPackages' | 'force'>,
   env?: NodeJS.ProcessEnv,
 ): void
+export declare function computeBackendTscFingerprint(
+  repoRoot: string,
+  plan: Pick<BuildPlan, 'mode' | 'cleanPackages'>,
+): string
+export declare function tryRestoreBackendTscFromCas(
+  repoRoot: string,
+  plan: Pick<BuildPlan, 'mode' | 'force' | 'cleanPackages'>,
+  opts?: { env?: NodeJS.ProcessEnv; casRoot?: string | null; quiet?: boolean },
+): { restored: boolean; fingerprint: string | null }
+export declare function saveBackendTscToCas(
+  repoRoot: string,
+  plan: Pick<BuildPlan, 'mode' | 'cleanPackages'>,
+  opts?: { env?: NodeJS.ProcessEnv; casRoot?: string | null; fingerprint?: string | null },
+): boolean
 export declare function runBuild(options?: RunBuildOptions): Promise<number>

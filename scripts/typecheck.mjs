@@ -27,6 +27,14 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runManagedCommandDetailed } from './lib/spawn-checked.mjs';
+import {
+  readCasJson,
+  resolveSharedCasRoot,
+  restoreFileFromCas,
+  saveFileToCas,
+  writeCasJson,
+} from './lib/shared-cas.mjs';
+import { acquireWorktreeRunnerBudget } from './lib/worktree-concurrency.mjs';
 
 const defaultRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
@@ -34,6 +42,9 @@ const defaultTscBin = require.resolve('typescript/bin/tsc');
 
 const CACHE_VERSION = 1;
 const DEFAULT_CACHE_REL = path.join('node_modules', '.cache', 'tsc', 'typecheck-fingerprints.json');
+/** Cap simultaneous tsc processes so peak RAM stays ~3 GiB instead of 7.2 GiB across 8 processes. */
+export const DEFAULT_TYPECHECK_CONCURRENCY = 4;
+const MAX_SHARED_TYPECHECK_ENTRIES = 6;
 
 export const TYPECHECK_TARGETS = [
   { label: 'tsconfig.check.json', project: 'tsconfig.check.json' },
@@ -307,7 +318,22 @@ export async function runParallelTypecheck(options = {}) {
   const force = Boolean(options.force || env.HELMX_CLEAN_DIST === '1');
   const targets = options.targets ?? TYPECHECK_TARGETS;
   const cachePath = path.resolve(repoRoot, options.cachePath ?? DEFAULT_CACHE_REL);
+  const casRoot = options.casRoot !== undefined ? options.casRoot : resolveSharedCasRoot(repoRoot, env);
   const onTargetResult = options.onTargetResult;
+
+  const baseConcurrency =
+    typeof options.concurrency === 'number' && Number.isInteger(options.concurrency) && options.concurrency > 0
+      ? options.concurrency
+      : DEFAULT_TYPECHECK_CONCURRENCY;
+  const runnerLease = acquireWorktreeRunnerBudget({
+    repoRoot,
+    kind: 'typecheck',
+    baseBudget: baseConcurrency,
+    minBudget: 2,
+    explicitOverride: options.concurrency !== undefined,
+    env,
+  });
+  const maxConcurrent = Math.max(1, Math.min(runnerLease.budget, Math.max(1, targets.length)));
 
   const ts = require('typescript');
   const globalManifests = collectGlobalManifests(repoRoot);
@@ -340,94 +366,166 @@ export async function runParallelTypecheck(options = {}) {
     }
   }
 
-  try {
-    const results = await Promise.all(
-      targets.map(async (target) => {
-        const meta = resolveTargetMetadata(repoRoot, target, ts);
-        const cachedEntry = cache.targets[target.label];
+  const checkCandidateEntry = (meta, entry) => {
+    if (!entry || typeof entry.fingerprint !== 'string' || !Array.isArray(entry.files)) return null;
+    const cachedAbsFiles = entry.files.map((rel) =>
+      path.isAbsolute(rel) ? rel : path.resolve(repoRoot, rel),
+    );
+    const candidateFiles = new Set([
+      ...cachedAbsFiles,
+      ...meta.rootFiles,
+      ...meta.extendsChain,
+      ...globalManifests,
+    ]);
+    const check = hasher.computeFingerprint({
+      tsVersion: ts.version,
+      rootFiles: meta.rootFiles,
+      trackedFiles: candidateFiles,
+    });
+    return check !== null && check.fingerprint === entry.fingerprint ? check : null;
+  };
 
-        if (
-          !force &&
-          meta !== null &&
-          cachedEntry &&
-          typeof cachedEntry.fingerprint === 'string' &&
-          Array.isArray(cachedEntry.files) &&
-          (!meta.tsBuildInfoFile || isExistingFile(meta.tsBuildInfoFile))
-        ) {
-          const cachedAbsFiles = cachedEntry.files.map((rel) =>
-            path.isAbsolute(rel) ? rel : path.resolve(repoRoot, rel),
-          );
-          const candidateFiles = new Set([
-            ...cachedAbsFiles,
-            ...meta.rootFiles,
-            ...meta.extendsChain,
-            ...globalManifests,
-          ]);
-          const check = hasher.computeFingerprint({
-            tsVersion: ts.version,
-            rootFiles: meta.rootFiles,
-            trackedFiles: candidateFiles,
-          });
-          if (check !== null && check.fingerprint === cachedEntry.fingerprint) {
+  /** @param {import('./typecheck.d.mts').TypecheckTarget} target */
+  const runOneTarget = async (target) => {
+    const meta = resolveTargetMetadata(repoRoot, target, ts);
+    const cachedEntry = cache.targets[target.label];
+
+    if (
+      !force &&
+      meta !== null &&
+      cachedEntry &&
+      (!meta.tsBuildInfoFile || isExistingFile(meta.tsBuildInfoFile)) &&
+      checkCandidateEntry(meta, cachedEntry) !== null
+    ) {
+      onTargetResult?.({ target, skipped: true, code: 0 });
+      return { target, skipped: true, code: 0, output: '' };
+    }
+
+    // Cross-worktree shared CAS lookup: strictly re-hashes every file on THIS worktree's disk
+    // before accepting a hit, and restores `.tsbuildinfo` so subsequent edits start warm.
+    if (!force && meta !== null && casRoot) {
+      const sharedRecord = /** @type {{ entries?: Array<{ fingerprint: string, files: string[] }> } | null} */ (
+        readCasJson({ casRoot, namespace: 'typecheck-target', key: target.label })
+      );
+      if (sharedRecord && Array.isArray(sharedRecord.entries)) {
+        for (const entry of sharedRecord.entries) {
+          const matched = checkCandidateEntry(meta, entry);
+          if (matched !== null) {
+            if (meta.tsBuildInfoFile) {
+              restoreFileFromCas({
+                casRoot,
+                namespace: 'typecheck-tsbuildinfo',
+                key: `${target.label}-${matched.fingerprint}`,
+                destFile: meta.tsBuildInfoFile,
+              });
+            }
+            cache.targets[target.label] = matched;
+            cacheDirty = true;
             onTargetResult?.({ target, skipped: true, code: 0 });
             return { target, skipped: true, code: 0, output: '' };
           }
         }
+      }
+    }
 
-        const res = await runManagedCommandDetailed(
-          {
-            cmd: execPath,
-            args: [tscBin, '--noEmit', '-p', path.join(repoRoot, target.project)],
-            label: `tsc --noEmit ${target.label}`,
-          },
-          {
-            cwd: repoRoot,
-            env,
-            capture: true,
-            signal: controller.signal,
-            handleSignals: false,
-          },
-        );
-        const trimmed = res.output.trim();
-        if (res.code !== 0 && interruptedCode === null && !externalAborted) {
-          console.error(`[typecheck] ✗ ${target.label} failed (exit ${res.code})${trimmed ? `:\n${trimmed}` : ''}`);
-        } else if (trimmed.length > 0 && interruptedCode === null && !externalAborted) {
-          process.stdout.write(res.output.endsWith('\n') ? res.output : `${res.output}\n`);
-        }
+    const res = await runManagedCommandDetailed(
+      {
+        cmd: execPath,
+        args: [tscBin, '--noEmit', '-p', path.join(repoRoot, target.project)],
+        label: `tsc --noEmit ${target.label}`,
+      },
+      {
+        cwd: repoRoot,
+        env,
+        capture: true,
+        signal: controller.signal,
+        handleSignals: false,
+      },
+    );
+    const trimmed = res.output.trim();
+    if (res.code !== 0 && interruptedCode === null && !externalAborted) {
+      console.error(`[typecheck] ✗ ${target.label} failed (exit ${res.code})${trimmed ? `:\n${trimmed}` : ''}`);
+    } else if (trimmed.length > 0 && interruptedCode === null && !externalAborted) {
+      process.stdout.write(res.output.endsWith('\n') ? res.output : `${res.output}\n`);
+    }
 
-        if (interruptedCode === null && !externalAborted) {
-          if (res.code === 0) {
-            const postMeta = meta ?? resolveTargetMetadata(repoRoot, target, ts);
-            if (postMeta !== null) {
-              const buildInfoFiles = postMeta.tsBuildInfoFile
-                ? readTsBuildInfoFiles(postMeta.tsBuildInfoFile)
-                : [];
-              const nextTracked = new Set([
-                ...buildInfoFiles,
-                ...postMeta.rootFiles,
-                ...postMeta.extendsChain,
-                ...globalManifests,
-              ]);
-              const nextComputed = hasher.computeFingerprint({
-                tsVersion: ts.version,
-                rootFiles: postMeta.rootFiles,
-                trackedFiles: nextTracked,
+    if (interruptedCode === null && !externalAborted) {
+      if (res.code === 0) {
+        const postMeta = meta ?? resolveTargetMetadata(repoRoot, target, ts);
+        if (postMeta !== null) {
+          const buildInfoFiles = postMeta.tsBuildInfoFile
+            ? readTsBuildInfoFiles(postMeta.tsBuildInfoFile)
+            : [];
+          const nextTracked = new Set([
+            ...buildInfoFiles,
+            ...postMeta.rootFiles,
+            ...postMeta.extendsChain,
+            ...globalManifests,
+          ]);
+          const nextComputed = hasher.computeFingerprint({
+            tsVersion: ts.version,
+            rootFiles: postMeta.rootFiles,
+            trackedFiles: nextTracked,
+          });
+          if (nextComputed !== null) {
+            cache.targets[target.label] = nextComputed;
+            cacheDirty = true;
+            if (casRoot) {
+              const prevRecord = /** @type {{ entries?: Array<{ fingerprint: string, files: string[] }> } | null} */ (
+                readCasJson({ casRoot, namespace: 'typecheck-target', key: target.label })
+              );
+              const prevEntries = Array.isArray(prevRecord?.entries) ? prevRecord.entries : [];
+              const merged = [
+                nextComputed,
+                ...prevEntries.filter((e) => e && e.fingerprint !== nextComputed.fingerprint),
+              ].slice(0, MAX_SHARED_TYPECHECK_ENTRIES);
+              writeCasJson({
+                casRoot,
+                namespace: 'typecheck-target',
+                key: target.label,
+                value: { version: CACHE_VERSION, entries: merged },
+                maxEntries: 32,
               });
-              if (nextComputed !== null) {
-                cache.targets[target.label] = nextComputed;
-                cacheDirty = true;
+              if (postMeta.tsBuildInfoFile && isExistingFile(postMeta.tsBuildInfoFile)) {
+                saveFileToCas({
+                  casRoot,
+                  namespace: 'typecheck-tsbuildinfo',
+                  key: `${target.label}-${nextComputed.fingerprint}`,
+                  srcFile: postMeta.tsBuildInfoFile,
+                  maxEntries: 48,
+                });
               }
             }
-          } else if (target.label in cache.targets) {
-            delete cache.targets[target.label];
-            cacheDirty = true;
           }
         }
+      } else if (target.label in cache.targets) {
+        delete cache.targets[target.label];
+        cacheDirty = true;
+      }
+    }
 
-        onTargetResult?.({ target, skipped: false, code: res.code });
-        return { target, skipped: false, ...res };
-      }),
-    );
+    onTargetResult?.({ target, skipped: false, code: res.code });
+    return { target, skipped: false, ...res };
+  };
+
+  try {
+    // Schedule targets through a bounded pool (`maxConcurrent`, default 4) so large tsc programs
+    // never spike to 8 concurrent processes / >7 GiB RAM.
+    /** @type {Array<{ target: import('./typecheck.d.mts').TypecheckTarget, skipped: boolean, code: number, output: string }>} */
+    const results = new Array(targets.length);
+    let nextIdx = 0;
+    const workers = Array.from({ length: maxConcurrent }, async () => {
+      while (nextIdx < targets.length) {
+        const idx = nextIdx;
+        nextIdx += 1;
+        if (controller.signal.aborted || interruptedCode !== null || externalAborted) {
+          results[idx] = { target: targets[idx], skipped: false, code: interruptedCode ?? 143, output: '' };
+          continue;
+        }
+        results[idx] = await runOneTarget(targets[idx]);
+      }
+    });
+    await Promise.all(workers);
 
     if (cacheDirty && interruptedCode === null && !externalAborted) {
       saveFingerprintCache(cachePath, cache);
@@ -435,9 +533,10 @@ export async function runParallelTypecheck(options = {}) {
 
     if (interruptedCode !== null) return interruptedCode;
     if (externalAborted) return 143;
-    const failed = results.find((r) => r.code !== 0);
+    const failed = results.find((r) => r && r.code !== 0);
     return failed ? failed.code : 0;
   } finally {
+    runnerLease.release();
     if (handleSignals) {
       process.removeListener('SIGINT', onSignal);
       process.removeListener('SIGTERM', onSignal);

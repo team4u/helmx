@@ -92,6 +92,7 @@ const {
   resetWebglLeaseRegistryForTest,
   resolveHydrationScrollAnchorLine,
   setMaxWebglLeasesForTest,
+  setMobileHeightSettleMsForTest,
   stripTerminalQueryResponses,
 } = await import('../src/terminal/client/xterm-manager.ts')
 const {
@@ -118,6 +119,7 @@ const {
   TUI_MOUSE_WHEEL_STEP_PX,
   attachMobileViewportPan,
   attachTouchInertiaScroll,
+  setLongPressMsForTest,
   combineConsecutiveFlickVelocity,
   computeFlickVelocity,
   isMouseReportingActive,
@@ -3190,7 +3192,8 @@ describe('builtin:terminal client frontend', () => {
       fontSize: 13,
       active: true,
       isMobile: () => true,
-      resizeDebounceMs: 40,
+      mobileHeightSettleMs: 35,
+      resizeDebounceMs: 15,
       onResize: (cols, rows) => resizeEvents.push({ cols, rows }),
       ctors: dynCtors,
     })
@@ -3208,33 +3211,33 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(tracker.fits, fitsAfterMount)
 
       // 2. Mobile same-width height-only ResizeObserver event (keyboard opening animation frame)
-      //    is held for 180ms; engaging setFitFrozen(true) during that window cancels it with ZERO onResize!
+      //    is held for settle window; engaging setFitFrozen(true) during that window cancels it with ZERO onResize!
       rect = { width: 390, height: 420 }
       roCallback?.([{ contentRect: { width: 390, height: 420 } }])
-      await new Promise((r) => setTimeout(r, 60))
+      await new Promise((r) => setTimeout(r, 12))
       assert.equal(tracker.fits, fitsAfterMount)
       assert.equal(resizeEvents.length, 1)
 
       mgr.setFitFrozen(true)
-      await new Promise((r) => setTimeout(r, 180))
+      await new Promise((r) => setTimeout(r, 45))
       assert.equal(tracker.fits, fitsAfterMount)
       assert.equal(resizeEvents.length, 1)
 
-      // Keyboard closes back to original 390x700 -> unfreeze waits 180ms and repaints cleanly with ZERO tmux shrink
+      // Keyboard closes back to original 390x700 -> unfreeze waits past settle window and repaints cleanly with ZERO tmux shrink
       rect = { width: 390, height: 700 }
       const refreshesBefore = fakeTerm.refreshCount
       mgr.setFitFrozen(false)
       assert.ok(fakeTerm.refreshCount > refreshesBefore)
-      await new Promise((r) => setTimeout(r, 210))
+      await new Promise((r) => setTimeout(r, 50))
       assert.equal(resizeEvents.length, 1)
 
-      // 3. Same-width height-only change that stays unfrozen past 180ms (e.g. address bar settled)
+      // 3. Same-width height-only change that stays unfrozen past settle window (e.g. address bar settled)
       //    commits a single clean fit + refresh!
       rect = { width: 390, height: 640 }
       roCallback?.([{ contentRect: { width: 390, height: 640 } }])
-      await new Promise((r) => setTimeout(r, 60))
+      await new Promise((r) => setTimeout(r, 12))
       assert.equal(resizeEvents.length, 1)
-      await new Promise((r) => setTimeout(r, 160))
+      await new Promise((r) => setTimeout(r, 45))
       assert.equal(resizeEvents.length, 2)
       assert.deepEqual(resizeEvents[1], { cols: 48, rows: 32 })
 
@@ -3243,7 +3246,7 @@ describe('builtin:terminal client frontend', () => {
       const webglDisposalsBefore = tracker.webglDisposals
       const webglCreationsBefore = tracker.webglCreations
       mgr.setActive(false)
-      await new Promise((r) => setTimeout(r, 90))
+      await new Promise((r) => setTimeout(r, 25))
       assert.equal(mgr.hasWebgl, true)
       assert.equal(tracker.webglDisposals, webglDisposalsBefore)
       mgr.setActive(true)
@@ -3440,6 +3443,7 @@ describe('builtin:terminal client frontend', () => {
     const detach = attachTouchInertiaScroll({
       container,
       getWheelTarget: () => screen,
+      longPressMs: 30,
       getTerm: () => ({
         hasSelection: () => currentSelection.length > 0,
         getSelection: () => currentSelection,
@@ -3474,10 +3478,10 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(LONG_PRESS_MS, 320)
       assert.equal(MOVE_SLOP_PX, 8)
 
-      // 1. Moving > 8px before 320ms cancels long-press selection (zero mousedown) & normal touchend is NOT prevented
+      // 1. Moving > 8px before long-press cancels long-press selection (zero mousedown) & normal touchend is NOT prevented
       container.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 50, clientY: 50 }]))
       container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 60, clientY: 50 }]))
-      await new Promise((r) => setTimeout(r, 350))
+      await new Promise((r) => setTimeout(r, 45))
       const cancelTapEnd = makeTouchEvent('touchend', [], [{ clientX: 60, clientY: 50 }])
       container.dispatchEvent(cancelTapEnd)
       assert.equal(mouseEvents.length, 0)
@@ -3489,9 +3493,9 @@ describe('builtin:terminal client frontend', () => {
       container.dispatchEvent(normalTapEnd)
       assert.equal(normalTapEnd.defaultPrevented, false)
 
-      // 3. Stationary hold >= 320ms -> mousedown (button 0, buttons 1) + vibrate(40) -> drag mousemove -> touchend preventDefault + mouseup + auto-copy (selection kept!)
+      // 3. Stationary hold >= longPressMs -> mousedown (button 0, buttons 1) + vibrate(40) -> drag mousemove -> touchend preventDefault + mouseup + auto-copy (selection kept!)
       container.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 100, clientY: 120 }]))
-      await new Promise((r) => setTimeout(r, 350))
+      await new Promise((r) => setTimeout(r, 45))
       assert.equal(vibrated[0], 40)
       assert.equal(mouseEvents.length, 1)
       assert.deepEqual(mouseEvents[0], {
@@ -3685,6 +3689,7 @@ describe('builtin:terminal client frontend', () => {
     const detach = attachTouchInertiaScroll({
       container,
       getWheelTarget: () => screen,
+      longPressMs: 30,
       getTerm: () => ({
         hasSelection: () => true,
         getSelection: () => 'tui-line-selected',
@@ -3728,13 +3733,13 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(wheelEvents, 0)
       screen.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 80, clientY: 52 }]))
 
-      // 3b. Long-press 320ms -> drag down past container bounds (y = 9999 onto keybarOutside):
+      // 3b. Long-press -> drag down past container bounds (y = 9999 onto keybarOutside):
       //     capture-phase touchmove MUST block child .xterm-screen touchmove AND emit zero wheel/pan!
       childScreenTouchMoves = 0
       wheelEvents = 0
       panDeltaCalls = 0
       screen.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 100, clientY: 120 }]))
-      await new Promise((r) => setTimeout(r, 350))
+      await new Promise((r) => setTimeout(r, 45))
       assert.equal(container.classList.contains('term-touch-selecting'), true)
 
       const dragDownEv = makeTouchEvent('touchmove', [{ clientX: 120, clientY: 9999 }])
@@ -3882,6 +3887,7 @@ describe('builtin:terminal client frontend', () => {
       attachedClients: 1,
       nodeOnline: true,
     }
+    setLongPressMsForTest(30)
     const mountedVp = await mountInHost(
       React.createElement(TerminalViewport, {
         terminal: vpTerminal,
@@ -3916,7 +3922,7 @@ describe('builtin:terminal client frontend', () => {
 
       await act(async () => {
         screenEl.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 60, clientY: 60 }]))
-        await new Promise((r) => setTimeout(r, 350))
+        await new Promise((r) => setTimeout(r, 45))
       })
 
       assert.equal(lockedWhenMousedownFired, true)
@@ -3946,6 +3952,7 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(helper.readOnly, false)
       assert.equal(helper.inputMode, 'text')
     } finally {
+      setLongPressMsForTest(undefined)
       await mountedVp.unmount()
     }
   })
@@ -8487,6 +8494,7 @@ describe('builtin:terminal client frontend', () => {
         }),
       )
 
+    setMobileHeightSettleMsForTest(25)
     const mounted = await mountInHost(renderViewport(true), harness)
 
     try {
@@ -8613,7 +8621,7 @@ describe('builtin:terminal client frontend', () => {
         await act(async () => {
           for (const fn of observerMap.get(canvasHost) ?? []) fn()
           for (const fn of observerMap.get(xtermContainer) ?? []) fn()
-          await new Promise((r) => setTimeout(r, 200))
+          await new Promise((r) => setTimeout(r, 35))
         })
         assert.equal(
           xtermContainer.style.height,
@@ -8629,7 +8637,7 @@ describe('builtin:terminal client frontend', () => {
         await act(async () => {
           for (const fn of observerMap.get(canvasHost) ?? []) fn()
           for (const fn of observerMap.get(xtermContainer) ?? []) fn()
-          await new Promise((r) => setTimeout(r, 200))
+          await new Promise((r) => setTimeout(r, 35))
         })
         assert.equal(tracker.fits, baselineFits, 'closing bottom panel must trigger ZERO fit()')
         assert.equal(countWsResizes(), baselineResizes, 'closing bottom panel must trigger ZERO tmux resizes')
@@ -8644,7 +8652,7 @@ describe('builtin:terminal client frontend', () => {
       await act(async () => {
         for (const fn of observerMap.get(canvasHost) ?? []) fn()
         for (const fn of observerMap.get(xtermContainer) ?? []) fn()
-        await new Promise((r) => setTimeout(r, 200))
+        await new Promise((r) => setTimeout(r, 35))
       })
       assert.equal(
         xtermContainer.style.height,
@@ -8654,6 +8662,7 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(tracker.fits, baselineFits, 'waking kept-alive tab with open deck must trigger ZERO fit()')
       assert.equal(countWsResizes(), baselineResizes, 'waking kept-alive tab with open deck must trigger ZERO tmux resizes')
     } finally {
+      setMobileHeightSettleMsForTest(undefined)
       ;(globalThis as Record<string, unknown>).ResizeObserver = origRO
       await mounted.unmount().catch(() => {})
       resetWebglLeaseRegistryForTest()

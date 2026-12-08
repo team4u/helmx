@@ -285,6 +285,7 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
 
     // Fix error + repopulate cache, then force: true bypasses warm cache
     writeFileSync(path.join(dir, 'src', 'extra.ts'), 'export const extra: number = 9;\n')
+    const sharedCasDir = path.join(dir, 'shared-cas')
     assert.equal(
       await runParallelTypecheck({
         repoRoot: dir,
@@ -292,10 +293,30 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
         tscBin: fakeTscBin,
         targets: [target],
         cachePath: cacheRel,
+        casRoot: sharedCasDir,
         handleSignals: false,
       }),
       0,
     )
+    // Simulate a fresh sibling worktree with zero local cache: shared CAS must skip spawning tsc
+    // after strictly verifying every file SHA-256 on disk.
+    rmSync(path.join(dir, '.cache'), { recursive: true, force: true })
+    const eventsCas: TypecheckTargetResult[] = []
+    assert.equal(
+      await runParallelTypecheck({
+        repoRoot: dir,
+        execPath: path.join(dir, 'never-spawned-node'),
+        tscBin: fakeTscBin,
+        targets: [target],
+        cachePath: cacheRel,
+        casRoot: sharedCasDir,
+        handleSignals: false,
+        onTargetResult: (r) => eventsCas.push(r),
+      }),
+      0,
+    )
+    assert.equal(eventsCas[0]?.skipped, true)
+
     const eventsForce: TypecheckTargetResult[] = []
     const codeForce = await runParallelTypecheck({
       repoRoot: dir,
@@ -303,6 +324,7 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
       tscBin: fakeTscBin,
       targets: [target],
       cachePath: cacheRel,
+      casRoot: sharedCasDir,
       force: true,
       handleSignals: false,
       onTargetResult: (r) => eventsForce.push(r),

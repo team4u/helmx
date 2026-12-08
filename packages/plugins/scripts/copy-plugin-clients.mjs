@@ -52,6 +52,11 @@ import {
   isRealDirectory,
   isRegularFile,
 } from '../../../scripts/lib/fs-hash.mjs';
+import {
+  resolveSharedCasRoot,
+  restoreDirectoryFromCas,
+  saveDirectoryToCas,
+} from '../../../scripts/lib/shared-cas.mjs';
 
 const SCHEMA_VERSION = 3;
 const PACKAGE_DEP_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies', 'overrides'];
@@ -377,6 +382,7 @@ export async function copyAndPrebuildPluginClients(options = {}) {
   const force =
     options.force === true || argv.includes('--force') || argv.includes('-f') || env.HELMX_CLEAN_DIST === '1';
   const quiet = options.quiet === true;
+  const casRoot = options.casRoot !== undefined ? options.casRoot : resolveSharedCasRoot(repoRoot, env);
   const cacheFile = resolve(
     options.cacheFile ??
       join(repoRoot, 'node_modules', '.cache', 'helmx-build', 'plugin-clients-fingerprint.json'),
@@ -562,6 +568,42 @@ export async function copyAndPrebuildPluginClients(options = {}) {
     if (!buildDef.clientRoot) {
       throw new Error(`[plugins] built-in plugin ${buildDef.id} (${exportName}) declared client refs without clientRoot`);
     }
+    const buildHasNpmDeps = Object.keys(buildDef.npmDependencies ?? {}).length > 0;
+    const buildFingerprint = computePluginClientFingerprint({
+      pkgRoot,
+      pluginDirName,
+      pluginId: buildDef.id,
+      refs: buildRefs,
+      sharedInputsHash,
+      includeEntryServerJs: buildHasNpmDeps,
+    });
+    if (!force) {
+      const restored = restoreDirectoryFromCas({
+        casRoot,
+        namespace: 'plugin-client',
+        key: `${pluginDirName}-${buildFingerprint}`,
+        destDir: outDir,
+      });
+      if (restored) {
+        const casCheck = verifyPrebuiltClientDir(outDir, buildDef.id, buildRefs);
+        if (casCheck.ok) {
+          prebuiltDirs.add(pluginDirName);
+          cached.push(pluginDirName);
+          const modules = [...new Set(buildRefs.map((r) => r.module))];
+          totalModules += modules.length;
+          totalBytes += casCheck.totalBytes;
+          nextPluginsCache[pluginDirName] = {
+            pluginId: buildDef.id,
+            refs: buildRefs,
+            fingerprint: buildFingerprint,
+            fileSizes: casCheck.fileSizes,
+            hasNpmDeps: buildHasNpmDeps,
+          };
+          continue;
+        }
+        rmSync(outDir, { recursive: true, force: true });
+      }
+    }
     rebuildQueue.push({ pluginDirName, outDir, buildDef, buildRefs });
   }
 
@@ -606,6 +648,13 @@ export async function copyAndPrebuildPluginClients(options = {}) {
           refs: buildRefs,
           sharedInputsHash,
           includeEntryServerJs: finalHasNpmDeps,
+        });
+        saveDirectoryToCas({
+          casRoot,
+          namespace: 'plugin-client',
+          key: `${pluginDirName}-${finalFingerprint}`,
+          srcDir: outDir,
+          maxEntries: 64,
         });
         return { item, built, postCheck, finalFingerprint, finalHasNpmDeps, modules };
       }),

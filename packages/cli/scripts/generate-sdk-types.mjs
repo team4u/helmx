@@ -36,6 +36,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 import ts from 'typescript';
+import {
+  resolveSharedCasRoot,
+  restoreFileFromCas,
+  saveFileToCas,
+} from '../../../scripts/lib/shared-cas.mjs';
 
 const SCHEMA_VERSION = 2;
 const PEERS_REFERENCE = '/// <reference path="../shims/peers.d.ts" />\n';
@@ -1212,6 +1217,7 @@ export function writeEmbeddedSdkTypesSnapshot(options = {}) {
   const locations = resolveSnapshotLocations(options);
   const { repoRoot, outFile, outMapFile, cacheFile } = locations;
   const force = options.force === true || process.env.HELMX_CLEAN_DIST === '1';
+  const casRoot = options.casRoot !== undefined ? options.casRoot : resolveSharedCasRoot(repoRoot, process.env);
 
   if (!existsSync(path.dirname(outFile))) {
     throw new Error(`[cli] ${path.dirname(outFile)} is missing; run tsc build first`);
@@ -1229,6 +1235,32 @@ export function writeEmbeddedSdkTypesSnapshot(options = {}) {
         outFile,
         fileCount: cached.fileCount,
         payloadBytes: cached.payloadBytes,
+      };
+    }
+    const restored = restoreFileFromCas({
+      casRoot,
+      namespace: 'cli-sdk-types',
+      key: fingerprint,
+      destFile: outFile,
+    });
+    if (
+      restored &&
+      typeof restored.extra.fileCount === 'number' &&
+      typeof restored.extra.payloadBytes === 'number'
+    ) {
+      rmSync(outMapFile, { force: true });
+      writeCacheAtomic(cacheFile, {
+        schemaVersion: SCHEMA_VERSION,
+        fingerprint,
+        outputSha256: restored.sha256,
+        fileCount: restored.extra.fileCount,
+        payloadBytes: restored.extra.payloadBytes,
+      });
+      return {
+        cached: true,
+        outFile,
+        fileCount: restored.extra.fileCount,
+        payloadBytes: restored.extra.payloadBytes,
       };
     }
   }
@@ -1251,6 +1283,14 @@ export function writeEmbeddedSdkTypesSnapshot(options = {}) {
     outputSha256,
     fileCount,
     payloadBytes,
+  });
+  saveFileToCas({
+    casRoot,
+    namespace: 'cli-sdk-types',
+    key: fingerprint,
+    srcFile: outFile,
+    extra: { fileCount, payloadBytes },
+    maxEntries: 6,
   });
 
   return {

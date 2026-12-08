@@ -1,8 +1,8 @@
 /** Shared test-runner concurrency policy. */
 
-// 12 workers avoids SMT oversubscription and SQLite/disk contention on 8-core/16-SMT hosts
-// (faster than 14/16 across unit and full suite runs while keeping headroom for V8 GC & spawns).
-export const DEFAULT_TEST_CONCURRENCY = 12;
+// 8 workers matches physical core count on 8-core/16-SMT hosts (empirically faster than 16 with
+// ~35% less CPU burned, avoiding L3 cache & SMT thrashing and leaving headroom for sibling worktrees).
+export const DEFAULT_TEST_CONCURRENCY = 8;
 
 /**
  * Resolve the default worker budget for one worktree.

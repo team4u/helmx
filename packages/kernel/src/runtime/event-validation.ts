@@ -684,8 +684,7 @@ export function assembleHelmxEvent(
   if (typeof type !== 'string' || type.length === 0) {
     throw new HelmxError('invalid_event', 'event type must be a non-empty string', 500)
   }
-  const clean = pruneUndefined(payload, new WeakSet())
-  const redacted = redactJsonValue(clean, (t) => redact(t))
+  const redacted = redactJsonValue(payload, (t) => redact(t), { stripUndefined: 'object-proto-only' })
   const record =
     redacted !== null && typeof redacted === 'object' ? (redacted as Record<string, unknown>) : undefined
   const envelope = record !== undefined && record['type'] === type ? record : undefined
@@ -722,7 +721,6 @@ export function validateAndRedactConversationLive(
   payload: unknown,
   redact: (text: string) => string,
 ): ConversationLive {
-  const clean = pruneUndefined(payload, new WeakSet())
   // Per-frame memo for large strings: `live.text` / `live.thinking` often share the exact string value
   // with `live.generation.message.content` blocks, so memoizing avoids running regex redaction twice.
   const largeStringCache = new Map<string, string>()
@@ -734,7 +732,7 @@ export function validateAndRedactConversationLive(
     largeStringCache.set(text, out)
     return out
   }
-  const redacted = redactJsonValue(clean, memoizedRedact)
+  const redacted = redactJsonValue(payload, memoizedRedact, { stripUndefined: 'object-proto-only' })
   const live = parseEventShape(
     CONVERSATION_LIVE_CHECKER,
     redacted,

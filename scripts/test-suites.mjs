@@ -101,6 +101,7 @@ import {
   pruneTsxCacheIfBloated,
   pruneV8CompileCacheIfBloated,
 } from './lib/tsx-cache-hygiene.mjs';
+import { acquireWorktreeRunnerBudget } from './lib/worktree-concurrency.mjs';
 import { testFilesOfPackage } from './lib/workspace-meta.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -312,6 +313,28 @@ try {
   process.exit(2);
 }
 if (workerBudgetOverride !== undefined) workerBudget = workerBudgetOverride;
+
+const explicitBudgetSet =
+  (process.env.TEST_CONCURRENCY !== undefined && process.env.TEST_CONCURRENCY !== '') ||
+  workerBudgetOverride !== undefined;
+const worktreeLease = acquireWorktreeRunnerBudget({
+  repoRoot,
+  kind: 'test-suites',
+  baseBudget: workerBudget,
+  minBudget: 2,
+  explicitOverride: explicitBudgetSet,
+});
+if (!explicitBudgetSet && worktreeLease.budget !== workerBudget) {
+  log(
+    worktreeLease.nested
+      ? `nested test-suites runner detected: capping worker budget ${workerBudget} -> ${worktreeLease.budget}`
+      : `detected ${worktreeLease.activePeers} concurrent worktree runner(s): scaling worker budget ${workerBudget} -> ${worktreeLease.budget}`,
+  );
+  workerBudget = worktreeLease.budget;
+}
+process.once('exit', () => {
+  worktreeLease.release();
+});
 
 // `shard-worker.mjs` drives `node:test`'s programmatic `run()` API rather than `tsx --test` CLI
 // parsing, so any non-empty pass-through CLI arguments fall back to a single native `run-tests.mjs`
@@ -1129,6 +1152,7 @@ try {
     }
   }
 } finally {
+  worktreeLease.release();
   clearSuiteTimers();
   disarmWatchdog();
   cleanupRunTempDir();

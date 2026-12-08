@@ -431,11 +431,19 @@ export interface TouchScrollOptions {
   onVerticalPanDelta?: (deltaY: number) => number
   /** Optional mobile pan bus so explicit reset-to-cursor actions (e.g. Scroll to bottom) halt in-flight flick momentum. */
   panBus?: MobileStagePanBus
+  /** Optional long-press delay override in milliseconds (defaults to `LONG_PRESS_MS = 320`). */
+  longPressMs?: number
 }
 
 export type TouchInertiaScrollOptions = TouchScrollOptions
 
 export const LONG_PRESS_MS = 320
+let defaultLongPressMsOverride: number | null = null
+
+/** Test-only override for the default long-press delay (pass `undefined` to restore `LONG_PRESS_MS = 320`). */
+export function setLongPressMsForTest(ms: number | undefined): void {
+  defaultLongPressMsOverride = ms === undefined ? null : Math.max(1, Math.floor(ms))
+}
 export const MOVE_SLOP_PX = 8
 export const LONG_PRESS_MOVE_SLOP_PX = MOVE_SLOP_PX
 /** Distance (px) per discrete SGR mouse-wheel tick in mobile mouse-reporting TUIs (parity with `tern` `STEP = 20`). */
@@ -539,7 +547,9 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
     onPanEnd,
     onVerticalPanDelta,
     panBus,
+    longPressMs,
   } = options
+  const effectiveLongPressMs = longPressMs ?? defaultLongPressMsOverride ?? LONG_PRESS_MS
   const copyFn = options.copyImpl ?? copyTextPreservingFocus
   let startX = 0
   let startY = 0
@@ -855,7 +865,7 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
       longPressTimer = setTimeout(() => {
         longPressTimer = null
         startTouchSelection(pt)
-      }, LONG_PRESS_MS)
+      }, effectiveLongPressMs)
     } else if (onLongPress) {
       const pt = { clientX: touch.clientX, clientY: touch.clientY }
       longPressTimer = setTimeout(() => {
@@ -874,7 +884,7 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
           }
         }
         onLongPress(pt)
-      }, LONG_PRESS_MS)
+      }, effectiveLongPressMs)
     }
   }
 

@@ -19,9 +19,12 @@ export interface RunParallelTypecheckOptions {
   force?: boolean
   targets?: ReadonlyArray<TypecheckTarget>
   cachePath?: string
+  casRoot?: string | null
+  concurrency?: number
   onTargetResult?: (result: TypecheckTargetResult) => void
 }
 
+export declare const DEFAULT_TYPECHECK_CONCURRENCY: number
 export declare class TypecheckArgError extends Error {}
 export declare function parseTypecheckArgs(argv?: string[]): { force: boolean }
 export declare const TYPECHECK_TARGETS: ReadonlyArray<TypecheckTarget>

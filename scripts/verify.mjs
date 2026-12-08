@@ -20,7 +20,7 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { planBuildStages, prepareBuildDist } from './build.mjs';
+import { planBuildStages, prepareBuildDist, saveBackendTscToCas, tryRestoreBackendTscFromCas } from './build.mjs';
 import { runParallelTypecheck } from './typecheck.mjs';
 import { runManagedCommandDetailed } from './lib/spawn-checked.mjs';
 
@@ -202,11 +202,18 @@ export async function runVerify(options = {}) {
     let tscDone = false;
 
     const tscAndTypecheckPromise = (async () => {
-      const tscCode = await runBufferedStep('tsc', buildPlan.tscCommand);
-      if (tscCode !== 0 || controller.signal.aborted) {
-        tscDone = true;
-        tscDoneResolve?.(tscCode || 143);
-        return tscCode;
+      const tscStart = Date.now();
+      const casRestore = tryRestoreBackendTscFromCas(repoRoot, buildPlan, { env, quiet });
+      if (casRestore.restored) {
+        timingsMs.tsc = Date.now() - tscStart;
+      } else {
+        const tscCode = await runBufferedStep('tsc', buildPlan.tscCommand);
+        if (tscCode !== 0 || controller.signal.aborted) {
+          tscDone = true;
+          tscDoneResolve?.(tscCode || 143);
+          return tscCode;
+        }
+        saveBackendTscToCas(repoRoot, buildPlan, { env, fingerprint: casRestore.fingerprint });
       }
 
       typecheckPromise = (async () => {
