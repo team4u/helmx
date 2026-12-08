@@ -266,7 +266,7 @@ export default { id: 'dx-dup-action', definePlugin }\n`,
 // 2. PluginHost rescan / reload / doctor 与 DX HTTP 路由契约
 // ---------------------------------------------------------------------------
 
-describe('shared hub env', () => {
+describe.sequential('shared hub env', () => {
 beforeAll(async () => {
   env = await openHubHandlerEnv({ prefix: 'helmx-plugin-dx-' })
 })
