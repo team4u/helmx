@@ -17,40 +17,18 @@ export type BoardMemberView = BoardViewMember
 export type BoardHeadline = BoardViewHeadline
 export type BoardGroupView = BoardViewDoc['group']
 export interface BoardReportReceiptMeta {
-  renderer?: string
-  groupId?: string
-  fromSeq?: number
-  toSeq?: number
-  postCount?: number
-  reportCount?: number
-  posts: BoardReceiptPost[]
-  truncatedPostsCount?: number
-  activeWorkingMembers: string[]
-  idleCatchup?: boolean
+  renderer?: string; groupId?: string; fromSeq?: number; toSeq?: number; postCount?: number; reportCount?: number
+  posts: BoardReceiptPost[]; truncatedPostsCount?: number; activeWorkingMembers: string[]; idleCatchup?: boolean
 }
 export interface BoardReportHeaderSummary {
-  isAggregated: boolean
-  speakers: string[]
-  kindCounts: Array<{ kind: BoardPostKind; count: number }>
-  seqRange?: string
+  isAggregated: boolean; speakers: string[]; kindCounts: Array<{ kind: BoardPostKind; count: number }>; seqRange?: string
 }
 export interface BoardWakeupReceiptMeta {
-  renderer?: string
-  groupId?: string
-  workerName?: string
-  fromSeq?: number
-  toSeq?: number
-  postCount?: number
-  posts: BoardReceiptPost[]
-  truncatedPostsCount?: number
+  renderer?: string; groupId?: string; workerName?: string; fromSeq?: number; toSeq?: number; postCount?: number
+  posts: BoardReceiptPost[]; truncatedPostsCount?: number
 }
 export interface SilentExitNudgeReceiptMeta {
-  renderer?: string
-  groupId?: string
-  workerName?: string
-  taskSeq?: number
-  attempt?: number
-  rawText: string
+  renderer?: string; groupId?: string; workerName?: string; taskSeq?: number; attempt?: number; rawText: string
 }
 
 export const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -61,11 +39,15 @@ const isFinNum = (v: unknown): v is number => typeof v === 'number' && Number.is
 const isNonEmptyStrArr = (v: unknown): v is string[] => Array.isArray(v) && v.every(isNonEmptyStr)
 const optNonNegFin = (v: unknown): number | undefined => (isFinNum(v) && v >= 0 ? v : undefined)
 const optNonNegInt = (v: unknown): number | undefined => (isNonNegInt(v) ? v : undefined)
+const readStr = (r: Record<string, unknown> | undefined, k: string): string | undefined => (isNonEmptyStr(r?.[k]) ? (r![k] as string) : undefined)
+const readPosInt = (r: Record<string, unknown> | undefined, k: string): number | undefined => (isPosInt(r?.[k]) ? (r![k] as number) : undefined)
+const readNonNegInt = (r: Record<string, unknown> | undefined, k: string): number | undefined => (isNonNegInt(r?.[k]) ? (r![k] as number) : undefined)
+const readEnum = <T extends string>(v: unknown, set: ReadonlySet<T>): T | undefined => (typeof v === 'string' && set.has(v as T) ? (v as T) : undefined)
 
-const POST_KINDS = new Set(['brief', 'handoff', 'review', 'comment', 'blocker', 'done', 'stall'])
-const LIVE_STATES = new Set(['idle', 'working', 'blocked', 'done', 'error', 'missing'])
-const HEADLINE_TONES = new Set(['info', 'ok', 'warn', 'err'])
-const HEADLINE_KINDS = new Set(['normal', 'stall', 'blocker', 'unmerged', 'closed'])
+const POST_KINDS = new Set<BoardPostKind>(['brief', 'handoff', 'review', 'comment', 'blocker', 'done', 'stall'])
+const LIVE_STATES = new Set<MemberLiveState>(['idle', 'working', 'blocked', 'done', 'error', 'missing'])
+const HEADLINE_TONES = new Set<BoardHeadline['tone']>(['info', 'ok', 'warn', 'err'])
+const HEADLINE_KINDS = new Set<BoardHeadline['kind']>(['normal', 'stall', 'blocker', 'unmerged', 'closed'])
 
 export function parseGroups(doc: SwarmIndexDoc | undefined): CollabGroupSummary[] {
   if (!Array.isArray(doc?.groups)) return []
@@ -76,8 +58,8 @@ export function parseGroups(doc: SwarmIndexDoc | undefined): CollabGroupSummary[
     valid.push({
       id: r.id, title: r.title, coordinatorConversationId: r.coordinatorConversationId, status: r.status,
       ...(r.coordinatorDetached === true ? { coordinatorDetached: true } : {}),
-      activeWorkerCount: isNonNegInt(r.activeWorkerCount) ? r.activeWorkerCount : 0,
-      headSeq: isNonNegInt(r.headSeq) ? r.headSeq : 0,
+      activeWorkerCount: readNonNegInt(r, 'activeWorkerCount') ?? 0,
+      headSeq: readNonNegInt(r, 'headSeq') ?? 0,
       createdAt: typeof r.createdAt === 'number' ? r.createdAt : 0,
       updatedAt: typeof r.updatedAt === 'number' ? r.updatedAt : 0,
       ...(typeof r.closedAt === 'number' ? { closedAt: r.closedAt } : {}),
@@ -91,17 +73,15 @@ function parseWorktreeSnapshot(s: unknown): WorktreeHandoffSnapshot | undefined 
   if (
     !isPlainObject(s) || !isNonEmptyStr(s.worktreeId) || (s.branch !== undefined && typeof s.branch !== 'string') ||
     (s.commitsAhead !== undefined && !isNonNegInt(s.commitsAhead)) || !isNonNegInt(s.dirtyCount) ||
-    (s.additions !== undefined && !isNonNegInt(s.additions)) ||
-    (s.deletions !== undefined && !isNonNegInt(s.deletions)) ||
+    (s.additions !== undefined && !isNonNegInt(s.additions)) || (s.deletions !== undefined && !isNonNegInt(s.deletions)) ||
     !Array.isArray(s.changedFilesPreview) || !s.changedFilesPreview.every((f) => typeof f === 'string')
   ) return 'invalid'
   return {
-    worktreeId: s.worktreeId, ...(s.branch !== undefined ? { branch: s.branch } : {}),
+    worktreeId: s.worktreeId, dirtyCount: s.dirtyCount, changedFilesPreview: s.changedFilesPreview,
+    ...(s.branch !== undefined ? { branch: s.branch } : {}),
     ...(s.commitsAhead !== undefined ? { commitsAhead: s.commitsAhead } : {}),
-    dirtyCount: s.dirtyCount,
     ...(s.additions !== undefined ? { additions: s.additions } : {}),
     ...(s.deletions !== undefined ? { deletions: s.deletions } : {}),
-    changedFilesPreview: s.changedFilesPreview,
   }
 }
 
@@ -109,53 +89,50 @@ function parseCommonPostFields(r: Record<string, unknown>): {
   seq: number; from: string; to: string[]; kind: BoardPostKind; wake: boolean
   refs: number[]; body: string; worktreeSnapshot?: WorktreeHandoffSnapshot; createdAt: number
 } | undefined {
+  const kind = readEnum(r.kind, POST_KINDS)
   if (
-    !isPosInt(r.seq) || !isNonEmptyStr(r.from) || !isNonEmptyStrArr(r.to) ||
-    typeof r.kind !== 'string' || !POST_KINDS.has(r.kind) || typeof r.wake !== 'boolean' ||
-    !Array.isArray(r.refs) || !r.refs.every(isPosInt) || typeof r.body !== 'string' ||
-    !isFinNum(r.createdAt) || r.createdAt < 0
+    !isPosInt(r.seq) || !isNonEmptyStr(r.from) || !isNonEmptyStrArr(r.to) || !kind || typeof r.wake !== 'boolean' ||
+    !Array.isArray(r.refs) || !r.refs.every(isPosInt) || typeof r.body !== 'string' || !isFinNum(r.createdAt) || r.createdAt < 0
   ) return undefined
   const wt = parseWorktreeSnapshot(r.worktreeSnapshot)
   if (wt === 'invalid') return undefined
   return {
-    seq: r.seq, from: r.from, to: r.to, kind: r.kind as BoardPostKind, wake: r.wake,
-    refs: r.refs, body: r.body, ...(wt !== undefined ? { worktreeSnapshot: wt } : {}), createdAt: r.createdAt,
+    seq: r.seq, from: r.from, to: r.to, kind, wake: r.wake, refs: r.refs, body: r.body,
+    ...(wt !== undefined ? { worktreeSnapshot: wt } : {}), createdAt: r.createdAt,
   }
 }
 
 export function parseBoardPost(r: unknown): BoardPost | undefined {
   if (!isPlainObject(r) || !isNonEmptyStr(r.groupId) || !isNonEmptyStrArr(r.resolvedTargets)) return undefined
   const base = parseCommonPostFields(r)
-  if (base === undefined) return undefined
-  return { ...base, groupId: r.groupId, resolvedTargets: r.resolvedTargets }
+  return base ? { ...base, groupId: r.groupId, resolvedTargets: r.resolvedTargets } : undefined
 }
 
 export function parseBoardReceiptPost(raw: unknown): BoardReceiptPost | undefined {
   if (!isPlainObject(raw) || (raw.bodyTruncated !== undefined && typeof raw.bodyTruncated !== 'boolean')) return undefined
   const base = parseCommonPostFields(raw)
-  if (base === undefined) return undefined
-  return { ...base, ...(raw.bodyTruncated === true ? { bodyTruncated: true } : {}) }
+  return base ? { ...base, ...(raw.bodyTruncated === true ? { bodyTruncated: true } : {}) } : undefined
 }
 
 function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
+  if (!isPlainObject(m)) return undefined
+  const liveState = readEnum(m.liveState, LIVE_STATES)
   if (
-    !isPlainObject(m) || !isNonEmptyStr(m.name) || !isPosInt(m.conversationId) || !isNonEmptyStr(m.profileId) ||
+    !isNonEmptyStr(m.name) || !isPosInt(m.conversationId) || !isNonEmptyStr(m.profileId) || !liveState ||
     (m.access !== 'readwrite' && m.access !== 'readonly') || (m.isolation !== 'worktree' && m.isolation !== 'inherit') ||
     !isNonEmptyStr(m.nodeId) || typeof m.cwd !== 'string' || (m.worktreeId !== undefined && typeof m.worktreeId !== 'string') ||
-    (m.lifecycle !== 'active' && m.lifecycle !== 'archived') || typeof m.liveState !== 'string' || !LIVE_STATES.has(m.liveState) ||
-    !isNonNegInt(m.readCursorSeq) || !isNonNegInt(m.pendingWakeupSeq) ||
-    (m.lastPostSeq !== undefined && !isPosInt(m.lastPostSeq)) ||
-    (m.lastWakeTaskSeq !== undefined && !isPosInt(m.lastWakeTaskSeq)) ||
-    (m.silentExitNudgeSeq !== undefined && !isPosInt(m.silentExitNudgeSeq)) ||
-    !isFinNum(m.createdAt) || (m.archivedAt !== undefined && !isFinNum(m.archivedAt)) ||
-    (m.model !== undefined && typeof m.model !== 'string') ||
-    (m.thinkingLevel !== undefined && typeof m.thinkingLevel !== 'string')
+    (m.lifecycle !== 'active' && m.lifecycle !== 'archived') || !isNonNegInt(m.readCursorSeq) || !isNonNegInt(m.pendingWakeupSeq) ||
+    (m.lastPostSeq !== undefined && !isPosInt(m.lastPostSeq)) || (m.lastWakeTaskSeq !== undefined && !isPosInt(m.lastWakeTaskSeq)) ||
+    (m.silentExitNudgeSeq !== undefined && !isPosInt(m.silentExitNudgeSeq)) || !isFinNum(m.createdAt) ||
+    (m.archivedAt !== undefined && !isFinNum(m.archivedAt)) ||
+    (m.model !== undefined && typeof m.model !== 'string') || (m.thinkingLevel !== undefined && typeof m.thinkingLevel !== 'string')
   ) return undefined
   let lastOutboundEdge: GroupMemberState['lastOutboundEdge']
   if (m.lastOutboundEdge !== undefined) {
     const e = m.lastOutboundEdge
-    if (!isPlainObject(e) || !isPosInt(e.seq) || !isNonEmptyStrArr(e.to) || typeof e.kind !== 'string' || !POST_KINDS.has(e.kind)) return undefined
-    lastOutboundEdge = { seq: e.seq, to: e.to, kind: e.kind as BoardPostKind }
+    const eKind = isPlainObject(e) ? readEnum(e.kind, POST_KINDS) : undefined
+    if (!isPlainObject(e) || !isPosInt(e.seq) || !isNonEmptyStrArr(e.to) || !eKind) return undefined
+    lastOutboundEdge = { seq: e.seq, to: e.to, kind: eKind }
   }
   const runDurationMs = optNonNegFin(m.runDurationMs)
   const runStartedAt = optNonNegFin(m.runStartedAt)
@@ -164,7 +141,7 @@ function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
   return {
     name: m.name, conversationId: m.conversationId, profileId: m.profileId, access: m.access, isolation: m.isolation,
     nodeId: m.nodeId, cwd: m.cwd, lifecycle: m.lifecycle, readCursorSeq: m.readCursorSeq, pendingWakeupSeq: m.pendingWakeupSeq,
-    createdAt: m.createdAt, liveState: m.liveState as MemberLiveState,
+    createdAt: m.createdAt, liveState,
     ...(isNonEmptyStr(m.worktreeId) ? { worktreeId: m.worktreeId } : {}),
     ...(m.lastPostSeq !== undefined ? { lastPostSeq: m.lastPostSeq } : {}),
     ...(m.lastWakeTaskSeq !== undefined ? { lastWakeTaskSeq: m.lastWakeTaskSeq } : {}),
@@ -180,10 +157,23 @@ function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
   }
 }
 
+function parseStrictArray<T>(raw: unknown, itemParser: (item: unknown) => T | undefined): T[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: T[] = []
+  for (const item of raw) {
+    const parsed = itemParser(item)
+    if (parsed === undefined) return undefined
+    out.push(parsed)
+  }
+  return out
+}
+
 export function parseBoardView(raw: unknown): BoardViewDoc | undefined {
   if (!isPlainObject(raw) || !isPlainObject(raw.group) || !isPlainObject(raw.headline)) return undefined
   const g = raw.group
   const h = raw.headline
+  const hTone = readEnum(h.tone, HEADLINE_TONES)
+  const hKind = readEnum(h.kind, HEADLINE_KINDS)
   if (
     !isNonEmptyStr(g.id) || typeof g.title !== 'string' || !isPosInt(g.coordinatorConversationId) ||
     (g.status !== 'active' && g.status !== 'closed') || !isNonNegInt(g.activeWorkerCount) || !isNonNegInt(g.headSeq) ||
@@ -193,34 +183,21 @@ export function parseBoardView(raw: unknown): BoardViewDoc | undefined {
     (g.maxWorkersPerGroup !== undefined && !isPosInt(g.maxWorkersPerGroup)) ||
     (g.closeSummary !== undefined && typeof g.closeSummary !== 'string') ||
     (g.closedAt !== undefined && !isFinNum(g.closedAt)) ||
-    typeof h.text !== 'string' || typeof h.tone !== 'string' || !HEADLINE_TONES.has(h.tone) ||
-    typeof h.kind !== 'string' || !HEADLINE_KINDS.has(h.kind) ||
+    typeof h.text !== 'string' || !hTone || !hKind ||
     (h.targetMember !== undefined && typeof h.targetMember !== 'string') ||
-    (h.refSeq !== undefined && !isPosInt(h.refSeq)) ||
-    !Array.isArray(raw.members) || !Array.isArray(raw.posts) || !isNonEmptyStrArr(raw.activeWorkingMembers)
+    (h.refSeq !== undefined && !isPosInt(h.refSeq)) || !isNonEmptyStrArr(raw.activeWorkingMembers)
   ) return undefined
 
-  let retainedWorktrees: RetainedWorktreeInfo[] | undefined
-  if (g.retainedWorktrees !== undefined) {
-    if (!Array.isArray(g.retainedWorktrees)) return undefined
-    retainedWorktrees = []
-    for (const w of g.retainedWorktrees) {
-      if (!isPlainObject(w) || !isNonEmptyStr(w.memberName) || !isNonEmptyStr(w.nodeId) || !isNonEmptyStr(w.worktreeId) || !isNonEmptyStr(w.branch) || !isNonEmptyStr(w.path) || !isNonNegInt(w.commitsAhead)) return undefined
-      retainedWorktrees.push({ memberName: w.memberName, nodeId: w.nodeId, worktreeId: w.worktreeId, branch: w.branch, path: w.path, commitsAhead: w.commitsAhead })
-    }
-  }
-  const members: BoardMemberView[] = []
-  for (const m of raw.members) {
-    const parsed = parseMemberViewStrict(m)
-    if (!parsed) return undefined
-    members.push(parsed)
-  }
-  const posts: BoardPost[] = []
-  for (const p of raw.posts) {
-    const parsed = parseBoardPost(p)
-    if (!parsed) return undefined
-    posts.push(parsed)
-  }
+  const retainedWorktrees = g.retainedWorktrees === undefined ? undefined : parseStrictArray<RetainedWorktreeInfo>(g.retainedWorktrees, (w) =>
+    isPlainObject(w) && isNonEmptyStr(w.memberName) && isNonEmptyStr(w.nodeId) && isNonEmptyStr(w.worktreeId) &&
+    isNonEmptyStr(w.branch) && isNonEmptyStr(w.path) && isNonNegInt(w.commitsAhead)
+      ? { memberName: w.memberName, nodeId: w.nodeId, worktreeId: w.worktreeId, branch: w.branch, path: w.path, commitsAhead: w.commitsAhead }
+      : undefined,
+  )
+  if (g.retainedWorktrees !== undefined && retainedWorktrees === undefined) return undefined
+  const members = parseStrictArray(raw.members, parseMemberViewStrict)
+  const posts = parseStrictArray(raw.posts, parseBoardPost)
+  if (!members || !posts) return undefined
   posts.sort((a, b) => a.seq - b.seq)
 
   return {
@@ -235,25 +212,18 @@ export function parseBoardView(raw: unknown): BoardViewDoc | undefined {
       ...(g.closedAt !== undefined ? { closedAt: g.closedAt } : {}),
     },
     headline: {
-      text: h.text, tone: h.tone as BoardHeadline['tone'], kind: h.kind as BoardHeadline['kind'],
+      text: h.text, tone: hTone, kind: hKind,
       ...(isNonEmptyStr(h.targetMember) ? { targetMember: h.targetMember } : {}),
       ...(h.refSeq !== undefined ? { refSeq: h.refSeq } : {}),
     },
-    members,
-    posts,
-    activeWorkingMembers: raw.activeWorkingMembers,
+    members, posts, activeWorkingMembers: raw.activeWorkingMembers,
   }
 }
 
 export function parseBoardReadPosts(raw: unknown): BoardPost[] | undefined {
-  if (!isPlainObject(raw) || !Array.isArray(raw.posts)) return undefined
-  const out: BoardPost[] = []
-  for (const item of raw.posts) {
-    const parsed = parseBoardPost(item)
-    if (!parsed) return undefined
-    out.push(parsed)
-  }
-  return out.sort((a, b) => a.seq - b.seq)
+  if (!isPlainObject(raw)) return undefined
+  const out = parseStrictArray(raw.posts, parseBoardPost)
+  return out?.sort((a, b) => a.seq - b.seq)
 }
 
 export function mergeBoardViewWithRead(view: BoardViewDoc, readPosts: ReadonlyArray<BoardPost>): BoardViewDoc {
@@ -263,39 +233,32 @@ export function mergeBoardViewWithRead(view: BoardViewDoc, readPosts: ReadonlyAr
   return { ...view, posts: [...bySeq.values()].sort((a, b) => a.seq - b.seq) }
 }
 
-function parseReceiptBaseMetaFromData(entryData: unknown): {
-  meta: Record<string, unknown> | undefined
-  renderer?: string
-  groupId?: string
-  fromSeq?: number
-  toSeq?: number
-  postCount?: number
-  posts: BoardReceiptPost[]
-  truncatedPostsCount?: number
-} {
+function readEntryMeta(entryData: unknown): { data: Record<string, unknown> | undefined; meta: Record<string, unknown> | undefined } {
   const data = isPlainObject(entryData) ? entryData : undefined
   const meta = data && isPlainObject(data['meta']) ? data['meta'] : undefined
-  const posts: BoardReceiptPost[] = []
-  if (Array.isArray(meta?.['posts'])) {
-    for (const item of meta['posts']) {
-      const parsed = parseBoardReceiptPost(item)
-      if (parsed !== undefined) posts.push(parsed)
-    }
-  }
-  const renderer = isNonEmptyStr(meta?.['renderer']) ? meta['renderer'] : undefined
-  const groupId = isNonEmptyStr(meta?.['groupId']) ? meta['groupId'] : undefined
-  const fromSeq = isPosInt(meta?.['fromSeq']) ? meta['fromSeq'] : undefined
-  const toSeq = isPosInt(meta?.['toSeq']) ? meta['toSeq'] : undefined
-  const postCount = isNonNegInt(meta?.['postCount']) ? meta['postCount'] : undefined
-  const truncatedPostsCount = isPosInt(meta?.['truncatedPostsCount']) ? meta['truncatedPostsCount'] : undefined
+  return { data, meta }
+}
+
+function parseReceiptBaseMetaFromData(entryData: unknown): {
+  meta: Record<string, unknown> | undefined; renderer?: string; groupId?: string; fromSeq?: number; toSeq?: number
+  postCount?: number; posts: BoardReceiptPost[]; truncatedPostsCount?: number
+} {
+  const { meta } = readEntryMeta(entryData)
+  const posts = Array.isArray(meta?.['posts'])
+    ? meta['posts'].map(parseBoardReceiptPost).filter((p): p is BoardReceiptPost => p !== undefined) : []
+  const renderer = readStr(meta, 'renderer')
+  const groupId = readStr(meta, 'groupId')
+  const fromSeq = readPosInt(meta, 'fromSeq')
+  const toSeq = readPosInt(meta, 'toSeq')
+  const postCount = readNonNegInt(meta, 'postCount')
+  const truncatedPostsCount = readPosInt(meta, 'truncatedPostsCount')
   return {
-    meta,
+    meta, posts,
     ...(renderer !== undefined ? { renderer } : {}),
     ...(groupId !== undefined ? { groupId } : {}),
     ...(fromSeq !== undefined ? { fromSeq } : {}),
     ...(toSeq !== undefined ? { toSeq } : {}),
     ...(postCount !== undefined ? { postCount } : {}),
-    posts,
     ...(truncatedPostsCount !== undefined ? { truncatedPostsCount } : {}),
   }
 }
@@ -304,51 +267,26 @@ export function parseBoardReportMeta(props: TimelineRendererProps): BoardReportR
   const sourceEntries = props.entries !== undefined && props.entries.length > 0 ? props.entries : [props.entry]
   if (sourceEntries.length === 1) {
     const { meta, ...base } = parseReceiptBaseMetaFromData(sourceEntries[0]!.data)
-    const activeWorkingMembers = Array.isArray(meta?.['activeWorkingMembers'])
-      ? meta['activeWorkingMembers'].filter(isNonEmptyStr)
-      : []
-    const idleCatchup = meta?.['idleCatchup'] === true ? true : undefined
-    return {
-      ...base,
-      reportCount: 1,
-      activeWorkingMembers,
-      ...(idleCatchup ? { idleCatchup } : {}),
-    }
+    const activeWorkingMembers = Array.isArray(meta?.['activeWorkingMembers']) ? meta['activeWorkingMembers'].filter(isNonEmptyStr) : []
+    return { ...base, reportCount: 1, activeWorkingMembers, ...(meta?.['idleCatchup'] === true ? { idleCatchup: true } : {}) }
   }
 
-  const parsedEntries = sourceEntries.map((entry) => parseReceiptBaseMetaFromData(entry.data))
   const postsBySeq = new Map<number, BoardReceiptPost>()
-  let renderer: string | undefined
-  let groupId: string | undefined
-  let fromSeq: number | undefined
-  let toSeq: number | undefined
-  let omittedPostCount = 0
-  let truncatedPostsCount = 0
-  let sawPostCount = false
+  let renderer: string | undefined, groupId: string | undefined, fromSeq: number | undefined, toSeq: number | undefined
+  let omittedPostCount = 0, truncatedPostsCount = 0, sawPostCount = false, allIdleCatchup = true
   let activeWorkingMembers: string[] = []
-  let allIdleCatchup = true
 
-  for (const item of parsedEntries) {
+  for (const entry of sourceEntries) {
+    const item = parseReceiptBaseMetaFromData(entry.data)
     if (item.renderer !== undefined) renderer = item.renderer
     if (item.groupId !== undefined) groupId = item.groupId
     if (item.fromSeq !== undefined) fromSeq = fromSeq === undefined ? item.fromSeq : Math.min(fromSeq, item.fromSeq)
     if (item.toSeq !== undefined) toSeq = toSeq === undefined ? item.toSeq : Math.max(toSeq, item.toSeq)
-    if (item.postCount !== undefined) {
-      sawPostCount = true
-      if (item.postCount > item.posts.length) {
-        omittedPostCount += item.postCount - item.posts.length
-      }
-    }
+    if (item.postCount !== undefined) { sawPostCount = true; if (item.postCount > item.posts.length) omittedPostCount += item.postCount - item.posts.length }
     if (item.truncatedPostsCount !== undefined) truncatedPostsCount += item.truncatedPostsCount
-    for (const post of item.posts) {
-      postsBySeq.set(post.seq, post)
-    }
-    if (Array.isArray(item.meta?.['activeWorkingMembers'])) {
-      activeWorkingMembers = item.meta['activeWorkingMembers'].filter(isNonEmptyStr)
-    }
-    if (item.meta?.['idleCatchup'] !== true) {
-      allIdleCatchup = false
-    }
+    for (const post of item.posts) postsBySeq.set(post.seq, post)
+    if (Array.isArray(item.meta?.['activeWorkingMembers'])) activeWorkingMembers = item.meta['activeWorkingMembers'].filter(isNonEmptyStr)
+    if (item.meta?.['idleCatchup'] !== true) allIdleCatchup = false
   }
 
   const posts = [...postsBySeq.values()].sort((a, b) => a.seq - b.seq)
@@ -357,65 +295,36 @@ export function parseBoardReportMeta(props: TimelineRendererProps): BoardReportR
     toSeq = toSeq === undefined ? posts[posts.length - 1]!.seq : Math.max(toSeq, posts[posts.length - 1]!.seq)
   }
   const mergedPostCount = sawPostCount || posts.length > 0 ? posts.length + omittedPostCount : undefined
-
   return {
-    ...(renderer !== undefined ? { renderer } : {}),
-    ...(groupId !== undefined ? { groupId } : {}),
-    ...(fromSeq !== undefined ? { fromSeq } : {}),
-    ...(toSeq !== undefined ? { toSeq } : {}),
+    ...(renderer !== undefined ? { renderer } : {}), ...(groupId !== undefined ? { groupId } : {}),
+    ...(fromSeq !== undefined ? { fromSeq } : {}), ...(toSeq !== undefined ? { toSeq } : {}),
     ...(mergedPostCount !== undefined ? { postCount: mergedPostCount } : {}),
-    reportCount: sourceEntries.length,
-    posts,
+    reportCount: sourceEntries.length, posts,
     ...(truncatedPostsCount > 0 ? { truncatedPostsCount } : {}),
-    activeWorkingMembers,
-    ...(allIdleCatchup ? { idleCatchup: true } : {}),
+    activeWorkingMembers, ...(allIdleCatchup ? { idleCatchup: true } : {}),
   }
 }
 
 export function parseBoardWakeupMeta(props: TimelineRendererProps): BoardWakeupReceiptMeta {
   const { meta, ...base } = parseReceiptBaseMetaFromData(props.entry.data)
-  const workerName = isNonEmptyStr(meta?.['workerName']) ? meta['workerName'] : undefined
-  return {
-    ...base,
-    ...(workerName !== undefined ? { workerName } : {}),
-  }
+  const workerName = readStr(meta, 'workerName')
+  return { ...base, ...(workerName !== undefined ? { workerName } : {}) }
 }
 
 export function parseSilentExitNudgeMeta(props: TimelineRendererProps): SilentExitNudgeReceiptMeta {
-  const data = isPlainObject(props.entry.data) ? props.entry.data : undefined
-  const meta = data && isPlainObject(data['meta']) ? data['meta'] : undefined
-  const rawText = typeof data?.['text'] === 'string' ? data['text'] : ''
-  const renderer = isNonEmptyStr(meta?.['renderer']) ? meta['renderer'] : undefined
-  const groupId = isNonEmptyStr(meta?.['groupId']) ? meta['groupId'] : undefined
-  const workerName = isNonEmptyStr(meta?.['workerName']) ? meta['workerName'] : undefined
-  const taskSeq = isPosInt(meta?.['taskSeq']) ? meta['taskSeq'] : undefined
-  const attempt = isPosInt(meta?.['attempt']) ? meta['attempt'] : undefined
+  const { data, meta } = readEntryMeta(props.entry.data)
+  const renderer = readStr(meta, 'renderer'), groupId = readStr(meta, 'groupId'), workerName = readStr(meta, 'workerName')
+  const taskSeq = readPosInt(meta, 'taskSeq'), attempt = readPosInt(meta, 'attempt')
   return {
-    ...(renderer !== undefined ? { renderer } : {}),
-    ...(groupId !== undefined ? { groupId } : {}),
-    ...(workerName !== undefined ? { workerName } : {}),
-    ...(taskSeq !== undefined ? { taskSeq } : {}),
-    ...(attempt !== undefined ? { attempt } : {}),
-    rawText,
+    ...(renderer !== undefined ? { renderer } : {}), ...(groupId !== undefined ? { groupId } : {}),
+    ...(workerName !== undefined ? { workerName } : {}), ...(taskSeq !== undefined ? { taskSeq } : {}),
+    ...(attempt !== undefined ? { attempt } : {}), rawText: typeof data?.['text'] === 'string' ? data['text'] : '',
   }
 }
 
-const AGGREGATED_KIND_ORDER: ReadonlyArray<BoardPostKind> = [
-  'blocker',
-  'stall',
-  'done',
-  'review',
-  'handoff',
-  'brief',
-  'comment',
-]
+const AGGREGATED_KIND_ORDER: ReadonlyArray<BoardPostKind> = ['blocker', 'stall', 'done', 'review', 'handoff', 'brief', 'comment']
 
-export function summarizeBoardReportHeader(
-  posts: readonly BoardReceiptPost[],
-  fromSeq?: number,
-  toSeq?: number,
-  reportCount = 1,
-): BoardReportHeaderSummary {
+export function summarizeBoardReportHeader(posts: readonly BoardReceiptPost[], fromSeq?: number, toSeq?: number, reportCount = 1): BoardReportHeaderSummary {
   const speakerSet = new Set<string>()
   const countsByKind = new Map<BoardPostKind, number>()
   for (const post of posts) {
@@ -423,48 +332,22 @@ export function summarizeBoardReportHeader(
     countsByKind.set(post.kind, (countsByKind.get(post.kind) ?? 0) + 1)
   }
   const speakers = [...speakerSet]
-  const kindCounts: Array<{ kind: BoardPostKind; count: number }> = []
-  for (const kind of AGGREGATED_KIND_ORDER) {
-    const count = countsByKind.get(kind)
-    if (count !== undefined && count > 0) {
-      kindCounts.push({ kind, count })
-    }
-  }
+  const kindCounts = AGGREGATED_KIND_ORDER.flatMap((kind) => { const c = countsByKind.get(kind); return c ? [{ kind, count: c }] : [] })
   const minSeq = fromSeq ?? posts[0]?.seq
   const maxSeq = toSeq ?? posts[posts.length - 1]?.seq
-  const seqRange =
-    minSeq !== undefined && maxSeq !== undefined
-      ? (minSeq === maxSeq ? `#${minSeq}` : `#${minSeq}–#${maxSeq}`)
-      : undefined
-  return {
-    isAggregated: reportCount > 1 || speakers.length > 1,
-    speakers,
-    kindCounts,
-    ...(seqRange !== undefined ? { seqRange } : {}),
-  }
+  const seqRange = minSeq !== undefined && maxSeq !== undefined ? (minSeq === maxSeq ? `#${minSeq}` : `#${minSeq}–#${maxSeq}`) : undefined
+  return { isAggregated: reportCount > 1 || speakers.length > 1, speakers, kindCounts, ...(seqRange !== undefined ? { seqRange } : {}) }
 }
 
-export function selectReceiptLeadPost(
-  posts: readonly BoardReceiptPost[],
-  role: 'coordinator' | 'worker',
-): BoardReceiptPost | undefined {
+export function selectReceiptLeadPost(posts: readonly BoardReceiptPost[], role: 'coordinator' | 'worker'): BoardReceiptPost | undefined {
   if (posts.length === 0) return undefined
-  if (role === 'coordinator') {
-    for (let i = posts.length - 1; i >= 0; i -= 1) {
-      const p = posts[i]!
-      if (p.kind === 'blocker' || p.kind === 'stall') return p
-    }
-    for (let i = posts.length - 1; i >= 0; i -= 1) {
-      const p = posts[i]!
-      if (p.wake === true && p.to.includes('coordinator')) return p
-    }
-    return posts[posts.length - 1]
+  const findLast = (pred: (p: BoardReceiptPost) => boolean): BoardReceiptPost | undefined => {
+    for (let i = posts.length - 1; i >= 0; i -= 1) if (pred(posts[i]!)) return posts[i]
+    return undefined
   }
-  for (let i = posts.length - 1; i >= 0; i -= 1) {
-    const p = posts[i]!
-    if (p.wake === true) return p
-  }
-  return posts[posts.length - 1]
+  return role === 'coordinator'
+    ? findLast((p) => p.kind === 'blocker' || p.kind === 'stall') ?? findLast((p) => p.wake === true && p.to.includes('coordinator')) ?? posts[posts.length - 1]
+    : findLast((p) => p.wake === true) ?? posts[posts.length - 1]
 }
 
 export const isReceiptDefaultOpen = (posts: readonly BoardReceiptPost[]): boolean =>
@@ -479,75 +362,40 @@ export function resolveNonDefaultWakeBadge(post: Pick<BoardPost, 'kind' | 'wake'
 export const SWARM_INDEX_CLOSED_GROUPS_CAP = 50
 
 export interface SwarmGroupOption {
-  id: string
-  title: string
-  coordinatorConversationId: number
-  status: CollabGroupStatus
-  headSeq: number
-  createdAt: number
-  updatedAt: number
-  closedAt?: number
+  id: string; title: string; coordinatorConversationId: number; status: CollabGroupStatus
+  headSeq: number; createdAt: number; updatedAt: number; closedAt?: number
 }
 
 function compareSwarmGroupOptions(a: SwarmGroupOption, b: SwarmGroupOption): number {
   if (a.status !== b.status) return a.status === 'active' ? -1 : 1
   const aTime = a.closedAt ?? (a.updatedAt > 0 ? a.updatedAt : a.createdAt)
   const bTime = b.closedAt ?? (b.updatedAt > 0 ? b.updatedAt : b.createdAt)
-  if (bTime !== aTime) return bTime - aTime
-  if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt
-  return a.id.localeCompare(b.id)
+  return bTime - aTime || b.createdAt - a.createdAt || a.id.localeCompare(b.id)
 }
 
-function toGroupOptionFromSummary(g: CollabGroupSummary): SwarmGroupOption {
-  return {
-    id: g.id,
-    title: g.title,
-    coordinatorConversationId: g.coordinatorConversationId,
-    status: g.status,
-    headSeq: g.headSeq,
-    createdAt: g.createdAt,
-    updatedAt: g.updatedAt,
-    ...(g.closedAt !== undefined ? { closedAt: g.closedAt } : {}),
-  }
-}
+const toGroupOptionFromSummary = (g: CollabGroupSummary): SwarmGroupOption => ({
+  id: g.id, title: g.title, coordinatorConversationId: g.coordinatorConversationId, status: g.status,
+  headSeq: g.headSeq, createdAt: g.createdAt, updatedAt: g.updatedAt,
+  ...(g.closedAt !== undefined ? { closedAt: g.closedAt } : {}),
+})
 
-export function countClosedGroupsInIndex(index: SwarmIndexDoc | undefined): number {
-  let count = 0
-  for (const g of parseGroups(index)) {
-    if (g.status === 'closed') count += 1
-  }
-  return count
-}
+export const countClosedGroupsInIndex = (index: SwarmIndexDoc | undefined): number =>
+  parseGroups(index).filter((g) => g.status === 'closed').length
 
-export function listCoordinatorGroupOptions(
-  conversationId: number | undefined,
-  index: SwarmIndexDoc | undefined,
-): SwarmGroupOption[] {
-  if (conversationId === undefined) return []
-  return parseGroups(index)
-    .filter((g) => g.coordinatorConversationId === conversationId)
-    .map(toGroupOptionFromSummary)
-    .sort(compareSwarmGroupOptions)
-}
+export const listCoordinatorGroupOptions = (conversationId: number | undefined, index: SwarmIndexDoc | undefined): SwarmGroupOption[] =>
+  conversationId === undefined ? [] : parseGroups(index).filter((g) => g.coordinatorConversationId === conversationId).map(toGroupOptionFromSummary).sort(compareSwarmGroupOptions)
 
 export function parseListGroupsResponse(raw: unknown): SwarmGroupOption[] | undefined {
   if (!isPlainObject(raw) || !Array.isArray(raw.groups)) return undefined
   const out: SwarmGroupOption[] = []
   for (const r of raw.groups) {
-    if (!isPlainObject(r) || !isNonEmptyStr(r.groupId) || typeof r.title !== 'string' || !isPosInt(r.coordinatorConversationId)) {
-      continue
-    }
+    if (!isPlainObject(r) || !isNonEmptyStr(r.groupId) || typeof r.title !== 'string' || !isPosInt(r.coordinatorConversationId)) continue
     if (r.status !== 'active' && r.status !== 'closed') continue
     const createdAt = optNonNegFin(r.createdAt) ?? 0
     const closedAt = optNonNegFin(r.closedAt)
     out.push({
-      id: r.groupId,
-      title: r.title,
-      coordinatorConversationId: r.coordinatorConversationId,
-      status: r.status,
-      headSeq: isNonNegInt(r.headSeq) ? r.headSeq : 0,
-      createdAt,
-      updatedAt: closedAt ?? createdAt,
+      id: r.groupId, title: r.title, coordinatorConversationId: r.coordinatorConversationId, status: r.status,
+      headSeq: readNonNegInt(r, 'headSeq') ?? 0, createdAt, updatedAt: closedAt ?? createdAt,
       ...(closedAt !== undefined ? { closedAt } : {}),
     })
   }
@@ -555,85 +403,45 @@ export function parseListGroupsResponse(raw: unknown): SwarmGroupOption[] | unde
 }
 
 export function mergeSwarmGroupOptions(input: {
-  indexGroups: readonly SwarmGroupOption[]
-  fallbackGroups?: readonly SwarmGroupOption[]
-  activeBoardGroup?: BoardGroupView
-  placeholderGroupId?: string
-  coordinatorConversationId?: number
+  indexGroups: readonly SwarmGroupOption[]; fallbackGroups?: readonly SwarmGroupOption[]
+  activeBoardGroup?: BoardGroupView; placeholderGroupId?: string; coordinatorConversationId?: number
 }): SwarmGroupOption[] {
   const byId = new Map<string, SwarmGroupOption>()
   const coordId = input.coordinatorConversationId
-  const matchesCoord = (g: Pick<SwarmGroupOption, 'coordinatorConversationId'>): boolean =>
-    coordId === undefined || g.coordinatorConversationId === coordId
-
-  for (const g of input.fallbackGroups ?? []) {
-    if (matchesCoord(g)) byId.set(g.id, g)
-  }
-  for (const g of input.indexGroups) {
-    if (matchesCoord(g)) byId.set(g.id, g)
-  }
-  if (input.activeBoardGroup && matchesCoord(input.activeBoardGroup)) {
-    byId.set(input.activeBoardGroup.id, toGroupOptionFromSummary(input.activeBoardGroup))
-  }
+  const matchesCoord = (g: Pick<SwarmGroupOption, 'coordinatorConversationId'>): boolean => coordId === undefined || g.coordinatorConversationId === coordId
+  for (const g of input.fallbackGroups ?? []) if (matchesCoord(g)) byId.set(g.id, g)
+  for (const g of input.indexGroups) if (matchesCoord(g)) byId.set(g.id, g)
+  if (input.activeBoardGroup && matchesCoord(input.activeBoardGroup)) byId.set(input.activeBoardGroup.id, toGroupOptionFromSummary(input.activeBoardGroup))
   const placeholderId = input.placeholderGroupId?.trim()
   if (placeholderId && !byId.has(placeholderId)) {
-    byId.set(placeholderId, {
-      id: placeholderId,
-      title: placeholderId,
-      coordinatorConversationId: coordId ?? 0,
-      status: 'closed',
-      headSeq: 0,
-      createdAt: 0,
-      updatedAt: 0,
-    })
+    byId.set(placeholderId, { id: placeholderId, title: placeholderId, coordinatorConversationId: coordId ?? 0, status: 'closed', headSeq: 0, createdAt: 0, updatedAt: 0 })
   }
   return [...byId.values()].sort(compareSwarmGroupOptions)
 }
 
-export function formatSwarmGroupOptionLabels(
-  options: readonly SwarmGroupOption[],
-  formatTimestamp: (ms: number) => string,
-): ReadonlyMap<string, string> {
+export function formatSwarmGroupOptionLabels(options: readonly SwarmGroupOption[], formatTimestamp: (ms: number) => string): ReadonlyMap<string, string> {
   const labels = new Map<string, string>()
-  const byTitle = new Map<string, SwarmGroupOption[]>()
-  for (const opt of options) {
-    const key = opt.title.trim()
-    const bucket = byTitle.get(key)
-    if (bucket) bucket.push(opt)
-    else byTitle.set(key, [opt])
+  const groupBy = <T>(items: readonly T[], keyOf: (i: T) => string): Map<string, T[]> => {
+    const map = new Map<string, T[]>()
+    for (const item of items) { const k = keyOf(item); const b = map.get(k); if (b) b.push(item); else map.set(k, [item]) }
+    return map
   }
-
-  for (const group of byTitle.values()) {
-    if (group.length === 1) {
-      const only = group[0]!
-      labels.set(only.id, only.title.trim() ? only.title : only.id)
-      continue
-    }
-    const byCandidate = new Map<string, SwarmGroupOption[]>()
-    for (const item of group) {
-      const baseTitle = item.title.trim() ? item.title : item.id
-      const candidate = item.createdAt > 0 ? `${baseTitle} · ${formatTimestamp(item.createdAt)}` : baseTitle
-      const bucket = byCandidate.get(candidate)
-      if (bucket) bucket.push(item)
-      else byCandidate.set(candidate, [item])
-    }
+  for (const group of groupBy(options, (o) => o.title.trim()).values()) {
+    if (group.length === 1) { const only = group[0]!; labels.set(only.id, only.title.trim() ? only.title : only.id); continue }
+    const byCandidate = groupBy(group, (item) => {
+      const base = item.title.trim() ? item.title : item.id
+      return item.createdAt > 0 ? `${base} · ${formatTimestamp(item.createdAt)}` : base
+    })
     for (const [candidate, colliding] of byCandidate) {
-      if (colliding.length === 1) {
-        labels.set(colliding[0]!.id, candidate)
-        continue
-      }
-      const ordered = [...colliding].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
-      ordered.forEach((item, idx) => {
-        labels.set(item.id, `${candidate} #${idx + 1}`)
-      })
+      if (colliding.length === 1) { labels.set(colliding[0]!.id, candidate); continue }
+      [...colliding].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)).forEach((item, idx) => labels.set(item.id, `${candidate} #${idx + 1}`))
     }
   }
   return labels
 }
 
 export interface ConversationBoardLink {
-  groupId: string; coordinatorConversationId: number; workerName?: string
-  count: number; tone: 'accent' | 'warn' | 'neutral'; footerText?: string
+  groupId: string; coordinatorConversationId: number; workerName?: string; count: number; tone: 'accent' | 'warn' | 'neutral'; footerText?: string
 }
 
 export function resolveConversationBoardLink(conversationId: number | undefined, index: SwarmIndexDoc | undefined): ConversationBoardLink | undefined {
@@ -646,16 +454,14 @@ export function resolveConversationBoardLink(conversationId: number | undefined,
       groupId: worker.groupId,
       coordinatorConversationId: g?.coordinatorConversationId ?? (isPosInt(worker.coordinatorConversationId) ? worker.coordinatorConversationId : conversationId),
       ...(isNonEmptyStr(worker.name) ? { workerName: worker.name } : {}),
-      count: g?.activeWorkerCount ?? 0,
-      tone: 'neutral',
+      count: g?.activeWorkerCount ?? 0, tone: 'neutral',
     }
   }
   const cg = groups.find((g) => g.coordinatorConversationId === conversationId)
   return cg ? { groupId: cg.id, coordinatorConversationId: cg.coordinatorConversationId, count: cg.activeWorkerCount, tone: cg.status === 'active' ? 'accent' : 'neutral' } : undefined
 }
 
-export const isMemberInFlight = (m: BoardMemberView): boolean =>
-  m.lifecycle === 'active' && (m.liveState === 'working' || m.liveState === 'blocked')
+export const isMemberInFlight = (m: BoardMemberView): boolean => m.lifecycle === 'active' && (m.liveState === 'working' || m.liveState === 'blocked')
 
 export function sortBoardMembersForDisplay<T extends BoardMemberView>(members: readonly T[]): T[] {
   const rank = (m: T): number =>
@@ -676,8 +482,7 @@ export function boardProgressOf(members: ReadonlyArray<BoardMemberView>): { done
 export interface MemberActivity { post: BoardPost; direction: 'authored' | 'received' }
 
 export function resolveMemberActivity(posts: ReadonlyArray<BoardPost>, memberName: string): MemberActivity | undefined {
-  let authored: BoardPost | undefined
-  let received: BoardPost | undefined
+  let authored: BoardPost | undefined, received: BoardPost | undefined
   for (const post of posts) {
     if (post.from === memberName && (!authored || post.seq > authored.seq)) authored = post
     if ((post.resolvedTargets.includes(memberName) || post.to.includes(memberName)) && (!received || post.seq > received.seq)) received = post
@@ -686,11 +491,8 @@ export function resolveMemberActivity(posts: ReadonlyArray<BoardPost>, memberNam
 }
 
 export function resolveMemberWorktree(posts: ReadonlyArray<BoardPost>, member: Pick<BoardMemberView, 'name'>): WorktreeHandoffSnapshot | undefined {
-  let best: WorktreeHandoffSnapshot | undefined
-  let bestSeq = -1
-  for (const p of posts) {
-    if (p.from === member.name && p.worktreeSnapshot && p.seq > bestSeq) { bestSeq = p.seq; best = p.worktreeSnapshot }
-  }
+  let best: WorktreeHandoffSnapshot | undefined, bestSeq = -1
+  for (const p of posts) if (p.from === member.name && p.worktreeSnapshot && p.seq > bestSeq) { bestSeq = p.seq; best = p.worktreeSnapshot }
   return best
 }
 

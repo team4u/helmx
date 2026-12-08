@@ -3,41 +3,17 @@
  */
 import { HelmxError, type ConversationSummary, type DispatchToolsCapability, type MaybePromise, type PluginDefinition } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
+import { asDeletedConversationId, createKeyedQueue, getConversationOrUndefined, reportPluginError } from './shared-helpers.js'
 import {
-  asDeletedConversationId,
-  createKeyedQueue,
-  getConversationOrUndefined,
-  reportPluginError,
-} from './shared-helpers.js'
-import {
-  CONVERSATION_DEPTH_CAPABILITY_ID,
-  CONVERSATION_SPAWN_GUARD_CAPABILITY_ID,
-  DISPATCH_TOOLS_CAPABILITY_ID,
-  PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
-  WORKFLOW_PLUGIN_ID,
-  WORKTREE_PLUGIN_ID,
-  type ConversationDepthCapability,
-  type ConversationSpawnGuardCapability,
-  type PlanningOrchestrationToolsCapability,
+  CONVERSATION_DEPTH_CAPABILITY_ID, CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, DISPATCH_TOOLS_CAPABILITY_ID,
+  PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID,
+  type ConversationDepthCapability, type ConversationSpawnGuardCapability, type PlanningOrchestrationToolsCapability,
 } from './contracts.js'
 import {
-  BOARD_BADGES_DOC_NAME,
-  BOARD_VIEW_DOC_NAME,
-  INDEX_DOC_NAME,
-  SWARM_PLUGIN_ID,
-  SWARM_SKILL_ID,
-  SWARM_TOOL_NAMES,
-  asConversationUpsertEvent,
-  assertIndexDoc,
-  coordinatorActiveSpawnError,
-  resolveSwarmConfig,
-  type BoardBadgesDoc,
-  type BoardViewDoc,
-  type SwarmConfig,
-  type SwarmCoordinator,
-  type SwarmDocs,
-  type SwarmIndexDoc,
-  type WaitForWorkerSettledInput,
+  BOARD_BADGES_DOC_NAME, BOARD_VIEW_DOC_NAME, INDEX_DOC_NAME, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES,
+  asConversationUpsertEvent, assertIndexDoc, coordinatorActiveSpawnError, resolveSwarmConfig,
+  type BoardBadgesDoc, type BoardViewDoc, type SwarmConfig, type SwarmCoordinator, type SwarmDocs,
+  type SwarmIndexDoc, type WaitForWorkerSettledInput,
 } from './swarm/contracts.js'
 import { createCollabGroupRuntime } from './swarm/group-store.js'
 import { registerSwarmActions } from './swarm/actions.js'
@@ -72,9 +48,7 @@ export function createSwarmPlugin(): PluginDefinition {
 
       const notifySettleWaiters = (conversationId?: number): void => {
         if (conversationId === undefined) {
-          for (const waiters of settleWaiters.values()) {
-            for (const wake of waiters) wake()
-          }
+          for (const waiters of settleWaiters.values()) for (const wake of waiters) wake()
           settleWaiters.clear()
           return
         }
@@ -86,16 +60,12 @@ export function createSwarmPlugin(): PluginDefinition {
 
       const noteTurnSettled = (conversationId: number, completionSeq: number): void => {
         const prev = settledCompletionSeq.get(conversationId)
-        if (prev === undefined || completionSeq > prev) {
-          settledCompletionSeq.set(conversationId, completionSeq)
-        }
+        if (prev === undefined || completionSeq > prev) settledCompletionSeq.set(conversationId, completionSeq)
         notifySettleWaiters(conversationId)
       }
 
       async function track<T>(label: string, task: () => MaybePromise<T>): Promise<T> {
-        if (shutdown) {
-          throw new HelmxError('plugin_disabled', `${SWARM_PLUGIN_ID} 已停用，拒绝后台任务 ${label}`, 409, { pluginId: SWARM_PLUGIN_ID })
-        }
+        if (shutdown) throw new HelmxError('plugin_disabled', `${SWARM_PLUGIN_ID} 已停用，拒绝后台任务 ${label}`, 409, { pluginId: SWARM_PLUGIN_ID })
         liveTasks.set(label, (liveTasks.get(label) ?? 0) + 1)
         try {
           return await task()
@@ -106,10 +76,7 @@ export function createSwarmPlugin(): PluginDefinition {
         }
       }
 
-      const reportError = (title: string, detail: unknown): void => {
-        reportPluginError(ctx.host, { logTag: 'swarm', title, detail, log: false })
-      }
-
+      const reportError = (title: string, detail: unknown): void => { reportPluginError(ctx.host, { logTag: 'swarm', title, detail, log: false }) }
       const getConfig = (): SwarmConfig => resolveSwarmConfig(ctx.getConfig() as Record<string, unknown>)
       const docs: SwarmDocs = {
         index: ctx.doc<SwarmIndexDoc>(INDEX_DOC_NAME, { workers: [], groups: [] }, { public: true, durable: false }),
@@ -117,39 +84,28 @@ export function createSwarmPlugin(): PluginDefinition {
         boardView: ctx.sessionDoc<BoardViewDoc | null>(BOARD_VIEW_DOC_NAME, null, { public: true, durable: false }),
       }
       const readIndex = (): SwarmIndexDoc => assertIndexDoc(docs.index.get())
-      const writeIndex = (next: SwarmIndexDoc): SwarmIndexDoc => {
-        assertIndexDoc(next)
-        docs.index.set(next)
-        return next
-      }
+      const writeIndex = (next: SwarmIndexDoc): SwarmIndexDoc => { assertIndexDoc(next); docs.index.set(next); return next }
       const readConversationOrUndefined = (id: number | undefined): ConversationSummary | undefined =>
         id === undefined ? undefined : getConversationOrUndefined(ctx.host, id)
 
       let coordinatorRef!: SwarmCoordinator
       const groupsRuntime = createCollabGroupRuntime(ctx, () => coordinatorRef)
+
+      const isWorkerSettledFor = (input: WaitForWorkerSettledInput, requireActive: boolean): boolean => {
+        if (requireActive && (!active || shutdown)) return true
+        const summary = readConversationOrUndefined(input.conversationId)
+        if (!summary) return true
+        if (isWorkerBusy(coordinatorRef, input.conversationId, summary.status, input.groupId, input.memberName)) return false
+        return input.minCompletionSeq === undefined || (settledCompletionSeq.get(input.conversationId) ?? -1) >= input.minCompletionSeq
+      }
+
       const waitForWorkerSettled = async (input: WaitForWorkerSettledInput): Promise<boolean> => {
         const deadline = Date.now() + Math.max(0, input.timeoutMs ?? DEFAULT_ABORT_SETTLE_TIMEOUT_MS)
-        const isSettledNow = (): boolean => {
-          if (!active || shutdown) return true
-          const summary = readConversationOrUndefined(input.conversationId)
-          if (!summary) return true
-          if (summary.status === 'working' || summary.status === 'blocked') return false
-          if (settlingWorkers.has(input.conversationId)) return false
-          if (groupsRuntime.hasInflightWakeup(input.groupId, input.memberName)) return false
-          if (
-            input.minCompletionSeq !== undefined &&
-            (settledCompletionSeq.get(input.conversationId) ?? -1) < input.minCompletionSeq
-          ) {
-            return false
-          }
-          return true
-        }
-        const waitNextChange = async (): Promise<void> => {
+        while (!isWorkerSettledFor(input, true)) {
           const remaining = deadline - Date.now()
-          if (remaining <= 0 || input.signal?.aborted) return
+          if (input.signal?.aborted || remaining <= 0) break
           const inflightPromise = groupsRuntime.hasInflightWakeup(input.groupId, input.memberName)
-            ? groupsRuntime.awaitInflightWakeup(input.groupId, input.memberName)
-            : undefined
+            ? groupsRuntime.awaitInflightWakeup(input.groupId, input.memberName) : undefined
           await new Promise<void>((resolve) => {
             let done = false
             const finish = (): void => {
@@ -168,76 +124,37 @@ export function createSwarmPlugin(): PluginDefinition {
             timer.unref?.()
             input.signal?.addEventListener('abort', finish, { once: true })
             let set = settleWaiters.get(input.conversationId)
-            if (!set) {
-              set = new Set()
-              settleWaiters.set(input.conversationId, set)
-            }
+            if (!set) settleWaiters.set(input.conversationId, (set = new Set()))
             set.add(finish)
             if (inflightPromise) void inflightPromise.then(finish, finish)
           })
         }
-
-        while (!isSettledNow()) {
-          if (input.signal?.aborted || Date.now() >= deadline) break
-          await waitNextChange()
-        }
-        const finalSummary = readConversationOrUndefined(input.conversationId)
-        if (!finalSummary) return true
-        if (isWorkerBusy(coordinator, input.conversationId, finalSummary.status, input.groupId, input.memberName)) {
-          return false
-        }
-        if (
-          input.minCompletionSeq !== undefined &&
-          (settledCompletionSeq.get(input.conversationId) ?? -1) < input.minCompletionSeq
-        ) {
-          return false
-        }
-        return true
+        return isWorkerSettledFor(input, false)
       }
 
       const coordinator: SwarmCoordinator = {
-        isActive: () => active,
-        isShutdown: () => shutdown,
-        getConfig,
-        getDocs: () => docs,
-        readIndex,
-        writeIndex,
-        readConversationOrUndefined,
-        reportError,
-        enqueueDispatch: dispatchQueue.enqueue,
-        track,
-        noteTurnSettled,
-        waitForWorkerSettled,
-        groups: groupsRuntime,
-        settlingWorkers,
+        isActive: () => active, isShutdown: () => shutdown, getConfig, getDocs: () => docs,
+        readIndex, writeIndex, readConversationOrUndefined, reportError,
+        enqueueDispatch: dispatchQueue.enqueue, track, noteTurnSettled, waitForWorkerSettled,
+        groups: groupsRuntime, settlingWorkers,
       }
       coordinatorRef = coordinator
 
       registerSwarmActions(ctx, coordinator)
-      ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, {
-        toolNames: ['swarm_dispatch_worker'],
-      })
-      ctx.provide<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, {
-        toolNames: [...SWARM_TOOL_NAMES],
-      })
+      ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['swarm_dispatch_worker'] })
+      ctx.provide<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, { toolNames: [...SWARM_TOOL_NAMES] })
       ctx.provide<ConversationDepthCapability>(CONVERSATION_DEPTH_CAPABILITY_ID, {
         depthOf(conversationId) {
           if (!active) return undefined
           const found = groupsRuntime.findWorkerMember(conversationId)
-          if (found === undefined) return undefined
-          return {
-            depth: 1,
-            ...(found.member.forked === true ? { leaf: true } : {}),
-          }
+          return found ? { depth: 1, ...(found.member.forked === true ? { leaf: true } : {}) } : undefined
         },
       })
       ctx.provide<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, {
         assertCanSpawn(conversationId) {
           if (!active) return
           const activeCoordGroup = groupsRuntime.findActiveGroupByCoordinator(conversationId)
-          if (activeCoordGroup !== undefined) {
-            throw coordinatorActiveSpawnError(conversationId, activeCoordGroup.id)
-          }
+          if (activeCoordGroup) throw coordinatorActiveSpawnError(conversationId, activeCoordGroup.id)
         },
       })
       registerSwarmHooks(ctx, coordinator)
@@ -274,9 +191,7 @@ export function createSwarmPlugin(): PluginDefinition {
             const s = readConversationOrUndefined(id)
             if (s?.status === 'working' || s?.status === 'blocked') labels.push(`worker-run:${id}`)
           }
-          for (const [id, count] of settlingWorkers) {
-            if (count > 0) labels.push(`worker-settle:${id}`)
-          }
+          for (const [id, count] of settlingWorkers) if (count > 0) labels.push(`worker-settle:${id}`)
           return labels
         },
         inUse: () => (active ? groupsRuntime.inUseItems() : []),
@@ -284,30 +199,18 @@ export function createSwarmPlugin(): PluginDefinition {
           shutdown = false
           getConfig()
           readIndex()
-          await ctx.host.skills.ensureSkill(
-            loadManagedSkillAsset({
-              pluginId: SWARM_PLUGIN_ID,
-              skillId: SWARM_SKILL_ID,
-              relativeDir: `swarm/assets/${SWARM_SKILL_ID}`,
-              missingErrorCode: 'swarm_asset_missing',
-            }),
-          )
+          await ctx.host.skills.ensureSkill(loadManagedSkillAsset({
+            pluginId: SWARM_PLUGIN_ID, skillId: SWARM_SKILL_ID, relativeDir: `swarm/assets/${SWARM_SKILL_ID}`, missingErrorCode: 'swarm_asset_missing',
+          }))
           upsertUnsub = ctx.host.onEvent('conversation.upsert', (p) => {
             if (!active || shutdown) return
             const ev = asConversationUpsertEvent(p)
-            if (ev) {
-              groupsRuntime.onConversationUpsert(ev.id)
-              notifySettleWaiters(ev.id)
-            }
+            if (ev) { groupsRuntime.onConversationUpsert(ev.id); notifySettleWaiters(ev.id) }
           })
           deletedUnsub = ctx.host.onEvent('conversation.deleted', async (p) => {
             if (!active || shutdown) return
             const id = asDeletedConversationId(p)
-            if (id !== undefined) {
-              settledCompletionSeq.delete(id)
-              notifySettleWaiters(id)
-              await groupsRuntime.onConversationDeleted(id)
-            }
+            if (id !== undefined) { settledCompletionSeq.delete(id); notifySettleWaiters(id); await groupsRuntime.onConversationDeleted(id) }
           })
           active = true
           await groupsRuntime.loadAllFromDisk()
@@ -319,24 +222,15 @@ export function createSwarmPlugin(): PluginDefinition {
             if (!shutdown) reportError('Swarm 启动恢复对账失败', err)
           })
           reconcilePromise = task
-          try {
-            await task
-          } finally {
-            if (reconcilePromise === task) reconcilePromise = undefined
-          }
+          try { await task } finally { if (reconcilePromise === task) reconcilePromise = undefined }
         },
         async stop() {
           shutdown = true
           active = false
-          upsertUnsub?.()
-          upsertUnsub = undefined
-          deletedUnsub?.()
-          deletedUnsub = undefined
+          upsertUnsub?.(); upsertUnsub = undefined
+          deletedUnsub?.(); deletedUnsub = undefined
           await groupsRuntime.stopAndClear()
-          if (reconcilePromise) {
-            await Promise.allSettled([reconcilePromise])
-            reconcilePromise = undefined
-          }
+          if (reconcilePromise) { await Promise.allSettled([reconcilePromise]); reconcilePromise = undefined }
           settlingWorkers.clear()
           settledCompletionSeq.clear()
           notifySettleWaiters()
@@ -358,9 +252,8 @@ export {
 } from './swarm/contracts.js'
 
 export {
-  MAX_RECEIPT_POSTS, buildReceiptPostSnapshots,
-  resolveDefaultWake, resolveBoardTargets, shouldFlushCoordinatorReport,
-  findIdleCatchupAnchorPost, synthesizeHeadline, synthesizeBoardView,
+  MAX_RECEIPT_POSTS, buildReceiptPostSnapshots, resolveDefaultWake, resolveBoardTargets,
+  shouldFlushCoordinatorReport, findIdleCatchupAnchorPost, synthesizeHeadline, synthesizeBoardView,
 } from './swarm/board-router.js'
 export { evaluateSilentExit, diagnoseStallRootCause, computeStallWatermark, evaluateGroupQuiescence } from './swarm/board-stall.js'
 export { activeSwarmGroupCoordinatorSection, activeSwarmGroupWorkerSection } from './swarm/hooks.js'

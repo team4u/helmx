@@ -6,61 +6,29 @@ import type { TimelineRendererProps } from '@helmx/protocol/browser'
 import { Badge, IconButton, KvGrid, TimelineRow, resolveLocalizedText } from '@helmx/ui'
 import { MarkdownView, usePluginContext, usePluginDoc, usePluginLocale } from '@helmx/plugin-client'
 import {
-  isReceiptDefaultOpen,
-  parseBoardReportMeta,
-  parseBoardWakeupMeta,
-  parseSilentExitNudgeMeta,
-  postDigestLine,
-  postKindBadgeTone,
-  selectReceiptLeadPost,
-  summarizeBoardReportHeader,
-  type BoardReceiptPost,
+  isReceiptDefaultOpen, parseBoardReportMeta, parseBoardWakeupMeta, parseSilentExitNudgeMeta,
+  postDigestLine, postKindBadgeTone, selectReceiptLeadPost, summarizeBoardReportHeader, type BoardReceiptPost,
 } from './board-model.ts'
 import { SWARM_WORKBENCH_PANEL_ID, type SwarmIndexDoc } from './models.ts'
 import * as C from './copy.ts'
 import { PostWakeBadge, PostWorktreeLine } from './SwarmPostFragments.tsx'
 
 interface BoardReceiptCardProps {
-  audience: 'coordinator' | 'worker'
-  conversationId: number | undefined
-  title: string
-  posts: readonly BoardReceiptPost[]
-  fromSeq?: number
-  toSeq?: number
-  postCount?: number
-  reportCount?: number
-  truncatedPostsCount?: number
-  groupId?: string
-  workerName?: string
-  activeWorkingMembers?: readonly string[]
+  audience: 'coordinator' | 'worker'; conversationId: number | undefined; title: string
+  posts: readonly BoardReceiptPost[]; fromSeq?: number; toSeq?: number; postCount?: number; reportCount?: number
+  truncatedPostsCount?: number; groupId?: string; workerName?: string; activeWorkingMembers?: readonly string[]
 }
 
-interface BoardReceiptExpandedBodyProps {
-  audience: 'coordinator' | 'worker'
-  conversationId: number | undefined
-  groupId?: string
-  posts: readonly BoardReceiptPost[]
-  truncatedPostsCount?: number
-  activeWorkingMembers?: readonly string[]
-}
+const formatSpeakerLabel = (speaker: string): string => (speaker === 'coordinator' ? 'coordinator' : `@${speaker}`)
 
-function formatSpeakerLabel(speaker: string): string {
-  return speaker === 'coordinator' ? 'coordinator' : `@${speaker}`
-}
-
-function formatReceiptActor(
-  audience: 'coordinator' | 'worker',
-  leadPost: BoardReceiptPost | undefined,
-  workerName: string | undefined,
-): string | undefined {
+function formatReceiptActor(audience: 'coordinator' | 'worker', leadPost: BoardReceiptPost | undefined, workerName: string | undefined): string | undefined {
   const fromLabel = leadPost ? formatSpeakerLabel(leadPost.from) : undefined
   if (audience === 'coordinator') return fromLabel
   if (fromLabel !== undefined && workerName !== undefined) return `${fromLabel} -> @${workerName}`
-  if (fromLabel !== undefined) return fromLabel
-  return workerName !== undefined ? `@${workerName}` : undefined
+  return fromLabel ?? (workerName !== undefined ? `@${workerName}` : undefined)
 }
 
-function BoardReceiptExpandedBody(props: BoardReceiptExpandedBodyProps): ReactNode {
+function BoardReceiptExpandedBody(props: Pick<BoardReceiptCardProps, 'audience' | 'conversationId' | 'groupId' | 'posts' | 'truncatedPostsCount' | 'activeWorkingMembers'>): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const { audience, conversationId, groupId, posts, truncatedPostsCount, activeWorkingMembers } = props
@@ -68,72 +36,53 @@ function BoardReceiptExpandedBody(props: BoardReceiptExpandedBodyProps): ReactNo
 
   const memberConvByName = useMemo(() => {
     const map = new Map<string, number>()
-    const workers = index?.workers
-    if (!Array.isArray(workers) || groupId === undefined) return map
-    for (const worker of workers) {
-      if (worker.groupId === groupId && typeof worker.conversationId === 'number') {
-        map.set(worker.name, worker.conversationId)
-      }
-    }
+    if (!Array.isArray(index?.workers) || groupId === undefined) return map
+    for (const w of index.workers) if (w.groupId === groupId && typeof w.conversationId === 'number') map.set(w.name, w.conversationId)
     return map
   }, [index, groupId])
 
   return (
-    <div className="trace-expanded-body sw-receipt-expanded selectable">
+    <div className="trace-expanded-body sw-receipt-expanded flex-col gap-2 selectable">
       {truncatedPostsCount !== undefined && truncatedPostsCount > 0 ? (
-        <div className="sw-receipt-note">{C.swReceiptTruncatedPosts(truncatedPostsCount, locale)}</div>
+        <div className="sw-receipt-note break-word">{C.swReceiptTruncatedPosts(truncatedPostsCount, locale)}</div>
       ) : null}
       {posts.length === 0 ? (
-        <div className="sw-receipt-note">{resolveLocalizedText(C.SW_RECEIPT_EMPTY, locale)}</div>
+        <div className="sw-receipt-note break-word">{resolveLocalizedText(C.SW_RECEIPT_EMPTY, locale)}</div>
       ) : (
         posts.map((post) => {
-          const fromText = formatSpeakerLabel(post.from)
-          const toText = C.panelPostTargets(post)
           const memberConvId = post.from !== 'coordinator' ? memberConvByName.get(post.from) : undefined
           return (
-            <div key={post.seq} className="sw-receipt-post">
-              <div className="sw-receipt-post-head">
+            <div key={post.seq} className="sw-receipt-post flex-col gap-1">
+              <div className="sw-receipt-post-head flex-row flex-wrap min-w-0">
                 <Badge tone={postKindBadgeTone(post.kind)}>{C.postKindLabel(post.kind, locale)}</Badge>
                 <PostWakeBadge post={post} locale={locale} />
-                <span className="sw-receipt-post-route mono">{`${fromText} -> ${toText}`}</span>
-                <span className="sw-receipt-post-meta">
+                <span className="sw-receipt-post-route truncate mono">{`${formatSpeakerLabel(post.from)} -> ${C.panelPostTargets(post)}`}</span>
+                <span className="sw-receipt-post-meta shrink-0">
                   {post.refs.length > 0 ? (
                     <span className="sw-receipt-post-refs mono tabular-nums">
-                      {post.refs.map((refSeq) => (
-                        <span key={refSeq} className="sw-receipt-post-ref">{`#${refSeq}`}</span>
-                      ))}
+                      {post.refs.map((refSeq) => <span key={refSeq} className="sw-receipt-post-ref">{`#${refSeq}`}</span>)}
                     </span>
                   ) : null}
                   {memberConvId !== undefined ? (
                     <IconButton
-                      variant="ghost"
-                      size="xs"
-                      icon="message-square"
-                      className="sw-receipt-member-btn"
-                      label={C.panelRowOpenLabel(post.from, locale)}
-                      onClick={() => ctx.openConversationDrawer(memberConvId)}
+                      variant="ghost" size="xs" icon="message-square" className="sw-receipt-member-btn shrink-0"
+                      label={C.panelRowOpenLabel(post.from, locale)} onClick={() => ctx.openConversationDrawer(memberConvId)}
                     />
                   ) : null}
                   <span className="sw-receipt-post-seq mono tabular-nums">{`#${post.seq}`}</span>
                 </span>
               </div>
-              <MarkdownView
-                className="sw-receipt-post-md"
-                text={post.body}
-                conversationId={conversationId}
-              />
+              <MarkdownView className="sw-receipt-post-md min-w-0 break-word" text={post.body} conversationId={conversationId} />
               {post.bodyTruncated === true ? (
-                <div className="sw-receipt-note">{resolveLocalizedText(C.SW_RECEIPT_BODY_TRUNCATED, locale)}</div>
+                <div className="sw-receipt-note break-word">{resolveLocalizedText(C.SW_RECEIPT_BODY_TRUNCATED, locale)}</div>
               ) : null}
               <PostWorktreeLine snapshot={post.worktreeSnapshot} locale={locale} />
             </div>
           )
         })
       )}
-      {audience === 'coordinator' && activeWorkingMembers !== undefined && activeWorkingMembers.length > 0 ? (
-        <div className="sw-receipt-active-footer">
-          {C.swReceiptActiveWorkers(activeWorkingMembers, locale)}
-        </div>
+      {audience === 'coordinator' && activeWorkingMembers?.length ? (
+        <div className="sw-receipt-active-footer divider-t break-word">{C.swReceiptActiveWorkers(activeWorkingMembers, locale)}</div>
       ) : null}
     </div>
   )
@@ -142,43 +91,27 @@ function BoardReceiptExpandedBody(props: BoardReceiptExpandedBodyProps): ReactNo
 function BoardReceiptCard(props: BoardReceiptCardProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
-  const {
-    audience, conversationId, title, posts, fromSeq, toSeq, postCount, reportCount,
-    truncatedPostsCount, groupId, workerName, activeWorkingMembers,
-  } = props
+  const { audience, conversationId, title, posts, fromSeq, toSeq, postCount, reportCount, truncatedPostsCount, groupId, workerName, activeWorkingMembers } = props
   const [open, setOpen] = useState(() => isReceiptDefaultOpen(posts))
   const bodyId = useId()
 
   const leadPost = useMemo(() => selectReceiptLeadPost(posts, audience), [posts, audience])
   const headerSummary = useMemo(
-    () =>
-      audience === 'coordinator'
-        ? summarizeBoardReportHeader(posts, fromSeq, toSeq, reportCount)
-        : { isAggregated: false, speakers: [], kindCounts: [], seqRange: undefined },
+    () => (audience === 'coordinator' ? summarizeBoardReportHeader(posts, fromSeq, toSeq, reportCount) : { isAggregated: false, speakers: [], kindCounts: [], seqRange: undefined }),
     [audience, posts, fromSeq, toSeq, reportCount],
   )
-  const hasError = posts.some((p) => p.kind === 'blocker')
   const actorText = headerSummary.isAggregated
     ? headerSummary.speakers.map(formatSpeakerLabel).join(', ')
     : formatReceiptActor(audience, leadPost, workerName)
-  const digest = leadPost ? postDigestLine(leadPost.body, 120) : ''
   const displayPostCount = postCount ?? (posts.length > 0 ? posts.length : undefined)
   const focusSeq = leadPost?.seq ?? toSeq ?? fromSeq
-  const openParams: Record<string, unknown> | undefined =
-    groupId !== undefined || focusSeq !== undefined
-      ? {
-          ...(groupId !== undefined ? { groupId } : {}),
-          ...(focusSeq !== undefined ? { postSeq: focusSeq } : {}),
-        }
-      : undefined
-  const toggleLabel = C.swReceiptToggleLabel(actorText ? `${title} · ${actorText}` : title, open, locale)
+  const openParams = groupId !== undefined || focusSeq !== undefined
+    ? { ...(groupId !== undefined ? { groupId } : {}), ...(focusSeq !== undefined ? { postSeq: focusSeq } : {}) } : undefined
   const visibleSpeakers = headerSummary.speakers.slice(0, 3)
   const overflowSpeakers = headerSummary.speakers.length - visibleSpeakers.length
-  const visibleKindCounts = headerSummary.kindCounts.slice(0, 3)
-
   const counts = headerSummary.isAggregated ? (
     <>
-      {visibleKindCounts.map(({ kind, count }) => (
+      {headerSummary.kindCounts.slice(0, 3).map(({ kind, count }) => (
         <Badge key={kind} tone={postKindBadgeTone(kind)}>
           {count > 1 ? `${C.postKindLabel(kind, locale)} ×${count}` : C.postKindLabel(kind, locale)}
         </Badge>
@@ -194,31 +127,20 @@ function BoardReceiptCard(props: BoardReceiptCardProps): ReactNode {
   const countLabel = displayPostCount !== undefined && displayPostCount > 1 ? C.swReceiptCountCompact(displayPostCount, locale) : undefined
   const trailing = [headerSummary.seqRange, countLabel].filter(Boolean).join(' · ')
 
-  const openWorkbenchLabel = resolveLocalizedText(C.SW_PILL_OPEN_WORKBENCH, locale)
-
   return (
     <div>
       <TimelineRow
-        title={title}
-        icon={audience === 'coordinator' ? 'network' : 'bell'}
-        error={hasError}
-        badges={counts}
-        secondary={speakerDetails}
-        summary={digest}
-        trailing={trailing || undefined}
-        disclosure={{ open, controls: bodyId, label: toggleLabel, onToggle: () => setOpen((value) => !value) }}
-        navigation={{ label: `${title} — ${openWorkbenchLabel}`, onClick: () => ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, openParams) }}
+        title={title} icon={audience === 'coordinator' ? 'network' : 'bell'}
+        error={posts.some((p) => p.kind === 'blocker')} badges={counts} secondary={speakerDetails}
+        summary={leadPost ? postDigestLine(leadPost.body, 120) : ''} trailing={trailing || undefined}
+        disclosure={{ open, controls: bodyId, label: C.swReceiptToggleLabel(actorText ? `${title} · ${actorText}` : title, open, locale), onToggle: () => setOpen((v) => !v) }}
+        navigation={{ label: `${title} — ${resolveLocalizedText(C.SW_PILL_OPEN_WORKBENCH, locale)}`, onClick: () => ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, openParams) }}
       />
-
       <div id={bodyId} hidden={!open}>
         {open ? (
           <BoardReceiptExpandedBody
-            audience={audience}
-            conversationId={conversationId}
-            groupId={groupId}
-            posts={posts}
-            truncatedPostsCount={truncatedPostsCount}
-            activeWorkingMembers={activeWorkingMembers}
+            audience={audience} conversationId={conversationId} groupId={groupId}
+            posts={posts} truncatedPostsCount={truncatedPostsCount} activeWorkingMembers={activeWorkingMembers}
           />
         ) : null}
       </div>
@@ -227,97 +149,64 @@ function BoardReceiptCard(props: BoardReceiptCardProps): ReactNode {
 }
 
 export function SwarmBoardReportCard(props: TimelineRendererProps): ReactNode {
-  const ctx = usePluginContext()
-  const locale = usePluginLocale()
+  const ctx = usePluginContext(), locale = usePluginLocale()
   const meta = useMemo(() => parseBoardReportMeta(props), [props])
-  const title = resolveLocalizedText(meta.idleCatchup ? C.SW_BOARD_IDLE_TITLE : C.SW_BOARD_MESSAGE_TITLE, locale)
   return (
     <BoardReceiptCard
-      audience="coordinator"
-      conversationId={props.conversationId ?? ctx.conversationId}
-      title={title}
-      posts={meta.posts}
-      fromSeq={meta.fromSeq}
-      toSeq={meta.toSeq}
-      postCount={meta.postCount}
-      reportCount={meta.reportCount}
-      truncatedPostsCount={meta.truncatedPostsCount}
-      groupId={meta.groupId}
-      activeWorkingMembers={meta.activeWorkingMembers}
+      audience="coordinator" conversationId={props.conversationId ?? ctx.conversationId}
+      title={resolveLocalizedText(meta.idleCatchup ? C.SW_BOARD_IDLE_TITLE : C.SW_BOARD_MESSAGE_TITLE, locale)}
+      posts={meta.posts} fromSeq={meta.fromSeq} toSeq={meta.toSeq} postCount={meta.postCount}
+      reportCount={meta.reportCount} truncatedPostsCount={meta.truncatedPostsCount}
+      groupId={meta.groupId} activeWorkingMembers={meta.activeWorkingMembers}
     />
   )
 }
 
 export function SwarmBoardWakeupCard(props: TimelineRendererProps): ReactNode {
-  const ctx = usePluginContext()
-  const locale = usePluginLocale()
+  const ctx = usePluginContext(), locale = usePluginLocale()
   const meta = useMemo(() => parseBoardWakeupMeta(props), [props])
-  const title = resolveLocalizedText(C.SW_BOARD_WAKEUP_TITLE, locale)
   return (
     <BoardReceiptCard
-      audience="worker"
-      conversationId={props.conversationId ?? ctx.conversationId}
-      title={title}
-      posts={meta.posts}
-      fromSeq={meta.fromSeq}
-      toSeq={meta.toSeq}
-      postCount={meta.postCount}
-      truncatedPostsCount={meta.truncatedPostsCount}
-      groupId={meta.groupId}
-      workerName={meta.workerName}
+      audience="worker" conversationId={props.conversationId ?? ctx.conversationId}
+      title={resolveLocalizedText(C.SW_BOARD_WAKEUP_TITLE, locale)}
+      posts={meta.posts} fromSeq={meta.fromSeq} toSeq={meta.toSeq} postCount={meta.postCount}
+      truncatedPostsCount={meta.truncatedPostsCount} groupId={meta.groupId} workerName={meta.workerName}
     />
   )
 }
 
 export function SwarmSilentExitNudgeCard(props: TimelineRendererProps): ReactNode {
-  const ctx = usePluginContext()
-  const locale = usePluginLocale()
+  const ctx = usePluginContext(), locale = usePluginLocale()
   const meta = useMemo(() => parseSilentExitNudgeMeta(props), [props])
   const [open, setOpen] = useState(false)
   const bodyId = useId()
-
   const title = resolveLocalizedText(C.SW_NUDGE_TITLE, locale)
-  const badgeText = resolveLocalizedText(C.SW_NUDGE_BADGE, locale)
-  const summary = C.swNudgeSummary(meta.taskSeq, locale)
   const actorText = meta.workerName !== undefined ? `@${meta.workerName}` : undefined
-  const toggleLabel = C.swReceiptToggleLabel(actorText ? `${title} · ${actorText}` : title, open, locale)
-  const openParams: Record<string, unknown> | undefined =
-    meta.groupId !== undefined || meta.taskSeq !== undefined
-      ? {
-          ...(meta.groupId !== undefined ? { groupId: meta.groupId } : {}),
-          ...(meta.taskSeq !== undefined ? { postSeq: meta.taskSeq } : {}),
-        }
-      : undefined
-
+  const openParams = meta.groupId !== undefined || meta.taskSeq !== undefined
+    ? { ...(meta.groupId !== undefined ? { groupId: meta.groupId } : {}), ...(meta.taskSeq !== undefined ? { postSeq: meta.taskSeq } : {}) } : undefined
   const kvItems: Array<{ key: ReactNode; value: ReactNode }> = [
     ...(actorText !== undefined ? [{ key: resolveLocalizedText(C.SW_NUDGE_KV_MEMBER, locale), value: <span className="mono">{actorText}</span> }] : []),
     ...(meta.taskSeq !== undefined ? [{ key: resolveLocalizedText(C.SW_NUDGE_KV_TASK, locale), value: <span className="mono tabular-nums">{`#${meta.taskSeq}`}</span> }] : []),
     ...(meta.groupId !== undefined ? [{ key: resolveLocalizedText(C.SW_NUDGE_KV_GROUP, locale), value: <span className="mono">{meta.groupId}</span> }] : []),
   ]
 
-  const openWorkbenchLabel = resolveLocalizedText(C.SW_PILL_OPEN_WORKBENCH, locale)
-
   return (
     <div>
       <TimelineRow
-        title={title}
-        icon="bell"
-        badges={<Badge tone="warn">{badgeText}</Badge>}
-        secondary={actorText}
-        summary={summary}
+        title={title} icon="bell" badges={<Badge tone="warn">{resolveLocalizedText(C.SW_NUDGE_BADGE, locale)}</Badge>}
+        secondary={actorText} summary={C.swNudgeSummary(meta.taskSeq, locale)}
         trailing={meta.taskSeq !== undefined ? `#${meta.taskSeq}` : undefined}
-        disclosure={{ open, controls: bodyId, label: toggleLabel, onToggle: () => setOpen((value) => !value) }}
+        disclosure={{ open, controls: bodyId, label: C.swReceiptToggleLabel(actorText ? `${title} · ${actorText}` : title, open, locale), onToggle: () => setOpen((v) => !v) }}
         navigation={openParams !== undefined ? {
-          label: `${title} — ${openWorkbenchLabel}`,
+          label: `${title} — ${resolveLocalizedText(C.SW_PILL_OPEN_WORKBENCH, locale)}`,
           onClick: () => ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, openParams),
         } : undefined}
       />
-
       <div id={bodyId} hidden={!open}>
         {open ? (
-          <div className="trace-expanded-body sw-receipt-expanded selectable">
+          <div className="trace-expanded-body sw-receipt-expanded flex-col gap-2 selectable">
             {kvItems.length > 0 ? <KvGrid items={kvItems} /> : null}
-            <div className="sw-receipt-note">{C.swNudgeExplanation(meta.taskSeq, meta.workerName, locale)}</div>
+            <div className="sw-receipt-note break-word">{C.swNudgeExplanation(meta.taskSeq, meta.workerName, locale)}</div>
           </div>
         ) : null}
       </div>

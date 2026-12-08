@@ -263,3 +263,12 @@ test('SwarmWorkbenchPanel: member cards omit header abort, and unmount / convers
   })
   assert.equal(notifications.length, 0, 'unmount must guard confirmCloseGroup error notifications and state setters')
 })
+
+test('SP-6d: swarm client board-model preserves defensive parsing and swarm keeps DIRECT_WORK_GUIDELINE intact', async () => {
+  const { parseBoardView, parseGroups } = await import('../src/swarm/client/board-model.js')
+  const { DIRECT_WORK_GUIDELINE } = await import('../src/dispatch-guidelines.js')
+  assert.deepEqual(parseGroups(undefined), [])
+  assert.equal(parseBoardView(null), undefined)
+  assert.equal(parseBoardView({ groupId: 'g1', members: 'bad' }), undefined)
+  assert.ok(DIRECT_WORK_GUIDELINE.includes('Work directly in the current turn by default.'))
+})
