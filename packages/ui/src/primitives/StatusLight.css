@@ -20,17 +20,14 @@
 
 .status-dot-blocked {
   background: var(--warn);
-  box-shadow: 0 0 0 2px var(--warn-bg);
 }
 
 .status-dot-done {
   background: var(--ok);
-  box-shadow: 0 0 0 2px var(--ok-halo);
 }
 
 .status-dot-error {
   background: var(--err);
-  box-shadow: 0 0 0 2px var(--err-bg);
 }
 
 /* 后台在途空心环（单灯位） */
@@ -107,7 +104,6 @@
   border: 1.5px solid var(--warn);
   box-sizing: border-box;
   border-radius: 50%;
-  box-shadow: 0 0 0 2px var(--warn-bg);
 }
 
 /* 未开始/跳过/未知：空心中性环 */
