@@ -7,9 +7,14 @@
  * - 100% 字节恒定的 <active_swarm_group> 提示词段构造；
  * - 防哑巴退场单次自愈（nudge -> fallback_blocker）与 6 条件 0-Token [stall] 三类根因判定。
  */
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { HelmxError, NODE_ID_PATTERN, validateOrThrow } from '@helmx/protocol'
+import { createCollabGroupRuntime } from '../src/swarm/group-store.js'
+import { createWakeDispatcher } from '../src/swarm/wake-dispatcher.js'
+import { createMemberHealing } from '../src/swarm/member-healing.js'
 import {
   ARCHIVED_COORDINATOR_TAG,
   ARCHIVED_WORKER_TAG,
@@ -151,6 +156,171 @@ function makePost(seq: number, over: Partial<BoardPost> = {}): BoardPost {
     createdAt: 1_000 + seq,
     ...over,
   }
+}
+
+function makeMockConvSummary(id: number, cwd: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id, title: `conv-${id}`, profileId: 'assistant', nodeId: 'local', cwd, model: 'faux/faux-1',
+    thinkingLevel: 'off' as const, unread: false, pinned: false, pendingAskCount: 0, status: 'idle' as const,
+    tags: [], createdAt: 1, updatedAt: 1, stateChangeSeq: 1, completionSeq: 0, ...over,
+  }
+}
+
+function makeFakeGroupCoordinator(
+  group: CollabGroupRecord,
+  convs: Map<number, Record<string, unknown>>,
+  opts: {
+    posts?: BoardPost[]
+    config?: Record<string, unknown>
+    reportError?: (title: string, detail?: unknown) => void
+    waitForWorkerSettled?: () => Promise<boolean>
+    addMemberWithBrief?: (groupId: string, member: GroupMemberState, prompt: string) => Promise<{ post: { seq: number } }>
+    appendPost?: (groupId: string, draft: Record<string, unknown>) => Promise<{ seq: number }>
+  } = {},
+) {
+  const posts = opts.posts ?? []
+  return {
+    isActive: () => true,
+    isShutdown: () => false,
+    getConfig: () => resolveSwarmConfig(opts.config ?? {}),
+    readConversationOrUndefined: (id: number) => convs.get(id),
+    settlingWorkers: new Set<number>(),
+    reportError: opts.reportError ?? (() => {}),
+    enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(),
+    track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
+    ...(opts.waitForWorkerSettled ? { waitForWorkerSettled: opts.waitForWorkerSettled } : {}),
+    groups: {
+      getGroup: (id: string) => (id === group.id ? group : undefined),
+      listGroups: () => [group],
+      findActiveGroupByCoordinator: (cid: number) => (cid === group.coordinatorConversationId ? group : undefined),
+      findLatestGroupForConversation: (cid: number) => (cid === group.coordinatorConversationId ? group : undefined),
+      getPosts: () => posts,
+      hasInflightWakeup: () => false,
+      awaitInflightWakeup: async () => {},
+      addMemberWithBrief:
+        opts.addMemberWithBrief ??
+        (async (_gid: string, member: GroupMemberState) => { group.members.push(member); return { post: { seq: 1 } } }),
+      mutateGroup: async <T>(_id: string, fn: (draft: CollabGroupRecord, p: BoardPost[]) => { group: CollabGroupRecord; result: T }) =>
+        fn(group, posts).result,
+      ...(opts.appendPost ? { appendPost: opts.appendPost } : {}),
+      afterMemberArchived: async () => {},
+      syncProjections: () => {},
+      syncCoordinatorProjection: () => {},
+    },
+  } as never
+}
+
+function makeFakeHealingPair(
+  fakeCtx: unknown,
+  fakeCoordinator: unknown,
+  group: CollabGroupRecord,
+  posts: BoardPost[],
+  opts: {
+    resolveMemberLive?: (id: number) => { liveState: 'idle' | 'working' | 'blocked' | 'done' | 'error' | 'missing' }
+    onWakeupRecoveryFailed?: (gid: string, name: string) => Promise<void>
+    updateHeadSeqOnAppend?: boolean
+  } = {},
+) {
+  const updateGroupMeta = async (_id: string, fn: (draft: CollabGroupRecord) => void) => { fn(group) }
+  const updateMember = async (_id: string, name: string, fn: (m: GroupMemberState) => void) => {
+    const t = group.members.find((m) => m.name === name)
+    if (t) fn(t)
+  }
+  const dispatcher = createWakeDispatcher({
+    ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true,
+    getGroup: (id) => (id === group.id ? group : undefined), getPosts: () => posts,
+    updateGroupMeta, updateMember,
+    reportLockPath: (id) => `lock-report-${id}`, wakeupLockPath: (id, name) => `lock-wake-${id}-${name}`,
+    resolveMemberLive: opts.resolveMemberLive ?? (() => ({ liveState: 'idle' })),
+    getBusyActiveMemberNames: () => new Set<string>(),
+    ...(opts.onWakeupRecoveryFailed ? { onWakeupRecoveryFailed: opts.onWakeupRecoveryFailed } : {}),
+  })
+  const healing = createMemberHealing({
+    ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true,
+    store: {
+      getGroup: (id) => (id === group.id ? group : undefined), getPosts: () => posts, updateGroupMeta, updateMember,
+      appendPost: async (_id, draft) => {
+        const p = makePost(posts.length + 1, { ...draft, groupId: group.id })
+        posts.push(p)
+        if (opts.updateHeadSeqOnAppend) group.headSeq = p.seq
+        return p
+      },
+      releaseManagedWorker: () => {},
+    },
+    logDiagnostic: () => {}, dispatcher,
+  })
+  return { dispatcher, healing }
+}
+
+function makeMockCollabRuntime(
+  dataDir: string,
+  opts: {
+    locks?: Map<string, Promise<unknown>>
+    host?: Record<string, unknown>
+    reportError?: (title: string, detail: unknown) => void
+    readConv?: (id: number) => Record<string, unknown> | undefined
+    onBoardViewSet?: (cid: number, val: unknown) => void
+  } = {},
+) {
+  const locks = opts.locks ?? new Map<string, Promise<unknown>>()
+  const docState = new Map<string, unknown>()
+  const sessionState = new Map<number, unknown>()
+  const boardViewDoc = {
+    get: (cid: number) => sessionState.get(cid) ?? null,
+    set: (cid: number, val: unknown) => { opts.onBoardViewSet?.(cid, val); sessionState.set(cid, val) },
+    update: () => {},
+    delete: (cid: number) => { sessionState.delete(cid) },
+    listConversationIds: () => [...sessionState.keys()],
+    flush: async () => {},
+  }
+  const fakeCtx = {
+    pluginId: 'builtin:swarm',
+    dataDir,
+    doc: <T>(name: string, initial: T) => ({
+      get: () => (docState.get(name) as T) ?? initial,
+      set: (val: T) => { docState.set(name, val) },
+      update: (fn: (cur: T) => T) => { docState.set(name, fn((docState.get(name) as T) ?? initial)) },
+      flush: async () => {},
+    }),
+    sessionDoc: () => boardViewDoc,
+    host: {
+      isClosing: false,
+      redact: (txt: string) => txt,
+      manageConversation: () => () => {},
+      listConversations: () => [],
+      withFileLock: async <T>(lockPath: string, fn: () => Promise<T>): Promise<T> => {
+        const prev = locks.get(lockPath) ?? Promise.resolve()
+        const run = prev.then(fn, fn)
+        locks.set(lockPath, run.then(() => undefined, () => undefined))
+        return run
+      },
+      atomicWriteFile: async (filePath: string, content: string) => {
+        mkdirSync(dirname(filePath), { recursive: true })
+        writeFileSync(filePath, content, 'utf8')
+      },
+      submitInput: async () => ({ submissionId: 'sub-faux' }),
+      submitInputGuarded: async () => ({ submissionId: 'sub-faux' }),
+      getConversationSubmission: async () => undefined,
+      invokeAction: async () => ({}),
+      ...opts.host,
+    },
+  }
+  const fakeCoordinator = {
+    isActive: () => true,
+    isShutdown: () => false,
+    getConfig: () => resolveSwarmConfig({}),
+    writeIndex: () => {},
+    getDocs: () => ({
+      boardBadges: { get: () => ({ byConversation: {} }), set: () => {}, update: () => {}, flush: async () => {} },
+      boardView: boardViewDoc,
+    }),
+    settlingWorkers: new Map<number, number>(),
+    reportError: opts.reportError ?? (() => {}),
+    enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(),
+    track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
+    readConversationOrUndefined: opts.readConv ?? ((id: number) => makeMockConvSummary(id, dataDir)),
+  } as never
+  return { runtime: createCollabGroupRuntime(fakeCtx as never, () => fakeCoordinator), fakeCtx }
 }
 
 test('swarm-unit1: plugin definition contract, tags/scopes, config bounds, and single-source validators', () => {
@@ -818,70 +988,24 @@ test('swarm-unit8: recovery metadata validation, authoritative classifyInflightI
   )
 
   // Authoritative classifyInflightIntent: ignores unrelated working status or advanced completionSeq
-  const workingSummary = {
-    id: 1,
-    title: 'Coord',
-    profileId: 'assistant',
-    nodeId: 'local',
-    cwd: '/tmp',
-    model: 'faux/faux-1',
-    thinkingLevel: 'off' as const,
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
-    status: 'working' as const,
-    tags: [],
-    createdAt: 1,
-    updatedAt: 2,
-    stateChangeSeq: 5,
-    completionSeq: 99,
-    lastEntryId: 200,
+  const workingSummary = { ...makeMockConvSummary(1, '/tmp', { title: 'Coord', status: 'working', updatedAt: 2, stateChangeSeq: 5, completionSeq: 99, lastEntryId: 200 }) } as never
+  for (const [sub, status, expected] of [
+    [undefined, 'working', 'uncommitted'],
+    [{ id: '10', requestId: 'swarm-report:grp_test_1:1-3', status: 'queued' }, 'idle', 'active'],
+    [{ id: '11', requestId: 'swarm-report:grp_test_1:1-3', status: 'placed' }, 'working', 'active'],
+    [{ id: '12', requestId: 'swarm-report:grp_test_1:1-3', status: 'done' }, 'idle', 'settled'],
+    [{ id: '13', requestId: 'swarm-report:grp_test_1:1-3', status: 'unanswered' }, 'idle', 'unanswered'],
+  ] as const) {
+    assert.equal(
+      await classifyInflightIntent(
+        { getConversationSubmission: async () => sub as never },
+        1,
+        { ...(workingSummary as Record<string, unknown>), status } as never,
+        { requestId: 'swarm-report:grp_test_1:1-3' },
+      ),
+      expected,
+    )
   }
-  assert.equal(
-    await classifyInflightIntent(
-      { getConversationSubmission: async () => undefined },
-      1,
-      workingSummary,
-      { requestId: 'swarm-report:grp_test_1:1-3' },
-    ),
-    'uncommitted',
-  )
-  assert.equal(
-    await classifyInflightIntent(
-      { getConversationSubmission: async () => ({ id: '10', requestId: 'swarm-report:grp_test_1:1-3', status: 'queued' }) },
-      1,
-      { ...workingSummary, status: 'idle' },
-      { requestId: 'swarm-report:grp_test_1:1-3' },
-    ),
-    'active',
-  )
-  assert.equal(
-    await classifyInflightIntent(
-      { getConversationSubmission: async () => ({ id: '11', requestId: 'swarm-report:grp_test_1:1-3', status: 'placed' }) },
-      1,
-      workingSummary,
-      { requestId: 'swarm-report:grp_test_1:1-3' },
-    ),
-    'active',
-  )
-  assert.equal(
-    await classifyInflightIntent(
-      { getConversationSubmission: async () => ({ id: '12', requestId: 'swarm-report:grp_test_1:1-3', status: 'done' }) },
-      1,
-      { ...workingSummary, status: 'idle' },
-      { requestId: 'swarm-report:grp_test_1:1-3' },
-    ),
-    'settled',
-  )
-  assert.equal(
-    await classifyInflightIntent(
-      { getConversationSubmission: async () => ({ id: '13', requestId: 'swarm-report:grp_test_1:1-3', status: 'unanswered' }) },
-      1,
-      { ...workingSummary, status: 'idle' },
-      { requestId: 'swarm-report:grp_test_1:1-3' },
-    ),
-    'unanswered',
-  )
   // Valid unanswered recovery metadata accepted; invalid nextAttempt rejected
   assert.equal(
     assertCollabGroupRecord(
@@ -1619,25 +1743,13 @@ test('swarm-unit13: dispatch_worker dynamic nodeId forwarding, offline preflight
       },
     } as never
 
-    const fakeCoordinator = {
-      getConfig: () => resolveSwarmConfig({}),
-      readConversationOrUndefined: (id: number) => conversations.get(id),
-      reportError: () => {},
-      enqueueDispatch: async <T>(_key: string, fn: () => Promise<T>) => fn(),
-      track: async <T>(_label: string, fn: () => Promise<T>) => fn(),
-      groups: {
-        getGroup: (id: string) => (id === group.id ? group : undefined),
-        listGroups: () => [group],
-        findActiveGroupByCoordinator: (cid: number) => (cid === 1 ? group : undefined),
-        findLatestGroupForConversation: (cid: number) => (cid === 1 ? group : undefined),
-        getPosts: () => [],
-        addMemberWithBrief: async (_groupId: string, member: Record<string, unknown>, _prompt: string) => {
-          addedMembers.push(member)
-          group.members.push(member as unknown as GroupMemberState)
-          return { post: makePost(addedMembers.length) }
-        },
+    const fakeCoordinator = makeFakeGroupCoordinator(group, conversations, {
+      addMemberWithBrief: async (_gid, member) => {
+        addedMembers.push(member as unknown as Record<string, unknown>)
+        group.members.push(member)
+        return { post: makePost(addedMembers.length) }
       },
-    } as never
+    })
 
     const handlers = createWorkerHandlers(fakeCtx, fakeCoordinator)
     return { handlers, resolveCalls, acquireCalls, createCalls, forkCalls, updateCalls, addedMembers, conversations }
@@ -1920,27 +2032,7 @@ test('swarm-unit14: RetainedWorktreeInfo.nodeId strict contract across validator
       },
     },
   } as never
-  const fakeCoordinator = {
-    getConfig: () => resolveSwarmConfig({}),
-    readConversationOrUndefined: (id: number) => convMap.get(id),
-    settlingWorkers: new Set<number>(),
-    reportError: () => {},
-    enqueueDispatch: async <T>(_key: string, fn: () => Promise<T>) => fn(),
-    track: async <T>(_label: string, fn: () => Promise<T>) => fn(),
-    groups: {
-      getGroup: (id: string) => (id === group.id ? group : undefined),
-      listGroups: () => [group],
-      findActiveGroupByCoordinator: (cid: number) => (cid === 1 ? group : undefined),
-      findLatestGroupForConversation: (cid: number) => (cid === 1 ? group : undefined),
-      hasInflightWakeup: () => false,
-      mutateGroup: async (_id: string, fn: (draft: CollabGroupRecord) => { group: CollabGroupRecord; result: unknown }) => {
-        fn(group)
-      },
-      afterMemberArchived: async () => {},
-      syncProjections: () => {},
-      syncCoordinatorProjection: () => {},
-    },
-  } as never
+  const fakeCoordinator = makeFakeGroupCoordinator(group, convMap)
 
   const workerHandlers = createWorkerHandlers(fakeCtx, fakeCoordinator)
   const groupHandlers = createGroupHandlers(fakeCtx, fakeCoordinator)
@@ -1958,14 +2050,10 @@ test('swarm-unit14: RetainedWorktreeInfo.nodeId strict contract across validator
 })
 
 test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-check, board.jsonl truncate rollback on meta failure, BoardViewDoc <2MiB budget, projection decoupling, and postsByGroup eviction', async () => {
-  const { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync } = await import('node:fs')
+  const { mkdtempSync, rmSync, readFileSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
-  const { dirname, join } = await import('node:path')
-  const { createCollabGroupRuntime } = await import('../src/swarm/group-store.js')
-  const {
-    MAX_BOARD_VIEW_DOC_BYTES,
-    MAX_BOARD_VIEW_POST_BODY_CHARS,
-  } = await import('../src/swarm/board-router.js')
+  const { join } = await import('node:path')
+  const { MAX_BOARD_VIEW_DOC_BYTES, MAX_BOARD_VIEW_POST_BODY_CHARS } = await import('../src/swarm/board-router.js')
   const { MAX_BOARD_POST_BODY_CHARS } = await import('../src/swarm/contracts.js')
 
   // 1) boardPostInputSchema enforces MAX_BOARD_POST_BODY_CHARS
@@ -2011,111 +2099,26 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
     const sessionDocCalls: number[] = []
     const locks = new Map<string, Promise<unknown>>()
 
-    const makeRuntime = () => {
-      const docState = new Map<string, unknown>()
-      const sessionState = new Map<number, unknown>()
-      const fakeCtx = {
-        pluginId: 'builtin:swarm',
-        dataDir,
-        doc: <T>(name: string, initial: T) => ({
-          get: () => (docState.get(name) as T) ?? initial,
-          set: (val: T) => { docState.set(name, val) },
-          update: (fn: (cur: T) => T) => { docState.set(name, fn((docState.get(name) as T) ?? initial)) },
-          flush: async () => {},
-        }),
-        sessionDoc: <T>(_name: string, initial: T) => ({
-          get: (cid: number) => (sessionState.get(cid) as T) ?? initial,
-          set: (cid: number, val: T) => {
-            sessionDocCalls.push(cid)
-            if (throwInSessionDoc) throw new Error('simulated sessionDoc 413')
-            sessionState.set(cid, val)
-          },
-          update: () => {},
-          delete: (cid: number) => { sessionState.delete(cid) },
-          listConversationIds: () => [...sessionState.keys()],
-          flush: async () => {},
-        }),
+    const makeRuntime = () =>
+      makeMockCollabRuntime(dataDir, {
+        locks,
+        onBoardViewSet: (cid) => {
+          sessionDocCalls.push(cid)
+          if (throwInSessionDoc) throw new Error('simulated sessionDoc 413')
+        },
         host: {
-          isClosing: false,
-          redact: (txt: string) => txt,
-          manageConversation: () => () => {},
-          withFileLock: async <T>(lockPath: string, fn: () => Promise<T>): Promise<T> => {
-            const prev = locks.get(lockPath) ?? Promise.resolve()
-            const run = prev.then(fn, fn)
-            const tail = run.then(() => undefined, () => undefined)
-            locks.set(lockPath, tail)
-            return run
-          },
           atomicWriteFile: async (filePath: string, content: string) => {
-            if (failMetaWrites && filePath.endsWith('meta.json')) {
-              throw new Error('simulated meta.json ENOSPC')
-            }
+            if (failMetaWrites && filePath.endsWith('meta.json')) throw new Error('simulated meta.json ENOSPC')
             mkdirSync(dirname(filePath), { recursive: true })
             writeFileSync(filePath, content, 'utf8')
           },
-          deliverAgentReport: async (id: number, text: string) => {
-            submittedInputs.push({ id, text })
-          },
+          deliverAgentReport: async (id: number, text: string) => { submittedInputs.push({ id, text }) },
           submitInputGuarded: async (req: { conversationId: number; text: string }) => {
             submittedInputs.push({ id: req.conversationId, text: req.text })
             return { submissionId: `sub-${submittedInputs.length}` }
           },
-          getConversationSubmission: async () => undefined,
-          invokeAction: async () => ({}),
         },
-      } as never
-
-      const fakeCoordinator = {
-        isActive: () => true,
-        isShutdown: () => false,
-        getConfig: () => resolveSwarmConfig({}),
-        writeIndex: () => {},
-        getDocs: () => ({
-          boardBadges: {
-            get: () => ({ byConversation: {} }),
-            set: () => {},
-            update: () => {},
-            flush: async () => {},
-          },
-          boardView: {
-            get: (cid: number) => sessionState.get(cid) ?? null,
-            set: (cid: number, val: unknown) => {
-              sessionDocCalls.push(cid)
-              if (throwInSessionDoc) throw new Error('simulated sessionDoc 413')
-              sessionState.set(cid, val)
-            },
-            update: () => {},
-            delete: (cid: number) => { sessionState.delete(cid) },
-            listConversationIds: () => [...sessionState.keys()],
-            flush: async () => {},
-          },
-        }),
-        settlingWorkers: new Set<number>(),
-        reportError: () => {},
-        enqueueDispatch: async <T>(_key: string, fn: () => Promise<T>) => fn(),
-        track: async <T>(_label: string, fn: () => Promise<T>) => fn(),
-        readConversationOrUndefined: (id: number) => ({
-          id,
-          title: `conv-${id}`,
-          profileId: 'assistant',
-          nodeId: 'local',
-          cwd: dataDir,
-          model: 'faux/faux-1',
-          thinkingLevel: 'off' as const,
-          unread: false,
-          pinned: false,
-          pendingAskCount: 0,
-          status: 'idle' as const,
-          tags: [],
-          createdAt: 1,
-          updatedAt: 1,
-          stateChangeSeq: 1,
-          completionSeq: 0,
-        }),
-      } as never
-
-      return createCollabGroupRuntime(fakeCtx, () => fakeCoordinator)
-    }
+      }).runtime
 
     const store = makeRuntime()
     await store.loadAllFromDisk()
@@ -2216,10 +2219,9 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
 })
 
 test('swarm-unit15b: commit boundary — pre-commit protection refusal and meta write failure roll back WAL and compensate holds, post-commit release failure keeps committed state, with idempotent dedup, blocked side effects and clean restart', async () => {
-  const { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import('node:fs')
+  const { existsSync, mkdtempSync, readFileSync, rmSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
-  const { dirname, join } = await import('node:path')
-  const { createCollabGroupRuntime } = await import('../src/swarm/group-store.js')
+  const { join } = await import('node:path')
 
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-swarm-commit-boundary-'))
   try {
@@ -2230,29 +2232,12 @@ test('swarm-unit15b: commit boundary — pre-commit protection refusal and meta 
     const reported: Array<{ title: string; detail: unknown }> = []
     const locks = new Map<string, Promise<unknown>>()
 
-    const makeRuntime = () => {
-      const docState = new Map<string, unknown>()
-      const sessionState = new Map<number, unknown>()
-      const fakeCtx = {
-        pluginId: 'builtin:swarm',
-        dataDir,
-        doc: <T>(name: string, initial: T) => ({
-          get: () => (docState.get(name) as T) ?? initial,
-          set: (val: T) => { docState.set(name, val) },
-          update: (fn: (cur: T) => T) => { docState.set(name, fn((docState.get(name) as T) ?? initial)) },
-          flush: async () => {},
-        }),
-        sessionDoc: <T>(_name: string, initial: T) => ({
-          get: (cid: number) => (sessionState.get(cid) as T) ?? initial,
-          set: (cid: number, val: T) => { sessionState.set(cid, val) },
-          update: () => {},
-          delete: (cid: number) => { sessionState.delete(cid) },
-          listConversationIds: () => [...sessionState.keys()],
-          flush: async () => {},
-        }),
+    const makeRuntime = () =>
+      makeMockCollabRuntime(dataDir, {
+        locks,
+        reportError: (title, detail) => { reported.push({ title, detail }) },
+        readConv: (id) => (hiddenConvs.has(id) ? undefined : makeMockConvSummary(id, dataDir)),
         host: {
-          isClosing: false,
-          redact: (txt: string) => txt,
           manageConversation: (id: number) => {
             if (faults.manage === 'acquire') throw new Error(`simulated manageConversation refusal #${id}`)
             managed.add(id)
@@ -2261,77 +2246,13 @@ test('swarm-unit15b: commit boundary — pre-commit protection refusal and meta 
               managed.delete(id)
             }
           },
-          withFileLock: async <T>(lockPath: string, fn: () => Promise<T>): Promise<T> => {
-            const prev = locks.get(lockPath) ?? Promise.resolve()
-            const run = prev.then(fn, fn)
-            const tail = run.then(() => undefined, () => undefined)
-            locks.set(lockPath, tail)
-            return run
-          },
           atomicWriteFile: async (filePath: string, content: string) => {
-            if (faults.metaWrite && filePath.endsWith('meta.json')) {
-              throw new Error('simulated meta.json ENOSPC')
-            }
+            if (faults.metaWrite && filePath.endsWith('meta.json')) throw new Error('simulated meta.json ENOSPC')
             mkdirSync(dirname(filePath), { recursive: true })
             writeFileSync(filePath, content, 'utf8')
           },
-          submitInput: async () => ({ submissionId: 'sub-faux' }),
-          submitInputGuarded: async () => ({ submissionId: 'sub-faux' }),
-          getConversationSubmission: async () => undefined,
-          invokeAction: async () => ({}),
         },
-      } as never
-
-      const fakeCoordinator = {
-        isActive: () => true,
-        isShutdown: () => false,
-        getConfig: () => resolveSwarmConfig({}),
-        writeIndex: () => {},
-        getDocs: () => ({
-          boardBadges: {
-            get: () => ({ byConversation: {} }),
-            set: () => {},
-            update: () => {},
-            flush: async () => {},
-          },
-          boardView: {
-            get: (cid: number) => sessionState.get(cid) ?? null,
-            set: (cid: number, val: unknown) => { sessionState.set(cid, val) },
-            update: () => {},
-            delete: (cid: number) => { sessionState.delete(cid) },
-            listConversationIds: () => [...sessionState.keys()],
-            flush: async () => {},
-          },
-        }),
-        settlingWorkers: new Set<number>(),
-        reportError: (title: string, detail: unknown) => { reported.push({ title, detail }) },
-        enqueueDispatch: async <T>(_key: string, fn: () => Promise<T>) => fn(),
-        track: async <T>(_label: string, fn: () => Promise<T>) => fn(),
-        readConversationOrUndefined: (id: number) =>
-          hiddenConvs.has(id)
-            ? undefined
-            : {
-                id,
-                title: `conv-${id}`,
-                profileId: 'assistant',
-                nodeId: 'local',
-                cwd: dataDir,
-                model: 'faux/faux-1',
-                thinkingLevel: 'off' as const,
-                unread: false,
-                pinned: false,
-                pendingAskCount: 0,
-                status: 'idle' as const,
-                tags: [],
-                createdAt: 1,
-                updatedAt: 1,
-                stateChangeSeq: 1,
-                completionSeq: 0,
-              },
-      } as never
-
-      return createCollabGroupRuntime(fakeCtx, () => fakeCoordinator)
-    }
+      }).runtime
 
     const groupDir = (id: string) => join(dataDir, 'groups', id)
     const readDisk = (id: string) => {
@@ -2463,10 +2384,8 @@ test('swarm-unit15b: commit boundary — pre-commit protection refusal and meta 
 })
 
 test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct requestId, stops on exhaustion with visible failure, and enforces 3-phase boot reconciliation order', async (t) => {
-  const { mkdirSync, writeFileSync } = await import('node:fs')
-  const { dirname, join } = await import('node:path')
+  const { join } = await import('node:path')
   const { useTempDir, waitFor } = await import('./helpers/plugin-test-env.js')
-  const { createCollabGroupRuntime } = await import('../src/swarm/group-store.js')
 
   const dataDir = useTempDir(t, 'helmx-swarm-unanswered-unit-')
   const locks = new Map<string, Promise<unknown>>()
@@ -2480,135 +2399,43 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
 
   const subKey = (convId: number, requestId: string) => `${convId}:${requestId}`
 
-  const makeHarness = () => {
-    const docState = new Map<string, unknown>()
-    const sessionState = new Map<number, unknown>()
-    const fakeCtx = {
-      pluginId: 'builtin:swarm',
-      dataDir,
-      doc: <T>(name: string, initial: T) => ({
-        get: () => (docState.get(name) as T) ?? initial,
-        set: (val: T) => { docState.set(name, val) },
-        update: (fn: (cur: T) => T) => { docState.set(name, fn((docState.get(name) as T) ?? initial)) },
-        flush: async () => {},
-      }),
-      sessionDoc: <T>(_name: string, initial: T) => ({
-        get: (cid: number) => (sessionState.get(cid) as T) ?? initial,
-        set: (cid: number, val: T) => { sessionState.set(cid, val) },
-        update: () => {},
-        delete: (cid: number) => { sessionState.delete(cid) },
-        listConversationIds: () => [...sessionState.keys()],
-        flush: async () => {},
-      }),
+  const makeHarness = () =>
+    makeMockCollabRuntime(dataDir, {
+      locks,
+      reportError: (title, detail) => { errors.push({ title, detail }) },
+      readConv: (id) => {
+        const e = existingConvs.get(id)
+        return e ? makeMockConvSummary(e.id, dataDir, { status: e.status, completionSeq: e.completionSeq }) : undefined
+      },
       host: {
-        isClosing: false,
-        redact: (txt: string) => txt,
-        manageConversation: () => () => {},
-        listConversations: () => [],
-        withFileLock: async <T>(lockPath: string, fn: () => Promise<T>): Promise<T> => {
-          const prev = locks.get(lockPath) ?? Promise.resolve()
-          const run = prev.then(fn, fn)
-          const tail = run.then(() => undefined, () => undefined)
-          locks.set(lockPath, tail)
-          return run
-        },
-        atomicWriteFile: async (filePath: string, content: string) => {
-          mkdirSync(dirname(filePath), { recursive: true })
-          writeFileSync(filePath, content, 'utf8')
-        },
         deliverAgentReport: async (id: number, text: string, opts?: { requestId?: string; whenBusy?: string; origin?: unknown; meta?: { renderer?: string } }) => {
           events.push(`deliverAgentReport:${id}:${opts?.requestId ?? ''}`)
           assert.equal(opts?.origin, undefined)
           assert.equal(opts?.whenBusy, 'followUp')
           assert.equal(opts?.meta?.renderer, 'swarm:board-report')
-          if (opts?.requestId !== undefined && submissions.has(subKey(id, opts.requestId))) {
-            // Simulate kernel pi_submissions requestId dedup (returns without starting new turn!)
-            return
-          }
+          if (opts?.requestId !== undefined && submissions.has(subKey(id, opts.requestId))) return
           submittedCoords.push({ id, requestId: opts?.requestId, text })
-          if (opts?.requestId !== undefined) {
-            submissions.set(subKey(id, opts.requestId), { id: `sub-${submittedCoords.length}`, requestId: opts.requestId, status: 'done' })
-          }
+          if (opts?.requestId !== undefined) submissions.set(subKey(id, opts.requestId), { id: `sub-${submittedCoords.length}`, requestId: opts.requestId, status: 'done' })
         },
         submitInputGuarded: async (id: number, text: string, opts?: { requestId?: string }) => {
           events.push(`submitInputGuarded:${id}:${opts?.requestId ?? ''}`)
-          if (opts?.requestId !== undefined && submissions.has(subKey(id, opts.requestId))) {
-            return
-          }
+          if (opts?.requestId !== undefined && submissions.has(subKey(id, opts.requestId))) return
           submittedWorkers.push({ id, requestId: opts?.requestId, text })
-          if (opts?.requestId !== undefined) {
-            submissions.set(subKey(id, opts.requestId), { id: `wsub-${submittedWorkers.length}`, requestId: opts.requestId, status: 'done' })
-          }
+          if (opts?.requestId !== undefined) submissions.set(subKey(id, opts.requestId), { id: `wsub-${submittedWorkers.length}`, requestId: opts.requestId, status: 'done' })
         },
         getConversationSubmission: async (id: number, requestId: string) => {
           events.push(`getSub:${id}:${requestId}`)
           return submissions.get(subKey(id, requestId))
         },
-        getConversationDetail: async (id: number) => ({
-          entries: detailEntriesByConv.get(id) ?? [],
-        }),
+        getConversationDetail: async (id: number) => ({ entries: detailEntriesByConv.get(id) ?? [] }),
         invokeAction: async (_pluginId: string, actionId: string, input: Record<string, unknown>) => {
           events.push(`action:${actionId}:${String(input['worktreeId'] ?? '')}`)
-          if (actionId === 'list_worktrees') {
-            return {
-              worktrees: [
-                { id: 'local:/wt/orphan', status: 'active', hold: { pluginId: 'builtin:swarm', holdId: 'grp_order:ghost' } },
-              ],
-            }
-          }
-          return {}
+          return actionId === 'list_worktrees'
+            ? { worktrees: [{ id: 'local:/wt/orphan', status: 'active', hold: { pluginId: 'builtin:swarm', holdId: 'grp_order:ghost' } }] }
+            : {}
         },
       },
-    } as never
-
-    const fakeCoordinator = {
-      isActive: () => true,
-      isShutdown: () => false,
-      getConfig: () => resolveSwarmConfig({}),
-      writeIndex: () => {},
-      getDocs: () => ({
-        boardBadges: { get: () => ({ byConversation: {} }), set: () => {}, update: () => {}, flush: async () => {} },
-        boardView: {
-          get: (cid: number) => sessionState.get(cid) ?? null,
-          set: (cid: number, val: unknown) => { sessionState.set(cid, val) },
-          update: () => {},
-          delete: (cid: number) => { sessionState.delete(cid) },
-          listConversationIds: () => [...sessionState.keys()],
-          flush: async () => {},
-        },
-      }),
-      settlingWorkers: new Map<number, number>(),
-      reportError: (title: string, detail: unknown) => {
-        errors.push({ title, detail })
-      },
-      enqueueDispatch: async <T>(_key: string, fn: () => Promise<T>) => fn(),
-      track: async <T>(_label: string, fn: () => Promise<T>) => fn(),
-      readConversationOrUndefined: (id: number) => {
-        const entry = existingConvs.get(id)
-        if (!entry) return undefined
-        return {
-          id: entry.id,
-          title: `conv-${entry.id}`,
-          profileId: 'assistant',
-          nodeId: 'local',
-          cwd: dataDir,
-          model: 'faux/faux-1',
-          thinkingLevel: 'off' as const,
-          unread: false,
-          pinned: false,
-          pendingAskCount: 0,
-          status: entry.status,
-          tags: [],
-          createdAt: 1,
-          updatedAt: 1,
-          stateChangeSeq: 1,
-          completionSeq: entry.completionSeq,
-        }
-      },
-    } as never
-
-    return createCollabGroupRuntime(fakeCtx, () => fakeCoordinator)
-  }
+    }).runtime
 
   const writeGroupFixture = (group: CollabGroupRecord, posts: BoardPost[]) => {
     const dir = join(dataDir, 'groups', group.id)
@@ -2968,71 +2795,24 @@ test('swarm-unit17: listGroups returns bounded newest-first summaries, filters b
 })
 
 test('swarm-unit18: concurrent createGroup serializes per coordinatorConversationId (TOCTOU fix)', async () => {
-  const { mkdtempSync, rmSync, writeFileSync, mkdirSync } = await import('node:fs')
+  const { mkdtempSync, rmSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
-  const { dirname, join } = await import('node:path')
-  const { createCollabGroupRuntime } = await import('../src/swarm/group-store.js')
-  const { resolveSwarmConfig } = await import('../src/swarm/contracts.js')
+  const { join } = await import('node:path')
   const dir = mkdtempSync(join(tmpdir(), 'helmx-swarm-toctou-'))
   try {
     let enteredFirst = false
     let releaseFirst!: () => void
     const firstWriteGate = new Promise<void>((resolve) => { releaseFirst = resolve })
-    const fakeCtx = {
-      dataDir: dir,
+    const { runtime, fakeCtx } = makeMockCollabRuntime(dir, {
       host: {
-        redact: (s: string) => s,
         withFileLock: async <T>(_p: string, fn: () => Promise<T>) => fn(),
         atomicWriteFile: async (filePath: string, content: string) => {
-          if (!enteredFirst) {
-            enteredFirst = true
-            await firstWriteGate
-          }
+          if (!enteredFirst) { enteredFirst = true; await firstWriteGate }
           mkdirSync(dirname(filePath), { recursive: true })
           writeFileSync(filePath, content, 'utf8')
         },
-        manageConversation: () => () => {},
       },
-    } as never
-    const fakeCoordinator = {
-      isActive: () => true,
-      isShutdown: () => false,
-      getConfig: () => resolveSwarmConfig({}),
-      writeIndex: () => {},
-      getDocs: () => ({
-        boardBadges: { get: () => ({ byConversation: {} }), set: () => {}, update: () => {}, flush: async () => {} },
-        boardView: {
-          get: () => null,
-          set: () => {},
-          update: () => {},
-          delete: () => {},
-          listConversationIds: () => [],
-          flush: async () => {},
-        },
-      }),
-      settlingWorkers: new Set<number>(),
-      reportError: () => {},
-      readConversationOrUndefined: (id: number) => ({
-        id,
-        title: `coord-${id}`,
-        profileId: 'assistant',
-        nodeId: 'local',
-        cwd: dir,
-        model: 'faux/faux-1',
-        thinkingLevel: 'off' as const,
-        unread: false,
-        pinned: false,
-        pendingAskCount: 0,
-        status: 'idle' as const,
-        tags: [],
-        createdAt: 1,
-        updatedAt: 1,
-        stateChangeSeq: 1,
-        completionSeq: 0,
-      }),
-    } as never
-
-    const runtime = createCollabGroupRuntime(fakeCtx, () => fakeCoordinator)
+    })
     await runtime.loadAllFromDisk()
 
     // Concurrent calls without createKey: first succeeds, second MUST reject 409 swarm_group_already_active
@@ -3296,24 +3076,7 @@ test('swarm-unit15: dispatch_worker passes ownedBy=helmx atomically (no post-cre
       },
     } as never
 
-    const fakeCoordinator = {
-      getConfig: () => resolveSwarmConfig({}),
-      readConversationOrUndefined: (id: number) => conversations.get(id),
-      reportError: () => {},
-      enqueueDispatch: async <T>(_key: string, fn: () => Promise<T>) => fn(),
-      track: async <T>(_label: string, fn: () => Promise<T>) => fn(),
-      groups: {
-        getGroup: (id: string) => (id === group.id ? group : undefined),
-        listGroups: () => [group],
-        findActiveGroupByCoordinator: (cid: number) => (cid === 1 ? group : undefined),
-        findLatestGroupForConversation: (cid: number) => (cid === 1 ? group : undefined),
-        getPosts: () => [],
-        addMemberWithBrief: async (_groupId: string, member: Record<string, unknown>) => {
-          group.members.push(member as unknown as GroupMemberState)
-          return { post: { seq: 1 } }
-        },
-      },
-    } as never
+    const fakeCoordinator = makeFakeGroupCoordinator(group, conversations)
 
     return {
       handlers: createWorkerHandlers(fakeCtx, fakeCoordinator),
@@ -3538,30 +3301,7 @@ test('swarm-unit22: member.model persists across dispatch, switch_worker_model, 
       invokeAction: async () => ({}),
     },
   } as never
-  const fakeCoordinator = {
-    getConfig: () => resolveSwarmConfig({}),
-    readConversationOrUndefined: (id: number) => conversations.get(id),
-    settlingWorkers: new Set<number>(),
-    reportError: () => {},
-    enqueueDispatch: async <T>(_key: string, fn: () => Promise<T>) => fn(),
-    track: async <T>(_label: string, fn: () => Promise<T>) => fn(),
-    groups: {
-      getGroup: (id: string) => (id === group.id ? group : undefined),
-      listGroups: () => [group],
-      findActiveGroupByCoordinator: (cid: number) => (cid === 1 ? group : undefined),
-      findLatestGroupForConversation: (cid: number) => (cid === 1 ? group : undefined),
-      getPosts: () => [],
-      hasInflightWakeup: () => false,
-      addMemberWithBrief: async (_groupId: string, member: GroupMemberState) => {
-        group.members.push(member)
-        return { post: { seq: 1 } }
-      },
-      mutateGroup: async <T>(_groupId: string, fn: (draft: CollabGroupRecord, posts: never[]) => { group: CollabGroupRecord; result: T }) =>
-        fn(group, []).result,
-      afterMemberArchived: async () => {},
-      syncCoordinatorProjection: () => {},
-    },
-  } as never
+  const fakeCoordinator = makeFakeGroupCoordinator(group, conversations)
 
   const handlers = createWorkerHandlers(fakeCtx, fakeCoordinator)
   await handlers.dispatchWorker({ groupId: 'grp_m_persist', name: 'worker1', prompt: 'build', isolation: 'inherit' }, 1)
@@ -3581,8 +3321,6 @@ test('swarm-unit22: member.model persists across dispatch, switch_worker_model, 
 })
 
 test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_conflict 时重调度且不误标恢复耗尽', async () => {
-  const { createWakeDispatcher } = await import('../src/swarm/wake-dispatcher.js')
-  const { createMemberHealing } = await import('../src/swarm/member-healing.js')
 
   const convs = new Map<number, Record<string, unknown>>([
     [1, { id: 1, title: 'Coord', profileId: 'assistant', status: 'idle', tags: [COORDINATOR_TAG], completionSeq: 1, stateChangeSeq: 10 }],
@@ -3658,43 +3396,11 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
     },
   } as never
 
-  const fakeCoordinator = {
-    getConfig: () => resolveSwarmConfig({}),
-    readConversationOrUndefined: (id: number) => convs.get(id),
-    settlingWorkers: new Set<number>(),
-    reportError: (title: string) => { reportedErrors.push(title) },
-    enqueueDispatch: async <T>(_key: string, fn: () => Promise<T>) => fn(),
-    track: async <T>(_label: string, fn: () => Promise<T>) => fn(),
-    groups: {
-      getGroup: (id: string) => (id === group.id ? group : undefined),
-      listGroups: () => [group],
-      findActiveGroupByCoordinator: (cid: number) => (cid === 1 ? group : undefined),
-      findLatestGroupForConversation: (cid: number) => (cid === 1 ? group : undefined),
-      getPosts: () => posts,
-      hasInflightWakeup: () => false,
-      awaitInflightWakeup: async () => {},
-      mutateGroup: async <T>(_id: string, fn: (draft: CollabGroupRecord, p: BoardPost[]) => { group: CollabGroupRecord; result: T }) =>
-        fn(group, posts).result,
-      afterMemberArchived: async () => {},
-      syncCoordinatorProjection: () => {},
-    },
-  } as never
-
-  const dispatcher = createWakeDispatcher({
-    ctx: fakeCtx,
-    getCoordinator: () => fakeCoordinator,
-    isAlive: () => true,
-    getGroup: (id) => (id === group.id ? group : undefined),
-    getPosts: () => posts,
-    updateGroupMeta: async (_id, fn) => { fn(group) },
-    updateMember: async (_id, memberName, fn) => {
-      const target = group.members.find((m) => m.name === memberName)
-      if (target) fn(target)
-    },
-    reportLockPath: (id) => `lock-report-${id}`,
-    wakeupLockPath: (id, name) => `lock-wake-${id}-${name}`,
-    resolveMemberLive: () => ({ liveState: 'idle' }),
-    getBusyActiveMemberNames: () => new Set<string>(),
+  const fakeCoordinator = makeFakeGroupCoordinator(group, convs, {
+    posts,
+    reportError: (title) => { reportedErrors.push(title) },
+  })
+  const { dispatcher, healing } = makeFakeHealingPair(fakeCtx, fakeCoordinator, group, posts, {
     onWakeupRecoveryFailed: async (_gid, name) => { recoveryFailedCalls.push(name) },
   })
 
@@ -3735,28 +3441,6 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
   assert.equal(recoveryFailedCalls.length, 0, 'CAS 冲突绝不误触发 onWakeupRecoveryFailed')
 
   // 3) member-healing silent-exit nudge: transient CAS conflict retries with fresh seq; persistent CAS preserves lastWakeTaskSeq & nudgeRecovery
-  const healing = createMemberHealing({
-    ctx: fakeCtx,
-    getCoordinator: () => fakeCoordinator,
-    isAlive: () => true,
-    store: {
-      getGroup: (id) => (id === group.id ? group : undefined),
-      getPosts: () => posts,
-      updateGroupMeta: async (_id, fn) => { fn(group) },
-      updateMember: async (_id, memberName, fn) => {
-        const target = group.members.find((m) => m.name === memberName)
-        if (target) fn(target)
-      },
-      appendPost: async (_id, draft) => {
-        const p = makePost(posts.length + 1, { ...draft, groupId: 'grp_cas_23' })
-        posts.push(p)
-        return p
-      },
-      releaseManagedWorker: () => {},
-    },
-    logDiagnostic: () => {},
-    dispatcher,
-  })
 
   guardedInputs.length = 0
   let w2Attempt = 0
@@ -3813,8 +3497,6 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
 })
 
 test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq without dropping unread posts, restore swept lastWakeTaskSeq, handle CAS abort boundaries, and format pausedWakeups', async () => {
-  const { createWakeDispatcher } = await import('../src/swarm/wake-dispatcher.js')
-  const { createMemberHealing } = await import('../src/swarm/member-healing.js')
   const { registerSwarmActions } = await import('../src/swarm/actions.js')
   const { abortWorkerOutputSchema } = await import('../src/swarm/action-schemas.js')
 
@@ -3880,70 +3562,13 @@ test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq without droppin
     },
   } as never
 
-  const fakeCoordinator = {
-    isActive: () => true,
-    isShutdown: () => false,
-    getConfig: () => resolveSwarmConfig({}),
-    readConversationOrUndefined: (id: number) => convs.get(id),
-    settlingWorkers: new Set<number>(),
-    reportError: () => {},
-    enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(),
-    track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
+  const fakeCoordinator = makeFakeGroupCoordinator(group, convs, {
+    posts,
     waitForWorkerSettled: async () => waitSettledResult,
-    groups: {
-      getGroup: (id: string) => (id === group.id ? group : undefined),
-      listGroups: () => [group],
-      findActiveGroupByCoordinator: (cid: number) => (cid === 1 ? group : undefined),
-      findLatestGroupForConversation: (cid: number) => (cid === 1 ? group : undefined),
-      getPosts: () => posts,
-      hasInflightWakeup: () => false,
-      awaitInflightWakeup: async () => {},
-      mutateGroup: async <T>(_id: string, fn: (draft: CollabGroupRecord, p: BoardPost[]) => { group: CollabGroupRecord; result: T }) =>
-        fn(group, posts).result,
-      afterMemberArchived: async () => {},
-      syncCoordinatorProjection: () => {},
-    },
-  } as never
-
-  const dispatcher = createWakeDispatcher({
-    ctx: fakeCtx,
-    getCoordinator: () => fakeCoordinator,
-    isAlive: () => true,
-    getGroup: (id) => (id === group.id ? group : undefined),
-    getPosts: () => posts,
-    updateGroupMeta: async (_id, fn) => { fn(group) },
-    updateMember: async (_id, name, fn) => {
-      const m = group.members.find((i) => i.name === name)
-      if (m) fn(m)
-    },
-    reportLockPath: (id) => `lock-report-${id}`,
-    wakeupLockPath: (id, name) => `lock-wake-${id}-${name}`,
-    resolveMemberLive: (id) => ({ liveState: (convs.get(id)?.['status'] as 'idle' | 'working') ?? 'idle' }),
-    getBusyActiveMemberNames: () => new Set<string>(),
   })
-
-  const healing = createMemberHealing({
-    ctx: fakeCtx,
-    getCoordinator: () => fakeCoordinator,
-    isAlive: () => true,
-    store: {
-      getGroup: (id) => (id === group.id ? group : undefined),
-      getPosts: () => posts,
-      updateGroupMeta: async (_id, fn) => { fn(group) },
-      updateMember: async (_id, name, fn) => {
-        const m = group.members.find((i) => i.name === name)
-        if (m) fn(m)
-      },
-      appendPost: async (_id, draft) => {
-        const p = makePost(posts.length + 1, { ...draft, groupId: group.id })
-        posts.push(p)
-        group.headSeq = p.seq
-        return p
-      },
-      releaseManagedWorker: () => {},
-    },
-    logDiagnostic: () => {},
-    dispatcher,
+  const { dispatcher, healing } = makeFakeHealingPair(fakeCtx, fakeCoordinator, group, posts, {
+    resolveMemberLive: (id) => ({ liveState: (convs.get(id)?.['status'] as 'idle' | 'working') ?? 'idle' }),
+    updateHeadSeqOnAppend: true,
   })
 
   // 1) Aborted w1 disarms pendingWakeupSeq without losing readCursorSeq=1; while w2 still has pendingWakeupSeq>readCursorSeq, watermark stays unset
@@ -4161,30 +3786,14 @@ test('swarm-unit25: live hot-switch, restart:true, blocked ask_pending guard, th
       },
     },
   } as never
-  const fakeCoordinator = {
-    getConfig: () => resolveSwarmConfig({ maxWorkersPerGroup: 6 }),
-    readConversationOrUndefined: (id: number) => convs.get(id),
-    settlingWorkers: new Set<number>(),
-    reportError: () => {},
-    enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(),
-    track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
+  const fakeCoordinator = makeFakeGroupCoordinator(baseGroup, convs, {
+    config: { maxWorkersPerGroup: 6 },
     waitForWorkerSettled: async () => true,
-    groups: {
-      getGroup: (id: string) => (id === baseGroup.id ? baseGroup : undefined),
-      listGroups: () => [baseGroup],
-      findActiveGroupByCoordinator: (cid: number) => (cid === 1 ? baseGroup : undefined),
-      findLatestGroupForConversation: (cid: number) => (cid === 1 ? baseGroup : undefined),
-      getPosts: () => [],
-      hasInflightWakeup: () => false,
-      mutateGroup: async <T>(_id: string, fn: (d: CollabGroupRecord, p: never[]) => { group: CollabGroupRecord; result: T }) =>
-        fn(baseGroup, []).result,
-      appendPost: async (_id: string, draft: { to: string[]; body: string; wake: boolean }) => {
-        postedBriefs.push({ to: draft.to, body: draft.body, wake: draft.wake })
-        return { seq: nextSeq++ }
-      },
-      syncCoordinatorProjection: () => {},
+    appendPost: async (_id, draft) => {
+      postedBriefs.push({ to: draft['to'] as string[], body: draft['body'] as string, wake: draft['wake'] as boolean })
+      return { seq: nextSeq++ }
     },
-  } as never
+  })
 
   const handlers = createWorkerHandlers(fakeCtx, fakeCoordinator)
 

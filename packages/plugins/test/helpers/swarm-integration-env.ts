@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 
 import { HelmxError } from '@helmx/protocol'
-import { KernelRuntime } from '@helmx/kernel'
+import { KernelRuntime, type PluginHost } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
 import { isForcedKillExit, type CleanupRegistrar } from '@helmx/test-kit/node'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -415,4 +415,25 @@ export async function closeGroupSettlingWorktrees(
     await cleanupWorktreeLikeUser(kernel, { worktreeId: uncleaned.worktreeId, force: true, deleteBranch: true })
   }
   return closed
+}
+
+export interface SwarmActionHarness {
+  readonly host: PluginHost
+  invoke<T = unknown>(actionId: string, input: Record<string, unknown>, conversationId?: number): Promise<T>
+  close(): Promise<void>
+}
+
+export async function createSwarmActionHarness(
+  host: PluginHost,
+  cleanup: () => Promise<void>,
+): Promise<SwarmActionHarness> {
+  return {
+    host,
+    async invoke<T = unknown>(actionId: string, input: Record<string, unknown>, conversationId?: number): Promise<T> {
+      return (await host.invokeAction(SWARM_PLUGIN_ID, actionId, input, {
+        ...(conversationId !== undefined ? { conversationId } : {}),
+      })) as T
+    },
+    close: cleanup,
+  }
 }
