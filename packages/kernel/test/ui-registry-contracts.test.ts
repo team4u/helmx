@@ -1,21 +1,7 @@
 /**
- * ui-registry-contracts.test.ts: registration, boundary validation, and host lifecycle tests for the
- * `artifact.previewer` and `composer.completer` UI contracts.
- *
- * Covers:
- * - Direct `UiRegistry` validation: previewer label/MIME rules (exact or `type/<subtype>` wildcard; rejects global wildcard,
- *   globs, uppercase, parameters, path forms, duplicates) and extensions (lowercase leading dot with multiple segments;
- *   rejects uppercase, missing leading dot, path segments, wildcards, duplicates); completer disallows `client` track,
- *   restricts trigger characters (`/` rejected), enforces mutually exclusive action vs. doc sources, validates
- *   safe `itemsField` top-level keys (rejects `__proto__`/`constructor`/`prototype`), and doc name format;
- * - display copy fields: one `registerUi` guard (`parseNonEmptyLocalizedText`) covers
- *   label/title/description on every surface — localized maps accepted and stored raw,
- *   blank copy / unsupported locale keys / non-string values rejected;
- * - `assertUiDocsRegistered`: no longer enforces define-time doc lookups for completer doc/sessionDoc sources;
- * - `PluginHost` end-to-end: adding/removing contributions across register/enable/disable/snapshot,
- *   ctx.ui method set derived from the protocol `UI_SURFACES` descriptor (one unique method per surface),
- *   same-plugin action binding checks (`idempotent` / missing action / async later registration),
- *   and cross-plugin action references (validated on target enable without blocking valid registration order).
+ * ui-registry-contracts.test.ts: registration, boundary validation, display copy, and PluginHost
+ * lifecycle tests for UI contracts (`composer.completer`, `plugin.slot`, `LocalizedText`, and
+ * same-plugin / cross-plugin completer action validation).
  */
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
@@ -24,113 +10,52 @@ import {
   KNOWN_PLUGIN_UI_SURFACES,
   PLUGIN_UI_METHOD_NAMES,
   UI_SURFACES,
-  type PluginDefinition,
   type PluginActionSpec,
+  type PluginDefinition,
   type UiSurfaceName,
 } from '@helmx/protocol';
-import { UiRegistry } from '../src/plugins/ui-registry.js';
-import { PluginHost, type PluginHostBackend } from '../src/plugins/index.js';
 import { createPluginBuildProvider } from '@helmx/plugin-build';
-import { createPluginHostBackendFixture, MemoryDocStore, cleanupDir, makeTempDir } from './helpers.js'
+import { PluginHost, type PluginHostBackend } from '../src/plugins/index.js';
+import { UiRegistry } from '../src/plugins/ui-registry.js';
+import { MemoryDocStore, cleanupDir, createPluginHostBackendFixture, makeTempDir } from './helpers.js';
 
 const isHelmxError = (code: string) => (err: unknown): boolean => err instanceof HelmxError && err.code === code;
 
-// ---------------------------------------------------------------------------
-// UiRegistry boundaries: composer.completer
-// ---------------------------------------------------------------------------
-
-/** Helper to register a minimal valid completer declaration. */
-function registerCompleter(ui: UiRegistry, pluginId: string, id: string, source: Record<string, unknown>): void {
+const registerCompleter = (ui: UiRegistry, pluginId: string, id: string, source: Record<string, unknown>): void => {
   ui.registerUi(pluginId, 'composer.completer', { id, label: id, trigger: '@', source });
-}
+};
 
-test('composerCompleter: disallowed client track, trigger allowlist, and source shape validation', () => {
+test('composer.completer & plugin.slot: valid sources/targets pass; disallowed client, prototype keys, and builder/path escapes reject', () => {
   const ui = new UiRegistry(createPluginBuildProvider());
 
-  // Valid action sources (including cross-plugin references)
   registerCompleter(ui, 'p1', 'a1', { kind: 'action', actionId: 'complete' });
   registerCompleter(ui, 'p1', 'a2', { kind: 'action', actionId: 'complete', actionPluginId: 'other' });
-  // doc/sessionDoc sources
   registerCompleter(ui, 'p1', 'd1', { kind: 'doc', name: 'items', itemsField: 'entries' });
   registerCompleter(ui, 'p1', 's1', { kind: 'sessionDoc', name: 'ctx', itemsField: 'list' });
-  assert.equal(ui.listUi().length, 4);
-
-  // label required and non-empty
-  assert.throws(
-    () => ui.registerUi('p1', 'composer.completer', { id: 'bad-label', trigger: '@', source: { kind: 'action', actionId: 'x' } }),
-    isHelmxError('invalid_ui_spec'),
-  );
-
-  // Disallowed track: client rejected (completions render uniformly via host)
-  assert.throws(
-    () =>
-      ui.registerUi('p1', 'composer.completer', {
-        id: 'bad-client',
-        label: 'x',
-        trigger: '@',
-        source: { kind: 'action', actionId: 'x' },
-        client: { module: 'x.tsx', export: 'X' },
-      }),
-    isHelmxError('invalid_ui_spec'),
-    'client track should be rejected',
-  );
-});
-
-test('composerCompleter: doc/sessionDoc sources still enforce safe source shape without define-time doc reference checks', () => {
-  const ui = new UiRegistry(createPluginBuildProvider());
-  registerCompleter(ui, 'p1', 'd1', { kind: 'doc', name: 'items', itemsField: 'entries' });
-  registerCompleter(ui, 'p1', 's1', { kind: 'sessionDoc', name: 'ctx', itemsField: 'list' });
-  // Invalid source shapes still reject (e.g., prototype-polluting itemsField keys)
-  assert.throws(
-    () =>
-      ui.registerUi('p1', 'composer.completer', {
-        id: 'bad-proto',
-        label: 'x',
-        trigger: '@',
-        source: { kind: 'doc', name: 'items', itemsField: '__proto__' },
-      }),
-    isHelmxError('invalid_ui_spec'),
-  );
-});
-
-// ---------------------------------------------------------------------------
-// UiRegistry boundaries: plugin.slot
-// ---------------------------------------------------------------------------
-
-test('plugin.slot: requires client reference, clientRoot, valid relative module path, and build provider', () => {
-  const ui = new UiRegistry(createPluginBuildProvider());
-
   ui.registerUi(
     'p1',
     'plugin.slot',
     { id: 'slot-ok', target: 'owner/panel', client: { module: 'slot.tsx', export: 'SlotPanel' } },
     '/tmp/client-root',
   );
-  assert.equal(ui.listUi().length, 1);
+  assert.equal(ui.listUi().length, 5);
 
-  assert.throws(
-    () => ui.registerUi('p1', 'plugin.slot', { id: 'no-client', target: 'owner/panel' }, '/tmp/client-root'),
-    isHelmxError('invalid_ui_spec'),
-  );
-  assert.throws(
-    () =>
-      ui.registerUi(
-        'p1',
-        'plugin.slot',
-        { id: 'no-root', target: 'owner/panel', client: { module: 'slot.tsx', export: 'SlotPanel' } },
-      ),
-    isHelmxError('invalid_ui_spec'),
-  );
-  assert.throws(
-    () =>
-      ui.registerUi(
-        'p1',
-        'plugin.slot',
-        { id: 'escape', target: 'owner/panel', client: { module: '../escape.tsx', export: 'SlotPanel' } },
-        '/tmp/client-root',
-      ),
-    isHelmxError('invalid_client_module'),
-  );
+  const invalidRegistrations: ReadonlyArray<readonly [UiSurfaceName, Record<string, unknown>, string | undefined, string]> = [
+    ['composer.completer', { id: 'bad-label', trigger: '@', source: { kind: 'action', actionId: 'x' } }, undefined, 'invalid_ui_spec'],
+    [
+      'composer.completer',
+      { id: 'bad-client', label: 'x', trigger: '@', source: { kind: 'action', actionId: 'x' }, client: { module: 'x.tsx', export: 'X' } },
+      undefined,
+      'invalid_ui_spec',
+    ],
+    ['composer.completer', { id: 'bad-proto', label: 'x', trigger: '@', source: { kind: 'doc', name: 'items', itemsField: '__proto__' } }, undefined, 'invalid_ui_spec'],
+    ['plugin.slot', { id: 'no-client', target: 'owner/panel' }, '/tmp/client-root', 'invalid_ui_spec'],
+    ['plugin.slot', { id: 'no-root', target: 'owner/panel', client: { module: 'slot.tsx', export: 'SlotPanel' } }, undefined, 'invalid_ui_spec'],
+    ['plugin.slot', { id: 'escape', target: 'owner/panel', client: { module: '../escape.tsx', export: 'SlotPanel' } }, '/tmp/client-root', 'invalid_client_module'],
+  ];
+  for (const [surface, spec, clientRoot, code] of invalidRegistrations) {
+    assert.throws(() => ui.registerUi('p1', surface, spec, clientRoot), isHelmxError(code));
+  }
 
   const noBuilderUi = new UiRegistry();
   assert.throws(
@@ -145,103 +70,55 @@ test('plugin.slot: requires client reference, clientRoot, valid relative module 
   );
 });
 
-// ---------------------------------------------------------------------------
-// UiRegistry boundaries: display copy fields (LocalizedText)
-// ---------------------------------------------------------------------------
-
-test('display copy fields: one registerUi guard covers label/title/description on every surface (maps accepted, blanks rejected)', () => {
+test('display copy fields: one registerUi guard covers label/title/description on every surface (maps preserved, blanks rejected)', () => {
   const ui = new UiRegistry(createPluginBuildProvider());
-  const badCopy: unknown[] = [
+  const badCopy: readonly unknown[] = [
     '', '   ', 42, true, null, [], { fr: 'x' }, { 'zh-cn': 'x' }, { en: 1 }, { en: '' }, { en: 'Hi', 'zh-CN': ' ' },
   ];
-  // Diagnostics name the ctx.ui method derived from the UI_SURFACES descriptor of the surface.
-  const expectDisplayCopyThrow = (run: () => void, surface: UiSurfaceName, field: string): void => {
-    const fnName = UI_SURFACES[surface].method;
-    assert.throws(run, (err: unknown) => {
-      if (!(err instanceof HelmxError)) return false;
-      assert.equal(err.code, 'invalid_ui_spec');
-      assert.ok(
-        err.message.includes(`ui.${fnName}  ${field} must be display copy`),
-        `message should locate ui.${fnName} display field ${field}: ${err.message}`,
-      );
-      return true;
-    });
-  };
 
-  // accepted: localized maps on label/title/description across surface families,
-  // including the required-label surfaces (artifactPreviewer / composerCompleter /
-  // profileRuntime) and surfaces whose only display field is the base title.
-  ui.registerUi(
-    'p1',
-    'sidebar.item',
-    { id: 'nav', label: { en: 'Work', 'zh-CN': '工作' }, title: { en: 'Workbench', 'zh-CN': '工作台' } },
-  );
-  ui.registerUi(
-    'p1',
-    'commandPalette',
-    { id: 'cmd', title: { en: 'New', 'zh-CN': '新建' }, description: { en: 'Create', 'zh-CN': '创建' }, actionId: 'new' },
-  );
-  ui.registerUi('p1', 'workbench.panel', { id: 'panel', label: { en: 'Stats', 'zh-CN': '统计' } });
-  ui.registerUi('p1', 'settings.panel', { id: 'settings', label: { en: 'Settings', 'zh-CN': '设置' } });
-  ui.registerUi(
-    'p1',
-    'composer.completer',
-    { id: 'at', label: { en: 'Mention', 'zh-CN': '提及' }, trigger: '@', source: { kind: 'action', actionId: 'complete' } },
-  );
-  ui.registerUi('p1', 'timeline.renderer', { id: 'render', title: { en: 'Custom', 'zh-CN': '自定义' } });
-  ui.registerUi(
-    'p1',
-    'plugin.slot',
-    {
-      id: 'slot',
-      target: 'owner/panel',
-      title: { en: 'Extra', 'zh-CN': '扩展' },
-      client: { module: 'slot.tsx', export: 'SlotView' },
-    },
-    '/tmp/client-root',
-  );
+  const validLocalized: ReadonlyArray<readonly [UiSurfaceName, Record<string, unknown>, string?]> = [
+    ['sidebar.item', { id: 'nav', label: { en: 'Work', 'zh-CN': '工作' }, title: { en: 'Workbench', 'zh-CN': '工作台' } }],
+    ['commandPalette', { id: 'cmd', title: { en: 'New', 'zh-CN': '新建' }, description: { en: 'Create', 'zh-CN': '创建' }, actionId: 'new' }],
+    ['workbench.panel', { id: 'panel', label: { en: 'Stats', 'zh-CN': '统计' } }],
+    ['settings.panel', { id: 'settings', label: { en: 'Settings', 'zh-CN': '设置' } }],
+    ['composer.completer', { id: 'at', label: { en: 'Mention', 'zh-CN': '提及' }, trigger: '@', source: { kind: 'action', actionId: 'complete' } }],
+    ['timeline.renderer', { id: 'render', title: { en: 'Custom', 'zh-CN': '自定义' } }],
+    [
+      'plugin.slot',
+      { id: 'slot', target: 'owner/panel', title: { en: 'Extra', 'zh-CN': '扩展' }, client: { module: 'slot.tsx', export: 'SlotView' } },
+      '/tmp/client-root',
+    ],
+  ];
+  for (const [surface, spec, root] of validLocalized) ui.registerUi('p1', surface, spec, root);
   assert.equal(ui.listUi().length, 7);
 
-  // raw localized shape is stored as declared (listUi keeps the map, no locale coercion)
-  const nav = ui.listUi().find((c) => c.surface === 'sidebar.item')!;
-  assert.deepEqual((nav.spec as { label: unknown }).label, { en: 'Work', 'zh-CN': '工作' });
-  const cmd = ui.listUi().find((c) => c.surface === 'commandPalette')!;
-  assert.deepEqual((cmd.spec as { description: unknown }).description, { en: 'Create', 'zh-CN': '创建' });
+  assert.deepEqual((ui.listUi().find((c) => c.surface === 'sidebar.item')!.spec as { label: unknown }).label, { en: 'Work', 'zh-CN': '工作' });
+  assert.deepEqual((ui.listUi().find((c) => c.surface === 'commandPalette')!.spec as { description: unknown }).description, { en: 'Create', 'zh-CN': '创建' });
 
-  // rejected: label — on label-bearing surfaces and on a surface without any dedicated
-  // label validator (timeline.renderer), proving the guard is one place for all surfaces.
-  for (const surface of ['sidebar.item', 'screen', 'settings.panel', 'workbench.panel', 'timeline.renderer'] as const) {
+  const badCopyTargets: ReadonlyArray<readonly [UiSurfaceName, 'label' | 'title' | 'description', Record<string, unknown>]> = [
+    ['sidebar.item', 'label', { id: 'bad' }],
+    ['screen', 'label', { id: 'bad' }],
+    ['settings.panel', 'label', { id: 'bad' }],
+    ['workbench.panel', 'label', { id: 'bad' }],
+    ['timeline.renderer', 'label', { id: 'bad' }],
+    ['timeline.renderer', 'title', { id: 'bad' }],
+    ['sidebar.item', 'title', { id: 'bad' }],
+    ['commandPalette', 'description', { id: 'bad', actionId: 'new' }],
+    ['workbench.panel', 'description', { id: 'bad', label: 'ok' }],
+  ];
+  for (const [surface, field, baseSpec] of badCopyTargets) {
+    const fnName = UI_SURFACES[surface].method;
     for (const value of badCopy) {
-      expectDisplayCopyThrow(() => ui.registerUi('p1', surface, { id: 'bad', label: value }), surface, 'label');
+      assert.throws(
+        () => ui.registerUi('p1', surface, { ...baseSpec, [field]: value }),
+        (err: unknown) =>
+          err instanceof HelmxError &&
+          err.code === 'invalid_ui_spec' &&
+          err.message.includes(`ui.${fnName}  ${field} must be display copy`),
+      );
     }
-  }
-
-  // rejected: title — base UiSpecBase field covered by the same guard
-  for (const surface of ['timeline.renderer', 'sidebar.item'] as const) {
-    for (const value of badCopy) {
-      expectDisplayCopyThrow(() => ui.registerUi('p1', surface, { id: 'bad', title: value }), surface, 'title');
-    }
-  }
-
-  // rejected: description — declared on commandPalette, and still guarded on surfaces
-  // whose type does not declare it (runtime boundary cannot trust static optionality).
-  for (const value of badCopy) {
-    expectDisplayCopyThrow(
-      () => ui.registerUi('p1', 'commandPalette', { id: 'bad', actionId: 'new', description: value }),
-      'commandPalette',
-      'description',
-    );
-    expectDisplayCopyThrow(
-      () => ui.registerUi('p1', 'workbench.panel', { id: 'bad', label: 'ok', description: value }),
-      'workbench.panel',
-      'description',
-    );
   }
 });
-
-// ---------------------------------------------------------------------------
-// PluginHost end-to-end
-// ---------------------------------------------------------------------------
 
 function createHostBackend(): PluginHostBackend {
   const unused = (): never => {
@@ -268,30 +145,15 @@ function createHostBackend(): PluginHostBackend {
   };
 }
 
-interface HostFixture {
-  host: PluginHost;
-  dataDir: string;
-  events: Array<{ type: string; pluginId: string; uiCount: number }>;
-}
-
-async function createHost(): Promise<HostFixture> {
+async function createHost(): Promise<{ host: PluginHost; dataDir: string }> {
   const dataDir = await makeTempDir('helmx-ui-contracts-');
-  const events: HostFixture['events'] = [];
-  // Per-conversation in-memory store (sessionDoc requires a persistence layer; refusing silent fallback is kernel semantics)
   const sessionData = new Map<string, string>();
   const sessionKey = (pluginId: string, name: string, conversationId: number): string =>
     `${pluginId}\u0000${name}\u0000${conversationId}`;
-  const host = new PluginHost({ buildProvider: createPluginBuildProvider(),
+  const host = new PluginHost({
+    buildProvider: createPluginBuildProvider(),
     dataDir,
-    host: {
-      ...createHostBackend(),
-      emitEvent: (type: string, payload: unknown) => {
-        if (type === 'plugin.changed') {
-          const p = payload as { plugin: { id: string }; ui: unknown[] };
-          events.push({ type, pluginId: p.plugin.id, uiCount: p.ui.length });
-        }
-      },
-    },
+    host: createHostBackend(),
     docs: new MemoryDocStore(),
     sessionDocs: {
       get: (pluginId, name, conversationId) => sessionData.get(sessionKey(pluginId, name, conversationId)),
@@ -307,7 +169,7 @@ async function createHost(): Promise<HostFixture> {
     },
     config: { get: () => ({}), set: () => {} },
   });
-  return { host, dataDir, events };
+  return { host, dataDir };
 }
 
 const noopAction = (id: string, extra: Partial<PluginActionSpec<unknown, unknown>> = {}): PluginActionSpec<unknown, unknown> => ({
@@ -319,9 +181,8 @@ const noopAction = (id: string, extra: Partial<PluginActionSpec<unknown, unknown
   ...extra,
 });
 
-test('host: new contracts preserve contributions across register/disable/enable and ctx.ui methods derive from UI_SURFACES', async () => {
+test('host: contributions survive register/disable/enable and ctx.ui methods derive exhaustively from UI_SURFACES', async () => {
   const { host, dataDir } = await createHost();
-  // definePlugin runs on register and again on enable: both must expose the same method set.
   const ctxUiMethods = new Set<string>();
   const plugin: PluginDefinition = {
     id: 'test:contracts',
@@ -330,51 +191,25 @@ test('host: new contracts preserve contributions across register/disable/enable 
       ctx.doc('items', { entries: [] }, { public: true });
       ctx.sessionDoc('ctx-items', { list: [] }, { public: true });
       ctx.action(noopAction('complete', { idempotent: true }));
-      ctx.ui.composerCompleter({
-        id: 'at-mentions',
-        label: 'Mention',
-        trigger: '@',
-        source: { kind: 'action', actionId: 'complete' },
-      });
-      ctx.ui.composerCompleter({
-        id: 'hash-docs',
-        label: 'Documents',
-        trigger: '#',
-        source: { kind: 'doc', name: 'items', itemsField: 'entries' },
-      });
-      ctx.ui.composerCompleter({
-        id: 'colon-session',
-        label: 'Context',
-        trigger: ':',
-        source: { kind: 'sessionDoc', name: 'ctx-items', itemsField: 'list' },
-      });
+      ctx.ui.composerCompleter({ id: 'at-mentions', label: 'Mention', trigger: '@', source: { kind: 'action', actionId: 'complete' } });
+      ctx.ui.composerCompleter({ id: 'hash-docs', label: 'Documents', trigger: '#', source: { kind: 'doc', name: 'items', itemsField: 'entries' } });
+      ctx.ui.composerCompleter({ id: 'colon-session', label: 'Context', trigger: ':', source: { kind: 'sessionDoc', name: 'ctx-items', itemsField: 'list' } });
     },
   };
   try {
     await host.register(plugin);
-    const contributions = host.listUi();
-    assert.equal(contributions.length, 3);
-    assert.deepEqual(
-      contributions.map((c) => c.surface).sort(),
-      ['composer.completer', 'composer.completer', 'composer.completer'],
-    );
-
-    // Contributions disappear immediately on disable
+    assert.deepEqual(host.listUi().map((c) => c.surface), ['composer.completer', 'composer.completer', 'composer.completer']);
     await host.disable('test:contracts');
     assert.equal(host.listUi().length, 0);
-
-    // Restored cleanly on re-enable (re-evaluated across enable cycles)
     await host.enable('test:contracts');
     assert.equal(host.listUi().length, 3);
 
-    // ctx.ui is generated from the UI_SURFACES descriptor: exactly one method per surface,
-    // method names unique, and every method bound to its own wire surface.
     assert.deepEqual([...ctxUiMethods].sort(), [...PLUGIN_UI_METHOD_NAMES].sort());
     assert.equal(new Set(PLUGIN_UI_METHOD_NAMES).size, KNOWN_PLUGIN_UI_SURFACES.length);
     assert.equal(PLUGIN_UI_METHOD_NAMES.length, 10);
-    assert.ok(PLUGIN_UI_METHOD_NAMES.includes('markdownCodeBlock' as const));
-    assert.ok(PLUGIN_UI_METHOD_NAMES.includes('composerCompleter' as const));
-    assert.ok(PLUGIN_UI_METHOD_NAMES.includes('slot' as const));
+    for (const method of ['markdownCodeBlock', 'composerCompleter', 'slot'] as const) {
+      assert.ok(PLUGIN_UI_METHOD_NAMES.includes(method));
+    }
     assert.equal(UI_SURFACES['commandPalette'].method, 'command');
     assert.equal(UI_SURFACES['plugin.slot'].phase, 'early');
   } finally {
@@ -383,115 +218,58 @@ test('host: new contracts preserve contributions across register/disable/enable 
   }
 });
 
-test('host: completer binding to own action validates missing/non-idempotent actions at end of define phase', async () => {
+test('host: completer action validation covers same-plugin missing/non-idempotent/deferred order and cross-plugin enable checks', async () => {
   const { host, dataDir } = await createHost();
+  const makeCompleterPlugin = (id: string, actionId: string, actionPluginId?: string): PluginDefinition => ({
+    id,
+    definePlugin(ctx) {
+      ctx.ui.composerCompleter({
+        id: 'c1',
+        label: 'c',
+        trigger: '@',
+        source: { kind: 'action', actionId, ...(actionPluginId !== undefined ? { actionPluginId } : {}) },
+      });
+    },
+  });
   try {
-    // Referencing undeclared action rejects at end of define phase (registration fails cleanly with no leftover UI)
-    const missing: PluginDefinition = {
-      id: 'test:missing-action',
-      definePlugin(ctx) {
-        ctx.ui.composerCompleter({
-          id: 'c1',
-          label: 'c',
-          trigger: '@',
-          source: { kind: 'action', actionId: 'nope' },
-        });
-      },
-    };
-    await assert.rejects(() => host.register(missing), isHelmxError('invalid_ui_spec'));
+    // Same-plugin: missing action & non-idempotent action reject; action declared after UI passes
+    await assert.rejects(() => host.register(makeCompleterPlugin('test:missing-action', 'nope')), isHelmxError('invalid_ui_spec'));
     assert.equal(host.listUi().length, 0);
 
-    // Non-idempotent action (missing idempotent: true): rejected
-    const nonIdem: PluginDefinition = {
-      id: 'test:non-idem',
-      definePlugin(ctx) {
-        ctx.action(noopAction('mutate'));
-        ctx.ui.composerCompleter({
-          id: 'c1',
-          label: 'c',
-          trigger: '@',
-          source: { kind: 'action', actionId: 'mutate' },
-        });
-      },
-    };
-    await assert.rejects(() => host.register(nonIdem), isHelmxError('invalid_ui_spec'));
+    await assert.rejects(
+      () =>
+        host.register({
+          id: 'test:non-idem',
+          definePlugin(ctx) {
+            ctx.action(noopAction('mutate'));
+            ctx.ui.composerCompleter({ id: 'c1', label: 'c', trigger: '@', source: { kind: 'action', actionId: 'mutate' } });
+          },
+        }),
+      isHelmxError('invalid_ui_spec'),
+    );
 
-    // Action declared after UI declaration (async order): validated at end of define phase
-    const later: PluginDefinition = {
+    await host.register({
       id: 'test:later-action',
       definePlugin(ctx) {
-        ctx.ui.composerCompleter({
-          id: 'c1',
-          label: 'c',
-          trigger: '@',
-          source: { kind: 'action', actionId: 'complete' },
-        });
+        ctx.ui.composerCompleter({ id: 'c1', label: 'c', trigger: '@', source: { kind: 'action', actionId: 'complete' } });
         ctx.action(noopAction('complete', { idempotent: true }));
       },
-    };
-    await host.register(later);
-    assert.equal(host.listUi().length, 1);
-  } finally {
-    await host.dispose();
-    await cleanupDir(dataDir);
-  }
-});
-
-test('host: completer cross-plugin actions validate on target enable without blocking valid registration order', async () => {
-  const { host, dataDir } = await createHost();
-  const consumer = (target?: string): PluginDefinition => ({
-    id: 'test:consumer',
-    definePlugin(ctx) {
-      ctx.ui.composerCompleter({
-        id: 'c1',
-        label: 'c',
-        trigger: '@',
-        source: { kind: 'action', actionId: 'complete', ...(target ? { actionPluginId: target } : {}) },
-      });
-    },
-  });
-  const consumer2 = (target: string, pluginId: string): PluginDefinition => ({
-    id: pluginId,
-    definePlugin(ctx) {
-      ctx.ui.composerCompleter({
-        id: 'c1',
-        label: 'c',
-        trigger: '@',
-        source: { kind: 'action', actionId: 'complete', actionPluginId: target },
-      });
-    },
-  });
-  const provider = (idempotent: boolean): PluginDefinition => ({
-    id: 'test:provider',
-    definePlugin(ctx) {
-      ctx.action(noopAction('complete', { idempotent }));
-    },
-  });
-  const provider2 = (): PluginDefinition => ({
-    id: 'test:provider2',
-    definePlugin(ctx) {
-      ctx.action(noopAction('complete', { idempotent: true }));
-    },
-  });
-  try {
-    // Target plugin not yet registered: permitted (supports deferred registration), succeeds with visible contribution
-    await host.register(consumer('test:provider'));
+    });
     assert.equal(host.listUi().length, 1);
 
-    // Target enables with non-idempotent action: target itself registers normally (kernel does not reject
-    // target plugin, avoiding collateral breakage; non-idempotency is exposed via listActions manifest and enforced at runtime)
-    await host.register(provider(false));
-    const manifest = host.listActions().find((a) => a.pluginId === 'test:provider' && a.id === 'complete')!;
-    assert.notEqual(manifest.idempotent, true);
+    // Cross-plugin: deferred registration allowed; non-idempotent target blocks new consumer enable; idempotent target passes
+    await host.register(makeCompleterPlugin('test:consumer', 'complete', 'test:provider'));
+    assert.equal(host.listUi().length, 2);
 
-    // New cross-plugin binding validates at enable commit point: target enabled & non-idempotent -> rejected
-    await host.register(consumer2('test:provider', 'test:consumer2'), { enabled: false });
+    await host.register({ id: 'test:provider', definePlugin(ctx) { ctx.action(noopAction('complete', { idempotent: false })); } });
+    assert.notEqual(host.listActions().find((a) => a.pluginId === 'test:provider' && a.id === 'complete')!.idempotent, true);
+
+    await host.register(makeCompleterPlugin('test:consumer2', 'complete', 'test:provider'), { enabled: false });
     await assert.rejects(() => host.enable('test:consumer2'), isHelmxError('invalid_ui_spec'));
 
-    // Target enabled & idempotent -> enable passes
-    await host.register(provider2(), { enabled: false });
+    await host.register({ id: 'test:provider2', definePlugin(ctx) { ctx.action(noopAction('complete', { idempotent: true })); } }, { enabled: false });
     await host.enable('test:provider2');
-    await host.register(consumer2('test:provider2', 'test:consumer3'), { enabled: false });
+    await host.register(makeCompleterPlugin('test:consumer3', 'complete', 'test:provider2'), { enabled: false });
     await host.enable('test:consumer3');
     assert.equal(host.listUi().filter((c) => c.pluginId === 'test:consumer3').length, 1);
   } finally {

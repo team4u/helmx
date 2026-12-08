@@ -2,20 +2,21 @@
  * Boundary field validation shared by every transport (`core:*` actions here, HTTP routes in
  * `@helmx/hub-http`): one source of truth so CLI / Action / HTTP inputs accept exactly the same bodies.
  *
- * Mechanical type/shape/unknown-field rules consume the shared TypeBox schemas in `@helmx/protocol`
- * (`REQUEST_SCHEMAS`) compiled via `validateOrThrow`; complex cross-field semantics, UTF-16 code-unit caps,
- * trim rules, and path absoluteness remain hand-written. Invalid input always fails with 400 validation_error.
- *
- * Never use `as` assertions as validation—type narrowing happens only after schema validation.
+ * Mechanical type/shape/unknown-field rules consume `@helmx/protocol`'s `REQUEST_SCHEMAS` via
+ * `compileValidator` & `formatValidationIssues`; shared pagination rules consume `core-input-rules.ts`;
+ * complex cross-field semantics, UTF-16 code-unit caps, trim rules, and path absoluteness remain explicit.
  */
-import { type Static, type TSchema } from 'typebox'
+import type { Static, TSchema } from 'typebox'
 import {
   assertJsonSafe,
+  compileValidator,
+  formatValidationIssues,
   HelmxError,
   isAbsoluteTargetPath,
   REQUEST_SCHEMAS,
   REQUEST_SCHEMA_PATTERNS,
-  validateOrThrow,
+  validateConversationPaginationInput,
+  validateProfileStarters,
   type ContextReference,
   type ConversationInit,
   type ConversationPatch,
@@ -23,9 +24,9 @@ import {
   type JsonSchema,
   type Profile,
   type ProviderConfig,
+  type ValidationIssue,
   type WhenBusy,
   type WhenPendingAsk,
-  validateProfileStarters,
 } from '@helmx/protocol'
 
 export class ValidationError extends HelmxError {
@@ -34,17 +35,9 @@ export class ValidationError extends HelmxError {
   }
 }
 
-/** Slice of a TypeBox validation issue that `assertBodySchema` reads from `details.errors`. */
-interface SchemaIssue {
-  keyword?: string
-  params?: { additionalProperties?: unknown }
-}
-
 /**
- * JSON Schema body validation: reuses @helmx/protocol's TypeBox validator (compiled schema cache,
- * $async rejection, field-path diagnostics) and translates failures into HTTP-boundary
- * ValidationError (same 400 validation_error contract; message includes instancePath, details
- * carries the error list). Rejects non-plain class instances (e.g. Date/Map).
+ * JSON Schema body validation: reuses `@helmx/protocol`'s `compileValidator` cache and translates
+ * failures into HTTP-boundary `ValidationError` (appending offending unknown keys from `additionalProperties`).
  */
 export function assertBodySchema(schema: JsonSchema | TSchema, value: unknown, what: string): void {
   if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
@@ -53,49 +46,32 @@ export function assertBodySchema(schema: JsonSchema | TSchema, value: unknown, w
       throw new ValidationError(`${what} must be a plain JSON object`)
     }
   }
-  try {
-    validateOrThrow(schema as unknown as JsonSchema, value, what)
-  } catch (error) {
-    if (error instanceof HelmxError && error.code === 'validation_error') {
-      // TypeBox reports unknown keys on one `additionalProperties` issue whose params carry the
-      // offending key list; the formatted message may omit it (only the first issues are rendered),
-      // so the field names are appended here explicitly.
-      const issues = (error.details as { errors?: unknown } | undefined)?.errors
-      const extras: string[] = Array.isArray(issues)
-        ? issues.flatMap((issue: SchemaIssue) => {
-            const keys = issue?.keyword === 'additionalProperties' ? issue.params?.additionalProperties : undefined
-            return Array.isArray(keys) ? keys.filter((key): key is string => typeof key === 'string') : []
-          })
-        : []
-      const suffix = extras.length > 0 ? ` (unsupported field(s): ${[...new Set(extras)].join(', ')})` : ''
-      throw new ValidationError(`${error.message}${suffix}`, error.details)
-    }
-    throw error
-  }
+  const validator = compileValidator(schema)
+  if (validator.check(value)) return
+  const issues = validator.errors(value)
+  const extras: string[] = issues.flatMap((issue: ValidationIssue) => {
+    const keys = issue.keyword === 'additionalProperties' ? issue.params?.['additionalProperties'] : undefined
+    return Array.isArray(keys) ? keys.filter((key): key is string => typeof key === 'string') : []
+  })
+  const suffix = extras.length > 0 ? ` (unsupported field(s): ${[...new Set(extras)].join(', ')})` : ''
+  throw new ValidationError(`${what}: ${formatValidationIssues(issues)}${suffix}`, { errors: issues })
 }
 
-/** Validates `value` against a TypeBox schema via `assertBodySchema` and returns the narrowed type. */
 function parseBodyWithSchema<T extends TSchema>(schema: T, value: unknown, what: string): Static<T> {
-  assertBodySchema(schema as unknown as JsonSchema, value, what)
+  assertBodySchema(schema, value, what)
   return value as Static<T>
 }
 
-/** JSON Schema measures length in code points; these fields are capped in UTF-16 code units and must be checked separately. */
+/** JSON Schema measures length in code points; these fields are capped in UTF-16 code units. */
 export function requireUtf16LengthAtMost(field: string, value: string, maxLength: number): void {
-  if (value.length > maxLength) {
-    throw new ValidationError(`${field} length must be <= ${maxLength}`)
-  }
+  if (value.length > maxLength) throw new ValidationError(`${field} length must be <= ${maxLength}`)
 }
 
 /** Numeric ID in route path params: non-numeric values fail immediately with 400 before reaching services. */
 export function parseIdParam(raw: string, field = 'id'): number {
-  if (!/^\d+$/.test(raw)) {
-    throw new ValidationError(`${field} must be a positive integer`)
-  }
+  if (!/^\d+$/.test(raw)) throw new ValidationError(`${field} must be a positive integer`)
   const n = Number(raw)
-  if (!Number.isSafeInteger(n) || n <= 0) {
-    throw new ValidationError(`${field} must be a positive integer`)
-  }
+  if (!Number.isSafeInteger(n) || n <= 0) throw new ValidationError(`${field} must be a positive integer`)
   return n
 }
 
@@ -116,12 +92,8 @@ export function requireHttpUrl(raw: unknown, field: string): string {
   } catch {
     throw new ValidationError(`${field} must be a valid http(s) URL`)
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new ValidationError(`${field} must be an http(s) URL`)
-  }
-  if (parsed.hostname === '' || /^\s+$/.test(parsed.hostname)) {
-    throw new ValidationError(`${field} must contain a hostname`)
-  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new ValidationError(`${field} must be an http(s) URL`)
+  if (parsed.hostname === '' || /^\s+$/.test(parsed.hostname)) throw new ValidationError(`${field} must contain a hostname`)
   return raw
 }
 
@@ -135,6 +107,18 @@ export function isSafeRelativePath(path: string): boolean {
 // ---------------------------------------------------------------------------
 // Conversation bodies (init / patch / input / ask / reset / compact / fork / withdraw)
 // ---------------------------------------------------------------------------
+
+function extractOptionalField<T>(
+  body: Record<string, unknown>,
+  key: string,
+  validate: (raw: unknown) => T,
+): { rest: Record<string, unknown>; value?: T } {
+  if (!Object.hasOwn(body, key)) return { rest: body }
+  const value = validate(body[key])
+  const rest = { ...body }
+  delete rest[key]
+  return { rest, value }
+}
 
 function extractConversationCommon(
   parsed: Static<typeof REQUEST_SCHEMAS.conversationInit> | Static<typeof REQUEST_SCHEMAS.conversationPatch>,
@@ -167,39 +151,29 @@ export function extractOptionalExpectedStateSeq(body: Record<string, unknown>): 
   rest: Record<string, unknown>
   expectedStateSeq?: number
 } {
-  if (!Object.hasOwn(body, 'expectedStateSeq')) {
-    return { rest: body }
-  }
-  const raw = body.expectedStateSeq
-  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) {
-    throw new ValidationError('expectedStateSeq must be a non-negative safe integer')
-  }
-  const rest = { ...body }
-  delete rest.expectedStateSeq
-  return { rest, expectedStateSeq: raw }
+  const { rest, value } = extractOptionalField(body, 'expectedStateSeq', (raw) => {
+    if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) {
+      throw new ValidationError('expectedStateSeq must be a non-negative safe integer')
+    }
+    return raw
+  })
+  return value !== undefined ? { rest, expectedStateSeq: value } : { rest }
 }
 
 export function parseGuardedStateSeqBody(body: Record<string, unknown>): { expectedStateSeq?: number } {
   const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
-  if (Object.keys(rest).length > 0) {
-    throw new ValidationError('request body only allows optional expectedStateSeq')
-  }
+  if (Object.keys(rest).length > 0) throw new ValidationError('request body only allows optional expectedStateSeq')
   return expectedStateSeq !== undefined ? { expectedStateSeq } : {}
 }
 
 export function resolveHttpCreateForkOwnership(
   body: Record<string, unknown>,
 ): { rest: Record<string, unknown>; ownedBy?: 'human' | 'helmx' } {
-  if (!Object.hasOwn(body, 'ownedBy')) {
-    return { rest: body }
-  }
-  const raw = body.ownedBy
-  if (raw !== 'human' && raw !== 'helmx') {
-    throw new ValidationError("ownedBy must be 'human' or 'helmx'")
-  }
-  const rest = { ...body }
-  delete rest.ownedBy
-  return { rest, ownedBy: raw }
+  const { rest, value } = extractOptionalField(body, 'ownedBy', (raw) => {
+    if (raw !== 'human' && raw !== 'helmx') throw new ValidationError("ownedBy must be 'human' or 'helmx'")
+    return raw
+  })
+  return value !== undefined ? { rest, ownedBy: value } : { rest }
 }
 
 export function parseConversationPatchWithGuard(body: Record<string, unknown>): {
@@ -210,8 +184,6 @@ export function parseConversationPatchWithGuard(body: Record<string, unknown>): 
   const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationPatch, rest, 'conversation patch body')
   const patch: ConversationPatch = extractConversationCommon(parsed)
   if (parsed.model !== undefined) {
-    // PATCH-only semantics: '' = clear explicit override (recompute Profile/global inheritance chain);
-    // create (parseConversationInit) still requires provider/model and rejects empty strings.
     if (parsed.model !== '' && !REQUEST_SCHEMA_PATTERNS.modelRef.test(parsed.model)) {
       throw new ValidationError('model must be in provider/model format or an empty string (empty string clears override)')
     }
@@ -221,13 +193,8 @@ export function parseConversationPatchWithGuard(body: Record<string, unknown>): 
   if (parsed.unread !== undefined) patch.unread = parsed.unread
   if (parsed.pinned !== undefined) patch.pinned = parsed.pinned
   if (parsed.clearError !== undefined) patch.clearError = parsed.clearError
-  if (Object.keys(patch).length === 0) {
-    throw new ValidationError('PATCH body must contain at least one updatable field')
-  }
-  return {
-    patch,
-    ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
-  }
+  if (Object.keys(patch).length === 0) throw new ValidationError('PATCH body must contain at least one updatable field')
+  return { patch, ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}) }
 }
 
 export function parseConversationPatch(body: Record<string, unknown>): ConversationPatch {
@@ -246,21 +213,15 @@ export function parseConversationRuntimeModelWithGuard(body: Record<string, unkn
 } {
   const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
   const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationRuntimeModel, rest, 'runtime model body')
-  if (parsed.clear === true) {
-    return {
-      target: null,
-      ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
-    }
-  }
-  const target: NonNullable<ConversationRuntimeModelTarget> = {
-    model: parsed.model!,
-    ...(parsed.thinkingLevel !== undefined ? { thinkingLevel: parsed.thinkingLevel } : {}),
-    ...(parsed.resetOnRunEnd !== undefined ? { resetOnRunEnd: parsed.resetOnRunEnd } : {}),
-  }
-  return {
-    target,
-    ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
-  }
+  const target: ConversationRuntimeModelTarget =
+    parsed.clear === true
+      ? null
+      : {
+          model: parsed.model!,
+          ...(parsed.thinkingLevel !== undefined ? { thinkingLevel: parsed.thinkingLevel } : {}),
+          ...(parsed.resetOnRunEnd !== undefined ? { resetOnRunEnd: parsed.resetOnRunEnd } : {}),
+        }
+  return { target, ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}) }
 }
 
 export function parseConversationRuntimeModelBody(body: Record<string, unknown>): ConversationRuntimeModelTarget {
@@ -274,9 +235,7 @@ export function parseSkillSaveBody(body: Record<string, unknown>): {
   const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.skillSave, body, 'skill save body')
   return {
     skillMd: parsed.skillMd,
-    ...(parsed.references !== undefined
-      ? { references: { ...(parsed.references as Record<string, string>) } }
-      : {}),
+    ...(parsed.references !== undefined ? { references: { ...(parsed.references as Record<string, string>) } } : {}),
   }
 }
 
@@ -294,9 +253,6 @@ export function parseInputBody(body: Record<string, unknown>): {
   modelScope?: 'nextTurn' | 'session'
   expectedStateSeq?: number
 } {
-  // Mechanical shape (text type, enums, attachment ID pattern, context references, unknown fields) uses schema;
-  // UTF-16 length cap on text, recursive strict plain-JSON check on meta, and attachment/reference dedupe/empty-array
-  // semantics are original business rules kept hand-written.
   const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
   const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationInput, rest, 'input body')
   if (parsed.modelScope !== undefined && parsed.model === undefined && parsed.thinkingLevel === undefined) {
@@ -304,7 +260,7 @@ export function parseInputBody(body: Record<string, unknown>): {
   }
   requireUtf16LengthAtMost('text', parsed.text, 512 * 1024)
   const meta = parseMetaObject(parsed.meta)
-  const attachments = parseAttachmentIds(parsed.attachments)
+  const attachments = parsed.attachments !== undefined && parsed.attachments.length > 0 ? [...new Set(parsed.attachments)] : undefined
   const references = parseContextReferences(parsed.references)
   return {
     text: parsed.text,
@@ -322,7 +278,6 @@ export function parseInputBody(body: Record<string, unknown>): {
   }
 }
 
-/** Context reference list: shape/bounds are enforced by schema; this deduplicates by provider+id and treats [] as omitted. */
 function parseContextReferences(raw: ContextReference[] | undefined): ContextReference[] | undefined {
   if (raw === undefined || raw.length === 0) return undefined
   const seen = new Set<string>()
@@ -343,27 +298,12 @@ function parseContextReferences(raw: ContextReference[] | undefined): ContextRef
   return out.length > 0 ? out : undefined
 }
 
-/** Attachment ID list: ID pattern per item is enforced by schema; this only deduplicates and treats [] as omitted. */
-function parseAttachmentIds(raw: string[] | undefined): string[] | undefined {
-  if (raw === undefined) return undefined
-  const ids = [...new Set(raw)]
-  return ids.length > 0 ? ids : undefined
-}
-
-/** Plain JSON object validation via `@helmx/protocol`'s `assertJsonSafe`; returns an isolated deep clone. */
 function parseMetaObject(raw: unknown): Record<string, unknown> | undefined {
   if (raw === undefined) return undefined
   try {
-    return assertJsonSafe(raw, {
-      path: 'meta',
-      requirePlainObject: true,
-      code: 'validation_error',
-      status: 400,
-    })
+    return assertJsonSafe(raw, { path: 'meta', requirePlainObject: true, code: 'validation_error', status: 400 })
   } catch (error) {
-    if (error instanceof HelmxError) {
-      throw new ValidationError(error.message, error.details)
-    }
+    if (error instanceof HelmxError) throw new ValidationError(error.message, error.details)
     throw error
   }
 }
@@ -377,10 +317,7 @@ export function parseAskAnswerBody(body: Record<string, unknown>): {
   for (const [key, val] of Object.entries(parsed.answers as Record<string, string | string[]>)) {
     cloned[key] = Array.isArray(val) ? [...val] : val
   }
-  return {
-    answers: cloned,
-    ...(parsed.expectedStateSeq !== undefined ? { expectedStateSeq: parsed.expectedStateSeq } : {}),
-  }
+  return { answers: cloned, ...(parsed.expectedStateSeq !== undefined ? { expectedStateSeq: parsed.expectedStateSeq } : {}) }
 }
 
 /** POST /api/conversations/:id/reset: optional handoff text. */
@@ -411,7 +348,7 @@ export function parseConversationCompactBody(body: Record<string, unknown>): {
   }
 }
 
-/** POST /api/conversations/:id/fork: entryId is an optional safe positive integer; title is optional 1..200 UTF-16 code units. */
+/** POST /api/conversations/:id/fork: entryId is optional safe positive integer; title is optional 1..200 UTF-16 code units. */
 export function parseConversationForkBody(body: Record<string, unknown>): { entryId?: number; title?: string } {
   const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationFork, body, 'fork body')
   if (parsed.title !== undefined) requireUtf16LengthAtMost('title', parsed.title, 200)
@@ -425,19 +362,12 @@ function parseSubmissionMutationBody(
   body: Record<string, unknown>,
   schema: typeof REQUEST_SCHEMAS.conversationWithdraw | typeof REQUEST_SCHEMAS.conversationPromote,
   label: string,
-): {
-  submissionId: number
-  expectedStateSeq?: number
-} {
+): { submissionId: number; expectedStateSeq?: number } {
   const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
   const parsed = parseBodyWithSchema(schema, rest, label)
-  return {
-    submissionId: parsed.submissionId,
-    ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
-  }
+  return { submissionId: parsed.submissionId, ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}) }
 }
 
-/** POST /api/conversations/:id/withdraw: submissionId is a required safe positive integer. */
 export function parseConversationWithdrawBody(body: Record<string, unknown>): {
   submissionId: number
   expectedStateSeq?: number
@@ -445,7 +375,6 @@ export function parseConversationWithdrawBody(body: Record<string, unknown>): {
   return parseSubmissionMutationBody(body, REQUEST_SCHEMAS.conversationWithdraw, 'withdraw body')
 }
 
-/** POST /api/conversations/:id/promote: submissionId is a required safe positive integer. */
 export function parseConversationPromoteBody(body: Record<string, unknown>): {
   submissionId: number
   expectedStateSeq?: number
@@ -454,7 +383,7 @@ export function parseConversationPromoteBody(body: Record<string, unknown>): {
 }
 
 // ---------------------------------------------------------------------------
-// Profile body (TypeBox mechanical shape + cross-field / trim / code-point semantics)
+// Profile, providers, credentials, actions
 // ---------------------------------------------------------------------------
 
 const throwValidationError = (message: string): never => {
@@ -469,9 +398,7 @@ export function parseProfileBody(body: Record<string, unknown>, opts: { requireI
   if (parsed.managedByPlugin !== undefined && parsed.managedByPlugin.trim() === '') {
     throw new ValidationError('managedByPlugin must be a non-empty plugin ID')
   }
-  if (parsed.system !== undefined) {
-    requireUtf16LengthAtMost('system', parsed.system, 512 * 1024)
-  }
+  if (parsed.system !== undefined) requireUtf16LengthAtMost('system', parsed.system, 512 * 1024)
   if (parsed.model !== undefined && parsed.model !== '' && !REQUEST_SCHEMA_PATTERNS.modelRef.test(parsed.model)) {
     throw new ValidationError('model must be in provider/model format or an empty string')
   }
@@ -479,10 +406,7 @@ export function parseProfileBody(body: Record<string, unknown>, opts: { requireI
     throw new ValidationError('each tags item must be 1-64 characters')
   }
 
-  const starters = parsed.starters !== undefined
-    ? validateProfileStarters(parsed.starters, { fail: throwValidationError })
-    : undefined
-
+  const starters = parsed.starters !== undefined ? validateProfileStarters(parsed.starters, { fail: throwValidationError }) : undefined
   const profile: Profile = { ...(parsed.id !== undefined ? { id: parsed.id } : {}) } as Profile
   if (parsed.name !== undefined) profile.name = parsed.name
   if (parsed.model !== undefined && parsed.model !== '') profile.model = parsed.model
@@ -498,11 +422,6 @@ export function parseProfileBody(body: Record<string, unknown>, opts: { requireI
   return profile
 }
 
-// ---------------------------------------------------------------------------
-// providers / credentials / actions / plugin config bodies
-// ---------------------------------------------------------------------------
-
-/** providers PUT body: `{ providers: ProviderConfig[] }`. */
 export function parseProvidersBody(body: Record<string, unknown>): ProviderConfig[] {
   const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.providersPut, body, 'providers body')
   return parsed.providers.map((p) => ({
@@ -536,40 +455,22 @@ export function parseActionInvokeBody(body: Record<string, unknown>): {
 // Query parsing (GET /api/conversations/:id) & param validation
 // ---------------------------------------------------------------------------
 
-const MAX_PAGE_LIMIT = 500
-const MAX_PAGE_TURNS = 50
+const parseStrictIntParam = (raw: string | null): number | string | undefined =>
+  raw === null ? undefined : /^\d+$/.test(raw) ? Number(raw) : raw
 
-/** Conversation detail pagination params: limit (1..500) and turns (1..50) are mutually exclusive; cursor must be a non-empty opaque string. */
+/** Conversation detail pagination params: limit (1..500) and turns (1..50) are mutually exclusive; cursor must be non-empty. */
 export function parseDetailPagination(url: URL): { limit?: number; turns?: number; cursor?: string } {
-  const limitRaw = url.searchParams.get('limit')
-  let limit: number | undefined
-  if (limitRaw !== null) {
-    if (!/^\d+$/.test(limitRaw) || !Number.isSafeInteger(Number(limitRaw)) || Number(limitRaw) < 1) {
-      throw new ValidationError('limit must be a positive integer')
-    }
-    limit = Number(limitRaw)
-    if (limit > MAX_PAGE_LIMIT) {
-      throw new ValidationError(`limit must be <= ${MAX_PAGE_LIMIT}`)
-    }
-  }
-  const turnsRaw = url.searchParams.get('turns')
-  let turns: number | undefined
-  if (turnsRaw !== null) {
-    if (!/^\d+$/.test(turnsRaw) || !Number.isSafeInteger(Number(turnsRaw)) || Number(turnsRaw) < 1) {
-      throw new ValidationError('turns must be a positive integer')
-    }
-    turns = Number(turnsRaw)
-    if (turns > MAX_PAGE_TURNS) {
-      throw new ValidationError(`turns must be <= ${MAX_PAGE_TURNS}`)
-    }
-  }
-  if (limit !== undefined && turns !== undefined) {
-    throw new ValidationError('limit and turns are mutually exclusive')
-  }
+  const { limit, turns } = validateConversationPaginationInput(
+    {
+      limit: parseStrictIntParam(url.searchParams.get('limit')),
+      turns: parseStrictIntParam(url.searchParams.get('turns')),
+    },
+    (msg) => {
+      throw new ValidationError(msg.replaceAll('--', ''))
+    },
+  )
   const cursor = url.searchParams.get('cursor') ?? undefined
-  if (cursor !== undefined && cursor.length === 0) {
-    throw new ValidationError('cursor must be a non-empty string')
-  }
+  if (cursor !== undefined && cursor.length === 0) throw new ValidationError('cursor must be a non-empty string')
   return {
     ...(limit !== undefined ? { limit } : {}),
     ...(turns !== undefined ? { turns } : {}),
