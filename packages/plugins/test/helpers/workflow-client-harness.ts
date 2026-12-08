@@ -196,27 +196,27 @@ export async function importWorkflowParsers(
 
 export async function importWorkflowArgsFormModel(
   cacheDir = WORKFLOW_CLIENT_CACHE_DIR,
-): Promise<typeof import('../../src/workflow/client/args-form-model.ts')> {
-  return (await importWorkflowClientModule('args-form-model.ts', cacheDir)) as unknown as typeof import('../../src/workflow/client/args-form-model.ts')
+): Promise<typeof import('../../src/workflow/client/models.ts')> {
+  return (await importWorkflowClientModule('models.ts', cacheDir)) as unknown as typeof import('../../src/workflow/client/models.ts')
 }
 
 export async function importWorkflowExecutionModel(
   cacheDir = WORKFLOW_CLIENT_CACHE_DIR,
-): Promise<typeof import('../../src/workflow/client/execution-model.ts')> {
-  return (await importWorkflowClientModule('execution-model.ts', cacheDir)) as unknown as typeof import('../../src/workflow/client/execution-model.ts')
+): Promise<typeof import('../../src/workflow/client/models.ts')> {
+  return (await importWorkflowClientModule('models.ts', cacheDir)) as unknown as typeof import('../../src/workflow/client/models.ts')
 }
 
 export async function importWorkflowModels(
   cacheDir = WORKFLOW_CLIENT_CACHE_DIR,
 ): Promise<
   typeof import('../../src/workflow/client/parsers.ts') &
-    typeof import('../../src/workflow/client/execution-model.ts')
+    typeof import('../../src/workflow/client/models.ts')
 > {
-  const [parsers, executionModel] = await Promise.all([
+  const [parsers, models] = await Promise.all([
     importWorkflowParsers(cacheDir),
     importWorkflowExecutionModel(cacheDir),
   ])
-  return { ...parsers, ...executionModel }
+  return { ...parsers, ...models }
 }
 
 export async function importChangesClientModule(

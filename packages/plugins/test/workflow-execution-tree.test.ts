@@ -737,3 +737,11 @@ test('sortWorkflowRunsForDisplay：活跃 run 按 createdAt 倒序（新启动�
   const withBlocked = m.sortWorkflowRunsForDisplay([rNewer, rBlockedOldest, rMiddle], new Map([[11, convBlocked]]))
   assert.deepEqual(withBlocked.map((r) => r.id), ['wf_blocked_oldest', 'wf_active_new', 'wf_active_mid'], 'blocked > working 分桶保留')
 })
+
+test('SP-6b: consolidated workflow/client/models.ts exposes unified status, phase, timing, and tray projections', async () => {
+  const models = await import('../src/workflow/client/models.ts')
+  assert.equal(typeof models.resolveRunDisplayStatus, 'function')
+  assert.equal(typeof models.buildActiveTraySummary, 'function')
+  assert.equal(typeof models.resolveRunElapsedMs, 'function')
+  assert.equal(typeof models.buildWorkflowPhaseSections, 'function')
+})
