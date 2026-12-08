@@ -18,9 +18,9 @@ import {
   isAbsoluteTargetPath,
   isValidNodeId,
   pathRulesForShape,
+  s,
   targetPathShape,
   type HostSkillReadOptions,
-  type JsonSchema,
 } from '@helmx/protocol'
 import { readFileBounded, type BoundedReadFailure } from '../../bounded-file-reader.js'
 import type { WorkflowSkillRef } from '../../contracts.js'
@@ -31,24 +31,19 @@ import type { WorkflowServiceHost } from './types.js'
 const MAX_SCRIPT_READ_BYTES = MAX_SCRIPT_LENGTH * 4
 
 /** Shared JSON Schema for `skill: { skillId, path }` across actions and model tools. */
-export const WORKFLOW_SKILL_SOURCE_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    skillId: {
-      type: 'string',
+export const WORKFLOW_SKILL_SOURCE_SCHEMA = s.object(
+  {
+    skillId: s.string({
       minLength: 1,
       description: 'Skill ID visible to the current conversation/profile or Hub',
-    },
-    path: {
-      type: 'string',
+    }),
+    path: s.string({
       minLength: 1,
       description: 'Relative path to the companion script inside the skill bundle (e.g. workflows/review.js)',
-    },
+    }),
   },
-  required: ['skillId', 'path'],
-  additionalProperties: false,
-  description: 'Load a companion workflow script directly from a Skill bundle',
-}
+  { description: 'Load a companion workflow script directly from a Skill bundle' },
+)
 
 export function validateWorkflowSkillRef(raw: unknown): WorkflowSkillRef {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {

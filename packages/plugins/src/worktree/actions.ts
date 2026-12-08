@@ -9,8 +9,17 @@
  *   `run_action` / Workflow DSL，仅允许插件经 `ctx.host.invokeAction` 调用，且持久锁归属插件 ID
  *   完全取自宿主盖章注入、不可伪造的 `context.callerPluginId`。
  */
-import { HelmxError, NODE_ID_PATTERN, type HelmxPluginContext, type JsonSchema, type PluginActionContext } from '@helmx/protocol'
-import { WORKTREE_PLUGIN_ID, type WorktreeDiffScope } from '../contracts.js'
+import {
+  HelmxError,
+  NODE_ID_PATTERN,
+  SCHEMA_PRIMITIVES,
+  s,
+  type HelmxPluginContext,
+  type Infer,
+  type PluginActionContext,
+  type Schema,
+} from '@helmx/protocol'
+import { WORKTREE_PLUGIN_ID } from '../contracts.js'
 import {
   GIT_DIFF_COMMIT_ENTRY_SCHEMA,
   GIT_DIFF_FILE_ENTRY_SCHEMA,
@@ -25,23 +34,209 @@ export interface WorktreeActionDeps {
 }
 
 /** UI 持久化索引：有界标量/坐标字段，剔除可能冗长的 prune.output 原文。 */
-export const cleanupPresentationMetaSchema: JsonSchema = {
-  type: 'object',
-  properties: {
-    removed: { type: 'boolean' },
-    worktreeId: { type: 'string', maxLength: 4096 },
-    path: { type: 'string', maxLength: 4096 },
-    branch: { type: 'string', maxLength: 512 },
-    nodeId: { type: 'string', maxLength: 256 },
-    branchDeleted: { type: 'boolean' },
-    processUsage: { type: 'string', enum: ['verified', 'unverified'] },
-    removedReason: { type: 'string', enum: ['directory_missing_forced'] },
-    pruneRan: { type: 'boolean' },
-    pruneOk: { type: 'boolean' },
-  },
-  required: ['removed', 'worktreeId', 'path', 'branch', 'nodeId', 'branchDeleted'],
-  additionalProperties: false,
+export const cleanupPresentationMetaSchema = s.object({
+  removed: s.boolean(),
+  worktreeId: s.string({ maxLength: 4096 }),
+  path: s.string({ maxLength: 4096 }),
+  branch: s.string({ maxLength: 512 }),
+  nodeId: s.string({ maxLength: 256 }),
+  branchDeleted: s.boolean(),
+  processUsage: s.optional(s.enum(['verified', 'unverified'] as const)),
+  removedReason: s.optional(s.enum(['directory_missing_forced'] as const)),
+  pruneRan: s.optional(s.boolean()),
+  pruneOk: s.optional(s.boolean()),
+})
+
+const CLEANUP_WORKTREE_INPUT_SCHEMA = s.object({
+  worktreeId: s.optional(s.string({ description: 'Worktree ID (node:path; exclusive with conversationId/path/nodeId)' })),
+  conversationId: s.optional(s.number({ minimum: 1, description: 'Sub-conversation ID (exclusive with path)' })),
+  path: s.optional(s.string({ description: 'Worktree absolute path (exclusive with conversationId)' })),
+  nodeId: s.optional(s.string({ description: 'Node ID (only with path to disambiguate across nodes)' })),
+  deleteBranch: s.optional(s.boolean({ description: 'Also delete the helmx/spawn-* branch (default false)' })),
+  mergedInto: s.optional(s.string({ description: 'Target ref already merged into (defaults to baseBranch or main HEAD)' })),
+  force: s.optional(s.boolean({ description: 'Bypass uncommitted/unmerged check (never bypasses holds/occupancy/locked)' })),
+  allowUnverifiedUsage: s.optional(
+    s.boolean({
+      description:
+        'Bypass missing process-occupancy scan on unsupported platforms (only after worktree_usage_unverifiable error and manual check)',
+    }),
+  ),
+})
+
+const CLEANUP_WORKTREE_OUTPUT_SCHEMA = s.object({
+  removed: s.boolean(),
+  worktreeId: s.string(),
+  path: s.string(),
+  branch: s.string(),
+  nodeId: s.string(),
+  branchDeleted: s.boolean(),
+  processUsage: s.optional(s.enum(['verified', 'unverified'] as const)),
+  processUsageNote: s.optional(s.string()),
+  removedReason: s.optional(
+    s.enum(['directory_missing_forced'] as const, {
+      description: 'Set only when the registration was force-cleared after the directory was confirmed missing',
+    }),
+  ),
+  prune: s.optional(
+    s.object(
+      {
+        ran: s.boolean(),
+        ok: s.boolean(),
+        output: s.optional(s.string()),
+      },
+      {
+        description: 'git worktree prune outcome (directory-missing force path only; ran=false when no repoRoot anchor)',
+      },
+    ),
+  ),
+})
+
+const LIST_WORKTREES_OUTPUT_SCHEMA = s.object({
+  worktrees: s.array(s.anyObject()),
+})
+
+const WORKTREE_INSPECT_SELECTOR_PROPS = {
+  worktreeId: s.optional(
+    s.string({ description: 'Managed worktree registration ID (node:path; mutually exclusive with conversationId/path)' }),
+  ),
+  conversationId: s.optional(
+    s.number({ minimum: 1, description: 'Sub-conversation ID (mutually exclusive with worktreeId/path)' }),
+  ),
+  path: s.optional(
+    s.string({
+      description:
+        'Worktree absolute path (mutually exclusive with conversationId; same-name paths across nodes need nodeId)',
+    }),
+  ),
+  nodeId: s.optional(
+    s.string({
+      description: 'Target node ID (only combinable with path, disambiguating same-name paths across nodes)',
+    }),
+  ),
 }
+
+const INSPECT_WORKTREE_INPUT_SCHEMA = s.object({
+  ...WORKTREE_INSPECT_SELECTOR_PROPS,
+  scope: s.optional(
+    s.enum(['all', 'committed', 'uncommitted'] as const, {
+      description:
+        'Inspection scope (all changes vs baseCommit, committed commits only, or uncommitted working tree only)',
+    }),
+  ),
+  commit: s.optional(s.string({ description: 'Optional 7-64 char commit SHA within the branch to inspect a single commit' })),
+})
+
+const INSPECT_WORKTREE_OUTPUT_SCHEMA = s.object({
+  record: s.anyObject(),
+  exists: s.boolean(),
+  unavailableReason: s.optional(s.enum(['removed', 'directory_missing'] as const)),
+  currentBranch: s.optional(s.string()),
+  currentHead: s.optional(s.string()),
+  branchChanged: s.optional(s.boolean()),
+  commitsAhead: s.optional(s.number()),
+  unmergedCommits: s.optional(s.number()),
+  diffBase: s.enum(['baseCommit', 'HEAD', 'upstream', 'commit'] as const),
+  scope: s.enum(['all', 'committed', 'uncommitted'] as const),
+  selectedCommit: s.optional(s.string()),
+  commits: s.array(GIT_DIFF_COMMIT_ENTRY_SCHEMA as Schema<unknown>),
+  commitsTruncated: s.boolean(),
+  summary: GIT_DIFF_SUMMARY_SCHEMA as Schema<unknown>,
+  files: s.array(GIT_DIFF_FILE_ENTRY_SCHEMA as Schema<unknown>),
+  filesTruncated: s.boolean(),
+})
+
+const INSPECT_WORKTREE_FILE_INPUT_SCHEMA = s.object({
+  ...WORKTREE_INSPECT_SELECTOR_PROPS,
+  filePath: s.string({
+    minLength: 1,
+    description: 'Repo-relative POSIX path of the changed or untracked file to inspect',
+  }),
+  oldPath: s.optional(s.string({ description: 'Optional original repo-relative path for renamed or copied files' })),
+  scope: s.optional(
+    s.enum(['all', 'committed', 'uncommitted'] as const, {
+      description: 'Inspection scope matching the summary query',
+    }),
+  ),
+  commit: s.optional(s.string({ description: 'Optional 7-64 char commit SHA when inspecting a single commit' })),
+  contextLines: s.optional(
+    s.integer({ minimum: 0, maximum: 20, description: 'Unified diff context lines (0-20; defaults to 3)' }),
+  ),
+})
+
+const ACQUIRE_WORKTREE_INPUT_SCHEMA = s.object({
+  conversationId: s.integer({
+    minimum: 1,
+    description: 'Worker conversation ID to bind to the newly allocated worktree',
+  }),
+  parentConversationId: s.integer({
+    minimum: 1,
+    description: 'Parent or coordinator conversation ID used to resolve the spawn target',
+  }),
+  profileId: s.optional(
+    s.string({
+      minLength: 1,
+      pattern: /\S/,
+      description: 'Optional worker profile ID for spawn target resolution',
+    }),
+  ),
+  requestNodeId: s.optional(
+    s.string({
+      minLength: 1,
+      maxLength: 128,
+      pattern: NODE_ID_PATTERN,
+      description: 'Optional explicit target node ID override',
+    }),
+  ),
+  requestCwd: s.optional(
+    s.string({
+      minLength: 1,
+      pattern: /\S/,
+      description: 'Optional explicit source directory override',
+    }),
+  ),
+  fork: s.optional(
+    s.boolean({
+      description: 'Whether the worker conversation was forked from the parent conversation',
+    }),
+  ),
+  hold: s.object({
+    holdId: s.string({
+      minLength: 1,
+      pattern: /\S/,
+      description: 'Stable hold identifier within the owning plugin',
+    }),
+    label: s.string({
+      minLength: 1,
+      pattern: /\S/,
+      description: 'Human-readable hold diagnostic label (redacted before persistence)',
+    }),
+  }),
+})
+
+const ACQUIRE_WORKTREE_OUTPUT_SCHEMA = s.object({
+  worktreeId: s.string(),
+  path: s.string(),
+  branch: s.string(),
+  baseCommit: s.string(),
+  nodeId: s.string(),
+})
+
+const RELEASE_WORKTREE_HOLD_INPUT_SCHEMA = s.object({
+  worktreeId: s.string({
+    minLength: 1,
+    pattern: /\S/,
+    description: 'Managed worktree registration ID (node:path)',
+  }),
+  holdId: s.string({
+    minLength: 1,
+    pattern: /\S/,
+    description: 'Stable hold identifier expected on the active hold',
+  }),
+})
+
+const RELEASE_WORKTREE_HOLD_OUTPUT_SCHEMA = s.object({
+  released: s.boolean(),
+})
 
 function boundIndexText(value: string, maxChars: number): string {
   if (value.length <= maxChars) return value
@@ -85,58 +280,11 @@ function requireCallerPluginId(context: PluginActionContext, actionId: string): 
 export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeActionDeps): void {
   const { isolation } = deps
 
-  ctx.action<Record<string, unknown>, CleanupResult>({
+  ctx.action<Infer<typeof CLEANUP_WORKTREE_INPUT_SCHEMA>, CleanupResult>({
     id: 'cleanup_worktree',
     description: 'Clean up a managed Git worktree',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        worktreeId: { type: 'string', description: 'Worktree ID (node:path; exclusive with conversationId/path/nodeId)' },
-        conversationId: { type: 'number', minimum: 1, description: 'Sub-conversation ID (exclusive with path)' },
-        path: { type: 'string', description: 'Worktree absolute path (exclusive with conversationId)' },
-        nodeId: { type: 'string', description: 'Node ID (only with path to disambiguate across nodes)' },
-        deleteBranch: { type: 'boolean', description: 'Also delete the helmx/spawn-* branch (default false)' },
-        mergedInto: { type: 'string', description: 'Target ref already merged into (defaults to baseBranch or main HEAD)' },
-        force: { type: 'boolean', description: 'Bypass uncommitted/unmerged check (never bypasses holds/occupancy/locked)' },
-        allowUnverifiedUsage: {
-          type: 'boolean',
-          description:
-            'Bypass missing process-occupancy scan on unsupported platforms (only after worktree_usage_unverifiable error and manual check)',
-        },
-      },
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: {
-        removed: { type: 'boolean' },
-        worktreeId: { type: 'string' },
-        path: { type: 'string' },
-        branch: { type: 'string' },
-        nodeId: { type: 'string' },
-        branchDeleted: { type: 'boolean' },
-        processUsage: { type: 'string', enum: ['verified', 'unverified'] },
-        processUsageNote: { type: 'string' },
-        removedReason: {
-          type: 'string',
-          enum: ['directory_missing_forced'],
-          description: 'Set only when the registration was force-cleared after the directory was confirmed missing',
-        },
-        prune: {
-          type: 'object',
-          description: 'git worktree prune outcome (directory-missing force path only; ran=false when no repoRoot anchor)',
-          properties: {
-            ran: { type: 'boolean' },
-            ok: { type: 'boolean' },
-            output: { type: 'string' },
-          },
-          required: ['ran', 'ok'],
-          additionalProperties: false,
-        },
-      },
-      required: ['removed', 'worktreeId', 'path', 'branch', 'nodeId', 'branchDeleted'],
-      additionalProperties: false,
-    },
+    inputSchema: CLEANUP_WORKTREE_INPUT_SCHEMA,
+    outputSchema: CLEANUP_WORKTREE_OUTPUT_SCHEMA,
     cli: { command: ['worktrees', 'cleanup'], description: 'Clean up a managed Git worktree' },
     exposeAsTool: {
       name: 'cleanup_worktree',
@@ -160,25 +308,19 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeA
       // --current / 工具调用缺省语义：未传任何显式选择器时以当前会话为选择器（子会话清理自身 worktree）；
       // 显式传 conversationId（如父会话清理子会话 worktree）或 worktreeId/path 时永不被调用上下文覆盖。
       const hasExplicit =
-        input['worktreeId'] !== undefined || input['path'] !== undefined || input['conversationId'] !== undefined
+        input.worktreeId !== undefined || input.path !== undefined || input.conversationId !== undefined
       const selectorConversationId =
-        input['conversationId'] !== undefined
-          ? Number(input['conversationId'])
-          : hasExplicit
-            ? undefined
-            : context.conversationId
+        input.conversationId !== undefined ? input.conversationId : hasExplicit ? undefined : context.conversationId
       return isolation.cleanup(
         {
-          ...(input['worktreeId'] !== undefined ? { worktreeId: String(input['worktreeId']) } : {}),
+          ...(input.worktreeId !== undefined ? { worktreeId: input.worktreeId } : {}),
           ...(selectorConversationId !== undefined ? { conversationId: selectorConversationId } : {}),
-          ...(input['path'] !== undefined ? { path: String(input['path']) } : {}),
-          ...(input['nodeId'] !== undefined ? { nodeId: String(input['nodeId']) } : {}),
-          ...(input['deleteBranch'] !== undefined ? { deleteBranch: input['deleteBranch'] === true } : {}),
-          ...(input['mergedInto'] !== undefined ? { mergedInto: String(input['mergedInto']) } : {}),
-          ...(input['force'] !== undefined ? { force: input['force'] === true } : {}),
-          ...(input['allowUnverifiedUsage'] !== undefined
-            ? { allowUnverifiedUsage: input['allowUnverifiedUsage'] === true }
-            : {}),
+          ...(input.path !== undefined ? { path: input.path } : {}),
+          ...(input.nodeId !== undefined ? { nodeId: input.nodeId } : {}),
+          ...(input.deleteBranch !== undefined ? { deleteBranch: input.deleteBranch } : {}),
+          ...(input.mergedInto !== undefined ? { mergedInto: input.mergedInto } : {}),
+          ...(input.force !== undefined ? { force: input.force } : {}),
+          ...(input.allowUnverifiedUsage !== undefined ? { allowUnverifiedUsage: input.allowUnverifiedUsage } : {}),
           ...(context.callerPluginId !== undefined ? { callerPluginId: context.callerPluginId } : {}),
         },
         context.signal,
@@ -191,109 +333,50 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeA
     description: 'List managed Git worktree registrations (including metadata of cleaned-up records)',
     exposeToPrompt: false,
     idempotent: true,
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    outputSchema: {
-      type: 'object',
-      properties: { worktrees: { type: 'array', items: { type: 'object' } } },
-      required: ['worktrees'],
-      additionalProperties: false,
-    },
+    inputSchema: SCHEMA_PRIMITIVES.emptyObject,
+    outputSchema: LIST_WORKTREES_OUTPUT_SCHEMA,
     cli: { command: ['worktrees', 'list'], description: 'List managed Git worktree registrations' },
     async handler() {
       return { worktrees: isolation.allocator.list() }
     },
   })
 
-  ctx.action({
+  ctx.action<Infer<typeof INSPECT_WORKTREE_INPUT_SCHEMA>, Awaited<ReturnType<WorktreeIsolation['allocator']['inspect']>>>({
     id: 'inspect_worktree',
     description: 'Read-only structured inspection of one managed Git worktree: registration metadata plus lightweight git file summary and commit list on the target node (never runs full-repo diff)',
     exposeToPrompt: false,
     idempotent: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        worktreeId: { type: 'string', description: 'Managed worktree registration ID (node:path; mutually exclusive with conversationId/path)' },
-        conversationId: { type: 'number', minimum: 1, description: 'Sub-conversation ID (mutually exclusive with worktreeId/path)' },
-        path: { type: 'string', description: 'Worktree absolute path (mutually exclusive with conversationId; same-name paths across nodes need nodeId)' },
-        nodeId: { type: 'string', description: 'Target node ID (only combinable with path, disambiguating same-name paths across nodes)' },
-        scope: {
-          type: 'string',
-          enum: ['all', 'committed', 'uncommitted'],
-          description: 'Inspection scope (all changes vs baseCommit, committed commits only, or uncommitted working tree only)',
-        },
-        commit: { type: 'string', description: 'Optional 7-64 char commit SHA within the branch to inspect a single commit' },
-      },
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: {
-        record: { type: 'object' },
-        exists: { type: 'boolean' },
-        unavailableReason: { type: 'string', enum: ['removed', 'directory_missing'] },
-        currentBranch: { type: 'string' },
-        currentHead: { type: 'string' },
-        branchChanged: { type: 'boolean' },
-        commitsAhead: { type: 'number' },
-        unmergedCommits: { type: 'number' },
-        diffBase: { type: 'string', enum: ['baseCommit', 'HEAD', 'upstream', 'commit'] },
-        scope: { type: 'string', enum: ['all', 'committed', 'uncommitted'] },
-        selectedCommit: { type: 'string' },
-        commits: { type: 'array', items: GIT_DIFF_COMMIT_ENTRY_SCHEMA },
-        commitsTruncated: { type: 'boolean' },
-        summary: GIT_DIFF_SUMMARY_SCHEMA,
-        files: { type: 'array', items: GIT_DIFF_FILE_ENTRY_SCHEMA },
-        filesTruncated: { type: 'boolean' },
-      },
-      required: ['record', 'exists', 'diffBase', 'scope', 'commits', 'commitsTruncated', 'summary', 'files', 'filesTruncated'],
-      additionalProperties: false,
-    },
+    inputSchema: INSPECT_WORKTREE_INPUT_SCHEMA,
+    outputSchema: INSPECT_WORKTREE_OUTPUT_SCHEMA,
     cli: {
       command: ['worktrees', 'inspect'],
       description: 'Read-only structured inspection of a managed Git worktree (metadata + changed file stats + commits)',
       positional: [{ field: 'worktreeId', required: true }],
     },
     async handler(input, context) {
-      const a = input as Record<string, unknown>
       return isolation.allocator.inspect(
         {
-          ...(a['worktreeId'] !== undefined ? { worktreeId: String(a['worktreeId']) } : {}),
-          ...(a['conversationId'] !== undefined ? { conversationId: Number(a['conversationId']) } : {}),
-          ...(a['path'] !== undefined ? { path: String(a['path']) } : {}),
-          ...(a['nodeId'] !== undefined ? { nodeId: String(a['nodeId']) } : {}),
-          ...(a['scope'] !== undefined ? { scope: a['scope'] as WorktreeDiffScope } : {}),
-          ...(a['commit'] !== undefined ? { commit: String(a['commit']) } : {}),
+          ...(input.worktreeId !== undefined ? { worktreeId: input.worktreeId } : {}),
+          ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
+          ...(input.path !== undefined ? { path: input.path } : {}),
+          ...(input.nodeId !== undefined ? { nodeId: input.nodeId } : {}),
+          ...(input.scope !== undefined ? { scope: input.scope } : {}),
+          ...(input.commit !== undefined ? { commit: input.commit } : {}),
         },
         context.signal,
       )
     },
   })
 
-  ctx.action({
+  ctx.action<
+    Infer<typeof INSPECT_WORKTREE_FILE_INPUT_SCHEMA>,
+    Awaited<ReturnType<WorktreeIsolation['allocator']['inspectFile']>>
+  >({
     id: 'inspect_worktree_file',
     description: 'Read-only single-file diff or bounded untracked file preview for one managed Git worktree',
     exposeToPrompt: false,
     idempotent: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        worktreeId: { type: 'string', description: 'Managed worktree registration ID (node:path; mutually exclusive with conversationId/path)' },
-        conversationId: { type: 'number', minimum: 1, description: 'Sub-conversation ID (mutually exclusive with worktreeId/path)' },
-        path: { type: 'string', description: 'Worktree absolute path (mutually exclusive with conversationId; same-name paths across nodes need nodeId)' },
-        nodeId: { type: 'string', description: 'Target node ID (only combinable with path, disambiguating same-name paths across nodes)' },
-        filePath: { type: 'string', minLength: 1, description: 'Repo-relative POSIX path of the changed or untracked file to inspect' },
-        oldPath: { type: 'string', description: 'Optional original repo-relative path for renamed or copied files' },
-        scope: {
-          type: 'string',
-          enum: ['all', 'committed', 'uncommitted'],
-          description: 'Inspection scope matching the summary query',
-        },
-        commit: { type: 'string', description: 'Optional 7-64 char commit SHA when inspecting a single commit' },
-        contextLines: { type: 'integer', minimum: 0, maximum: 20, description: 'Unified diff context lines (0-20; defaults to 3)' },
-      },
-      required: ['filePath'],
-      additionalProperties: false,
-    },
+    inputSchema: INSPECT_WORKTREE_FILE_INPUT_SCHEMA,
     outputSchema: GIT_DIFF_FILE_RESULT_SCHEMA,
     cli: {
       command: ['worktrees', 'file'],
@@ -301,122 +384,43 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeA
       positional: [{ field: 'worktreeId', required: true }],
     },
     async handler(input, context) {
-      const a = input as Record<string, unknown>
       return isolation.allocator.inspectFile(
         {
-          ...(a['worktreeId'] !== undefined ? { worktreeId: String(a['worktreeId']) } : {}),
-          ...(a['conversationId'] !== undefined ? { conversationId: Number(a['conversationId']) } : {}),
-          ...(a['path'] !== undefined ? { path: String(a['path']) } : {}),
-          ...(a['nodeId'] !== undefined ? { nodeId: String(a['nodeId']) } : {}),
-          filePath: String(a['filePath'] ?? ''),
-          ...(a['oldPath'] !== undefined ? { oldPath: String(a['oldPath']) } : {}),
-          ...(a['scope'] !== undefined ? { scope: a['scope'] as WorktreeDiffScope } : {}),
-          ...(a['commit'] !== undefined ? { commit: String(a['commit']) } : {}),
-          ...(a['contextLines'] !== undefined ? { contextLines: Number(a['contextLines']) } : {}),
+          ...(input.worktreeId !== undefined ? { worktreeId: input.worktreeId } : {}),
+          ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
+          ...(input.path !== undefined ? { path: input.path } : {}),
+          ...(input.nodeId !== undefined ? { nodeId: input.nodeId } : {}),
+          filePath: input.filePath,
+          ...(input.oldPath !== undefined ? { oldPath: input.oldPath } : {}),
+          ...(input.scope !== undefined ? { scope: input.scope } : {}),
+          ...(input.commit !== undefined ? { commit: input.commit } : {}),
+          ...(input.contextLines !== undefined ? { contextLines: input.contextLines } : {}),
         },
         context.signal,
       )
     },
   })
 
-  ctx.action({
+  ctx.action<Infer<typeof ACQUIRE_WORKTREE_INPUT_SCHEMA>, Infer<typeof ACQUIRE_WORKTREE_OUTPUT_SCHEMA>>({
     id: 'acquire_worktree',
     description: 'Allocate a managed Git worktree for a worker conversation and attach a durable plugin hold owned by the calling plugin',
     visibility: 'internal',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        conversationId: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Worker conversation ID to bind to the newly allocated worktree',
-        },
-        parentConversationId: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Parent or coordinator conversation ID used to resolve the spawn target',
-        },
-        profileId: {
-          type: 'string',
-          minLength: 1,
-          pattern: '\\S',
-          description: 'Optional worker profile ID for spawn target resolution',
-        },
-        requestNodeId: {
-          type: 'string',
-          minLength: 1,
-          maxLength: 128,
-          pattern: NODE_ID_PATTERN,
-          description: 'Optional explicit target node ID override',
-        },
-        requestCwd: {
-          type: 'string',
-          minLength: 1,
-          pattern: '\\S',
-          description: 'Optional explicit source directory override',
-        },
-        fork: {
-          type: 'boolean',
-          description: 'Whether the worker conversation was forked from the parent conversation',
-        },
-        hold: {
-          type: 'object',
-          properties: {
-            holdId: {
-              type: 'string',
-              minLength: 1,
-              pattern: '\\S',
-              description: 'Stable hold identifier within the owning plugin',
-            },
-            label: {
-              type: 'string',
-              minLength: 1,
-              pattern: '\\S',
-              description: 'Human-readable hold diagnostic label (redacted before persistence)',
-            },
-          },
-          required: ['holdId', 'label'],
-          additionalProperties: false,
-        },
-      },
-      required: ['conversationId', 'parentConversationId', 'hold'],
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: {
-        worktreeId: { type: 'string' },
-        path: { type: 'string' },
-        branch: { type: 'string' },
-        baseCommit: { type: 'string' },
-        nodeId: { type: 'string' },
-      },
-      required: ['worktreeId', 'path', 'branch', 'baseCommit', 'nodeId'],
-      additionalProperties: false,
-    },
+    inputSchema: ACQUIRE_WORKTREE_INPUT_SCHEMA,
+    outputSchema: ACQUIRE_WORKTREE_OUTPUT_SCHEMA,
     async handler(input, context) {
       const callerPluginId = requireCallerPluginId(context, 'acquire_worktree')
-      const a = input as {
-        conversationId: number
-        parentConversationId: number
-        profileId?: string
-        requestNodeId?: string
-        requestCwd?: string
-        fork?: boolean
-        hold: { holdId: string; label: string }
-      }
       return isolation.acquireWorktree(
         {
-          conversationId: a.conversationId,
-          parentConversationId: a.parentConversationId,
-          ...(a.profileId !== undefined ? { profileId: a.profileId } : {}),
-          ...(a.requestNodeId !== undefined ? { requestNodeId: a.requestNodeId } : {}),
-          ...(a.requestCwd !== undefined ? { requestCwd: a.requestCwd } : {}),
-          ...(a.fork !== undefined ? { fork: a.fork } : {}),
+          conversationId: input.conversationId,
+          parentConversationId: input.parentConversationId,
+          ...(input.profileId !== undefined ? { profileId: input.profileId } : {}),
+          ...(input.requestNodeId !== undefined ? { requestNodeId: input.requestNodeId } : {}),
+          ...(input.requestCwd !== undefined ? { requestCwd: input.requestCwd } : {}),
+          ...(input.fork !== undefined ? { fork: input.fork } : {}),
           hold: {
             pluginId: callerPluginId,
-            holdId: a.hold.holdId,
-            label: a.hold.label,
+            holdId: input.hold.holdId,
+            label: input.hold.label,
           },
         },
         context.signal,
@@ -424,44 +428,18 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeA
     },
   })
 
-  ctx.action({
+  ctx.action<Infer<typeof RELEASE_WORKTREE_HOLD_INPUT_SCHEMA>, Infer<typeof RELEASE_WORKTREE_HOLD_OUTPUT_SCHEMA>>({
     id: 'release_worktree_hold',
     description: 'Release a durable plugin hold owned by the calling plugin on a managed Git worktree',
     visibility: 'internal',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        worktreeId: {
-          type: 'string',
-          minLength: 1,
-          pattern: '\\S',
-          description: 'Managed worktree registration ID (node:path)',
-        },
-        holdId: {
-          type: 'string',
-          minLength: 1,
-          pattern: '\\S',
-          description: 'Stable hold identifier expected on the active hold',
-        },
-      },
-      required: ['worktreeId', 'holdId'],
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: {
-        released: { type: 'boolean' },
-      },
-      required: ['released'],
-      additionalProperties: false,
-    },
+    inputSchema: RELEASE_WORKTREE_HOLD_INPUT_SCHEMA,
+    outputSchema: RELEASE_WORKTREE_HOLD_OUTPUT_SCHEMA,
     async handler(input, context) {
       const callerPluginId = requireCallerPluginId(context, 'release_worktree_hold')
-      const a = input as { worktreeId: string; holdId: string }
       return isolation.releaseWorktreeHold({
-        worktreeId: a.worktreeId,
+        worktreeId: input.worktreeId,
         pluginId: callerPluginId,
-        holdId: a.holdId,
+        holdId: input.holdId,
       })
     },
   })

@@ -2,7 +2,16 @@
  * builtin:memory: autonomous per-Profile hierarchical long-term memory plugin
  * (L0 `MEMORY.md`, L1 `memory/<topic>.md`, `update_memory`, compaction + daily Dream).
  */
-import { HelmxError, PROFILE_DETAIL_SECTION_SLOT, type HelmxHostProfilesPort, type PluginActionContext, type PluginDefinition } from '@helmx/protocol'
+import {
+  HelmxError,
+  PROFILE_DETAIL_SECTION_SLOT,
+  SCHEMA_PRIMITIVES,
+  s,
+  type HelmxHostProfilesPort,
+  type Infer,
+  type PluginActionContext,
+  type PluginDefinition,
+} from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { getConversationOrUndefined, reportPluginError } from './shared-helpers.js'
 import {
@@ -13,7 +22,6 @@ import {
   MAX_MEMORY_CHARS,
   MAX_TOPIC_CHARS,
   MemoryStore,
-  type MemorySearchMatch,
   type MemoryTopicSummary,
 } from './memory/store.js'
 import {
@@ -101,30 +109,144 @@ const MEMORY_TRUNCATION_NOTE = `\n[ helmx note: MEMORY.md exceeds the ${MAX_MEMO
 const MEMORY_USAGE_NOTE =
   `Call \`update_memory\` only for explicit remember/forget or durable corrections (Dream handles normal turns/compactions). Keep MEMORY.md <=${MAX_MEMORY_CHARS} chars; store domain topics via \`target="<slug>"\` (<=8k), read via \`builtin:memory.get\`/\`search\`, skip transient/repo facts.`
 
-const PROFILE_SELECTOR_INPUT = {
-  type: 'object',
-  properties: { profileId: { type: 'string', minLength: 1 } },
-  additionalProperties: false,
-} as const
+const PROFILE_SELECTOR_INPUT = s.object({
+  profileId: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+})
 
-const TOPIC_SUMMARY_SCHEMA = {
-  type: 'object',
-  properties: {
-    topic: { type: 'string' },
-    description: { type: 'string' },
-    chars: { type: 'number' },
-    updatedAt: { type: 'number' },
-  },
-  required: ['topic', 'description', 'chars', 'updatedAt'],
-  additionalProperties: false,
-} as const
+const TOPIC_SUMMARY_SCHEMA = s.object({
+  topic: s.string(),
+  description: s.string(),
+  chars: s.number(),
+  updatedAt: s.number(),
+})
 
-const DREAM_CONFIG_OUTPUT = {
-  type: 'object',
-  properties: { enabled: { type: 'boolean' }, hour: { type: 'number' }, timezone: { type: 'string' }, nextRunAt: { type: 'number' } },
-  required: ['enabled', 'hour', 'timezone'],
-  additionalProperties: false,
-} as const
+const DREAM_CONFIG_OUTPUT = s.object({
+  enabled: s.boolean(),
+  hour: s.number(),
+  timezone: s.string(),
+  nextRunAt: s.optional(s.number()),
+})
+
+const MEMORY_GET_INPUT_SCHEMA = s.object({
+  profileId: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+  topic: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+})
+
+const MEMORY_GET_OUTPUT_SCHEMA = s.object({
+  profileId: s.string(),
+  enabled: s.boolean(),
+  content: s.string(),
+  initialized: s.boolean(),
+  topics: s.array(TOPIC_SUMMARY_SCHEMA),
+  topic: s.optional(s.string()),
+  description: s.optional(s.string()),
+})
+
+const MEMORY_SET_INPUT_SCHEMA = s.object({
+  profileId: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+  topic: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+  description: s.optional(s.string()),
+  text: s.string(),
+  mode: s.optional(s.enum(['replace', 'append'] as const)),
+})
+
+const MEMORY_SET_OUTPUT_SCHEMA = s.object({
+  profileId: s.string(),
+  updated: s.boolean(),
+  length: s.number(),
+  topic: s.optional(s.string()),
+  description: s.optional(s.string()),
+})
+
+const MEMORY_DELETE_INPUT_SCHEMA = s.object({
+  profileId: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+  topic: SCHEMA_PRIMITIVES.nonEmptyString,
+})
+
+const MEMORY_DELETE_OUTPUT_SCHEMA = s.object({
+  profileId: s.string(),
+  deleted: s.boolean(),
+  topic: s.string(),
+})
+
+const MEMORY_SEARCH_INPUT_SCHEMA = s.object({
+  profileId: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+  query: SCHEMA_PRIMITIVES.nonEmptyString,
+})
+
+const MEMORY_SEARCH_OUTPUT_SCHEMA = s.object({
+  profileId: s.string(),
+  query: s.string(),
+  results: s.array(
+    s.object({
+      target: s.string(),
+      description: s.optional(s.string()),
+      matches: s.array(s.object({ line: s.number(), preview: s.string() })),
+    }),
+  ),
+})
+
+const MEMORY_CONFIGURE_INPUT_SCHEMA = s.object({
+  profileId: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+  enabled: s.boolean(),
+  text: s.optional(s.string()),
+})
+
+const MEMORY_CONFIGURE_OUTPUT_SCHEMA = s.object({
+  profileId: s.string(),
+  enabled: s.boolean(),
+})
+
+const UPDATE_MEMORY_INPUT_SCHEMA = s.object({
+  target: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+  mode: s.enum(['append', 'replace', 'delete'] as const),
+  description: s.optional(s.string()),
+  text: s.optional(s.string()),
+})
+
+const DREAM_RUN_OUTPUT_SCHEMA = s.object({
+  profileId: s.string(),
+  ran: s.boolean(),
+  reason: s.optional(s.string()),
+  applied: s.optional(s.boolean()),
+  conflict: s.optional(s.boolean()),
+  candidateCount: s.number(),
+  beforeChars: s.optional(s.number()),
+  afterChars: s.optional(s.number()),
+  sentCount: s.optional(s.number()),
+  consumed: s.optional(s.number()),
+  topicsUpserted: s.optional(s.number()),
+  topicsDeleted: s.optional(s.number()),
+  topicCount: s.optional(s.number()),
+  trigger: s.optional(s.string()),
+})
+
+const DREAM_STATUS_OUTPUT_SCHEMA = s.object({
+  profileId: s.optional(s.string()),
+  config: s.object({
+    enabled: s.boolean(),
+    hour: s.number(),
+    timezone: s.string(),
+  }),
+  nextRunAt: s.optional(s.number()),
+  running: s.array(s.string()),
+  profiles: s.array(
+    s.object({
+      profileId: s.string(),
+      enabled: s.boolean(),
+      candidateCount: s.number(),
+      memoryChars: s.nullable(s.number()),
+      topicCount: s.number(),
+      lastRun: s.optional(s.anyObject()),
+    }),
+  ),
+})
+
+const DREAM_CONFIGURE_INPUT_SCHEMA = s.object({
+  enabled: s.optional(s.boolean()),
+  hour: s.optional(s.integer({ minimum: 0, maximum: 23 })),
+  timezone: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+})
 
 export function isProfileMemoryEnabled(doc: Pick<MemoryPluginDoc, 'disabledProfiles'> | undefined, profileId: string): boolean {
   return !(doc?.disabledProfiles ?? []).includes(profileId)
@@ -238,33 +360,13 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         return profileId
       }
 
-      ctx.action<
-        { profileId?: string; topic?: string },
-        { profileId: string; enabled: boolean; content: string; initialized: boolean; topics: MemoryTopicSummary[]; topic?: string; description?: string }
-      >({
+      ctx.action<Infer<typeof MEMORY_GET_INPUT_SCHEMA>, Infer<typeof MEMORY_GET_OUTPUT_SCHEMA>>({
         id: 'get',
         description: 'Read MEMORY.md or topic',
         exposeToPrompt: false,
         idempotent: true,
-        inputSchema: {
-          type: 'object',
-          properties: { profileId: { type: 'string', minLength: 1 }, topic: { type: 'string', minLength: 1 } },
-          additionalProperties: false,
-        },
-        outputSchema: {
-          type: 'object',
-          properties: {
-            profileId: { type: 'string' },
-            enabled: { type: 'boolean' },
-            content: { type: 'string' },
-            initialized: { type: 'boolean' },
-            topics: { type: 'array', items: TOPIC_SUMMARY_SCHEMA },
-            topic: { type: 'string' },
-            description: { type: 'string' },
-          },
-          required: ['profileId', 'enabled', 'content', 'initialized', 'topics'],
-          additionalProperties: false,
-        },
+        inputSchema: MEMORY_GET_INPUT_SCHEMA,
+        outputSchema: MEMORY_GET_OUTPUT_SCHEMA,
         async handler(input, context) {
           const profileId = await resolveAndRequire(input.profileId, context)
           const topics = await store.listTopics(profileId)
@@ -291,37 +393,12 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         },
       })
 
-      ctx.action<
-        { profileId?: string; topic?: string; description?: string; text: string; mode?: 'append' | 'replace' },
-        { profileId: string; updated: boolean; length: number; topic?: string; description?: string }
-      >({
+      ctx.action<Infer<typeof MEMORY_SET_INPUT_SCHEMA>, Infer<typeof MEMORY_SET_OUTPUT_SCHEMA>>({
         id: 'set',
         description: 'Write MEMORY.md or topic',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          properties: {
-            profileId: { type: 'string', minLength: 1 },
-            topic: { type: 'string', minLength: 1 },
-            description: { type: 'string' },
-            text: { type: 'string' },
-            mode: { type: 'string', enum: ['replace', 'append'] },
-          },
-          required: ['text'],
-          additionalProperties: false,
-        },
-        outputSchema: {
-          type: 'object',
-          properties: {
-            profileId: { type: 'string' },
-            updated: { type: 'boolean' },
-            length: { type: 'number' },
-            topic: { type: 'string' },
-            description: { type: 'string' },
-          },
-          required: ['profileId', 'updated', 'length'],
-          additionalProperties: false,
-        },
+        inputSchema: MEMORY_SET_INPUT_SCHEMA,
+        outputSchema: MEMORY_SET_OUTPUT_SCHEMA,
         async handler(input, context) {
           const profileId = await resolveAndRequire(input.profileId, context)
           if (!isEnabled(profileId)) throw disabledError(profileId, 'writing memory')
@@ -348,22 +425,12 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         },
       })
 
-      ctx.action<{ profileId?: string; topic: string }, { profileId: string; deleted: boolean; topic: string }>({
+      ctx.action<Infer<typeof MEMORY_DELETE_INPUT_SCHEMA>, Infer<typeof MEMORY_DELETE_OUTPUT_SCHEMA>>({
         id: 'delete',
         description: 'Delete topic memory',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          properties: { profileId: { type: 'string', minLength: 1 }, topic: { type: 'string', minLength: 1 } },
-          required: ['topic'],
-          additionalProperties: false,
-        },
-        outputSchema: {
-          type: 'object',
-          properties: { profileId: { type: 'string' }, deleted: { type: 'boolean' }, topic: { type: 'string' } },
-          required: ['profileId', 'deleted', 'topic'],
-          additionalProperties: false,
-        },
+        inputSchema: MEMORY_DELETE_INPUT_SCHEMA,
+        outputSchema: MEMORY_DELETE_OUTPUT_SCHEMA,
         async handler(input, context) {
           const profileId = await resolveAndRequire(input.profileId, context)
           if (!isEnabled(profileId)) throw disabledError(profileId, 'deleting topic memory')
@@ -372,47 +439,13 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         },
       })
 
-      ctx.action<{ profileId?: string; query: string }, { profileId: string; query: string; results: MemorySearchMatch[] }>({
+      ctx.action<Infer<typeof MEMORY_SEARCH_INPUT_SCHEMA>, Infer<typeof MEMORY_SEARCH_OUTPUT_SCHEMA>>({
         id: 'search',
         description: 'Search memory files',
         exposeToPrompt: false,
         idempotent: true,
-        inputSchema: {
-          type: 'object',
-          properties: { profileId: { type: 'string', minLength: 1 }, query: { type: 'string', minLength: 1 } },
-          required: ['query'],
-          additionalProperties: false,
-        },
-        outputSchema: {
-          type: 'object',
-          properties: {
-            profileId: { type: 'string' },
-            query: { type: 'string' },
-            results: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  target: { type: 'string' },
-                  description: { type: 'string' },
-                  matches: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: { line: { type: 'number' }, preview: { type: 'string' } },
-                      required: ['line', 'preview'],
-                      additionalProperties: false,
-                    },
-                  },
-                },
-                required: ['target', 'matches'],
-                additionalProperties: false,
-              },
-            },
-          },
-          required: ['profileId', 'query', 'results'],
-          additionalProperties: false,
-        },
+        inputSchema: MEMORY_SEARCH_INPUT_SCHEMA,
+        outputSchema: MEMORY_SEARCH_OUTPUT_SCHEMA,
         async handler(input, context) {
           const profileId = await resolveAndRequire(input.profileId, context)
           const results = await store.searchMemory(profileId, input.query)
@@ -420,22 +453,12 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         },
       })
 
-      ctx.action<{ profileId?: string; enabled: boolean; text?: string }, { profileId: string; enabled: boolean }>({
+      ctx.action<Infer<typeof MEMORY_CONFIGURE_INPUT_SCHEMA>, Infer<typeof MEMORY_CONFIGURE_OUTPUT_SCHEMA>>({
         id: 'configure',
         description: 'Toggle memory switch',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          properties: { profileId: { type: 'string', minLength: 1 }, enabled: { type: 'boolean' }, text: { type: 'string' } },
-          required: ['enabled'],
-          additionalProperties: false,
-        },
-        outputSchema: {
-          type: 'object',
-          properties: { profileId: { type: 'string' }, enabled: { type: 'boolean' } },
-          required: ['profileId', 'enabled'],
-          additionalProperties: false,
-        },
+        inputSchema: MEMORY_CONFIGURE_INPUT_SCHEMA,
+        outputSchema: MEMORY_CONFIGURE_OUTPUT_SCHEMA,
         async handler(input, context) {
           const profileId = await resolveAndRequire(input.profileId, context)
           if (input.text !== undefined) {
@@ -505,20 +528,10 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         return { action: 'transform', value: { ...turn, sections } }
       })
 
-      ctx.tool<{ target?: string; mode: 'append' | 'replace' | 'delete'; description?: string; text?: string }>({
+      ctx.tool<Infer<typeof UPDATE_MEMORY_INPUT_SCHEMA>>({
         name: 'update_memory',
         description: `Update the current top-level Profile's L0 MEMORY.md (cap ${MAX_MEMORY_CHARS} chars) or an L1 topic memory file (target="<kebab-slug>", cap ${MAX_TOPIC_CHARS} chars; mode="append"|"replace"|"delete").`,
-        inputSchema: {
-          type: 'object',
-          properties: {
-            target: { type: 'string', minLength: 1 },
-            mode: { type: 'string', enum: ['append', 'replace', 'delete'] },
-            description: { type: 'string' },
-            text: { type: 'string' },
-          },
-          required: ['mode'],
-          additionalProperties: false,
-        },
+        inputSchema: UPDATE_MEMORY_INPUT_SCHEMA,
         async execute(input, context) {
           const conversation = ctx.host.getConversation(context.conversationId)
           if (!isMemorySessionEligible(conversation)) {
@@ -641,33 +654,13 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         stop: () => dream.stop(),
       })
 
-      ctx.action<{ profileId?: string }, DreamRunSummary>({
+      ctx.action<Infer<typeof PROFILE_SELECTOR_INPUT>, DreamRunSummary>({
         id: 'dream',
         description: 'Run Dream now',
         exposeToPrompt: false,
         cli: { timeoutMs: 0 },
         inputSchema: PROFILE_SELECTOR_INPUT,
-        outputSchema: {
-          type: 'object',
-          properties: {
-            profileId: { type: 'string' },
-            ran: { type: 'boolean' },
-            reason: { type: 'string' },
-            applied: { type: 'boolean' },
-            conflict: { type: 'boolean' },
-            candidateCount: { type: 'number' },
-            beforeChars: { type: 'number' },
-            afterChars: { type: 'number' },
-            sentCount: { type: 'number' },
-            consumed: { type: 'number' },
-            topicsUpserted: { type: 'number' },
-            topicsDeleted: { type: 'number' },
-            topicCount: { type: 'number' },
-            trigger: { type: 'string' },
-          },
-          required: ['profileId', 'ran', 'candidateCount'],
-          additionalProperties: false,
-        },
+        outputSchema: DREAM_RUN_OUTPUT_SCHEMA,
         async handler(input, context) {
           const profileId = await resolveAndRequire(input.profileId, context)
           if (!isEnabled(profileId)) throw disabledError(profileId, 'dreaming (which writes MEMORY.md)')
@@ -675,44 +668,13 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         },
       })
 
-      ctx.action<{ profileId?: string }, DreamStatusView & { profileId?: string }>({
+      ctx.action<Infer<typeof PROFILE_SELECTOR_INPUT>, DreamStatusView & { profileId?: string }>({
         id: 'dream_status',
         description: 'Dream schedule & status',
         exposeToPrompt: false,
         idempotent: true,
         inputSchema: PROFILE_SELECTOR_INPUT,
-        outputSchema: {
-          type: 'object',
-          properties: {
-            profileId: { type: 'string' },
-            config: {
-              type: 'object',
-              properties: { enabled: { type: 'boolean' }, hour: { type: 'number' }, timezone: { type: 'string' } },
-              required: ['enabled', 'hour', 'timezone'],
-              additionalProperties: false,
-            },
-            nextRunAt: { type: 'number' },
-            running: { type: 'array', items: { type: 'string' } },
-            profiles: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  profileId: { type: 'string' },
-                  enabled: { type: 'boolean' },
-                  candidateCount: { type: 'number' },
-                  memoryChars: { type: ['number', 'null'] },
-                  topicCount: { type: 'number' },
-                  lastRun: { type: 'object' },
-                },
-                required: ['profileId', 'enabled', 'candidateCount', 'memoryChars', 'topicCount'],
-                additionalProperties: false,
-              },
-            },
-          },
-          required: ['config', 'running', 'profiles'],
-          additionalProperties: false,
-        },
+        outputSchema: DREAM_STATUS_OUTPUT_SCHEMA,
         async handler(input, context) {
           const focus =
             input.profileId !== undefined
@@ -726,15 +688,11 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         },
       })
 
-      ctx.action<{ enabled?: boolean; hour?: number; timezone?: string }, { enabled: boolean; hour: number; timezone: string; nextRunAt?: number }>({
+      ctx.action<Infer<typeof DREAM_CONFIGURE_INPUT_SCHEMA>, Infer<typeof DREAM_CONFIG_OUTPUT>>({
         id: 'dream_configure',
         description: 'Set Dream schedule',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          properties: { enabled: { type: 'boolean' }, hour: { type: 'integer', minimum: 0, maximum: 23 }, timezone: { type: 'string', minLength: 1 } },
-          additionalProperties: false,
-        },
+        inputSchema: DREAM_CONFIGURE_INPUT_SCHEMA,
         outputSchema: DREAM_CONFIG_OUTPUT,
         handler: (input) => dream.configure(input),
       })

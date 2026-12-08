@@ -29,11 +29,13 @@ import {
   MODEL_ID_PATTERN,
   RESERVED_ENV_KEYS,
   isAllowedNamedKey,
+  type PresetSaveInput,
   type TerminalKeybinding,
   type TerminalKeybindingStep,
   type TerminalLaunchConfig,
   type TerminalLaunchDoc,
   type TerminalPreferencesDoc,
+  type TerminalPreferencesSaveInput,
   type TerminalPreset,
   type TerminalPresetModelOption,
   type TerminalPresetsDoc,
@@ -72,6 +74,7 @@ export const BUILTIN_TERMINAL_PRESETS: readonly TerminalPreset[] = Object.freeze
     probeBinary: 'agy',
     statusStrategy: 'agent-heuristic' as const,
     blockedPatterns: ['Do you want to proceed?', '(y/n)', '[y/N]', '[Y/n]'],
+    workingPatterns: ['esc to interrupt'],
     modelFlag: '--model',
     models: [
       { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
@@ -92,6 +95,7 @@ export const BUILTIN_TERMINAL_PRESETS: readonly TerminalPreset[] = Object.freeze
     probeBinary: 'claude',
     statusStrategy: 'agent-hook' as const,
     blockedPatterns: ['Do you want to proceed?', 'Yes, allow', 'Allow once', '(y/n)'],
+    workingPatterns: ['esc to interrupt'],
     modelFlag: '--model',
     defaultModel: 'claude-sonnet-4-6',
     models: [
@@ -113,6 +117,7 @@ export const BUILTIN_TERMINAL_PRESETS: readonly TerminalPreset[] = Object.freeze
     probeBinary: 'codex',
     statusStrategy: 'agent-heuristic' as const,
     blockedPatterns: ['Allow command?', '(y/n)', '[y/N]'],
+    workingPatterns: ['esc to interrupt'],
     modelFlag: '--model',
     defaultModel: 'gpt-5.4',
     models: [
@@ -141,6 +146,9 @@ function clonePreset(preset: TerminalPreset): TerminalPreset {
     ...(preset.statusStrategy !== undefined ? { statusStrategy: preset.statusStrategy } : {}),
     ...(preset.blockedPatterns !== undefined
       ? { blockedPatterns: [...preset.blockedPatterns] }
+      : {}),
+    ...(preset.workingPatterns !== undefined
+      ? { workingPatterns: [...preset.workingPatterns] }
       : {}),
     ...(preset.modelFlag !== undefined ? { modelFlag: preset.modelFlag } : {}),
     ...(preset.defaultModel !== undefined ? { defaultModel: preset.defaultModel } : {}),
@@ -384,20 +392,7 @@ export function injectModelFlagArgs(
   return result
 }
 
-export interface PresetSaveInput {
-  id: string
-  name: string
-  icon?: string
-  command?: string
-  args?: string[]
-  env?: Record<string, string>
-  probeBinary?: string
-  statusStrategy?: TerminalStatusStrategy
-  blockedPatterns?: string[]
-  modelFlag?: string
-  defaultModel?: string
-  models?: TerminalPresetModelOption[]
-}
+export type { PresetSaveInput } from './contracts.js'
 
 export function validatePresetSaveInput(input: PresetSaveInput): TerminalPreset {
   if (typeof input.id !== 'string' || !PRESET_ID_PATTERN.test(input.id.trim())) {
@@ -469,6 +464,33 @@ export function validatePresetSaveInput(input: PresetSaveInput): TerminalPreset 
     }
   }
 
+  let workingPatterns: string[] | undefined
+  if (input.workingPatterns !== undefined) {
+    if (!Array.isArray(input.workingPatterns) || input.workingPatterns.length > 32) {
+      throw new HelmxError(
+        'validation_error',
+        'workingPatterns must be an array of at most 32 strings',
+        400,
+      )
+    }
+    workingPatterns = []
+    for (const pat of input.workingPatterns) {
+      if (
+        typeof pat !== 'string' ||
+        pat.trim().length < 3 ||
+        pat.length > 120 ||
+        hasControlChar(pat)
+      ) {
+        throw new HelmxError(
+          'validation_error',
+          'Each workingPattern must be a printable string (3..120 chars)',
+          400,
+        )
+      }
+      workingPatterns.push(pat)
+    }
+  }
+
   let modelFlag: string | undefined
   if (input.modelFlag !== undefined && input.modelFlag.trim().length > 0) {
     const flag = input.modelFlag.trim()
@@ -520,6 +542,7 @@ export function validatePresetSaveInput(input: PresetSaveInput): TerminalPreset 
     ...(probeBinary !== undefined ? { probeBinary } : {}),
     ...(statusStrategy !== undefined ? { statusStrategy } : {}),
     ...(blockedPatterns !== undefined ? { blockedPatterns } : {}),
+    ...(workingPatterns !== undefined ? { workingPatterns } : {}),
     ...(modelFlag !== undefined ? { modelFlag } : {}),
     ...(defaultModel !== undefined ? { defaultModel } : {}),
     ...(models !== undefined ? { models } : {}),
@@ -691,10 +714,7 @@ export function pruneSessionLaunch(
 // Server-synced preferences validation & sanitization
 // ---------------------------------------------------------------------------
 
-export interface TerminalPreferencesSaveInput {
-  keybindings?: TerminalKeybinding[]
-  mobileToolbarIds?: string[]
-}
+export type { TerminalPreferencesSaveInput } from './contracts.js'
 
 function cloneKeybinding(kb: TerminalKeybinding): TerminalKeybinding {
   return {

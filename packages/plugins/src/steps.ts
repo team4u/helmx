@@ -2,7 +2,7 @@
  * builtin:steps: live task step checklist driven by `update_steps`, rendered as a
  * collapsible dock tray above the composer and compact timeline trace rows.
  */
-import { COMPOSER_DOCK_SLOT, type PluginDefinition } from '@helmx/protocol'
+import { COMPOSER_DOCK_SLOT, s, type Infer, type PluginDefinition } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import {
   asConversationEntryEvent,
@@ -166,23 +166,22 @@ export function createStepsPlugin(options: StepsPluginOptions = {}): PluginDefin
         }
       })
 
-      const conversationIdProp = {
-        type: 'integer',
-        minimum: 1,
-        description: 'Target conversation ID (defaults to current conversation context)',
-      } as const
+      const conversationSelectorInputSchema = s.object({
+        conversationId: s.optional(
+          s.integer({
+            minimum: 1,
+            description: 'Target conversation ID (defaults to current conversation context)',
+          }),
+        ),
+      })
 
-      ctx.action<{ conversationId?: number }, StepsSessionView>({
+      ctx.action<Infer<typeof conversationSelectorInputSchema>, StepsSessionView>({
         id: 'get',
         description: 'Read current live checklist steps for a conversation (--conversation-id or --current)',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
-        inputSchema: {
-          type: 'object',
-          properties: { conversationId: conversationIdProp },
-          additionalProperties: false,
-        },
+        inputSchema: conversationSelectorInputSchema,
         outputSchema: STEPS_SESSION_VIEW_SCHEMA,
         handler(input, context) {
           const targetId = resolveTargetConversationId(input.conversationId, context)
@@ -190,16 +189,12 @@ export function createStepsPlugin(options: StepsPluginOptions = {}): PluginDefin
         },
       })
 
-      ctx.action<{ conversationId?: number }, StepsSessionView>({
+      ctx.action<Infer<typeof conversationSelectorInputSchema>, StepsSessionView>({
         id: 'clear',
         description: 'Clear live checklist steps for a top-level human conversation (--conversation-id or --current)',
         visibility: 'public',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          properties: { conversationId: conversationIdProp },
-          additionalProperties: false,
-        },
+        inputSchema: conversationSelectorInputSchema,
         outputSchema: STEPS_SESSION_VIEW_SCHEMA,
         handler(input, context) {
           const targetId = resolveTargetConversationId(input.conversationId, context)
@@ -207,16 +202,12 @@ export function createStepsPlugin(options: StepsPluginOptions = {}): PluginDefin
         },
       })
 
-      ctx.action<{ conversationId?: number }, StepsSessionView>({
+      ctx.action<Infer<typeof conversationSelectorInputSchema>, StepsSessionView>({
         id: 'dismiss',
         description: 'Dismiss the live checklist tray for the current checklist revision',
         visibility: 'ui',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          properties: { conversationId: conversationIdProp },
-          additionalProperties: false,
-        },
+        inputSchema: conversationSelectorInputSchema,
         outputSchema: STEPS_SESSION_VIEW_SCHEMA,
         handler(input, context) {
           const targetId = resolveTargetConversationId(input.conversationId, context)

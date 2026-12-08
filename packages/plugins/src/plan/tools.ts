@@ -4,9 +4,11 @@
 import { randomUUID } from 'node:crypto'
 import {
   HelmxError,
+  s,
   type AskCreateSpec,
   type AskResult,
   type HelmxPluginContext,
+  type Infer,
   type PluginToolResultEnvelope,
 } from '@helmx/protocol'
 import {
@@ -685,32 +687,35 @@ async function settlePlanProposal(params: {
   }
 }
 
+const PLAN_SAVE_INPUT_SCHEMA = s.object({
+  title: s.string({
+    minLength: 1,
+    maxLength: PLAN_TITLE_MAX_CHARS,
+    description: `Concise plan title (1-${PLAN_TITLE_MAX_CHARS} characters)`,
+  }),
+  markdown: s.string({
+    minLength: 1,
+    description: `Full self-contained implementation plan in Markdown (1-${PLAN_MARKDOWN_MAX_BYTES} UTF-8 bytes)`,
+  }),
+})
+
+const PLAN_PROPOSE_INPUT_SCHEMA = s.object({
+  summary: s.string({
+    minLength: 1,
+    maxLength: PLAN_SUMMARY_MAX_CHARS,
+    description: `Concise plain-text summary of the proposed plan (1-${PLAN_SUMMARY_MAX_CHARS} chars, no triple-backtick code fences)`,
+  }),
+})
+
 function registerPlanSaveTool(ctx: HelmxPluginContext, state: PlanStateManager): void {
-  ctx.tool<{ title: string; markdown: string }>({
+  ctx.tool<Infer<typeof PLAN_SAVE_INPUT_SCHEMA>>({
     name: PLAN_TOOL_SAVE,
     description:
       'Save or update the current plan draft (plan mode only, top-level human conversations only).',
     promptGuidelines: [
       'Use plan_save only while in plan mode to record or refine a self-contained, review-friendly Markdown implementation plan before calling plan_propose; do not duplicate the plan body in chat.',
     ],
-    inputSchema: {
-      type: 'object',
-      properties: {
-        title: {
-          type: 'string',
-          minLength: 1,
-          maxLength: PLAN_TITLE_MAX_CHARS,
-          description: `Concise plan title (1-${PLAN_TITLE_MAX_CHARS} characters)`,
-        },
-        markdown: {
-          type: 'string',
-          minLength: 1,
-          description: `Full self-contained implementation plan in Markdown (1-${PLAN_MARKDOWN_MAX_BYTES} UTF-8 bytes)`,
-        },
-      },
-      required: ['title', 'markdown'],
-      additionalProperties: false,
-    },
+    inputSchema: PLAN_SAVE_INPUT_SCHEMA,
     presentationMetaSchema: PLAN_TOOL_META_SCHEMA,
     async execute(input, context): Promise<PluginToolResultEnvelope> {
       const validated = validateAndRedactPlanDraft(
@@ -793,26 +798,14 @@ function registerPlanProposeTool(
   state: PlanStateManager,
   getExecutionModel: () => string | undefined,
 ): void {
-  ctx.tool<{ summary: string }>({
+  ctx.tool<Infer<typeof PLAN_PROPOSE_INPUT_SCHEMA>>({
     name: PLAN_TOOL_PROPOSE,
     description:
       'Submit the current saved plan draft for human approval via AskDoc (plan mode only).',
     promptGuidelines: [
       'Call plan_propose only after saving a self-contained draft with plan_save; pass a concise plain-text summary (1-300 chars, no code fences) and avoid repeating the full plan in your chat reply.',
     ],
-    inputSchema: {
-      type: 'object',
-      properties: {
-        summary: {
-          type: 'string',
-          minLength: 1,
-          maxLength: PLAN_SUMMARY_MAX_CHARS,
-          description: `Concise plain-text summary of the proposed plan (1-${PLAN_SUMMARY_MAX_CHARS} chars, no triple-backtick code fences)`,
-        },
-      },
-      required: ['summary'],
-      additionalProperties: false,
-    },
+    inputSchema: PLAN_PROPOSE_INPUT_SCHEMA,
     presentationMetaSchema: PLAN_TOOL_META_SCHEMA,
     async execute(input, context): Promise<PluginToolResultEnvelope> {
       const checkedSummary = validateProposeSummary(ctx, input?.summary)

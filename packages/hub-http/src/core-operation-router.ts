@@ -8,6 +8,7 @@
  */
 import {
   HelmxError,
+  isValidForwardId,
   isValidNodeId,
   type CoreOperationHttpMethod,
   type CoreOperationHttpSpec,
@@ -53,7 +54,6 @@ const CONVERSATION_NONE_BODY_WITH_OPTIONAL_SEQ = new Set([
 ])
 
 const CORE_HTTP_CUSTOM_RESPONSE_TAG = Symbol('CoreOperationHttpCustomResponse')
-const FORWARD_ID_REGEX = /^fwd-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export interface CoreOperationHttpHandlerContext {
   readonly route: RouteContext
@@ -221,7 +221,7 @@ function validatePathParam(
       }
       return decoded
     case 'forwardId':
-      if (!FORWARD_ID_REGEX.test(decoded)) {
+      if (!isValidForwardId(decoded)) {
         throw new ValidationError('forwardId must be in fwd-<uuid> format')
       }
       return decoded

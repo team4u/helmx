@@ -9,11 +9,12 @@ import path from 'node:path'
 import { booleanPositionalHint, flagValue } from '../args.js'
 import { CliError } from '../errors.js'
 import { printValue } from '../output.js'
+import { coerceOptionalConversationId, resolveOptionalConversationId } from './conversations-crud.js'
+import { convFlags } from './conversations-shared.js'
 import { commandsFromOperations } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
   assertNoExtraPositionals,
-  parsePositiveInt,
   pathDetails,
   pathDiagLines,
   printPlainText,
@@ -24,8 +25,6 @@ import {
   validateOutputPathFlag,
   writeDownloadedOutput,
 } from './shared.js'
-
-const convFlags = [{ name: 'current', type: 'boolean', help: 'use HELMX_CONVERSATION_ID from environment' }] as const
 
 type ArtifactsListOperation = Extract<
   (typeof CONVERSATION_CORE_OPERATIONS)[number],
@@ -117,27 +116,16 @@ const ARTIFACTS_GET_COMMAND: CommandSpec = {
 export function artifactsCommands(): CommandSpec[] {
   return commandsFromOperations(ARTIFACTS_LIST_OPERATIONS, {
     extraFlags: {
-      'conversations.artifacts_list': [...convFlags],
+      'conversations.artifacts_list': convFlags,
     },
     coercePositionals: {
-      'conversations.artifacts_list': {
-        conversationId: (raw, _pos, ctx) => {
-          if (ctx.flags.get('current') === true) {
-            throw new CliError('conversation ID and --current are mutually exclusive', 'conflicting_flags')
-          }
-          return parsePositiveInt(raw, 'conversation ID')
-        },
-      },
+      'conversations.artifacts_list': { conversationId: coerceOptionalConversationId },
     },
     validateInput: {
-      'conversations.artifacts_list': (input, ctx) => {
-        const explicit = input.conversationId as number | undefined
-        if (explicit !== undefined && ctx.flags.get('current') === true) {
-          throw new CliError('conversation ID and --current are mutually exclusive', 'conflicting_flags')
-        }
-        const conversationId = explicit ?? resolveConversationTarget(ctx.flags, undefined, ctx.env)
-        return { ...input, conversationId }
-      },
+      'conversations.artifacts_list': (input, ctx) => ({
+        ...input,
+        conversationId: resolveOptionalConversationId(input, ctx),
+      }),
     },
     extraCommands: [ARTIFACTS_PUT_COMMAND, ARTIFACTS_GET_COMMAND],
   })

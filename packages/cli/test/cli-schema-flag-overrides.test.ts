@@ -16,11 +16,13 @@ import {
   PLUGIN_CORE_OPERATIONS,
   type CoreOperationSpec,
 } from '@helmx/protocol'
-import type { FlagSpec, FlagType } from '../src/args.js'
+import { parseFlags, type FlagSpec, type FlagType } from '../src/args.js'
 import { coreCommands } from '../src/commands/index.js'
-import { schemaFlagsForOperation } from '../src/commands/from-operations.js'
+import { commandsFromOperations, schemaFlagsForOperation } from '../src/commands/from-operations.js'
 import { schemaFlag, schemaFlagsWithHelp } from '../src/commands/schema-flag-overrides.js'
 import { CliError } from '../src/errors.js'
+import type { Io } from '../src/options.js'
+import { formatTableHuman } from '../src/output.js'
 import { makeCliEnv, runCliCaptured, useTempDir } from './helpers/cli-harness.js'
 
 const NODE_UPGRADE_SPEC = NODE_CORE_OPERATIONS.find((op) => op.key === 'nodes.upgrade')!
@@ -229,4 +231,149 @@ test('composite command --help renders protocol-typed flags with CLI-local help 
   assert.equal(config.code, 0, config.err)
   assert.match(config.out, /--input <json>\s+full values JSON object/)
   assert.doesNotMatch(config.out, /--input <json> \(required\)/)
+})
+
+test('formatTableHuman: supports static columns, dynamic columns, unwrap, empty arrays, and non-array fallback', () => {
+  const capture = () => {
+    let out = ''
+    const io: Io = {
+      env: {},
+      out: (s) => {
+        out += s
+      },
+      err: () => {},
+      fetchImpl: fetch,
+      stdin: { isTTY: false, readAll: async () => '' },
+    }
+    return { ctx: { io, json: false }, read: () => out }
+  }
+
+  // Static columns
+  const staticRun = capture()
+  const renderStatic = formatTableHuman<{ id: string; count: number }>([
+    { label: 'id', value: (r) => r.id },
+    { label: 'count', value: (r) => String(r.count) },
+  ])
+  renderStatic(staticRun.ctx, [{ id: 'a', count: 3 }])
+  assert.equal(staticRun.read(), 'id  count\n--  -----\na   3    \n')
+
+  // Dynamic columns callback (inspects rows to toggle optional columns)
+  const dynamicRun = capture()
+  const renderDynamic = formatTableHuman<{ id: string; note?: string }>((rows) => [
+    { label: 'id', value: (r) => r.id },
+    ...(rows.some((r) => r.note !== undefined) ? [{ label: 'note', value: (r: { id: string; note?: string }) => r.note ?? '' }] : []),
+  ])
+  renderDynamic(dynamicRun.ctx, [{ id: 'only-id' }])
+  assert.doesNotMatch(dynamicRun.read(), /note/)
+
+  // Custom unwrap + empty array
+  const unwrapRun = capture()
+  const renderWrapped = formatTableHuman<{ name: string }>(
+    [{ label: 'name', value: (r) => r.name }],
+    (res) => (res !== null && typeof res === 'object' && Array.isArray((res as { items?: unknown }).items)
+      ? ((res as { items: { name: string }[] }).items)
+      : undefined),
+  )
+  renderWrapped(unwrapRun.ctx, { items: [{ name: 'alpha' }] })
+  assert.equal(unwrapRun.read(), 'name \n-----\nalpha\n')
+
+  const emptyRun = capture()
+  renderWrapped(emptyRun.ctx, { items: [] })
+  assert.equal(emptyRun.read(), '(empty)\n')
+
+  // Non-array fallback renders key-value output via printValue
+  const fallbackRun = capture()
+  renderStatic(fallbackRun.ctx, { ok: true })
+  assert.equal(fallbackRun.read(), 'ok  true\n')
+})
+
+test('commandsFromOperations: pre-validates inputSchema before Hub call, preserves validateInput codes, and honors skipSchemaValidation', async () => {
+  const ops = [
+    {
+      key: 'demo.check',
+      domain: 'demo',
+      id: 'check',
+      description: 'Check schema pre-validation',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          count: { type: 'integer', minimum: 1, maximum: 10 },
+          mode: { type: 'string', enum: ['fast', 'full'] },
+        },
+        required: ['count'],
+        additionalProperties: false,
+      },
+      outputSchema: { type: 'object' },
+      http: { method: 'POST', path: '/api/demo/check', bodyMode: 'required' },
+      cli: { command: ['demo', 'check'] },
+      action: false,
+    },
+  ] as const satisfies readonly CoreOperationSpec[]
+
+  const runCmd = async (
+    cmd: ReturnType<typeof commandsFromOperations>[number],
+    argv: string[],
+    onHubCall: () => void,
+  ) => {
+    const parsed = parseFlags(cmd.flags ?? [], argv)
+    const io: Io = {
+      env: {},
+      out: () => {},
+      err: () => {},
+      fetchImpl: fetch,
+      stdin: { isTTY: false, readAll: async () => '' },
+    }
+    await cmd.run({
+      io,
+      env: {},
+      json: true,
+      args: argv,
+      flags: parsed.flags,
+      positionals: parsed.positionals,
+      dataDir: '/nonexistent',
+      cwd: '/nonexistent',
+      hub: async () => {
+        onHubCall()
+        throw new CliError('hub_called', 'hub_called')
+      },
+    })
+  }
+
+  // Default behavior: invalid schema input fails locally with invalid_flag_value before Hub is contacted.
+  const [strictCmd] = commandsFromOperations(ops)
+  let hubCalls = 0
+  await assert.rejects(
+    () => runCmd(strictCmd!, ['--count', '99', '--mode', 'fast'], () => { hubCalls++ }),
+    (err: unknown) => err instanceof CliError && err.code === 'invalid_flag_value',
+  )
+  await assert.rejects(
+    () => runCmd(strictCmd!, ['--count', '5', '--mode', 'bogus'], () => { hubCalls++ }),
+    (err: unknown) => err instanceof CliError && err.code === 'invalid_flag_value',
+  )
+  assert.equal(hubCalls, 0, 'schema pre-validation must reject before invoking ctx.hub()')
+
+  // Custom validateInput error code wins before schema pre-validation runs.
+  const [customErrCmd] = commandsFromOperations(ops, {
+    validateInput: {
+      'demo.check': (input) => {
+        if (input['mode'] === 'bogus') throw new CliError('custom rule', 'conflicting_flags')
+        return input
+      },
+    },
+  })
+  await assert.rejects(
+    () => runCmd(customErrCmd!, ['--count', '5', '--mode', 'bogus'], () => { hubCalls++ }),
+    (err: unknown) => err instanceof CliError && err.code === 'conflicting_flags',
+  )
+  assert.equal(hubCalls, 0)
+
+  // skipSchemaValidation bypasses pre-validation and reaches Hub.
+  const [skippedCmd] = commandsFromOperations(ops, {
+    skipSchemaValidation: new Set(['demo.check']),
+  })
+  await assert.rejects(
+    () => runCmd(skippedCmd!, ['--count', '99'], () => { hubCalls++ }),
+    (err: unknown) => err instanceof CliError && err.code === 'hub_called',
+  )
+  assert.equal(hubCalls, 1)
 })

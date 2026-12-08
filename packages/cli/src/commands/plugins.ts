@@ -16,7 +16,7 @@ import {
   type PluginSummary,
 } from '@helmx/protocol'
 import { CliError } from '../errors.js'
-import { printTableColumns, resolveDisplayString } from '../output.js'
+import { formatTableHuman, resolveDisplayString } from '../output.js'
 import { commandsFromOperations } from './from-operations.js'
 import { pluginsBuildCommand } from './plugins-build.js'
 import { pluginsClientCommand, pluginsDocCommand } from './plugins-doc.js'
@@ -37,6 +37,24 @@ import {
 const PLUGIN_DISABLE_SPEC = PLUGIN_CORE_OPERATIONS.find((op) => op.key === 'plugins.disable')!
 const PLUGIN_DOCTOR_SPEC = PLUGIN_CORE_OPERATIONS.find((op) => op.key === 'plugins.doctor')!
 
+const renderActionsTable = formatTableHuman<ActionManifest>([
+  { label: 'action', value: (a) => `${a.pluginId}.${a.id}` },
+  {
+    label: 'cli',
+    value: (a) => {
+      if (a.cli?.hidden === true || a.visibility === 'ui' || a.visibility === 'internal') return '(hidden)'
+      if (isCoreNamespace(a.pluginId)) {
+        return a.cli?.command !== undefined && a.cli.command.length > 0
+          ? `helmx ${a.cli.command.join(' ')}`
+          : '(hidden)'
+      }
+      const prefix = stripBuiltinNamespace(a.pluginId)
+      return `helmx ${(a.cli?.command ?? [prefix, a.id]).join(' ')}`
+    },
+  },
+  { label: 'description', value: (a) => a.cli?.description ?? a.description },
+])
+
 const ACTIONS_LIST_COMMAND: CommandSpec = {
   path: ['actions', 'list'],
   description: 'List registered plugin actions (GET /api/actions)',
@@ -44,41 +62,20 @@ const ACTIONS_LIST_COMMAND: CommandSpec = {
     assertNoExtraPositionals(ctx.positionals, 0)
     const hub = await ctx.hub()
     const list = await hub.get<ActionManifest[]>('/api/actions')
-    if (ctx.json || !Array.isArray(list)) {
+    if (ctx.json) {
       printResult(ctx, list)
       return
     }
-    printTableColumns(ctx.io, list, [
-      { label: 'action', value: (a) => `${a.pluginId}.${a.id}` },
-      {
-        label: 'cli',
-        value: (a) => {
-          if (a.cli?.hidden === true || a.visibility === 'ui' || a.visibility === 'internal') return '(hidden)'
-          if (isCoreNamespace(a.pluginId)) {
-            return a.cli?.command !== undefined && a.cli.command.length > 0
-              ? `helmx ${a.cli.command.join(' ')}`
-              : '(hidden)'
-          }
-          const prefix = stripBuiltinNamespace(a.pluginId)
-          return `helmx ${(a.cli?.command ?? [prefix, a.id]).join(' ')}`
-        },
-      },
-      { label: 'description', value: (a) => a.cli?.description ?? a.description },
-    ])
+    renderActionsTable(ctx, list)
   },
 }
 
 export function pluginsCommands(): CommandSpec[] {
   return commandsFromOperations(PLUGIN_CORE_OPERATIONS, {
     formatHuman: {
-      'plugins.list': (ctx, result) => {
-        if (!Array.isArray(result)) {
-          printResult(ctx, result)
-          return
-        }
-        const list = result as PluginSummary[]
-        const hasChannel = list.some((p) => p.humanChannel !== undefined)
-        printTableColumns(ctx.io, list, [
+      'plugins.list': formatTableHuman<PluginSummary>((rows) => {
+        const hasChannel = rows.some((p) => p.humanChannel !== undefined)
+        return [
           { label: 'id', value: (p) => p.id },
           { label: 'status', value: (p) => p.status ?? (p.enabled ? 'active' : 'disabled') },
           { label: 'name', value: (p) => resolveDisplayString(p.name) },
@@ -93,21 +90,14 @@ export function pluginsCommands(): CommandSpec[] {
             : []),
           { label: 'description', value: (p) => (p.description !== undefined ? resolveDisplayString(p.description) : '') },
           { label: 'error', value: (p) => (p.error ? `${p.error.code} (${p.error.stage}): ${p.error.message}` : '') },
-        ])
-      },
-      'plugins.config_catalog': (ctx, result) => {
-        if (!Array.isArray(result)) {
-          printResult(ctx, result)
-          return
-        }
-        const list = result as PluginConfigCatalogEntry[]
-        printTableColumns(ctx.io, list, [
-          { label: 'pluginId', value: (entry) => entry.pluginId },
-          { label: 'name', value: (entry) => resolveDisplayString(entry.pluginName) },
-          { label: 'enabled', value: (entry) => (entry.enabled ? 'enabled' : 'disabled') },
-          { label: 'fields', value: (entry) => entry.fields.map((f) => f.key).join(', ') },
-        ])
-      },
+        ]
+      }),
+      'plugins.config_catalog': formatTableHuman<PluginConfigCatalogEntry>([
+        { label: 'pluginId', value: (entry) => entry.pluginId },
+        { label: 'name', value: (entry) => resolveDisplayString(entry.pluginName) },
+        { label: 'enabled', value: (entry) => (entry.enabled ? 'enabled' : 'disabled') },
+        { label: 'fields', value: (entry) => entry.fields.map((f) => f.key).join(', ') },
+      ]),
       'plugins.reload': (ctx, result) => {
         const r = result as PluginReloadResult
         ctx.io.out(

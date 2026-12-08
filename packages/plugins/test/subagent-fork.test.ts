@@ -108,7 +108,7 @@ function findToolResultByCallId(
         const text = (m.content ?? [])
           .filter((b) => b.type === 'text' && typeof b.text === 'string')
           .map((b) => b.text!)
-          .join('')
+          .join('\n')
         return { text, isError: m.isError === true, ...(m.details !== undefined ? { details: m.details } : {}) }
       }
     }

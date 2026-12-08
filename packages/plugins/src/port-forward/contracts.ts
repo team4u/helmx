@@ -5,6 +5,8 @@
  * to satisfy `plugin-display-metadata.test.ts` execution-copy invariants.
  */
 
+import { s, type Infer } from '@helmx/protocol/browser'
+
 export const PORT_FORWARD_PLUGIN_ID = 'builtin:port-forward' as const
 export const PORT_FORWARD_SKILL_ID = 'port-forward' as const
 export const PORT_FORWARD_SCREEN_ID = 'main' as const
@@ -62,102 +64,50 @@ export interface PortForwardRuntimeDoc {
   byId: Record<string, PortForwardRuntimeEntry>
 }
 
-export interface PortForwardViewItem extends PortForwardRule, PortForwardRuntimeEntry {
-  nodeOnline?: boolean
-}
+export const MAPPING_VIEW_SCHEMA = s.object({
+  id: s.string({ description: 'Unique rule identifier' }),
+  name: s.string({ description: 'Human-readable rule label' }),
+  nodeId: s.string({ description: 'Target compute node ID (e.g. local or remote nodeId)' }),
+  listenHost: s.string({ description: 'Hub listen IP/host address' }),
+  listenPort: s.integer({ description: 'Hub TCP listen port (1-65535)' }),
+  targetHost: s.string({ description: 'Target host resolved from the destination node perspective' }),
+  targetPort: s.integer({ description: 'Target TCP port on the destination node (1-65535)' }),
+  enabled: s.boolean({ description: 'Persisted desired enabled state' }),
+  createdAt: s.number({ description: 'Creation timestamp in epoch milliseconds' }),
+  updatedAt: s.number({ description: 'Last update timestamp in epoch milliseconds' }),
+  listenerState: s.enum(['stopped', 'listening', 'error'] as const, {
+    description: 'Live Hub listener state',
+  }),
+  activeConnections: s.integer({ description: 'Number of currently open forwarded TCP connections' }),
+  totalConnections: s.integer({ description: 'Cumulative accepted TCP connections since listener start' }),
+  lastError: s.optional(s.string({ description: 'Most recent listen or tunnel error message if any' })),
+  startedAt: s.optional(s.number({ description: 'Listener start timestamp in epoch milliseconds' })),
+  nodeOnline: s.optional(s.boolean({ description: 'Current online status of the target node when known' })),
+})
+export type PortForwardViewItem = Infer<typeof MAPPING_VIEW_SCHEMA>
 
-export const MAPPING_VIEW_SCHEMA = {
-  type: 'object',
-  required: [
-    'id',
-    'name',
-    'nodeId',
-    'listenHost',
-    'listenPort',
-    'targetHost',
-    'targetPort',
-    'enabled',
-    'createdAt',
-    'updatedAt',
-    'listenerState',
-    'activeConnections',
-    'totalConnections',
-  ],
-  additionalProperties: false,
-  properties: {
-    id: { type: 'string', description: 'Unique rule identifier' },
-    name: { type: 'string', description: 'Human-readable rule label' },
-    nodeId: { type: 'string', description: 'Target compute node ID (e.g. local or remote nodeId)' },
-    listenHost: { type: 'string', description: 'Hub listen IP/host address' },
-    listenPort: { type: 'integer', description: 'Hub TCP listen port (1-65535)' },
-    targetHost: { type: 'string', description: 'Target host resolved from the destination node perspective' },
-    targetPort: { type: 'integer', description: 'Target TCP port on the destination node (1-65535)' },
-    enabled: { type: 'boolean', description: 'Persisted desired enabled state' },
-    createdAt: { type: 'number', description: 'Creation timestamp in epoch milliseconds' },
-    updatedAt: { type: 'number', description: 'Last update timestamp in epoch milliseconds' },
-    listenerState: {
-      type: 'string',
-      enum: ['stopped', 'listening', 'error'],
-      description: 'Live Hub listener state',
-    },
-    activeConnections: { type: 'integer', description: 'Number of currently open forwarded TCP connections' },
-    totalConnections: { type: 'integer', description: 'Cumulative accepted TCP connections since listener start' },
-    lastError: { type: 'string', description: 'Most recent listen or tunnel error message if any' },
-    startedAt: { type: 'number', description: 'Listener start timestamp in epoch milliseconds' },
-    nodeOnline: { type: 'boolean', description: 'Current online status of the target node when known' },
-  },
-} as const
+export const LIST_OUTPUT_SCHEMA = s.object({
+  items: s.array(MAPPING_VIEW_SCHEMA, {
+    description: 'Configured port-forward rules merged with live runtime status',
+  }),
+  allowPublicBind: s.boolean({
+    description: 'Whether non-loopback listen addresses are permitted by plugin config',
+  }),
+})
 
-export const LIST_OUTPUT_SCHEMA = {
-  type: 'object',
-  required: ['items', 'allowPublicBind'],
-  additionalProperties: false,
-  properties: {
-    items: {
-      type: 'array',
-      items: MAPPING_VIEW_SCHEMA,
-      description: 'Configured port-forward rules merged with live runtime status',
-    },
-    allowPublicBind: {
-      type: 'boolean',
-      description: 'Whether non-loopback listen addresses are permitted by plugin config',
-    },
-  },
-} as const
+export const MUTATION_OUTPUT_SCHEMA = s.object({
+  item: MAPPING_VIEW_SCHEMA,
+})
 
-export const MUTATION_OUTPUT_SCHEMA = {
-  type: 'object',
-  required: ['item'],
-  additionalProperties: false,
-  properties: {
-    item: MAPPING_VIEW_SCHEMA,
-  },
-} as const
+export const DELETE_OUTPUT_SCHEMA = s.object({
+  deleted: s.string({ description: 'Deleted rule ID' }),
+})
 
-export const DELETE_OUTPUT_SCHEMA = {
-  type: 'object',
-  required: ['deleted'],
-  additionalProperties: false,
-  properties: {
-    deleted: { type: 'string', description: 'Deleted rule ID' },
-  },
-} as const
+export const STOP_ALL_OUTPUT_SCHEMA = s.object({
+  stopped: s.integer({ description: 'Number of rules transitioned to disabled and stopped' }),
+})
 
-export const STOP_ALL_OUTPUT_SCHEMA = {
-  type: 'object',
-  required: ['stopped'],
-  additionalProperties: false,
-  properties: {
-    stopped: { type: 'integer', description: 'Number of rules transitioned to disabled and stopped' },
-  },
-} as const
-
-export const PAUSE_RUNTIME_OUTPUT_SCHEMA = {
-  type: 'object',
-  required: ['stoppedListeners', 'closedConnections'],
-  additionalProperties: false,
-  properties: {
-    stoppedListeners: { type: 'integer', description: 'Number of active Hub listeners closed' },
-    closedConnections: { type: 'integer', description: 'Number of active forwarded connections closed' },
-  },
-} as const
+export const PAUSE_RUNTIME_OUTPUT_SCHEMA = s.object({
+  stoppedListeners: s.integer({ description: 'Number of active Hub listeners closed' }),
+  closedConnections: s.integer({ description: 'Number of active forwarded connections closed' }),
+})

@@ -1,10 +1,18 @@
 /**
  * builtin:workflow 10 个统一动作注册（五端复用：HTTP / CLI / run_action / Workflow / Web UI）：
  * - 工作流库：list / get / save / delete
- * - 运行观测与控制：runs / inspect / abort / run / steer / resume_failed
+ * - 预设管理：preset_list / preset_save / preset_delete
+ * - 运行观测与控制：runs / inspect / abort / run / steer / switch_model / resume_failed
  */
-import { HelmxError, type HelmxPluginContext, type JsonSchema, type PluginActionCliPositionalSpec } from '@helmx/protocol'
-import type { WorkflowPresetSaveRequest, WorkflowRunStatus, WorkflowRunSummary, WorkflowSkillRef } from '../contracts.js'
+import {
+  HelmxError,
+  SCHEMA_PRIMITIVES,
+  s,
+  type HelmxPluginContext,
+  type Infer,
+  type PluginActionCliPositionalSpec,
+} from '@helmx/protocol'
+import type { WorkflowRunSummary } from '../contracts.js'
 import { WORKFLOW_SKILL_SOURCE_SCHEMA, type WorkflowService } from './runs/index.js'
 import { steerBackgroundSubagent } from './steer.js'
 import { switchWorkflowModel, type SwitchModelActionOutput } from './switch-model.js'
@@ -12,35 +20,304 @@ import { switchWorkflowModel, type SwitchModelActionOutput } from './switch-mode
 export const WORKFLOW_STEER_TOOL_NAME = 'workflow_steer' as const
 export const WORKFLOW_SWITCH_MODEL_TOOL_NAME = 'workflow_switch_model' as const
 
-const switchModelPresentationMetaSchema: JsonSchema = {
-  type: 'object',
-  properties: {
-    runId: { type: 'string' },
-    nodeId: { type: 'string' },
-    conversationId: { type: 'number' },
-    model: { type: 'string' },
-    effort: { type: 'string' },
-    appliedMode: { type: 'string', enum: ['live', 'restarted', 'idle'] },
-    attempt: { type: 'number' },
-  },
-  required: ['runId', 'nodeId', 'conversationId', 'model', 'appliedMode'],
-  additionalProperties: false,
-}
+const switchModelPresentationMetaSchema = s.object({
+  runId: s.string(),
+  nodeId: s.string(),
+  conversationId: s.number(),
+  model: s.string(),
+  effort: s.optional(s.string()),
+  appliedMode: s.enum(['live', 'restarted', 'idle'] as const),
+  attempt: s.optional(s.number()),
+})
 
-/** Shared by the run-scoped actions (`inspect` / `abort` / `steer`): one required `runId` positional. */
-const RUN_ID_INPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: { runId: { type: 'string', description: 'Run ID' } },
-  required: ['runId'],
-  additionalProperties: false,
-}
+/** Shared by the run-scoped actions (`inspect` / `abort`): one required `runId` positional. */
+const RUN_ID_INPUT_SCHEMA = s.object({
+  runId: s.string({ description: 'Run ID' }),
+})
 
-const RUN_OUTPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: { run: { type: 'object' } },
-  required: ['run'],
-  additionalProperties: false,
-}
+const RUN_OUTPUT_SCHEMA = s.object({
+  run: s.anyObject(),
+})
+
+const WORKFLOW_NAME_INPUT_SCHEMA = s.object({
+  name: s.string({ description: 'Saved workflow name' }),
+})
+
+const LIST_OUTPUT_SCHEMA = s.object({
+  workflows: s.array(s.anyObject()),
+})
+
+const GET_OUTPUT_SCHEMA = s.object({
+  workflow: s.anyObject(),
+})
+
+const SAVE_INPUT_SCHEMA = s.object({
+  script: s.optional(
+    s.string({
+      minLength: 1,
+      description: 'Full inline script source (mutually exclusive with scriptPath and skill)',
+    }),
+  ),
+  scriptPath: s.optional(
+    s.string({
+      minLength: 1,
+      description:
+        'Script file path to read on target node (relative paths resolve against conversation or explicit cwd; mutually exclusive with script and skill)',
+    }),
+  ),
+  skill: s.optional(WORKFLOW_SKILL_SOURCE_SCHEMA),
+  name: s.optional(
+    s.string({
+      description: 'Save name (optional; defaults to meta.name; rejected when it disagrees with meta.name)',
+    }),
+  ),
+  overwrite: s.optional(
+    s.boolean({ description: 'Overwrite a definition with the same name (refused by default)' }),
+  ),
+  nodeId: s.optional(
+    s.string({
+      minLength: 1,
+      description:
+        'Target compute node ID for standalone scriptPath or skill reads (defaults to local; forbidden in conversation context)',
+    }),
+  ),
+  cwd: s.optional(
+    s.string({
+      minLength: 1,
+      description:
+        'Absolute working directory for standalone scriptPath or workspace skill reads (forbidden in conversation context)',
+    }),
+  ),
+})
+
+const SAVE_OUTPUT_SCHEMA = s.object({
+  created: s.boolean(),
+  workflow: s.anyObject(),
+})
+
+const DELETE_OUTPUT_SCHEMA = s.object({
+  deleted: s.literal(true),
+  name: s.string(),
+  path: s.string(),
+})
+
+const RUNS_INPUT_SCHEMA = s.object({
+  conversationId: s.optional(s.integer({ minimum: 1, description: 'Filter by conversation' })),
+  savedName: s.optional(s.string({ minLength: 1, description: 'Filter by saved workflow name' })),
+  presetId: s.optional(s.string({ minLength: 1, description: 'Filter by workflow preset ID' })),
+  standalone: s.optional(
+    s.boolean({ description: 'Filter standalone runs (mutually exclusive with conversationId)' }),
+  ),
+  status: s.optional(
+    s.enum(['running', 'completed', 'failed', 'aborted'] as const, { description: 'Filter by run status' }),
+  ),
+  limit: s.optional(s.integer({ minimum: 1, maximum: 200, description: 'Maximum number of runs to return' })),
+})
+
+const RUNS_OUTPUT_SCHEMA = s.object({
+  runs: s.array(s.anyObject()),
+})
+
+const RUN_ACTION_INPUT_SCHEMA = s.object({
+  name: s.optional(
+    s.string({
+      description:
+        'Saved workflow name (mutually exclusive with script / scriptPath / skill / preset / rerunFromRunId / resumeFromRunId)',
+    }),
+  ),
+  script: s.optional(s.string({ description: 'Orchestration script source (inline)' })),
+  scriptPath: s.optional(
+    s.string({
+      description:
+        'Script file path on target node (relative paths resolve against conversation or standalone cwd; read via EnvFabric)',
+    }),
+  ),
+  skill: s.optional(WORKFLOW_SKILL_SOURCE_SCHEMA),
+  preset: s.optional(
+    s.string({
+      minLength: 1,
+      description:
+        'Saved workflow preset ID to launch with its stored workflow, target (nodeId/cwd/profileId), and default args',
+    }),
+  ),
+  rerunFromRunId: s.optional(
+    s.string({
+      minLength: 1,
+      description:
+        'Existing DSL workflow runId to launch a fresh re-run from (copies source, target, and unredacted args without reusing prior ledger)',
+    }),
+  ),
+  label: s.optional(
+    s.string({
+      minLength: 1,
+      description:
+        'Optional display label for this run (overrides meta.name / preset.name / skillId/path / scriptPath basename)',
+    }),
+  ),
+  args: s.optional(
+    s.unknown({
+      description:
+        'Arbitrary JSON args passed to the script (shallow-merged onto preset args when preset is specified)',
+    }),
+  ),
+  resumeFromRunId: s.optional(
+    s.string({
+      description:
+        'Existing runId to resume either a DSL workflow run from its last checkpoint or a failed/aborted background subagent run',
+    }),
+  ),
+  conversationId: s.optional(
+    s.integer({
+      minimum: 1,
+      description:
+        'Target conversation (omit for standalone run; CLI uses --current; mutually exclusive with nodeId/cwd/profileId)',
+    }),
+  ),
+  nodeId: s.optional(
+    s.string({
+      description: 'Target node ID for standalone runs (defaults to local; mutually exclusive with conversationId)',
+    }),
+  ),
+  cwd: s.optional(
+    s.string({ description: 'Working directory for standalone runs (mutually exclusive with conversationId)' }),
+  ),
+  profileId: s.optional(
+    s.string({ description: 'Profile ID for standalone runs (mutually exclusive with conversationId)' }),
+  ),
+  wait: s.optional(
+    s.boolean({ description: 'Wait for the terminal state and return the latest run (failed/aborted throw)' }),
+  ),
+})
+
+const PRESET_LIST_OUTPUT_SCHEMA = s.object({
+  presets: s.array(s.anyObject()),
+})
+
+const PRESET_SAVE_INPUT_SCHEMA = s.object({
+  id: s.optional(s.string({ minLength: 1, description: 'Optional stable preset ID (auto-generated when omitted)' })),
+  name: s.string({ minLength: 1, description: 'Human-readable preset display name' }),
+  description: s.optional(s.string({ description: 'Optional short description' })),
+  workflowName: s.optional(
+    s.string({
+      minLength: 1,
+      description: 'Saved workflow definition name (inferred when fromRunId is provided)',
+    }),
+  ),
+  nodeId: s.optional(s.string({ minLength: 1, description: 'Target node ID (defaults to local)' })),
+  cwd: s.optional(s.string({ minLength: 1, description: 'Absolute working directory on target node' })),
+  profileId: s.optional(s.string({ minLength: 1, description: 'Optional profile ID for agent nodes' })),
+  args: s.optional(s.anyObject({ description: 'Default JSON object arguments passed to the workflow' })),
+  confirmBeforeRun: s.optional(
+    s.boolean({ description: 'Require explicit confirmation dialog before launching in Web UI' }),
+  ),
+  overwrite: s.optional(s.boolean({ description: 'Allow updating an existing preset with the same ID' })),
+  fromRunId: s.optional(
+    s.string({
+      minLength: 1,
+      description: 'Clone workflowName, target, and unredacted args from an existing workflow run',
+    }),
+  ),
+})
+
+const PRESET_SAVE_OUTPUT_SCHEMA = s.object({
+  created: s.boolean(),
+  preset: s.anyObject(),
+})
+
+const PRESET_DELETE_INPUT_SCHEMA = s.object({
+  id: s.string({ minLength: 1, description: 'Preset ID to delete' }),
+})
+
+const PRESET_DELETE_OUTPUT_SCHEMA = s.object({
+  deleted: s.literal(true),
+  id: s.string(),
+})
+
+const STEER_INPUT_SCHEMA = s.object({
+  runId: s.string({ description: 'Running background subagent runId' }),
+  text: s.string({ description: 'Non-empty guidance text to inject' }),
+})
+
+const STEER_OUTPUT_SCHEMA = s.object({
+  steered: s.literal(true),
+  runId: s.string(),
+  targetKind: s.literal('native'),
+  conversationId: s.number({ description: 'Steered native sub-conversation ID' }),
+  ownership: s.literal('helmx'),
+  stateChangeSeq: s.number({ description: 'Authoritative watermark that passed the recheck at commit' }),
+  guardLevel: s.literal('cas', { description: 'Guard level (kernel CAS recheck)' }),
+})
+
+const SWITCH_MODEL_INPUT_SCHEMA = s.object({
+  runId: s.string({ minLength: 1, description: 'Target subagent or workflow runId' }),
+  model: s.string({
+    minLength: 1,
+    maxLength: 200,
+    description: "Target model: semantic tier 'tier/<id>' or concrete 'provider/model'",
+  }),
+  nodeId: s.optional(
+    s.string({
+      minLength: 1,
+      description:
+        'Optional target native agent nodeId inside a DSL workflow run (omit for single subagent or when only one native agent node is running)',
+    }),
+  ),
+  effort: s.optional(
+    s.string({
+      minLength: 1,
+      maxLength: 32,
+      description: 'Optional thinking/reasoning level override applied alongside the model switch',
+    }),
+  ),
+  restart: s.optional(
+    s.boolean({
+      description:
+        'Only for running kind=subagent runs: abort the current in-flight turn, switch model, and resume immediately under the same runId (defaults to false for live hot-switch)',
+    }),
+  ),
+  prompt: s.optional(
+    s.string({
+      minLength: 1,
+      description:
+        'Optional resume prompt when restart: true (rejected when restart is false; use workflow_steer for mid-run guidance)',
+    }),
+  ),
+})
+
+const SWITCH_MODEL_OUTPUT_SCHEMA = s.extend(switchModelPresentationMetaSchema, {
+  switched: s.literal(true),
+})
+
+const RESUME_FAILED_INPUT_SCHEMA = s.object({
+  conversationId: s.optional(
+    s.integer({
+      minimum: 1,
+      description:
+        'Target conversation ID (CLI supports --current auto-injection; mutually exclusive with all and standalone)',
+    }),
+  ),
+  standalone: s.optional(
+    s.boolean({
+      description: 'Scan recoverable failed standalone runs (mutually exclusive with conversationId and all)',
+    }),
+  ),
+  all: s.optional(
+    s.boolean({
+      description:
+        'Scan recoverable failed tasks across all conversations and standalone runs (mutually exclusive with conversationId and standalone)',
+    }),
+  ),
+})
+
+const RESUME_FAILED_OUTPUT_SCHEMA = s.object({
+  resumed: s.array(s.anyObject()),
+  skipped: s.array(
+    s.object({
+      runId: s.string(),
+      reason: s.string(),
+    }),
+  ),
+})
 
 const RUN_ID_POSITIONAL: PluginActionCliPositionalSpec[] = [{ field: 'runId', required: true }]
 
@@ -84,183 +361,86 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     description: 'List saved workflow definitions',
     exposeToPrompt: false,
     idempotent: true,
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    outputSchema: {
-      type: 'object',
-      properties: { workflows: { type: 'array', items: { type: 'object' } } },
-      required: ['workflows'],
-      additionalProperties: false,
-    },
+    inputSchema: SCHEMA_PRIMITIVES.emptyObject,
+    outputSchema: LIST_OUTPUT_SCHEMA,
     cli: { command: ['workflows', 'list'], description: 'List saved workflow definitions' },
     async handler() {
       return { workflows: workflows.list() }
     },
   })
 
-  ctx.action({
+  ctx.action<Infer<typeof WORKFLOW_NAME_INPUT_SCHEMA>, unknown>({
     id: 'get',
-    description: 'Read the full definition of a saved workflow (read-only source and metadata; Web/AI are read-only, no editing)',
+    description:
+      'Read the full definition of a saved workflow (read-only source and metadata; Web/AI are read-only, no editing)',
     exposeToPrompt: false,
     idempotent: true,
-    inputSchema: {
-      type: 'object',
-      properties: { name: { type: 'string', description: 'Saved workflow name' } },
-      required: ['name'],
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: { workflow: { type: 'object' } },
-      required: ['workflow'],
-      additionalProperties: false,
-    },
+    inputSchema: WORKFLOW_NAME_INPUT_SCHEMA,
+    outputSchema: GET_OUTPUT_SCHEMA,
     cli: {
       command: ['workflows', 'get'],
       description: 'Read a saved workflow definition (read-only source and metadata)',
       positional: [{ field: 'name', required: true }],
     },
     async handler(input) {
-      const { name } = input as { name: string }
       try {
-        return { workflow: workflows.get(name) }
+        return { workflow: workflows.get(input.name) }
       } catch (error) {
         if (error instanceof HelmxError && error.code === 'not_found') {
-          throw new HelmxError('not_found', `工作流 ${name} 不存在`, 404, { name })
+          throw new HelmxError('not_found', `工作流 ${input.name} 不存在`, 404, { name: input.name })
         }
         throw error
       }
     },
   })
 
-  ctx.action({
+  ctx.action<Infer<typeof SAVE_INPUT_SCHEMA>, unknown>({
     id: 'save',
     description:
       'Save a workflow definition as a cross-conversation asset from exactly one of script (inline), scriptPath (cross-node file path), or skill ({ skillId, path }); default name comes from meta.name and overwriting is refused unless overwrite: true',
     exposeToPrompt: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        script: { type: 'string', minLength: 1, description: 'Full inline script source (mutually exclusive with scriptPath and skill)' },
-        scriptPath: {
-          type: 'string',
-          minLength: 1,
-          description: 'Script file path to read on target node (relative paths resolve against conversation or explicit cwd; mutually exclusive with script and skill)',
-        },
-        skill: WORKFLOW_SKILL_SOURCE_SCHEMA,
-        name: { type: 'string', description: 'Save name (optional; defaults to meta.name; rejected when it disagrees with meta.name)' },
-        overwrite: { type: 'boolean', description: 'Overwrite a definition with the same name (refused by default)' },
-        nodeId: {
-          type: 'string',
-          minLength: 1,
-          description: 'Target compute node ID for standalone scriptPath or skill reads (defaults to local; forbidden in conversation context)',
-        },
-        cwd: {
-          type: 'string',
-          minLength: 1,
-          description: 'Absolute working directory for standalone scriptPath or workspace skill reads (forbidden in conversation context)',
-        },
-      },
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: {
-        created: { type: 'boolean' },
-        workflow: { type: 'object' },
-      },
-      required: ['created', 'workflow'],
-      additionalProperties: false,
-    },
+    inputSchema: SAVE_INPUT_SCHEMA,
+    outputSchema: SAVE_OUTPUT_SCHEMA,
     cli: {
       command: ['workflows', 'save'],
-      description: 'Save a workflow definition (positional reads a local script file; also supports --script-path, --skill, --node-id, --cwd)',
+      description:
+        'Save a workflow definition (positional reads a local script file; also supports --script-path, --skill, --node-id, --cwd)',
       positional: [{ field: 'name', readFileInto: 'script' }],
     },
     async handler(input, context) {
-      const a = input as Record<string, unknown>
       return workflows.save(
-        {
-          ...(a['script'] !== undefined ? { script: a['script'] as string } : {}),
-          ...(a['scriptPath'] !== undefined ? { scriptPath: a['scriptPath'] as string } : {}),
-          ...(a['skill'] !== undefined ? { skill: a['skill'] as WorkflowSkillRef } : {}),
-          ...(a['name'] !== undefined ? { name: String(a['name']) } : {}),
-          ...(a['overwrite'] !== undefined ? { overwrite: a['overwrite'] === true } : {}),
-          ...(a['nodeId'] !== undefined ? { nodeId: String(a['nodeId']) } : {}),
-          ...(a['cwd'] !== undefined ? { cwd: String(a['cwd']) } : {}),
-        },
+        input,
         context.conversationId !== undefined ? { conversationId: context.conversationId } : undefined,
       )
     },
   })
 
-  ctx.action({
+  ctx.action<Infer<typeof WORKFLOW_NAME_INPUT_SCHEMA>, unknown>({
     id: 'delete',
     description: 'Delete a saved workflow definition file (historical run records are unaffected)',
     exposeToPrompt: false,
-    inputSchema: {
-      type: 'object',
-      properties: { name: { type: 'string', description: 'Saved workflow name' } },
-      required: ['name'],
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: {
-        deleted: { type: 'boolean', const: true },
-        name: { type: 'string' },
-        path: { type: 'string' },
-      },
-      required: ['deleted', 'name', 'path'],
-      additionalProperties: false,
-    },
+    inputSchema: WORKFLOW_NAME_INPUT_SCHEMA,
+    outputSchema: DELETE_OUTPUT_SCHEMA,
     cli: {
       command: ['workflows', 'delete'],
       description: 'Delete a saved workflow definition file (historical run records are unaffected)',
       positional: [{ field: 'name', required: true }],
     },
     async handler(input) {
-      const { name } = input as { name: string }
-      return workflows.delete(name)
+      return workflows.delete(input.name)
     },
   })
 
-  ctx.action({
+  ctx.action<Infer<typeof RUNS_INPUT_SCHEMA>, unknown>({
     id: 'runs',
     description: 'List workflow run records',
     exposeToPrompt: false,
     idempotent: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        conversationId: { type: 'integer', minimum: 1, description: 'Filter by conversation' },
-        savedName: { type: 'string', minLength: 1, description: 'Filter by saved workflow name' },
-        presetId: { type: 'string', minLength: 1, description: 'Filter by workflow preset ID' },
-        standalone: { type: 'boolean', description: 'Filter standalone runs (mutually exclusive with conversationId)' },
-        status: {
-          type: 'string',
-          enum: ['running', 'completed', 'failed', 'aborted'],
-          description: 'Filter by run status',
-        },
-        limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum number of runs to return' },
-      },
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: { runs: { type: 'array', items: { type: 'object' } } },
-      required: ['runs'],
-      additionalProperties: false,
-    },
+    inputSchema: RUNS_INPUT_SCHEMA,
+    outputSchema: RUNS_OUTPUT_SCHEMA,
     cli: { command: ['workflows', 'runs'], description: 'List workflow run records' },
     async handler(input, context) {
-      const { conversationId, savedName, presetId, standalone, status, limit } = input as {
-        conversationId?: number
-        savedName?: string
-        presetId?: string
-        standalone?: boolean
-        status?: WorkflowRunStatus
-        limit?: number
-      }
+      const { conversationId, savedName, presetId, standalone, status, limit } = input
       assertConversationIdConsistent(conversationId, context.conversationId)
       if (standalone === true && (conversationId !== undefined || context.conversationId !== undefined)) {
         throw new HelmxError(
@@ -275,7 +455,9 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       if (standalone === true) {
         runs = runs.filter((r) => r.conversationId === undefined)
       } else if (standalone === false) {
-        runs = runs.filter((r) => r.conversationId !== undefined && (filter === undefined || r.conversationId === filter))
+        runs = runs.filter(
+          (r) => r.conversationId !== undefined && (filter === undefined || r.conversationId === filter),
+        )
       } else if (filter !== undefined) {
         runs = runs.filter((r) => r.conversationId === filter)
       }
@@ -295,7 +477,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
   })
 
-  ctx.action({
+  ctx.action<Infer<typeof RUN_ID_INPUT_SCHEMA>, unknown>({
     id: 'inspect',
     description: 'Inspect a single workflow run',
     exposeToPrompt: false,
@@ -308,12 +490,11 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       positional: RUN_ID_POSITIONAL,
     },
     async handler(input) {
-      const { runId } = input as { runId: string }
-      return runViewById(workflows, runId)
+      return runViewById(workflows, input.runId)
     },
   })
 
-  ctx.action({
+  ctx.action<Infer<typeof RUN_ID_INPUT_SCHEMA>, unknown>({
     id: 'abort',
     description: 'Abort a workflow run',
     exposeToPrompt: false,
@@ -325,58 +506,23 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       positional: RUN_ID_POSITIONAL,
     },
     async handler(input) {
-      const { runId } = input as { runId: string }
-      await workflows.abort(runId)
+      await workflows.abort(input.runId)
       syncRunsDoc?.()
-      return runViewById(workflows, runId)
+      return runViewById(workflows, input.runId)
     },
   })
 
-  ctx.action({
+  ctx.action<Infer<typeof RUN_ACTION_INPUT_SCHEMA>, unknown>({
     id: 'run',
     description:
       'Start a workflow run (standalone by default when conversationId is omitted; pass conversationId or CLI --current to attach to a conversation)',
     exposeToPrompt: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        name: { type: 'string', description: 'Saved workflow name (mutually exclusive with script / scriptPath / skill / preset / rerunFromRunId / resumeFromRunId)' },
-        script: { type: 'string', description: 'Orchestration script source (inline)' },
-        scriptPath: {
-          type: 'string',
-          description: 'Script file path on target node (relative paths resolve against conversation or standalone cwd; read via EnvFabric)',
-        },
-        skill: WORKFLOW_SKILL_SOURCE_SCHEMA,
-        preset: {
-          type: 'string',
-          minLength: 1,
-          description: 'Saved workflow preset ID to launch with its stored workflow, target (nodeId/cwd/profileId), and default args',
-        },
-        rerunFromRunId: {
-          type: 'string',
-          minLength: 1,
-          description: 'Existing DSL workflow runId to launch a fresh re-run from (copies source, target, and unredacted args without reusing prior ledger)',
-        },
-        label: { type: 'string', minLength: 1, description: 'Optional display label for this run (overrides meta.name / preset.name / skillId/path / scriptPath basename)' },
-        args: { description: 'Arbitrary JSON args passed to the script (shallow-merged onto preset args when preset is specified)' },
-        resumeFromRunId: { type: 'string', description: 'Existing runId to resume either a DSL workflow run from its last checkpoint or a failed/aborted background subagent run' },
-        conversationId: { type: 'integer', minimum: 1, description: 'Target conversation (omit for standalone run; CLI uses --current; mutually exclusive with nodeId/cwd/profileId)' },
-        nodeId: { type: 'string', description: 'Target node ID for standalone runs (defaults to local; mutually exclusive with conversationId)' },
-        cwd: { type: 'string', description: 'Working directory for standalone runs (mutually exclusive with conversationId)' },
-        profileId: { type: 'string', description: 'Profile ID for standalone runs (mutually exclusive with conversationId)' },
-        wait: { type: 'boolean', description: 'Wait for the terminal state and return the latest run (failed/aborted throw)' },
-      },
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: { run: { type: 'object' } },
-      required: ['run'],
-      additionalProperties: false,
-    },
+    inputSchema: RUN_ACTION_INPUT_SCHEMA,
+    outputSchema: RUN_OUTPUT_SCHEMA,
     cli: {
       command: ['workflows', 'run'],
-      description: 'Start a workflow run (standalone by default; pass --current or --conversation-id to attach a conversation)',
+      description:
+        'Start a workflow run (standalone by default; pass --current or --conversation-id to attach a conversation)',
       positional: [{ field: 'name', readFileInto: 'script' }],
       timeoutMs: 0,
       defaultCwd: {
@@ -388,14 +534,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       resultExtract: { path: ['run', 'result'], requiresFlag: 'wait' },
     },
     async handler(input, context) {
-      const { wait, ...request } = input as {
-        wait?: boolean
-        conversationId?: number
-        label?: string
-        nodeId?: string
-        cwd?: string
-        profileId?: string
-      } & Record<string, unknown>
+      const { wait, ...request } = input
       if (request.label !== undefined && (typeof request.label !== 'string' || request.label.trim() === '')) {
         throw new HelmxError('validation_error', 'label 必须为非空字符串', 400, { label: request.label })
       }
@@ -412,7 +551,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
           request.conversationId = context.conversationId
         }
       }
-      const depthTarget = typeof request.conversationId === 'number' ? request.conversationId : context.conversationId
+      const depthTarget = request.conversationId ?? context.conversationId
       if (depthTarget !== undefined) assertCanSpawn(depthTarget)
       const started = await workflows.run(request)
       syncRunsDoc?.()
@@ -438,13 +577,8 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     description: 'List saved workflow launch presets with O(1) lastRun summary and live health status',
     exposeToPrompt: false,
     idempotent: true,
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    outputSchema: {
-      type: 'object',
-      properties: { presets: { type: 'array', items: { type: 'object' } } },
-      required: ['presets'],
-      additionalProperties: false,
-    },
+    inputSchema: SCHEMA_PRIMITIVES.emptyObject,
+    outputSchema: PRESET_LIST_OUTPUT_SCHEMA,
     cli: {
       command: ['workflows', 'presets'],
       description: 'List saved workflow launch presets',
@@ -454,123 +588,46 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
   })
 
-  ctx.action({
+  ctx.action<Infer<typeof PRESET_SAVE_INPUT_SCHEMA>, unknown>({
     id: 'preset_save',
     description:
       'Create or update a saved workflow launch preset (supports cloning target and unredacted args from an existing run via fromRunId)',
     exposeToPrompt: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        id: { type: 'string', minLength: 1, description: 'Optional stable preset ID (auto-generated when omitted)' },
-        name: { type: 'string', minLength: 1, description: 'Human-readable preset display name' },
-        description: { type: 'string', description: 'Optional short description' },
-        workflowName: { type: 'string', minLength: 1, description: 'Saved workflow definition name (inferred when fromRunId is provided)' },
-        nodeId: { type: 'string', minLength: 1, description: 'Target node ID (defaults to local)' },
-        cwd: { type: 'string', minLength: 1, description: 'Absolute working directory on target node' },
-        profileId: { type: 'string', minLength: 1, description: 'Optional profile ID for agent nodes' },
-        args: { type: 'object', description: 'Default JSON object arguments passed to the workflow' },
-        confirmBeforeRun: { type: 'boolean', description: 'Require explicit confirmation dialog before launching in Web UI' },
-        overwrite: { type: 'boolean', description: 'Allow updating an existing preset with the same ID' },
-        fromRunId: {
-          type: 'string',
-          minLength: 1,
-          description: 'Clone workflowName, target, and unredacted args from an existing workflow run',
-        },
-      },
-      required: ['name'],
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: {
-        created: { type: 'boolean' },
-        preset: { type: 'object' },
-      },
-      required: ['created', 'preset'],
-      additionalProperties: false,
-    },
+    inputSchema: PRESET_SAVE_INPUT_SCHEMA,
+    outputSchema: PRESET_SAVE_OUTPUT_SCHEMA,
     cli: {
       command: ['workflows', 'preset-save'],
       description: 'Save a workflow launch preset (or clone from an existing run via --from-run-id)',
       jsonFileFields: ['args'],
     },
     async handler(input) {
-      const a = input as Record<string, unknown>
-      const req: WorkflowPresetSaveRequest = {
-        name: String(a['name']),
-        ...(a['id'] !== undefined ? { id: String(a['id']) } : {}),
-        ...(a['description'] !== undefined ? { description: String(a['description']) } : {}),
-        ...(a['workflowName'] !== undefined ? { workflowName: String(a['workflowName']) } : {}),
-        ...(a['nodeId'] !== undefined ? { nodeId: String(a['nodeId']) } : {}),
-        ...(a['cwd'] !== undefined ? { cwd: String(a['cwd']) } : {}),
-        ...(a['profileId'] !== undefined ? { profileId: String(a['profileId']) } : {}),
-        ...(a['args'] !== undefined ? { args: a['args'] as Record<string, unknown> } : {}),
-        ...(a['confirmBeforeRun'] !== undefined ? { confirmBeforeRun: a['confirmBeforeRun'] === true } : {}),
-        ...(a['overwrite'] !== undefined ? { overwrite: a['overwrite'] === true } : {}),
-        ...(a['fromRunId'] !== undefined ? { fromRunId: String(a['fromRunId']) } : {}),
-      }
-      return workflows.savePreset(req)
+      return workflows.savePreset(input)
     },
   })
 
-  ctx.action({
+  ctx.action<Infer<typeof PRESET_DELETE_INPUT_SCHEMA>, unknown>({
     id: 'preset_delete',
-    description: 'Delete a saved workflow launch preset (historical run records and workflow definitions are unaffected)',
+    description:
+      'Delete a saved workflow launch preset (historical run records and workflow definitions are unaffected)',
     exposeToPrompt: false,
-    inputSchema: {
-      type: 'object',
-      properties: { id: { type: 'string', minLength: 1, description: 'Preset ID to delete' } },
-      required: ['id'],
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: {
-        deleted: { type: 'boolean', const: true },
-        id: { type: 'string' },
-      },
-      required: ['deleted', 'id'],
-      additionalProperties: false,
-    },
+    inputSchema: PRESET_DELETE_INPUT_SCHEMA,
+    outputSchema: PRESET_DELETE_OUTPUT_SCHEMA,
     cli: {
       command: ['workflows', 'preset-delete'],
       description: 'Delete a saved workflow launch preset',
       positional: [{ field: 'id', required: true }],
     },
     async handler(input) {
-      const { id } = input as { id: string }
-      return workflows.deletePreset(id)
+      return workflows.deletePreset(input.id)
     },
   })
 
-  ctx.action({
+  ctx.action<Infer<typeof STEER_INPUT_SCHEMA>, unknown>({
     id: 'steer',
     description:
       'Add mid-run guidance to a running background subagent: native sub-conversations go through the kernel guarded port with atomic ownership and CAS watermark rechecks. Only runs with kind=subagent and status=running are supported; DSL workflows and human ownership are rejected. Within a conversation only the initiating conversation itself or its ancestors may steer. steered=true only means delivery succeeded, not that the guidance was executed; timeouts and disconnects are not retried automatically.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        runId: { type: 'string', description: 'Running background subagent runId' },
-        text: { type: 'string', description: 'Non-empty guidance text to inject' },
-      },
-      required: ['runId', 'text'],
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: {
-        steered: { type: 'boolean', const: true },
-        runId: { type: 'string' },
-        targetKind: { type: 'string', const: 'native' },
-        conversationId: { type: 'number', description: 'Steered native sub-conversation ID' },
-        ownership: { type: 'string', const: 'helmx' },
-        stateChangeSeq: { type: 'number', description: 'Authoritative watermark that passed the recheck at commit' },
-        guardLevel: { type: 'string', const: 'cas', description: 'Guard level (kernel CAS recheck)' },
-      },
-      required: ['steered', 'runId', 'targetKind', 'conversationId', 'ownership', 'stateChangeSeq', 'guardLevel'],
-      additionalProperties: false,
-    },
+    inputSchema: STEER_INPUT_SCHEMA,
+    outputSchema: STEER_OUTPUT_SCHEMA,
     cli: {
       command: ['workflows', 'steer'],
       description: 'Steer a running background subagent back on course',
@@ -582,7 +639,6 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         'Inject mid-run guidance into a running background subagent (kind=subagent, status=running) initiated by this conversation or a descendant.',
     },
     async handler(input, context) {
-      const { runId, text } = input as { runId: string; text: string }
       return steerBackgroundSubagent(
         {
           getRun: (id) => workflows.getRun(id),
@@ -592,7 +648,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
           submitInputGuarded: (id, prompt, opts, guard) =>
             ctx.host.submitInputGuarded(id, prompt, opts, guard),
         },
-        { runId, text },
+        input,
         {
           ...(context.conversationId !== undefined ? { conversationId: context.conversationId } : {}),
           ...(context.signal !== undefined ? { signal: context.signal } : {}),
@@ -601,63 +657,16 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
   })
 
-  ctx.action({
+  ctx.action<Infer<typeof SWITCH_MODEL_INPUT_SCHEMA>, unknown>({
     id: 'switch_model',
     description:
       'Switch the model (and optional thinking effort) of a background subagent or a running native agent node inside a DSL workflow run. By default (restart: false) hot-switches live via kernel guarded update so the next LLM request uses the new model without interrupting in-flight tools (atomically rejecting 409 ask_pending if waiting on human approval). Pass restart: true on a running single subagent to abort only the in-flight turn, switch model, and resume immediately under the same runId while preserving worktree holds.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        runId: { type: 'string', minLength: 1, description: 'Target subagent or workflow runId' },
-        model: {
-          type: 'string',
-          minLength: 1,
-          maxLength: 200,
-          description: "Target model: semantic tier 'tier/<id>' or concrete 'provider/model'",
-        },
-        nodeId: {
-          type: 'string',
-          minLength: 1,
-          description: 'Optional target native agent nodeId inside a DSL workflow run (omit for single subagent or when only one native agent node is running)',
-        },
-        effort: {
-          type: 'string',
-          minLength: 1,
-          maxLength: 32,
-          description: 'Optional thinking/reasoning level override applied alongside the model switch',
-        },
-        restart: {
-          type: 'boolean',
-          description:
-            'Only for running kind=subagent runs: abort the current in-flight turn, switch model, and resume immediately under the same runId (defaults to false for live hot-switch)',
-        },
-        prompt: {
-          type: 'string',
-          minLength: 1,
-          description: 'Optional resume prompt when restart: true (rejected when restart is false; use workflow_steer for mid-run guidance)',
-        },
-      },
-      required: ['runId', 'model'],
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: {
-        switched: { type: 'boolean', const: true },
-        runId: { type: 'string' },
-        nodeId: { type: 'string' },
-        conversationId: { type: 'number' },
-        model: { type: 'string' },
-        effort: { type: 'string' },
-        appliedMode: { type: 'string', enum: ['live', 'restarted', 'idle'] },
-        attempt: { type: 'number' },
-      },
-      required: ['switched', 'runId', 'nodeId', 'conversationId', 'model', 'appliedMode'],
-      additionalProperties: false,
-    },
+    inputSchema: SWITCH_MODEL_INPUT_SCHEMA,
+    outputSchema: SWITCH_MODEL_OUTPUT_SCHEMA,
     cli: {
       command: ['workflows', 'switch-model'],
-      description: 'Switch the model of a subagent or running workflow agent node (live hot-switch or same-runId restart)',
+      description:
+        'Switch the model of a subagent or running workflow agent node (live hot-switch or same-runId restart)',
       positional: RUN_ID_POSITIONAL,
     },
     exposeAsTool: {
@@ -700,14 +709,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
           updateConversationGuarded: (id, patch, guard) =>
             ctx.host.updateConversationGuarded(id, patch, guard),
         },
-        input as {
-          runId: string
-          model: string
-          nodeId?: string
-          effort?: string
-          restart?: boolean
-          prompt?: string
-        },
+        input,
         {
           ...(context.conversationId !== undefined ? { conversationId: context.conversationId } : {}),
           ...(context.signal !== undefined ? { signal: context.signal } : {}),
@@ -718,64 +720,27 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
   })
 
-  ctx.action({
+  ctx.action<Infer<typeof RESUME_FAILED_INPUT_SCHEMA>, unknown>({
     id: 'resume_failed',
     description:
       'Batch resume recoverable failed workflows and background subagents for a conversation, standalone runs, or across all runs; non-recoverable items (non-failed, missing handle/spec, workflow_action_uncertain, crash_recovery_limit, or already superseded by resumedByRunId) are recorded in skipped without fabricating recovery.',
     exposeToPrompt: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        conversationId: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Target conversation ID (CLI supports --current auto-injection; mutually exclusive with all and standalone)',
-        },
-        standalone: {
-          type: 'boolean',
-          description: 'Scan recoverable failed standalone runs (mutually exclusive with conversationId and all)',
-        },
-        all: {
-          type: 'boolean',
-          description: 'Scan recoverable failed tasks across all conversations and standalone runs (mutually exclusive with conversationId and standalone)',
-        },
-      },
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: {
-        resumed: { type: 'array', items: { type: 'object' } },
-        skipped: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              runId: { type: 'string' },
-              reason: { type: 'string' },
-            },
-            required: ['runId', 'reason'],
-            additionalProperties: false,
-          },
-        },
-      },
-      required: ['resumed', 'skipped'],
-      additionalProperties: false,
-    },
+    inputSchema: RESUME_FAILED_INPUT_SCHEMA,
+    outputSchema: RESUME_FAILED_OUTPUT_SCHEMA,
     cli: {
       command: ['workflows', 'resume-failed'],
-      description: 'Batch resume recoverable failed workflows and background subagents for a conversation, standalone runs, or globally',
+      description:
+        'Batch resume recoverable failed workflows and background subagents for a conversation, standalone runs, or globally',
     },
     async handler(input, context) {
-      const { conversationId: requestedConvId, standalone, all } = input as {
-        conversationId?: number
-        standalone?: boolean
-        all?: boolean
-      }
+      const { conversationId: requestedConvId, standalone, all } = input
       if (requestedConvId !== undefined && (!Number.isInteger(requestedConvId) || requestedConvId < 1)) {
-        throw new HelmxError('validation_error', `conversationId 必须是正整数（收到 ${String(requestedConvId)}）`, 400, {
-          conversationId: requestedConvId,
-        })
+        throw new HelmxError(
+          'validation_error',
+          `conversationId 必须是正整数（收到 ${String(requestedConvId)}）`,
+          400,
+          { conversationId: requestedConvId },
+        )
       }
       if (standalone !== undefined && typeof standalone !== 'boolean') {
         throw new HelmxError('validation_error', `standalone 必须为 boolean（收到 ${String(standalone)}）`, 400, {

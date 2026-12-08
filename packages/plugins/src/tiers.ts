@@ -4,6 +4,9 @@ import {
   HelmxError,
   MODEL_TIERS_CAPABILITY_ID,
   MODEL_TIER_DESCRIPTION_MAX_LENGTH,
+  SCHEMA_PRIMITIVES,
+  s,
+  type Infer,
   type ModelCatalog,
   type ModelTiersCapability,
   type ModelTierSpec,
@@ -62,54 +65,71 @@ export {
   type TierThinkingLevel,
 }
 
-const ID_PROP = { type: 'string', minLength: 1, maxLength: 63 } as const
-const TIER_SPEC_SCHEMA = {
-  type: 'object',
-  required: ['model'],
-  additionalProperties: false,
-  properties: {
-    model: { type: 'string', minLength: 1 },
-    thinkingLevel: { type: 'string' },
-    description: { type: 'string', maxLength: MODEL_TIER_DESCRIPTION_MAX_LENGTH },
-  },
-} as const
-const TIER_ENTRY_SCHEMA = {
-  type: 'object',
-  required: ['id', 'model', 'available'],
-  additionalProperties: false,
-  properties: {
-    id: { type: 'string' },
-    model: { type: 'string' },
-    thinkingLevel: { type: 'string' },
-    description: { type: 'string' },
-    available: { type: 'boolean' },
-    disabled: { type: 'boolean' },
-    thinkingLevels: { type: 'array', items: { type: 'string' } },
-  },
-} as const
-const TEMPLATE_SCHEMA = {
-  type: 'object',
-  required: ['id', 'name', 'tiers', 'updatedAt'],
-  additionalProperties: false,
-  properties: {
-    id: { type: 'string' },
-    name: { type: 'string' },
-    description: { type: 'string' },
-    tiers: { type: 'object', additionalProperties: TIER_SPEC_SCHEMA },
-    updatedAt: { type: 'number' },
-  },
-} as const
-const LIST_OUTPUT_SCHEMA = {
-  type: 'object',
-  required: ['tiers', 'templates', 'autoInjectCatalog'],
-  additionalProperties: false,
-  properties: {
-    tiers: { type: 'array', items: TIER_ENTRY_SCHEMA },
-    templates: { type: 'array', items: TEMPLATE_SCHEMA },
-    activeTemplate: { type: 'string' },
-    autoInjectCatalog: { type: 'boolean' },
-  },
-} as const
+const ID_PROP = s.string({ minLength: 1, maxLength: 63 })
+const TIER_SPEC_SCHEMA = s.object({
+  model: SCHEMA_PRIMITIVES.nonEmptyString,
+  thinkingLevel: s.optional(s.string()),
+  description: s.optional(s.string({ maxLength: MODEL_TIER_DESCRIPTION_MAX_LENGTH })),
+})
+const TIER_ENTRY_SCHEMA = s.object({
+  id: s.string(),
+  model: s.string(),
+  thinkingLevel: s.optional(s.string()),
+  description: s.optional(s.string()),
+  available: s.boolean(),
+  disabled: s.optional(s.boolean()),
+  thinkingLevels: s.optional(s.array(s.string())),
+})
+const TEMPLATE_SCHEMA = s.object({
+  id: s.string(),
+  name: s.string(),
+  description: s.optional(s.string()),
+  tiers: s.record(TIER_SPEC_SCHEMA),
+  updatedAt: s.number(),
+})
+const LIST_OUTPUT_SCHEMA = s.object({
+  tiers: s.array(TIER_ENTRY_SCHEMA),
+  templates: s.array(TEMPLATE_SCHEMA),
+  activeTemplate: s.optional(s.string()),
+  autoInjectCatalog: s.boolean(),
+})
+const SET_INPUT_SCHEMA = s.object({
+  id: ID_PROP,
+  model: SCHEMA_PRIMITIVES.nonEmptyString,
+  thinkingLevel: s.optional(s.string()),
+  description: s.optional(s.string({ maxLength: MODEL_TIER_DESCRIPTION_MAX_LENGTH })),
+})
+const SET_OUTPUT_SCHEMA = s.object({
+  tier: TIER_ENTRY_SCHEMA,
+  tiers: s.array(TIER_ENTRY_SCHEMA),
+})
+const ID_FORCE_INPUT_SCHEMA = s.object({
+  id: ID_PROP,
+  force: s.optional(s.boolean()),
+})
+const REMOVE_OUTPUT_SCHEMA = s.object({
+  removed: s.string(),
+  tiers: s.array(TIER_ENTRY_SCHEMA),
+})
+const REPLACE_INPUT_SCHEMA = s.object({
+  tiers: s.record(TIER_SPEC_SCHEMA),
+  force: s.optional(s.boolean()),
+})
+const SAVE_TEMPLATE_INPUT_SCHEMA = s.object({
+  id: ID_PROP,
+  name: s.string({ minLength: 1, maxLength: TIER_TEMPLATE_NAME_MAX_LENGTH }),
+  description: s.optional(s.string({ maxLength: TIER_TEMPLATE_DESCRIPTION_MAX_LENGTH })),
+  tiers: s.optional(s.record(TIER_SPEC_SCHEMA)),
+})
+const SAVE_TEMPLATE_OUTPUT_SCHEMA = s.object({
+  template: TEMPLATE_SCHEMA,
+  templates: s.array(TEMPLATE_SCHEMA),
+})
+const DELETE_TEMPLATE_INPUT_SCHEMA = s.object({ id: ID_PROP })
+const DELETE_TEMPLATE_OUTPUT_SCHEMA = s.object({
+  deleted: s.string(),
+  templates: s.array(TEMPLATE_SCHEMA),
+})
 
 const sortTemplates = (templates: Readonly<Record<string, TierTemplate>>): TierTemplate[] =>
   Object.values(templates).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
@@ -247,7 +267,7 @@ export function createTiersPlugin(): PluginDefinition {
         description: 'List active semantic model tiers (with live availability) and saved preset templates',
         exposeToPrompt: false,
         idempotent: true,
-        inputSchema: { type: 'object', additionalProperties: false },
+        inputSchema: SCHEMA_PRIMITIVES.emptyObject,
         outputSchema: LIST_OUTPUT_SCHEMA,
         handler: () => buildListPayload(),
       })
@@ -256,29 +276,9 @@ export function createTiersPlugin(): PluginDefinition {
         id: 'set',
         description: 'Create or update one semantic model tier binding (e.g. fast -> anthropic/claude-haiku)',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          required: ['id', 'model'],
-          additionalProperties: false,
-          properties: {
-            id: ID_PROP,
-            model: { type: 'string', minLength: 1 },
-            thinkingLevel: { type: 'string' },
-            description: { type: 'string', maxLength: MODEL_TIER_DESCRIPTION_MAX_LENGTH },
-          },
-        },
-        outputSchema: {
-          type: 'object',
-          required: ['tier', 'tiers'],
-          additionalProperties: false,
-          properties: { tier: TIER_ENTRY_SCHEMA, tiers: { type: 'array', items: TIER_ENTRY_SCHEMA } },
-        },
-        handler: (input: {
-          id: string
-          model: string
-          thinkingLevel?: string
-          description?: string
-        }) =>
+        inputSchema: SET_INPUT_SCHEMA,
+        outputSchema: SET_OUTPUT_SCHEMA,
+        handler: (input: Infer<typeof SET_INPUT_SCHEMA>) =>
           enqueueWrite(async () => {
             const id = assertTierId(input.id)
             const spec = normalizeTierSpec(
@@ -308,19 +308,9 @@ export function createTiersPlugin(): PluginDefinition {
         id: 'remove',
         description: 'Delete a model tier binding (rejects with 409 model_tier_in_use if referenced unless force: true)',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          required: ['id'],
-          additionalProperties: false,
-          properties: { id: ID_PROP, force: { type: 'boolean' } },
-        },
-        outputSchema: {
-          type: 'object',
-          required: ['removed', 'tiers'],
-          additionalProperties: false,
-          properties: { removed: { type: 'string' }, tiers: { type: 'array', items: TIER_ENTRY_SCHEMA } },
-        },
-        handler: (input: { id: string; force?: boolean }) =>
+        inputSchema: ID_FORCE_INPUT_SCHEMA,
+        outputSchema: REMOVE_OUTPUT_SCHEMA,
+        handler: (input: Infer<typeof ID_FORCE_INPUT_SCHEMA>) =>
           enqueueWrite(async () => {
             const id = assertTierId(input.id)
             const cur = readState()
@@ -340,14 +330,9 @@ export function createTiersPlugin(): PluginDefinition {
         id: 'replace',
         description: 'Atomically replace the entire active model tiers table (used by the Model Tiers UI editor)',
         visibility: 'ui',
-        inputSchema: {
-          type: 'object',
-          required: ['tiers'],
-          additionalProperties: false,
-          properties: { tiers: { type: 'object', additionalProperties: TIER_SPEC_SCHEMA }, force: { type: 'boolean' } },
-        },
+        inputSchema: REPLACE_INPUT_SCHEMA,
         outputSchema: LIST_OUTPUT_SCHEMA,
-        handler: (input: { tiers: Record<string, ModelTierSpec>; force?: boolean }) =>
+        handler: (input: Infer<typeof REPLACE_INPUT_SCHEMA>) =>
           enqueueWrite(() => applyRoster(normalizeTiersRecord(input.tiers), { force: input.force })),
       })
 
@@ -356,24 +341,9 @@ export function createTiersPlugin(): PluginDefinition {
         description: 'Save a reusable tier preset template (defaults to snapshotting active tiers when tiers is omitted)',
         exposeToPrompt: false,
         cli: { command: ['tiers', 'save-template'] },
-        inputSchema: {
-          type: 'object',
-          required: ['id', 'name'],
-          additionalProperties: false,
-          properties: {
-            id: ID_PROP,
-            name: { type: 'string', minLength: 1, maxLength: TIER_TEMPLATE_NAME_MAX_LENGTH },
-            description: { type: 'string', maxLength: TIER_TEMPLATE_DESCRIPTION_MAX_LENGTH },
-            tiers: { type: 'object', additionalProperties: TIER_SPEC_SCHEMA },
-          },
-        },
-        outputSchema: {
-          type: 'object',
-          required: ['template', 'templates'],
-          additionalProperties: false,
-          properties: { template: TEMPLATE_SCHEMA, templates: { type: 'array', items: TEMPLATE_SCHEMA } },
-        },
-        handler: (input: { id: string; name: string; description?: string; tiers?: Record<string, ModelTierSpec> }) =>
+        inputSchema: SAVE_TEMPLATE_INPUT_SCHEMA,
+        outputSchema: SAVE_TEMPLATE_OUTPUT_SCHEMA,
+        handler: (input: Infer<typeof SAVE_TEMPLATE_INPUT_SCHEMA>) =>
           enqueueWrite(async () => {
             const id = assertTemplateId(input.id)
             const meta = normalizeTemplateMeta({ name: input.name, description: input.description })
@@ -403,14 +373,9 @@ export function createTiersPlugin(): PluginDefinition {
         description: 'Switch the active model tiers roster to a saved preset template in one step',
         exposeToPrompt: false,
         cli: { command: ['tiers', 'apply-template'] },
-        inputSchema: {
-          type: 'object',
-          required: ['id'],
-          additionalProperties: false,
-          properties: { id: ID_PROP, force: { type: 'boolean' } },
-        },
+        inputSchema: ID_FORCE_INPUT_SCHEMA,
         outputSchema: LIST_OUTPUT_SCHEMA,
-        handler: (input: { id: string; force?: boolean }) =>
+        handler: (input: Infer<typeof ID_FORCE_INPUT_SCHEMA>) =>
           enqueueWrite(async () => {
             const id = assertTemplateId(input.id)
             const tpl = readState().templates[id]
@@ -426,14 +391,9 @@ export function createTiersPlugin(): PluginDefinition {
         description: 'Delete a saved tier preset template (does not affect currently active tiers)',
         exposeToPrompt: false,
         cli: { command: ['tiers', 'delete-template'] },
-        inputSchema: { type: 'object', required: ['id'], additionalProperties: false, properties: { id: ID_PROP } },
-        outputSchema: {
-          type: 'object',
-          required: ['deleted', 'templates'],
-          additionalProperties: false,
-          properties: { deleted: { type: 'string' }, templates: { type: 'array', items: TEMPLATE_SCHEMA } },
-        },
-        handler: (input: { id: string }) =>
+        inputSchema: DELETE_TEMPLATE_INPUT_SCHEMA,
+        outputSchema: DELETE_TEMPLATE_OUTPUT_SCHEMA,
+        handler: (input: Infer<typeof DELETE_TEMPLATE_INPUT_SCHEMA>) =>
           enqueueWrite(async () => {
             const id = assertTemplateId(input.id)
             const cur = readState()

@@ -11,8 +11,10 @@
 import {
   HelmxError,
   isPluginSummaryActive,
+  s,
   type DispatchToolsCapability,
   type HelmxPluginContext,
+  type Infer,
   type PluginDefinition,
   type Profile,
 } from '@helmx/protocol'
@@ -187,53 +189,41 @@ export function createMentionsPlugin(): PluginDefinition {
         { priority: CATALOG_HOOK_PRIORITY },
       )
 
-      ctx.action<
-        { query?: string; conversationId?: number; profileId?: string },
-        { items: Array<{ id: string; label: string; insertText: string; hint: string; icon: string }> }
-      >({
+      const listMentionableInputSchema = s.object({
+        query: s.optional(s.string({ description: 'Filter prefix (empty by default)' })),
+        conversationId: s.optional(
+          s.number({
+            description:
+              'Explicit target conversation (used when the CLI has no calling context; Web conversation completion omits it and defers to the server context)',
+          }),
+        ),
+        profileId: s.optional(
+          s.string({
+            minLength: 1,
+            description:
+              "Explicit target role (used with no conversation context, e.g. standby draft mode; with conversation context, the server conversation's role wins)",
+          }),
+        ),
+      })
+
+      const listMentionableOutputSchema = s.object({
+        items: s.array(
+          s.object({
+            id: s.string(),
+            label: s.string(),
+            insertText: s.string(),
+            hint: s.string(),
+            icon: s.string(),
+          }),
+        ),
+      })
+
+      ctx.action<Infer<typeof listMentionableInputSchema>, Infer<typeof listMentionableOutputSchema>>({
         id: 'list_mentionable',
         description:
           'List Profile candidates that the current conversation or a standby role can @ mention for collaboration (the @ completion source; --current / --conversation-id / --profile-id pick the context)',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            query: { type: 'string', description: 'Filter prefix (empty by default)' },
-            conversationId: {
-              type: 'number',
-              description:
-                'Explicit target conversation (used when the CLI has no calling context; Web conversation completion omits it and defers to the server context)',
-            },
-            profileId: {
-              type: 'string',
-              minLength: 1,
-              description:
-                "Explicit target role (used with no conversation context, e.g. standby draft mode; with conversation context, the server conversation's role wins)",
-            },
-          },
-          additionalProperties: false,
-        },
-        outputSchema: {
-          type: 'object',
-          properties: {
-            items: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  id: { type: 'string' },
-                  label: { type: 'string' },
-                  insertText: { type: 'string' },
-                  hint: { type: 'string' },
-                  icon: { type: 'string' },
-                },
-                required: ['id', 'label', 'insertText', 'hint', 'icon'],
-                additionalProperties: false,
-              },
-            },
-          },
-          required: ['items'],
-          additionalProperties: false,
-        },
+        inputSchema: listMentionableInputSchema,
+        outputSchema: listMentionableOutputSchema,
         exposeToPrompt: false,
         idempotent: true,
         async handler(input, context) {
@@ -273,69 +263,53 @@ export function createMentionsPlugin(): PluginDefinition {
         source: { kind: 'action', actionId: 'list_mentionable' },
       })
 
-      ctx.action<
-        { query?: string; conversationId?: number; profileId?: string },
-        { items: WorkspaceFileCompletionItem[] }
-      >({
+      const listWorkspaceFilesInputSchema = s.object({
+        query: s.optional(
+          s.string({
+            description: 'Optional space-tokenized filter matched case-insensitively against file names and relative paths',
+          }),
+        ),
+        conversationId: s.optional(
+          s.number({
+            description:
+              'Explicit target conversation (used when the CLI has no calling context; Web conversation completion omits it and defers to the server context)',
+          }),
+        ),
+        profileId: s.optional(
+          s.string({
+            minLength: 1,
+            description:
+              'Explicit target profile (used when no conversation context exists, e.g. standby draft mode; returns an empty list if the profile has no explicit cwd)',
+          }),
+        ),
+      })
+
+      const listWorkspaceFilesOutputSchema = s.object({
+        items: s.array(
+          s.object({
+            id: s.string(),
+            label: s.string(),
+            insertText: s.string(),
+            hint: s.string(),
+            icon: s.string(),
+            reference: s.object({
+              provider: s.string(),
+              id: s.string(),
+              label: s.string(),
+              hint: s.string(),
+              icon: s.string(),
+            }),
+          }),
+        ),
+      })
+
+      ctx.action<Infer<typeof listWorkspaceFilesInputSchema>, { items: WorkspaceFileCompletionItem[] }>({
         id: 'list_workspace_files',
         visibility: 'public',
         description:
           'List workspace files for the current conversation or a standby profile with an explicit cwd as @ context reference completion items (--current / --conversation-id / --profile-id pick the context)',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            query: {
-              type: 'string',
-              description: 'Optional space-tokenized filter matched case-insensitively against file names and relative paths',
-            },
-            conversationId: {
-              type: 'number',
-              description:
-                'Explicit target conversation (used when the CLI has no calling context; Web conversation completion omits it and defers to the server context)',
-            },
-            profileId: {
-              type: 'string',
-              minLength: 1,
-              description:
-                'Explicit target profile (used when no conversation context exists, e.g. standby draft mode; returns an empty list if the profile has no explicit cwd)',
-            },
-          },
-          additionalProperties: false,
-        },
-        outputSchema: {
-          type: 'object',
-          properties: {
-            items: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  id: { type: 'string' },
-                  label: { type: 'string' },
-                  insertText: { type: 'string' },
-                  hint: { type: 'string' },
-                  icon: { type: 'string' },
-                  reference: {
-                    type: 'object',
-                    properties: {
-                      provider: { type: 'string' },
-                      id: { type: 'string' },
-                      label: { type: 'string' },
-                      hint: { type: 'string' },
-                      icon: { type: 'string' },
-                    },
-                    required: ['provider', 'id', 'label', 'hint', 'icon'],
-                    additionalProperties: false,
-                  },
-                },
-                required: ['id', 'label', 'insertText', 'hint', 'icon', 'reference'],
-                additionalProperties: false,
-              },
-            },
-          },
-          required: ['items'],
-          additionalProperties: false,
-        },
+        inputSchema: listWorkspaceFilesInputSchema,
+        outputSchema: listWorkspaceFilesOutputSchema,
         exposeToPrompt: false,
         idempotent: true,
         async handler(input, context) {

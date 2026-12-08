@@ -8,7 +8,9 @@ import {
   COMPOSER_TOOLBAR_SLOT,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HelmxError,
+  s,
   type ConversationActionGuardCapability,
+  type Infer,
   type PluginDefinition,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
@@ -20,6 +22,7 @@ import {
   PLAN_ELIGIBLE_SCOPE,
   PLAN_KV_NAMESPACE,
   PLAN_MARKDOWN_MAX_BYTES,
+  PLAN_MODES,
   PLAN_PANEL_ID,
   PLAN_PLUGIN_ID,
   PLAN_SESSION_DOC,
@@ -29,7 +32,6 @@ import {
   PLAN_TOOL_SAVE,
   type PlanBadgesDoc,
   type PlanConversationRecord,
-  type PlanMode,
   type PlanPluginConfig,
   type PlanPluginOptions,
   type PlanSessionView,
@@ -174,22 +176,42 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         },
       })
 
-      const conversationIdProp = {
-        type: 'integer',
-        minimum: 1,
-        description: 'Target conversation ID (defaults to current conversation context)',
-      } as const
+      const conversationIdProp = s.optional(
+        s.integer({
+          minimum: 1,
+          description: 'Target conversation ID (defaults to current conversation context)',
+        }),
+      )
+      const conversationSelectorInputSchema = s.object({ conversationId: conversationIdProp })
+      const setModeInputSchema = s.object({
+        conversationId: conversationIdProp,
+        mode: s.enum(PLAN_MODES, { description: 'Target plan mode (normal or planning)' }),
+      })
+      const updateDraftInputSchema = s.object({
+        conversationId: conversationIdProp,
+        title: s.string({
+          minLength: 1,
+          maxLength: PLAN_TITLE_MAX_CHARS,
+          description: `Plan draft title (1-${PLAN_TITLE_MAX_CHARS} characters)`,
+        }),
+        markdown: s.string({
+          minLength: 1,
+          description: `Plan draft markdown body (1-${PLAN_MARKDOWN_MAX_BYTES} UTF-8 bytes)`,
+        }),
+        expectedVersion: s.optional(
+          s.integer({
+            minimum: 0,
+            description: 'Optional optimistic concurrency draft version check',
+          }),
+        ),
+      })
 
-      ctx.action<{ conversationId?: number }, PlanSessionView>({
+      ctx.action<Infer<typeof conversationSelectorInputSchema>, PlanSessionView>({
         id: 'toggle',
         description: 'Toggle planning mode for a top-level conversation (--conversation-id or --current)',
         visibility: 'public',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          properties: { conversationId: conversationIdProp },
-          additionalProperties: false,
-        },
+        inputSchema: conversationSelectorInputSchema,
         outputSchema: PLAN_SESSION_VIEW_SCHEMA,
         handler(input, context) {
           const targetId = resolveTargetConversationId(input.conversationId, context)
@@ -197,24 +219,12 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         },
       })
 
-      ctx.action<{ conversationId?: number; mode: PlanMode }, PlanSessionView>({
+      ctx.action<Infer<typeof setModeInputSchema>, PlanSessionView>({
         id: 'set_mode',
         description: 'Set planning mode (normal or planning) for a top-level conversation (--conversation-id or --current)',
         visibility: 'public',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          properties: {
-            conversationId: conversationIdProp,
-            mode: {
-              type: 'string',
-              enum: ['normal', 'planning'],
-              description: 'Target plan mode (normal or planning)',
-            },
-          },
-          required: ['mode'],
-          additionalProperties: false,
-        },
+        inputSchema: setModeInputSchema,
         outputSchema: PLAN_SESSION_VIEW_SCHEMA,
         handler(input, context) {
           const targetId = resolveTargetConversationId(input.conversationId, context)
@@ -222,17 +232,13 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         },
       })
 
-      ctx.action<{ conversationId?: number }, PlanSessionView>({
+      ctx.action<Infer<typeof conversationSelectorInputSchema>, PlanSessionView>({
         id: 'get',
         description: 'Read current plan mode state, draft, and latest approved plan info for a conversation (--conversation-id or --current)',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
-        inputSchema: {
-          type: 'object',
-          properties: { conversationId: conversationIdProp },
-          additionalProperties: false,
-        },
+        inputSchema: conversationSelectorInputSchema,
         outputSchema: PLAN_SESSION_VIEW_SCHEMA,
         handler(input, context) {
           const targetId = resolveTargetConversationId(input.conversationId, context)
@@ -240,39 +246,13 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         },
       })
 
-      ctx.action<
-        { conversationId?: number; title: string; markdown: string; expectedVersion?: number },
-        PlanSessionView
-      >({
+      ctx.action<Infer<typeof updateDraftInputSchema>, PlanSessionView>({
         id: 'update_draft',
         description:
           'Update the plan draft title and markdown for a top-level conversation (--conversation-id or --current)',
         visibility: 'public',
         exposeToPrompt: false,
-        inputSchema: {
-          type: 'object',
-          properties: {
-            conversationId: conversationIdProp,
-            title: {
-              type: 'string',
-              minLength: 1,
-              maxLength: PLAN_TITLE_MAX_CHARS,
-              description: `Plan draft title (1-${PLAN_TITLE_MAX_CHARS} characters)`,
-            },
-            markdown: {
-              type: 'string',
-              minLength: 1,
-              description: `Plan draft markdown body (1-${PLAN_MARKDOWN_MAX_BYTES} UTF-8 bytes)`,
-            },
-            expectedVersion: {
-              type: 'integer',
-              minimum: 0,
-              description: 'Optional optimistic concurrency draft version check',
-            },
-          },
-          required: ['title', 'markdown'],
-          additionalProperties: false,
-        },
+        inputSchema: updateDraftInputSchema,
         outputSchema: PLAN_SESSION_VIEW_SCHEMA,
         handler(input, context) {
           const targetId = resolveTargetConversationId(input.conversationId, context)

@@ -7,11 +7,13 @@
  * optional `formatHuman` hooks, deduplicated `extraFlags` overrides, help-only `flagHelp`
  * overrides, and `customHandlers` for composite commands (e.g. `nodes upgrade`).
  */
-import type {
-  CoreOperationHttpSpec,
-  CoreOperationKey,
-  CoreOperationPositionalSpec,
-  CoreOperationSpec,
+import {
+  compileValidator,
+  formatValidationIssues,
+  type CoreOperationHttpSpec,
+  type CoreOperationKey,
+  type CoreOperationPositionalSpec,
+  type CoreOperationSpec,
 } from '@helmx/protocol'
 import type { FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
@@ -59,6 +61,8 @@ export interface CommandsFromOperationsOptions<TOps extends readonly CoreOperati
   readonly formatHuman?: Partial<Record<CoreOperationKey<TOps>, CoreCliFormatHuman>>
   /** Optional client-side validation/normalization before HTTP request, keyed by `spec.key`. */
   readonly validateInput?: Partial<Record<CoreOperationKey<TOps>, CoreCliValidateInput>>
+  /** Operations that opt out of automatic `spec.inputSchema` pre-validation before HTTP requests. */
+  readonly skipSchemaValidation?: ReadonlySet<CoreOperationKey<TOps>>
   /** Optional HTTP response shape check after request, keyed by `spec.key`. */
   readonly validateResponse?: Partial<Record<CoreOperationKey<TOps>, CoreCliValidateResponse>>
   /** Optional extra CLI flags appended to or overriding schema-derived flags, keyed by `spec.key`. */
@@ -268,6 +272,15 @@ function buildStandardCommand(
 
       const validator = options.validateInput?.[spec.key]
       const validatedInput = validator ? (validator(input, ctx) ?? input) : input
+      if (!options.skipSchemaValidation?.has(spec.key)) {
+        const schemaValidator = compileValidator(spec.inputSchema)
+        if (!schemaValidator.check(validatedInput)) {
+          throw new CliError(
+            formatValidationIssues(schemaValidator.errors(validatedInput)),
+            'invalid_flag_value',
+          )
+        }
+      }
       const { path, body } = resolveHttpRequestTarget(spec, validatedInput)
       const hub = await ctx.hub()
       const result = await hub.request<unknown>(spec.http.method, path, {

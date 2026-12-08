@@ -693,6 +693,7 @@ interface PresetDraft {
   probeBinary: string
   statusStrategy: TerminalPresetStatusStrategy
   blockedPatternsText: string
+  workingPatternsText: string
   modelFlag: string
   defaultModel: string
   modelsText: string
@@ -711,6 +712,7 @@ function emptyPresetDraft(): PresetDraft {
     probeBinary: '',
     statusStrategy: 'agent-heuristic',
     blockedPatternsText: '',
+    workingPatternsText: '',
     modelFlag: '',
     defaultModel: '',
     modelsText: '',
@@ -732,6 +734,7 @@ function presetToDraft(preset: TerminalPreset): PresetDraft {
     probeBinary: preset.probeBinary ?? '',
     statusStrategy: preset.statusStrategy ?? 'shell',
     blockedPatternsText: (preset.blockedPatterns ?? []).join('\n'),
+    workingPatternsText: (preset.workingPatterns ?? []).join('\n'),
     modelFlag: preset.modelFlag ?? '',
     defaultModel: preset.defaultModel ?? '',
     modelsText: formatPresetModelsText(preset.models),
@@ -821,6 +824,10 @@ export function PresetManagerDrawer({
         .split('\n')
         .map((line) => line.trim())
         .filter((line) => line.length > 0)
+      const workingPatterns = draft.workingPatternsText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0)
       await ctx.callAction('preset_save', {
         id: cleanId,
         name: cleanName,
@@ -830,6 +837,7 @@ export function PresetManagerDrawer({
         ...(draft.probeBinary.trim() !== '' ? { probeBinary: draft.probeBinary.trim() } : {}),
         statusStrategy: draft.statusStrategy,
         ...(blockedPatterns.length > 0 ? { blockedPatterns } : {}),
+        ...(workingPatterns.length > 0 ? { workingPatterns } : {}),
         ...(draft.modelFlag.trim() !== '' ? { modelFlag: draft.modelFlag.trim() } : {}),
         ...(draft.defaultModel.trim() !== '' ? { defaultModel: draft.defaultModel.trim() } : {}),
         // `preset_save` is a full overwrite, so omitting `models` clears the list.
@@ -1104,6 +1112,20 @@ export function PresetManagerDrawer({
                   placeholder="Do you want to proceed?"
                   onChange={(e) =>
                     setDraft({ ...draft, blockedPatternsText: e.target.value })
+                  }
+                />
+              </Field>
+              <Field
+                label={t(TERMINAL_COPY.presetWorkingPatterns)}
+                hint={t(TERMINAL_COPY.presetWorkingPatternsHint)}
+              >
+                <Textarea
+                  rows={2}
+                  value={draft.workingPatternsText}
+                  disabled={saving}
+                  placeholder="esc to interrupt"
+                  onChange={(e) =>
+                    setDraft({ ...draft, workingPatternsText: e.target.value })
                   }
                 />
               </Field>

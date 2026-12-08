@@ -3,8 +3,8 @@
  * 乐观写回、flush 失败回滚、启动期对账，以及跨写操作的串行写锁（含排空等待）。
  */
 import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
-import { CRON_DOC_NAME, failCorrupt, type CronClock, type CronDoc, type CronJob, type CronUpdateInput } from './contracts.js'
-import { buildUpdatedCronJob, sanitizeCronDescription, sanitizeCronText } from './inputs.js'
+import { CRON_DOC_NAME, failCorrupt, type CronClock, type CronDoc, type CronJob } from './contracts.js'
+import { buildUpdatedCronJob, sanitizeCronDescription, sanitizeCronText, type CronUpdateInput } from './inputs.js'
 import { assertValidSchedule, nextFireTime, parseCronDoc } from './parse.js'
 
 export interface CronStore {

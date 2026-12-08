@@ -5,7 +5,10 @@
  */
 import {
   NODE_CORE_OPERATIONS,
+  checkSchema,
   formatHubListenSummary,
+  isValidForwardId,
+  s,
   type HubAccessEndpoint,
   type HubAccessInfo,
   type NodeAutoUpgradeStatus,
@@ -20,14 +23,69 @@ import {
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import type { Io } from '../options.js'
-import { printTableColumns, printText } from '../output.js'
+import { formatTableHuman, printTableColumns, printText } from '../output.js'
 import { runWithSignalAbort, type StreamRunResult } from '../stream.js'
 import { commandsFromOperations } from './from-operations.js'
 import { schemaFlag } from './schema-flag-overrides.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import { assertNoExtraPositionals, printResult, requirePositional } from './shared.js'
 
-const FORWARD_ID_RE = /^fwd-[0-9a-f-]{36}$/
+const CONNECT_GUIDE_SCHEMA = s.object(
+  {
+    hubUrl: s.string(),
+    loopbackWarning: s.boolean(),
+    installCommand: s.string(),
+    oneLineCommand: s.string(),
+    connectCommand: s.string(),
+    startDaemonCommand: s.string(),
+    serviceInstallCommand: s.string(),
+    doctorCommand: s.string(),
+  },
+  { additionalProperties: true },
+)
+
+const UPGRADE_CHECK_SCHEMA = s.object(
+  {
+    currentVersion: s.string(),
+    latestVersion: s.string(),
+    updateAvailable: s.boolean(),
+  },
+  { additionalProperties: true },
+)
+
+const ENDPOINTS_RESPONSE_SCHEMA = s.object(
+  {
+    listenHost: s.string(),
+    listenPort: s.number(),
+    endpoints: s.array(s.unknown()),
+  },
+  { additionalProperties: true },
+)
+
+const NODE_DIRS_RESPONSE_SCHEMA = s.object(
+  {
+    nodeId: s.string(),
+    path: s.string(),
+    parent: s.nullable(s.string()),
+    entries: s.array(s.unknown()),
+    truncated: s.boolean(),
+  },
+  { additionalProperties: true },
+)
+
+const AUTO_UPGRADE_RETRY_SCHEMA = s.object(
+  {
+    ok: s.literal(true),
+    autoUpgrade: s.object(
+      {
+        status: s.string(),
+        targetVersion: s.string(),
+      },
+      { additionalProperties: true },
+    ),
+  },
+  { additionalProperties: true },
+)
 
 function formatGiB(bytes: number): string {
   const gib = bytes / (1024 ** 3)
@@ -57,18 +115,6 @@ function formatNodeHealth(node: NodeInfo): string {
   return parts.length > 0 ? parts.join(' | ') : 'ok'
 }
 
-function printNodesTable(io: Io, nodes: NodeInfo[]): void {
-  printTableColumns(io, nodes, [
-    { label: 'id', value: (n) => n.id },
-    { label: 'kind', value: (n) => n.kind },
-    { label: 'online', value: (n) => String(n.online) },
-    { label: 'version', value: (n) => n.version ?? '' },
-    { label: 'hostname', value: (n) => n.hostname ?? '' },
-    { label: 'platform', value: (n) => n.platform ?? '' },
-    { label: 'health', value: (n) => formatNodeHealth(n) },
-  ])
-}
-
 function printEndpointsOutput(io: Io, info: HubAccessInfo): void {
   printText(
     io,
@@ -95,41 +141,14 @@ function printNodeDirsOutput(io: Io, listing: NodeDirectoryListing, includeFiles
   }
 }
 
-function printForwardsTable(io: Io, forwards: NodeForwardSession[]): void {
-  printTableColumns(io, forwards, [
-    { label: 'forwardId', value: (f) => f.forwardId },
-    { label: 'node', value: (f) => f.nodeId },
-    { label: 'listen', value: (f) => f.listenHost },
-    { label: 'port', value: (f) => String(f.listenPort) },
-    { label: 'target', value: (f) => f.targetHost },
-    { label: 'port', value: (f) => String(f.targetPort) },
-    { label: 'active', value: (f) => String(f.activeConnections) },
-  ])
-}
-
 function formatEndpointMeta(endpoint: HubAccessEndpoint): string {
   return endpoint.interface ? `${endpoint.kind}, ${endpoint.interface}` : endpoint.kind
 }
 
-function isValidConnectGuide(value: unknown): value is NodeConnectGuide {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  const g = value as Partial<NodeConnectGuide>
-  return (
-    typeof g.hubUrl === 'string' &&
-    typeof g.loopbackWarning === 'boolean' &&
-    typeof g.installCommand === 'string' &&
-    typeof g.oneLineCommand === 'string' &&
-    typeof g.connectCommand === 'string' &&
-    typeof g.startDaemonCommand === 'string' &&
-    typeof g.serviceInstallCommand === 'string' &&
-    typeof g.doctorCommand === 'string'
-  )
-}
-
 /** Human output for nodes issue: render server-generated `connectGuide` and alternative reachable endpoints. */
 function printIssuedToken(io: Io, issued: NodeIssuedToken): void {
-  const guide = issued.connectGuide
-  if (!isValidConnectGuide(guide)) {
+  const guide: unknown = issued.connectGuide
+  if (!checkSchema<NodeConnectGuide>(CONNECT_GUIDE_SCHEMA, guide)) {
     throw new CliError('Hub issue response is missing a valid connectGuide', 'invalid_response')
   }
   const primaryKey = guide.hubUrl.replace(/\/+$/, '').toLowerCase()
@@ -227,26 +246,6 @@ function printForwardDetail(io: Io, forward: NodeForwardSession): void {
   printText(io, lines.join('\n'))
 }
 
-/** Minimal guard for upgrade check fields consumed directly by human formatting. */
-function requireUpgradeCheckFields(value: unknown): NodeUpgradeCheckResult {
-  const v = value as Partial<NodeUpgradeCheckResult> | null | undefined
-  if (
-    !v || typeof v !== 'object' || Array.isArray(v) ||
-    typeof v.currentVersion !== 'string' ||
-    typeof v.latestVersion !== 'string' ||
-    typeof v.updateAvailable !== 'boolean'
-  ) {
-    throw new CliError('Hub upgrade check response is missing fields (currentVersion/latestVersion/updateAvailable)', 'invalid_response')
-  }
-  return v as NodeUpgradeCheckResult
-}
-
-function requireValidForwardId(forwardId: unknown): void {
-  if (typeof forwardId !== 'string' || !FORWARD_ID_RE.test(forwardId)) {
-    throw new CliError('forwardId must be in fwd-<uuid> format', 'invalid_id')
-  }
-}
-
 const NODE_UPGRADE_SPEC = NODE_CORE_OPERATIONS.find((op) => op.key === 'nodes.upgrade')!
 
 /** Flag specs for composite `nodes upgrade` command (schema-derived upgrade flags + `--check` / `--current`). */
@@ -324,7 +323,13 @@ async function runNodesUpgrade(ctx: CommandContext): Promise<void> {
   const hub = await ctx.hub()
   if (check) {
     const query = registryUrl !== undefined ? `?registryUrl=${encodeURIComponent(registryUrl)}` : ''
-    const checked = requireUpgradeCheckFields(await hub.get<NodeUpgradeCheckResult>(`/api/nodes/${encodeURIComponent(nodeId)}/upgrade/check${query}`))
+    const checked: unknown = await hub.get<unknown>(`/api/nodes/${encodeURIComponent(nodeId)}/upgrade/check${query}`)
+    if (!checkSchema<NodeUpgradeCheckResult>(UPGRADE_CHECK_SCHEMA, checked)) {
+      throw new CliError(
+        'Hub upgrade check response is missing fields (currentVersion/latestVersion/updateAvailable)',
+        'invalid_response',
+      )
+    }
     if (ctx.json) printResult(ctx, checked)
     else printUpgradeCheck(ctx.io, nodeId, checked)
     return
@@ -463,10 +468,10 @@ export function nodesCommands(): CommandSpec[] {
   return commandsFromOperations(NODE_CORE_OPERATIONS, {
     validateInput: {
       'nodes.forward_inspect': (input) => {
-        requireValidForwardId(input.id)
+        if (!isValidForwardId(input.id)) throw new CliError('forwardId must be in fwd-<uuid> format', 'invalid_id')
       },
       'nodes.forward_stop': (input) => {
-        requireValidForwardId(input.id)
+        if (!isValidForwardId(input.id)) throw new CliError('forwardId must be in fwd-<uuid> format', 'invalid_id')
       },
     },
     validateResponse: {
@@ -476,30 +481,12 @@ export function nodesCommands(): CommandSpec[] {
         }
       },
       'nodes.endpoints': (value) => {
-        const info = value as Partial<HubAccessInfo> | null | undefined
-        if (
-          !info ||
-          typeof info !== 'object' ||
-          Array.isArray(info) ||
-          typeof info.listenHost !== 'string' ||
-          typeof info.listenPort !== 'number' ||
-          !Array.isArray(info.endpoints)
-        ) {
+        if (!checkSchema(ENDPOINTS_RESPONSE_SCHEMA, value)) {
           throw new CliError('Hub endpoints response is invalid', 'invalid_response')
         }
       },
       'nodes.dirs': (value) => {
-        const listing = value as Partial<NodeDirectoryListing> | null | undefined
-        if (
-          !listing ||
-          typeof listing !== 'object' ||
-          Array.isArray(listing) ||
-          typeof listing.nodeId !== 'string' ||
-          typeof listing.path !== 'string' ||
-          (listing.parent !== null && typeof listing.parent !== 'string') ||
-          !Array.isArray(listing.entries) ||
-          typeof listing.truncated !== 'boolean'
-        ) {
+        if (!checkSchema(NODE_DIRS_RESPONSE_SCHEMA, value)) {
           throw new CliError('Hub directory listing response is invalid', 'invalid_response')
         }
       },
@@ -522,25 +509,21 @@ export function nodesCommands(): CommandSpec[] {
         }
       },
       'nodes.auto_upgrade_retry': (value) => {
-        const res = value as { ok?: unknown; autoUpgrade?: Partial<NodeAutoUpgradeStatus> } | null | undefined
-        if (
-          !res ||
-          typeof res !== 'object' ||
-          Array.isArray(res) ||
-          res.ok !== true ||
-          !res.autoUpgrade ||
-          typeof res.autoUpgrade !== 'object' ||
-          typeof res.autoUpgrade.status !== 'string' ||
-          typeof res.autoUpgrade.targetVersion !== 'string'
-        ) {
+        if (!checkSchema(AUTO_UPGRADE_RETRY_SCHEMA, value)) {
           throw new CliError('Hub auto-upgrade retry response is invalid', 'invalid_response')
         }
       },
     },
     formatHuman: {
-      'nodes.list': (ctx, result) => {
-        printNodesTable(ctx.io, result as NodeInfo[])
-      },
+      'nodes.list': formatTableHuman<NodeInfo>([
+        { label: 'id', value: (n) => n.id },
+        { label: 'kind', value: (n) => n.kind },
+        { label: 'online', value: (n) => String(n.online) },
+        { label: 'version', value: (n) => n.version ?? '' },
+        { label: 'hostname', value: (n) => n.hostname ?? '' },
+        { label: 'platform', value: (n) => n.platform ?? '' },
+        { label: 'health', value: (n) => formatNodeHealth(n) },
+      ]),
       'nodes.endpoints': (ctx, result) => {
         printEndpointsOutput(ctx.io, result as HubAccessInfo)
       },
@@ -554,9 +537,15 @@ export function nodesCommands(): CommandSpec[] {
         const res = result as { autoUpgrade: NodeAutoUpgradeStatus }
         printAutoUpgradeRetryResult(ctx.io, String(input.id), res.autoUpgrade)
       },
-      'nodes.forwards': (ctx, result) => {
-        printForwardsTable(ctx.io, result as NodeForwardSession[])
-      },
+      'nodes.forwards': formatTableHuman<NodeForwardSession>([
+        { label: 'forwardId', value: (f) => f.forwardId },
+        { label: 'node', value: (f) => f.nodeId },
+        { label: 'listen', value: (f) => f.listenHost },
+        { label: 'port', value: (f) => String(f.listenPort) },
+        { label: 'target', value: (f) => f.targetHost },
+        { label: 'port', value: (f) => String(f.targetPort) },
+        { label: 'active', value: (f) => String(f.activeConnections) },
+      ]),
       'nodes.forward_inspect': (ctx, result) => {
         printForwardDetail(ctx.io, result as NodeForwardSession)
       },

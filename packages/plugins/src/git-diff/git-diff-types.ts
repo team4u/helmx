@@ -2,6 +2,14 @@
  * Browser-safe DTO types shared across git-diff probes, `builtin:worktree`,
  * `builtin:changes`, and plugin client UIs. Zero Node/SDK imports.
  */
+import type { Infer } from '@helmx/protocol/browser'
+import type {
+  GIT_DIFF_COMMIT_ENTRY_SCHEMA,
+  GIT_DIFF_FILE_ENTRY_SCHEMA,
+  GIT_DIFF_HUNK_ROW_SCHEMA,
+  GIT_DIFF_HUNK_SCHEMA,
+  GIT_DIFF_SUMMARY_SCHEMA,
+} from './git-diff-schemas.js'
 
 export type GitDiffFileStatus = 'M' | 'A' | 'D' | 'R' | 'C' | 'U'
 
@@ -9,48 +17,11 @@ export type WorktreeDiffScope = 'all' | 'committed' | 'uncommitted'
 
 export type WorkspaceDiffScope = 'working' | 'unpushed' | 'commit' | 'since'
 
-export interface GitDiffFileEntry {
-  path: string
-  oldPath?: string
-  status: GitDiffFileStatus
-  additions: number
-  deletions: number
-  binary: boolean
-  untracked: boolean
-}
-
-export interface GitDiffCommitEntry {
-  oid: string
-  shortOid: string
-  subject: string
-  author: string
-  committedAt: number
-  unpushed?: boolean
-}
-
-export interface GitDiffSummary {
-  totalFiles: number
-  additions: number
-  deletions: number
-  untrackedCount: number
-  dirtyFileCount: number
-}
-
-export interface GitDiffHunkRow {
-  kind: 'add' | 'remove' | 'context'
-  oldLine?: number
-  newLine?: number
-  text: string
-}
-
-export interface GitDiffHunk {
-  oldStart: number
-  oldLines: number
-  newStart: number
-  newLines: number
-  header: string
-  rows: GitDiffHunkRow[]
-}
+export type GitDiffFileEntry = Infer<typeof GIT_DIFF_FILE_ENTRY_SCHEMA>
+export type GitDiffCommitEntry = Infer<typeof GIT_DIFF_COMMIT_ENTRY_SCHEMA>
+export type GitDiffSummary = Infer<typeof GIT_DIFF_SUMMARY_SCHEMA>
+export type GitDiffHunkRow = Infer<typeof GIT_DIFF_HUNK_ROW_SCHEMA>
+export type GitDiffHunk = Infer<typeof GIT_DIFF_HUNK_SCHEMA>
 
 export type GitDiffFileResult =
   | {

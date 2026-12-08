@@ -21,9 +21,11 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import {
   BodyError,
   HelmxError,
+  SCHEMA_PRIMITIVES,
   readBody,
+  s,
   type HelmxPluginContext,
-  type JsonSchema,
+  type Infer,
   type PluginActionContext,
   type PluginKvHandle,
 } from '@helmx/protocol'
@@ -41,7 +43,6 @@ import {
   normalizeTriggerTargetInput,
   webhookPublicMeta,
   webhookSecretKey,
-  type TriggerSessionMode,
   type WebhookMeta,
   type WebhooksDoc,
 } from './contracts.js'
@@ -73,103 +74,56 @@ export const WEBHOOK_DEDUP_TTL_MS = 10 * 60 * 1000
 /** Upper bound on cached `(webhookId:deliveryId)` entries in memory. */
 export const WEBHOOK_DEDUP_MAX_ENTRIES = 10_000
 
-const WEBHOOK_ID_PROP: JsonSchema = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$' }
+const WEBHOOK_ID_PROP = s.string({ pattern: '^[A-Za-z0-9_-]{1,64}$' })
 
-const WEBHOOK_RECORD_OUTPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    webhook: {
-      type: 'object',
-      properties: {
-        id: { type: 'string' },
-        rev: { type: 'string' },
-        hasSecret: { type: 'boolean' },
-        createdAt: { type: 'number' },
-      },
-      required: ['id', 'rev', 'hasSecret', 'createdAt'],
+const WEBHOOK_RECORD_OUTPUT_SCHEMA = s.object({
+  webhook: s.object(
+    {
+      id: s.string(),
+      rev: s.string(),
+      hasSecret: s.boolean(),
+      createdAt: s.number(),
     },
-  },
-  required: ['webhook'],
-  additionalProperties: false,
-}
+    { additionalProperties: true },
+  ),
+})
 
-const WEBHOOK_CREATE_INPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    id: WEBHOOK_ID_PROP,
-    description: { type: 'string', maxLength: MAX_DESCRIPTION },
-    secret: { type: 'string', minLength: 1, maxLength: 512 },
-    mode: { type: 'string', enum: ['isolated', 'dedicated'] },
-    profileId: { type: 'string', minLength: 1, maxLength: 64 },
-    keepLast: { type: 'integer', minimum: 1, maximum: MAX_TRIGGER_KEEP_LAST },
-    targetConversationId: { type: 'integer', minimum: 1 },
-  },
-  required: ['id', 'secret'],
-  additionalProperties: false,
-}
+const WEBHOOK_UPDATE_INPUT_SCHEMA = s.object({
+  id: WEBHOOK_ID_PROP,
+  description: s.optional(s.string({ maxLength: MAX_DESCRIPTION })),
+  mode: s.optional(s.enum(['isolated', 'dedicated'] as const)),
+  profileId: s.optional(s.string({ minLength: 1, maxLength: 64 })),
+  keepLast: s.optional(s.integer({ minimum: 1, maximum: MAX_TRIGGER_KEEP_LAST })),
+  targetConversationId: s.optional(s.integer({ minimum: 1 })),
+})
 
-const WEBHOOK_UPDATE_INPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    id: WEBHOOK_ID_PROP,
-    description: { type: 'string', maxLength: MAX_DESCRIPTION },
-    mode: { type: 'string', enum: ['isolated', 'dedicated'] },
-    profileId: { type: 'string', minLength: 1, maxLength: 64 },
-    keepLast: { type: 'integer', minimum: 1, maximum: MAX_TRIGGER_KEEP_LAST },
-    targetConversationId: { type: 'integer', minimum: 1 },
-  },
-  required: ['id'],
-  additionalProperties: false,
-}
+const WEBHOOK_CREATE_INPUT_SCHEMA = s.extend(WEBHOOK_UPDATE_INPUT_SCHEMA, {
+  secret: s.string({ minLength: 1, maxLength: 512 }),
+})
 
-const WEBHOOK_LIST_INPUT_SCHEMA: JsonSchema = { type: 'object', properties: {}, additionalProperties: false }
+const WEBHOOK_LIST_INPUT_SCHEMA = SCHEMA_PRIMITIVES.emptyObject
 
-const WEBHOOK_LIST_OUTPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: { webhooks: { type: 'array' } },
-  required: ['webhooks'],
-  additionalProperties: false,
-}
+const WEBHOOK_LIST_OUTPUT_SCHEMA = s.object({
+  webhooks: s.array(s.anyObject()),
+})
 
-const WEBHOOK_DELETE_INPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: { id: WEBHOOK_ID_PROP },
-  required: ['id'],
-  additionalProperties: false,
-}
+const WEBHOOK_DELETE_INPUT_SCHEMA = s.object({
+  id: WEBHOOK_ID_PROP,
+})
 
-const WEBHOOK_DELETE_OUTPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: { deleted: { type: 'boolean' } },
-  required: ['deleted'],
-  additionalProperties: false,
-}
+const WEBHOOK_DELETE_OUTPUT_SCHEMA = s.object({
+  deleted: s.boolean(),
+})
+
+type CreateWebhookInput = Infer<typeof WEBHOOK_CREATE_INPUT_SCHEMA>
+type UpdateWebhookInput = Infer<typeof WEBHOOK_UPDATE_INPUT_SCHEMA>
 
 export interface RegisterWebhookResult {
   createWebhook(input: CreateWebhookInput, context: PluginActionContext): Promise<{ webhook: WebhookMeta }>
   updateWebhook(input: UpdateWebhookInput): Promise<{ webhook: WebhookMeta }>
   listWebhooks(): { webhooks: WebhookMeta[] }
-  deleteWebhook(input: { id: string }): Promise<{ deleted: true }>
+  deleteWebhook(input: Infer<typeof WEBHOOK_DELETE_INPUT_SCHEMA>): Promise<{ deleted: true }>
   getWebhook(id: string): WebhookMeta | undefined
-}
-
-interface CreateWebhookInput {
-  id: string
-  description?: string
-  secret: string
-  targetConversationId?: number
-  mode?: TriggerSessionMode
-  profileId?: string
-  keepLast?: number
-}
-
-interface UpdateWebhookInput {
-  id: string
-  description?: string
-  targetConversationId?: number
-  mode?: TriggerSessionMode
-  profileId?: string
-  keepLast?: number
 }
 
 interface WebhookStore {
