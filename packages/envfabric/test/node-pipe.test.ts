@@ -11,7 +11,6 @@
  */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import fs from 'node:fs/promises'
 import http from 'node:http'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
@@ -19,7 +18,7 @@ import { WebSocket } from 'ws'
 import { HelmxError, NODE_PIPE_HELLO_MAX_BYTES, type NodePipeOpenInput } from '@helmx/protocol'
 import { createNodeDaemon } from '@helmx/node'
 import { deferred, waitFor } from '@helmx/test-kit'
-import { makeTempDir } from '@helmx/test-kit/node'
+import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 import {
   attachNodePipeGateway,
   createEnvFabric,
@@ -271,7 +270,7 @@ test('local openPipeProcess: bidirectional stdio, stdin_eof separation, kill/clo
     assert.equal(sleepExit.signal, 'SIGTERM')
   } finally {
     await fabric.dispose()
-    await fs.rm(dir, { recursive: true, force: true })
+    await cleanupDir(dir)
   }
 })
 
@@ -469,7 +468,7 @@ test('remote @helmx/node end-to-end: stdio roundtrip, stdin_eof vs exit, backpre
     await gateways.close()
     await fabric.dispose()
     await new Promise<void>((resolve) => server.close(() => resolve()))
-    await fs.rm(dir, { recursive: true, force: true })
+    await cleanupDir(dir)
   }
 })
 
