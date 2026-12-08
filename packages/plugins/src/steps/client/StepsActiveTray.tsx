@@ -8,12 +8,13 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ComposerScopeProps, ConversationStatus } from '@helmx/protocol/browser'
-import { Badge, DockTray, DockTrayRow, IconButton, resolveLocalizedText } from '@helmx/ui'
+import { Badge, DockTray, DockTrayRow, IconButton } from '@helmx/ui'
 import {
   usePluginAction,
   usePluginContext,
   usePluginLocale,
   usePluginSessionDocState,
+  usePluginTranslator,
 } from '@helmx/plugin-client'
 import {
   STEPS_COPY,
@@ -44,7 +45,7 @@ function StepsActiveTrayInner({
   conversationStatus: ConversationStatus | undefined
 }): ReactNode {
   const locale = usePluginLocale()
-  const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
+  const t = usePluginTranslator()
 
   const docState = usePluginSessionDocState<unknown>(STEPS_SESSION_DOC, { conversationId })
   const rawDocRef = useRef<unknown>(docState.data)

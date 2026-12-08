@@ -101,7 +101,7 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
       closeLabel={t(C.closeTitle)}
       className="mermaid-preview-modal"
       headerActions={
-        <div className="mermaid-modal-actions">
+        <div className="flex-row flex-wrap">
           <Badge tone="neutral" mono className="tabular-nums">{Math.round(scale * 100)}%</Badge>
           <IconButton variant="secondary" size="sm" icon="zoom-in" onClick={() => zoomBy(STEP)} label={t(C.zoomInTitle)} />
           <IconButton variant="secondary" size="sm" icon="zoom-out" onClick={() => zoomBy(-STEP)} label={t(C.zoomOutTitle)} />
@@ -143,9 +143,9 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
       ) : error !== null ? (
         <div className="mermaid-modal-status">
           <Callout tone="err" title={t(C.renderFailed)}>
-            <div className="mermaid-error-body">
+            <div className="mermaid-error-body flex-col gap-2">
               <span className="selectable">{error}</span>
-              <div className="mermaid-error-actions">
+              <div className="flex-row-md">
                 <Button variant="secondary" size="sm" icon="refresh-cw" onClick={() => { setError(null); setRenderedSvg(null); setRetryCount((n) => n + 1) }}>
                   {t(C.retry)}
                 </Button>

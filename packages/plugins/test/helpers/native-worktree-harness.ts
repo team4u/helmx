@@ -699,3 +699,41 @@ export function makeFakeIsolation(options: FakeIsolationOptions = {}): FakeIsola
     }),
   }
 }
+
+export async function assertHelmxReject(
+  fn: () => Promise<unknown>,
+  code: string,
+  extra?: (err: HelmxError) => void,
+): Promise<HelmxError> {
+  let caught: unknown
+  try {
+    await fn()
+  } catch (err) {
+    caught = err
+  }
+  assert.ok(caught instanceof HelmxError, `expected HelmxError(${code}), got ${String(caught)}`)
+  assert.equal(caught.code, code, `expected code ${code}, got ${caught.code}: ${caught.message}`)
+  extra?.(caught)
+  return caught
+}
+
+export async function spawnOneWorktreeRecord(
+  th: Awaited<ReturnType<typeof openSpawnHarness>>,
+  opts: { prompt?: string; agentId?: string; markIdle?: boolean } = {},
+): Promise<{ childId: number; record: ManagedWorktreeRecord }> {
+  let childId = 0
+  await th.spawnIsolated({
+    parentConversationId: 1,
+    prompt: opts.prompt ?? '任务',
+    isolation: 'worktree',
+    ...(opts.agentId !== undefined ? { agentId: opts.agentId } : {}),
+    onResolved: (info: { conversationId?: number }) => {
+      childId = info.conversationId ?? 0
+    },
+  } as never)
+  th.allocator.invalidateCache()
+  const record = th.allocator.getForConversation(childId)
+  assert.ok(record, 'expected managed worktree record for spawned child')
+  if (opts.markIdle) th.markIdle(childId)
+  return { childId, record }
+}

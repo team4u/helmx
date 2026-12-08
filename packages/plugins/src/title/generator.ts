@@ -172,54 +172,35 @@ function truncateCleanly(text: string, maxChars: number): string {
   return text.slice(0, end).trim()
 }
 
+const TRAILING_PUNCT_RE = /[。.!！?？:：;；]+$/g
+const TITLE_PREFIX_RE = /^(?:title|标题|主题)\s*[:：]\s*/i
+
 /** Validate and normalize raw title completion output into a clean single-line title. */
 export function parseGeneratedTitle(raw: string): string {
-  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '\n')
-  const lines = withoutThink
+  const lines = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '\n')
     .replace(/\r\n?/g, '\n')
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line !== '' && !line.startsWith('```') && !line.startsWith('~~~'))
 
-  let line = lines[0] ?? ''
-  line = line.replace(/^(?:title|标题|主题)\s*[:：]\s*/i, '')
-  line = line.replace(/^#{1,6}\s+/, '')
-  line = line.replace(/[。.!！?？:：;；]+$/g, '').trim()
+  let line = (lines[0] ?? '').replace(TITLE_PREFIX_RE, '').replace(/^#{1,6}\s+/, '').replace(TRAILING_PUNCT_RE, '').trim()
   line = stripPairedWrappers(line)
-  line = line.replace(/^(?:title|标题|主题)\s*[:：]\s*/i, '')
-  line = line
+    .replace(TITLE_PREFIX_RE, '')
     .replace(/[\u0000-\u001f\u007f]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-  line = line.replace(/[。.!！?？:：;；]+$/g, '').trim()
-  line = stripPairedWrappers(line)
-  line = line.replace(/[。.!！?？:：;；]+$/g, '').trim()
+    .replace(TRAILING_PUNCT_RE, '')
+    .trim()
+  line = stripPairedWrappers(line).replace(TRAILING_PUNCT_RE, '').trim()
 
-  if (line.length < TITLE_MIN_CHARS) {
-    throw new HelmxError(
-      'title_output_invalid',
-      `Generated conversation title rejected (length ${line.length} < ${TITLE_MIN_CHARS})`,
-      502,
-      { length: line.length, reason: 'too_short' },
-    )
+  const reject = (len: number, reason: 'too_short' | 'too_long', detail: string): never => {
+    throw new HelmxError('title_output_invalid', `Generated conversation title rejected ${detail}`, 502, { length: len, reason })
   }
-  if (line.length > TITLE_HARD_REJECT_CHARS) {
-    throw new HelmxError(
-      'title_output_invalid',
-      `Generated conversation title rejected (length ${line.length} > ${TITLE_HARD_REJECT_CHARS})`,
-      502,
-      { length: line.length, reason: 'too_long' },
-    )
-  }
+  if (line.length < TITLE_MIN_CHARS) reject(line.length, 'too_short', `(length ${line.length} < ${TITLE_MIN_CHARS})`)
+  if (line.length > TITLE_HARD_REJECT_CHARS) reject(line.length, 'too_long', `(length ${line.length} > ${TITLE_HARD_REJECT_CHARS})`)
   const bounded = truncateCleanly(line, TITLE_MAX_CHARS)
-  if (bounded.length < TITLE_MIN_CHARS) {
-    throw new HelmxError(
-      'title_output_invalid',
-      `Generated conversation title rejected after truncation (length ${bounded.length} < ${TITLE_MIN_CHARS})`,
-      502,
-      { length: bounded.length, reason: 'too_short' },
-    )
-  }
+  if (bounded.length < TITLE_MIN_CHARS) reject(bounded.length, 'too_short', `after truncation (length ${bounded.length} < ${TITLE_MIN_CHARS})`)
   return bounded
 }
 

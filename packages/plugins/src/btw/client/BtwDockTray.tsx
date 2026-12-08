@@ -1,26 +1,10 @@
 /**
  * Composer-dock entry & attention-gated HUD (`COMPOSER_DOCK_SLOT`) for `builtin:btw`.
- *
- * Two focused branches over native Helmx primitives:
- * - Branch A (inside a temporary `#btw` thread): quiet 28px single-line strip with
- *   [Save as chat] (in-place `keep`) and [Discard] (`dismiss`);
- * - Branch B (inside a parent conversation): `/btw` command handler opening `#btw` in the
- *   right-stage native ConversationPane, plus an attention-gated `<DockTrayRow>` rendered
- *   ONLY while `#btw` is `working | blocked | error` or `unread === true` (`0px` otherwise).
- *
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ComposerScopeProps, ConversationSummary } from '@helmx/protocol/browser'
-import {
-  Button,
-  DockTrayRow,
-  HelmxIcon,
-  IconButton,
-  formatStopwatchMs,
-  resolveLocalizedText,
-} from '@helmx/ui'
+import { Button, DockTrayRow, HelmxIcon, IconButton, formatStopwatchMs } from '@helmx/ui'
 import {
   useComposerCommand,
   useConversation,
@@ -29,6 +13,7 @@ import {
   usePluginContext,
   usePluginLocale,
   usePluginSessionDocState,
+  usePluginTranslator,
   useSharedNowMs,
   type ComposerCommandInvokeMeta,
 } from '@helmx/plugin-client'
@@ -53,18 +38,17 @@ import {
   type BtwSessionState,
 } from './types.ts'
 
-/**
- * Shared `/btw <question>` ask for both dock branches: fires `BTW_ACTION_ASK` and opens the
- * spawned `#btw` thread in the right-stage drawer once it resolves.
- */
+function useBtwAction(verb: 'ask' | 'stop' | 'dismiss' | 'keep') {
+  const locale = usePluginLocale()
+  return usePluginAction({
+    notifyError: true,
+    formatError: (err) => btwActionFailedNotice(verb, err instanceof Error ? err.message : String(err), locale),
+  })
+}
+
 function useBtwAsk(conversationId: number): { ask: (question: string) => void; pending: boolean } {
   const ctx = usePluginContext()
-  const locale = usePluginLocale()
-  const askCtl = usePluginAction({
-    notifyError: true,
-    formatError: (err) =>
-      btwActionFailedNotice('ask', err instanceof Error ? err.message : String(err), locale),
-  })
+  const askCtl = useBtwAction('ask')
   const ask = useCallback(
     (question: string): void => {
       void askCtl.run(
@@ -74,9 +58,7 @@ function useBtwAsk(conversationId: number): { ask: (question: string) => void; p
           conversationId,
           onSuccess: (res) => {
             const nextId = extractBtwConversationId(res)
-            if (nextId !== undefined) {
-              ctx.openConversationDrawer(nextId)
-            }
+            if (nextId !== undefined) ctx.openConversationDrawer(nextId)
           },
         },
       )
@@ -86,73 +68,46 @@ function useBtwAsk(conversationId: number): { ask: (question: string) => void; p
   return { ask, pending: askCtl.pending }
 }
 
-function BtwSessionStrip({
-  conversationId,
-}: {
-  conversationId: number
-}): ReactNode {
-  const locale = usePluginLocale()
-  const t = (text: { en: string; 'zh-CN': string }): string => resolveLocalizedText(text, locale)
-
+function BtwSessionStrip({ conversationId }: { conversationId: number }): ReactNode {
+  const t = usePluginTranslator()
   const docState = usePluginSessionDocState<unknown>(BTW_SESSION_DOC, { conversationId })
-  const sessionState = parseBtwSessionState(docState.data)
-  const readOnly = sessionState?.readOnly === true
+  const readOnly = parseBtwSessionState(docState.data)?.readOnly === true
 
   const { ask, pending: askPending } = useBtwAsk(conversationId)
-  const keepCtl = usePluginAction({
-    notifyError: true,
-    formatError: (err) =>
-      btwActionFailedNotice('keep', err instanceof Error ? err.message : String(err), locale),
-  })
-  const dismissCtl = usePluginAction({
-    notifyError: true,
-    formatError: (err) =>
-      btwActionFailedNotice('dismiss', err instanceof Error ? err.message : String(err), locale),
-  })
+  const keepCtl = useBtwAction('keep')
+  const dismissCtl = useBtwAction('dismiss')
+  const busy = keepCtl.pending || dismissCtl.pending
 
-  const handleCommand = useCallback(
-    (meta?: ComposerCommandInvokeMeta): boolean | void => {
-      const args = meta?.args?.trim() ?? ''
-      if (args !== '') {
-        if (askPending) return
-        ask(args)
-        return
-      }
-      return false
-    },
-    [ask, askPending],
+  useComposerCommand(
+    BTW_COMMAND_ID,
+    useCallback(
+      (meta?: ComposerCommandInvokeMeta): boolean | void => {
+        const args = meta?.args?.trim() ?? ''
+        if (args === '') return false
+        if (!askPending) ask(args)
+      },
+      [ask, askPending],
+    ),
   )
-
-  useComposerCommand(BTW_COMMAND_ID, handleCommand)
-
-  const handleKeep = useCallback((): void => {
-    if (keepCtl.pending || dismissCtl.pending) return
-    void keepCtl.run(BTW_ACTION_KEEP, { conversationId }, { conversationId })
-  }, [conversationId, dismissCtl.pending, keepCtl])
-
-  const handleDismiss = useCallback((): void => {
-    if (dismissCtl.pending || keepCtl.pending) return
-    void dismissCtl.run(BTW_ACTION_DISMISS, { conversationId }, { conversationId })
-  }, [conversationId, dismissCtl, keepCtl.pending])
 
   const hintText = t(readOnly ? BTW_COPY.sessionReadOnlyHint : BTW_COPY.sessionTempHint)
 
   return (
-    <section className="btw-session-strip" aria-label={t(BTW_COPY.sessionStripAria)}>
-      <div className="btw-session-strip-lead">
-        <HelmxIcon name="message-square" size={13} className="btw-session-strip-icon" />
-        <span className="btw-session-strip-text" title={hintText}>
-          {hintText}
-        </span>
+    <section className="btw-session-strip flex-between w-full text-sm" aria-label={t(BTW_COPY.sessionStripAria)}>
+      <div className="flex-row flex-1 min-w-0">
+        <HelmxIcon name="message-square" size={13} className="btw-session-strip-icon shrink-0" />
+        <span className="truncate" title={hintText}>{hintText}</span>
       </div>
-      <div className="btw-session-strip-actions">
+      <div className="flex-row-sm shrink-0">
         <Button
           type="button"
           variant="secondary"
           size="xs"
           pending={keepCtl.pending}
-          disabled={keepCtl.pending || dismissCtl.pending}
-          onClick={handleKeep}
+          disabled={busy}
+          onClick={() => {
+            if (!busy) void keepCtl.run(BTW_ACTION_KEEP, { conversationId }, { conversationId })
+          }}
         >
           {t(BTW_COPY.keepBtn)}
         </Button>
@@ -161,8 +116,10 @@ function BtwSessionStrip({
           variant="ghost"
           size="xs"
           pending={dismissCtl.pending}
-          disabled={dismissCtl.pending || keepCtl.pending}
-          onClick={handleDismiss}
+          disabled={busy}
+          onClick={() => {
+            if (!busy) void dismissCtl.run(BTW_ACTION_DISMISS, { conversationId }, { conversationId })
+          }}
         >
           {t(BTW_COPY.dismissBtn)}
         </Button>
@@ -182,68 +139,29 @@ function BtwParentTrayRow({
 }): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
-  const t = (text: { en: string; 'zh-CN': string }): string => resolveLocalizedText(text, locale)
+  const t = usePluginTranslator()
 
   const isWorking = summary.status === 'working'
   const isBlocked = summary.status === 'blocked'
   const isError = summary.status === 'error'
   const isRunning = isWorking || isBlocked
 
-  const { live } = useConversation(pointer.btwConversationId, {
-    includeDetail: false,
-    includeLive: isWorking,
-  })
+  const { live } = useConversation(pointer.btwConversationId, { includeDetail: false, includeLive: isWorking })
   const nowMs = useSharedNowMs(isWorking)
 
   const [turnStartedAt, setTurnStartedAt] = useState<number>(pointer.startedAt)
-  const prevTurnRef = useRef<{ pointerId: string; wasWorking: boolean }>({
-    pointerId: pointer.id,
-    wasWorking: isWorking,
-  })
+  const prevTurnRef = useRef({ pointerId: pointer.id, wasWorking: isWorking })
   useEffect(() => {
     const prev = prevTurnRef.current
-    if (prev.pointerId !== pointer.id) {
-      prevTurnRef.current = { pointerId: pointer.id, wasWorking: isWorking }
-      setTurnStartedAt(pointer.startedAt)
-      return
-    }
-    if (isWorking && !prev.wasWorking) {
-      setTurnStartedAt(Date.now())
-    }
+    if (prev.pointerId !== pointer.id) setTurnStartedAt(pointer.startedAt)
+    else if (isWorking && !prev.wasWorking) setTurnStartedAt(Date.now())
     prevTurnRef.current = { pointerId: pointer.id, wasWorking: isWorking }
   }, [isWorking, pointer.id, pointer.startedAt])
 
-  const stopCtl = usePluginAction({
-    notifyError: true,
-    formatError: (err) =>
-      btwActionFailedNotice('stop', err instanceof Error ? err.message : String(err), locale),
-  })
-  const dismissCtl = usePluginAction({
-    notifyError: true,
-    formatError: (err) =>
-      btwActionFailedNotice('dismiss', err instanceof Error ? err.message : String(err), locale),
-  })
+  const stopCtl = useBtwAction('stop')
+  const dismissCtl = useBtwAction('dismiss')
 
-  const handleStop = useCallback((): void => {
-    if (stopCtl.pending) return
-    void stopCtl.run(BTW_ACTION_STOP, { conversationId: parentConversationId }, { conversationId: parentConversationId })
-  }, [parentConversationId, stopCtl])
-
-  const handleDismiss = useCallback((): void => {
-    if (dismissCtl.pending) return
-    void dismissCtl.run(
-      BTW_ACTION_DISMISS,
-      { conversationId: parentConversationId },
-      { conversationId: parentConversationId },
-    )
-  }, [dismissCtl, parentConversationId])
-
-  const elapsed =
-    isWorking && nowMs !== undefined
-      ? formatStopwatchMs(Math.max(0, nowMs - turnStartedAt))
-      : undefined
-  const statusLight = btwParentTrayStatusLight(summary)
-  const statusLabel = btwParentTrayStatusLabel(summary, locale)
+  const elapsed = isWorking && nowMs !== undefined ? formatStopwatchMs(Math.max(0, nowMs - turnStartedAt)) : undefined
   const snippet = deriveBtwTraySnippet(pointer, summary, live, locale)
   const rootClass = isBlocked
     ? 'dock-tray btw-dock-tray dock-tray-warn'
@@ -251,111 +169,74 @@ function BtwParentTrayRow({
       ? 'dock-tray btw-dock-tray btw-dock-error'
       : 'dock-tray btw-dock-tray'
 
+  const activeCtl = isRunning ? stopCtl : dismissCtl
+  const activeAction = isRunning ? BTW_ACTION_STOP : BTW_ACTION_DISMISS
+
   return (
-    <div
-      className={rootClass}
-      role="region"
-      aria-label={t(BTW_COPY.trayRegionAria)}
-      data-status={summary.status}
-    >
+    <div className={rootClass} role="region" aria-label={t(BTW_COPY.trayRegionAria)} data-status={summary.status}>
       <DockTrayRow
         classPrefix="btw-tray"
-        status={statusLight}
-        statusLabel={statusLabel}
+        status={btwParentTrayStatusLight(summary)}
+        statusLabel={btwParentTrayStatusLabel(summary, locale)}
         title={t(BTW_COPY.trayTitle)}
         elapsed={elapsed}
-        live={
-          <span className="dock-tray-row-live" title={snippet}>
-            {snippet}
-          </span>
-        }
+        live={<span className="dock-tray-row-live" title={snippet}>{snippet}</span>}
         onOpen={() => ctx.openConversationDrawer(pointer.btwConversationId)}
         openAriaLabel={btwTrayOpenAria(pointer.question, locale)}
         actions={
-          isRunning ? (
-            <IconButton
-              type="button"
-              variant="ghost"
-              size="xs"
-              icon="square"
-              className="dock-tray-row-abort"
-              pending={stopCtl.pending}
-              disabled={stopCtl.pending}
-              label={t(BTW_COPY.stopLabel)}
-              onClick={handleStop}
-            />
-          ) : (
-            <IconButton
-              type="button"
-              variant="ghost"
-              size="xs"
-              icon="x"
-              className="dock-tray-row-abort"
-              pending={dismissCtl.pending}
-              disabled={dismissCtl.pending}
-              label={t(BTW_COPY.dismissLabel)}
-              onClick={handleDismiss}
-            />
-          )
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="xs"
+            icon={isRunning ? 'square' : 'x'}
+            className="dock-tray-row-abort"
+            pending={activeCtl.pending}
+            disabled={activeCtl.pending}
+            label={t(isRunning ? BTW_COPY.stopLabel : BTW_COPY.dismissLabel)}
+            onClick={() => {
+              if (!activeCtl.pending) {
+                void activeCtl.run(activeAction, { conversationId: parentConversationId }, { conversationId: parentConversationId })
+              }
+            }}
+          />
         }
       />
     </div>
   )
 }
 
-function BtwParentDock({
-  conversationId,
-}: {
-  conversationId: number
-}): ReactNode {
+function BtwParentDock({ conversationId }: { conversationId: number }): ReactNode {
   const ctx = usePluginContext()
-
   const docState = usePluginSessionDocState<unknown>(BTW_SESSION_DOC, { conversationId })
   const pointer = parseBtwParentPointer(docState.data, conversationId)
   const conversations = useConversations()
-  const btwConv = useConversation(pointer?.btwConversationId, {
-    includeDetail: false,
-    includeLive: false,
-  })
+  const btwConv = useConversation(pointer?.btwConversationId, { includeDetail: false, includeLive: false })
   const btwSummary =
-    btwConv.summary ??
-    (pointer !== null ? conversations.find((c) => c.id === pointer.btwConversationId) : undefined)
+    btwConv.summary ?? (pointer !== null ? conversations.find((c) => c.id === pointer.btwConversationId) : undefined)
 
   const { ask, pending: askPending } = useBtwAsk(conversationId)
 
-  const handleCommand = useCallback(
-    (meta?: ComposerCommandInvokeMeta): boolean | void => {
-      const args = meta?.args?.trim() ?? ''
-      if (args !== '') {
-        if (askPending) return
-        ask(args)
-        return
-      }
-
-      if (pointer !== null && btwSummary !== undefined) {
-        ctx.openConversationDrawer(pointer.btwConversationId)
-        return
-      }
-
-      // Yield back to the host's unified `/btw ` slash-prefix prefill pipeline.
-      return false
-    },
-    [ask, askPending, btwSummary, ctx, pointer],
+  useComposerCommand(
+    BTW_COMMAND_ID,
+    useCallback(
+      (meta?: ComposerCommandInvokeMeta): boolean | void => {
+        const args = meta?.args?.trim() ?? ''
+        if (args !== '') {
+          if (!askPending) ask(args)
+          return
+        }
+        if (pointer !== null && btwSummary !== undefined) {
+          ctx.openConversationDrawer(pointer.btwConversationId)
+          return
+        }
+        return false
+      },
+      [ask, askPending, btwSummary, ctx, pointer],
+    ),
   )
 
-  useComposerCommand(BTW_COMMAND_ID, handleCommand)
-
-  if (pointer === null || !shouldShowBtwParentTray(btwSummary)) {
-    return null
-  }
-
-  return (
-    <BtwParentTrayRow
-      parentConversationId={conversationId}
-      pointer={pointer}
-      summary={btwSummary!}
-    />
-  )
+  if (pointer === null || !shouldShowBtwParentTray(btwSummary)) return null
+  return <BtwParentTrayRow parentConversationId={conversationId} pointer={pointer} summary={btwSummary!} />
 }
 
 export function BtwDockTray(props: Partial<ComposerScopeProps>): ReactNode {
@@ -366,10 +247,10 @@ export function BtwDockTray(props: Partial<ComposerScopeProps>): ReactNode {
     includeLive: false,
   })
   if (conversationId === undefined) return null
-
   const conversation = props.conversation ?? fallbackConv.summary
-  if (isBtwConversation(conversation)) {
-    return <BtwSessionStrip conversationId={conversationId} />
-  }
-  return <BtwParentDock conversationId={conversationId} />
+  return isBtwConversation(conversation) ? (
+    <BtwSessionStrip conversationId={conversationId} />
+  ) : (
+    <BtwParentDock conversationId={conversationId} />
+  )
 }

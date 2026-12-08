@@ -87,6 +87,14 @@ export function createStepsStateManager(deps: {
   const records = new Map<number, StepsConversationRecord>()
   let stopping = false
 
+  const syncSessionDoc = (conversationId: number, record: StepsConversationRecord | undefined): void => {
+    const view = toStepsSessionView(record)
+    ignoreConversationNotFound(() => {
+      if (view === null) stepsDoc.delete(conversationId)
+      else stepsDoc.set(conversationId, view)
+    })
+  }
+
   const persistRecord = async (
     conversationId: number,
     nextRecord: StepsConversationRecord | undefined,
@@ -113,12 +121,7 @@ export function createStepsStateManager(deps: {
       }
       throw err
     }
-
-    const view = toStepsSessionView(nextRecord)
-    ignoreConversationNotFound(() => {
-      if (view === null) stepsDoc.delete(conversationId)
-      else stepsDoc.set(conversationId, view)
-    })
+    syncSessionDoc(conversationId, nextRecord)
   }
 
   const assertActive = (conversationId: number): void => {
@@ -137,6 +140,22 @@ export function createStepsStateManager(deps: {
         { conversationId: conv.id },
       )
     }
+  }
+
+  const enqueueEligible = <T>(conversationId: number, fn: () => Promise<T>): Promise<T> => {
+    assertActive(conversationId)
+    requireEligibleConversation(conversationId)
+    return queue.enqueue(conversationId, async () => {
+      assertActive(conversationId)
+      requireEligibleConversation(conversationId)
+      return fn()
+    })
+  }
+
+  const clearSettledOutcome = async (conversationId: number, current: StepsConversationRecord): Promise<void> => {
+    if (current.settledOutcome === undefined) return
+    const { settledOutcome: _cleared, ...rest } = current
+    await persistRecord(conversationId, rest)
   }
 
   const findLatestVisibleStepsBeforeRewind = async (
@@ -190,11 +209,7 @@ export function createStepsStateManager(deps: {
           continue
         }
         records.set(convId, parsed)
-        const view = toStepsSessionView(parsed)
-        ignoreConversationNotFound(() => {
-          if (view === null) stepsDoc.delete(convId)
-          else stepsDoc.set(convId, view)
-        })
+        syncSessionDoc(convId, parsed)
       }
     },
 
@@ -207,25 +222,14 @@ export function createStepsStateManager(deps: {
     async updateSteps(conversationId, rawSteps) {
       assertActive(conversationId)
       const normalizedSteps: StepItem[] = normalizeStepItems(rawSteps, (text) => ctx.host.redact(text))
-      requireEligibleConversation(conversationId)
-
-      return queue.enqueue(conversationId, async () => {
-        assertActive(conversationId)
-        requireEligibleConversation(conversationId)
-        const prev = records.get(conversationId)
-        const nextVersion = (prev?.version ?? 0) + 1
+      return enqueueEligible(conversationId, async () => {
+        const nextVersion = (records.get(conversationId)?.version ?? 0) + 1
         const meta = buildStepsPresentationMeta(normalizedSteps, nextVersion)
-
         if (normalizedSteps.length === 0) {
           await persistRecord(conversationId, undefined)
           return { view: null, meta }
         }
-
-        const nextRecord: StepsConversationRecord = {
-          steps: normalizedSteps,
-          version: nextVersion,
-          updatedAt: now(),
-        }
+        const nextRecord: StepsConversationRecord = { steps: normalizedSteps, version: nextVersion, updatedAt: now() }
         await persistRecord(conversationId, nextRecord)
         return { view: toStepsSessionView(nextRecord), meta }
       })
@@ -233,44 +237,23 @@ export function createStepsStateManager(deps: {
 
     getView(conversationId) {
       const conv = ctx.host.getConversation(conversationId)
-      if (!isStepsConversationEligible(conv)) {
-        return createEmptyStepsSessionView()
-      }
-      return toStepsActionView(records.get(conversationId))
+      return isStepsConversationEligible(conv) ? toStepsActionView(records.get(conversationId)) : createEmptyStepsSessionView()
     },
 
     clear(conversationId) {
-      assertActive(conversationId)
-      requireEligibleConversation(conversationId)
-      return queue.enqueue(conversationId, async () => {
-        assertActive(conversationId)
-        requireEligibleConversation(conversationId)
-        if (records.has(conversationId)) {
-          await persistRecord(conversationId, undefined)
-        } else {
-          ignoreConversationNotFound(() => stepsDoc.delete(conversationId))
-        }
+      return enqueueEligible(conversationId, async () => {
+        if (records.has(conversationId)) await persistRecord(conversationId, undefined)
+        else ignoreConversationNotFound(() => stepsDoc.delete(conversationId))
         return createEmptyStepsSessionView()
       })
     },
 
     dismiss(conversationId) {
-      assertActive(conversationId)
-      requireEligibleConversation(conversationId)
-      return queue.enqueue(conversationId, async () => {
-        assertActive(conversationId)
-        requireEligibleConversation(conversationId)
+      return enqueueEligible(conversationId, async () => {
         const current = records.get(conversationId)
-        if (current === undefined) {
-          return createEmptyStepsSessionView()
-        }
-        if (current.dismissedAtVersion === current.version) {
-          return toStepsActionView(current)
-        }
-        const nextRecord: StepsConversationRecord = {
-          ...current,
-          dismissedAtVersion: current.version,
-        }
+        if (current === undefined) return createEmptyStepsSessionView()
+        if (current.dismissedAtVersion === current.version) return toStepsActionView(current)
+        const nextRecord: StepsConversationRecord = { ...current, dismissedAtVersion: current.version }
         await persistRecord(conversationId, nextRecord)
         return toStepsActionView(nextRecord)
       })
@@ -282,14 +265,8 @@ export function createStepsStateManager(deps: {
         if (stopping) return
         const current = records.get(conversationId)
         if (current === undefined) return
-        if (isStepsAllTerminal(current.steps)) {
-          await persistRecord(conversationId, undefined)
-          return
-        }
-        if (current.settledOutcome !== undefined) {
-          const { settledOutcome: _cleared, ...rest } = current
-          await persistRecord(conversationId, rest)
-        }
+        if (isStepsAllTerminal(current.steps)) await persistRecord(conversationId, undefined)
+        else await clearSettledOutcome(conversationId, current)
       })
     },
 
@@ -300,22 +277,14 @@ export function createStepsStateManager(deps: {
         const current = records.get(conversationId)
         if (current === undefined) return
         if (isStepsAllCompleted(current.steps)) {
-          // Cleanly completed checklists (done/skipped only) close immediately once the turn settles.
           await persistRecord(conversationId, undefined)
           return
         }
         if (isStepsAllTerminal(current.steps)) {
-          if (current.settledOutcome !== undefined) {
-            const { settledOutcome: _cleared, ...rest } = current
-            await persistRecord(conversationId, rest)
-          }
+          await clearSettledOutcome(conversationId, current)
           return
         }
-        if (current.settledOutcome === outcome) return
-        await persistRecord(conversationId, {
-          ...current,
-          settledOutcome: outcome,
-        })
+        if (current.settledOutcome !== outcome) await persistRecord(conversationId, { ...current, settledOutcome: outcome })
       })
     },
 

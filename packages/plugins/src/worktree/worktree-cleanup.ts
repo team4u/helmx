@@ -218,6 +218,38 @@ async function assertPathUnusedByProcesses(
   return { processUsage: 'verified' }
 }
 
+function markRecordRemoved(
+  store: WorktreeStore,
+  id: string,
+  opts: {
+    removedReason?: 'directory_missing_forced'
+    unverifiedUsage?: boolean
+    deleteBranch?: boolean
+    branchDeleted?: boolean
+    branchDeleteError?: string
+  },
+): void {
+  store.updateRecord(id, (r) => {
+    const { hold: _clearedHold, branchDeleteError: _prevErr, ...clean } = r
+    const next: ManagedWorktreeRecord = {
+      ...clean,
+      status: 'removed',
+      removedAt: Date.now(),
+      ...(opts.removedReason !== undefined ? { removedReason: opts.removedReason } : {}),
+      ...(opts.unverifiedUsage === true ? { unverifiedUsage: true } : {}),
+    }
+    if (opts.deleteBranch === true) {
+      next.branchDeleted = opts.branchDeleted === true
+      if (opts.branchDeleted !== true && opts.branchDeleteError !== undefined) {
+        next.branchDeleteError = opts.branchDeleteError.slice(0, 2000)
+      }
+    } else if (_prevErr !== undefined) {
+      next.branchDeleteError = _prevErr
+    }
+    return next
+  })
+}
+
 async function deleteBranchAgainstAuthority(
   deps: WorktreeAllocatorDeps,
   record: ManagedWorktreeRecord,
@@ -271,25 +303,17 @@ async function forceClearMissingRegistration(
     }
     const pruned = await pruneWorktreeRegistrations(deps, fresh.nodeId, authority.mainPath, input.signal)
     prune = { ran: true, ok: pruned.ok, ...(pruned.output !== '' ? { output: redact(pruned.output) } : {}) }
+    let branchDeleteError: string | undefined
     if (input.deleteBranch === true && !branchDeleted) {
       const del = await deleteBranchAgainstAuthority(deps, fresh, authority.mainPath, authority.entries[0]!.head, input)
       branchDeleted = del.deleted
-      if (!del.deleted) {
-        store.updateRecord(fresh.id, (r) => ({
-          ...r,
-          branchDeleted: false,
-          branchDeleteError: (del.failureOutput ?? '').slice(0, 2000),
-        }))
-      }
+      if (!del.deleted) branchDeleteError = del.failureOutput ?? ''
     }
-    store.updateRecord(fresh.id, (r) => {
-      const { hold: _clearedHold, ...withoutHold } = r
-      const removedAt = Date.now()
-      const base = { ...withoutHold, status: 'removed' as const, removedAt, removedReason: 'directory_missing_forced' as const }
-      if (input.deleteBranch !== true) return base
-      if (!branchDeleted) return { ...base, branchDeleted: false }
-      const { branchDeleteError: _ignored, ...clean } = withoutHold
-      return { ...clean, status: 'removed' as const, removedAt, removedReason: 'directory_missing_forced' as const, branchDeleted: true }
+    markRecordRemoved(store, fresh.id, {
+      removedReason: 'directory_missing_forced',
+      deleteBranch: input.deleteBranch === true,
+      branchDeleted,
+      branchDeleteError,
     })
   })
   return {
@@ -533,16 +557,11 @@ export async function cleanupWorktree(
         )
         branchDeleted = del.deleted
         if (!del.deleted) {
-          store.updateRecord(fresh.id, (r) => {
-            const { hold: _clearedHold, ...withoutHold } = r
-            return {
-              ...withoutHold,
-              status: 'removed' as const,
-              removedAt: Date.now(),
-              ...(usageCheck.processUsage === 'unverified' ? { unverifiedUsage: true as const } : {}),
-              branchDeleted: false,
-              branchDeleteError: (del.failureOutput ?? '').slice(0, 2000),
-            }
+          markRecordRemoved(store, fresh.id, {
+            unverifiedUsage: usageCheck.processUsage === 'unverified',
+            deleteBranch: true,
+            branchDeleted: false,
+            branchDeleteError: del.failureOutput ?? '',
           })
           throw new HelmxError(
             'branch_delete_failed',
@@ -552,14 +571,10 @@ export async function cleanupWorktree(
           )
         }
       }
-      store.updateRecord(fresh.id, (r) => {
-        const { hold: _clearedHold, ...withoutHold } = r
-        const unverifiedPatch = usageCheck.processUsage === 'unverified' ? { unverifiedUsage: true as const } : {}
-        if (input.deleteBranch !== true) {
-          return { ...withoutHold, ...unverifiedPatch, status: 'removed' as const, removedAt: Date.now() }
-        }
-        const { branchDeleteError: _ignored, ...clean } = withoutHold
-        return { ...clean, ...unverifiedPatch, status: 'removed' as const, removedAt: Date.now(), branchDeleted: true }
+      markRecordRemoved(store, fresh.id, {
+        unverifiedUsage: usageCheck.processUsage === 'unverified',
+        deleteBranch: input.deleteBranch === true,
+        branchDeleted: true,
       })
       outcome = {
         removed: true,

@@ -152,25 +152,7 @@ export class ConversationTokenSpeedTracker {
         this.closeActive()
       }
       if (held && this.active === held) this.active = undefined
-      const seg: Segment = {
-        id: ++this.segmentSeq,
-        taskId: event.taskId,
-        attempt: event.attempt,
-        closed: false,
-        chars: 0,
-        cjkChars: 0,
-        providerOutput: 0,
-        tokens: 0,
-        usedEstimate: false,
-        usedProvider: false,
-        requestStartedAt: event.at,
-        hasTokenDelta: false,
-        midStream: false,
-        rateExcluded: false,
-      }
-      this.window.reset()
-      this.pending.set(seg.taskId, seg)
-      this.active = seg
+      this.startSegment(event.taskId, event.attempt, { requestStartedAt: event.at, midStream: false, providerOutput: 0 })
       return
     }
 
@@ -265,6 +247,33 @@ export class ConversationTokenSpeedTracker {
     this.segmentSeq = 0
   }
 
+  private startSegment(
+    taskId: number,
+    attempt: number,
+    init: { requestStartedAt?: number; midStream: boolean; providerOutput: number },
+  ): Segment {
+    const seg: Segment = {
+      id: ++this.segmentSeq,
+      taskId,
+      attempt,
+      closed: false,
+      chars: 0,
+      cjkChars: 0,
+      providerOutput: init.providerOutput,
+      tokens: 0,
+      usedEstimate: false,
+      usedProvider: false,
+      ...(init.requestStartedAt !== undefined ? { requestStartedAt: init.requestStartedAt } : {}),
+      hasTokenDelta: false,
+      midStream: init.midStream,
+      rateExcluded: false,
+    }
+    this.window.reset()
+    this.pending.set(seg.taskId, seg)
+    this.active = seg
+    return seg
+  }
+
   private ensureSegment(
     event: Exclude<ConversationStreamEvent, { kind: 'request_start' }>,
     held: Segment | undefined,
@@ -274,25 +283,10 @@ export class ConversationTokenSpeedTracker {
       if (held && this.active === held) this.active = undefined
       else if (this.active.taskId !== event.taskId || this.active.attempt !== event.attempt) this.closeActive()
     }
-    const seg: Segment = {
-      id: ++this.segmentSeq,
-      taskId: event.taskId,
-      attempt: event.attempt,
-      closed: false,
-      chars: 0,
-      cjkChars: 0,
-      providerOutput: event.kind !== 'response_end' ? (event.usageOutput ?? 0) : 0,
-      tokens: 0,
-      usedEstimate: false,
-      usedProvider: false,
-      hasTokenDelta: false,
+    return this.startSegment(event.taskId, event.attempt, {
       midStream: true,
-      rateExcluded: false,
-    }
-    this.window.reset()
-    this.pending.set(seg.taskId, seg)
-    this.active = seg
-    return seg
+      providerOutput: event.kind !== 'response_end' ? (event.usageOutput ?? 0) : 0,
+    })
   }
 
   private applyChunkTokens(
