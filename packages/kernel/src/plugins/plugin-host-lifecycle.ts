@@ -24,9 +24,9 @@ import {
   assertDependenciesSatisfied,
   assertNoDependencyCycle,
   assertNoEnabledDependents,
+  collectDependents,
   markDependentsBroken,
 } from './plugin-host-deps.js';
-import { collectPluginInUse } from './plugin-host-inuse.js';
 import {
   clearPluginRegistrations,
   purgePluginEntries,
@@ -39,7 +39,7 @@ import {
   type PluginTransitionContext,
 } from './plugin-host-transitions.js';
 import { assertProvidersIdle, registerProviders } from './provider-coordinator.js';
-import { assertNoLiveTasks } from './service-coordinator.js';
+import { assertNoLiveTasks, collectServiceInUse } from './service-coordinator.js';
 import type { PluginHostBackend, PluginInUseItem, PluginProviderPort, PluginState } from './types.js';
 import type { ClientLifecycleLookup } from './ui-registry.js';
 
@@ -201,6 +201,81 @@ export async function runRegisterTransaction(
   ctx.emitPluginChanged(state);
 }
 
+function appendDependentUsages(
+  plugins: ReadonlyMap<string, PluginState>,
+  pluginId: string,
+  usages: PluginInUseItem[],
+): void {
+  const known = new Set(usages.filter((u) => u.kind === 'plugin_dependency').map((u) => u.id));
+  const additions: PluginInUseItem[] = [];
+  for (const dependent of collectDependents(plugins, pluginId)) {
+    if (known.has(dependent.definition.id)) continue;
+    additions.push({
+      kind: 'plugin_dependency',
+      id: dependent.definition.id,
+      label: `Plugin ${dependent.definition.id} depends on ${pluginId} (${dependent.enabled ? 'enabled' : 'enabling'})`,
+    });
+  }
+  if (additions.length > 0) usages.unshift(...additions);
+}
+
+/**
+ * Aggregates persistent resource usages; skips host queries when lightweight test hosts return `501 unsupported`,
+ * while rethrowing all real errors.
+ */
+async function collectPluginInUse(
+  pluginId: string,
+  state: PluginState,
+  ctx: Pick<PluginLifecycleContext, 'plugins' | 'host'>,
+): Promise<PluginInUseItem[]> {
+  const usages: PluginInUseItem[] = await collectServiceInUse(pluginId, state);
+  appendDependentUsages(ctx.plugins, pluginId, usages);
+
+  const providerIds = state.providers.map((p) => p.provider.id);
+  if (providerIds.length === 0) return usages;
+
+  let profiles: Array<{ id: string; name?: string; model?: string }> = [];
+  if (ctx.host.profiles?.list) {
+    try {
+      profiles = (await ctx.host.profiles.list()) as typeof profiles;
+    } catch (err) {
+      if (!(err instanceof HelmxError && err.code === 'unsupported')) throw err;
+    }
+  }
+  for (const profile of profiles) {
+    if (typeof profile.model === 'string' && providerIds.some((pid) => profile.model!.startsWith(`${pid}/`))) {
+      usages.push({
+        kind: 'profile_model',
+        id: profile.id,
+        label: `profile "${profile.name || profile.id}" uses default model ${profile.model}`,
+      });
+    }
+  }
+
+  let conversations: Array<{ id: number; model?: string }> = [];
+  try {
+    conversations = ctx.host.listConversations() as typeof conversations;
+  } catch (err) {
+    if (!(err instanceof HelmxError && err.code === 'unsupported')) throw err;
+  }
+  for (const conv of conversations) {
+    if (
+      typeof conv.model === 'string' &&
+      conv.model.length > 0 &&
+      providerIds.some((pid) => conv.model!.startsWith(`${pid}/`))
+    ) {
+      usages.push({
+        kind: 'conversation_model',
+        id: String(conv.id),
+        label: `conversation #${conv.id} uses model ${conv.model}`,
+      });
+    }
+  }
+  // Re-check dependents after async probes to prevent TOCTOU races with concurrent enable commits.
+  appendDependentUsages(ctx.plugins, pluginId, usages);
+  return usages;
+}
+
 /**
  * Reject with `409 plugin_in_use` when an enabled plugin declares persistent resource usages (`verb` names the
  * rejected mutation in the message). Synchronous on purpose: each transaction awaits `collectPluginInUse` itself,
@@ -232,10 +307,7 @@ export async function runUnregisterTransaction(
   assertPluginIdle(pluginId, state, ctx);
   // `skipInUse`: uninstall flows already hold their own usage guarantee and skip the probe entirely.
   if (options.force !== true && options.skipInUse !== true) {
-    const usages = await collectPluginInUse(pluginId, state, {
-      plugins: ctx.plugins,
-      host: ctx.host,
-    });
+    const usages = await collectPluginInUse(pluginId, state, ctx);
     assertPluginNotInUse(pluginId, usages, 'unregistering');
   }
   // Re-check idle synchronously after async in-use probes and mark deactivating before stopping.
@@ -306,10 +378,7 @@ export async function runDisableTransaction(
   if (!state.enabled) return;
   assertPluginIdle(pluginId, state, ctx);
   if (options.force !== true) {
-    const usages = await collectPluginInUse(pluginId, state, {
-      plugins: ctx.plugins,
-      host: ctx.host,
-    });
+    const usages = await collectPluginInUse(pluginId, state, ctx);
     assertPluginNotInUse(pluginId, usages, 'disabling');
   }
   // Re-check idle after async in-use probes and mark deactivating synchronously to prevent TOCTOU races.

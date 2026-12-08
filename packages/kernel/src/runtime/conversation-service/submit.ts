@@ -116,6 +116,67 @@ export interface ConversationSubmitHost {
   readonly redact: (text: string) => string
 }
 
+interface NormalizedSubmitModelOverrides {
+  readonly trimmedOneTurnModel: string | undefined
+  readonly normalizedOneTurnThinking: string | undefined
+  readonly hasModelOverride: boolean
+  readonly effectiveModelScope: PromptModelScope
+}
+
+function normalizeSubmitModelOverrides(opts: SubmitInputOptions | undefined): NormalizedSubmitModelOverrides {
+  if (
+    opts?.whenPendingAsk !== undefined &&
+    opts.whenPendingAsk !== 'supersede' &&
+    opts.whenPendingAsk !== 'reject'
+  ) {
+    throw new HelmxError(
+      'validation_error',
+      `invalid whenPendingAsk: expected 'supersede' | 'reject', got ${String(opts.whenPendingAsk)}`,
+      400,
+    )
+  }
+  if (opts?.model !== undefined && (typeof opts.model !== 'string' || opts.model.trim() === '')) {
+    throw new HelmxError('validation_error', 'model must be a non-empty model reference string', 400)
+  }
+  const trimmedOneTurnModel = opts?.model?.trim()
+  let normalizedOneTurnThinking: string | undefined
+  if (opts?.thinkingLevel !== undefined) {
+    if (typeof opts.thinkingLevel !== 'string') {
+      throw new HelmxError('validation_error', 'thinkingLevel must be a string when provided', 400)
+    }
+    const trimmedLevel = opts.thinkingLevel.trim()
+    if (trimmedLevel !== '' && !THINKING_LEVELS.has(trimmedLevel)) {
+      throw new HelmxError(
+        'validation_error',
+        `invalid thinkingLevel '${trimmedLevel}'; valid values: ${[...THINKING_LEVELS].join(' | ')}`,
+        400,
+      )
+    }
+    normalizedOneTurnThinking = trimmedLevel
+  }
+  let normalizedModelScope: PromptModelScope | undefined
+  if (opts?.modelScope !== undefined) {
+    if (typeof opts.modelScope !== 'string' || !(PROMPT_MODEL_SCOPES as readonly string[]).includes(opts.modelScope)) {
+      throw new HelmxError(
+        'validation_error',
+        `invalid modelScope: expected 'nextTurn' | 'session', got ${String(opts.modelScope)}`,
+        400,
+      )
+    }
+    normalizedModelScope = opts.modelScope
+  }
+  const hasModelOverride = trimmedOneTurnModel !== undefined || normalizedOneTurnThinking !== undefined
+  if (normalizedModelScope !== undefined && !hasModelOverride) {
+    throw new HelmxError('validation_error', 'modelScope requires model or thinkingLevel', 400)
+  }
+  return {
+    trimmedOneTurnModel,
+    normalizedOneTurnThinking,
+    hasModelOverride,
+    effectiveModelScope: normalizedModelScope ?? 'nextTurn',
+  }
+}
+
 export class ConversationSubmit {
   constructor(private readonly host: ConversationSubmitHost) {}
 
@@ -127,60 +188,12 @@ export class ConversationSubmit {
     const { host } = this
     host.assertWritable()
     host.assertOpen()
-    if (
-      opts?.whenPendingAsk !== undefined &&
-      opts.whenPendingAsk !== 'supersede' &&
-      opts.whenPendingAsk !== 'reject'
-    ) {
-      throw new HelmxError(
-        'validation_error',
-        `invalid whenPendingAsk: expected 'supersede' | 'reject', got ${String(opts.whenPendingAsk)}`,
-        400,
-      )
-    }
-    if (opts?.model !== undefined && (typeof opts.model !== 'string' || opts.model.trim() === '')) {
-      throw new HelmxError(
-        'validation_error',
-        'model must be a non-empty model reference string',
-        400,
-      )
-    }
-    const trimmedOneTurnModel = opts?.model?.trim()
-    let normalizedOneTurnThinking: string | undefined
-    if (opts?.thinkingLevel !== undefined) {
-      if (typeof opts.thinkingLevel !== 'string') {
-        throw new HelmxError('validation_error', 'thinkingLevel must be a string when provided', 400)
-      }
-      const trimmedLevel = opts.thinkingLevel.trim()
-      if (trimmedLevel !== '' && !THINKING_LEVELS.has(trimmedLevel)) {
-        throw new HelmxError(
-          'validation_error',
-          `invalid thinkingLevel '${trimmedLevel}'; valid values: ${[...THINKING_LEVELS].join(' | ')}`,
-          400,
-        )
-      }
-      normalizedOneTurnThinking = trimmedLevel
-    }
-    let normalizedModelScope: PromptModelScope | undefined
-    if (opts?.modelScope !== undefined) {
-      if (typeof opts.modelScope !== 'string' || !(PROMPT_MODEL_SCOPES as readonly string[]).includes(opts.modelScope)) {
-        throw new HelmxError(
-          'validation_error',
-          `invalid modelScope: expected 'nextTurn' | 'session', got ${String(opts.modelScope)}`,
-          400,
-        )
-      }
-      normalizedModelScope = opts.modelScope
-    }
-    const hasModelOverride = trimmedOneTurnModel !== undefined || normalizedOneTurnThinking !== undefined
-    if (normalizedModelScope !== undefined && !hasModelOverride) {
-      throw new HelmxError(
-        'validation_error',
-        'modelScope requires model or thinkingLevel',
-        400,
-      )
-    }
-    const effectiveModelScope: PromptModelScope = normalizedModelScope ?? 'nextTurn'
+    const {
+      trimmedOneTurnModel,
+      normalizedOneTurnThinking,
+      hasModelOverride,
+      effectiveModelScope,
+    } = normalizeSubmitModelOverrides(opts)
 
     host.assertNotDeleting(id)
     const convMeta = requireConv(host.store, id)
@@ -312,6 +325,14 @@ export class ConversationSubmit {
     }
 
     host.assertOpen()
+    const assertPostIoGuards = (): void => {
+      host.assertOpen()
+      host.assertNotDeleting(id)
+      if (opts?.mutationGuard !== undefined) {
+        host.assertMutationGuard(id, opts.mutationGuard)
+      }
+      opts?.assertBeforeCommit?.()
+    }
 
     let skillBlock: string | undefined
     let userBody = prepared.effectiveText
@@ -353,12 +374,7 @@ export class ConversationSubmit {
               : ''
           skillBlocks.push(`<skill id="${skillId}">\n${host.redact(result.text)}${filesSection}\n</skill>`)
         }
-        host.assertOpen()
-        host.assertNotDeleting(id)
-        if (opts?.mutationGuard !== undefined) {
-          host.assertMutationGuard(id, opts.mutationGuard)
-        }
-        opts?.assertBeforeCommit?.()
+        assertPostIoGuards()
         skillBlock = skillBlocks.join('\n\n')
         userBody =
           skillInvoke.remainder !== ''
@@ -387,12 +403,7 @@ export class ConversationSubmit {
         resolvePluginContextResolver: host.resolvePluginContextResolver,
         redact: host.redact,
       })
-      host.assertOpen()
-      host.assertNotDeleting(id)
-      if (opts?.mutationGuard !== undefined) {
-        host.assertMutationGuard(id, opts.mutationGuard)
-      }
-      opts?.assertBeforeCommit?.()
+      assertPostIoGuards()
     }
 
     const promptParts: string[] = []
@@ -462,6 +473,12 @@ export class ConversationSubmit {
 
     const attachmentNames = prepared.resolvedAttachments?.map((r) => r.ref.name)
     const referenceLabels = prepared.finalInput.references?.map((r) => r.label)
+    const applyFirstInputTitleIfPresent = (): void => {
+      const latestMeta = host.store.getConv(id)
+      if (latestMeta !== undefined && !host.store.isDeleted(id)) {
+        host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames, referenceLabels)
+      }
+    }
     if (replaceFromEntryId !== undefined) {
       const finalInput = { ...prepared.finalInput, whenBusy: 'reject' as const }
       const targetId = replaceFromEntryId
@@ -494,10 +511,7 @@ export class ConversationSubmit {
             assertRewindAllowed,
           )
           if (assertPendingAsk !== undefined) {
-            const latestMeta = host.store.getConv(id)
-            if (latestMeta !== undefined && !host.store.isDeleted(id)) {
-              host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames, referenceLabels)
-            }
+            applyFirstInputTitleIfPresent()
           }
           return result
         })
@@ -533,10 +547,7 @@ export class ConversationSubmit {
               ? { ...freshSubmission, mutationGuard: effectiveMutationGuard }
               : freshSubmission
           const result = await host.inputPipeline.submitFreshInput(conversation, id, submissionPayload)
-          const latestMeta = host.store.getConv(id)
-          if (latestMeta !== undefined && !host.store.isDeleted(id)) {
-            host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames, referenceLabels)
-          }
+          applyFirstInputTitleIfPresent()
           return result
         })
       })
@@ -549,10 +560,7 @@ export class ConversationSubmit {
         combinedAssertBeforeCommit()
         return dispatchWithModelOverride(true, async () => {
           const submitted = await host.inputPipeline.submitFreshInput(conversation, id, freshSubmission)
-          const latestMeta = host.store.getConv(id)
-          if (latestMeta !== undefined && !host.store.isDeleted(id)) {
-            host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames, referenceLabels)
-          }
+          applyFirstInputTitleIfPresent()
           if (
             assertPendingAsk === undefined &&
             prepared.finalInput.origin === 'human' &&

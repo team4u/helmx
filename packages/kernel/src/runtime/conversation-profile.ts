@@ -24,7 +24,7 @@ import {
 import type { EventHub } from './events.js'
 import { getSdkConversation } from './sdk-ids.js'
 import type { HelmxStore } from './store.js'
-import { createKeyedMutex } from '../shared/keyed-mutex.js'
+import { createKeyedMutex } from '@helmx/env-io'
 
 interface ConversationProfileHost {
   readonly harness: Harness

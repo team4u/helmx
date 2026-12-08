@@ -122,43 +122,17 @@ export class RuntimeAgentSpawn {
     try {
       if (request.resume !== undefined) {
         const resumeId = /^\d+$/.test(request.resume) ? Number(request.resume) : this.agentSessions.get(request.resume)
-        const child = resumeId !== undefined ? this.deps.store.getConv(resumeId) : undefined
-        if (resumeId !== undefined && child !== undefined && child.parentConversationId === request.parentConversationId) {
-          this.deps.conversations.assertMutationGuard(resumeId, { expectedOwnership: 'helmx' })
-          // Early mutual-exclusion guard before the hook chain.
-          if (
-            isSpawnConversationInTurn(this.deps.harness, resumeId) ||
-            [...this.activeSpawnExecutions.values()].some((info) => info.conversationId === resumeId)
-          ) {
-            throw new HelmxError('subagent_in_use', `Child conversation ${resumeId} already has an execution in flight; concurrent resume is not allowed`, 409)
-          }
-          this.activeSpawnExecutions.set(token, { conversationId: resumeId, nodeId: child.nodeId ?? 'local', effectiveCwd: child.cwd })
+        if (resumeId !== undefined) {
+          this.reserveExistingChildExecution(token, resumeId, request.parentConversationId, undefined, 'resume')
         }
       } else if (request.reattach !== undefined) {
-        const reattachConvId = request.reattach.conversationId
-        const child = this.deps.store.getConv(reattachConvId)
-        if (child === undefined || child.parentConversationId !== request.parentConversationId) {
-          throw new HelmxError(
-            'not_found',
-            `Reattach target child conversation ${reattachConvId} does not exist or does not belong to parent conversation ${request.parentConversationId}; refusing to create a new conversation instead`,
-            404,
-            { conversationId: reattachConvId, parentConversationId: request.parentConversationId },
-          )
-        }
-        this.deps.conversations.assertMutationGuard(reattachConvId, { expectedOwnership: 'helmx' })
-        if (
-          isSpawnConversationInTurn(this.deps.harness, reattachConvId) ||
-          [...this.activeSpawnExecutions.values()].some((info) => info.conversationId === reattachConvId)
-        ) {
-          throw new HelmxError('subagent_in_use', `Child conversation ${reattachConvId} still has an active reattach or execution in flight; concurrent reattach is not allowed`, 409, {
-            conversationId: reattachConvId,
-          })
-        }
-        this.activeSpawnExecutions.set(token, {
-          conversationId: reattachConvId,
-          nodeId: child.nodeId ?? 'local',
-          effectiveCwd: request.reattach.effectiveCwd ?? child.cwd,
-        })
+        this.reserveExistingChildExecution(
+          token,
+          request.reattach.conversationId,
+          request.parentConversationId,
+          request.reattach.effectiveCwd,
+          'reattach',
+        )
       }
       const originalResolved = request.onResolved
       let execution: AgentExecutionInfo | undefined
@@ -198,6 +172,44 @@ export class RuntimeAgentSpawn {
     } finally {
       this.activeSpawnExecutions.delete(token)
     }
+  }
+
+  /** Early ownership + mutual-exclusion reservation for `resume` and `reattach` before entering the hook chain. */
+  private reserveExistingChildExecution(
+    token: string,
+    childId: number,
+    expectedParentId: number,
+    effectiveCwd: string | undefined,
+    mode: 'resume' | 'reattach',
+  ): void {
+    const child = this.deps.store.getConv(childId)
+    if (child === undefined || child.parentConversationId !== expectedParentId) {
+      if (mode === 'reattach') {
+        throw new HelmxError(
+          'not_found',
+          `Reattach target child conversation ${childId} does not exist or does not belong to parent conversation ${expectedParentId}; refusing to create a new conversation instead`,
+          404,
+          { conversationId: childId, parentConversationId: expectedParentId },
+        )
+      }
+      return
+    }
+    this.deps.conversations.assertMutationGuard(childId, { expectedOwnership: 'helmx' })
+    if (
+      isSpawnConversationInTurn(this.deps.harness, childId) ||
+      [...this.activeSpawnExecutions.values()].some((info) => info.conversationId === childId)
+    ) {
+      const message =
+        mode === 'resume'
+          ? `Child conversation ${childId} already has an execution in flight; concurrent resume is not allowed`
+          : `Child conversation ${childId} still has an active reattach or execution in flight; concurrent reattach is not allowed`
+      throw new HelmxError('subagent_in_use', message, 409, mode === 'reattach' ? { conversationId: childId } : undefined)
+    }
+    this.activeSpawnExecutions.set(token, {
+      conversationId: childId,
+      nodeId: child.nodeId ?? 'local',
+      effectiveCwd: effectiveCwd ?? child.cwd,
+    })
   }
 
   /** Purge session aliases and structured-output slots bound to a deleted child conversation. */

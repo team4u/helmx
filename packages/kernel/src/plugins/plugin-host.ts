@@ -41,7 +41,7 @@ import {
   type PublicPluginDoc,
   type PublicPluginSessionDoc,
 } from '@helmx/protocol';
-import { createKeyedMutex } from '../shared/keyed-mutex.js';
+import { createKeyedMutex } from '@helmx/env-io';
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter } from '../runtime/diagnostics.js';
 import { createPluginDoctorHost } from './plugin-doctor-host.js';
 import { HOOK_ALLOWED_ACTIONS, HookPipeline } from './hooks.js';
@@ -91,7 +91,6 @@ import {
   runServiceStartBarrier,
   stopEnabledPluginServices,
 } from './plugin-host-barrier.js';
-import { dispatchPluginHook, dispatchPluginHookAround } from './plugin-host-hooks.js';
 import {
   registerFailedPlaceholder,
   removePluginRegistries,
@@ -646,18 +645,54 @@ export class PluginHost {
 
   // --- Hook / Action / Tool execute --------------------------------------------
 
+  private activeHookParticipants(name: HookName) {
+    const pipeline = this.pipelines.get(name);
+    if (!pipeline) {
+      throw new HelmxError('unknown_hook', `Unknown hook mount point: ${name}`, 400, { hook: name });
+    }
+    const participants = pipeline.entries().filter((h) => {
+      const state = this.plugins.get(h.pluginId);
+      return state !== undefined && isPluginStateActive(state);
+    });
+    return { pipeline, participants };
+  }
+
   async runHook<K extends HookName>(
     name: K,
     payload: HookPayloadMap[K] | (() => MaybePromise<HookPayloadMap[K]>),
   ): Promise<HookResult<HookPayloadMap[K]>> {
     this.assertNotDisposed();
-    return dispatchPluginHook(name, payload, {
-      plugins: this.plugins,
-      pipelines: this.pipelines,
-      tracker: this.tracker,
-      host: this.options.host,
-      redactText: this.options.redactText,
-    });
+    const { pipeline, participants } = this.activeHookParticipants(name);
+    if (participants.length === 0) {
+      if (typeof payload === 'function') await payload();
+      return { action: 'continue' };
+    }
+    const snapshot = new Set(participants);
+    const label = `hook:${name}`;
+    for (const h of participants) this.tracker.begin(h.pluginId, label);
+    try {
+      const resolvedPayload = typeof payload === 'function' ? await payload() : payload;
+      const r = await pipeline.run(resolvedPayload, (h) => snapshot.has(h));
+      if (r.isolatedErrors !== undefined && r.isolatedErrors.length > 0) {
+        const redact = this.options.redactText ?? ((t: string) => t);
+        for (const { pluginId, error } of r.isolatedErrors) {
+          this.options.host.emitEvent('notification', {
+            type: 'notification',
+            level: 'warning',
+            title: `plugin ${pluginId} turn compute hook exception`,
+            body: redact(error.message),
+          });
+        }
+      }
+      if (r.shortCircuit) {
+        return r.shortCircuit.action === 'handled'
+          ? { action: 'handled', result: r.shortCircuit.result }
+          : { action: 'block', reason: r.shortCircuit.reason };
+      }
+      return { action: 'transform', value: r.finalPayload } as HookResult<HookPayloadMap[K]>;
+    } finally {
+      for (const h of participants) this.tracker.end(h.pluginId, label);
+    }
   }
 
   async runHookAround(
@@ -666,13 +701,20 @@ export class PluginHost {
     defaultRun: (finalPayload: HookPayloadMap['agent_spawn']) => Promise<unknown>,
   ): Promise<unknown> {
     this.assertNotDisposed();
-    return dispatchPluginHookAround(name, payload, defaultRun, {
-      plugins: this.plugins,
-      pipelines: this.pipelines,
-      tracker: this.tracker,
-      host: this.options.host,
-      redactText: this.options.redactText,
-    });
+    const { pipeline, participants } = this.activeHookParticipants(name);
+    const snapshot = new Set(participants);
+    const label = `hook:${name}`;
+    for (const h of participants) this.tracker.begin(h.pluginId, label);
+    try {
+      const spawnPipeline = pipeline as unknown as HookPipeline<'agent_spawn'>;
+      return await spawnPipeline.runAround(
+        payload,
+        defaultRun,
+        (h: { pluginId: string }) => snapshot.has(h as never),
+      );
+    } finally {
+      for (const h of participants) this.tracker.end(h.pluginId, label);
+    }
   }
 
   static parseQualifiedActionId(qualified: string): { pluginId: string; actionId: string } {

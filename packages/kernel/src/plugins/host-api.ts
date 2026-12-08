@@ -5,6 +5,10 @@
  */
 import {
   HelmxError,
+  compileValidator,
+  formatValidationIssues,
+  redactJsonValue,
+  s,
   type ActionManifest,
   type HelmxAgentReportOptions,
   type HelmxHostApi,
@@ -21,7 +25,6 @@ import {
   type TargetPathRef,
 } from '@helmx/protocol';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
-import { redactJsonValue } from '@helmx/protocol';
 import { idempotentRelease } from './shared.js';
 import type { PluginTaskTracker } from './tracking.js';
 import {
@@ -130,6 +133,17 @@ export interface NormalizedAgentReportOptions {
   }
 }
 
+const AGENT_REPORT_OPTIONS_VALIDATOR = compileValidator(
+  s.object({
+    requestId: s.string({ pattern: /\S/ }),
+    whenBusy: s.optional(s.enum(['followUp', 'steer'] as const)),
+    meta: s.object(
+      { renderer: s.string({ pattern: /\S/ }) },
+      { additionalProperties: true },
+    ),
+  }),
+);
+
 /** Validates and normalizes `deliverAgentReport` options at both host and service boundaries. */
 export function normalizeAgentReportOptions(
   conversationId: number,
@@ -137,142 +151,88 @@ export function normalizeAgentReportOptions(
   opts: HelmxAgentReportOptions,
 ): NormalizedAgentReportOptions {
   if (!Number.isSafeInteger(conversationId) || conversationId <= 0) {
-    throw new HelmxError(
-      'validation_error',
-      `invalid conversationId: ${String(conversationId)}`,
-      400,
-    )
+    throw new HelmxError('validation_error', `invalid conversationId: ${String(conversationId)}`, 400);
   }
   if (typeof text !== 'string') {
-    throw new HelmxError('validation_error', 'deliverAgentReport text must be a string', 400)
+    throw new HelmxError('validation_error', 'deliverAgentReport text must be a string', 400);
   }
-  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
-    throw new HelmxError(
-      'validation_error',
-      'deliverAgentReport requires an options object',
-      400,
-    )
-  }
-  const raw = opts as unknown as Record<string, unknown>
-  if (raw.replaceFromEntryId !== undefined) {
-    throw new HelmxError(
-      'validation_error',
-      'deliverAgentReport does not support replaceFromEntryId',
-      400,
-    )
-  }
-  if (raw.attachments !== undefined) {
-    throw new HelmxError(
-      'validation_error',
-      'deliverAgentReport does not support attachments',
-      400,
-    )
-  }
-  if (raw.origin !== undefined) {
-    throw new HelmxError(
-      'validation_error',
-      'deliverAgentReport locks origin to agent and rejects caller-supplied origin',
-      400,
-    )
-  }
-  if (typeof raw.requestId !== 'string' || raw.requestId.trim().length === 0) {
-    throw new HelmxError(
-      'validation_error',
-      'deliverAgentReport requires a non-empty string requestId',
-      400,
-    )
-  }
-  let whenBusy: 'followUp' | 'steer' = 'followUp'
-  if (raw.whenBusy !== undefined) {
-    if (raw.whenBusy !== 'followUp' && raw.whenBusy !== 'steer') {
-      throw new HelmxError(
-        'validation_error',
-        "deliverAgentReport whenBusy only accepts 'followUp' or 'steer'",
-        400,
-      )
-    }
-    whenBusy = raw.whenBusy
-  }
-  const rawMeta = raw.meta
-  if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) {
-    throw new HelmxError(
-      'validation_error',
-      'deliverAgentReport requires a meta object',
-      400,
-    )
-  }
-  const metaRecord = rawMeta as Record<string, unknown>
-  if (typeof metaRecord.renderer !== 'string' || metaRecord.renderer.trim().length === 0) {
-    throw new HelmxError(
-      'validation_error',
-      'deliverAgentReport requires a non-empty string meta.renderer',
-      400,
-    )
+  if (!AGENT_REPORT_OPTIONS_VALIDATOR.check(opts)) {
+    const detail = formatValidationIssues(AGENT_REPORT_OPTIONS_VALIDATOR.errors(opts)) || 'invalid options';
+    throw new HelmxError('validation_error', `deliverAgentReport ${detail}`, 400);
   }
   return {
-    requestId: raw.requestId,
-    whenBusy,
-    meta: {
-      ...metaRecord,
-      renderer: metaRecord.renderer,
-    },
-  }
+    requestId: opts.requestId,
+    whenBusy: opts.whenBusy ?? 'followUp',
+    meta: { ...opts.meta, renderer: opts.meta.renderer },
+  };
 }
 
+type OptionalPortMemberMode = 'sync' | 'async';
+
 /**
- * Wraps the companion skill kit port: every member is guarded (and tracked when async) per call. The backend
- * port is resolved at call time (never captured at wrap time) so a host may install it after registration;
- * an unwired port rejects every member with explicit 501 `not_supported` — never a silent fallback.
+ * Wraps an optional object port (`kitSync`, `readOnlyGitHistory`): resolves the backend port at call time
+ * (never captured at wrap time so a host may install it after registration), applies epoch guard (and task
+ * tracking for async members), and rejects unwired ports with explicit 501 `not_supported`.
  */
-function wrapKitSyncPort(
-  backend: PluginHostBackend,
+function wrapOptionalPortGroup<TPort extends object>(
+  getPort: () => TPort | undefined,
+  prefix: string,
+  label: string,
   guard: (what: string) => void,
   tracked: <T>(what: string, op: () => Promise<T>) => Promise<T>,
-): HelmxHostKitSyncApi {
-  const what = (member: string): string => `host.kitSync.${member}`
-  const sync = <Args extends unknown[], T>(member: string, fn: (port: HelmxHostKitSyncApi, ...args: Args) => T) =>
-    ((...args: Args): T => {
-      guard(what(member))
-      const port = backend.kitSync
+  members: { [K in keyof TPort]: OptionalPortMemberMode },
+  details?: (...args: unknown[]) => Record<string, unknown>,
+): TPort {
+  const wrapped: Record<string, unknown> = {};
+  for (const key of Object.keys(members) as Array<keyof TPort & string>) {
+    const mode = members[key];
+    const what = `${prefix}.${key}`;
+    const invoke = (args: unknown[]): unknown => {
+      const port = getPort();
       if (port === undefined) {
-        throw new HelmxError('not_supported', `Current host has not wired companion skill kit support (${what(member)})`, 501)
+        throw new HelmxError('not_supported', `Current host has not wired ${label} (${what})`, 501, details?.(...args));
       }
-      return fn(port, ...args)
-    }) as (...args: Args) => T
-  const asyncMember = <Args extends unknown[], T>(
-    member: string,
-    fn: (port: HelmxHostKitSyncApi, ...args: Args) => Promise<T>,
-  ) =>
-    ((...args: Args): Promise<T> =>
-      tracked(what(member), () => {
-        const port = backend.kitSync
-        if (port === undefined) {
-          throw new HelmxError('not_supported', `Current host has not wired companion skill kit support (${what(member)})`, 501)
-        }
-        return fn(port, ...args)
-      })) as (...args: Args) => Promise<T>
-  return {
-    getKitsStatePath: sync('getKitsStatePath', (port) => port.getKitsStatePath()),
-    getStagingRoot: sync('getStagingRoot', (port) => port.getStagingRoot()),
-    getInstalledPluginsDir: sync('getInstalledPluginsDir', (port) => port.getInstalledPluginsDir()),
-    resolveLocalSkillDir: sync('resolveLocalSkillDir', (port, skill, scope) => port.resolveLocalSkillDir(skill, scope)),
-    listSkills: asyncMember('listSkills', (port, scope) => port.listSkills(scope)),
-    readRemoteSkillFile: asyncMember('readRemoteSkillFile', (port, skillId, relPath, scope) =>
-      port.readRemoteSkillFile(skillId, relPath, scope),
-    ),
-    listTemplates: asyncMember('listTemplates', (port) => port.listTemplates()),
-    containsSecret: sync('containsSecret', (port, text) => port.containsSecret(text)),
-    assertWritable: sync('assertWritable', (port) => port.assertWritable()),
-    getRegisteredTiers: sync('getRegisteredTiers', (port) => port.getRegisteredTiers()),
-    isModelDisabled: sync('isModelDisabled', (port, providerId, modelId) => port.isModelDisabled(providerId, modelId)),
-    getManagedPluginRecord: sync('getManagedPluginRecord', (port, pluginId) => port.getManagedPluginRecord(pluginId)),
-    resolvePluginSourceDir: asyncMember('resolvePluginSourceDir', (port, pluginId) => port.resolvePluginSourceDir(pluginId)),
-    doctorPluginDir: asyncMember('doctorPluginDir', (port, dir) => port.doctorPluginDir(dir)),
-    buildPluginStandaloneBundle: asyncMember('buildPluginStandaloneBundle', (port, options) =>
-      port.buildPluginStandaloneBundle(options),
-    ),
+      const method = port[key] as unknown as (...callArgs: unknown[]) => unknown;
+      return Reflect.apply(method, port, args);
+    };
+    wrapped[key] =
+      mode === 'sync'
+        ? (...args: unknown[]) => {
+            guard(what);
+            return invoke(args);
+          }
+        : (...args: unknown[]) => tracked(what, () => Promise.resolve(invoke(args)));
   }
+  return wrapped as TPort;
 }
+
+const KIT_SYNC_MEMBERS: { [K in keyof HelmxHostKitSyncApi]: OptionalPortMemberMode } = {
+  getKitsStatePath: 'sync',
+  getStagingRoot: 'sync',
+  getInstalledPluginsDir: 'sync',
+  resolveLocalSkillDir: 'sync',
+  listSkills: 'async',
+  readRemoteSkillFile: 'async',
+  listTemplates: 'async',
+  containsSecret: 'sync',
+  assertWritable: 'sync',
+  getRegisteredTiers: 'sync',
+  isModelDisabled: 'sync',
+  getManagedPluginRecord: 'sync',
+  resolvePluginSourceDir: 'async',
+  doctorPluginDir: 'async',
+  buildPluginStandaloneBundle: 'async',
+};
+
+const READ_ONLY_GIT_HISTORY_MEMBERS: {
+  [K in keyof NonNullable<PluginHostBackend['readOnlyGitHistory']>]: OptionalPortMemberMode;
+} = {
+  detectRepo: 'async',
+  listFileHistory: 'async',
+  readFileRevision: 'async',
+  initRepo: 'async',
+  commitPaths: 'async',
+};
 
 export function wrapHostApi(
   state: PluginState,
@@ -340,6 +300,54 @@ export function wrapHostApi(
       }
       return deps.tracker.withTask(pluginId, what, () => Promise.resolve(Reflect.apply(port, backend, args)));
     }) as HelmxHostApi[K];
+  };
+
+  /**
+   * Tracks a long-lived host resource (`openTunnel` / `openPipeProcess`): begins `liveTasks` before
+   * opening, re-verifies the epoch guard after connect, registers an idempotent `hostReleases` handle,
+   * and settles tracking on resource close/exit (or immediately after connect when `releaseTaskAfterConnect`).
+   */
+  const trackLiveHostResource = async <T>(opts: {
+    guardWhat: string;
+    taskWhat: string;
+    open: () => Promise<T>;
+    release: (resource: T) => void;
+    abortAfterGuardFail: (resource: T) => void;
+    releaseTaskAfterConnect?: boolean;
+    attachCleanup: (resource: T, onSettled: () => void) => void;
+  }): Promise<T> => {
+    guard(opts.guardWhat);
+    deps.tracker.begin(pluginId, opts.taskWhat);
+    let ended = false;
+    const end = (): void => {
+      if (ended) return;
+      ended = true;
+      deps.tracker.end(pluginId, opts.taskWhat);
+    };
+    try {
+      const resource = await opts.open();
+      const release = (): void => { opts.release(resource); };
+      const onSettled = (): void => {
+        state.hostReleases.delete(release);
+        end();
+      };
+      try {
+        guard(opts.guardWhat);
+      } catch (error) {
+        opts.abortAfterGuardFail(resource);
+        throw error;
+      }
+      state.hostReleases.add(release);
+      if (opts.releaseTaskAfterConnect) {
+        // Handshake finished: release liveTasks so detachable control pipes do not hard-block disable --force.
+        end();
+      }
+      opts.attachCleanup(resource, onSettled);
+      return resource;
+    } catch (error) {
+      end();
+      throw error;
+    }
   };
 
   // Members are grouped by the protocol capability domains (`HelmxHostApi` slices); the flat shape of
@@ -503,7 +511,14 @@ export function wrapHostApi(
     })),
     // Asset: companion skill kit port (kernel-owned coordinates + service facts consumed by `builtin:skill-kits`).
     // Synchronous members only pass the lifecycle guard; async members are tracked like every other host call.
-    kitSync: wrapKitSyncPort(backend, guard, tracked),
+    kitSync: wrapOptionalPortGroup(
+      () => backend.kitSync,
+      'host.kitSync',
+      'companion skill kit support',
+      guard,
+      tracked,
+      KIT_SYNC_MEMBERS,
+    ),
 
     // Env: nodeIpc (read-only node reachability/metadata; `nodePlatform` comes from the execution port and is undefined when offline/unreported).
     // An unwired port keeps only `isOnline`, which rejects with its own 501 code.
@@ -557,42 +572,27 @@ export function wrapHostApi(
             { nodeId },
           );
         })
-      : (async (nodeId: string, target: NodeTunnelTarget, signal?: AbortSignal) => {
-          guard('host.openTunnel');
-          const what = `host.openTunnel:${nodeId}`;
-          // Begin tracking before dialing rather than around the connect promise so liveTasks covers the Duplex lifetime.
-          deps.tracker.begin(pluginId, what);
-          let ended = false;
-          const end = (): void => {
-            if (ended) return;
-            ended = true;
-            deps.tracker.end(pluginId, what);
-          };
-          try {
-            const duplex = await backend.openTunnel!(nodeId, target, signal);
-            const release = (): void => { duplex.destroy(); };
-            const onClosed = (): void => {
-              duplex.removeListener('close', onClosed);
-              duplex.removeListener('error', onClosed);
-              state.hostReleases.delete(release);
-              end();
-            };
-            duplex.once('close', onClosed);
-            duplex.once('error', onClosed);
-            try {
-              guard('host.openTunnel');
-            } catch (error) {
+      : ((nodeId: string, target: NodeTunnelTarget, signal?: AbortSignal) =>
+          trackLiveHostResource({
+            guardWhat: 'host.openTunnel',
+            taskWhat: `host.openTunnel:${nodeId}`,
+            open: () => backend.openTunnel!(nodeId, target, signal),
+            release: (duplex) => { duplex.destroy(); },
+            abortAfterGuardFail: (duplex) => {
+              duplex.once('error', () => undefined);
               duplex.destroy();
-              throw error;
-            }
-            state.hostReleases.add(release);
-            if (duplex.destroyed) onClosed();
-            return duplex;
-          } catch (error) {
-            end();
-            throw error;
-          }
-        }) as HelmxHostOpenTunnelPort,
+            },
+            attachCleanup: (duplex, onSettled) => {
+              const onClosed = (): void => {
+                duplex.removeListener('close', onClosed);
+                duplex.removeListener('error', onClosed);
+                onSettled();
+              };
+              duplex.once('close', onClosed);
+              duplex.once('error', onClosed);
+              if (duplex.destroyed) onClosed();
+            },
+          })) as HelmxHostOpenTunnelPort,
 
     // Env: openPipeProcess tracks handshake in liveTasks for all pipes; non-detachable pipes remain in liveTasks
     // until exit (matching openTunnel), while detachable pipes release liveTasks after connect so plugins govern
@@ -607,43 +607,21 @@ export function wrapHostApi(
             { nodeId, capability: 'pipeProcess' },
           );
         })
-      : (async (nodeId: string, input: OpenPipeProcessInput, signal?: AbortSignal) => {
-          guard('host.openPipeProcess');
-          const what = `host.openPipeProcess:${nodeId}`;
-          const detachable = input?.detachable === true;
-          deps.tracker.begin(pluginId, what);
-          let ended = false;
-          const end = (): void => {
-            if (ended) return;
-            ended = true;
-            deps.tracker.end(pluginId, what);
-          };
-          try {
-            const handle = await backend.openPipeProcess!(nodeId, input, signal);
-            const release = (): void => { handle.close(); };
-            try {
-              guard('host.openPipeProcess');
-            } catch (error) {
+      : ((nodeId: string, input: OpenPipeProcessInput, signal?: AbortSignal) =>
+          trackLiveHostResource({
+            guardWhat: 'host.openPipeProcess',
+            taskWhat: `host.openPipeProcess:${nodeId}`,
+            open: () => backend.openPipeProcess!(nodeId, input, signal),
+            release: (handle) => { handle.close(); },
+            abortAfterGuardFail: (handle) => {
               handle.exited.catch(() => undefined);
               handle.close();
-              throw error;
-            }
-            state.hostReleases.add(release);
-            if (detachable) {
-              // Handshake finished: release liveTasks so detachable control pipes do not hard-block disable --force.
-              end();
-            }
-            const onSettled = (): void => {
-              state.hostReleases.delete(release);
-              end();
-            };
-            handle.exited.then(onSettled, onSettled);
-            return handle;
-          } catch (error) {
-            end();
-            throw error;
-          }
-        }) as HelmxHostOpenPipeProcessPort,
+            },
+            releaseTaskAfterConnect: input?.detachable === true,
+            attachCleanup: (handle, onSettled) => {
+              handle.exited.then(onSettled, onSettled);
+            },
+          })) as HelmxHostOpenPipeProcessPort,
 
     executionEnv: (nodeId, cwd) => {
       guard('host.executionEnv');
@@ -703,73 +681,15 @@ export function wrapHostApi(
       }
       return createControlledScopedNodeFs(state, epoch, port(target), deps);
     },
-    readOnlyGitHistory: {
-      detectRepo: (nodeId, rootPath, signal) =>
-        tracked('host.readOnlyGitHistory.detectRepo', () => {
-          const port = backend.readOnlyGitHistory;
-          if (port === undefined) {
-            throw new HelmxError(
-              'not_supported',
-              'Current host has not wired read-only Git history (host.readOnlyGitHistory.detectRepo)',
-              501,
-              { nodeId },
-            );
-          }
-          return port.detectRepo(nodeId, rootPath, signal);
-        }),
-      listFileHistory: (nodeId, rootPath, relPath, opts) =>
-        tracked('host.readOnlyGitHistory.listFileHistory', () => {
-          const port = backend.readOnlyGitHistory;
-          if (port === undefined) {
-            throw new HelmxError(
-              'not_supported',
-              'Current host has not wired read-only Git history (host.readOnlyGitHistory.listFileHistory)',
-              501,
-              { nodeId },
-            );
-          }
-          return port.listFileHistory(nodeId, rootPath, relPath, opts);
-        }),
-      readFileRevision: (nodeId, rootPath, relPath, rev, opts) =>
-        tracked('host.readOnlyGitHistory.readFileRevision', () => {
-          const port = backend.readOnlyGitHistory;
-          if (port === undefined) {
-            throw new HelmxError(
-              'not_supported',
-              'Current host has not wired read-only Git history (host.readOnlyGitHistory.readFileRevision)',
-              501,
-              { nodeId },
-            );
-          }
-          return port.readFileRevision(nodeId, rootPath, relPath, rev, opts);
-        }),
-      initRepo: (nodeId, rootPath, signal) =>
-        tracked('host.readOnlyGitHistory.initRepo', () => {
-          const port = backend.readOnlyGitHistory;
-          if (port === undefined) {
-            throw new HelmxError(
-              'not_supported',
-              'Current host has not wired read-only Git history (host.readOnlyGitHistory.initRepo)',
-              501,
-              { nodeId },
-            );
-          }
-          return port.initRepo(nodeId, rootPath, signal);
-        }),
-      commitPaths: (nodeId, rootPath, relPaths, message, opts) =>
-        tracked('host.readOnlyGitHistory.commitPaths', () => {
-          const port = backend.readOnlyGitHistory;
-          if (port === undefined) {
-            throw new HelmxError(
-              'not_supported',
-              'Current host has not wired read-only Git history (host.readOnlyGitHistory.commitPaths)',
-              501,
-              { nodeId },
-            );
-          }
-          return port.commitPaths(nodeId, rootPath, relPaths, message, opts);
-        }),
-    },
+    readOnlyGitHistory: wrapOptionalPortGroup(
+      () => backend.readOnlyGitHistory,
+      'host.readOnlyGitHistory',
+      'read-only Git history',
+      guard,
+      tracked,
+      READ_ONLY_GIT_HISTORY_MEMBERS,
+      (nodeId) => ({ nodeId }),
+    ),
     inspectNodePathUsage: (input) => tracked('host.inspectNodePathUsage', () => backend.inspectNodePathUsage(input)),
   };
 }

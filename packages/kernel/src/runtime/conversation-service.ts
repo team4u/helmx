@@ -39,7 +39,7 @@ import { HelmxError, parseModelTierRef } from '@helmx/protocol'
 import { normalizeAgentReportOptions } from '../plugins/host-api.js'
 import type { ExecutionTargetPort } from './execution-ports.js'
 import type { ArtifactService as SvcArtifactService, SecretStash } from '../services/index.js'
-import { createKeyedMutex } from '../shared/keyed-mutex.js'
+import { createKeyedMutex } from '@helmx/env-io'
 import type { ProfileReader } from '../platform-ports.js'
 import { completeConversationTextHelper } from './conversation-text.js'
 import { readWorkspaceFile, type ConversationFileContent } from './workspace-files.js'
@@ -440,6 +440,26 @@ export class ConversationService {
     assertGuardShape(guard)
   }
 
+  private runGuarded<T>(
+    id: number,
+    guard: GuardedMutationExpectation,
+    op: () => Promise<T>,
+  ): Promise<T> {
+    this.assertWritable()
+    this.assertGuardShape(guard)
+    return this.withMutationGate(id, op)
+  }
+
+  private runWritable<T>(
+    id: number,
+    extra: { assertBeforeCommit?: () => void } | undefined,
+    op: () => Promise<T>,
+    alwaysGate = true,
+  ): Promise<T> {
+    this.assertWritable()
+    return alwaysGate || extra?.assertBeforeCommit !== undefined ? this.withMutationGate(id, op) : op()
+  }
+
   /**
    * Synchronous guard re-check (zero awaits; see assertGuardedMutationTarget): ownership (always rejects 'human')
    * and optional CAS watermark. Callers guarantee zero event-loop yields between this check and the irreversible
@@ -492,31 +512,19 @@ export class ConversationService {
     const hasRuntime = this.runtimeModelOverrides.has(summary.id)
     const effectiveModelRef = this.effectiveModelRefs.get(summary.id)
     const forkedFrom = this.forkSourceOf(summary.id)
-    let next: ConversationSummary = summary
-    if (hasRuntime) {
-      if (next.runtimeModelOverride !== true) next = { ...next, runtimeModelOverride: true }
-    } else if (next.runtimeModelOverride !== undefined) {
-      const { runtimeModelOverride: _dropped, ...rest } = next
-      next = rest
+    const {
+      runtimeModelOverride: _dropRuntime,
+      effectiveModelRef: _dropEffectiveModelRef,
+      forkedFrom: _dropForkedFrom,
+      ...base
+    } = summary
+    return {
+      ...base,
+      ownedBy,
+      ...(hasRuntime ? { runtimeModelOverride: true as const } : {}),
+      ...(effectiveModelRef !== undefined ? { effectiveModelRef } : {}),
+      ...(forkedFrom !== undefined ? { forkedFrom } : {}),
     }
-    if (effectiveModelRef !== undefined) {
-      if (next.effectiveModelRef !== effectiveModelRef) next = { ...next, effectiveModelRef }
-    } else if (next.effectiveModelRef !== undefined) {
-      const { effectiveModelRef: _droppedRef, ...rest } = next
-      next = rest
-    }
-    if (forkedFrom !== undefined) {
-      if (
-        next.forkedFrom?.conversationId !== forkedFrom.conversationId ||
-        next.forkedFrom?.entryId !== forkedFrom.entryId
-      ) {
-        next = { ...next, forkedFrom }
-      }
-    } else if (next.forkedFrom !== undefined) {
-      const { forkedFrom: _droppedForkedFrom, ...rest } = next
-      next = rest
-    }
-    return { ...next, ownedBy }
   }
 
   forkSourceOf(id: number): ConversationForkSource | undefined {
@@ -662,8 +670,7 @@ export class ConversationService {
     target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null,
     extra?: { assertBeforeCommit?: () => void },
   ): Promise<ConversationSummary> {
-    this.assertWritable()
-    return this.withMutationGate(id, () =>
+    return this.runWritable(id, extra, () =>
       this.applyRuntimeModelOverride(id, target, undefined, extra?.assertBeforeCommit),
     )
   }
@@ -673,9 +680,7 @@ export class ConversationService {
     target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null,
     guard: GuardedMutationExpectation = {},
   ): Promise<ConversationSummary> {
-    this.assertWritable()
-    this.assertGuardShape(guard)
-    return this.withMutationGate(id, () => this.applyRuntimeModelOverride(id, target, guard))
+    return this.runGuarded(id, guard, () => this.applyRuntimeModelOverride(id, target, guard))
   }
 
   async resetRuntimeModelOnRunEnd(
@@ -736,12 +741,15 @@ export class ConversationService {
     patch: ConversationPatch,
     extra?: { assertBeforeCommit?: () => void },
   ): Promise<ConversationSummary> {
-    this.assertWritable()
-    const run = () =>
-      this.profileAlignment.withConversationChange(id, () =>
-        this.lifecycle.updateConversationConfiguration(id, patch, undefined, extra?.assertBeforeCommit),
-      )
-    return extra?.assertBeforeCommit !== undefined ? this.withMutationGate(id, run) : run()
+    return this.runWritable(
+      id,
+      extra,
+      () =>
+        this.profileAlignment.withConversationChange(id, () =>
+          this.lifecycle.updateConversationConfiguration(id, patch, undefined, extra?.assertBeforeCommit),
+        ),
+      false,
+    )
   }
 
   async updateConversationGuarded(
@@ -749,9 +757,7 @@ export class ConversationService {
     patch: ConversationPatch,
     guard: GuardedMutationExpectation = {},
   ): Promise<ConversationSummary> {
-    this.assertWritable()
-    this.assertGuardShape(guard)
-    return this.withMutationGate(id, () =>
+    return this.runGuarded(id, guard, () =>
       this.profileAlignment.withConversationChange(id, () =>
         this.lifecycle.updateConversationConfiguration(id, patch, guard),
       ),
@@ -910,8 +916,7 @@ export class ConversationService {
     opts: { submissionId: number },
     extra?: { assertBeforeCommit?: () => void },
   ): Promise<ConversationWithdrawResponse> {
-    this.assertWritable()
-    return this.withMutationGate(id, () =>
+    return this.runWritable(id, extra, () =>
       this.submissionOps.withdrawQueuedInputInternal(id, opts, undefined, extra?.assertBeforeCommit),
     )
   }
@@ -921,9 +926,7 @@ export class ConversationService {
     opts: { submissionId: number },
     guard: GuardedMutationExpectation = {},
   ): Promise<ConversationWithdrawResponse> {
-    this.assertWritable()
-    this.assertGuardShape(guard)
-    return this.withMutationGate(id, () => this.submissionOps.withdrawQueuedInputInternal(id, opts, guard))
+    return this.runGuarded(id, guard, () => this.submissionOps.withdrawQueuedInputInternal(id, opts, guard))
   }
 
   async promoteQueuedInput(
@@ -931,8 +934,7 @@ export class ConversationService {
     opts: { submissionId: number },
     extra?: { assertBeforeCommit?: () => void },
   ): Promise<ConversationPromoteQueuedResponse> {
-    this.assertWritable()
-    return this.withMutationGate(id, () =>
+    return this.runWritable(id, extra, () =>
       this.submissionOps.promoteQueuedInputInternal(id, opts, undefined, extra?.assertBeforeCommit),
     )
   }
@@ -942,9 +944,7 @@ export class ConversationService {
     opts: { submissionId: number },
     guard: GuardedMutationExpectation = {},
   ): Promise<ConversationPromoteQueuedResponse> {
-    this.assertWritable()
-    this.assertGuardShape(guard)
-    return this.withMutationGate(id, () => this.submissionOps.promoteQueuedInputInternal(id, opts, guard))
+    return this.runGuarded(id, guard, () => this.submissionOps.promoteQueuedInputInternal(id, opts, guard))
   }
 
   async abortConversation(id: number, opts?: { assertBeforeCommit?: () => void }): Promise<void> {
@@ -961,9 +961,12 @@ export class ConversationService {
     opts?: { handoff?: string },
     extra?: { assertBeforeCommit?: () => void },
   ): Promise<ConversationSummary> {
-    this.assertWritable()
-    const run = () => this.contextOps.resetConversation(id, opts, undefined, extra?.assertBeforeCommit)
-    return extra?.assertBeforeCommit !== undefined ? this.withMutationGate(id, run) : run()
+    return this.runWritable(
+      id,
+      extra,
+      () => this.contextOps.resetConversation(id, opts, undefined, extra?.assertBeforeCommit),
+      false,
+    )
   }
 
   async resetConversationGuarded(
@@ -971,9 +974,7 @@ export class ConversationService {
     opts?: { handoff?: string },
     guard: GuardedMutationExpectation = {},
   ): Promise<ConversationSummary> {
-    this.assertWritable()
-    this.assertGuardShape(guard)
-    return this.withMutationGate(id, () => this.contextOps.resetConversation(id, opts, guard))
+    return this.runGuarded(id, guard, () => this.contextOps.resetConversation(id, opts, guard))
   }
 
   async compactConversation(
@@ -981,8 +982,7 @@ export class ConversationService {
     opts?: { instructions?: string },
     extra?: { assertBeforeCommit?: () => void },
   ): Promise<{ taskId: number; conversation: ConversationSummary }> {
-    this.assertWritable()
-    return this.withMutationGate(id, () =>
+    return this.runWritable(id, extra, () =>
       this.contextOps.compactConversation(id, opts, undefined, extra?.assertBeforeCommit),
     )
   }
@@ -992,9 +992,7 @@ export class ConversationService {
     opts?: { instructions?: string },
     guard: GuardedMutationExpectation = {},
   ): Promise<{ taskId: number; conversation: ConversationSummary }> {
-    this.assertWritable()
-    this.assertGuardShape(guard)
-    return this.withMutationGate(id, () => this.contextOps.compactConversation(id, opts, guard))
+    return this.runGuarded(id, guard, () => this.contextOps.compactConversation(id, opts, guard))
   }
 
   async forkConversation(
