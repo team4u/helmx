@@ -15,7 +15,7 @@
  * - bindSessionDocRuntime 返回恢复函数，作用域隔离。
  */
 import assert from 'node:assert/strict'
-import { describe, after, before, test } from 'node:test'
+import { describe, afterAll, beforeAll, test } from 'vitest'
 import { encodeSessionDocSubParam, type SessionDocMultiplexFrame } from '@helmx/protocol'
 import {
   bindSessionDocRuntime,
@@ -36,8 +36,7 @@ import { getAuthTokenEpoch, setStoredToken } from '../src/lib/api.js'
 const defaultSessionDocTimings = { ...sessionDocTimings }
 describe("session-docs", () => {
 
-
-  before(() => {
+  beforeAll(() => {
     patchSessionDocTimings({
       reconnectBaseMs: 10,
       reconnectCapMs: 40,
@@ -46,9 +45,9 @@ describe("session-docs", () => {
     })
   })
 
-  after(() => {
+  afterAll(() => {
     resetSessionDocTimings()
-  }, { timeout: 60_000 })
+  })
 
   interface RecordedRequest {
     path: string
@@ -120,7 +119,7 @@ describe("session-docs", () => {
     for (let i = 0; i < rounds && !cond(); i++) await flushMicrotasks()
   }
 
-  test('ref-count：首个订阅者开多路复用流且携带 Bearer，归零中止并清缓存', { timeout: 60_000 }, async () => {
+  test('ref-count：首个订阅者开多路复用流且携带 Bearer，归零中止并清缓存', async () => {
     resetSessionDocSubscriptions()
     const requests: RecordedRequest[] = []
     const stream = openStream(snapshotFrame(1, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: { runs: [] } }))
@@ -176,7 +175,7 @@ describe("session-docs", () => {
     }
   })
 
-  test('多元组聚合防抖与单流多路复用：同窗口多订阅合并为单条请求且按 tuple 隔离 seq/错误', { timeout: 60_000 }, async () => {
+  test('多元组聚合防抖与单流多路复用：同窗口多订阅合并为单条请求且按 tuple 隔离 seq/错误', async () => {
     resetSessionDocSubscriptions()
     assert.equal(defaultSessionDocTimings.subscribeDebounceMs, 50, '生产默认聚合防抖应约为 50ms')
     assert.equal(defaultSessionDocTimings.idleTimeoutMs, 30_000, '默认空闲超时应为 30_000ms')
@@ -250,7 +249,7 @@ describe("session-docs", () => {
     }
   })
 
-  test('SSE 更新帧实时更新值；delete 帧回落 initial（reset 语义）', { timeout: 60_000 }, async () => {
+  test('SSE 更新帧实时更新值；delete 帧回落 initial（reset 语义）', async () => {
     resetSessionDocSubscriptions()
     const restore = bindSessionDocRuntime(async (input: RequestInfo | URL) => {
       assert.ok(String(input).startsWith('/api/session-docs/events?sub='))
@@ -268,7 +267,7 @@ describe("session-docs", () => {
     restore()
   })
 
-  test('单连接内 seq 单调：迟到旧帧丢弃，不要求连续', { timeout: 60_000 }, async () => {
+  test('单连接内 seq 单调：迟到旧帧丢弃，不要求连续', async () => {
     resetSessionDocSubscriptions()
     const restore = bindSessionDocRuntime(async () =>
       sseResponse([
@@ -288,7 +287,7 @@ describe("session-docs", () => {
     restore()
   })
 
-  test('帧形状/seq 非法显式报错不静默吞帧（单 tuple 错误不波及同流其他 tuple）', { timeout: 60_000 }, async () => {
+  test('帧形状/seq 非法显式报错不静默吞帧（单 tuple 错误不波及同流其他 tuple）', async () => {
     resetSessionDocSubscriptions()
     const restore = bindSessionDocRuntime(async () =>
       sseResponse([
@@ -335,7 +334,7 @@ describe("session-docs", () => {
     restore3()
   })
 
-  test('空闲看门狗（30s 对齐）：半开挂起流超时中断并指数退避重连对齐', { timeout: 60_000 }, async () => {
+  test('空闲看门狗（30s 对齐）：半开挂起流超时中断并指数退避重连对齐', async () => {
     resetSessionDocSubscriptions()
     patchSessionDocTimings({ idleTimeoutMs: 30 })
     let attempt = 0
@@ -361,7 +360,7 @@ describe("session-docs", () => {
     }
   })
 
-  test('404 显式终态报错且不无穷重连', { timeout: 60_000 }, async () => {
+  test('404 显式终态报错且不无穷重连', async () => {
     resetSessionDocSubscriptions()
     let eventsCalls = 0
     const restore = bindSessionDocRuntime(async () => {
@@ -379,7 +378,7 @@ describe("session-docs", () => {
     restore()
   })
 
-  test('403 同样终态报错不重连；401 发 helmx:unauthorized 且不再重连', { timeout: 60_000 }, async () => {
+  test('403 同样终态报错不重连；401 发 helmx:unauthorized 且不再重连', async () => {
     resetSessionDocSubscriptions()
     let calls = 0
     const restore = bindSessionDocRuntime(async () => {
@@ -423,7 +422,7 @@ describe("session-docs", () => {
     }
   })
 
-  test('5xx 有界退避重连且重连 snapshot 以服务端为准', { timeout: 60_000 }, async () => {
+  test('5xx 有界退避重连且重连 snapshot 以服务端为准', async () => {
     resetSessionDocSubscriptions()
     let attempt = 0
     const restore = bindSessionDocRuntime(async () => {
@@ -439,7 +438,7 @@ describe("session-docs", () => {
     restore()
   })
 
-  test('evict（插件停用/会话删除）显式报错，条目保留至退订且不再重连', { timeout: 60_000 }, async () => {
+  test('evict（插件停用/会话删除）显式报错，条目保留至退订且不再重连', async () => {
     resetSessionDocSubscriptions()
     let calls = 0
     const restore = bindSessionDocRuntime(async () => {
@@ -476,7 +475,7 @@ describe("session-docs", () => {
     restore()
   })
 
-  test('retry 推进连接代际：旧连接迟到帧不得写进新连接', { timeout: 60_000 }, async () => {
+  test('retry 推进连接代际：旧连接迟到帧不得写进新连接', async () => {
     resetSessionDocSubscriptions()
     let resolveOld: ((value: Response) => void) | undefined
     let oldStreamCancelled = false
@@ -516,7 +515,7 @@ describe("session-docs", () => {
     restore()
   })
 
-  test('retry 后旧连接 abort 不误清新连接 controller', { timeout: 60_000 }, async () => {
+  test('retry 后旧连接 abort 不误清新连接 controller', async () => {
     resetSessionDocSubscriptions()
     let attempt = 0
     const restore = bindSessionDocRuntime(() => {
@@ -548,7 +547,7 @@ describe("session-docs", () => {
     restore()
   })
 
-  test('错误不无限重试：退避有上限且退订后停止', { timeout: 60_000 }, async () => {
+  test('错误不无限重试：退避有上限且退订后停止', async () => {
     resetSessionDocSubscriptions()
     let calls = 0
     const restore = bindSessionDocRuntime(async () => {
@@ -565,7 +564,7 @@ describe("session-docs", () => {
     restore()
   })
 
-  test('bindSessionDocRuntime 恢复函数作用域隔离', { timeout: 60_000 }, async () => {
+  test('bindSessionDocRuntime 恢复函数作用域隔离', async () => {
     resetSessionDocSubscriptions()
     const outer = bindSessionDocRuntime(async () => sseResponse([snapshotFrame(1, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: 'outer' })]))
     const inner = bindSessionDocRuntime(async () => sseResponse([snapshotFrame(1, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: 'inner' })]))
@@ -582,7 +581,7 @@ describe("session-docs", () => {
     outer()
   })
 
-  test('多路复用 4xx 仅隔离无效订阅，健康订阅自动重连且不受永久毒化', { timeout: 60_000 }, async () => {
+  test('多路复用 4xx 仅隔离无效订阅，健康订阅自动重连且不受永久毒化', async () => {
     resetSessionDocSubscriptions()
     const badKey: SessionDocKey = { pluginId: 'missing:plugin', docName: 'ghost', conversationId: 42 }
     const badParam = encodeSessionDocSubParam({ pluginId: badKey.pluginId, name: badKey.docName, conversationId: 42 })
@@ -650,7 +649,7 @@ describe("session-docs", () => {
     }
   })
 
-  test('多路复用批级 4xx（单探针均 200）重试一次后停机且不永久毒化成员，集合变化后自动恢复', { timeout: 60_000 }, async () => {
+  test('多路复用批级 4xx（单探针均 200）重试一次后停机且不永久毒化成员，集合变化后自动恢复', async () => {
     resetSessionDocSubscriptions()
     const validAParam = encodeSessionDocSubParam({ pluginId: key.pluginId, name: key.docName, conversationId: 42 })
     let batchCalls = 0
@@ -686,7 +685,7 @@ describe("session-docs", () => {
     }
   })
 
-  test('多路复用 4xx 探针遇 401 发 helmx:unauthorized；遇 5xx 转瞬态退避重连恢复', { timeout: 60_000 }, async () => {
+  test('多路复用 4xx 探针遇 401 发 helmx:unauthorized；遇 5xx 转瞬态退避重连恢复', async () => {
     resetSessionDocSubscriptions()
     const events: string[] = []
     let step = 0
@@ -741,7 +740,7 @@ describe("session-docs", () => {
     }
   })
 
-  test('插件重新启用 restoreSessionDocSubscriptions 恢复仍挂载订阅；绝不复活已删会话或非法键', { timeout: 60_000 }, async () => {
+  test('插件重新启用 restoreSessionDocSubscriptions 恢复仍挂载订阅；绝不复活已删会话或非法键', async () => {
     resetSessionDocSubscriptions()
     let rev = 0
     const restore = bindSessionDocRuntime(async (input: RequestInfo | URL) => {
@@ -801,7 +800,7 @@ describe("session-docs", () => {
     }
   })
 
-  test('P1-3：session-docs 旧纪元/旧 token 401 不触发 unauthorizedHandler，随后以新 token 重连', { timeout: 60_000 }, async () => {
+  test('P1-3：session-docs 旧纪元/旧 token 401 不触发 unauthorizedHandler，随后以新 token 重连', async () => {
     resetSessionDocSubscriptions()
     setStoredToken('sd-old')
     let activeToken = 'sd-old'
@@ -846,7 +845,7 @@ describe("session-docs", () => {
     }
   })
 
-  test('P2-4：仅返回 HTTP 200 但未下发有效 snapshot 帧即断流时不得将重连退避计数清零', { timeout: 60_000 }, async () => {
+  test('P2-4：仅返回 HTTP 200 但未下发有效 snapshot 帧即断流时不得将重连退避计数清零', async () => {
     resetSessionDocSubscriptions()
     patchSessionDocTimings({ reconnectBaseMs: 35, reconnectCapMs: 140 })
     const timestamps: number[] = []

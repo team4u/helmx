@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import React, { act } from 'react'
 import { renderToStaticMarkup, renderToString } from 'react-dom/server'
 import { buildNodeConnectGuide, type HelmxLocale, type HubAccessInfo } from '@helmx/protocol/browser'
@@ -114,7 +114,7 @@ function mockNodes(): Array<NodeInfo & { kind: 'local' | 'byom'; online: boolean
 // 1. Pure model tests: search filtering, category counting, online metrics
 // ---------------------------------------------------------------------------
 
-test('node-center-model: isNodeOnline accepts all three online shapes', { timeout: 60_000 }, () => {
+test('node-center-model: isNodeOnline accepts all three online shapes', () => {
   assert.equal(isNodeOnline({ id: 'a', online: true }), true)
   assert.equal(isNodeOnline({ id: 'b', status: 'online' }), true)
   assert.equal(isNodeOnline({ id: 'c', connected: true }), true)
@@ -122,7 +122,7 @@ test('node-center-model: isNodeOnline accepts all three online shapes', { timeou
   assert.equal(isNodeOnline({ id: 'e' }), false)
 })
 
-test('node-center-model: isNodeLocal detects the local node', { timeout: 60_000 }, () => {
+test('node-center-model: isNodeLocal detects the local node', () => {
   assert.equal(isNodeLocal({ id: 'local' }), true)
   assert.equal(isNodeLocal({ id: 'any-id', kind: 'local' }), true)
   assert.equal(isNodeLocal({ id: 'worker-1', kind: 'byom' }), false)
@@ -130,13 +130,13 @@ test('node-center-model: isNodeLocal detects the local node', { timeout: 60_000 
 
 const enT = createWebTranslator('en')
 
-test('node-center-model: getNodeDisplayName formats display names', { timeout: 60_000 }, () => {
+test('node-center-model: getNodeDisplayName formats display names', () => {
   assert.equal(getNodeDisplayName({ id: 'local', label: '工作区核心' }, enT), '工作区核心')
   assert.equal(getNodeDisplayName({ id: 'local' }, enT), 'Local kernel')
   assert.equal(getNodeDisplayName({ id: 'node-x' }, enT), 'node-x')
 })
 
-test('node-center-model zh-CN: getNodeDisplayName resolves fallbacks through the zh translator', { timeout: 60_000 }, () => {
+test('node-center-model zh-CN: getNodeDisplayName resolves fallbacks through the zh translator', () => {
   const zh = createWebTranslator('zh-CN')
   assert.equal(getNodeDisplayName({ id: 'local' }, zh), '本机内核')
   assert.equal(getNodeDisplayName({ id: '' }, zh), '未知节点')
@@ -146,14 +146,14 @@ test('node-center-model zh-CN: getNodeDisplayName resolves fallbacks through the
   assert.equal(getNodeDisplayName({ id: 'local' }, enT), 'Local kernel')
 })
 
-test('node-center-model: formatNodePlatformArch combines platform and architecture', { timeout: 60_000 }, () => {
+test('node-center-model: formatNodePlatformArch combines platform and architecture', () => {
   assert.equal(formatNodePlatformArch({ id: '1', platform: 'linux', arch: 'x64' }), 'linux / x64')
   assert.equal(formatNodePlatformArch({ id: '2', os: 'darwin', arch: 'arm64' }), 'darwin / arm64')
   assert.equal(formatNodePlatformArch({ id: '3', platform: 'win32' }), 'win32')
   assert.equal(formatNodePlatformArch({ id: '4' }), '--')
 })
 
-test('node-center-model: buildNodeCategoryCounts counts every category metric accurately', { timeout: 60_000 }, () => {
+test('node-center-model: buildNodeCategoryCounts counts every category metric accurately', () => {
   const nodes = mockNodes()
   const counts = buildNodeCategoryCounts(nodes)
 
@@ -164,7 +164,7 @@ test('node-center-model: buildNodeCategoryCounts counts every category metric ac
   assert.equal(counts.offline, 1)
 })
 
-test('node-center-model: filterNodes category tab filtering', { timeout: 60_000 }, () => {
+test('node-center-model: filterNodes category tab filtering', () => {
   const nodes = mockNodes()
 
   const all = filterNodes(nodes, { query: '', categoryTab: 'all' })
@@ -187,7 +187,7 @@ test('node-center-model: filterNodes category tab filtering', { timeout: 60_000 
   assert.equal(offline[0]?.id, 'worker-offline')
 })
 
-test('node-center-model: filterNodes multi-dimensional search (id, label, platform, arch, version, os, hostname)', { timeout: 60_000 }, () => {
+test('node-center-model: filterNodes multi-dimensional search (id, label, platform, arch, version, os, hostname)', () => {
   const nodes = mockNodes()
 
   // 1. Match ID
@@ -219,7 +219,7 @@ test('node-center-model: filterNodes multi-dimensional search (id, label, platfo
 // 2. Card component SSR rendering and interaction tests
 // ---------------------------------------------------------------------------
 
-test('NodeCard: SSR renders node name, architecture badge, online indicator with zero Emoji', { timeout: 60_000 }, () => {
+test('NodeCard: SSR renders node name, architecture badge, online indicator with zero Emoji', () => {
   const nodes = mockNodes()
   const localNode = nodes[0]!
   const remoteNode = nodes[1]!
@@ -290,7 +290,7 @@ test('NodeCard: SSR renders node name, architecture badge, online indicator with
   assert.doesNotMatch(offlineHtml, EMOJI_REGEX)
 })
 
-test('NodeCard: click and Enter/Space keyboard interaction activate onSelect', { timeout: 60_000 }, () => {
+test('NodeCard: click and Enter/Space keyboard interaction activate onSelect', () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -343,7 +343,7 @@ test('NodeCard: click and Enter/Space keyboard interaction activate onSelect', {
 // 3. Drawer component SSR rendering tests (inline={true})
 // ---------------------------------------------------------------------------
 
-test('NodeDetailDrawer: SSR renders system overview, health data, enrollment command with zero Emoji', { timeout: 60_000 }, () => {
+test('NodeDetailDrawer: SSR renders system overview, health data, enrollment command with zero Emoji', () => {
   const remoteNode = mockNodes()[1]!
   const store = makeTestStore()
 
@@ -399,7 +399,7 @@ test('NodeDetailDrawer: SSR renders system overview, health data, enrollment com
   assert.doesNotMatch(html, EMOJI_REGEX)
 })
 
-test('NodeDetailDrawer: new-node enrollment mode (isNew={true}) renders correctly', { timeout: 60_000 }, () => {
+test('NodeDetailDrawer: new-node enrollment mode (isNew={true}) renders correctly', () => {
   const html = renderToStaticMarkup(
     e(
       HostStoreProviders,
@@ -424,7 +424,7 @@ test('NodeDetailDrawer: new-node enrollment mode (isNew={true}) renders correctl
 // 4. Node center primary view SSR rendering and state wiring (inlineDrawer={true})
 // ---------------------------------------------------------------------------
 
-test('NodeCenter: SSR renders top bar, search toolbar, category pills, grid flow with zero Emoji', { timeout: 60_000 }, () => {
+test('NodeCenter: SSR renders top bar, search toolbar, category pills, grid flow with zero Emoji', () => {
   const store = makeTestStore({
     nodes: mockNodes() as any,
     primaryTarget: { kind: 'nodes' },
@@ -469,7 +469,7 @@ test('NodeCenter: SSR renders top bar, search toolbar, category pills, grid flow
   assert.doesNotMatch(html, EMOJI_REGEX)
 })
 
-test('NodeCenter: split mode supports isSplit', { timeout: 60_000 }, () => {
+test('NodeCenter: split mode supports isSplit', () => {
   const store = makeTestStore({
     nodes: mockNodes() as any,
     primaryTarget: { kind: 'nodes' },
@@ -489,7 +489,7 @@ test('NodeCenter: split mode supports isSplit', { timeout: 60_000 }, () => {
   assert.match(html, /is-split/)
 })
 
-test('NodeCenter: selecting a node opens the drawer details via primaryTarget', { timeout: 60_000 }, () => {
+test('NodeCenter: selecting a node opens the drawer details via primaryTarget', () => {
   const store = makeTestStore({
     nodes: mockNodes() as any,
     primaryTarget: { kind: 'nodes', nodeId: 'worker-gpu-1' },
@@ -511,7 +511,7 @@ test('NodeCenter: selecting a node opens the drawer details via primaryTarget', 
   assert.match(html, /System overview/)
 })
 
-test('NodeCenter: empty node list renders a friendly empty state with reset button', { timeout: 60_000 }, () => {
+test('NodeCenter: empty node list renders a friendly empty state with reset button', () => {
   const store = makeTestStore({
     nodes: [],
     primaryTarget: { kind: 'nodes' },
@@ -532,7 +532,7 @@ test('NodeCenter: empty node list renders a friendly empty state with reset butt
   assert.doesNotMatch(html, EMOJI_REGEX)
 })
 
-test('NodeCard & NodeDetailDrawer: fixed top-right .btn-icon-sm and unified .callout-ok / .callout-error', { timeout: 60_000 }, async () => {
+test('NodeCard & NodeDetailDrawer: fixed top-right .btn-icon-sm and unified .callout-ok / .callout-error', async () => {
   const cardHtml = renderToStaticMarkup(
     e(
       HostStoreProviders,
@@ -592,7 +592,7 @@ test('NodeCard & NodeDetailDrawer: fixed top-right .btn-icon-sm and unified .cal
 // 6. zh-CN locale rendering and live locale switching
 // ---------------------------------------------------------------------------
 
-test('NodeCenter zh-CN: renders center chrome, category pills and NodeDetailDrawer copy in Chinese', { timeout: 60_000 }, () => {
+test('NodeCenter zh-CN: renders center chrome, category pills and NodeDetailDrawer copy in Chinese', () => {
   const store = makeTestStore({
     locale: 'zh-CN',
     nodes: mockNodes() as any,
@@ -626,7 +626,7 @@ test('NodeCenter zh-CN: renders center chrome, category pills and NodeDetailDraw
   assert.equal(EMOJI_REGEX.test(html), false)
 })
 
-test('NodeCenter locale switch: setLocale re-renders en -> zh-CN -> en in place', { timeout: 60_000 }, async () => {
+test('NodeCenter locale switch: setLocale re-renders en -> zh-CN -> en in place', async () => {
   // 真实 store.setLocale 驱动 prefs 领域订阅：消费方原位切换（与生产同链路）。
   const store = makeTestStore({ locale: 'en', nodes: mockNodes() as any, primaryTarget: { kind: 'nodes' } })
   function LocaleSwitchHarness(): React.JSX.Element {
@@ -664,7 +664,7 @@ test('NodeCenter locale switch: setLocale re-renders en -> zh-CN -> en in place'
   }
 })
 
-test('NodeDetailDrawer: binds one-time token to nodeId, clears on switch/close/id edit, and discards late responses', { timeout: 60_000 }, async () => {
+test('NodeDetailDrawer: binds one-time token to nodeId, clears on switch/close/id edit, and discards late responses', async () => {
   const originalIssueToken = nodesApi.issueToken
   const originalCheckUpgrade = nodesApi.checkUpgrade
   const store = makeTestStore({ locale: 'en' })
@@ -851,7 +851,7 @@ test('NodeDetailDrawer: binds one-time token to nodeId, clears on switch/close/i
   }
 })
 
-test('resolveHubEndpointOptions: handles wildcard, current proxy origin, specific IP, and loopback-only modes', { timeout: 60_000 }, () => {
+test('resolveHubEndpointOptions: handles wildcard, current proxy origin, specific IP, and loopback-only modes', () => {
   const wildcardAccess: HubAccessInfo = {
     listenHost: '0.0.0.0',
     listenPort: 3202,
@@ -916,7 +916,7 @@ test('resolveHubEndpointOptions: handles wildcard, current proxy origin, specifi
   assert.equal(loopbackOnly.loopbackWarning, true)
 })
 
-test('NodeDetailDrawer: interactive Hub address chips, More toggle, Custom URL input, and loopback warning', { timeout: 60_000 }, async () => {
+test('NodeDetailDrawer: interactive Hub address chips, More toggle, Custom URL input, and loopback warning', async () => {
   resetHappyDom()
   const wildcardAccess: HubAccessInfo = {
     listenHost: '0.0.0.0',
@@ -1051,7 +1051,7 @@ test('NodeDetailDrawer: interactive Hub address chips, More toggle, Custom URL i
   }
 })
 
-test('NodeDetailDrawer: delete action is hidden for local node and isNew mode, shown for remote nodes', { timeout: 60_000 }, () => {
+test('NodeDetailDrawer: delete action is hidden for local node and isNew mode, shown for remote nodes', () => {
   const nodes = mockNodes()
   const store = makeTestStore({ locale: 'en', nodes: nodes as any })
 
@@ -1102,7 +1102,7 @@ test('NodeDetailDrawer: delete action is hidden for local node and isNew mode, s
   assert.doesNotMatch(remoteHtml, EMOJI_REGEX)
 })
 
-test('NodeDetailDrawer: delete confirms via ConfirmDialog, surfaces failures cleanly, and closes + refreshes on success', { timeout: 60_000 }, async () => {
+test('NodeDetailDrawer: delete confirms via ConfirmDialog, surfaces failures cleanly, and closes + refreshes on success', async () => {
   resetHappyDom()
   const originalRemove = nodesApi.remove
   const removedCalls: string[] = []
@@ -1212,14 +1212,14 @@ test('NodeDetailDrawer: delete confirms via ConfirmDialog, surfaces failures cle
   }
 })
 
-test('validateNodeIdInput: rejects reserved "new" and "local" route segments', { timeout: 60_000 }, async () => {
+test('validateNodeIdInput: rejects reserved "new" and "local" route segments', async () => {
   const { validateNodeIdInput } = await import('../src/modals/nodes-modal-model.js')
   assert.equal(validateNodeIdInput('worker-1', enT).ok, true)
   assert.equal(validateNodeIdInput('new', enT).ok, false)
   assert.equal(validateNodeIdInput('local', enT).ok, false)
 })
 
-test('describeNodeAutoUpgrade: projects all autoUpgrade states into localized tone/role/title/detail without Emoji', { timeout: 60_000 }, () => {
+test('describeNodeAutoUpgrade: projects all autoUpgrade states into localized tone/role/title/detail without Emoji', () => {
   const zhT = createWebTranslator('zh-CN')
   const upgrading = describeNodeAutoUpgrade(
     { status: 'upgrading', targetVersion: '0.6.0', attempts: 1, updatedAt: 1, reason: 'upgrading from 0.5.0 to 0.6.0' },
@@ -1340,7 +1340,7 @@ test('describeNodeAutoUpgrade: projects all autoUpgrade states into localized to
   }
 })
 
-test('NodeDetailDrawer SSR: renders autoUpgrade Callout for existing nodes and omits it when absent or isNew', { timeout: 60_000 }, () => {
+test('NodeDetailDrawer SSR: renders autoUpgrade Callout for existing nodes and omits it when absent or isNew', () => {
   const store = makeTestStore()
   const baseNode = mockNodes()[2]!
   const exhaustedNode: NodeInfo = {
@@ -1452,7 +1452,7 @@ test('NodeDetailDrawer SSR: renders autoUpgrade Callout for existing nodes and o
   assert.equal(EMOJI_REGEX.test(zhCleanHtml), false)
 })
 
-test('NodeDetailDrawer: retries failed auto-upgrade via nodesApi.retryAutoUpgrade, refreshes on success, surfaces errors, and discards stale responses on node switch', { timeout: 60_000 }, async () => {
+test('NodeDetailDrawer: retries failed auto-upgrade via nodesApi.retryAutoUpgrade, refreshes on success, surfaces errors, and discards stale responses on node switch', async () => {
   resetHappyDom()
   const originalRetry = nodesApi.retryAutoUpgrade
   const retryCalls: string[] = []
@@ -1599,7 +1599,7 @@ test('NodeDetailDrawer: retries failed auto-upgrade via nodesApi.retryAutoUpgrad
   }
 })
 
-test('P2-1：NodeCard 与 NodeDetailDrawer 在 node.tools 缺失或为空时如实呈现未上报空态，绝不虚构 bash/read/write/edit', { timeout: 60_000 }, () => {
+test('P2-1：NodeCard 与 NodeDetailDrawer 在 node.tools 缺失或为空时如实呈现未上报空态，绝不虚构 bash/read/write/edit', () => {
   const baseNode = mockNodes()[1]!
   const nodeWithoutTools: NodeInfo = {
     ...baseNode,

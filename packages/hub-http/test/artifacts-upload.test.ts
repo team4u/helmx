@@ -10,7 +10,7 @@
  *   - GET list includes the newly uploaded artifact.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import { join, resolve } from 'node:path'
 import fsp, { realpath, stat, symlink, writeFile } from 'node:fs/promises'
 import {
@@ -178,7 +178,7 @@ async function call(
   return { status: response.status, body: parsed, headers: response.headers }
 }
 
-test.before(async () => {
+beforeAll(async () => {
   dataDir = await makeTempDir('helmx-upload-test-')
   stash = new SecretStash()
   artifacts = new ArtifactService(dataDir, new InMemoryArtifactRepository(), stash)
@@ -195,17 +195,17 @@ test.before(async () => {
   const setupRes = await handler(setupReq)
   assert.equal(setupRes.status, 200)
   token = ((await setupRes.json()) as { token: string }).token
-}, { timeout: 60_000 })
+})
 
-test.after(async () => {
+afterAll(async () => {
   await cleanupDir(dataDir)
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // sanitizeUploadFilename unit tests
 // ---------------------------------------------------------------------------
 
-test('sanitizeUploadFilename: valid names pass; invalid names return 400 validation_error', { timeout: 60_000 }, () => {
+test('sanitizeUploadFilename: valid names pass; invalid names return 400 validation_error', () => {
   assert.equal(sanitizeUploadFilename('  report.md  '), 'report.md')
   assert.equal(sanitizeUploadFilename('data file.json'), 'data file.json')
   for (const bad of ['../etc/passwd', '..', '.', 'a/b', 'a\\b', 'a\0b', 'a\nb', '', '   ']) {
@@ -224,7 +224,7 @@ test('sanitizeUploadFilename: valid names pass; invalid names return 400 validat
 // writeUploaded service layer
 // ---------------------------------------------------------------------------
 
-test('writeUploaded: preserves binary bytes verbatim (no UTF-8 re-encoding)', { timeout: 60_000 }, async () => {
+test('writeUploaded: preserves binary bytes verbatim (no UTF-8 re-encoding)', async () => {
   const bytes = Uint8Array.from([0, 255, 128, 10, 200, 1, 0xfe])
   const meta = await artifacts.writeUploaded(1, { name: 'blob.bin', bytes })
   assert.equal(meta.conversationId, 1)
@@ -234,7 +234,7 @@ test('writeUploaded: preserves binary bytes verbatim (no UTF-8 re-encoding)', { 
   assert.deepEqual([...(await artifacts.readBuffer(meta.id))], [...bytes])
 })
 
-test('writeUploaded: text MIME types go through SecretStash.redact (secrets do not hit disk)', { timeout: 60_000 }, async () => {
+test('writeUploaded: text MIME types go through SecretStash.redact (secrets do not hit disk)', async () => {
   stash.addRedaction('sk-super-secret-value')
   const text = 'api key is sk-super-secret-value here'
   const meta = await artifacts.writeUploaded(1, {
@@ -247,7 +247,7 @@ test('writeUploaded: text MIME types go through SecretStash.redact (secrets do n
   assert.ok(stored.includes(stash.redact('sk-super-secret-value')), 'stored content should include redaction placeholder')
 })
 
-test('writeUploaded: explicit mimeType takes precedence; otherwise inferred from extension', { timeout: 60_000 }, async () => {
+test('writeUploaded: explicit mimeType takes precedence; otherwise inferred from extension', async () => {
   const a = await artifacts.writeUploaded(1, {
     name: 'data.dat',
     bytes: new TextEncoder().encode('{}'),
@@ -266,7 +266,7 @@ test('writeUploaded: explicit mimeType takes precedence; otherwise inferred from
   assert.equal(c.mimeType, 'application/octet-stream')
 })
 
-test('writeUploaded: >15 MiB throws 413 artifact_too_large (with maxBytes/actualBytes)', { timeout: 60_000 }, async () => {
+test('writeUploaded: >15 MiB throws 413 artifact_too_large (with maxBytes/actualBytes)', async () => {
   const oversized = new Uint8Array(MAX_ARTIFACT_BYTES + 1)
   await assert.rejects(
     artifacts.writeUploaded(1, { name: 'big.bin', bytes: oversized }),
@@ -288,7 +288,7 @@ test('writeUploaded: >15 MiB throws 413 artifact_too_large (with maxBytes/actual
   conversations.set(2, summary(2, 'work conversation'))
 })
 
-test('writeUploaded: rejects invalid filenames and invalid conversation IDs', { timeout: 60_000 }, async () => {
+test('writeUploaded: rejects invalid filenames and invalid conversation IDs', async () => {
   await assert.rejects(
     artifacts.writeUploaded(1, { name: '../evil', bytes: new Uint8Array(1) }),
     (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
@@ -299,7 +299,7 @@ test('writeUploaded: rejects invalid filenames and invalid conversation IDs', { 
   )
 })
 
-test('writeUploaded vs deleteConversation serialization: upload passing its existence check cannot recreate a deleted conversation directory', { timeout: 60_000 }, async () => {
+test('writeUploaded vs deleteConversation serialization: upload passing its existence check cannot recreate a deleted conversation directory', async () => {
   const dir = await makeTempDir('helmx-artifact-chain-')
   const service = new ArtifactService(dir, new InMemoryArtifactRepository())
   const conversationId = 42
@@ -353,7 +353,7 @@ test('writeUploaded vs deleteConversation serialization: upload passing its exis
 // HTTP POST /api/conversations/:id/artifacts
 // ---------------------------------------------------------------------------
 
-test('HTTP binary stream upload: octet-stream + x-artifact-filename, byte-for-byte identical, 201', { timeout: 60_000 }, async () => {
+test('HTTP binary stream upload: octet-stream + x-artifact-filename, byte-for-byte identical, 201', async () => {
   const bytes = Uint8Array.from([10, 20, 30, 255, 0, 128])
   const res = await call('POST', '/api/conversations/1/artifacts', {
     headers: {
@@ -371,7 +371,7 @@ test('HTTP binary stream upload: octet-stream + x-artifact-filename, byte-for-by
   assert.deepEqual([...read], [...bytes])
 })
 
-test('HTTP binary stream upload: ?name= query parameter and ?mimeType=', { timeout: 60_000 }, async () => {
+test('HTTP binary stream upload: ?name= query parameter and ?mimeType=', async () => {
   const bytes = new TextEncoder().encode('hello')
   const res = await call('POST', '/api/conversations/1/artifacts?name=hello.md&mimeType=text/markdown', {
     headers: { 'content-type': 'application/octet-stream' },
@@ -382,7 +382,7 @@ test('HTTP binary stream upload: ?name= query parameter and ?mimeType=', { timeo
   assert.equal(res.body.mimeType, 'text/markdown')
 })
 
-test('HTTP JSON branch: contentBase64 upload (including binary) is byte-for-byte identical', { timeout: 60_000 }, async () => {
+test('HTTP JSON branch: contentBase64 upload (including binary) is byte-for-byte identical', async () => {
   const bytes = Uint8Array.from([1, 2, 255, 0, 254])
   const res = await call('POST', '/api/conversations/1/artifacts', {
     headers: { 'content-type': 'application/json' },
@@ -396,7 +396,7 @@ test('HTTP JSON branch: contentBase64 upload (including binary) is byte-for-byte
   assert.deepEqual([...(await artifacts.readBuffer(res.body.id))], [...bytes])
 })
 
-test('HTTP JSON branch: empty contentBase64 = 0-byte artifact (valid)', { timeout: 60_000 }, async () => {
+test('HTTP JSON branch: empty contentBase64 = 0-byte artifact (valid)', async () => {
   const res = await call('POST', '/api/conversations/1/artifacts', {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name: 'empty.txt', contentBase64: '' }),
@@ -405,7 +405,7 @@ test('HTTP JSON branch: empty contentBase64 = 0-byte artifact (valid)', { timeou
   assert.equal(res.body.size, 0)
 })
 
-test('HTTP invalid base64 returns 400 validation_error', { timeout: 60_000 }, async () => {
+test('HTTP invalid base64 returns 400 validation_error', async () => {
   const res = await call('POST', '/api/conversations/1/artifacts', {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name: 'x.bin', contentBase64: '!!!not-base64!!!' }),
@@ -414,7 +414,7 @@ test('HTTP invalid base64 returns 400 validation_error', { timeout: 60_000 }, as
   assert.equal(res.body.error.code, 'validation_error')
 })
 
-test('HTTP missing filename returns 400 (neither header nor ?name=)', { timeout: 60_000 }, async () => {
+test('HTTP missing filename returns 400 (neither header nor ?name=)', async () => {
   const res = await call('POST', '/api/conversations/1/artifacts', {
     headers: { 'content-type': 'application/octet-stream' },
     body: new Uint8Array([1]) as unknown as BodyInit,
@@ -423,7 +423,7 @@ test('HTTP missing filename returns 400 (neither header nor ?name=)', { timeout:
   assert.equal(res.body.error.code, 'validation_error')
 })
 
-test('HTTP binary stream over limit returns 413 artifact_too_large (content-length preflight)', { timeout: 60_000 }, async () => {
+test('HTTP binary stream over limit returns 413 artifact_too_large (content-length preflight)', async () => {
   const oversized = new Uint8Array(1024)
   const res = await call('POST', '/api/conversations/1/artifacts?name=big.bin', {
     headers: {
@@ -436,7 +436,7 @@ test('HTTP binary stream over limit returns 413 artifact_too_large (content-leng
   assert.equal(res.body.error.code, 'artifact_too_large')
 })
 
-test('HTTP missing conversation returns 404 (without leaving orphan artifact)', { timeout: 60_000 }, async () => {
+test('HTTP missing conversation returns 404 (without leaving orphan artifact)', async () => {
   const res = await call('POST', '/api/conversations/999/artifacts?name=x.bin', {
     headers: { 'content-type': 'application/octet-stream' },
     body: new Uint8Array([1]) as unknown as BodyInit,
@@ -445,7 +445,7 @@ test('HTTP missing conversation returns 404 (without leaving orphan artifact)', 
   assert.equal(res.body.error.code, 'not_found')
 })
 
-test('HTTP invalid filename ../ returns 400', { timeout: 60_000 }, async () => {
+test('HTTP invalid filename ../ returns 400', async () => {
   const res = await call('POST', '/api/conversations/1/artifacts?name=../evil', {
     headers: { 'content-type': 'application/octet-stream' },
     body: new Uint8Array([1]) as unknown as BodyInit,
@@ -454,7 +454,7 @@ test('HTTP invalid filename ../ returns 400', { timeout: 60_000 }, async () => {
   assert.equal(res.body.error.code, 'validation_error')
 })
 
-test('HTTP text upload triggers redaction (no secret leaks); GET list includes uploaded artifact', { timeout: 60_000 }, async () => {
+test('HTTP text upload triggers redaction (no secret leaks); GET list includes uploaded artifact', async () => {
   const text = 'token=sk-super-secret-value end'
   const res = await call('POST', '/api/conversations/1/artifacts?name=env.txt', {
     headers: { 'content-type': 'application/octet-stream' },
@@ -469,7 +469,7 @@ test('HTTP text upload triggers redaction (no secret leaks); GET list includes u
   assert.ok(list.body.some((m: { name: string; kind: string }) => m.name === 'env.txt' && m.kind === 'upload'))
 })
 
-test('artifact reads reject cross-conversation metadata and symlink escapes while preserving raw binary bytes', { timeout: 60_000 }, async () => {
+test('artifact reads reject cross-conversation metadata and symlink escapes while preserving raw binary bytes', async () => {
   const root = await makeTempDir('helmx-artifact-boundary-')
   try {
     await ensureDataDir(root)
@@ -494,7 +494,7 @@ test('artifact reads reject cross-conversation metadata and symlink escapes whil
   }
 })
 
-test('HTTP GET /api/artifacts/:id/content: returns private immutable cache header on 200 (attachment and inline) and omits it on 404', { timeout: 60_000 }, async () => {
+test('HTTP GET /api/artifacts/:id/content: returns private immutable cache header on 200 (attachment and inline) and omits it on 404', async () => {
   const bytes = Uint8Array.from([11, 22, 33, 44])
   const uploaded = await call('POST', '/api/conversations/1/artifacts?name=cached.bin&mimeType=application/octet-stream', {
     headers: { 'content-type': 'application/octet-stream' },
@@ -517,7 +517,7 @@ test('HTTP GET /api/artifacts/:id/content: returns private immutable cache heade
   assert.notEqual(missing.headers.get('cache-control'), 'private, max-age=31536000, immutable')
 })
 
-test('artifact write/delete enforce 3-layer symlink isolation, read enforces O_NOFOLLOW, copyFilePrivate sets 0600 before rename, and MIME/UTF-8 redaction guards binary vs text', { timeout: 60_000 }, async () => {
+test('artifact write/delete enforce 3-layer symlink isolation, read enforces O_NOFOLLOW, copyFilePrivate sets 0600 before rename, and MIME/UTF-8 redaction guards binary vs text', async () => {
   const { copyFilePrivate } = await import('@helmx/env-io')
   const { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, existsSync, chmodSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')

@@ -36,7 +36,7 @@ import { HelmxError, NODE_ID_PATTERN, validateOrThrow } from '@helmx/protocol'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, describe, it, test } from 'node:test'
+import { afterAll, beforeAll, describe, it, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { createHelmx } from '../../hub/src/app.js'
 import { KernelRuntime, SecretStash } from '@helmx/kernel'
@@ -51,11 +51,11 @@ import { makeFauxProvider, useTempDir } from './helpers/plugin-test-env.js'
 import { createEnvFabric } from '@helmx/envfabric'
 let rootDir: string
 
-before(() => {
+beforeAll(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-subagent-tools-test-'))
 })
 
-after(() => {
+afterAll(() => {
   rmSync(rootDir, { recursive: true, force: true })
 })
 
@@ -122,8 +122,8 @@ function spawnObserver(spawns: AgentSpawnRequest[]) {
 // 1. subagent 工具：声明 + 完整入参进入 hook + 原生执行元数据回报
 // ---------------------------------------------------------------------------
 
-describe('subagent 工具完整入参与执行元数据', { timeout: 60_000 }, () => {
-  it('声明含全部新入参；agentType/cwd/model/effort 原样进入 agent_spawn hook；输出独立回报 conversationId', { timeout: 60_000 }, async () => {
+describe('subagent 工具完整入参与执行元数据', () => {
+  it('声明含全部新入参；agentType/cwd/model/effort 原样进入 agent_spawn hook；输出独立回报 conversationId', async () => {
     const dir = join(rootDir, 'sa1')
     const faux = makeFauxProvider()
     const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
@@ -241,7 +241,7 @@ describe('subagent 工具完整入参与执行元数据', { timeout: 60_000 }, (
     }
   })
 
-  it('resume 续接：以首调返回的 conversationId 续接原会话，不新建；钩子载荷与 structuredOutput.execution 均可见', { timeout: 60_000 }, async () => {
+  it('resume 续接：以首调返回的 conversationId 续接原会话，不新建；钩子载荷与 structuredOutput.execution 均可见', async () => {
     const dir = join(rootDir, 'sa2')
     const faux = makeFauxProvider()
     const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
@@ -300,7 +300,7 @@ describe('subagent 工具完整入参与执行元数据', { timeout: 60_000 }, (
     }
   })
 
-  it("不合法 isolation（'docker'）被显式拒绝：钩子绝不触发，不静默丢字段降级执行", { timeout: 60_000 }, async () => {
+  it("不合法 isolation（'docker'）被显式拒绝：钩子绝不触发，不静默丢字段降级执行", async () => {
     const dir = join(rootDir, 'sa3')
     const faux = makeFauxProvider()
     const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
@@ -357,7 +357,7 @@ describe('subagent 工具完整入参与执行元数据', { timeout: 60_000 }, (
     }
   })
 
-  it('agent_spawn handled 外部后端：onResolved 回传 executionId/effectiveCwd/worktree，工具独立回报不混入业务 result', { timeout: 60_000 }, async () => {
+  it('agent_spawn handled 外部后端：onResolved 回传 executionId/effectiveCwd/worktree，工具独立回报不混入业务 result', async () => {
     const dir = join(rootDir, 'sa4')
     const faux = makeFauxProvider()
     const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
@@ -422,7 +422,7 @@ describe('subagent 工具完整入参与执行元数据', { timeout: 60_000 }, (
     }
   })
 
-  it('nodeId 透传到 agent_spawn；非法 nodeId 与 resume + nodeId 在工具入口被显式拒绝且零派生', { timeout: 60_000 }, async () => {
+  it('nodeId 透传到 agent_spawn；非法 nodeId 与 resume + nodeId 在工具入口被显式拒绝且零派生', async () => {
     const dir = join(rootDir, 'sa-nodeid')
     const faux = makeFauxProvider()
     const kernel = await KernelRuntime.open({
@@ -492,7 +492,7 @@ describe('subagent 工具完整入参与执行元数据', { timeout: 60_000 }, (
 // 2. SubagentWorkflow 工具：scriptPath / args（不 String 化）/ resumeFromRunId
 // ---------------------------------------------------------------------------
 
-describe('SubagentWorkflow 工具入参贯通（真实引擎）', { timeout: 60_000 }, () => {
+describe('SubagentWorkflow 工具入参贯通（真实引擎）', () => {
   /** 引擎动作（与 HTTP/CLI 同链路；wait:true 返回终态 run）。 */
   const wfRun = (app: Awaited<ReturnType<typeof createHelmx>>, request: Record<string, unknown>) =>
     app.kernel.plugins.invokeAction('builtin:workflow', 'run', request) as Promise<{
@@ -503,7 +503,7 @@ describe('SubagentWorkflow 工具入参贯通（真实引擎）', { timeout: 60_
       run: import('../src/contracts.js').WorkflowRunSummary
     }>
 
-  it('args 为任意 JSON 对象原样到达真实引擎（args.items.map 可用，绝不 String 化）；scriptPath 与 resumeFromRunId 均贯通', { timeout: 60_000 }, async () => {
+  it('args 为任意 JSON 对象原样到达真实引擎（args.items.map 可用，绝不 String 化）；scriptPath 与 resumeFromRunId 均贯通', async () => {
     const dir = join(rootDir, 'wf1')
     const faux = makeFauxProvider()
     const app = await createHelmx({ buildProvider: createPluginBuildProvider(),
@@ -586,7 +586,7 @@ describe('SubagentWorkflow 工具入参贯通（真实引擎）', { timeout: 60_
     }
   })
 
-  it('非法组合（script 与 scriptPath 同时提供）经工具显式失败，不伪造运行', { timeout: 60_000 }, async () => {
+  it('非法组合（script 与 scriptPath 同时提供）经工具显式失败，不伪造运行', async () => {
     const dir = join(rootDir, 'wf2')
     const faux = makeFauxProvider()
     const app = await createHelmx({ buildProvider: createPluginBuildProvider(),
@@ -643,7 +643,7 @@ describe('SubagentWorkflow 工具入参贯通（真实引擎）', { timeout: 60_
     }
   })
 
-  it('模型 tool_call 传 JSON 字符串或双重序列化 args 时，prepareArguments 与工具执行链自动规范化，持久化记录为真实对象', { timeout: 60_000 }, async () => {
+  it('模型 tool_call 传 JSON 字符串或双重序列化 args 时，prepareArguments 与工具执行链自动规范化，持久化记录为真实对象', async () => {
     const dir = join(rootDir, 'wf3')
     const faux = makeFauxProvider()
     const app = await createHelmx({ buildProvider: createPluginBuildProvider(),
@@ -748,7 +748,7 @@ function extractRunId(text: string): string | undefined {
 // 2.5 subagent 失败但子会话已创建：错误结果仍持久化 structuredOutput.execution
 // ---------------------------------------------------------------------------
 
-test('subagent 失败于子会话创建后：错误结果不附文本 footer，仍持久化 structuredOutput.execution（失败卡可续接子会话）', { timeout: 60_000 }, async () => {
+test('subagent 失败于子会话创建后：错误结果不附文本 footer，仍持久化 structuredOutput.execution（失败卡可续接子会话）', async () => {
   const dir = join(rootDir, 'sa-err-footer')
   const faux = makeFauxProvider()
   const app = await createHelmx({ buildProvider: createPluginBuildProvider(),
@@ -800,8 +800,8 @@ function fauxThinking(text: string): { type: 'thinking'; thinking: string } {
 // 3. buildManagedEnv：受管环境构造
 // ---------------------------------------------------------------------------
 
-describe('buildManagedEnv 环境构造', { timeout: 60_000 }, () => {
-  it('buildManagedEnv：无受管 token provider 时不透传任何 HELMX_TOKEN', { timeout: 60_000 }, () => {
+describe('buildManagedEnv 环境构造', () => {
+  it('buildManagedEnv：无受管 token provider 时不透传任何 HELMX_TOKEN', () => {
     const stash = new SecretStash()
     const deps: HelmxToolDeps = {
       envFabric: createEnvFabric({}).execution,
@@ -822,8 +822,8 @@ describe('buildManagedEnv 环境构造', { timeout: 60_000 }, () => {
 // 4. Gate 执行环境：options.env 注入机制
 // ---------------------------------------------------------------------------
 
-describe('runGate/runShell options.env 注入', { timeout: 60_000 }, () => {
-  it('真实 Gate 子进程读自定义 env；HELMX 固定值与受管 token 不被注入覆盖；无 provider 时剥除注入的旧 token', { timeout: 60_000 }, async () => {
+describe('runGate/runShell options.env 注入', () => {
+  it('真实 Gate 子进程读自定义 env；HELMX 固定值与受管 token 不被注入覆盖；无 provider 时剥除注入的旧 token', async () => {
     const dir = join(rootDir, 'gate1')
     const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
       dataDir: dir,
@@ -854,7 +854,7 @@ describe('runGate/runShell options.env 注入', { timeout: 60_000 }, () => {
     }
   })
 
-  it('无受管 token provider 时 options.env 注入的 HELMX_TOKEN 也被剥除（真实子进程不可见）', { timeout: 60_000 }, async () => {
+  it('无受管 token provider 时 options.env 注入的 HELMX_TOKEN 也被剥除（真实子进程不可见）', async () => {
     const dir = join(rootDir, 'gate2')
     mkdirSync(dir, { recursive: true })
     const stash = new SecretStash()
@@ -875,7 +875,7 @@ describe('runGate/runShell options.env 注入', { timeout: 60_000 }, () => {
     assert.ok(result.output.includes('visible'), '其余注入键正常透传')
   })
 
-  it('process.env 同名键被 options.env 覆盖（基底 < 注入 < 受管变量三级合并）', { timeout: 60_000 }, async () => {
+  it('process.env 同名键被 options.env 覆盖（基底 < 注入 < 受管变量三级合并）', async () => {
     const dir = join(rootDir, 'gate3')
     const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
       dataDir: dir,
@@ -898,7 +898,7 @@ describe('runGate/runShell options.env 注入', { timeout: 60_000 }, () => {
   })
 })
 
-test('外部子代理执行元数据的工具正文与持久结果统一脱敏', { timeout: 60_000 }, async (t) => {
+test('外部子代理执行元数据的工具正文与持久结果统一脱敏', async (t) => {
   const dataDir = useTempDir(t, 'helmx-spawn-metadata-')
   const faux = makeFauxProvider()
   const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, providers: [faux.provider], model: 'faux/faux-1' })
@@ -942,7 +942,7 @@ test('外部子代理执行元数据的工具正文与持久结果统一脱敏',
 // 5. subagent / SubagentWorkflow 工具 presentationMetaSchema 与轻量投影边界
 // ---------------------------------------------------------------------------
 
-describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Schema 边界', { timeout: 60_000 }, () => {
+describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Schema 边界', () => {
   type RegisteredTool = PluginToolSpec & { presentationMetaSchema?: JsonSchema }
 
   function captureWorkflowTools(
@@ -969,7 +969,7 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
     return tools
   }
 
-  it('subagent：声明 presentationMetaSchema，大 result 与内部 worktree 元字段只进 structuredOutput、不污染 presentationMeta', { timeout: 60_000 }, async () => {
+  it('subagent：声明 presentationMetaSchema，大 result 与内部 worktree 元字段只进 structuredOutput、不污染 presentationMeta', async () => {
     const largeResult = 'x'.repeat(40_000)
     const execution = {
       nodeId: 'local',
@@ -1101,7 +1101,7 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
     validateOrThrow(subagentTool.presentationMetaSchema!, conflictRes.presentationMeta, 'subagent.conflictNode.presentationMeta')
   })
 
-  it('SubagentWorkflow：声明 presentationMetaSchema，完整 WorkflowRunSummary 仅进 structuredOutput，presentationMeta 仅存轻量索引', { timeout: 60_000 }, async () => {
+  it('SubagentWorkflow：声明 presentationMetaSchema，完整 WorkflowRunSummary 仅进 structuredOutput，presentationMeta 仅存轻量索引', async () => {
     const hugeRun = {
       id: 'wf_big_1',
       name: '全量验收编排',
@@ -1213,7 +1213,7 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
     validateOrThrow(wfTool.presentationMetaSchema!, errRes.presentationMeta, 'workflow.err.presentationMeta')
   })
 
-  it('人类会话默认后台调用 subagent 传 agentType: tier/reviewer 时同步拦截：返回 isError 纠偏提示、绝不落盘 WorkflowRun、不触发 agent_spawn', { timeout: 60_000 }, async (t) => {
+  it('人类会话默认后台调用 subagent 传 agentType: tier/reviewer 时同步拦截：返回 isError 纠偏提示、绝不落盘 WorkflowRun、不触发 agent_spawn', async (t) => {
     const dataDir = useTempDir(t, 'helmx-subagent-tier-guard-')
     const faux = makeFauxProvider()
     const kernel = await KernelRuntime.open({
@@ -1435,7 +1435,7 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
   })
 })
 
-describe('subagent 并发重复派工护栏', { timeout: 60_000 }, () => {
+describe('subagent 并发重复派工护栏', () => {
   function captureDedupTools(
     workflowsStub: Record<string, unknown>,
     hostStub: Record<string, unknown> = {},
@@ -1462,7 +1462,7 @@ describe('subagent 并发重复派工护栏', { timeout: 60_000 }, () => {
     return tools
   }
 
-  it('同步路径：同父会话在途完全同参（含嵌套 schema 键序差异）被拒绝，传不同 label 放行，完成后可再次派发', { timeout: 60_000 }, async () => {
+  it('同步路径：同父会话在途完全同参（含嵌套 schema 键序差异）被拒绝，传不同 label 放行，完成后可再次派发', async () => {
     const gates: Array<() => void> = []
     let spawnCount = 0
     const tools = captureDedupTools(
@@ -1544,7 +1544,7 @@ describe('subagent 并发重复派工护栏', { timeout: 60_000 }, () => {
     assert.equal(spawnCount, 3)
   })
 
-  it('后台路径：句柄返回后 run 仍在运行时拦截同参调用；同 callId 重放与不同 label 放行；终态后解除拦截', { timeout: 60_000 }, async () => {
+  it('后台路径：句柄返回后 run 仍在运行时拦截同参调用；同 callId 重放与不同 label 放行；终态后解除拦截', async () => {
     const activeRuns: Array<{
       runId: string
       parentToolCallId?: string
@@ -1643,7 +1643,7 @@ describe('subagent 并发重复派工护栏', { timeout: 60_000 }, () => {
     assert.equal(bgAfterSettle.structuredOutput?.['runId'], 'wf_bg_3')
   })
 
-  it('端到端：同一条 assistant 消息并行调用两个完全一致的 subagent 时只派生一个子任务并显式拒绝重复调用', { timeout: 60_000 }, async () => {
+  it('端到端：同一条 assistant 消息并行调用两个完全一致的 subagent 时只派生一个子任务并显式拒绝重复调用', async () => {
     const dir = join(rootDir, 'sa-parallel-dup')
     const faux = makeFauxProvider()
     const app = await createHelmx({
@@ -1689,7 +1689,7 @@ describe('subagent 并发重复派工护栏', { timeout: 60_000 }, () => {
   })
 })
 
-describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', { timeout: 60_000 }, () => {
+describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', () => {
   function setupResumeTools(opts: {
     ownership?: 'human' | 'helmx'
     headers?: Record<string, Record<string, unknown>>
@@ -1769,7 +1769,7 @@ describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', {
     return { subagent: tools.get('subagent')!, bgCalls, syncCalls }
   }
 
-  it('端到端：运行中用 runId 或 conversationId resume 均零派生拦截；结束后用 runId 直接续接原会话', { timeout: 60_000 }, async () => {
+  it('端到端：运行中用 runId 或 conversationId resume 均零派生拦截；结束后用 runId 直接续接原会话', async () => {
     const dir = join(rootDir, 'sa-runid-e2e')
     const faux = makeFauxProvider()
     const kernel = await KernelRuntime.open({
@@ -1918,7 +1918,7 @@ describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', {
     }
   })
 
-  it('外部运行时 runId 映射为 executionId 并继承 agentType（同步进入去重键）；运行中外部运行与自动化会话不提示 workflow_steer', { timeout: 60_000 }, async () => {
+  it('外部运行时 runId 映射为 executionId 并继承 agentType（同步进入去重键）；运行中外部运行与自动化会话不提示 workflow_steer', async () => {
     const extHeaders = {
       wf_ext_done: {
         id: 'wf_ext_done',
@@ -2000,7 +2000,7 @@ describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', {
     assert.equal(autoMsg.includes('workflow_steer'), false, 'helmx 自动化会话不得推荐 workflow_steer')
   })
 
-  it('跨会话、DSL workflow、无句柄终态、未命中透传及 replay:safe 幂等分支', { timeout: 60_000 }, async () => {
+  it('跨会话、DSL workflow、无句柄终态、未命中透传及 replay:safe 幂等分支', async () => {
     const headers: Record<string, Record<string, unknown>> = {
       wf_other_conv: {
         id: 'wf_other_conv',

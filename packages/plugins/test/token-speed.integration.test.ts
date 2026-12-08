@@ -13,7 +13,7 @@
  * 纪律：仅测试数据目录（tmpdir），不访问用户 ~/.helmx；不起固定端口（纯
  * kernel API / Web Standard handler）；不 kill 任何非本测试拥有的进程。
  */
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -61,14 +61,14 @@ async function makeEnv(): Promise<Env> {
 let sharedEnv: Env
 let sharedClosed = false
 
-before(async () => {
+beforeAll(async () => {
   sharedEnv = await makeEnv()
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   if (!sharedClosed) await sharedEnv?.close()
   else await cleanupDir(sharedEnv.dataDir)
-}, { timeout: 60_000 })
+})
 
 function speedDocOf(env: Env, conversationId: number): TokenSpeedStatus | null {
   const doc = env.app.kernel.plugins.getPublicSessionDoc(TOKEN_SPEED_PLUGIN_ID, TOKEN_SPEED_DOC, conversationId)
@@ -98,7 +98,7 @@ async function pollSpeedDoc(
   }
 }
 
-test('token-speed 集成：多工具轮——工具执行期保持有效 TPS 且不计入解码净耗时，终态正确对账', { timeout: 60_000 }, async () => {
+test('token-speed 集成：多工具轮——工具执行期保持有效 TPS 且不计入解码净耗时，终态正确对账', async () => {
   const env = sharedEnv
   let toolEnteredResolve!: () => void
   const toolEntered = new Promise<void>((resolve) => {
@@ -171,7 +171,7 @@ test('token-speed 集成：多工具轮——工具执行期保持有效 TPS 且
   }
 })
 
-test('token-speed 集成：PluginSummary.publicConfig 剥离 secret 字段且 external client.tsx 可编译消费 usePluginConfig', { timeout: 60_000 }, async () => {
+test('token-speed 集成：PluginSummary.publicConfig 剥离 secret 字段且 external client.tsx 可编译消费 usePluginConfig', async () => {
   const env = sharedEnv
   const clientRoot = join(env.dataDir, 'external-config-client')
   await mkdir(clientRoot, { recursive: true })
@@ -264,7 +264,7 @@ export function ConfigPanel() {
   }
 })
 
-test('token-speed 集成：默认启用 UI 就绪 → 全链路流式测量与零 SQLite 写入 → SSE/publicConfig → reset → 停用/重启用', { timeout: 60_000 }, async () => {
+test('token-speed 集成：默认启用 UI 就绪 → 全链路流式测量与零 SQLite 写入 → SSE/publicConfig → reset → 停用/重启用', async () => {
   const env = sharedEnv
   const summary = env.app.kernel.plugins.list().find((item) => item.id === TOKEN_SPEED_PLUGIN_ID)
   assert.ok(summary, '组合根必须注册 builtin:token-speed')
@@ -401,7 +401,7 @@ test('token-speed 集成：默认启用 UI 就绪 → 全链路流式测量与�
   }
 })
 
-test('token-speed 集成：极快非思考短回复与短工具调用（< 100ms 解码，跨过原节流盲区）仍精确产出终态 TPS', { timeout: 60_000 }, async () => {
+test('token-speed 集成：极快非思考短回复与短工具调用（< 100ms 解码，跨过原节流盲区）仍精确产出终态 TPS', async () => {
   const dataDir = await makeTempDir('helmx-token-speed-fast-')
   // tokensPerSecond=1000：180~240 chars 约 50~60ms 流完（远小于原 100ms+75ms 双重节流窗口）
   const faux = makeFauxProvider({ tokensPerSecond: 1000 })

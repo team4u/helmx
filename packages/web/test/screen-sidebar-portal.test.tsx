@@ -15,7 +15,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, before, describe, test } from 'node:test'
+import { afterEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act, useState } from 'react'
 import type { Root } from 'react-dom/client'
@@ -209,9 +209,9 @@ function TestShellStage({
 }
 
 describe('screen-sidebar-portal', () => {
-  before(() => {
+  beforeAll(() => {
     mountSharedPluginNamespaces({ realHooks: true })
-  }, { timeout: 60_000 })
+  })
 
   afterEach(() => {
     if (root !== undefined) {
@@ -225,9 +225,9 @@ describe('screen-sidebar-portal', () => {
     document.body.innerHTML = ''
     globalThis.fetch = originalFetch
     resetPluginClientCache()
-  }, { timeout: 60_000 })
+  })
 
-  test('primary non-quickEntry <Screen sidebar> portals into Sidebar with data-plugin-id and supports escape-hatch toggles without losing state', { timeout: 60_000 }, async () => {
+  test('primary non-quickEntry <Screen sidebar> portals into Sidebar with data-plugin-id and supports escape-hatch toggles without losing state', async () => {
     let sidebarMountCount = 0
     function DocsTree({ onSelect }: { onSelect: (id: string) => void }): React.JSX.Element {
       const [expanded, setExpanded] = useState(false)
@@ -460,7 +460,7 @@ describe('screen-sidebar-portal', () => {
     store.dispose()
   })
 
-  test('quickEntry <Screen sidebar> has mutually exclusive Rail highlight, preserves sp.* params, and exits to Views on Views click', { timeout: 60_000 }, async () => {
+  test('quickEntry <Screen sidebar> has mutually exclusive Rail highlight, preserves sp.* params, and exits to Views on Views click', async () => {
     seedPluginClientModule(
       'ext:notes',
       'index.tsx',
@@ -578,7 +578,7 @@ describe('screen-sidebar-portal', () => {
     assert.ok(!viewsRailBtn.classList.contains('rail-btn-active'))
   })
 
-  test('quickEntry WITHOUT <Screen sidebar> uses desktop rail-only layout and never falls back to SettingsNavGroup', { timeout: 60_000 }, async () => {
+  test('quickEntry WITHOUT <Screen sidebar> uses desktop rail-only layout and never falls back to SettingsNavGroup', async () => {
     const canvasUi: PluginUiContribution[] = [
       {
         pluginId: 'ext:canvas',
@@ -641,7 +641,7 @@ describe('screen-sidebar-portal', () => {
     assert.ok(sidebar.querySelector('.sidebar-group') === null, 'does not render ViewNavGroup')
   })
 
-  test('collapsed desktop sidebar expands on re-clicking active Rail button and switches out of quickEntry on Views click', { timeout: 60_000 }, async () => {
+  test('collapsed desktop sidebar expands on re-clicking active Rail button and switches out of quickEntry on Views click', async () => {
     seedPluginClientModule(
       'ext:notes',
       'index.tsx',
@@ -766,7 +766,7 @@ describe('screen-sidebar-portal', () => {
     assert.equal(store.getSidebarCollapsed(), false, 're-clicking active Settings rail expands collapsed sidebar')
   })
 
-  test('split-pane <Screen isSplit sidebar> NEVER steals primary sidebar and reports hosted=false', { timeout: 60_000 }, async () => {
+  test('split-pane <Screen isSplit sidebar> NEVER steals primary sidebar and reports hosted=false', async () => {
     const hostedReports: Array<{ isSplit: boolean; hosted: boolean }> = []
     seedPluginClientModule(
       'ext:notes',
@@ -873,7 +873,7 @@ describe('screen-sidebar-portal', () => {
     assert.ok(slotAfterClose.querySelector('[data-tree-origin="primary"]') !== null)
   })
 
-  test('mobile drawer closes on [data-sidebar-nav-close="true"] and stays open on regular tree chevron clicks', { timeout: 60_000 }, async () => {
+  test('mobile drawer closes on [data-sidebar-nav-close="true"] and stays open on regular tree chevron clicks', async () => {
     let chevronClicks = 0
     let leafClicks = 0
     let programmaticCloseCount = 0
@@ -1036,7 +1036,7 @@ describe('screen-sidebar-portal', () => {
     assert.equal(host!.querySelector('[data-testid="drawer-state"]')?.textContent, 'closed')
   })
 
-  test('mobile drawer click dispatches portalled React onClick before flushSync drawer close and survives self-unmounting targets', { timeout: 60_000 }, async () => {
+  test('mobile drawer click dispatches portalled React onClick before flushSync drawer close and survives self-unmounting targets', async () => {
     let selectedNote: string | null = null
     let ephemeralClicks = 0
     const order: string[] = []

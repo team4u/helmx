@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,7 +15,7 @@ function summaryCallback(kernel: KernelRuntime): (summary: ConversationSummary) 
   return tracker.core.events.onSummaryChanged
 }
 
-test('late tracker summary after deletion never publishes upsert or resurrects conversation', { timeout: 60_000 }, async () => {
+test('late tracker summary after deletion never publishes upsert or resurrects conversation', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-ownership-events-'))
   const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, autoResume: false })
   try {

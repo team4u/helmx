@@ -6,7 +6,7 @@
  * silently or letting the node daemon buffer oversized base64 frames; valid 64 MiB writes succeed.
  */
 
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -16,10 +16,10 @@ import { createNodeEnvRpcServer } from '../src/daemon/env-rpc-server.js';
 
 const LIMIT = 64 * 1024 * 1024;
 
-test('envBinaryReaderRead rejects oversized length with invalid without materializing bytes', { timeout: 60_000 }, async (t) => {
+test('envBinaryReaderRead rejects oversized length with invalid without materializing bytes', async (t) => {
   const dir = useTempDir(t, 'b64-limit-reader-');
   const server = createNodeEnvRpcServer({ defaultCwd: dir });
-  t.after(() => server.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => server.dispose());
   await fs.writeFile(path.join(dir, 'small.bin'), Buffer.from([1, 2, 3]));
   const opened = await server.envOpenBinaryReader({ path: 'small.bin' });
   assert.equal(opened.ok, true);
@@ -40,10 +40,10 @@ test('envBinaryReaderRead rejects oversized length with invalid without material
   assert.equal(badShape.ok, false);
 });
 
-test('envWriteFile rejects oversized base64 payload before decoding', { timeout: 60_000 }, async (t) => {
+test('envWriteFile rejects oversized base64 payload before decoding', async (t) => {
   const dir = useTempDir(t, 'b64-limit-write-');
   const server = createNodeEnvRpcServer({ defaultCwd: dir });
-  t.after(() => server.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => server.dispose());
 
   // Encoded limit accounts for 4/3 base64 expansion; oversized input is rejected prior to decoding.
   const huge = 'A'.repeat(Math.ceil(LIMIT / 3) * 4 + 4);
@@ -58,10 +58,10 @@ test('envWriteFile rejects oversized base64 payload before decoding', { timeout:
   );
 });
 
-test('envWriteFile rejects writes whose decoded UTF-8 byte count exceeds the limit', { timeout: 60_000 }, async (t) => {
+test('envWriteFile rejects writes whose decoded UTF-8 byte count exceeds the limit', async (t) => {
   const dir = useTempDir(t, 'b64-limit-decode-');
   const server = createNodeEnvRpcServer({ defaultCwd: dir });
-  t.after(() => server.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => server.dispose());
 
   // Character count is below the limit, while encoded UTF-8 bytes exceed it; both write and append must reject.
   const bigUtf8 = '中'.repeat(Math.floor(LIMIT / 3) + 1);
@@ -74,10 +74,10 @@ test('envWriteFile rejects writes whose decoded UTF-8 byte count exceeds the lim
   assert.equal(await fs.stat(path.join(dir, 'big.txt')).then(() => true, () => false), false);
 });
 
-test('envReadBinaryFile explicitly returns invalid when file exceeds limit instead of truncating', { timeout: 60_000 }, async (t) => {
+test('envReadBinaryFile explicitly returns invalid when file exceeds limit instead of truncating', async (t) => {
   const dir = useTempDir(t, 'b64-limit-read-');
   const server = createNodeEnvRpcServer({ defaultCwd: dir });
-  t.after(() => server.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => server.dispose());
 
   // Create a sparse logical 64MiB + 1 file via truncate.
   await fs.writeFile(path.join(dir, 'huge.bin'), Buffer.from([0]));
@@ -88,10 +88,10 @@ test('envReadBinaryFile explicitly returns invalid when file exceeds limit inste
   assert.match(!result.ok && result.error.message, /transfer limit/);
 });
 
-test('valid 64MiB base64 write succeeds without padding deducting from byte quota', { timeout: 60_000 }, async (t) => {
+test('valid 64MiB base64 write succeeds without padding deducting from byte quota', async (t) => {
   const dir = useTempDir(t, 'helmx-base64-boundary-');
   const server = createNodeEnvRpcServer({ defaultCwd: dir });
-  t.after(() => server.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => server.dispose());
   const encodedLength = Math.ceil(LIMIT / 3) * 4;
   // Standard base64 for all-zero 64MiB has two trailing padding chars whose decoded bytes are excluded.
   const result = await server.envWriteFile({
@@ -103,7 +103,7 @@ test('valid 64MiB base64 write succeeds without padding deducting from byte quot
   assert.equal((await fs.stat(path.join(dir, 'edge.bin'))).size, LIMIT);
 });
 
-test('envReadTextFile enforces 64MiB cap, and readers enforce maxOpenReaders and readerIdleTtlMs', { timeout: 60_000 }, async (t) => {
+test('envReadTextFile enforces 64MiB cap, and readers enforce maxOpenReaders and readerIdleTtlMs', async (t) => {
   const dir = useTempDir(t, 'helmx-text-and-readers-bounds-');
   const server = createNodeEnvRpcServer({
     defaultCwd: dir,
@@ -111,7 +111,7 @@ test('envReadTextFile enforces 64MiB cap, and readers enforce maxOpenReaders and
     maxOpenReaders: 2,
     readerIdleTtlMs: 30,
   });
-  t.after(() => server.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => server.dispose());
 
   // Sparse 64MiB + 1 text file is rejected before reading into memory.
   await fs.writeFile(path.join(dir, 'huge.txt'), 'x');

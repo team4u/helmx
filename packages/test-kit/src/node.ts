@@ -14,9 +14,9 @@ import process from 'node:process'
 export { assertRejectsCode, waitFor, waitFor as waitForCondition } from './index.js'
 export type { WaitForOptions } from './index.js'
 
-/** Test context that supports registering `after` cleanup callbacks (compatible with node:test `TestContext`). */
+/** Test context that supports registering `onTestFinished` cleanup callbacks (Vitest `TestContext`). */
 export interface CleanupRegistrar {
-  after: (fn: () => void | Promise<void>, options?: { timeout?: number }) => void
+  onTestFinished: (fn: () => void | Promise<void>) => void
 }
 
 /**
@@ -44,7 +44,7 @@ function sleepSync(ms: number): void {
  */
 export function useTempDir(t: CleanupRegistrar, prefix = 'helmx-test-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
-  t.after(() => {
+  t.onTestFinished(() => {
     removeDirSync(dir)
   })
   return dir
@@ -259,12 +259,11 @@ export async function cleanupFailClosedThenProceed(
 }
 
 /**
- * Create an isolated temp dir and register ONE after hook that awaits `close()` before removing it.
+ * Create an isolated temp dir and register ONE cleanup hook that awaits `close()` before removing it.
  *
  * Why one hook and why close first: Windows refuses to unlink files an open SQLite/fs.watch handle
- * still holds (EBUSY / EPERM), and node:test runs `after` hooks in registration order but skips the
- * remaining hooks as soon as one fails. Registering `rm` before `close` therefore leaks every handle
- * the closable owns on Windows and keeps the test process alive forever (silent suite hang).
+ * still holds (EBUSY / EPERM). Keeping `close()` and `cleanupDir(dir)` inside a single
+ * `onTestFinished` callback guarantees handles are released before removal even when `close()` throws.
  */
 export async function registerClosableTempDir(
   t: CleanupRegistrar,
@@ -272,16 +271,13 @@ export async function registerClosableTempDir(
   close: () => Promise<void>,
 ): Promise<string> {
   const dir = await makeTempDir(prefix)
-  t.after(
-    async () => {
-      try {
-        await close()
-      } finally {
-        await cleanupDir(dir)
-      }
-    },
-    { timeout: 60_000 },
-  )
+  t.onTestFinished(async () => {
+    try {
+      await close()
+    } finally {
+      await cleanupDir(dir)
+    }
+  })
   return dir
 }
 

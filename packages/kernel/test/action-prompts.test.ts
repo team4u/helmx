@@ -6,7 +6,7 @@
  * guideline attribution with fully-qualified IDs, and section set-or-clear semantics.
  * Runner: tsx --test
  */
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import type { ActionManifest } from '@helmx/protocol'
 import {
@@ -28,7 +28,7 @@ function manifest(patch: Partial<ActionManifest> = {}): ActionManifest {
   }
 }
 
-test('compact signature: required/optional, types, array elements, nested objects, and combinators', { timeout: 60_000 }, () => {
+test('compact signature: required/optional, types, array elements, nested objects, and combinators', () => {
   const signature = compactActionSignature({
     type: 'object',
     properties: {
@@ -60,7 +60,7 @@ test('compact signature: required/optional, types, array elements, nested object
   assert.ok(compactActionSignature({ type: 'string' }).includes('top-level type string'))
 })
 
-test('CLI rendering: strips builtin: prefix by default, renders explicit core:* CLI truthfully without fabricating defaults, honors overrides, omits hidden', { timeout: 60_000 }, () => {
+test('CLI rendering: strips builtin: prefix by default, renders explicit core:* CLI truthfully without fabricating defaults, honors overrides, omits hidden', () => {
   assert.equal(actionCliCommand(manifest()), 'helmx demo:probe plain')
   assert.equal(
     actionCliCommand(manifest({ pluginId: 'builtin:workflow' })),
@@ -91,7 +91,7 @@ test('CLI rendering: strips builtin: prefix by default, renders explicit core:* 
   )
 })
 
-test('catalog rendering: escaping, single-line normalization, no truncation, qualified IDs on guidelines, hidden omits CLI', { timeout: 60_000 }, () => {
+test('catalog rendering: escaping, single-line normalization, no truncation, qualified IDs on guidelines, hidden omits CLI', () => {
   assert.equal(renderAvailableActionsSection([]), undefined, 'empty catalog returns undefined (clear signal)')
   const text = renderAvailableActionsSection([
     {
@@ -138,7 +138,7 @@ test('catalog rendering: escaping, single-line normalization, no truncation, qua
   assert.ok(!secretBlock.slice(0, secretBlock.indexOf('- demo:probe.') + 1 || undefined).includes('CLI:'), 'hidden omits CLI line')
 })
 
-test('section projection: set-or-clear, preserves other sections, returns original ref when unchanged', { timeout: 60_000 }, () => {
+test('section projection: set-or-clear, preserves other sections, returns original ref when unchanged', () => {
   const base = [
     { id: 'profile.system', text: 'SYS' },
     { id: 'prompt.tools.guidelines', text: 'G' },

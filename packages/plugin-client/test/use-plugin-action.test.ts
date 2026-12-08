@@ -2,7 +2,7 @@
  * usePluginAction (synchronous mutex + error formatting + notifyError) SDK tests.
  */
 import './helpers/register-happy-dom.js'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import React from 'react'
 
@@ -13,7 +13,7 @@ const { PluginClientContext } = await import('../src/plugin-context.js')
 
 const e = React.createElement
 
-test('usePluginAction DOM: synchronous mutex prevents double submit, exposes pendingKey/error/clearError, and forwards notifyError + options', { timeout: 60_000 }, async () => {
+test('usePluginAction DOM: synchronous mutex prevents double submit, exposes pendingKey/error/clearError, and forwards notifyError + options', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -102,7 +102,7 @@ test('usePluginAction DOM: synchronous mutex prevents double submit, exposes pen
   container.remove()
 })
 
-test('usePluginAction DOM: exception inside onSuccess does not report server success as request failure or wedge mutex', { timeout: 60_000 }, async () => {
+test('usePluginAction DOM: exception inside onSuccess does not report server success as request failure or wedge mutex', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)

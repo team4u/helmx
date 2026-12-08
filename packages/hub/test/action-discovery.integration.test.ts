@@ -14,7 +14,7 @@ import { useTempDir } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import { managementOf, openHubTestEnv, type HubTestEnv } from './helpers/hub-test-env.js'
 
 interface CapturedRequest {
@@ -25,13 +25,13 @@ interface CapturedRequest {
 let env: HubTestEnv
 const requests: CapturedRequest[] = []
 
-before(async () => {
+beforeAll(async () => {
   env = await openHubTestEnv({ prefix: 'helmx-action-discovery-' })
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await env?.close()
-}, { timeout: 60_000 })
+})
 
 function capture(): FauxResponseStep {
   return (context) => {
@@ -71,7 +71,7 @@ function toolResultTexts(entries: ConversationEntry[]): string {
     .join('\n')
 }
 
-test('动作目录生命周期：普通插件启用即进目录、XML 转义与紧凑签名正确、停用后下一回合清空无残留', { timeout: 60_000 }, async () => {
+test('动作目录生命周期：普通插件启用即进目录、XML 转义与紧凑签名正确、停用后下一回合清空无残留', async () => {
   const conv = await env.kernel.conversations.createConversation({ title: 'plain-action' })
   const host = env.kernel.plugins
   await host.register({
@@ -129,7 +129,7 @@ test('动作目录生命周期：普通插件启用即进目录、XML 转义与�
   }
 })
 
-test('磁盘外部插件：rescan 后默认隐藏，启用即自动进入目录，停用即清理', { timeout: 60_000 }, async () => {
+test('磁盘外部插件：rescan 后默认隐藏，启用即自动进入目录，停用即清理', async () => {
   const conv = await env.kernel.conversations.createConversation({ title: 'ext-notice' })
   const host = env.kernel.plugins
   const pluginDir = join(env.dataDir, 'installed-plugins', 'external-notice')
@@ -175,7 +175,7 @@ test('磁盘外部插件：rescan 后默认隐藏，启用即自动进入目录�
   }
 })
 
-test('作用域裁剪与 before_turn 剥离：不匹配会话不进目录不泄漏工具；剥离 run_action 时目录清空且直投不借道复现', { timeout: 60_000 }, async () => {
+test('作用域裁剪与 before_turn 剥离：不匹配会话不进目录不泄漏工具；剥离 run_action 时目录清空且直投不借道复现', async () => {
   const host = env.kernel.plugins
   const plainConv = await env.kernel.conversations.createConversation({ title: 'plain-scope' })
   const alphaConv = await env.kernel.conversations.createConversation({ title: 'alpha-scope', tags: ['alpha'] })
@@ -264,7 +264,7 @@ test('作用域裁剪与 before_turn 剥离：不匹配会话不进目录不泄�
   }
 })
 
-test('指引单次注入、CLI 覆写/隐藏与插件重载元数据更新', { timeout: 60_000 }, async () => {
+test('指引单次注入、CLI 覆写/隐藏与插件重载元数据更新', async () => {
   const host = env.kernel.plugins
   const conv = await env.kernel.conversations.createConversation({ title: 'guide-cli-refresh' })
 
@@ -363,7 +363,7 @@ test('指引单次注入、CLI 覆写/隐藏与插件重载元数据更新', { t
   }
 })
 
-test('describe 模式：真实 run_action 返回完整嵌套 Schema 且不执行 handler；停用与作用域外显式拒绝', { timeout: 60_000 }, async () => {
+test('describe 模式：真实 run_action 返回完整嵌套 Schema 且不执行 handler；停用与作用域外显式拒绝', async () => {
   const host = env.kernel.plugins
   const conv = await env.kernel.conversations.createConversation({ title: 'describe-mode' })
   let handlerRuns = 0
@@ -427,7 +427,7 @@ test('describe 模式：真实 run_action 返回完整嵌套 Schema 且不执行
   }
 })
 
-test('Skill-First 内置插件零默认 <available_actions>；internal/ui 403 硬拦截；cleanup_worktree 与 workflow_steer 静态稳定暴露', { timeout: 60_000 }, async (t) => {
+test('Skill-First 内置插件零默认 <available_actions>；internal/ui 403 硬拦截；cleanup_worktree 与 workflow_steer 静态稳定暴露', async (t) => {
   const conv = await env.kernel.conversations.createConversation({ title: 'worktree-actions-directory' })
   requests.length = 0
   env.faux.setResponses([capture()])

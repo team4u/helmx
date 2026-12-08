@@ -18,7 +18,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { test } from 'node:test';
+import { test, type TestContext } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import {
   atomicWriteJson,
@@ -39,9 +39,9 @@ import { readUpdateReady, writeUpdateReady } from '@helmx/env-io/hub-payload';
 
 const HANDOFF_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/update-handoff.mjs');
 
-function makeTempDir(t: import('node:test').TestContext, prefix: string): string {
+function makeTempDir(t: TestContext, prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 
@@ -99,14 +99,14 @@ process.on('SIGINT', () => { clearInterval(timer); process.exit(0); });
 }
 
 async function spawnControlFixture(
-  t: import('node:test').TestContext,
+  t: TestContext,
   dataDir: string,
   port: number,
 ): Promise<{ child: ChildProcess; endpoint: string; instanceId: string }> {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60_000);'], {
     stdio: 'ignore',
   });
-  t.after(() => cleanupPid(child.pid));
+  t.onTestFinished(() => cleanupPid(child.pid));
   assert.ok(child.pid !== undefined);
   const instanceId = 'a'.repeat(32);
   const endpoint = controlEndpoint(dataDir, instanceId, HUB_CONTROL_PRODUCT);
@@ -123,7 +123,7 @@ async function spawnControlFixture(
     },
   });
   await server.listening;
-  t.after(() => server.close(), { timeout: 60_000 });
+  t.onTestFinished(() => server.close());
   await atomicWriteJson(
     hubControlRecordPath(dataDir),
     {
@@ -154,7 +154,7 @@ function runHandoff(env: NodeJS.ProcessEnv): Promise<{ code: number | null; stde
   });
 }
 
-test('update-handoff: switches cleanly over control channel, verifies listen URL, writes hub.pid atomically, and clears ready/blocked', { timeout: 60_000 }, async (t) => {
+test('update-handoff: switches cleanly over control channel, verifies listen URL, writes hub.pid atomically, and clears ready/blocked', async (t) => {
   const root = makeTempDir(t, 'helmx-handoff-ok-');
   const dataDir = makeTempDir(t, 'helmx-handoff-ok-data-');
   const port = await freePort();
@@ -197,7 +197,7 @@ test('update-handoff: switches cleanly over control channel, verifies listen URL
 
   const pidRecord = await readHubPidRecord(root);
   assert.ok(pidRecord !== null, 'hub.pid must be written');
-  t.after(() => cleanupPid(pidRecord.pid));
+  t.onTestFinished(() => cleanupPid(pidRecord.pid));
   assert.equal(pidRecord.version, '1.1.0');
   assert.equal(pidRecord.entryPath, v2.entryPath);
   assert.equal(pidRecord.port, port);
@@ -220,7 +220,7 @@ test('update-handoff: switches cleanly over control channel, verifies listen URL
   assert.equal(await readBlockedRelease(root), null, 'update-blocked.json cleared on success');
 });
 
-test('update-handoff: rejects mismatched listen URL (assertListenUrlMatches), rolls back current.json, restarts previous, and blocks target', { timeout: 60_000 }, async (t) => {
+test('update-handoff: rejects mismatched listen URL (assertListenUrlMatches), rolls back current.json, restarts previous, and blocks target', async (t) => {
   const root = makeTempDir(t, 'helmx-handoff-mismatch-');
   const dataDir = makeTempDir(t, 'helmx-handoff-mismatch-data-');
   const port = await freePort();
@@ -270,7 +270,7 @@ test('update-handoff: rejects mismatched listen URL (assertListenUrlMatches), ro
   assert.deepEqual(await readCurrentRelease(root), previousRecord);
   const pidRecord = await readHubPidRecord(root);
   assert.ok(pidRecord !== null, 'rolled-back previous release must persist hub.pid');
-  t.after(() => cleanupPid(pidRecord.pid));
+  t.onTestFinished(() => cleanupPid(pidRecord.pid));
   assert.equal(pidRecord.version, '1.0.0');
   assert.equal(pidRecord.entryPath, v1.entryPath);
   const blocked = await readBlockedRelease(root);
@@ -278,7 +278,7 @@ test('update-handoff: rejects mismatched listen URL (assertListenUrlMatches), ro
   assert.match(blocked?.reason ?? '', /launch configuration expects/);
 });
 
-test('update-handoff: clearBlockedRelease failure after startup does not roll back, and writeHubPidRecord failure kills spawned child before rollback', { timeout: 60_000 }, async (t) => {
+test('update-handoff: clearBlockedRelease failure after startup does not roll back, and writeHubPidRecord failure kills spawned child before rollback', async (t) => {
   // 1. Failing clearBlockedRelease after target startup warns non-fatally, keeps 1.1.0 running, and clears update-ready.json.
   {
     const root = makeTempDir(t, 'helmx-handoff-clearwarn-');
@@ -320,7 +320,7 @@ test('update-handoff: clearBlockedRelease failure after startup does not roll ba
     assert.equal(result.code, 0, `handoff must succeed when clearBlockedRelease fails; stderr:\n${result.stderr}`);
     const pidRecord = await readHubPidRecord(root);
     assert.ok(pidRecord !== null);
-    t.after(() => cleanupPid(pidRecord.pid));
+    t.onTestFinished(() => cleanupPid(pidRecord.pid));
     assert.equal(pidRecord.version, '1.1.0');
     assert.equal((await readCurrentRelease(root))?.version, '1.1.0');
     assert.equal(await readUpdateReady(root), null, 'update-ready.json must still be cleared');
@@ -372,7 +372,7 @@ test('update-handoff: clearBlockedRelease failure after startup does not roll ba
     assert.deepEqual(await readCurrentRelease(root), previousRecord, 'current.json must be rolled back');
     const targetPid = Number((await fsp.readFile(spawnedTargetPidFile, 'utf8')).trim());
     assert.ok(Number.isInteger(targetPid) && targetPid > 0);
-    t.after(() => cleanupPid(targetPid));
+    t.onTestFinished(() => cleanupPid(targetPid));
     assert.equal(isProcessAlive(targetPid), false, 'newly spawned target process must be killed when writeHubPidRecord fails');
   }
 });

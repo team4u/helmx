@@ -11,7 +11,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -151,10 +151,10 @@ function findButton(host: HTMLElement, text: string): HTMLButtonElement | undefi
 // 截断识别与预览保留
 // ---------------------------------------------------------------------------
 
-test('bash 截断：单一全文入口（主展开按钮即取回），预览折叠事实保留，Artifact 尾标共存', { timeout: 60_000 }, async (t) => {
+test('bash 截断：单一全文入口（主展开按钮即取回），预览折叠事实保留，Artifact 尾标共存', async (t) => {
   const store = makeStore()
   const m = createMount()
-  t.after(() => { m.unmount(); restoreFetch() })
+  t.onTestFinished(() => { m.unmount(); restoreFetch() })
   await m.render(bodyUi(store, truncTrace({ artifactRef: 'art_demo-1' })))
   const text = m.host.textContent ?? ''
   assert.match(text, /Output too long; full content saved as an artifact — showing a short preview/, 'artifact 截断说明明确完整内容在产物')
@@ -170,10 +170,10 @@ test('bash 截断：单一全文入口（主展开按钮即取回），预览折
   assert.equal(artifactBtn!.classList.contains('btn-inline'), true)
 })
 
-test('无截断标记：既有展示与复制完全不变', { timeout: 60_000 }, async (t) => {
+test('无截断标记：既有展示与复制完全不变', async (t) => {
   const store = makeStore()
   const m = createMount()
-  t.after(() => { m.unmount(); restoreFetch() })
+  t.onTestFinished(() => { m.unmount(); restoreFetch() })
   const tool = truncTrace()
   delete tool.resultTruncation
   delete tool.resultEntryId
@@ -187,10 +187,10 @@ test('无截断标记：既有展示与复制完全不变', { timeout: 60_000 },
 // 复制门禁
 // ---------------------------------------------------------------------------
 
-test('RawToolData 原始输出复制在截断未取回前禁用，不静默复制预览', { timeout: 60_000 }, async (t) => {
+test('RawToolData 原始输出复制在截断未取回前禁用，不静默复制预览', async (t) => {
   const store = makeStore()
   const m = createMount()
-  t.after(() => { m.unmount(); restoreFetch() })
+  t.onTestFinished(() => { m.unmount(); restoreFetch() })
   await m.render(bodyUi(store, truncTrace()))
   await act(async () => { findButton(m.host, 'Raw data')?.click() })
   const gate = findButton(m.host, 'Copy raw output')
@@ -200,10 +200,10 @@ test('RawToolData 原始输出复制在截断未取回前禁用，不静默复�
   assert.match(m.host.textContent ?? '', /showing a preview only/, '原始数据区同样呈现截断事实')
 })
 
-test('Artifact Spill 原始输出是产物预览，禁用复制并保留full artifact入口', { timeout: 60_000 }, async (t) => {
+test('Artifact Spill 原始输出是产物预览，禁用复制并保留full artifact入口', async (t) => {
   const store = makeStore()
   const m = createMount()
-  t.after(() => { m.unmount(); restoreFetch() })
+  t.onTestFinished(() => { m.unmount(); restoreFetch() })
   await m.render(bodyUi(store, truncTrace({ resultTruncation: undefined, artifactRef: 'art_demo-1' })))
   await act(async () => { findButton(m.host, 'Raw data')?.click() })
   const copy = findButton(m.host, 'Copy raw output')
@@ -217,10 +217,10 @@ test('Artifact Spill 原始输出是产物预览，禁用复制并保留full art
   assert.equal(artifactBtn!.classList.contains('btn-inline'), true)
 })
 
-test('read：原始输出通道截断时复制内容始终被门禁（即使携带 presentationMeta）', { timeout: 60_000 }, async (t) => {
+test('read：原始输出通道截断时复制内容始终被门禁（即使携带 presentationMeta）', async (t) => {
   const store = makeStore()
   const m = createMount()
-  t.after(() => { m.unmount(); restoreFetch() })
+  t.onTestFinished(() => { m.unmount(); restoreFetch() })
 
   await m.render(bodyUi(store, truncTrace({ toolName: 'read', presentationMeta: { path: '/a.ts', nodeId: 'local', content: 'ignored' } })))
   assert.match(m.host.textContent ?? '', /showing a preview only/, 'read 正文走 resultText 通道，受服务端截断约束')
@@ -238,7 +238,7 @@ test('read：原始输出通道截断时复制内容始终被门禁（即使携�
 // 按需取回：成功回填 / 失败可见 / 响应不一致拒绝
 // ---------------------------------------------------------------------------
 
-test('点击展开全文：按 entry id 请求，成功后回填并在重渲染中呈现全文（闭环）', { timeout: 60_000 }, async (t) => {
+test('点击展开全文：按 entry id 请求，成功后回填并在重渲染中呈现全文（闭环）', async (t) => {
   const backfilled: Array<{ conversationId: number; entry: ConversationEntry }> = []
   const store = makeStore((conversationId, entry) => backfilled.push({ conversationId, entry }))
   const fetches = installFetch([
@@ -248,7 +248,7 @@ test('点击展开全文：按 entry id 请求，成功后回填并在重渲染�
     },
   ])
   const m = createMount()
-  t.after(() => { m.unmount(); restoreFetch() })
+  t.onTestFinished(() => { m.unmount(); restoreFetch() })
 
   const truncatedTool = traceFromEntries(truncatedEntries())
   await m.render(bodyUi(store, truncatedTool))
@@ -275,7 +275,7 @@ test('点击展开全文：按 entry id 请求，成功后回填并在重渲染�
   assert.equal(copy!.title, 'Copy', 'back to the standard copy semantics')
 })
 
-test('取回失败：错误显式可见、可重试、预览保留且复制仍禁用', { timeout: 60_000 }, async (t) => {
+test('取回失败：错误显式可见、可重试、预览保留且复制仍禁用', async (t) => {
   const backfilled: ConversationEntry[] = []
   const store = makeStore((_id, entry) => backfilled.push(entry))
   let fail = true
@@ -287,7 +287,7 @@ test('取回失败：错误显式可见、可重试、预览保留且复制仍�
     },
   ])
   const m = createMount()
-  t.after(() => { m.unmount(); restoreFetch() })
+  t.onTestFinished(() => { m.unmount(); restoreFetch() })
 
   await m.render(bodyUi(store, truncTrace()))
   await act(async () => { findButton(m.host, 'Expand full text')?.click() })
@@ -311,7 +311,7 @@ test('取回失败：错误显式可见、可重试、预览保留且复制仍�
   assert.equal(fetches.requests.length, 2, '失败后可再次发起请求')
 })
 
-test('响应条目 id 与请求不一致：拒绝回填并显式报错', { timeout: 60_000 }, async (t) => {
+test('响应条目 id 与请求不一致：拒绝回填并显式报错', async (t) => {
   const backfilled: ConversationEntry[] = []
   const store = makeStore((_id, entry) => backfilled.push(entry))
   installFetch([
@@ -321,7 +321,7 @@ test('响应条目 id 与请求不一致：拒绝回填并显式报错', { timeo
     },
   ])
   const m = createMount()
-  t.after(() => { m.unmount(); restoreFetch() })
+  t.onTestFinished(() => { m.unmount(); restoreFetch() })
   await m.render(bodyUi(store, truncTrace()))
   await act(async () => { findButton(m.host, 'Expand full text')?.click() })
   await act(async () => { await Promise.resolve() })
@@ -330,7 +330,7 @@ test('响应条目 id 与请求不一致：拒绝回填并显式报错', { timeo
   assert.match(m.host.textContent ?? '', /shape or id mismatching the request/)
 })
 
-test('canonical entry id：请求 042 与返回 42 视为同一条目，不误判失败', { timeout: 60_000 }, async (t) => {
+test('canonical entry id：请求 042 与返回 42 视为同一条目，不误判失败', async (t) => {
   const backfilled: ConversationEntry[] = []
   const store = makeStore((_id, entry) => backfilled.push(entry))
   installFetch([
@@ -340,7 +340,7 @@ test('canonical entry id：请求 042 与返回 42 视为同一条目，不误�
     },
   ])
   const m = createMount()
-  t.after(() => { m.unmount(); restoreFetch() })
+  t.onTestFinished(() => { m.unmount(); restoreFetch() })
   await m.render(bodyUi(store, truncTrace({ resultEntryId: '042' })))
   await act(async () => { findButton(m.host, 'Expand full text')?.click() })
   await act(async () => { await Promise.resolve() })
@@ -349,10 +349,10 @@ test('canonical entry id：请求 042 与返回 42 视为同一条目，不误�
   assert.doesNotMatch(m.host.textContent ?? '', /与请求不一致/)
 })
 
-test('generic 工具输出：截断同样提供取回入口与失败呈现', { timeout: 60_000 }, async (t) => {
+test('generic 工具输出：截断同样提供取回入口与失败呈现', async (t) => {
   const store = makeStore()
   const m = createMount()
-  t.after(() => { m.unmount(); restoreFetch() })
+  t.onTestFinished(() => { m.unmount(); restoreFetch() })
   await m.render(bodyUi(store, truncTrace({ toolName: 'some_tool' })))
   assert.match(m.host.textContent ?? '', /showing a preview only \(300 lines in total\)/)
   const expandBtn = findButton(m.host, 'Expand full text')

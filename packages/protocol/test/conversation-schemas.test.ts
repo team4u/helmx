@@ -4,7 +4,7 @@
  * predicates and the former event-only schema — the strict version wins on every field, except `title`,
  * which stays a plain string because fresh conversations legitimately carry `''` until auto-titled.
  */
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { type TSchema } from 'typebox'
 import {
@@ -73,8 +73,8 @@ function input(over: Partial<ConversationInput> = {}): ConversationInput {
   }
 }
 
-describe('CONVERSATION_DTO_SCHEMAS', { timeout: 60_000 }, () => {
-  it('every schema compiles as strict JSON Schema (no $async, valid patterns) and allows extra DTO-level fields', { timeout: 60_000 }, () => {
+describe('CONVERSATION_DTO_SCHEMAS', () => {
+  it('every schema compiles as strict JSON Schema (no $async, valid patterns) and allows extra DTO-level fields', () => {
     for (const schema of Object.values(CONVERSATION_DTO_SCHEMAS)) assertSchemaCompilable(schema)
     const summaryCheck = checker(CONVERSATION_DTO_SCHEMAS.summary)
     accepts(summaryCheck, summary({ extraInProcessField: { ok: true } } as never), 'extra summary fields')
@@ -85,7 +85,7 @@ describe('CONVERSATION_DTO_SCHEMAS', { timeout: 60_000 }, () => {
     )
   })
 
-  it('summary: accepts the full DTO (fresh `title: ""`, zero counters, every optional field) and the minimal DTO', { timeout: 60_000 }, () => {
+  it('summary: accepts the full DTO (fresh `title: ""`, zero counters, every optional field) and the minimal DTO', () => {
     const check = checker(CONVERSATION_DTO_SCHEMAS.summary)
     accepts(
       check,
@@ -115,7 +115,7 @@ describe('CONVERSATION_DTO_SCHEMAS', { timeout: 60_000 }, () => {
     accepts(check, summary({ model: '', thinkingLevel: '' }), 'unconfigured model/thinking default to ""')
   })
 
-  it('summary: rejects the historical drift matrix on both sides (positive id, non-negative integer counters/timestamps, typed tags, required thinkingLevel, non-empty profileId/cwd)', { timeout: 60_000 }, () => {
+  it('summary: rejects the historical drift matrix on both sides (positive id, non-negative integer counters/timestamps, typed tags, required thinkingLevel, non-empty profileId/cwd)', () => {
     const check = checker(CONVERSATION_DTO_SCHEMAS.summary)
     const invalid: Array<Record<string, unknown>> = [
       { id: 0 },
@@ -162,7 +162,7 @@ describe('CONVERSATION_DTO_SCHEMAS', { timeout: 60_000 }, () => {
     }
   })
 
-  it('input: accepts the full DTO (empty text, policies, meta, attachment refs) and rejects malformed fields', { timeout: 60_000 }, () => {
+  it('input: accepts the full DTO (empty text, policies, meta, attachment refs) and rejects malformed fields', () => {
     const check = checker(CONVERSATION_DTO_SCHEMAS.input)
     accepts(check, input({ text: '' }), 'empty text (redaction may blank it)')
     accepts(
@@ -214,7 +214,7 @@ describe('CONVERSATION_DTO_SCHEMAS', { timeout: 60_000 }, () => {
     for (const over of invalid) rejects(check, input(over as never), `input ${JSON.stringify(over)}`)
   })
 
-  it('attachmentRef: exact ConversationAttachmentRef shape (blank id / empty name / fractional size rejected)', { timeout: 60_000 }, () => {
+  it('attachmentRef: exact ConversationAttachmentRef shape (blank id / empty name / fractional size rejected)', () => {
     const check = checker(CONVERSATION_DTO_SCHEMAS.attachmentRef)
     accepts(check, { id: 'art-1', name: 'note.txt', mimeType: 'text/plain', size: 0 }, 'attachment ref')
     accepts(check, { id: ' art-1 ', name: 'note.txt', mimeType: 'text/plain', size: 12 }, 'untrimmed non-blank id')
@@ -225,7 +225,7 @@ describe('CONVERSATION_DTO_SCHEMAS', { timeout: 60_000 }, () => {
     rejects(check, { id: 'art-1', name: 'a', mimeType: 'text/plain', size: Number.MAX_SAFE_INTEGER + 1 }, 'unsafe size')
   })
 
-  it('contextReference & input.references: enforces trimmed single-line fields, bounds, no control chars, and max items', { timeout: 60_000 }, () => {
+  it('contextReference & input.references: enforces trimmed single-line fields, bounds, no control chars, and max items', () => {
     assertSchemaCompilable(CONVERSATION_DTO_SCHEMAS.contextReference)
     assertSchemaCompilable(COMPOSER_COMPLETION_ITEM_SCHEMA)
     assertSchemaCompilable(REQUEST_SCHEMAS.conversationInput)

@@ -11,7 +11,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { deferred, waitFor } from '@helmx/test-kit'
 import * as React from 'react'
 import { act } from 'react'
@@ -35,7 +35,7 @@ const CATALOG_MODELS = [
   { id: 'openai/gpt-4o-mini', provider: 'openai', modelId: 'gpt-4o-mini', available: true, thinkingLevels: ['off', 'low', 'medium'] },
 ]
 
-test('global-defaults-model: rows map conversion and validation', { timeout: 60_000 }, () => {
+test('global-defaults-model: rows map conversion and validation', () => {
   const rows = rowsFromModelThinkingLevels({
     'openai/gpt-4o': 'high',
     'openrouter/vendor/nested': 'max',
@@ -207,7 +207,7 @@ const click = (el: Element): Promise<void> =>
     ;(el as HTMLElement).click()
   })
 
-test('GlobalDefaultsPanel: per-model rows render from saved defaults; remove + save submits an empty map', { timeout: 60_000 }, async () => {
+test('GlobalDefaultsPanel: per-model rows render from saved defaults; remove + save submits an empty map', async () => {
   const panel = await mountDefaultsPanel({ 'anthropic/claude-3-7-sonnet': 'high' })
   try {
     // Saved per-model default renders as one picker row showing model + level.
@@ -241,7 +241,7 @@ test('GlobalDefaultsPanel: per-model rows render from saved defaults; remove + s
   }
 })
 
-test('GlobalDefaultsPanel: partially filled per-model rows block saving with a locale error and no request', { timeout: 60_000 }, async () => {
+test('GlobalDefaultsPanel: partially filled per-model rows block saving with a locale error and no request', async () => {
   const panel = await mountDefaultsPanel({})
   try {
     const addBtn = Array.from(panel.container.querySelectorAll('button')).find(
@@ -277,7 +277,7 @@ test('GlobalDefaultsPanel: partially filled per-model rows block saving with a l
   }
 })
 
-test('GlobalDefaultsPanel: configured per-model default outranks the global level on the default model trigger and status row', { timeout: 60_000 }, async () => {
+test('GlobalDefaultsPanel: configured per-model default outranks the global level on the default model trigger and status row', async () => {
   const panel = await mountDefaultsPanel({}, {
     models: CATALOG_MODELS,
     modelDefaults: {
@@ -324,7 +324,7 @@ test('GlobalDefaultsPanel: configured per-model default outranks the global leve
   }
 })
 
-test('GlobalDefaultsPanel: a selected model tier shows its own preset (kernel-clamped) on the trigger and in the status row', { timeout: 60_000 }, async () => {
+test('GlobalDefaultsPanel: a selected model tier shows its own preset (kernel-clamped) on the trigger and in the status row', async () => {
   const TIER_MODELS = [
     { id: 'faux/sol', provider: 'faux', modelId: 'sol', available: true, thinkingLevels: ['high', 'xhigh'] },
     { id: 'faux/omni', provider: 'faux', modelId: 'omni', available: true, thinkingLevels: ['off', 'high', 'xhigh', 'max'] },
@@ -379,7 +379,7 @@ test('GlobalDefaultsPanel: a selected model tier shows its own preset (kernel-cl
   }
 })
 
-test('GlobalDefaultsPanel: save recovers clickable state after refreshAssets updates defaultModelInfo mid-save and supports a second save', { timeout: 60_000 }, async () => {
+test('GlobalDefaultsPanel: save recovers clickable state after refreshAssets updates defaultModelInfo mid-save and supports a second save', async () => {
   // Hold the first refreshAssets `/api/profiles` call after `/api/models` resolves so React
   // flushes the updated `defaultModelInfo` effect before `handleSave` enters `finally`.
   const firstProfilesGate = deferred<Response>()
@@ -461,7 +461,7 @@ test('GlobalDefaultsPanel: save recovers clickable state after refreshAssets upd
   }
 })
 
-test('GlobalDefaultsPanel: external defaultModelInfo sync during in-flight PUT skips stale onSaved/notice but clears saving for retry', { timeout: 60_000 }, async () => {
+test('GlobalDefaultsPanel: external defaultModelInfo sync during in-flight PUT skips stale onSaved/notice but clears saving for retry', async () => {
   const firstPutGate = deferred<Response>()
   let putCalls = 0
   let externalDefaultModel = 'anthropic/claude-3-7-sonnet'
@@ -570,7 +570,7 @@ test('GlobalDefaultsPanel: external defaultModelInfo sync during in-flight PUT s
   }
 })
 
-test('GlobalDefaultsPanel: save failure clears saving state and allows retrying', { timeout: 60_000 }, async () => {
+test('GlobalDefaultsPanel: save failure clears saving state and allows retrying', async () => {
   let shouldFail = true
   const panel = await mountDefaultsPanel({}, {
     modelDefaults: {
@@ -612,7 +612,7 @@ test('GlobalDefaultsPanel: save failure clears saving state and allows retrying'
   }
 })
 
-test('GlobalDefaultsPanel: unmounting while save is in flight suppresses post-unmount refresh and state updates', { timeout: 60_000 }, async () => {
+test('GlobalDefaultsPanel: unmounting while save is in flight suppresses post-unmount refresh and state updates', async () => {
   const putGate = deferred<Response>()
   const panel = await mountDefaultsPanel({}, {
     modelDefaults: {

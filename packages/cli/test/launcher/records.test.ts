@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test } from 'vitest';
 import { useTempDir } from '@helmx/test-kit/node';
 import { readCurrentRelease, writeCurrentRelease } from '@helmx/env-io';
 import {
@@ -34,7 +34,7 @@ import {
 import { UsageError } from '../../src/launcher/io.js';
 import { hubHealthUrl } from '../../src/launcher/health.js';
 
-test('hub.pid round-trips and rejects invalid shapes explicitly', { timeout: 60_000 }, async (t) => {
+test('hub.pid round-trips and rejects invalid shapes explicitly', async (t) => {
   const root = useTempDir(t, 'helmx-launcher-pid-');
   assert.equal(await readPidRecord(root), null);
 
@@ -64,7 +64,7 @@ test('hub.pid round-trips and rejects invalid shapes explicitly', { timeout: 60_
   await assert.rejects(readPidRecord(root), /hub\.pid is corrupt/);
 });
 
-test('Linux /proc start time parsing counts fields after the comm segment only', { timeout: 60_000 }, async () => {
+test('Linux /proc start time parsing counts fields after the comm segment only', async () => {
   // comm may contain spaces and parentheses; field 22 (start time) sits after the final ')'.
   // comm may contain spaces and parentheses; field 22 (start time) sits after the final ')'.
   // Fields #4..#21 are 18 dummies, then #22 is the start time.
@@ -82,7 +82,7 @@ test('Linux /proc start time parsing counts fields after the comm segment only',
   }
 });
 
-test('removePidFileIfMatch only removes an unchanged record (compare-and-swap)', { timeout: 60_000 }, async (t) => {
+test('removePidFileIfMatch only removes an unchanged record (compare-and-swap)', async (t) => {
   const root = useTempDir(t, 'helmx-launcher-pidcas-');
   const record = {
     pid: 4711,
@@ -99,7 +99,7 @@ test('removePidFileIfMatch only removes an unchanged record (compare-and-swap)',
   assert.equal(await readPidRecord(root), null);
 });
 
-test('blocked cooldown boundaries: unparseable timestamps keep blocking', { timeout: 60_000 }, () => {
+test('blocked cooldown boundaries: unparseable timestamps keep blocking', () => {
   const now = new Date('2026-01-01T12:00:00Z');
   const blocked = { version: '1.0.0', reason: 'r', at: '2026-01-01T11:00:00Z' }; // 60 minutes elapsed
   assert.equal(isBlockedVersionActive(blocked, '1.0.0', now, 61 * 60_000), true); // still within cooldown
@@ -108,7 +108,7 @@ test('blocked cooldown boundaries: unparseable timestamps keep blocking', { time
   assert.equal(isBlockedVersionActive({ ...blocked, at: 'garbage' }, '1.0.0', now, 60_000), true);
 });
 
-test('launch configuration precedence: flags > env > saved > defaults; web-dist false handling', { timeout: 60_000 }, () => {
+test('launch configuration precedence: flags > env > saved > defaults; web-dist false handling', () => {
   assert.deepEqual(
     resolveEffectiveLaunchConfig({
       flags: { port: 4001, host: '0.0.0.0', dataDir: '/d/flags' },
@@ -139,7 +139,7 @@ test('launch configuration precedence: flags > env > saved > defaults; web-dist 
   });
 });
 
-test('current entry access: engine record shape, entryPath extraction, explicit failures', { timeout: 60_000 }, async (t) => {
+test('current entry access: engine record shape, entryPath extraction, explicit failures', async (t) => {
   const root = useTempDir(t, 'helmx-launcher-current-');
   await assert.rejects(readCurrentEntry(root), (error: unknown) => {
     assert.ok(error instanceof UsageError);
@@ -170,14 +170,14 @@ test('current entry access: engine record shape, entryPath extraction, explicit 
   assert.equal(engineRecord.entries['hub'], entryPath);
 });
 
-test('layout helpers: dist-tag validation rejects version-like and invalid channels', { timeout: 60_000 }, () => {
+test('layout helpers: dist-tag validation rejects version-like and invalid channels', () => {
   assert.throws(() => assertDistTag('1.2.3'), /looks like a version, not a dist-tag/);
   assert.throws(() => assertDistTag('foo bar'), /invalid dist-tag/);
   assert.throws(() => assertDistTag('../evil'), /invalid dist-tag/);
   assert.equal(assertDistTag('beta-1.0'), 'beta-1.0');
 });
 
-test('layout helpers: install root, registry, package name, cooldown env', { timeout: 60_000 }, () => {
+test('layout helpers: install root, registry, package name, cooldown env', () => {
   // Paths resolve with the host's native semantics (drive roots and separators on Windows).
   assert.equal(resolveInstallRoot({ HELMX_HUB_INSTALL_ROOT: '/opt/hub' }), path.resolve('/opt/hub'));
   assert.equal(resolveInstallRoot({ HELMX_HUB_INSTALL_ROOT: '/opt/hub/' }), path.resolve('/opt/hub'));
@@ -195,7 +195,7 @@ test('layout helpers: install root, registry, package name, cooldown env', { tim
   assert.equal(defaultHubDataDir({ HELMX_DATA_DIR: '/data/helmx' }), path.resolve('/data/helmx'));
 });
 
-test('install/data isolation guard rejects nesting in both directions', { timeout: 60_000 }, (t) => {
+test('install/data isolation guard rejects nesting in both directions', (t) => {
   const root = useTempDir(t, 'helmx-launcher-isol-');
   const dataInside = path.join(root, 'data');
   assert.throws(() => assertInstallIsolation(root, dataInside, {}), /must not overlap/);
@@ -210,7 +210,7 @@ test('install/data isolation guard rejects nesting in both directions', { timeou
   assert.throws(() => assertInstallIsolation(installInside, dataDir, {}), /must not overlap/);
 });
 
-test('hubHealthUrl: maps wildcards to loopback and brackets IPv6 literals', { timeout: 60_000 }, () => {
+test('hubHealthUrl: maps wildcards to loopback and brackets IPv6 literals', () => {
   assert.equal(hubHealthUrl(3202), 'http://127.0.0.1:3202/api/auth/status');
   assert.equal(hubHealthUrl(3202, '0.0.0.0'), 'http://127.0.0.1:3202/api/auth/status');
   assert.equal(hubHealthUrl(3202, '::'), 'http://127.0.0.1:3202/api/auth/status');

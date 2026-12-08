@@ -13,9 +13,9 @@ export declare function suiteTimeoutMs(opts?: {
   onInvalid?: (message: string) => never
 }): number
 export declare function pnpmFallbackNodePath(repoRoot: string): string
-export declare function resolveTsxDirectRunnerArgs(repoRoot: string): string[]
+export declare function resolveVitestCli(repoRoot: string): string
 export declare function buildTestWorkerEnv(opts: {
   repoRoot: string
   baseEnv?: NodeJS.ProcessEnv
-  enableDomPreload?: boolean
+  forceIsolate?: boolean
 }): NodeJS.ProcessEnv

@@ -7,7 +7,7 @@
  *   through untouched (never collapsed into aborted/unknown), fails immediately without waiting for
  *   reconnect (the node is online; draining != offline); genuine cancellations remain `aborted`.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
@@ -38,7 +38,7 @@ async function registerFakeNode(registry: NodeRegistry, nodeId: string, rpc: Rec
   return socket
 }
 
-test('fabric.openTunnel (TCP): draining rejection throws HelmxError node_draining (503)', { timeout: 60_000 }, async () => {
+test('fabric.openTunnel (TCP): draining rejection throws HelmxError node_draining (503)', async () => {
   const fabric = createEnvFabric({ authenticate: () => true })
   try {
     const socket = await registerFakeNode(testRegistryOf(fabric), 'drain-node', {
@@ -59,7 +59,7 @@ test('fabric.openTunnel (TCP): draining rejection throws HelmxError node_drainin
   }
 })
 
-test('remote-env exec: node_draining passes through intact (not aborted/unknown) without waiting for reconnect', { timeout: 60_000 }, async () => {
+test('remote-env exec: node_draining passes through intact (not aborted/unknown) without waiting for reconnect', async () => {
   let waitCalled = 0
   const drainingRpc = {
     envExec: async () => ({
@@ -92,7 +92,7 @@ test('remote-env exec: node_draining passes through intact (not aborted/unknown)
   assert.equal(waitCalled, 0, 'draining rejection while node is online must not trigger waitForNodeOnline')
 })
 
-test('remote-env exec: genuine cancellation still reports aborted (no regression from draining changes)', { timeout: 60_000 }, async () => {
+test('remote-env exec: genuine cancellation still reports aborted (no regression from draining changes)', async () => {
   const rpc = {
     // Simulates user cancellation: node aborts the command and returns aborted over RPC.
     envExec: async () => ({ ok: false, error: { code: 'aborted', message: 'Command aborted' } }),
@@ -107,7 +107,7 @@ test('remote-env exec: genuine cancellation still reports aborted (no regression
   assert.equal(!result.ok && result.error.code, 'aborted', 'genuine cancellation must remain aborted')
 })
 
-test('NodeRemoteExec.execEnv throws 503 HelmxError node_draining when remote node rejects exec while draining', { timeout: 60_000 }, async () => {
+test('NodeRemoteExec.execEnv throws 503 HelmxError node_draining when remote node rejects exec while draining', async () => {
   const drainingRpc = {
     envExec: async () => ({
       ok: false,

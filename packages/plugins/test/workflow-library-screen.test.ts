@@ -11,7 +11,7 @@
  *   4. Runs 页签筛选与 standalone 失败批量恢复。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { NodeInfo, Profile, ScreenProps } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import {
@@ -77,7 +77,7 @@ const GET_RESULT = {
 // 纯逻辑：列表/详情/运行/参数/筛选/修改请求/带结果进对话/Schema 表单推导
 // ---------------------------------------------------------------------------
 
-test('parseSavedWorkflowList：updatedAt/size 必需非负安全整数，捕获 inputSchema 并拒绝非法条目', { timeout: 60_000 }, () => {
+test('parseSavedWorkflowList：updatedAt/size 必需非负安全整数，捕获 inputSchema 并拒绝非法条目', () => {
   const parsed = p.parseSavedWorkflowList(LIST_RAW)
   assert.ok(parsed !== undefined)
   assert.equal(parsed.length, 3)
@@ -98,7 +98,7 @@ test('parseSavedWorkflowList：updatedAt/size 必需非负安全整数，捕获 
   assert.equal(p.parseSavedWorkflowList({ workflows: [{ name: 'ok', updatedAt: 1, size: 1 }, 42] }), undefined)
 })
 
-test('parseWorkflowDetail / filterSavedWorkflows / buildWorkflowEditRequest / parseWorkflowRunList / buildDiscussRunPrompt', { timeout: 60_000 }, () => {
+test('parseWorkflowDetail / filterSavedWorkflows / buildWorkflowEditRequest / parseWorkflowRunList / buildDiscussRunPrompt', () => {
   const detail = p.parseWorkflowDetail(GET_RESULT)
   assert.ok(detail !== undefined)
   assert.equal(detail.name, 'release')
@@ -172,7 +172,7 @@ test('parseWorkflowDetail / filterSavedWorkflows / buildWorkflowEditRequest / pa
   assert.match(promptZh, /\/repo\/a/)
 })
 
-test('args-form-model：schema 表单提取、必填/整数校验及 Form <-> JSON 互转', { timeout: 60_000 }, () => {
+test('args-form-model：schema 表单提取、必填/整数校验及 Form <-> JSON 互转', () => {
   const { supported, fields } = formModel.extractSchemaFormFields(RELEASE_INPUT_SCHEMA)
   assert.equal(supported, true)
   assert.deepEqual(fields.map((f) => f.kind), ['enum', 'string', 'boolean', 'integer'])
@@ -305,7 +305,7 @@ test('args-form-model：schema 表单提取、必填/整数校验及 Form <-> JS
   }
 })
 
-test('args-form-model：format: file 分类、表单编译与 JSON 水合校验', { timeout: 60_000 }, () => {
+test('args-form-model：format: file 分类、表单编译与 JSON 水合校验', () => {
   const schema = {
     type: 'object',
     required: ['configFile'],
@@ -428,7 +428,7 @@ function setControlledValue(input: HTMLInputElement, value: string): void {
 // DOM 交互：WorkflowLibraryScreen（Definitions | Runs / Drawer / RunDrawer）
 // ---------------------------------------------------------------------------
 
-test('工作流库 Screen：List + ListRow 渲染元数据与参数徽章；点击回写 wf；深链 q 恢复搜索', { timeout: 60_000 }, async () => {
+test('工作流库 Screen：List + ListRow 渲染元数据与参数徽章；点击回写 wf；深链 q 恢复搜索', async () => {
   const h = createWorkflowHostHarness({
     conversationId: 1,
     conversations: [],
@@ -480,7 +480,7 @@ test('工作流库 Screen：List + ListRow 渲染元数据与参数徽章；点�
   }
 })
 
-test('详情抽屉：默认 Standalone 0 会话亦可运行；Bind 模式空会话禁用；Source Tab 只读无 textarea；切换重置草稿并两步删除', { timeout: 60_000 }, async () => {
+test('详情抽屉：默认 Standalone 0 会话亦可运行；Bind 模式空会话禁用；Source Tab 只读无 textarea；切换重置草稿并两步删除', async () => {
   const h = createWorkflowHostHarness({
     conversationId: 1,
     conversations: [],
@@ -567,7 +567,7 @@ test('详情抽屉：默认 Standalone 0 会话亦可运行；Bind 模式空会�
   }
 })
 
-test('Standalone 全链路：表单填参 -> 提交运行 -> 切入 RunDrawer -> runs-signal 刷新 -> Ask 审批跳转 -> 带结果进对话', { timeout: 60_000 }, async () => {
+test('Standalone 全链路：表单填参 -> 提交运行 -> 切入 RunDrawer -> runs-signal 刷新 -> Ask 审批跳转 -> 带结果进对话', async () => {
   const nodes: NodeInfo[] = [
     { id: 'local', kind: 'local', online: true },
     { id: 'gpu-box', kind: 'byom', online: true, hostname: 'gpu-1' },
@@ -704,7 +704,7 @@ test('Standalone 全链路：表单填参 -> 提交运行 -> 切入 RunDrawer ->
   }
 })
 
-test('Runs 页签：筛选 standalone 运行并执行失败批量恢复', { timeout: 60_000 }, async () => {
+test('Runs 页签：筛选 standalone 运行并执行失败批量恢复', async () => {
   const runsPayload: WorkflowRunSummary[] = [
     {
       id: 'wf_fail_std',
@@ -774,7 +774,7 @@ test('Runs 页签：筛选 standalone 运行并执行失败批量恢复', { time
   }
 })
 
-test('buildWorkflowRunTargetOptions：仅列顶层会话按 updatedAt 降序', { timeout: 60_000 }, () => {
+test('buildWorkflowRunTargetOptions：仅列顶层会话按 updatedAt 降序', () => {
   const opts = p.buildWorkflowRunTargetOptions([
     makeConvSummary(1, { title: '旧会话', updatedAt: 10 }),
     makeConvSummary(2, { title: '子会话', parentConversationId: 1, updatedAt: 99 }),
@@ -783,7 +783,7 @@ test('buildWorkflowRunTargetOptions：仅列顶层会话按 updatedAt 降序', {
   assert.deepEqual(opts.map((o) => o.value), ['3', '1'])
 })
 
-test('Runs 列表与 RunDrawer 统一排序及共享详情结构（blocked > running > 时间倒序；阶段灯与复制结果）', { timeout: 60_000 }, async () => {
+test('Runs 列表与 RunDrawer 统一排序及共享详情结构（blocked > running > 时间倒序；阶段灯与复制结果）', async () => {
   const blockedChild = makeConvSummary(41, {
     parentConversationId: 2,
     status: 'blocked',
@@ -895,7 +895,7 @@ test('Runs 列表与 RunDrawer 统一排序及共享详情结构（blocked > run
   }
 })
 
-test('工作流库表单：渲染 ModelPickerControl / MultiSelect / Textarea / 节点与 Profile Select，并拦截 JSON 未知字段切回 Form', { timeout: 60_000 }, async () => {
+test('工作流库表单：渲染 ModelPickerControl / MultiSelect / Textarea / 节点与 Profile Select，并拦截 JSON 未知字段切回 Form', async () => {
   const richSchema = {
     type: 'object',
     properties: {
@@ -1025,7 +1025,7 @@ test('工作流库表单：渲染 ModelPickerControl / MultiSelect / Textarea / 
   }
 })
 
-test('工作流库 DirectoryInput：独立 targetCwd 与 schema format="directory" 共用跨节点目录选择器并保留已填路径', { timeout: 60_000 }, async () => {
+test('工作流库 DirectoryInput：独立 targetCwd 与 schema format="directory" 共用跨节点目录选择器并保留已填路径', async () => {
   const dirSchema = {
     type: 'object',
     properties: {
@@ -1189,8 +1189,7 @@ test('工作流库 DirectoryInput：独立 targetCwd 与 schema format="director
   }
 })
 
-
-test('工作流库 Schema format="file"：按目标节点透传 includeFiles=true 选择文件并写入 args', { timeout: 60_000 }, async () => {
+test('工作流库 Schema format="file"：按目标节点透传 includeFiles=true 选择文件并写入 args', async () => {
   const fileSchema = {
     type: 'object',
     required: ['configFile'],
@@ -1323,7 +1322,7 @@ function triggerFileInputChange(input: HTMLInputElement, file: { name: string; s
   return new Promise((resolve) => setTimeout(resolve, 20))
 }
 
-test('工作流库导入本地脚本：成功入库刷新并打开抽屉；冲突/非法脚本诚实展示错误且绝不静默 overwrite；空文件本地拦截', { timeout: 60_000 }, async () => {
+test('工作流库导入本地脚本：成功入库刷新并打开抽屉；冲突/非法脚本诚实展示错误且绝不静默 overwrite；空文件本地拦截', async () => {
   const importedScript = 'export const meta = { name: "local-import", description: "本地导入" }\nreturn "ok"'
   let workflowsList = [...LIST_RAW.workflows]
   let saveCalls = 0
@@ -1453,7 +1452,7 @@ test('工作流库导入本地脚本：成功入库刷新并打开抽屉；冲�
   }
 })
 
-test('WorkflowRunDetail 在 RunDrawer 中展示 skillSource 元信息与 Runs 列表描述', { timeout: 60_000 }, async () => {
+test('WorkflowRunDetail 在 RunDrawer 中展示 skillSource 元信息与 Runs 列表描述', async () => {
   const skillRun: WorkflowRunSummary = {
     id: 'wf_skill_ui',
     name: 'PR Review',
@@ -1491,7 +1490,7 @@ test('WorkflowRunDetail 在 RunDrawer 中展示 skillSource 元信息与 Runs �
   }
 })
 
-test('预设纯逻辑：parseWorkflowPresetList / filterWorkflowPresets / canQuickRunWorkflow', { timeout: 60_000 }, () => {
+test('预设纯逻辑：parseWorkflowPresetList / filterWorkflowPresets / canQuickRunWorkflow', () => {
   const parsed = p.parseWorkflowPresetList({
     presets: [
       {
@@ -1539,7 +1538,7 @@ test('预设纯逻辑：parseWorkflowPresetList / filterWorkflowPresets / canQui
   assert.equal(p.canQuickRunWorkflow(items[2]!), false, 'metadataError 定义不可行内快捷运行')
 })
 
-test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确认）与无必填参定义行尾直跑', { timeout: 60_000 }, async () => {
+test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确认）与无必填参定义行尾直跑', async () => {
   const startedPresetRun: WorkflowRunSummary = {
     id: 'wf_preset_run_1',
     name: 'Deploy Staging',
@@ -1697,7 +1696,7 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
   }
 })
 
-test('WorkflowRunDrawer 展示运行参数、支持全新重跑（rerunFromRunId）与存为预设，并对已脱敏参数禁用直接重跑', { timeout: 60_000 }, async () => {
+test('WorkflowRunDrawer 展示运行参数、支持全新重跑（rerunFromRunId）与存为预设，并对已脱敏参数禁用直接重跑', async () => {
     const normalRun: WorkflowRunSummary = {
       id: 'wf_hist_1',
       name: 'Deploy Staging',

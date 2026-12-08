@@ -1,5 +1,5 @@
 import './helpers/register-happy-dom.js'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
 import React, { act } from 'react'
 import { renderToString } from 'react-dom/server'
@@ -21,13 +21,13 @@ const {
 
 afterEach(() => {
   resetHappyDom()
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // 1. SSR 渲染与数据属性（data-state="active"）契约测试
 // ---------------------------------------------------------------------------
 
-test('SSR：Tabs 默认渲染下划线选项卡（tabs-bar 与 tab-btn），包含 WAI-ARIA 语义与 data-state', { timeout: 60_000 }, () => {
+test('SSR：Tabs 默认渲染下划线选项卡（tabs-bar 与 tab-btn），包含 WAI-ARIA 语义与 data-state', () => {
   const html = renderToString(
     React.createElement(
       Tabs,
@@ -60,7 +60,7 @@ test('SSR：Tabs 默认渲染下划线选项卡（tabs-bar 与 tab-btn），包�
   assert.match(html, /内容一/, '激活的内容区域应被渲染')
 })
 
-test('SSR：Tabs variant="segmented" 渲染分段控制器（segmented-control 与 segmented-control-btn）', { timeout: 60_000 }, () => {
+test('SSR：Tabs variant="segmented" 渲染分段控制器（segmented-control 与 segmented-control-btn）', () => {
   const html = renderToString(
     React.createElement(
       Tabs,
@@ -79,7 +79,7 @@ test('SSR：Tabs variant="segmented" 渲染分段控制器（segmented-control �
   assert.match(html, /data-state="active"/, '激活项带有 data-state="active"')
 })
 
-test('SSR：SegmentedControl 语义化封装组件渲染与属性传递', { timeout: 60_000 }, () => {
+test('SSR：SegmentedControl 语义化封装组件渲染与属性传递', () => {
   const html = renderToString(
     React.createElement(SegmentedControl, {
       value: 'all',
@@ -104,7 +104,7 @@ test('SSR：SegmentedControl 语义化封装组件渲染与属性传递', { time
 // 2. DOM 交互与 onValueChange 回调测试
 // ---------------------------------------------------------------------------
 
-test('DOM：SegmentedControl 受控模式点击项触发 onValueChange 回调', { timeout: 60_000 }, async () => {
+test('DOM：SegmentedControl 受控模式点击项触发 onValueChange 回调', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -144,7 +144,7 @@ test('DOM：SegmentedControl 受控模式点击项触发 onValueChange 回调', 
   host.remove()
 })
 
-test('DOM：SegmentedControl 禁用项点击不触发 onValueChange 回调', { timeout: 60_000 }, async () => {
+test('DOM：SegmentedControl 禁用项点击不触发 onValueChange 回调', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -177,7 +177,7 @@ test('DOM：SegmentedControl 禁用项点击不触发 onValueChange 回调', { t
   host.remove()
 })
 
-test('DOM：Tabs.Root / Tabs.List / Tabs.Trigger 复合组件语法与激活态切换', { timeout: 60_000 }, async () => {
+test('DOM：Tabs.Root / Tabs.List / Tabs.Trigger 复合组件语法与激活态切换', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -228,7 +228,7 @@ test('DOM：Tabs.Root / Tabs.List / Tabs.Trigger 复合组件语法与激活态�
 // 3. 键盘导航合规性测试（WAI-ARIA Tabs）
 // ---------------------------------------------------------------------------
 
-test('键盘导航：ArrowRight / ArrowLeft 箭头键移动焦点与自动激活，支持回环', { timeout: 60_000 }, async () => {
+test('键盘导航：ArrowRight / ArrowLeft 箭头键移动焦点与自动激活，支持回环', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -292,7 +292,7 @@ test('键盘导航：ArrowRight / ArrowLeft 箭头键移动焦点与自动激活
   host.remove()
 })
 
-test('键盘导航：Enter 与 Space 键激活聚焦的 Trigger 项', { timeout: 60_000 }, async () => {
+test('键盘导航：Enter 与 Space 键激活聚焦的 Trigger 项', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -344,7 +344,7 @@ test('键盘导航：Enter 与 Space 键激活聚焦的 Trigger 项', { timeout:
   host.remove()
 })
 
-test('键盘导航：Roving tabindex 确保当前选项卡 tabindex=0，非激活项 tabindex=-1', { timeout: 60_000 }, async () => {
+test('键盘导航：Roving tabindex 确保当前选项卡 tabindex=0，非激活项 tabindex=-1', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -382,7 +382,7 @@ test('键盘导航：Roving tabindex 确保当前选项卡 tabindex=0，非激�
 // 4. Tabs variant="pills"（系统中心分类筛选胶囊：语义、交互、去重与键盘导航）
 // ---------------------------------------------------------------------------
 
-test('SSR：Tabs variant="pills" 渲染胶囊筛选条（helmx-tabs-pills / tabs-pills / tabs-pill）', { timeout: 60_000 }, () => {
+test('SSR：Tabs variant="pills" 渲染胶囊筛选条（helmx-tabs-pills / tabs-pills / tabs-pill）', () => {
   const html = renderToString(
     React.createElement(
       Tabs,
@@ -406,7 +406,7 @@ test('SSR：Tabs variant="pills" 渲染胶囊筛选条（helmx-tabs-pills / tabs
   assert.match(html, /data-disabled=""/, '禁用胶囊应带 data-disabled')
 })
 
-test('DOM：Tabs variant="pills" 点击（含 mousedown+click）仅触发一次 onValueChange，且支持左右方向键与 roving tabindex', { timeout: 60_000 }, async () => {
+test('DOM：Tabs variant="pills" 点击（含 mousedown+click）仅触发一次 onValueChange，且支持左右方向键与 roving tabindex', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -497,7 +497,7 @@ test('DOM：Tabs variant="pills" 点击（含 mousedown+click）仅触发一次 
   }
 })
 
-test('DOM：ScreenToolbar 组合 Radix Tabs pills + TabCount 与 SearchBox toolbar(sm)，支持方向键切换分类胶囊', { timeout: 60_000 }, async () => {
+test('DOM：ScreenToolbar 组合 Radix Tabs pills + TabCount 与 SearchBox toolbar(sm)，支持方向键切换分类胶囊', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -589,7 +589,7 @@ test('DOM：ScreenToolbar 组合 Radix Tabs pills + TabCount 与 SearchBox toolb
   }
 })
 
-test('DOM：Screen(topbar) + ScreenToolbar 的每个 [role="tab"] aria-controls 均指向真实 [role="tabpanel"]', { timeout: 60_000 }, async () => {
+test('DOM：Screen(topbar) + ScreenToolbar 的每个 [role="tab"] aria-controls 均指向真实 [role="tabpanel"]', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -677,7 +677,7 @@ test('DOM：Screen(topbar) + ScreenToolbar 的每个 [role="tab"] aria-controls 
 // 3. TabsTrigger 事件裁决回归测试（Ctrl-click / 右键 / 异步受控键盘 / 纯程序化 click）
 // ---------------------------------------------------------------------------
 
-test('DOM：TabsTrigger Ctrl-click 与非主按键 mousedown+click 被 Radix 拒绝，绝不通过 fallback 激活', { timeout: 60_000 }, async () => {
+test('DOM：TabsTrigger Ctrl-click 与非主按键 mousedown+click 被 Radix 拒绝，绝不通过 fallback 激活', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -733,7 +733,7 @@ test('DOM：TabsTrigger Ctrl-click 与非主按键 mousedown+click 被 Radix 拒
   }
 })
 
-test('DOM：受控父级异步未更新 value 时，keydown(Enter/Space) + click 各只触发一次 onValueChange', { timeout: 60_000 }, async () => {
+test('DOM：受控父级异步未更新 value 时，keydown(Enter/Space) + click 各只触发一次 onValueChange', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -802,7 +802,7 @@ test('DOM：受控父级异步未更新 value 时，keydown(Enter/Space) + click
   }
 })
 
-test('DOM：受控/非受控纯程序化 .click() 及 keydown(Enter) 切走再切回后 .click() 均正常单次触发', { timeout: 60_000 }, async () => {
+test('DOM：受控/非受控纯程序化 .click() 及 keydown(Enter) 切走再切回后 .click() 均正常单次触发', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -896,7 +896,7 @@ test('DOM：受控/非受控纯程序化 .click() 及 keydown(Enter) 切走再�
   }
 })
 
-test('DOM：TabsList scrollable 在 resize / scroll 及动态子内容文本变更时同步 data-overflow-left / data-overflow-right', { timeout: 60_000 }, async () => {
+test('DOM：TabsList scrollable 在 resize / scroll 及动态子内容文本变更时同步 data-overflow-left / data-overflow-right', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)

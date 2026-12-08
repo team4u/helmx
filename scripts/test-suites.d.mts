@@ -1,0 +1,18 @@
+export interface SuitePartition {
+  unitFiles: string[]
+  integrationFiles: string[]
+  allFiles: string[]
+}
+
+export interface SuiteSelection {
+  mode: 'unit' | 'integration' | 'all' | 'package' | 'files'
+  label: string
+  files: string[]
+  vitestArgs: string[]
+  passthrough: string[]
+  forceIsolate: boolean
+}
+
+export declare function enumerateEntryFiles(root: string, entry: string): string[]
+export declare function assertSuitePartitionInvariant(root?: string): SuitePartition
+export declare function resolveSuiteSelection(rawArgs: string[], root?: string): SuiteSelection

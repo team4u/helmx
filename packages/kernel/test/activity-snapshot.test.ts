@@ -16,7 +16,7 @@
  * Driven by a real KernelRuntime (faux provider + real SQLite + real observer pipeline).
  */
 import { strict as assert } from 'node:assert'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { join } from 'node:path'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { HelmxEventFrame } from '@helmx/protocol'
@@ -29,13 +29,13 @@ type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 
 let root = ''
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-activity-snap-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
 async function openRuntime(name: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()
@@ -57,8 +57,8 @@ const zeroCounts = () => ({
   settlingConversations: 0,
 })
 
-describe('activity snapshot', { timeout: 60_000 }, () => {
-  it('reports zero counts on an idle runtime', { timeout: 60_000 }, async () => {
+describe('activity snapshot', () => {
+  it('reports zero counts on an idle runtime', async () => {
     const kernel = await openRuntime('idle')
     try {
       await kernel.start()
@@ -68,7 +68,7 @@ describe('activity snapshot', { timeout: 60_000 }, () => {
     }
   })
 
-  it('counts an active run once and fires the busy listener exactly once per transition', { timeout: 60_000 }, async () => {
+  it('counts an active run once and fires the busy listener exactly once per transition', async () => {
     const kernel = await openRuntime('run-active')
     let releaseResponse = () => {}
     const responseGate = new Promise<void>((resolve) => {
@@ -102,7 +102,7 @@ describe('activity snapshot', { timeout: 60_000 }, () => {
     }
   })
 
-  it('settling counts while turn_settled dispatch is in flight (observed inside the event frame)', { timeout: 60_000 }, async () => {
+  it('settling counts while turn_settled dispatch is in flight (observed inside the event frame)', async () => {
     const kernel = await openRuntime('settling')
     let settlingObserved: number | undefined
     const unsubscribeEvents = kernel.events.subscribe((frame: HelmxEventFrame) => {
@@ -123,7 +123,7 @@ describe('activity snapshot', { timeout: 60_000 }, () => {
     }
   })
 
-  it('a blocked run (pendingAsk with the run still in flight) stays counted; an orphaned ask does not', { timeout: 60_000 }, async () => {
+  it('a blocked run (pendingAsk with the run still in flight) stays counted; an orphaned ask does not', async () => {
     const kernel = await openRuntime('blocked')
     try {
       kernel.__faux.setResponses([
@@ -156,7 +156,7 @@ describe('activity snapshot', { timeout: 60_000 }, () => {
     }
   })
 
-  it('queued followUp input counts its conversation before the run admits it', { timeout: 60_000 }, async () => {
+  it('queued followUp input counts its conversation before the run admits it', async () => {
     const kernel = await openRuntime('queued')
     let releaseResponse = () => {}
     const responseGate = new Promise<void>((resolve) => {

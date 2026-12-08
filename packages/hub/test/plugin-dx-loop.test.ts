@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, before, describe, test } from 'node:test'
+import { afterAll, beforeAll, describe, test } from 'vitest'
 import { createPluginDoctorHost } from '@helmx/kernel'
 import { doctorPluginDir } from '@helmx/plugin-build'
 import {
@@ -166,8 +166,8 @@ function writeLocalPackage(parent: string, id: string, version = '1.0.0'): strin
 // 1. 代际边界加载（纯 node 子进程）与 doctorPluginDir 四阶段静态自检
 // ---------------------------------------------------------------------------
 
-describe('plugin-dx-loop', { concurrency: 3, timeout: 60_000 }, () => {
-test('代际边界加载：?helmxgen 入口重初始化模块图并向相对依赖闭包传播（纯 node 子进程）', { timeout: 60_000 }, async (t) => {
+describe('plugin-dx-loop', { concurrent: true }, () => {
+test('代际边界加载：?helmxgen 入口重初始化模块图并向相对依赖闭包传播（纯 node 子进程）', async (t) => {
   const dataDir = useTempDir(t, 'helmx-dx-gen-')
   const { dirPath, counterName } = writeMinimalPlugin(join(dataDir, 'plugins'), 'dx-gen')
   const hubPkgUrl = new URL('../package.json', import.meta.url).href
@@ -204,7 +204,7 @@ console.log('CHILD_OK')
   assert.ok(out.includes('CHILD_OK'))
 })
 
-test('doctorPluginDir：健康插件与前端组件通过，损坏 manifest / TS 语法 / 重复 action / 悬空 client 导出精确定位', { timeout: 60_000 }, async (t) => {
+test('doctorPluginDir：健康插件与前端组件通过，损坏 manifest / TS 语法 / 重复 action / 悬空 client 导出精确定位', async (t) => {
   const pluginsDir = join(useTempDir(t, 'helmx-dx-doc-'), 'plugins')
   const buildProvider = createPluginBuildProvider()
 
@@ -266,16 +266,16 @@ export default { id: 'dx-dup-action', definePlugin }\n`,
 // 2. PluginHost rescan / reload / doctor 与 DX HTTP 路由契约
 // ---------------------------------------------------------------------------
 
-describe('shared hub env', { concurrency: false, timeout: 60_000 }, () => {
-before(async () => {
+describe('shared hub env', () => {
+beforeAll(async () => {
   env = await openHubHandlerEnv({ prefix: 'helmx-plugin-dx-' })
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await env?.close().catch(() => {})
-}, { timeout: 60_000 })
+})
 
-test('rescan 与 reload 全路径：增量注册不扰既有、热重载代际推进、预检失败保活、403/404/409 门禁、停用保持与冲突回滚', { timeout: 60_000 }, async () => {
+test('rescan 与 reload 全路径：增量注册不扰既有、热重载代际推进、预检失败保活、403/404/409 门禁、停用保持与冲突回滚', async () => {
   const pluginsDir = join(env.dataDir, 'installed-plugins')
 
   // 1. rescan：新目录默认停用，已启用插件不受扰，二次扫描无新增
@@ -374,7 +374,7 @@ test('rescan 与 reload 全路径：增量注册不扰既有、热重载代际�
   assert.equal((await managementOf(env.kernel).reload('dx-a')).summary.enabled, true)
 })
 
-test('DX HTTP 路由契约：POST /api/plugins/doctor | rescan | :id/reload 鉴权、参数校验与 404/422 信封', { timeout: 60_000 }, async () => {
+test('DX HTTP 路由契约：POST /api/plugins/doctor | rescan | :id/reload 鉴权、参数校验与 404/422 信封', async () => {
   const pluginsDir = join(env.dataDir, 'installed-plugins')
   const { dirPath } = writeMinimalPlugin(pluginsDir, 'dx-http-pl')
   await managementOf(env.kernel).rescan()
@@ -433,7 +433,7 @@ test('DX HTTP 路由契约：POST /api/plugins/doctor | rescan | :id/reload 鉴�
 // 3. 受管插件包 HTTP 路由与跨重启持久化（原 plugin-package-http.test.ts）
 // ---------------------------------------------------------------------------
 
-test('受管包 HTTP 路由：install（默认停用与 enable:true / body 边界 400）、update、remove 与 managed 映射', { timeout: 60_000 }, async (t) => {
+test('受管包 HTTP 路由：install（默认停用与 enable:true / body 边界 400）、update、remove 与 managed 映射', async (t) => {
   const srcParent = useTempDir(t, 'helmx-pkg-httpsrc-')
 
   // install 默认停用 + GET /api/plugins managed 映射 + enable: true
@@ -489,7 +489,7 @@ test('受管包 HTTP 路由：install（默认停用与 enable:true / body 边�
   assert.equal((await env.call('POST', '/api/plugins/http-rm/remove')).status, 404)
 })
 
-test('受管包同源本地目录幂等重装：热更新代码、保留既有 ctx.doc 数据并确保启用，异源同 ID 仍 409 拒绝', { timeout: 60_000 }, async (t) => {
+test('受管包同源本地目录幂等重装：热更新代码、保留既有 ctx.doc 数据并确保启用，异源同 ID 仍 409 拒绝', async (t) => {
   const srcParent = useTempDir(t, 'helmx-pkg-idempotent-')
   const writeStatefulPkg = (parent: string, version: string, tag: string): string => {
     const dir = join(parent, 'stateful-app')
@@ -556,7 +556,7 @@ test('受管包同源本地目录幂等重装：热更新代码、保留既有 c
   await env.call('POST', '/api/plugins/stateful-app/remove')
 })
 
-test('受管包跨重启恢复：config.json.pluginPackages 持久驱动 managed 映射与卸载能力', { timeout: 60_000 }, async (t) => {
+test('受管包跨重启恢复：config.json.pluginPackages 持久驱动 managed 映射与卸载能力', async (t) => {
   const dataDir = join(useTempDir(t, 'helmx-pkg-restart-'), 'hub')
   const srcParent = useTempDir(t, 'helmx-pkg-restart-src-')
   const src = writeLocalPackage(srcParent, 'restart-demo')
@@ -579,7 +579,7 @@ test('受管包跨重启恢复：config.json.pluginPackages 持久驱动 managed
   }
 })
 
-test('受管包 SSE 事件与换源升版：install/update 最终 plugin.changed 携带完整 managed，无变更返回 changed:false，传 source 跨源升版保留 ctx.doc', { timeout: 60_000 }, async (t) => {
+test('受管包 SSE 事件与换源升版：install/update 最终 plugin.changed 携带完整 managed，无变更返回 changed:false，传 source 跨源升版保留 ctx.doc', async (t) => {
   const srcParent = useTempDir(t, 'helmx-pkg-sse-update-')
   const writeStatefulPkg = (parent: string, version: string, tag: string): string => {
     const dir = join(parent, 'sse-up-app')

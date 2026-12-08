@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -41,7 +41,6 @@ let root: Root | undefined
 let host: HTMLElement | undefined
 describe("timeline-containment", () => {
 
-
   afterEach(() => {
     if (root !== undefined) act(() => root?.unmount())
     root = undefined
@@ -67,7 +66,7 @@ describe("timeline-containment", () => {
     live: false,
   })
 
-  test('estimateContainmentBucket：按文本规模分桶，divider 最小、插件卡固定中等', { timeout: 60_000 }, () => {
+  test('estimateContainmentBucket：按文本规模分桶，divider 最小、插件卡固定中等', () => {
     assert.equal(estimateContainmentBucket(div('9')), 'xs')
     assert.equal(estimateContainmentBucket(human('1', '你好')), 'sm')
     assert.equal(estimateContainmentBucket(human('2', 'x'.repeat(200))), 'sm')
@@ -91,7 +90,7 @@ describe("timeline-containment", () => {
     assert.equal(estimateContainmentBucket(card), 'md')
   })
 
-  test('containmentClassName 输出各分桶的 CSS 类名', { timeout: 60_000 }, () => {
+  test('containmentClassName 输出各分桶的 CSS 类名', () => {
     for (const bucket of ['xs', 'sm', 'md', 'lg'] as const) {
       assert.equal(containmentClassName(bucket), `tl-cv-${bucket}`)
     }
@@ -103,7 +102,7 @@ describe("timeline-containment", () => {
 
   const noRelease = new Set<string>()
 
-  test('resolveContainmentClass：live 回合、排队输入、最新 assistant 回合、解除目标不隔离', { timeout: 60_000 }, () => {
+  test('resolveContainmentClass：live 回合、排队输入、最新 assistant 回合、解除目标不隔离', () => {
     // 浏览器不支持：一律正常渲染（空类名）
     assert.equal(resolveContainmentClass(turn('1', '正文'), { releasedEntryIds: noRelease }, false), '')
     // 历史完成行：获得分桶类
@@ -130,7 +129,7 @@ describe("timeline-containment", () => {
     assert.equal(resolveContainmentClass(turn('7', '目标'), { releasedEntryIds: new Set(['7']) }, true), '')
   })
 
-  test('timelineAnchorId：assistant 回合取首个持久化条目，其余取 entryId', { timeout: 60_000 }, () => {
+  test('timelineAnchorId：assistant 回合取首个持久化条目，其余取 entryId', () => {
     assert.equal(timelineAnchorId(turn('2', '正文')), '2')
     assert.equal(timelineAnchorId({ ...turn('2', '正文'), entryIds: [] }), 'turn:2')
     assert.equal(timelineAnchorId(human('1', '文本')), '1')
@@ -141,7 +140,7 @@ describe("timeline-containment", () => {
   // 3. 纯函数：IO 激活锚点决策与支持探测
   // ---------------------------------------------------------------------------
 
-  test('resolveActiveAnchorIndex：取最后相交锚点，空集回退首锚点，无锚点返回 -1', { timeout: 60_000 }, () => {
+  test('resolveActiveAnchorIndex：取最后相交锚点，空集回退首锚点，无锚点返回 -1', () => {
     assert.equal(resolveActiveAnchorIndex(new Set(), 0), -1)
     // 全部在基准线下方（未有任何行相交）：回退首个锚点
     assert.equal(resolveActiveAnchorIndex(new Set(), 4), 0)
@@ -152,7 +151,7 @@ describe("timeline-containment", () => {
     assert.equal(resolveActiveAnchorIndex(new Set([9]), 5), 0)
   })
 
-  test('resolveOutlineReadingBaseline：远离底部固定 96px，近底区线性展开到视口下缘，贴底时恰为视口高', { timeout: 60_000 }, () => {
+  test('resolveOutlineReadingBaseline：远离底部固定 96px，近底区线性展开到视口下缘，贴底时恰为视口高', () => {
     const viewport = 800
     // 距底 ≥ 近底区（240px）：固定顶部基线
     assert.equal(resolveOutlineReadingBaseline(OUTLINE_BOTTOM_ZONE_PX, viewport), OUTLINE_ACTIVE_LINE_PX)
@@ -178,7 +177,7 @@ describe("timeline-containment", () => {
     assert.ok(resolveOutlineReadingBaseline(OUTLINE_BOTTOM_ZONE_PX / 2, 50) <= OUTLINE_ACTIVE_LINE_PX)
   })
 
-  test('supportsTimelineContainment：happy-dom 环境为 true；CSS 不可用时为 false', { timeout: 60_000 }, () => {
+  test('supportsTimelineContainment：happy-dom 环境为 true；CSS 不可用时为 false', () => {
     assert.equal(supportsTimelineContainment(), true)
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'CSS')
     try {
@@ -251,7 +250,7 @@ describe("timeline-containment", () => {
     return store
   }
 
-  test('历史完成行按分桶获得渲染隔离类，divider 最小桶；最新 assistant 回合与空闲会话也真实渲染；DOM 全部保留', { timeout: 60_000 }, async () => {
+  test('历史完成行按分桶获得渲染隔离类，divider 最小桶；最新 assistant 回合与空闲会话也真实渲染；DOM 全部保留', async () => {
     await renderTimeline({
       entries: [
         humanEntry('1', '短消息'),
@@ -274,7 +273,7 @@ describe("timeline-containment", () => {
     assert.match(rows[4]!.className, /\btl-cv-xs\b/, '分割线 → xs 桶')
   })
 
-  test('live 流式回合与排队输入不隔离，历史人类行照常隔离；搜索高亮目标行解除隔离', { timeout: 60_000 }, async () => {
+  test('live 流式回合与排队输入不隔离，历史人类行照常隔离；搜索高亮目标行解除隔离', async () => {
     const live: ConversationLive = {
       conversationId: 10,
       text: 'Generating的流式正文',
@@ -315,7 +314,7 @@ describe("timeline-containment", () => {
     }
   })
 
-  test('大纲定位：先解除目标行隔离，commit 后按 heading 序数精确滚动到对应标题', { timeout: 60_000 }, async () => {
+  test('大纲定位：先解除目标行隔离，commit 后按 heading 序数精确滚动到对应标题', async () => {
     // 目标是非最新的历史回合（最新 assistant 回合给终真实渲染，无需解除）
     const entries = [
       humanEntry('1', '问'),
@@ -396,7 +395,7 @@ describe("timeline-containment", () => {
     }
   }
 
-  test('IO 路径：仅相交行参与激活计算，scroll 不触发任何 getBoundingClientRect', { timeout: 60_000 }, async () => {
+  test('IO 路径：仅相交行参与激活计算，scroll 不触发任何 getBoundingClientRect', async () => {
     const savedIO = (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver
     ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = FakeIntersectionObserver
     try {
@@ -442,7 +441,7 @@ describe("timeline-containment", () => {
     }
   })
 
-  test('IO 路径：锚点集合变化（加载更早历史）时重绑观察器且旧实例断开', { timeout: 60_000 }, async () => {
+  test('IO 路径：锚点集合变化（加载更早历史）时重绑观察器且旧实例断开', async () => {
     const savedIO = (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver
     ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = FakeIntersectionObserver
     try {
@@ -487,7 +486,7 @@ describe("timeline-containment", () => {
     }
   })
 
-  test('无 IO 环境退化路径：rAF 节流仅测量基线下方屏幕内的行，语义同 resolveActiveOutlineEntryId', { timeout: 60_000 }, async () => {
+  test('无 IO 环境退化路径：rAF 节流仅测量基线下方屏幕内的行，语义同 resolveActiveOutlineEntryId', async () => {
     const savedIO = (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver
     ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = undefined
     const activeCalls: Array<OutlineAnchor | undefined> = []
@@ -560,7 +559,7 @@ describe("timeline-containment", () => {
     }
   }
 
-  test('大纲当前项粒度：同一回合内多个标题时激活锚点精确到当前读到的标题节，任一时刻只有一个', { timeout: 60_000 }, async () => {
+  test('大纲当前项粒度：同一回合内多个标题时激活锚点精确到当前读到的标题节，任一时刻只有一个', async () => {
     const savedIO = (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver
     ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = FakeIntersectionObserver
     const orig = Element.prototype.getBoundingClientRect
@@ -615,7 +614,7 @@ describe("timeline-containment", () => {
     }
   })
 
-  test('近底阅读基线展开：贴底时末节标题即使越不过 96px 也判定为当前项，远离底部后回退到前一节', { timeout: 60_000 }, async () => {
+  test('近底阅读基线展开：贴底时末节标题即使越不过 96px 也判定为当前项，远离底部后回退到前一节', async () => {
     const savedIO = (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver
     ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = FakeIntersectionObserver
     const orig = Element.prototype.getBoundingClientRect
@@ -657,7 +656,7 @@ describe("timeline-containment", () => {
     }
   })
 
-  test('大纲跳转锁定：被点击的节点在用户滚动接管前不被滚动派生判定覆盖（含贴底情形）', { timeout: 60_000 }, async () => {
+  test('大纲跳转锁定：被点击的节点在用户滚动接管前不被滚动派生判定覆盖（含贴底情形）', async () => {
     const savedIO = (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver
     ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = FakeIntersectionObserver
     const orig = Element.prototype.getBoundingClientRect
@@ -718,7 +717,7 @@ describe("timeline-containment", () => {
   // 6. 时间线归一化回归：隔离不改变 items 构建契约
   // ---------------------------------------------------------------------------
 
-  test('buildTimelineItems 回归：隔离启用前后 items 锚点序列一致（大纲/搜索不受影响）', { timeout: 60_000 }, () => {
+  test('buildTimelineItems 回归：隔离启用前后 items 锚点序列一致（大纲/搜索不受影响）', () => {
     const entries = [
       humanEntry('1', '第一问'),
       assistantEntry('2', '# A\n\n正文\n\n## B\n\n正文'),
@@ -736,7 +735,7 @@ describe("timeline-containment", () => {
   // 7. 移动端容器宽度自适应估高分桶
   // ---------------------------------------------------------------------------
 
-  test('resolveCharsPerLine 与窄屏估高：保留无参桌面默认 64，移动端宽度自动收窄避免估高偏矮', { timeout: 60_000 }, () => {
+  test('resolveCharsPerLine 与窄屏估高：保留无参桌面默认 64，移动端宽度自动收窄避免估高偏矮', () => {
     assert.equal(resolveCharsPerLine(), 64)
     assert.equal(resolveCharsPerLine(undefined), 64)
     assert.equal(resolveCharsPerLine(0), 64)
@@ -769,7 +768,7 @@ describe("timeline-containment", () => {
   // 8. LazyMount 近视口懒挂载（代码块 / 内联产物媒体 / 附件图片）
   // ---------------------------------------------------------------------------
 
-  test('LazyMount：无 IO 与 SSR 环境直出 children；有 IO 时近视口挂载且保持不卸载', { timeout: 60_000 }, async () => {
+  test('LazyMount：无 IO 与 SSR 环境直出 children；有 IO 时近视口挂载且保持不卸载', async () => {
     // 1) SSR renderToString：无 IO，直出 children
     const savedIO = (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver
     ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = undefined
@@ -881,7 +880,7 @@ describe("timeline-containment", () => {
     }
   })
 
-  test('MarkdownView 与 ConversationTimeline：远视口内联媒体、附件图片与代码块延迟 fetch 直到接近视口', { timeout: 60_000 }, async () => {
+  test('MarkdownView 与 ConversationTimeline：远视口内联媒体、附件图片与代码块延迟 fetch 直到接近视口', async () => {
     const savedIO = (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver
     const prevInstances = [...FakeIntersectionObserver.instances]
     FakeIntersectionObserver.instances = []

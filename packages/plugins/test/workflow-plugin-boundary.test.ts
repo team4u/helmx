@@ -3,7 +3,7 @@
  * 动作 conversationId 冲突 —— builtin:workflow 后端修正的针对性契约测试。
  * runner: tsx --test；每项显式 timeout: 60_000 防死锁。
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -212,7 +212,7 @@ afterEach(() => {
 // 1. workflow skill asset and service startup barrier
 // ---------------------------------------------------------------------------
 
-test('workflow 插件启动时注册受管 workflow 技能资产', { timeout: 60_000 }, async () => {
+test('workflow 插件启动时注册受管 workflow 技能资产', async () => {
   const host = makeHost()
   const { createWorkflowPlugin } = await import('../src/workflow.js')
   await host.register(createWorkflowPlugin())
@@ -225,7 +225,7 @@ test('workflow 插件启动时注册受管 workflow 技能资产', { timeout: 60
   await host.dispose()
 })
 
-test('deferServices：register 不启动服务；start() 先全部 prepare 再逐插件 start；幂等',  { timeout: 60_000 }, async () => {
+test('deferServices：register 不启动服务；start() 先全部 prepare 再逐插件 start；幂等', async () => {
   const host = makeHost({ deferServices: true })
   const log: string[] = []
   await host.register(servicePlugin('test:a', log))
@@ -239,7 +239,7 @@ test('deferServices：register 不启动服务；start() 先全部 prepare 再�
   await host.dispose()
 })
 
-test('deferServices：start 前热启用插件不 start，屏障放行后即时 prepare+start', { timeout: 60_000 }, async () => {
+test('deferServices：start 前热启用插件不 start，屏障放行后即时 prepare+start', async () => {
   const host = makeHost({ deferServices: true })
   const log: string[] = []
   await host.register(servicePlugin('test:a', log))
@@ -257,7 +257,7 @@ test('deferServices：start 前热启用插件不 start，屏障放行后即时 
   await host.dispose()
 })
 
-test('deferServices：屏障后热启用走即时 prepare+start（顺序正确）', { timeout: 60_000 }, async () => {
+test('deferServices：屏障后热启用走即时 prepare+start（顺序正确）', async () => {
   const host = makeHost({ deferServices: true })
   const log: string[] = []
   await host.register(servicePlugin('test:a', log))
@@ -269,7 +269,7 @@ test('deferServices：屏障后热启用走即时 prepare+start（顺序正确�
   await host.dispose()
 })
 
-test('deferServices：任一 prepare 失败则零 start 且可重试', { timeout: 60_000 }, async () => {
+test('deferServices：任一 prepare 失败则零 start 且可重试', async () => {
   const host = makeHost({ deferServices: true })
   const log: string[] = []
   await host.register(servicePlugin('test:a', log))
@@ -299,7 +299,7 @@ test('deferServices：任一 prepare 失败则零 start 且可重试', { timeout
   await host.dispose()
 })
 
-test('非 defer（宿主模式）：register/enable 即时 prepare+start（既有语义保留）', { timeout: 60_000 }, async () => {
+test('非 defer（宿主模式）：register/enable 即时 prepare+start（既有语义保留）', async () => {
   const host = makeHost()
   const log: string[] = []
   await host.register(servicePlugin('test:a', log))
@@ -314,7 +314,7 @@ test('非 defer（宿主模式）：register/enable 即时 prepare+start（既�
 // 2. 可等待 emitEvent（结算监听器错误上抛）
 // ---------------------------------------------------------------------------
 
-test('emitEvent 可等待：异步监听器完成前不返回；监听器错误上抛给发布方', { timeout: 60_000 }, async () => {
+test('emitEvent 可等待：异步监听器完成前不返回；监听器错误上抛给发布方', async () => {
   const host = makeHost()
   let release: () => void = () => {}
   const gate = new Promise<void>((resolve) => {
@@ -362,7 +362,7 @@ test('emitEvent 可等待：异步监听器完成前不返回；监听器错误�
 // 3. pluginToolResult 信封边界
 // ---------------------------------------------------------------------------
 
-test('pluginToolResult：无信封字段的业务对象走文本通道；output 字段类型非法才拒绝', { timeout: 60_000 }, () => {
+test('pluginToolResult：无信封字段的业务对象走文本通道；output 字段类型非法才拒绝', () => {
   const identity = (text: string) => text
   // 纯业务对象（不含 output/structuredOutput/isError 任一字段）：走文本通道，
   // 原样 JSON，绝不误判信封（业务字段名撞信封名才构成歧义，见下）。
@@ -381,7 +381,7 @@ test('pluginToolResult：无信封字段的业务对象走文本通道；output 
   )
 })
 
-test('pluginToolResult：合法信封（output+structuredOutput+presentationMeta+isError）分离结构化输出与有界 UI details', { timeout: 60_000 }, () => {
+test('pluginToolResult：合法信封（output+structuredOutput+presentationMeta+isError）分离结构化输出与有界 UI details', () => {
   const identity = (text: string) => text
   const envelope = {
     output: [{ type: 'text', text: 'summary' }],
@@ -414,7 +414,7 @@ test('pluginToolResult：合法信封（output+structuredOutput+presentationMeta
   assert.equal(structuredOnly.details, undefined)
 })
 
-test('pluginToolResult：未声明 schema 却返回 structuredOutput / presentationMeta 或误传 details 显式拒绝（不静默丢数据）', { timeout: 60_000 }, () => {
+test('pluginToolResult：未声明 schema 却返回 structuredOutput / presentationMeta 或误传 details 显式拒绝（不静默丢数据）', () => {
   const identity = (text: string) => text
   assert.throws(
     () =>
@@ -456,7 +456,7 @@ test('pluginToolResult：未声明 schema 却返回 structuredOutput / presentat
   )
 })
 
-test('pluginToolResult：isError 非 boolean 显式拒绝（不静默忽略）', { timeout: 60_000 }, () => {
+test('pluginToolResult：isError 非 boolean 显式拒绝（不静默忽略）', () => {
   const identity = (text: string) => text
   assert.throws(
     () => pluginToolResult({ output: 'text', isError: 'yes' }, identity, { toolName: 't' }),
@@ -468,7 +468,7 @@ test('pluginToolResult：isError 非 boolean 显式拒绝（不静默忽略）',
   )
 })
 
-test('pluginToolResult：structuredOutput 与 presentationMeta 均执行值级脱敏', { timeout: 60_000 }, () => {
+test('pluginToolResult：structuredOutput 与 presentationMeta 均执行值级脱敏', () => {
   const redact = (text: string) => text.replaceAll('SECRET', '***')
   const result = pluginToolResult(
     {
@@ -488,7 +488,7 @@ test('pluginToolResult：structuredOutput 与 presentationMeta 均执行值级�
 // 4. UI 注册边界：replaceRow / badge / docs 末尾校验
 // ---------------------------------------------------------------------------
 
-test('addUi 校验：tool.view replaceRow 非布尔拒绝；toolNames 非法拒绝', { timeout: 60_000 }, async () => {
+test('addUi 校验：tool.view replaceRow 非布尔拒绝；toolNames 非法拒绝', async () => {
   const host = makeHost()
   await assert.rejects(
     () =>
@@ -522,7 +522,7 @@ test('addUi 校验：tool.view replaceRow 非布尔拒绝；toolNames 非法拒�
   await host.dispose()
 })
 
-test('addUi 校验：workbench badge 形状非法拒绝（未知字段/doc 非 string/字段名非 string）', { timeout: 60_000 }, async () => {
+test('addUi 校验：workbench badge 形状非法拒绝（未知字段/doc 非 string/字段名非 string）', async () => {
   const host = makeHost()
   const badBadges: unknown[] = [
     { doc: 'runs', count: 3 },
@@ -552,7 +552,7 @@ test('addUi 校验：workbench badge 形状非法拒绝（未知字段/doc 非 s
   await host.dispose()
 })
 
-test('workflow run 动作：input.conversationId 与调用上下文冲突显式拒绝', { timeout: 60_000 }, async () => {
+test('workflow run 动作：input.conversationId 与调用上下文冲突显式拒绝', async () => {
   const host = makeHost()
   await host.register({
     id: WORKFLOW_PLUGIN_ID,
@@ -601,7 +601,7 @@ function seedManagedWorktree(kvStore: MemoryKvStore): void {
   })
 }
 
-test('cleanup_worktree 工具：execEnv 失败真实抛错，绝不吞错或伪造空 metadata', { timeout: 60_000 }, async () => {
+test('cleanup_worktree 工具：execEnv 失败真实抛错，绝不吞错或伪造空 metadata', async () => {
   // 新契约：cleanup_worktree 通过 ctx.action + exposeAsTool 单点声明；
   // execEnv 失败 → 显式抛出真实 HelmxError（不伪造空 worktreeId/path/branch/nodeId）。
   const host = makeHost()
@@ -623,7 +623,7 @@ test('cleanup_worktree 工具：execEnv 失败真实抛错，绝不吞错或伪�
   await host.dispose()
 })
 
-test('cleanup_worktree 工具：无登记选择器未命中显式抛 404 not_found，不伪造 metadata', { timeout: 60_000 }, async () => {
+test('cleanup_worktree 工具：无登记选择器未命中显式抛 404 not_found，不伪造 metadata', async () => {
   const host = makeHost()
   const { createWorktreePlugin } = await import('../src/worktree.js')
   await host.register(createWorktreePlugin())
@@ -638,7 +638,7 @@ test('cleanup_worktree 工具：无登记选择器未命中显式抛 404 not_fou
 // 7. emitEvent 适配器收口：runs 投影/广播失败不得逃逸为 unhandledRejection
 // ---------------------------------------------------------------------------
 
-test('emitEvent 适配器：广播失败时引擎语义完整、显式诊断、无 unhandledRejection', { timeout: 60_000 }, async () => {
+test('emitEvent 适配器：广播失败时引擎语义完整、显式诊断、无 unhandledRejection', async () => {
   // 预置跨重启遗留 running RunHeader（缺失账本，init 会标 failed 并发 workflow.updated）；
   // 广播观察面故障不能破坏已持久的恢复终态。
   kv.put(
@@ -711,7 +711,7 @@ test('emitEvent 适配器：广播失败时引擎语义完整、显式诊断、�
 // 8. 工作流库动作（get / save / delete）：真实插件注册 + 动作总线全链路
 // ---------------------------------------------------------------------------
 
-test('工作流库动作注册：get/save/delete 三动作登记且 CLI 映射到 workflows 子命令', { timeout: 60_000 }, async () => {
+test('工作流库动作注册：get/save/delete 三动作登记且 CLI 映射到 workflows 子命令', async () => {
   const host = makeHost()
   const { createWorkflowPlugin } = await import('../src/workflow.js')
   await host.register(createWorkflowPlugin())
@@ -739,7 +739,7 @@ test('工作流库动作注册：get/save/delete 三动作登记且 CLI 映射�
   await host.dispose()
 })
 
-test('builtin:worktree 不注册前端工作树 UI 插槽，builtin:changes 注册通用差异 UI 与工作树只读检视插槽', { timeout: 60_000 }, async () => {
+test('builtin:worktree 不注册前端工作树 UI 插槽，builtin:changes 注册通用差异 UI 与工作树只读检视插槽', async () => {
   const host = makeHost()
   const { createWorktreePlugin } = await import('../src/worktree.js')
   const { createChangesPlugin } = await import('../src/changes.js')
@@ -781,7 +781,7 @@ test('builtin:worktree 不注册前端工作树 UI 插槽，builtin:changes 注�
   }
 })
 
-test('工作流库动作全链路：save 真实写入 → list 携带文件事实 → get 只读源码 → delete 后 404', { timeout: 60_000 }, async () => {
+test('工作流库动作全链路：save 真实写入 → list 携带文件事实 → get 只读源码 → delete 后 404', async () => {
   const host = makeHost()
   const { createWorkflowPlugin } = await import('../src/workflow.js')
   await host.register(createWorkflowPlugin())
@@ -847,7 +847,7 @@ test('工作流库动作全链路：save 真实写入 → list 携带文件事�
   }
 })
 
-test('Workflow DSL resolveActionId 拦截 visibility=ui/internal（全限定与短 id 均 403 action_visibility_forbidden）', { timeout: 60_000 }, () => {
+test('Workflow DSL resolveActionId 拦截 visibility=ui/internal（全限定与短 id 均 403 action_visibility_forbidden）', () => {
   const host = {
     listActions: () => [
       {
@@ -911,7 +911,7 @@ test('Workflow DSL resolveActionId 拦截 visibility=ui/internal（全限定与�
   })
 })
 
-test('Workflow DSL resolveActionId excludes core:* from short-name resolution while preserving qualified core:* lookup', { timeout: 60_000 }, () => {
+test('Workflow DSL resolveActionId excludes core:* from short-name resolution while preserving qualified core:* lookup', () => {
   const host = {
     listActions: () => [
       {
@@ -1002,7 +1002,7 @@ test('Workflow DSL resolveActionId excludes core:* from short-name resolution wh
   )
 })
 
-test('builtin:workflow 提供派工与规划阶段编排工具能力清单（与注册工具同源），且分叉上下文边界复用 FORKED_CHILD_CONTEXT_GUIDANCE', { timeout: 60_000 }, async () => {
+test('builtin:workflow 提供派工与规划阶段编排工具能力清单（与注册工具同源），且分叉上下文边界复用 FORKED_CHILD_CONTEXT_GUIDANCE', async () => {
   const host = makeHost()
   const { createWorkflowPlugin } = await import('../src/workflow.js')
   await host.register(createWorkflowPlugin())
@@ -1035,7 +1035,7 @@ test('builtin:workflow 提供派工与规划阶段编排工具能力清单（与
   }
 })
 
-test('before_turn 叶子会话剥离集合只取 helmx.dispatch-tools 能力清单 ∪ steer（含第三方派工工具，零硬编码；非叶子不动）', { timeout: 60_000 }, async () => {
+test('before_turn 叶子会话剥离集合只取 helmx.dispatch-tools 能力清单 ∪ steer（含第三方派工工具，零硬编码；非叶子不动）', async () => {
   const host = makeHost()
   await host.register({
     id: 'test:leaf-depth',

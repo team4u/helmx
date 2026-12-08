@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationInput, TurnOutcome } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
@@ -88,18 +88,18 @@ async function waitForConversationStatus(
   await waitFor(() => kernel.conversations.getConversation(id).status === expected, 15_000)
 }
 
-describe('Conversation continue (in-place turn retry)', { timeout: 60_000 }, () => {
+describe('Conversation continue (in-place turn retry)', () => {
   let root = ''
 
-  before(async () => {
+  beforeAll(async () => {
     root = await makeTempDir('helmx-conv-continue-')
-  }, { timeout: 60_000 })
+  })
 
-  after(async () => {
+  afterAll(async () => {
     await cleanupDir(root)
-  }, { timeout: 60_000 })
+  })
 
-  it('continues from mid-turn tool result tail without rewinding or adding synthetic user messages', { timeout: 60_000 }, async () => {
+  it('continues from mid-turn tool result tail without rewinding or adding synthetic user messages', async () => {
     const dir = join(root, 'mid-turn-tool')
     const { kernel, faux } = await openRuntime(dir)
     try {
@@ -167,7 +167,7 @@ describe('Conversation continue (in-place turn retry)', { timeout: 60_000 }, () 
     }
   })
 
-  it('preserves original ConversationInput and origin across single/double failures and runtime restarts', { timeout: 60_000 }, async () => {
+  it('preserves original ConversationInput and origin across single/double failures and runtime restarts', async () => {
     const dirSingle = join(root, 'inputs-single-double')
     const { kernel, faux, hooks } = await openRuntime(dirSingle)
     try {
@@ -286,7 +286,7 @@ describe('Conversation continue (in-place turn retry)', { timeout: 60_000 }, () 
     }
   })
 
-  it('continues cleanly after pi.compaction even when context.head is the newest entry', { timeout: 60_000 }, async () => {
+  it('continues cleanly after pi.compaction even when context.head is the newest entry', async () => {
     const dir = join(root, 'post-compaction')
     const { kernel, faux } = await openRuntime(dir)
     try {
@@ -327,7 +327,7 @@ describe('Conversation continue (in-place turn retry)', { timeout: 60_000 }, () 
     }
   })
 
-  it('enforces rejection boundaries with zero state corruption (nothing_to_continue, busy, compacting, ask_pending, model_disabled)', { timeout: 60_000 }, async () => {
+  it('enforces rejection boundaries with zero state corruption (nothing_to_continue, busy, compacting, ask_pending, model_disabled)', async () => {
     const dir = join(root, 'rejections')
     const { kernel, faux } = await openRuntime(dir)
     let releaseBusyTurn = () => {}
@@ -459,7 +459,7 @@ describe('Conversation continue (in-place turn retry)', { timeout: 60_000 }, () 
     }
   })
 
-  it('exposes HTTP POST /api/conversations/:id/continue with strict wait query validation', { timeout: 60_000 }, async () => {
+  it('exposes HTTP POST /api/conversations/:id/continue with strict wait query validation', async () => {
     const dir = join(root, 'http-contract')
     const { kernel, faux } = await openRuntime(dir)
     try {

@@ -7,11 +7,26 @@ import { Compile } from 'typebox/compile'
 import { Check, Errors } from 'typebox/value'
 import { HelmxError } from './error.js'
 import type { JsonSchema } from './plugin-dto.js'
+import type { Schema } from './schema-builder.js'
 import { isPlainObject } from './utils.js'
 
-interface ValidationIssue {
+export interface ValidationIssue {
   instancePath?: string
   message?: string
+  keyword?: string
+  params?: Record<string, unknown>
+}
+
+export interface CompiledSchemaValidator<T = unknown> {
+  check(value: unknown): value is T
+  errors(value: unknown): ValidationIssue[]
+  parse(
+    value: unknown,
+    message: string,
+    code?: string,
+    status?: number,
+    extraDetails?: Record<string, unknown>,
+  ): T
 }
 
 interface CompiledValidator {
@@ -239,6 +254,80 @@ export function assertSchemaCompilable(schema: JsonSchema | TSchema): void {
   validatedSchemas.add(schema)
 }
 
+const publicValidatorCache = new WeakMap<CompiledValidator, CompiledSchemaValidator<unknown>>()
+
+export function formatValidationIssues(
+  errors: readonly ValidationIssue[] | null | undefined,
+  maxIssues = 5,
+): string {
+  if (errors === null || errors === undefined || errors.length === 0) return 'Unknown validation error'
+  return errors
+    .slice(0, maxIssues)
+    .map((e) => `${e.instancePath || '(root)'} ${e.message ?? ''}`.trim())
+    .join('; ')
+}
+
+export function findIssueByPathPrefix(
+  errors: readonly ValidationIssue[],
+  prefixes: readonly string[],
+): ValidationIssue | undefined {
+  for (const prefix of prefixes) {
+    const match = errors.find(
+      (e) => e.instancePath === prefix || (e.instancePath?.startsWith(`${prefix}/`) ?? false),
+    )
+    if (match) return match
+  }
+  return errors[0]
+}
+
+export function compileValidator<T = unknown>(
+  schema: Schema<T> | JsonSchema | TSchema,
+): CompiledSchemaValidator<T> {
+  const compiled = compile(schema as JsonSchema | TSchema)
+  const cached = publicValidatorCache.get(compiled)
+  if (cached) return cached as CompiledSchemaValidator<T>
+  const wrapped: CompiledSchemaValidator<T> = {
+    check: (value): value is T => compiled.check(value),
+    errors: (value) => compiled.errors(value),
+    parse(value, message, code = 'validation_error', status = 400, extraDetails) {
+      let ok: boolean
+      try {
+        ok = compiled.check(value)
+      } catch (error) {
+        throw invalidSchemaError(schema, error instanceof Error ? error.message : String(error))
+      }
+      if (!ok) {
+        const issues = compiled.errors(value)
+        throw new HelmxError(code, `${message}: ${formatValidationIssues(issues)}`, status, {
+          ...(extraDetails ?? {}),
+          errors: issues,
+        })
+      }
+      return value as T
+    },
+  }
+  publicValidatorCache.set(compiled, wrapped)
+  return wrapped
+}
+
+export function checkSchema<T = unknown>(
+  schema: Schema<T> | JsonSchema | TSchema,
+  value: unknown,
+): value is T {
+  return compileValidator<T>(schema).check(value)
+}
+
+export function parseOrThrow<T = unknown>(
+  schema: Schema<T> | JsonSchema | TSchema,
+  value: unknown,
+  message: string,
+  code = 'validation_error',
+  status = 400,
+  extraDetails?: Record<string, unknown>,
+): T {
+  return compileValidator<T>(schema).parse(value, message, code, status, extraDetails)
+}
+
 export function validateOrThrow(
   schema: JsonSchema | TSchema,
   value: unknown,
@@ -247,23 +336,5 @@ export function validateOrThrow(
   status = 400,
   extraDetails?: Record<string, unknown>,
 ): void {
-  const validator = compile(schema)
-  let ok: boolean
-  try {
-    ok = validator.check(value)
-  } catch (error) {
-    throw invalidSchemaError(schema, error instanceof Error ? error.message : String(error))
-  }
-  if (!ok) {
-    const errors = validator.errors(value)
-    throw new HelmxError(code, `${message}: ${formatErrors(errors)}`, status, { ...(extraDetails ?? {}), errors })
-  }
-}
-
-function formatErrors(errors: readonly ValidationIssue[] | null | undefined): string {
-  if (errors === null || errors === undefined || errors.length === 0) return 'Unknown validation error'
-  return errors
-    .slice(0, 5)
-    .map((e) => `${e.instancePath || '(root)'} ${e.message ?? ''}`.trim())
-    .join('; ')
+  compileValidator(schema).parse(value, message, code, status, extraDetails)
 }

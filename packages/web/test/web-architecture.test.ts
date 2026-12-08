@@ -4,13 +4,13 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { fileURLToPath } from 'node:url'
 
 const WEB_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const WEB_PUBLIC = join(WEB_ROOT, 'public')
 
-test('index.html 与 favicon.svg：移动端 viewport 安全区与明暗自适应图标契约', { timeout: 60_000 }, () => {
+test('index.html 与 favicon.svg：移动端 viewport 安全区与明暗自适应图标契约', () => {
   const indexHtml = readFileSync(join(WEB_ROOT, 'index.html'), 'utf8')
   const faviconSvg = readFileSync(join(WEB_ROOT, 'public/favicon.svg'), 'utf8')
   assert.match(indexHtml, /<meta\s+name=["']viewport["']\s+content=["'][^"']*viewport-fit=cover[^"']*["']\s*\/?>/i)
@@ -36,7 +36,7 @@ function readPngDimensions(filePath: string): { width: number; height: number } 
   }
 }
 
-test('PWA 清单与 HTML 元数据：manifest、apple-touch-icon 及移动宿主声明契约', { timeout: 60_000 }, () => {
+test('PWA 清单与 HTML 元数据：manifest、apple-touch-icon 及移动宿主声明契约', () => {
   const indexHtml = readFileSync(join(WEB_ROOT, 'index.html'), 'utf8')
   assert.match(indexHtml, /<link\s+rel=["']manifest["']\s+href=["']\/manifest\.webmanifest["']\s*\/?>/i)
   assert.match(indexHtml, /<link\s+rel=["']apple-touch-icon["'][^>]*href=["']\/apple-touch-icon\.png["'][^>]*\/?>/i)
@@ -97,7 +97,7 @@ test('PWA 清单与 HTML 元数据：manifest、apple-touch-icon 及移动宿主
   assert.deepEqual(readPngDimensions(join(WEB_PUBLIC, 'notification-badge-96.png')), { width: 96, height: 96 })
 })
 
-test('public/sw.js 零缓存不变量：包含 notificationclick，绝无 fetch 监听与 caches/CacheStorage', { timeout: 60_000 }, () => {
+test('public/sw.js 零缓存不变量：包含 notificationclick，绝无 fetch 监听与 caches/CacheStorage', () => {
   const swPath = join(WEB_PUBLIC, 'sw.js')
   assert.ok(existsSync(swPath), '缺少 packages/web/public/sw.js')
   const swSource = readFileSync(swPath, 'utf8')

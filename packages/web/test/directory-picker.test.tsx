@@ -4,7 +4,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { NodeDirectoryListing, NodeInfo, Profile } from '@helmx/protocol/browser'
@@ -37,7 +37,7 @@ const { ComposerEnvFields } = await import('../src/conversation/ComposerEnvField
 const e = React.createElement
 
 describe('directory-picker-model (pure)', () => {
-  test('splitPathBreadcrumbs handles POSIX, Windows drive, and UNC paths', { timeout: 60_000 }, () => {
+  test('splitPathBreadcrumbs handles POSIX, Windows drive, and UNC paths', () => {
     assert.deepEqual(splitPathBreadcrumbs('/', 'posix'), [{ label: '/', path: '/' }])
     assert.deepEqual(splitPathBreadcrumbs('/root/code/helm/', 'posix'), [
       { label: '/', path: '/' },
@@ -59,7 +59,7 @@ describe('directory-picker-model (pure)', () => {
     ])
   })
 
-  test('ancestorPathsOf collects up to maxDepth parent directories', { timeout: 60_000 }, () => {
+  test('ancestorPathsOf collects up to maxDepth parent directories', () => {
     assert.deepEqual(ancestorPathsOf('/a/b/c/d/e', 'posix', 4), [
       '/a/b/c/d',
       '/a/b/c',
@@ -76,7 +76,7 @@ describe('directory-picker-model (pure)', () => {
     assert.deepEqual(ancestorPathsOf('relative/path'), [])
   })
 
-  test('filterDirectoryEntries respects showHidden and auto-reveals dot queries', { timeout: 60_000 }, () => {
+  test('filterDirectoryEntries respects showHidden and auto-reveals dot queries', () => {
     const entries = [
       { name: 'alpha', path: '/w/alpha' },
       { name: 'beta', path: '/w/beta' },
@@ -94,7 +94,7 @@ describe('directory-picker-model (pure)', () => {
     assert.deepEqual(showAllFiltered.visible.map((x) => x.name), ['alpha'])
   })
 
-  test('resolveBrowseNodeTarget and isMissingDirectoryError', { timeout: 60_000 }, () => {
+  test('resolveBrowseNodeTarget and isMissingDirectoryError', () => {
     const nodes: NodeInfo[] = [
       { id: 'local', kind: 'local', online: true },
       { id: 'gpu-1', kind: 'byom', online: true },
@@ -123,7 +123,7 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
     }
     globalThis.fetch = originalFetch
     resetHappyDom()
-  }, { timeout: 60_000 })
+  })
 
   function installFetchMock(
     handler: (url: URL, init?: RequestInit) => Promise<Response> | Response,
@@ -141,7 +141,7 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
     })
   }
 
-  test('ProfileDetailDrawer opens DirectoryPickerModal, navigates, filters, toggles hidden, selects dir, and keeps drawer open on Escape', { timeout: 60_000 }, async () => {
+  test('ProfileDetailDrawer opens DirectoryPickerModal, navigates, filters, toggles hidden, selects dir, and keeps drawer open on Escape', async () => {
     const listings: Record<string, NodeDirectoryListing> = {
       '/root': {
         nodeId: 'local',
@@ -301,7 +301,7 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
     assert.equal(drawerClosed, false)
   })
 
-  test('DirectoryPickerModal probes parent on missing initialPath and renders fallback notice', { timeout: 60_000 }, async () => {
+  test('DirectoryPickerModal probes parent on missing initialPath and renders fallback notice', async () => {
     installFetchMock((url) => {
       if (url.pathname === '/api/nodes/local/dirs') {
         const reqPath = url.searchParams.get('path')
@@ -349,7 +349,7 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
     )
   })
 
-  test('offline remote node disables browse buttons while keeping cwd input editable', { timeout: 60_000 }, async () => {
+  test('offline remote node disables browse buttons while keeping cwd input editable', async () => {
     const offlineProfile: Profile = {
       id: 'remote-coder',
       name: 'Remote Coder',
@@ -395,7 +395,7 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
     assert.equal(cwdInput.value, '/srv/manual-path')
   })
 
-  test('ComposerEnvFields keeps input.composer-env-cwd-input intact and supports browsing', { timeout: 60_000 }, async () => {
+  test('ComposerEnvFields keeps input.composer-env-cwd-input intact and supports browsing', async () => {
     installFetchMock((url) => {
       if (url.pathname === '/api/nodes/gpu-1/dirs') {
         return jsonResponse({
@@ -464,7 +464,7 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
     assert.equal(inputEl.value, '/home/dev/project')
   })
 
-  test('DirectoryPickerModal renders 30+ entries, navigates via End+Enter and Up button while resetting scrollTop, and skips filter auto-focus on mobile', { timeout: 60_000 }, async () => {
+  test('DirectoryPickerModal renders 30+ entries, navigates via End+Enter and Up button while resetting scrollTop, and skips filter auto-focus on mobile', async () => {
     const entries = Array.from({ length: 30 }, (_, idx) => {
       const name = `dir-${String(idx + 1).padStart(2, '0')}`
       return { name, path: `/root/${name}` }

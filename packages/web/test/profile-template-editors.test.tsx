@@ -13,7 +13,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -29,7 +29,6 @@ import { ensureHappyDom, resetHappyDom, typeIntoControl, waitForCondition } from
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
 
-const TIMEOUT = { timeout: 60_000 } as const
 const e = React.createElement
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -81,10 +80,10 @@ afterEach(() => {
     entry.host.remove()
   }
   resetHappyDom()
-}, TIMEOUT)
+})
 
 describe('Profile & Template MarkdownEditor integrations', () => {
-  test('ProfileSystemPromptCard wires Field/aria/counter, keeps XML/brackets promptSafe, and switches WYSIWYG <-> Source', TIMEOUT, async () => {
+  test('ProfileSystemPromptCard wires Field/aria/counter, keeps XML/brackets promptSafe, and switches WYSIWYG <-> Source', async () => {
     let latestSystem = '<role>\nYou are a reviewer.\n</role>\n\nCheck [PRIORITY] rules.'
     const changes: string[] = []
 
@@ -134,7 +133,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
     assert.match(host.querySelector('.profile-editor-meta')?.textContent ?? '', /23 characters · 3 lines/)
   })
 
-  test('ProfileDetailDrawer hydrates SYSTEM.md cleanly without false dirty, and submits edited system via PUT', TIMEOUT, async () => {
+  test('ProfileDetailDrawer hydrates SYSTEM.md cleanly without false dirty, and submits edited system via PUT', async () => {
     const origFetch = globalThis.fetch
     const savedBodies: Array<Record<string, unknown>> = []
     const listProfile: Profile = {
@@ -213,7 +212,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
     }
   })
 
-  test('ProfileStartersCard highlights {{...}} slots, supports {{ quick-pick + toolbar builder, live-updates slotsBadge, and honors disabled', TIMEOUT, async () => {
+  test('ProfileStartersCard highlights {{...}} slots, supports {{ quick-pick + toolbar builder, live-updates slotsBadge, and honors disabled', async () => {
     const initialStarters = [
       { key: 's-invalid', label: '', prompt: '请生成今日工作日报' },
       { key: 's-valid', label: 'Review', prompt: 'Inspect {{dir@directory}}' },
@@ -306,7 +305,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
     assert.equal(insertVarBtn.disabled, true)
   })
 
-  test('TemplateDetailDrawer highlights slots, preserves XML tags, inserts via {{ quick-pick, and saves once on Cmd/Ctrl+Enter', TIMEOUT, async () => {
+  test('TemplateDetailDrawer highlights slots, preserves XML tags, inserts via {{ quick-pick, and saves once on Cmd/Ctrl+Enter', async () => {
     const savedCalls: Array<{ id: string; body: Record<string, unknown> }> = []
     let resolveSave!: (saved: PromptTemplate) => void
     const origSave = assetsApi.saveTemplate

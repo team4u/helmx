@@ -18,7 +18,7 @@
  *   stop 返回后零 doc 写/零 timer、liveTasks 拦截停用。
  * runner: tsx --test；每项显式 timeout: 60_000 防死锁；可控时钟驱动真实 timer 流。
  */
-import test from 'node:test'
+import { test, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -67,7 +67,7 @@ import { createMemoryPlugin } from '../src/memory.js'
 // 纯函数
 // ---------------------------------------------------------------------------
 
-test('dream 纯函数：parseDreamModelOutput 严格校验（单一裸 JSON 对象，围栏拒绝）', { timeout: 60_000 }, () => {
+test('dream 纯函数：parseDreamModelOutput 严格校验（单一裸 JSON 对象，围栏拒绝）', () => {
   // 合法：裸 JSON
   assert.equal(parseDreamModelOutput('{"memory":"# Memory\\n偏好中文"}', 8000).memory, '# Memory\n偏好中文')
   // 围栏 / 包裹回复一律拒绝（not_json）：严格单一裸 JSON 对象契约
@@ -115,7 +115,7 @@ test('dream 纯函数：parseDreamModelOutput 严格校验（单一裸 JSON 对�
   assert.equal(dreamBudgetChars(MAX_MEMORY_CHARS + 2_000), MAX_MEMORY_CHARS)
 })
 
-test('dream 纯函数：selectCandidatesForDream 新近优先选整条、按时间送出、预算内有界', { timeout: 60_000 }, () => {
+test('dream 纯函数：selectCandidatesForDream 新近优先选整条、按时间送出、预算内有界', () => {
   const make = (id: string, collectedAt: number, human: string): DreamCandidate => ({
     id,
     conversationId: 1,
@@ -149,7 +149,7 @@ test('dream 纯函数：selectCandidatesForDream 新近优先选整条、按时�
   assert.deepEqual(selectCandidatesForDream([], 20_000), [])
 })
 
-test('dream 纯函数：stripExcerptNoise 剥离围栏代码块与命令/日志行', { timeout: 60_000 }, () => {
+test('dream 纯函数：stripExcerptNoise 剥离围栏代码块与命令/日志行', () => {
   // 围栏代码块剥离（闭合与悬空）
   const fenced = '请记住偏好深色主题\n```ts\nconst a = 1\n```\n以上代码不用记'
   assert.equal(stripExcerptNoise(fenced), '请记住偏好深色主题\n\n以上代码不用记')
@@ -170,7 +170,7 @@ test('dream 纯函数：stripExcerptNoise 剥离围栏代码块与命令/日志�
   assert.equal(stripFencedCodeBlocks('a\n```x\ny\n```\nb'), 'a\n\nb')
 })
 
-test('dream 纯函数：低价值输入过滤（保守机械过滤，价值判断交给模型）', { timeout: 60_000 }, () => {
+test('dream 纯函数：低价值输入过滤（保守机械过滤，价值判断交给模型）', () => {
   assert.equal(looksLikeLowValueHumanInput('ok'), true, '极短输入过滤')
   assert.equal(looksLikeLowValueHumanInput('/clear'), true, '斜杠命令过滤')
   assert.equal(looksLikeLowValueHumanInput('git status'), true, '纯 shell 命令（无散文）过滤')
@@ -185,7 +185,7 @@ test('dream 纯函数：低价值输入过滤（保守机械过滤，价值判�
   assert.equal(looksLikeLowValueHumanInput('Please always use conventional commits.'), false, '英文偏好保留')
 })
 
-test('dream 纯函数：nextDailyRunAt 每日时区计算', { timeout: 60_000 }, () => {
+test('dream 纯函数：nextDailyRunAt 每日时区计算', () => {
   const t0 = Date.parse('2026-01-15T00:00:00Z')
   // UTC：当日 03:00
   assert.equal(nextDailyRunAt(3, 'UTC', t0), Date.parse('2026-01-15T03:00:00Z'))
@@ -200,7 +200,7 @@ test('dream 纯函数：nextDailyRunAt 每日时区计算', { timeout: 60_000 },
   )
 })
 
-test('durable-scheduler 纯函数：MAX_TIMEOUT_MS 长延迟分段与 advanceCronAfterFire 单次补跑跃迁', { timeout: 60_000 }, async () => {
+test('durable-scheduler 纯函数：MAX_TIMEOUT_MS 长延迟分段与 advanceCronAfterFire 单次补跑跃迁', async () => {
   const { MAX_TIMEOUT_MS, advanceCronAfterFire, armChunkedTimer } = await import('../src/durable-scheduler.js')
   const t0 = Date.parse('2026-01-15T00:00:00Z')
   const clock = new FakeClock(t0)
@@ -247,7 +247,7 @@ test('durable-scheduler 纯函数：MAX_TIMEOUT_MS 长延迟分段与 advanceCro
 // MemoryStore CAS
 // ---------------------------------------------------------------------------
 
-test('MemoryStore 梦境 CAS：成功、冲突、文件消失、4k 锁内拒绝', { timeout: 60_000 }, async (t) => {
+test('MemoryStore 梦境 CAS：成功、冲突、文件消失、4k 锁内拒绝', async (t) => {
   const dir = scratchDir(t, 'memory-cas')
   const fileHost = createProfileFileHost(dir)
   const store = new MemoryStore(fileHost)
@@ -374,7 +374,7 @@ function makeSettled(
   }
 }
 
-async function makeHarness(t: test.TestContext, options: { startMs?: number } = {}): Promise<DreamHarness> {
+async function makeHarness(t: TestContext, options: { startMs?: number } = {}): Promise<DreamHarness> {
   const dataDir = scratchDir(t, 'memory-dream')
   const docs = new MemoryDocStore()
   const clock = new FakeClock(options.startMs ?? Date.parse('2026-01-15T00:00:00Z'))
@@ -458,9 +458,9 @@ async function makeHarness(t: test.TestContext, options: { startMs?: number } = 
   return h
 }
 
-function scratchDir(t: test.TestContext, prefix: string): string {
+function scratchDir(t: TestContext, prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), `helmx-${prefix}-`))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
 
@@ -483,7 +483,7 @@ async function seedCandidate(h: DreamHarness, profileId: string, text = '以后�
 // 引擎：候选采集
 // ---------------------------------------------------------------------------
 
-test('dream 采集：turn_settled 过滤与脱敏/有界', { timeout: 60_000 }, async (t) => {
+test('dream 采集：turn_settled 过滤与脱敏/有界', async (t) => {
   const h = await makeHarness(t)
   const conversation = makeConversationSummary({ id: 1, profileId: 'assistant', title: '聊天 sk-secret-123' })
   h.backend.conversations.set(1, conversation)
@@ -548,7 +548,7 @@ test('dream 采集：turn_settled 过滤与脱敏/有界', { timeout: 60_000 }, 
 // 引擎：dream 执行
 // ---------------------------------------------------------------------------
 
-test('dream 执行：0 候选零模型调用；无模型会话合法跳过', { timeout: 60_000 }, async (t) => {
+test('dream 执行：0 候选零模型调用；无模型会话合法跳过', async (t) => {
   const h = await makeHarness(t)
   await h.store.ensureMemory('assistant')
   // 0 候选：合法跳过
@@ -567,7 +567,7 @@ test('dream 执行：0 候选零模型调用；无模型会话合法跳过', { t
   await h.host.dispose().catch(() => {})
 })
 
-test('dream 执行：模型成功经 CAS 应用并消费候选', { timeout: 60_000 }, async (t) => {
+test('dream 执行：模型成功经 CAS 应用并消费候选', async (t) => {
   const h = await makeHarness(t)
   await h.store.updateMemory('assistant', '# Memory\n旧偏好。', 'replace')
   await seedCandidate(h, 'assistant', '以后都用中文回复', 5)
@@ -605,7 +605,7 @@ test('dream 执行：模型成功经 CAS 应用并消费候选', { timeout: 60_0
   await h.host.dispose().catch(() => {})
 })
 
-test('dream 执行：坏 JSON / 超预算零写回且保留候选', { timeout: 60_000 }, async (t) => {
+test('dream 执行：坏 JSON / 超预算零写回且保留候选', async (t) => {
   const h = await makeHarness(t)
   await h.store.updateMemory('assistant', '# Memory\n旧偏好。', 'replace')
   await seedCandidate(h, 'assistant', '偏好深色主题', 5)
@@ -628,7 +628,7 @@ test('dream 执行：坏 JSON / 超预算零写回且保留候选', { timeout: 6
   await h.host.dispose().catch(() => {})
 })
 
-test('dream 执行：模型调用期间记忆被改 -> CAS 冲突放弃写回', { timeout: 60_000 }, async (t) => {
+test('dream 执行：模型调用期间记忆被改 -> CAS 冲突放弃写回', async (t) => {
   const h = await makeHarness(t)
   await h.store.updateMemory('assistant', '# Memory\n旧偏好。', 'replace')
   await seedCandidate(h, 'assistant', '偏好深色主题', 5)
@@ -652,7 +652,7 @@ test('dream 执行：模型调用期间记忆被改 -> CAS 冲突放弃写回', 
   await h.host.dispose().catch(() => {})
 })
 
-test('dream 执行：关闭记忆的 Profile 403；动作目标解析纪律', { timeout: 60_000 }, async (t) => {
+test('dream 执行：关闭记忆的 Profile 403；动作目标解析纪律', async (t) => {
   const h = await makeHarness(t)
   await h.host.invokeAction('builtin:memory', 'configure', { profileId: 'coder', enabled: false })
   await assert.rejects(
@@ -674,7 +674,7 @@ test('dream 执行：关闭记忆的 Profile 403；动作目标解析纪律', { 
 // 调度：每日推进 / 恢复 / 暂停 / stop abort / liveTasks
 // ---------------------------------------------------------------------------
 
-test('dream 调度：首启排下一低峰点、claim 先行、每日推进（可控时钟）', { timeout: 60_000 }, async (t) => {
+test('dream 调度：首启排下一低峰点、claim 先行、每日推进（可控时钟）', async (t) => {
   const t0 = Date.parse('2026-01-15T00:00:00Z')
   const h = await makeHarness(t, { startMs: t0 })
   await h.store.updateMemory('assistant', '# Memory', 'replace')
@@ -702,7 +702,7 @@ test('dream 调度：首启排下一低峰点、claim 先行、每日推进（�
   await h.host.dispose().catch(() => {})
 })
 
-test('dream 调度：暂停后零调用；configure 校验', { timeout: 60_000 }, async (t) => {
+test('dream 调度：暂停后零调用；configure 校验', async (t) => {
   const t0 = Date.parse('2026-01-15T00:00:00Z')
   const h = await makeHarness(t, { startMs: t0 })
   await h.store.updateMemory('assistant', '# Memory', 'replace')
@@ -737,7 +737,7 @@ test('dream 调度：暂停后零调用；configure 校验', { timeout: 60_000 }
   await h.host.dispose().catch(() => {})
 })
 
-test('dream 生命周期：在途 dream 经 liveTasks 拦截停用；stop abort 并等待收敛', { timeout: 60_000 }, async (t) => {
+test('dream 生命周期：在途 dream 经 liveTasks 拦截停用；stop abort 并等待收敛', async (t) => {
   // 引擎级（不经 PluginHost 的 disable 门）：stop 必须 abort 在途模型调用并等待
   const dir = scratchDir(t, 'memory-dream-stop')
   const profiles = new ProfileService(dir)
@@ -843,7 +843,7 @@ test('dream 生命周期：在途 dream 经 liveTasks 拦截停用；stop abort 
 // 复核与收敛修复切片：开关复核 / stop 追踪 sweep / 调度恢复 / TTL 清理 / 腐败文件 / 脱敏
 // ---------------------------------------------------------------------------
 
-test('dream 复核：模型在途关闭记忆 -> 不写回、候选保留、memory_disabled', { timeout: 60_000 }, async (t) => {
+test('dream 复核：模型在途关闭记忆 -> 不写回、候选保留、memory_disabled', async (t) => {
   const h = await makeHarness(t)
   await h.store.updateMemory('assistant', '# Memory\n旧偏好。', 'replace')
   await seedCandidate(h, 'assistant', '偏好深色主题', 5)
@@ -869,7 +869,7 @@ test('dream 复核：模型在途关闭记忆 -> 不写回、候选保留、memo
   await h.host.dispose().catch(() => {})
 })
 
-test('dream 复核：等锁期间关闭记忆 -> 锁内 guard 拒绝写回', { timeout: 60_000 }, async (t) => {
+test('dream 复核：等锁期间关闭记忆 -> 锁内 guard 拒绝写回', async (t) => {
   const h = await makeHarness(t)
   await h.store.updateMemory('assistant', '# Memory\n旧偏好。', 'replace')
   await seedCandidate(h, 'assistant', '偏好深色主题', 5)
@@ -895,7 +895,7 @@ test('dream 复核：等锁期间关闭记忆 -> 锁内 guard 拒绝写回', { t
   await h.host.dispose().catch(() => {})
 })
 
-test('dream 复核：等候选串行临界区期间关闭记忆 -> 临界区内复核不落候选', { timeout: 60_000 }, async (t) => {
+test('dream 复核：等候选串行临界区期间关闭记忆 -> 临界区内复核不落候选', async (t) => {
   const h = await makeHarness(t)
   const first = makeConversationSummary({ id: 1, profileId: 'assistant' })
   const second = makeConversationSummary({ id: 2, profileId: 'assistant' })
@@ -928,7 +928,7 @@ test('dream 复核：等候选串行临界区期间关闭记忆 -> 临界区内�
   await h.host.dispose().catch(() => {})
 })
 
-test('dream 诊断：失败错误/通知全链过 redact，通知接线可见', { timeout: 60_000 }, async (t) => {
+test('dream 诊断：失败错误/通知全链过 redact，通知接线可见', async (t) => {
   const h = await makeHarness(t)
   await h.store.updateMemory('assistant', '# Memory', 'replace')
   await seedCandidate(h, 'assistant', '偏好深色主题', 5)
@@ -949,7 +949,7 @@ test('dream 诊断：失败错误/通知全链过 redact，通知接线可见', 
   await h.host.dispose().catch(() => {})
 })
 
-test('dream 诊断：坏输出 parse 错误不回显原始内容', { timeout: 60_000 }, async (t) => {
+test('dream 诊断：坏输出 parse 错误不回显原始内容', async (t) => {
   const h = await makeHarness(t)
   await h.store.updateMemory('assistant', '# Memory\n旧偏好。', 'replace')
   await seedCandidate(h, 'assistant', '偏好深色主题', 5)
@@ -967,7 +967,7 @@ test('dream 诊断：坏输出 parse 错误不回显原始内容', { timeout: 60
   await h.host.dispose().catch(() => {})
 })
 
-test('dream 腐败文件：读取不清空、显式报错；focused status 只读目标', { timeout: 60_000 }, async (t) => {
+test('dream 腐败文件：读取不清空、显式报错；focused status 只读目标', async (t) => {
   const h = await makeHarness(t)
   await h.store.updateMemory('assistant', '# Memory', 'replace')
   const corrupt = '{ not json !!!'
@@ -1053,7 +1053,7 @@ function seedEngineCandidates(
 }
 
 function makeEngineHarness(
-  t: test.TestContext,
+  t: TestContext,
   options: { startMs?: number; memoryEnabled?: boolean; modelTimeoutMs?: number; reuse?: { dir: string; docs: MemoryDocStore; clock: FakeClock } } = {},
 ): EngineHarness {
   const dir = options.reuse?.dir ?? scratchDir(t, 'memory-dream-engine')
@@ -1129,7 +1129,7 @@ function gatedModelCall(entered: Deferred<void>): (input: { signal?: AbortSignal
     })
 }
 
-test('dream 调度（引擎级）：过期补跑一次、claim 先行、重启不重跑', { timeout: 60_000 }, async (t) => {
+test('dream 调度（引擎级）：过期补跑一次、claim 先行、重启不重跑', async (t) => {
   const t0 = Date.parse('2026-01-15T00:00:00Z')
   const h = makeEngineHarness(t, { startMs: t0 })
   await h.store.updateMemory('assistant', '# Memory', 'replace')
@@ -1161,7 +1161,7 @@ test('dream 调度（引擎级）：过期补跑一次、claim 先行、重启�
   await restarted.engine.stop()
 })
 
-test('dream 调度（引擎级）：stop 追踪已触发 sweep，返回后零 doc 写零 timer', { timeout: 60_000 }, async (t) => {
+test('dream 调度（引擎级）：stop 追踪已触发 sweep，返回后零 doc 写零 timer', async (t) => {
   const t0 = Date.parse('2026-01-15T00:00:00Z')
   const h = makeEngineHarness(t, { startMs: t0 })
   await h.store.updateMemory('assistant', '# Memory', 'replace')
@@ -1188,7 +1188,7 @@ test('dream 调度（引擎级）：stop 追踪已触发 sweep，返回后零 do
   assert.deepEqual(h.engine.liveTasks(), [], '收敛后 liveTasks 清空')
 })
 
-test('dream 调度（引擎级）：TTL 过期候选在每日 sweep 实际清除；关闭记忆零模型调用', { timeout: 60_000 }, async (t) => {
+test('dream 调度（引擎级）：TTL 过期候选在每日 sweep 实际清除；关闭记忆零模型调用', async (t) => {
   const t0 = Date.parse('2026-01-15T00:00:00Z')
   const h = makeEngineHarness(t, { startMs: t0, memoryEnabled: false })
   seedEngineCandidates(h.dir, 'assistant', [
@@ -1207,7 +1207,7 @@ test('dream 调度（引擎级）：TTL 过期候选在每日 sweep 实际清除
   await h.engine.stop()
 })
 
-test('dream 发送预算（引擎级）：~20k 整条新近优先、按时间送出、仅消费已发送候选', { timeout: 60_000 }, async (t) => {
+test('dream 发送预算（引擎级）：~20k 整条新近优先、按时间送出、仅消费已发送候选', async (t) => {
   const t0 = Date.parse('2026-01-15T00:00:00Z')
   const h = makeEngineHarness(t, { startMs: t0 })
   await h.store.updateMemory('assistant', '# Memory', 'replace')
@@ -1251,13 +1251,13 @@ test('dream 发送预算（引擎级）：~20k 整条新近优先、按时间送
   await h.engine.stop()
 })
 
-test('dream 取消（引擎级）：port 无视 signal 时 stop/deadline 有界返回、迟到结果永不写回', { timeout: 60_000 }, async (t) => {
+test('dream 取消（引擎级）：port 无视 signal 时 stop/deadline 有界返回、迟到结果永不写回', async (t) => {
   const unhandled: unknown[] = []
   const onUnhandled = (reason: unknown) => {
     unhandled.push(reason)
   }
   process.on('unhandledRejection', onUnhandled)
-  t.after(() => {
+  t.onTestFinished(() => {
     process.off('unhandledRejection', onUnhandled)
   })
   const t0 = Date.parse('2026-01-15T00:00:00Z')
@@ -1314,7 +1314,7 @@ test('dream 取消（引擎级）：port 无视 signal 时 stop/deadline 有界�
   assert.deepEqual(unhandled, [], '全程无未处理拒绝')
 })
 
-test('dream 调度（引擎级）：claim 后瞬时报错也必须重挂下次排程', { timeout: 60_000 }, async (t) => {
+test('dream 调度（引擎级）：claim 后瞬时报错也必须重挂下次排程', async (t) => {
   const t0 = Date.parse('2026-01-15T00:00:00Z')
   const h = makeEngineHarness(t, { startMs: t0 })
   await h.store.updateMemory('assistant', '# Memory', 'replace')
@@ -1353,7 +1353,7 @@ test('dream 调度（引擎级）：claim 后瞬时报错也必须重挂下次�
 // 跨重启持久（真实 createHelmx + faux provider 脚本化模型）
 // ---------------------------------------------------------------------------
 
-test('dream 真实组合层：faux 模型输出经 completeText 写回 MEMORY.md', { timeout: 60_000 }, async (t) => {
+test('dream 真实组合层：faux 模型输出经 completeText 写回 MEMORY.md', async (t) => {
   const { createHelmx } = await import('../../hub/src/app.js')
   const { fauxAssistantMessage } = await import('@earendil-works/pi-ai/providers/faux')
   const { useTempDir, makeFauxProvider } = await import('./helpers/plugin-test-env.js')
@@ -1404,7 +1404,7 @@ test('dream 真实组合层：faux 模型输出经 completeText 写回 MEMORY.md
   }
 })
 
-test('dream 配置：dreamModel 声明为 format="model" 且显式设置后透传给 completeText', { timeout: 60_000 }, async (t) => {
+test('dream 配置：dreamModel 声明为 format="model" 且显式设置后透传给 completeText', async (t) => {
   const h = await makeHarness(t)
   const schema = h.host.getConfigSchema('builtin:memory')
   assert.equal(schema.dreamModel?.type, 'string')
@@ -1438,7 +1438,7 @@ test('dream 配置：dreamModel 声明为 format="model" 且显式设置后透�
   await h.host.dispose().catch(() => {})
 })
 
-test('durable-scheduler 与 dream 并发收敛：在途运行期间 reschedule 不丢重排、同会话并发采集合并追踪、profileChains 完成后自动裁剪', { timeout: 60_000 }, async (t) => {
+test('durable-scheduler 与 dream 并发收敛：在途运行期间 reschedule 不丢重排、同会话并发采集合并追踪、profileChains 完成后自动裁剪', async (t) => {
   const { createDurableScheduler } = await import('../src/durable-scheduler.js')
 
   // 1) durable-scheduler: launch 在 activeRun 执行期间收到 reschedule（如用户改了 hour/timezone），收敛后自动按新配置重排
@@ -1531,7 +1531,7 @@ test('durable-scheduler 与 dream 并发收敛：在途运行期间 reschedule �
 // 预算透明化 / 诊断详情 / 脱敏后判长 / 压缩修复轮 / L1 分流 / compaction 联动 / 分级通知
 // ---------------------------------------------------------------------------
 
-test('dream 预算注入与诊断细节：buildDreamSystemPrompt + over_cap/over_budget details + 主题校验', { timeout: 60_000 }, () => {
+test('dream 预算注入与诊断细节：buildDreamSystemPrompt + over_cap/over_budget details + 主题校验', () => {
   assert.equal(dreamBudgetChars(3_090), 3_090)
   const prompt3090 = buildDreamSystemPrompt(3_090)
   assert.ok(prompt3090.includes('3090 chars'), '系统提示词必须明示当次硬上限')
@@ -1624,7 +1624,7 @@ test('dream 预算注入与诊断细节：buildDreamSystemPrompt + over_cap/over
   }
 })
 
-test('dream 修复轮：首次 over_cap/over_budget 时发压缩提示词重试一次（带原记忆基线且不重发候选）；分流进主题', { timeout: 60_000 }, async (t) => {
+test('dream 修复轮：首次 over_cap/over_budget 时发压缩提示词重试一次（带原记忆基线且不重发候选）；分流进主题', async (t) => {
   const h = await makeHarness(t)
   const baseline = `# Memory\n- Baseline rule\n${'k'.repeat(3_065)}`
   assert.equal(baseline.length, 3_090)
@@ -1679,7 +1679,7 @@ test('dream 修复轮：首次 over_cap/over_budget 时发压缩提示词重试�
   await h.host.dispose().catch(() => {})
 })
 
-test('dream 多文件 CAS 冲突与锁内脱敏膨胀兜底：锁内 memory_limit_exceeded 映射为 failRun warning', { timeout: 60_000 }, async (t) => {
+test('dream 多文件 CAS 冲突与锁内脱敏膨胀兜底：锁内 memory_limit_exceeded 映射为 failRun warning', async (t) => {
   const h = await makeHarness(t)
   await h.store.updateMemory('assistant', '# Memory\nCore', 'replace')
   await h.store.updateTopic('assistant', 'infra', { description: 'Infra', text: '# Infra\nOld line', mode: 'replace' })
@@ -1751,7 +1751,7 @@ test('dream 多文件 CAS 冲突与锁内脱敏膨胀兜底：锁内 memory_limi
   await h.host.dispose().catch(() => {})
 })
 
-test('dream 长会话采集与触发：assistantText 采集 / pi.compaction 摘要立即后台整理 / 积满触发 / 冷却 / 单飞唯一通知', { timeout: 60_000 }, async (t) => {
+test('dream 长会话采集与触发：assistantText 采集 / pi.compaction 摘要立即后台整理 / 积满触发 / 冷却 / 单飞唯一通知', async (t) => {
   // 1. 纯函数验证 extractCompactionSummaryText 只读 user 块，boundHeadTailExcerpt 保留头尾
   assert.equal(
     extractCompactionSummaryText({

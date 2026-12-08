@@ -25,7 +25,7 @@
  * manually resolved deferreds or ensureContextUsage settlement without relying on sleeps or wall-clock timers.
  */
 import { strict as assert } from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import type { ContextView, ConversationView, Harness, Observation, Observer } from '@earendil-works/pi-durable'
 import { createModels } from '@earendil-works/pi-ai/models'
 import type { Models, Provider, UserMessage } from '@earendil-works/pi-ai'
@@ -237,8 +237,8 @@ async function flush(): Promise<void> {
 // 1. Boundary watermark (avoid redundant observation refreshes)
 // ---------------------------------------------------------------------------
 
-describe('context usage refresh: boundary watermark', { timeout: 60_000 }, () => {
-  it('ignores historical markers, skips non-assistant/non-boundary entries, and triggers once per new assistant or boundary', { timeout: 60_000 }, async () => {
+describe('context usage refresh: boundary watermark', () => {
+  it('ignores historical markers, skips non-assistant/non-boundary entries, and triggers once per new assistant or boundary', async () => {
     const env = trackerEnv({
       initialEntries: [
         { id: 5, kind: 'pi.user' },
@@ -331,8 +331,8 @@ describe('context usage refresh: boundary watermark', { timeout: 60_000 }, () =>
 // 2. ensureContextUsage: coalescing & cache hit
 // ---------------------------------------------------------------------------
 
-describe('context usage refresh: ensureContextUsage', { timeout: 60_000 }, () => {
-  it('concurrent calls share a single refresh; cached hits do zero refreshes', { timeout: 60_000 }, async () => {
+describe('context usage refresh: ensureContextUsage', () => {
+  it('concurrent calls share a single refresh; cached hits do zero refreshes', async () => {
     const env = trackerEnv({})
     await env.tracker.observe(1)
     const first = env.tracker.ensureContextUsage(1)
@@ -352,8 +352,8 @@ describe('context usage refresh: ensureContextUsage', { timeout: 60_000 }, () =>
 // 3. Epoch guard (including undefined initial epoch transitions)
 // ---------------------------------------------------------------------------
 
-describe('context usage refresh: epoch generation guard', { timeout: 60_000 }, () => {
-  it('unobserved refresh racing with concurrent observe: drops stale late value and uses fresh refresh', { timeout: 60_000 }, async () => {
+describe('context usage refresh: epoch generation guard', () => {
+  it('unobserved refresh racing with concurrent observe: drops stale late value and uses fresh refresh', async () => {
     const env = trackerEnv({})
     // R1: unobserved (generation === undefined) triggered explicitly before observe attaches.
     const gate = env.harness.pushDeferred()
@@ -380,8 +380,8 @@ describe('context usage refresh: epoch generation guard', { timeout: 60_000 }, (
 // 4. stopObserving / late refresh after deletion
 // ---------------------------------------------------------------------------
 
-describe('context usage refresh: stopObserving and deletion guards', { timeout: 60_000 }, () => {
-  it('late refresh after stopObserving never resurrects cache or emits events', { timeout: 60_000 }, async () => {
+describe('context usage refresh: stopObserving and deletion guards', () => {
+  it('late refresh after stopObserving never resurrects cache or emits events', async () => {
     const env = trackerEnv({})
     await env.tracker.observe(1)
     await env.tracker.ensureContextUsage(1)
@@ -404,7 +404,7 @@ describe('context usage refresh: stopObserving and deletion guards', { timeout: 
     assert.equal(env.events.summaries.length, 1, 'explicit on-demand ensure after cache clear publishes fresh usage once ready')
   })
 
-  it('late result when metadata deleted during refresh never writes back to cache', { timeout: 60_000 }, async () => {
+  it('late result when metadata deleted during refresh never writes back to cache', async () => {
     const env = trackerEnv({})
     await env.tracker.observe(1)
     await env.tracker.ensureContextUsage(1)
@@ -428,8 +428,8 @@ describe('context usage refresh: stopObserving and deletion guards', { timeout: 
 // 5. Initial populate event discipline
 // ---------------------------------------------------------------------------
 
-describe('context usage refresh: initial populate publishing rules', { timeout: 60_000 }, () => {
-  it('publishes upsert when initial populate carries compacting=true (otherwise subscribers miss it)', { timeout: 60_000 }, async () => {
+describe('context usage refresh: initial populate publishing rules', () => {
+  it('publishes upsert when initial populate carries compacting=true (otherwise subscribers miss it)', async () => {
     const env = trackerEnv({
       initialLive: { compactions: [{ taskId: 9, trigger: 'manual', blocking: false }] },
     })
@@ -440,7 +440,7 @@ describe('context usage refresh: initial populate publishing rules', { timeout: 
     assert.equal(usage?.compacting, true, 'published frame must carry compacting boolean')
   })
 
-  it('idle initial attach and summaryOf stay lazy (zero context scans until opened); active run populates silently', { timeout: 60_000 }, async () => {
+  it('idle initial attach and summaryOf stay lazy (zero context scans until opened); active run populates silently', async () => {
     const idle = trackerEnv({})
     await idle.tracker.observe(1)
     assert.equal(idle.tracker.summaryOf(1).contextUsage, undefined, 'idle summaryOf reads cache without scheduling')
@@ -457,7 +457,7 @@ describe('context usage refresh: initial populate publishing rules', { timeout: 
     assert.ok(active.tracker.summaryOf(1).contextUsage, 'quietly populated active usage remains visible on read path')
   })
 
-  it('on-demand ensureContextUsage or publishWhenReady publishes upsert when uncached usage becomes ready, without duplicating cached calls', { timeout: 60_000 }, async () => {
+  it('on-demand ensureContextUsage or publishWhenReady publishes upsert when uncached usage becomes ready, without duplicating cached calls', async () => {
     const env = trackerEnv({})
     await env.tracker.ensureContextUsage(1)
     assert.equal(env.events.summaries.length, 1, 'uncached on-demand ensureContextUsage pushes upsert once ready')
@@ -479,8 +479,8 @@ describe('context usage refresh: initial populate publishing rules', { timeout: 
 // 6. Honest window provenance (helmxContextWindowKnown)
 // ---------------------------------------------------------------------------
 
-describe('context usage refresh: honest window provenance', { timeout: 60_000 }, () => {
-  it('known-window models carry contextWindow; default-placeholder models omit it', { timeout: 60_000 }, async () => {
+describe('context usage refresh: honest window provenance', () => {
+  it('known-window models carry contextWindow; default-placeholder models omit it', async () => {
     const known = trackerEnv({ model: 'faux/m-known' })
     await known.tracker.observe(1)
     await known.tracker.ensureContextUsage(1)
@@ -502,8 +502,8 @@ describe('context usage refresh: honest window provenance', { timeout: 60_000 },
 // 7. Compaction failure notification (redaction + dedupe)
 // ---------------------------------------------------------------------------
 
-describe('context usage refresh: compaction failure notification', { timeout: 60_000 }, () => {
-  it('new compactionFailure emits one redacted notification; same taskId repeats skip; new taskId notifies again', { timeout: 60_000 }, async () => {
+describe('context usage refresh: compaction failure notification', () => {
+  it('new compactionFailure emits one redacted notification; same taskId repeats skip; new taskId notifies again', async () => {
     const failure = { taskId: 5, trigger: 'manual', error: 'sk-abc gateway 500' }
     const env = trackerEnv({
       initialLive: { compactionFailure: failure },
@@ -569,8 +569,8 @@ function modelsWithWindowState(window: number, known: boolean, served: boolean):
   return models
 }
 
-describe('context usage refresh: models.changed window backfill', { timeout: 60_000 }, () => {
-  it('unknown->known: backfills window on idle conversation, delivers summary, and leaves stateChangeSeq untouched', { timeout: 60_000 }, async () => {
+describe('context usage refresh: models.changed window backfill', () => {
+  it('unknown->known: backfills window on idle conversation, delivers summary, and leaves stateChangeSeq untouched', async () => {
     let models = modelsWithWindowState(0, false, true)
     const env = trackerEnv({ model: 'faux/m-1', models: () => models })
     await env.tracker.observe(1)
@@ -587,7 +587,7 @@ describe('context usage refresh: models.changed window backfill', { timeout: 60_
     assert.equal(env.store.convs.get(1)!.stateChangeSeq, seqBefore, 'usage-only update must not advance stateChangeSeq')
   })
 
-  it('provider filtering: unrelated providers skip refresh; identical-value duplicate events do not re-emit frames', { timeout: 60_000 }, async () => {
+  it('provider filtering: unrelated providers skip refresh; identical-value duplicate events do not re-emit frames', async () => {
     let models = modelsWithWindowState(0, false, true)
     const env = trackerEnv({ model: 'faux/m-1', models: () => models })
     await env.tracker.observe(1)
@@ -608,7 +608,7 @@ describe('context usage refresh: models.changed window backfill', { timeout: 60_
     assert.equal(env.events.summaries.length, published, 'identical values deduplicate via fingerprint without re-emitting')
   })
 
-  it('known->removed from provider: window reverts to unknown and publishes', { timeout: 60_000 }, async () => {
+  it('known->removed from provider: window reverts to unknown and publishes', async () => {
     let models = modelsWithWindowState(400_000, true, true)
     const env = trackerEnv({ model: 'faux/m-1', models: () => models })
     await env.tracker.observe(1)
@@ -622,7 +622,7 @@ describe('context usage refresh: models.changed window backfill', { timeout: 60_
     assert.ok(env.events.summaries.length >= 1, 'reverting to unknown also reaches summary')
   })
 
-  it('second models.changed during in-flight refresh marks dirty rather than spawning concurrent refresh, ending with latest window', { timeout: 60_000 }, async () => {
+  it('second models.changed during in-flight refresh marks dirty rather than spawning concurrent refresh, ending with latest window', async () => {
     let models = modelsWithWindowState(0, false, true)
     const env = trackerEnv({ model: 'faux/m-1', models: () => models })
     await env.tracker.observe(1)
@@ -642,7 +642,7 @@ describe('context usage refresh: models.changed window backfill', { timeout: 60_
     assert.equal(env.tracker.summaryOf(1).contextUsage?.contextWindow, 999_000, 'dirty backfill ends with latest window')
   })
 
-  it('unobserved cached conversation still updates on catalog refresh (even after stopObserving)', { timeout: 60_000 }, async () => {
+  it('unobserved cached conversation still updates on catalog refresh (even after stopObserving)', async () => {
     let models = modelsWithWindowState(0, false, true)
     const env = trackerEnv({ model: 'faux/m-1', models: () => models })
     await env.tracker.observe(1)
@@ -660,8 +660,8 @@ describe('context usage refresh: models.changed window backfill', { timeout: 60_
 // 9. Mid-run publishing (window changes and per-step assistant token updates)
 // ---------------------------------------------------------------------------
 
-describe('context usage refresh: mid-run updates', { timeout: 60_000 }, () => {
-  it('publishes immediately on window change rather than waiting for turn end; skips duplicate frames on unchanged window', { timeout: 60_000 }, async () => {
+describe('context usage refresh: mid-run updates', () => {
+  it('publishes immediately on window change rather than waiting for turn end; skips duplicate frames on unchanged window', async () => {
     let models = modelsWithWindowState(0, false, true)
     const env = trackerEnv({
       model: 'faux/m-1',
@@ -685,7 +685,7 @@ describe('context usage refresh: mid-run updates', { timeout: 60_000 }, () => {
     assert.equal(env.events.summaries.length, 1, 'duplicate events with unchanged window must not re-emit')
   })
 
-  it('publishes updated tokens mid-run when new pi.assistant steps commit (never frozen at 0 or stuck at null after in-run compaction)', { timeout: 60_000 }, async () => {
+  it('publishes updated tokens mid-run when new pi.assistant steps commit (never frozen at 0 or stuck at null after in-run compaction)', async () => {
     const env = trackerEnv({
       model: 'faux/m-known',
       initialEntries: [{ id: 1, kind: 'helmx.input' }],

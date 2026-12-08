@@ -5,7 +5,7 @@
  */
 
 import { strict as assert } from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import { CONVERSATION_STATUSES, HelmxError } from '@helmx/protocol'
 import {
   assembleHelmxEvent,
@@ -19,18 +19,18 @@ import { assertHookPayload } from '../src/plugins/hooks.js'
 
 const identity = (t: string) => t
 
-describe('assembleHelmxEvent', { timeout: 60_000 }, () => {
-  it('unknown type passes through unchanged as CustomHelmxEvent (does not pretend to be notification)', { timeout: 60_000 }, () => {
+describe('assembleHelmxEvent', () => {
+  it('unknown type passes through unchanged as CustomHelmxEvent (does not pretend to be notification)', () => {
     const event = assembleHelmxEvent('custom.thing', { a: 1 }, identity)
     assert.deepEqual(event, { type: 'custom.thing', payload: { a: 1 } })
   })
 
-  it('full message envelope: preserves same-named type field in payload without nesting', { timeout: 60_000 }, () => {
+  it('full message envelope: preserves same-named type field in payload without nesting', () => {
     const event = assembleHelmxEvent('conversation.deleted', { type: 'conversation.deleted', conversationId: 7 }, identity)
     assert.deepEqual(event, { type: 'conversation.deleted', conversationId: 7 })
   })
 
-  it('invalid payload explicitly throws HelmxError (never silently coerces)', { timeout: 60_000 }, () => {
+  it('invalid payload explicitly throws HelmxError (never silently coerces)', () => {
     assert.throws(() => assembleHelmxEvent('', { a: 1 }, identity), HelmxError)
     assert.throws(() => assembleHelmxEvent('notification', { level: 'verbose', title: 'x' }, identity), /notification/)
     assert.throws(
@@ -87,7 +87,7 @@ describe('assembleHelmxEvent', { timeout: 60_000 }, () => {
     )
   })
 
-  it('conversation.upsert validates optional non-negative integer lastEntryId', { timeout: 60_000 }, () => {
+  it('conversation.upsert validates optional non-negative integer lastEntryId', () => {
     const base = {
       id: 1,
       title: 't',
@@ -114,7 +114,7 @@ describe('assembleHelmxEvent', { timeout: 60_000 }, () => {
     }
   })
 
-  it('conversation.upsert and hook payload validators check optional timing fields (runDurationMs/runStartedAt/pendingAskSince)', { timeout: 60_000 }, () => {
+  it('conversation.upsert and hook payload validators check optional timing fields (runDurationMs/runStartedAt/pendingAskSince)', () => {
     const base = {
       id: 1,
       title: 't',
@@ -180,7 +180,7 @@ describe('assembleHelmxEvent', { timeout: 60_000 }, () => {
     }
   })
 
-  it('conversation status is the protocol enum: unknown or non-string statuses are rejected by both validators', { timeout: 60_000 }, () => {
+  it('conversation status is the protocol enum: unknown or non-string statuses are rejected by both validators', () => {
     const summary = {
       id: 1,
       title: 't',
@@ -222,12 +222,12 @@ describe('assembleHelmxEvent', { timeout: 60_000 }, () => {
     }
   })
 
-  it('valid notification payload preserves optional field default semantics', { timeout: 60_000 }, () => {
+  it('valid notification payload preserves optional field default semantics', () => {
     const event = assembleHelmxEvent('notification', { level: 'warning', title: 't' }, identity)
     assert.deepEqual(event, { type: 'notification', level: 'warning', title: 't' })
   })
 
-  it('notification accepts an optional deep-link view string and rejects malformed values', { timeout: 60_000 }, () => {
+  it('notification accepts an optional deep-link view string and rejects malformed values', () => {
     const withView = assembleHelmxEvent(
       'notification',
       { level: 'info', title: 't', view: 'screen:demo-desk/main?item=demo-1' },
@@ -248,7 +248,7 @@ describe('assembleHelmxEvent', { timeout: 60_000 }, () => {
   })
 })
 
-describe('shared ConversationSummary base (conversation.upsert + hook payloads)', { timeout: 60_000 }, () => {
+describe('shared ConversationSummary base (conversation.upsert + hook payloads)', () => {
   const base = {
     id: 1,
     title: 't',
@@ -282,7 +282,7 @@ describe('shared ConversationSummary base (conversation.upsert + hook payloads)'
     }
   }
 
-  it('the same drift matrix is rejected on both boundaries, each with its own error code and diagnostics', { timeout: 60_000 }, () => {
+  it('the same drift matrix is rejected on both boundaries, each with its own error code and diagnostics', () => {
     // Formerly lax only on the event side (hand-written hook predicates were already strict).
     for (const over of [
       { id: 0 },
@@ -323,7 +323,7 @@ describe('shared ConversationSummary base (conversation.upsert + hook payloads)'
     assert.doesNotThrow(() => beforeTurn({ ...base, model: '', extra: 1 }))
   })
 
-  it('blank title is hook-only: conversation.upsert accepts a fresh `title: ""` while before_turn/turn_settled reject it', { timeout: 60_000 }, () => {
+  it('blank title is hook-only: conversation.upsert accepts a fresh `title: ""` while before_turn/turn_settled reject it', () => {
     const fresh = assembleHelmxEvent('conversation.upsert', { ...base, title: '' }, identity)
     assert.equal((fresh as { conversation: { title: string } }).conversation.title, '')
     for (const hook of [beforeTurn, turnSettled]) {
@@ -334,7 +334,7 @@ describe('shared ConversationSummary base (conversation.upsert + hook payloads)'
     }
   })
 
-  it('input/before_turn/turn_settled hook payloads share one ConversationInput base (policies, meta, attachment refs)', { timeout: 60_000 }, () => {
+  it('input/before_turn/turn_settled hook payloads share one ConversationInput base (policies, meta, attachment refs)', () => {
     const input = { id: 'in-1', text: '', origin: 'human', createdAt: 0 }
     assert.doesNotThrow(() => assertHookPayload('input', { conversationId: 1, input }))
     assert.doesNotThrow(() =>
@@ -368,8 +368,8 @@ describe('shared ConversationSummary base (conversation.upsert + hook payloads)'
   })
 })
 
-describe('validateAndRedactConversationLive', { timeout: 60_000 }, () => {
-  it('validates ConversationLive shape, prunes undefined, and redacts secrets', { timeout: 60_000 }, () => {
+describe('validateAndRedactConversationLive', () => {
+  it('validates ConversationLive shape, prunes undefined, and redacts secrets', () => {
     const redact = (t: string) => t.replaceAll('sk-secret', '[REDACTED]')
     const live = validateAndRedactConversationLive(
       {
@@ -387,7 +387,7 @@ describe('validateAndRedactConversationLive', { timeout: 60_000 }, () => {
     assert.equal((live.tools[0]?.input as { token?: string }).token, '[REDACTED]')
   })
 
-  it('rejects malformed ConversationLive payloads explicitly', { timeout: 60_000 }, () => {
+  it('rejects malformed ConversationLive payloads explicitly', () => {
     for (const bad of [
       null,
       {},
@@ -405,8 +405,8 @@ describe('validateAndRedactConversationLive', { timeout: 60_000 }, () => {
   })
 })
 
-describe('assertSessionDocUpdateShape', { timeout: 60_000 }, () => {
-  it('valid doc returns unchanged; invalid shape explicitly throws', { timeout: 60_000 }, () => {
+describe('assertSessionDocUpdateShape', () => {
+  it('valid doc returns unchanged; invalid shape explicitly throws', () => {
     const doc = { pluginId: 'p', name: 'n', conversationId: 3, value: { x: 1 } }
     assert.equal(assertSessionDocUpdateShape({ doc }), doc)
     assert.throws(() => assertSessionDocUpdateShape({}), HelmxError)
@@ -418,8 +418,8 @@ describe('assertSessionDocUpdateShape', { timeout: 60_000 }, () => {
   })
 })
 
-describe('pruneUndefined', { timeout: 60_000 }, () => {
-  it('recursively removes undefined optional fields; non-plain values return unchanged', { timeout: 60_000 }, () => {
+describe('pruneUndefined', () => {
+  it('recursively removes undefined optional fields; non-plain values return unchanged', () => {
     const date = new Date(0)
     const input = { a: 1, b: undefined, c: [{ d: undefined, e: 2 }], f: date, g: null }
     const out = pruneUndefined(input, new WeakSet()) as Record<string, unknown>
@@ -429,8 +429,8 @@ describe('pruneUndefined', { timeout: 60_000 }, () => {
   })
 })
 
-describe('validateConversationStreamEvent', { timeout: 60_000 }, () => {
-  it('accepts valid content-free ConversationStreamEvent payloads and prunes undefined optional fields', { timeout: 60_000 }, () => {
+describe('validateConversationStreamEvent', () => {
+  it('accepts valid content-free ConversationStreamEvent payloads and prunes undefined optional fields', () => {
     const req = validateConversationStreamEvent({
       type: 'conversation.stream',
       kind: 'request_start',
@@ -483,7 +483,7 @@ describe('validateConversationStreamEvent', { timeout: 60_000 }, () => {
     assert.equal(end.kind, 'response_end')
   })
 
-  it('explicitly rejects malformed or inconsistent stream facts', { timeout: 60_000 }, () => {
+  it('explicitly rejects malformed or inconsistent stream facts', () => {
     for (const bad of [
       null,
       {},
@@ -503,7 +503,7 @@ describe('validateConversationStreamEvent', { timeout: 60_000 }, () => {
   })
 })
 
-describe('validateConversationTurnContextEvent', { timeout: 60_000 }, () => {
+describe('validateConversationTurnContextEvent', () => {
   const validTurnContext = {
     type: 'conversation.turn_context' as const,
     conversationId: 1,
@@ -530,14 +530,14 @@ describe('validateConversationTurnContextEvent', { timeout: 60_000 }, () => {
     totalEstimatedTokens: 81,
   }
 
-  it('accepts valid content-free turn_context payloads and prunes undefined section tone', { timeout: 60_000 }, () => {
+  it('accepts valid content-free turn_context payloads and prunes undefined section tone', () => {
     const validated = validateConversationTurnContextEvent(validTurnContext)
     assert.equal(validated.conversationId, 1)
     assert.equal('tone' in validated.sections[0]!, false)
     assert.equal(validated.sections[1]!.tone, 'warn')
   })
 
-  it('rejects malformed hashes, mismatched counts/char sums, extra keys, and non-finite bounds', { timeout: 60_000 }, () => {
+  it('rejects malformed hashes, mismatched counts/char sums, extra keys, and non-finite bounds', () => {
     for (const bad of [
       null,
       {},

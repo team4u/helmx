@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { test, type TestContext } from 'node:test'
+import { test, type TestContext } from 'vitest'
 import { promisify } from 'node:util'
 import { createEnvFabric } from '@helmx/envfabric'
 import { HelmxError, type HelmxHostReadOnlyGitHistoryApi } from '@helmx/protocol'
@@ -26,15 +26,14 @@ import {
 import { assertRejectsCode, cleanupDir, makeTempDir } from './helpers/plugin-test-env.js'
 
 const execFileAsync = promisify(execFile)
-const TIMEOUT = { timeout: 60_000 } as const
 const LOCAL = 'local'
 
 /** Real host port: the same `readOnlyGitHistory` object `ctx.host` exposes to the plugin. */
 async function openGitHost(t: TestContext): Promise<HelmxHostReadOnlyGitHistoryApi> {
   const fabric = createEnvFabric({})
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fabric.dispose()
-  }, TIMEOUT)
+  })
   return fabric.execution.readOnlyGitHistory
 }
 
@@ -71,7 +70,7 @@ async function runGit(cwd: string, args: string[]): Promise<string> {
   return stdout.trim()
 }
 
-test('git-history: detectVaultGitRepoViaHost & initVaultGitRepoViaHost distinguish standalone, nested, non-git, and unavailable git', TIMEOUT, async (t) => {
+test('git-history: detectVaultGitRepoViaHost & initVaultGitRepoViaHost distinguish standalone, nested, non-git, and unavailable git', async (t) => {
   const git = await openGitHost(t)
   const rootDir = await makeTempDir('helmx-notes-git-detect')
   try {
@@ -137,7 +136,7 @@ test('git-history: detectVaultGitRepoViaHost & initVaultGitRepoViaHost distingui
   }
 })
 
-test('git-history: listNoteGitHistoryViaHost & readNoteGitRevisionViaHost track renames, read revisions without mutating working tree, and support nested vaults', TIMEOUT, async (t) => {
+test('git-history: listNoteGitHistoryViaHost & readNoteGitRevisionViaHost track renames, read revisions without mutating working tree, and support nested vaults', async (t) => {
   const git = await openGitHost(t)
   const rootDir = await makeTempDir('helmx-notes-git-log')
   try {
@@ -211,7 +210,7 @@ test('git-history: listNoteGitHistoryViaHost & readNoteGitRevisionViaHost track 
   }
 })
 
-test('git-history: rejects invalid SHAs, path traversal, symlink escapes, missing commits, and oversized revisions via the host port', TIMEOUT, async (t) => {
+test('git-history: rejects invalid SHAs, path traversal, symlink escapes, missing commits, and oversized revisions via the host port', async (t) => {
   const git = await openGitHost(t)
   const rootDir = await makeTempDir('helmx-notes-git-security')
   try {

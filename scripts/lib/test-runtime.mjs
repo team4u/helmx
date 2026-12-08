@@ -1,19 +1,14 @@
 /**
- * Shared test-runner runtime helpers deduplicated across `scripts/run-tests.mjs` and
- * `scripts/test-suites.mjs`.
+ * Shared test-runner runtime helpers for `scripts/run-tests.mjs` and `scripts/test-suites.mjs`.
  *
  * Guarantees:
- * - Never injects any `HELMX_*` environment variables (kernel `env-registry-races.test.ts`
- *   relies on host `HELMX_*` vars staying absent);
- * - Exits 2 on invalid `HELMX_TEST_SUITE_TIMEOUT_MS` when called via `suiteTimeoutMs()`;
- * - Preserves caller-provided `TSX_TSCONFIG_PATH`, `NODE_COMPILE_CACHE`, and `NODE_OPTIONS`
- *   while layering heap cap (`--max-old-space-size=1536`), `safe-test-assert.mjs`, and
- *   optional `dom-shard-preload.mjs`.
+ * - Never injects any `HELMX_*` environment variables (`env-registry-races.test.ts` invariant);
+ * - Exits 2 on invalid `HELMX_TEST_SUITE_TIMEOUT_MS`;
+ * - Preserves `NODE_PATH` `.pnpm/node_modules` fallback (for temp-dir external plugins) and V8 compile cache.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { SIGNAL_EXIT_CODES, signalToExitCode } from './process-supervisor.mjs';
 
 export { SIGNAL_EXIT_CODES, signalToExitCode };
@@ -97,15 +92,16 @@ export function pnpmFallbackNodePath(repoRoot) {
 }
 
 /**
- * Resolve direct `node --require tsx/preflight --import <tsx>` loader arguments anchored to `repoRoot`.
+ * Resolve the locally installed Vitest CLI entry point anchored to `repoRoot`.
  * @param {string} repoRoot
- * @returns {string[]}
+ * @returns {string}
  */
-export function resolveTsxDirectRunnerArgs(repoRoot) {
+export function resolveVitestCli(repoRoot) {
   const req = createRequire(path.join(repoRoot, 'package.json'));
-  const preflight = req.resolve('tsx/preflight');
-  const loaderUrl = pathToFileURL(req.resolve('tsx')).href;
-  return ['--require', preflight, '--import', loaderUrl];
+  const pkgPath = req.resolve('vitest/package.json');
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+  const bin = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.vitest;
+  return path.resolve(path.dirname(pkgPath), bin ?? 'vitest.mjs');
 }
 
 /**
@@ -114,46 +110,31 @@ export function resolveTsxDirectRunnerArgs(repoRoot) {
  * @param {{
  *   repoRoot: string,
  *   baseEnv?: NodeJS.ProcessEnv,
- *   enableDomPreload?: boolean,
+ *   forceIsolate?: boolean,
  * }} opts
  * @returns {NodeJS.ProcessEnv}
  */
 export function buildTestWorkerEnv(opts) {
-  const { repoRoot, baseEnv = process.env, enableDomPreload = false } = opts;
+  const { repoRoot, baseEnv = process.env, forceIsolate = false } = opts;
   const env = { ...baseEnv };
   const fallback = pnpmFallbackNodePath(repoRoot);
   if (fallback) {
-    env.NODE_PATH = baseEnv.NODE_PATH
-      ? fallback + path.delimiter + baseEnv.NODE_PATH
-      : fallback;
-  }
-  // At tsx runtime the @helmx/kernel / @helmx/plugins workspace packages resolve to sources:
-  // this keeps a single module identity with tests importing kernel/plugin sources via
-  // relative paths (otherwise dual dist/source identity silently corrupts instanceof checks).
-  if (env.TSX_TSCONFIG_PATH === undefined) {
-    env.TSX_TSCONFIG_PATH = path.join(repoRoot, 'tsconfig.dev.json');
+    const existingPaths = (baseEnv.NODE_PATH ?? '').split(path.delimiter).filter(Boolean);
+    if (!existingPaths.includes(fallback)) {
+      env.NODE_PATH = baseEnv.NODE_PATH ? `${fallback}${path.delimiter}${baseEnv.NODE_PATH}` : fallback;
+    }
   }
   if (env.NODE_COMPILE_CACHE === undefined) {
     env.NODE_COMPILE_CACHE = path.join(repoRoot, 'node_modules', '.cache', 'v8-compile-cache');
   }
-
-  const safeTestAssertUrl = pathToFileURL(path.join(repoRoot, 'scripts', 'lib', 'safe-test-assert.mjs')).href;
+  if (forceIsolate) {
+    env.VITEST_FORCE_ISOLATE = '1';
+  }
   const existing = env.NODE_OPTIONS?.trim() ?? '';
-  const parts = existing ? [existing] : [];
   if (!/(?:^|\s)--max-old-space-size(?:=|\s|$)/.test(existing)) {
-    parts.push(`--max-old-space-size=${DEFAULT_TEST_HEAP_MB}`);
+    env.NODE_OPTIONS = existing
+      ? `${existing} --max-old-space-size=${DEFAULT_TEST_HEAP_MB}`
+      : `--max-old-space-size=${DEFAULT_TEST_HEAP_MB}`;
   }
-  const safeImportFlag = `--import=${safeTestAssertUrl}`;
-  if (!existing.includes(safeImportFlag)) {
-    parts.push(safeImportFlag);
-  }
-  if (enableDomPreload) {
-    const domPreloadUrl = pathToFileURL(path.join(repoRoot, 'scripts', 'lib', 'dom-shard-preload.mjs')).href;
-    const domImportFlag = `--import=${domPreloadUrl}`;
-    if (!existing.includes(domImportFlag)) {
-      parts.push(domImportFlag);
-    }
-  }
-  env.NODE_OPTIONS = parts.join(' ');
   return env;
 }

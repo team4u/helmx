@@ -9,7 +9,7 @@
  *   and session helpers.
  */
 import assert from 'node:assert/strict'
-import { describe, test } from 'node:test'
+import { describe, test } from 'vitest'
 import { DEFAULT_NOTES_STARTERS } from '@helmx/plugins'
 import {
   createInitialTemplateValues,
@@ -36,7 +36,7 @@ import {
 import { createWebTranslator } from '../src/i18n/catalog.js'
 
 describe('template-slots-model', () => {
-  test('parses all 4 slot syntaxes and produces expected specs and initial values', { timeout: 60_000 }, () => {
+  test('parses all 4 slot syntaxes and produces expected specs and initial values', () => {
     const raw =
       '分析 {{目标}}，范围 {{范围:7天|14天|30天|14天}}，关注 {{方向=全部主题}}，补充 {{备注?}}'
     const parsed = parsePromptTemplate(raw)
@@ -96,7 +96,7 @@ describe('template-slots-model', () => {
     )
   })
 
-  test('supports default values containing colons/URLs and trims/deduplicates enum options', { timeout: 60_000 }, () => {
+  test('supports default values containing colons/URLs and trims/deduplicates enum options', () => {
     const raw = '参考 {{出处=https://example.com/a?x=1}}，风格 {{风格:简洁 | 详尽 | | 简洁}}'
     const parsed = parsePromptTemplate(raw)
     assert.equal(parsed.slots.length, 2)
@@ -119,7 +119,7 @@ describe('template-slots-model', () => {
     assert.equal(hasTemplateSlots('{{风格: 简洁 | 详尽 }}'), false)
   })
 
-  test('strictly rejects GitHub Actions, Go/Helm/Mustache, nested braces, newlines, and invalid tokens', { timeout: 60_000 }, () => {
+  test('strictly rejects GitHub Actions, Go/Helm/Mustache, nested braces, newlines, and invalid tokens', () => {
     const falsePositives = [
       'Run with ${{ secrets.API_KEY }} and ${{env.NODE_ENV}}',
       'Helm value: {{ .Values.image.tag }}',
@@ -150,7 +150,7 @@ describe('template-slots-model', () => {
     )
   })
 
-  test('synchronizes duplicate variable names across multiple occurrences', { timeout: 60_000 }, () => {
+  test('synchronizes duplicate variable names across multiple occurrences', () => {
     const raw = '把 {{目标语言:中文|英文|日文}} 润色自然，并保留 {{目标语言}} 术语一致性。'
     const parsed = parsePromptTemplate(raw)
 
@@ -171,7 +171,7 @@ describe('template-slots-model', () => {
     assert.equal(isTemplateUntouched(parsed, reverted.session.values), true)
   })
 
-  test('detects standalone-line slots as multiline while keeping inline slots single-line', { timeout: 60_000 }, () => {
+  test('detects standalone-line slots as multiline while keeping inline slots single-line', () => {
     const clip = '提炼以下内容要点存入 inbox（出处：{{出处=无}}）：\n{{原文内容}}'
     const parsedClip = parsePromptTemplate(clip)
     assert.equal(parsedClip.slots.length, 2)
@@ -191,7 +191,7 @@ describe('template-slots-model', () => {
     assert.equal(parsedPair.slots[1]?.multiline, false)
   })
 
-  test('validates whitespace-only required values and returns null session for plain prompts', { timeout: 60_000 }, () => {
+  test('validates whitespace-only required values and returns null session for plain prompts', () => {
     assert.equal(createTemplateSession('普通提示词没有变量'), null)
 
     const parsed = parsePromptTemplate('检索「{{关键词}}」并聚焦 {{目录=全部}}')
@@ -199,7 +199,7 @@ describe('template-slots-model', () => {
     assert.equal(findFirstMissingRequiredSlot(parsed, { 关键词: '缓存', 目录: '' }), null)
   })
 
-  test('parses and renders all 4 builtin:notes default starters cleanly without unresolved braces', { timeout: 60_000 }, () => {
+  test('parses and renders all 4 builtin:notes default starters cleanly without unresolved braces', () => {
     assert.equal(DEFAULT_NOTES_STARTERS.length, 4)
 
     for (const starter of DEFAULT_NOTES_STARTERS) {
@@ -252,7 +252,7 @@ describe('template-slots-model', () => {
     assert.equal(search?.slotByName['关键词或问题']?.multiline, false)
   })
 
-  test('parses @directory/@file/@model/@node/@profile format suffixes with ? and =default while rejecting @unknown', { timeout: 60_000 }, () => {
+  test('parses @directory/@file/@model/@node/@profile format suffixes with ? and =default while rejecting @unknown', () => {
     const raw =
       '检查 {{目录@directory}} 下的 {{文件@file?}}，用 {{评审模型@model=tier/reviewer}} 在 {{节点@node}} 由 {{角色@profile=coder}} 执行，邮箱 {{邮箱=user@example.com}}，忽略 {{未知@unknown}} 和 {{@directory}}'
     const parsed = parsePromptTemplate(raw)
@@ -329,7 +329,7 @@ describe('template-slots-model', () => {
     assert.equal(dup.slotByName['目标']?.format, 'directory')
   })
 
-  test('prompt-templates-model helpers and slash menu fuzzy template search (incl. Chinese)', { timeout: 60_000 }, () => {
+  test('prompt-templates-model helpers and slash menu fuzzy template search (incl. Chinese)', () => {
     const starters = [
       { label: 'P1', prompt: 'p1' },
       { label: 'Unpinned', prompt: 'p-hide', pinToEmpty: false },

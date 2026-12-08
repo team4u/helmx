@@ -13,7 +13,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -225,7 +225,6 @@ async function completePendingPatches(): Promise<void> {
 }
 describe("conversation-archive-menu", () => {
 
-
   afterEach(() => {
     restoreHistorySpies()
     if (root !== undefined) act(() => root?.unmount())
@@ -270,7 +269,7 @@ describe("conversation-archive-menu", () => {
     originalReplaceState = undefined
   }
 
-  test('明细菜单归档当前主屏会话：PATCH 追加 helmx:archived，replace 跳到待命页', { timeout: 60_000 }, async () => {
+  test('明细菜单归档当前主屏会话：PATCH 追加 helmx:archived，replace 跳到待命页', async () => {
     spyHistory()
     conversations = [summary(1, { tags: ['important'] })]
     await mount('#/c/1')
@@ -290,7 +289,7 @@ describe("conversation-archive-menu", () => {
     assert.equal(window.location.hash, `#/a/assistant?cwd=${encodeURIComponent('/tmp')}`)
   })
 
-  test('明细菜单归档远端主屏会话：待命目标继承节点与目录，不悄悄切回本机', { timeout: 60_000 }, async () => {
+  test('明细菜单归档远端主屏会话：待命目标继承节点与目录，不悄悄切回本机', async () => {
     spyHistory()
     conversations = [summary(3, { nodeId: 'remote-node', cwd: '/remote/work' })]
     await mount('#/c/3')
@@ -305,7 +304,7 @@ describe("conversation-archive-menu", () => {
     assert.equal(window.location.hash, `#/a/assistant?node=remote-node&cwd=${encodeURIComponent('/remote/work')}`)
   })
 
-  test('归档右舞台目标：右舞台会话原地替换为待命页，主屏会话保持不变', { timeout: 60_000 }, async () => {
+  test('归档右舞台目标：右舞台会话原地替换为待命页，主屏会话保持不变', async () => {
     conversations = [summary(1), summary(2)]
     await mount('#/c/1?right=c/2')
     await openMenu(1)
@@ -315,7 +314,7 @@ describe("conversation-archive-menu", () => {
     assert.deepEqual(observed?.split, { kind: 'agent', profileId: 'assistant', cwd: '/tmp' }, '右舞台归档后应原地变为待命页而非收起')
   })
 
-  test('归档堆叠右舞台会话：从栈顶剥离并保留下层帧与主屏', { timeout: 60_000 }, async () => {
+  test('归档堆叠右舞台会话：从栈顶剥离并保留下层帧与主屏', async () => {
     conversations = [summary(1), summary(2)]
     await mount('#/c/1?right=wb/artifacts')
     window.history.replaceState(null, '', '#/c/1?right=c/2')
@@ -330,7 +329,7 @@ describe("conversation-archive-menu", () => {
     assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }], '标签组右舞台会话归档后应仅关闭对应会话标签，保留同行工作台标签')
   })
 
-  test('恢复已归档会话不导航：主屏目标保持当前会话', { timeout: 60_000 }, async () => {
+  test('恢复已归档会话不导航：主屏目标保持当前会话', async () => {
     conversations = [summary(1, { tags: ['important', ARCHIVED_TAG] })]
     await mount('#/c/1')
     await openMenu()
@@ -342,7 +341,7 @@ describe("conversation-archive-menu", () => {
     assert.ok(observed?.notices.some((n) => n.title === 'Conversations restored'), '恢复成功应有通知')
   })
 
-  test('总览已归档页全选后支持批量恢复与批量删除：确认后单次 bulk-delete，列表随 conversation.deleted 清空', { timeout: 60_000 }, async () => {
+  test('总览已归档页全选后支持批量恢复与批量删除：确认后单次 bulk-delete，列表随 conversation.deleted 清空', async () => {
     conversations = [summary(1), summary(2, { tags: [ARCHIVED_TAG] }), summary(3, { tags: [ARCHIVED_TAG] })]
     await mount('#/overview?sp.bucket=archived')
 
@@ -399,7 +398,7 @@ describe("conversation-archive-menu", () => {
     assert.ok(observed?.notices.some((n) => n.title === 'Bulk delete completed'), '批量删除成功应有通知')
   })
 
-  test('总览已归档页批量恢复：发送去掉 helmx:archived 的 PATCH 并弹出恢复通知', { timeout: 60_000 }, async () => {
+  test('总览已归档页批量恢复：发送去掉 helmx:archived 的 PATCH 并弹出恢复通知', async () => {
     conversations = [summary(1), summary(2, { tags: ['keep', ARCHIVED_TAG] })]
     await mount('#/overview?sp.bucket=archived')
 
@@ -421,21 +420,21 @@ describe("conversation-archive-menu", () => {
     assert.ok(observed?.notices.some((n) => n.title === 'Bulk Restore completed'), '批量恢复成功应有通知')
   })
 
-  test('SSE 推送归档非当前打开会话：仅列表更新，不导航', { timeout: 60_000 }, async () => {
+  test('SSE 推送归档非当前打开会话：仅列表更新，不导航', async () => {
     conversations = [summary(1), summary(2)]
     await mount('#/c/1')
     await pushConversationEvent(summary(2, { tags: [ARCHIVED_TAG] }))
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
   })
 
-  test('无 tags 迁移的常规 upsert（如改标题）不触发归档导航', { timeout: 60_000 }, async () => {
+  test('无 tags 迁移的常规 upsert（如改标题）不触发归档导航', async () => {
     conversations = [summary(1)]
     await mount('#/c/1')
     await pushConversationEvent(summary(1, { title: '改名后' }))
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
   })
 
-  test('归档请求在途时用户切换会话，迟到的迁移事件不覆盖新导航', { timeout: 60_000 }, async () => {
+  test('归档请求在途时用户切换会话，迟到的迁移事件不覆盖新导航', async () => {
     conversations = [summary(1), summary(2)]
     holdPatch = true
     await mount('#/c/1')
@@ -449,7 +448,7 @@ describe("conversation-archive-menu", () => {
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 2 }, '迟到迁移不得覆盖用户的新导航')
   })
 
-  test('明细菜单归档资格：helmx 托管与子代理派生会话不渲染归档项', { timeout: 60_000 }, async () => {
+  test('明细菜单归档资格：helmx 托管与子代理派生会话不渲染归档项', async () => {
     conversations = [
       summary(1, { ownedBy: 'helmx' }),
       summary(2, { parentConversationId: 1 }),
@@ -471,7 +470,7 @@ describe("conversation-archive-menu", () => {
     assert.ok(derivedItem === undefined, '子代理派生会话不得提供归档入口')
   })
 
-  test('明细「更多操作」菜单为非模态：打开后点击外部会话按钮一次即关闭菜单并切换，且不抢回焦点', { timeout: 60_000 }, async () => {
+  test('明细「更多操作」菜单为非模态：打开后点击外部会话按钮一次即关闭菜单并切换，且不抢回焦点', async () => {
     conversations = [summary(1), summary(2)]
     await mount('#/c/1')
 

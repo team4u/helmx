@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   HelmxError,
   errorMessageOf as protocolErrorMessageOf,
@@ -24,7 +24,7 @@ import {
 const sampleConv = (overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversationSummary({ id: 1, title: 'test', ...overrides })
 
-test('resolveTargetConversationId resolves explicit/context and rejects conflicts or missing', { timeout: 60_000 }, () => {
+test('resolveTargetConversationId resolves explicit/context and rejects conflicts or missing', () => {
   assert.equal(resolveTargetConversationId(5, {}), 5)
   assert.equal(resolveTargetConversationId(undefined, { conversationId: 9 }), 9)
   assert.equal(resolveTargetConversationId(9, { conversationId: 9 }), 9)
@@ -39,7 +39,7 @@ test('resolveTargetConversationId resolves explicit/context and rejects conflict
   )
 })
 
-test('asDeletedConversationId strictly requires type === "conversation.deleted" and positive int', { timeout: 60_000 }, () => {
+test('asDeletedConversationId strictly requires type === "conversation.deleted" and positive int', () => {
   assert.equal(asDeletedConversationId({ type: 'conversation.deleted', conversationId: 42 }), 42)
   assert.equal(asDeletedConversationId({ conversationId: 42 }), undefined)
   assert.equal(asDeletedConversationId({ type: 'conversation.upsert', conversationId: 42 }), undefined)
@@ -48,7 +48,7 @@ test('asDeletedConversationId strictly requires type === "conversation.deleted" 
   assert.equal(asDeletedConversationId({ type: 'conversation.deleted', conversationId: 1.5 }), undefined)
 })
 
-test('asConversationEntryEvent strictly validates conversation.entry payload', { timeout: 60_000 }, () => {
+test('asConversationEntryEvent strictly validates conversation.entry payload', () => {
   assert.deepEqual(
     asConversationEntryEvent({
       type: 'conversation.entry',
@@ -62,7 +62,7 @@ test('asConversationEntryEvent strictly validates conversation.entry payload', {
   assert.equal(asConversationEntryEvent({ type: 'conversation.entry', conversationId: 0, entry: { kind: 'x' } }), undefined)
 })
 
-test('getConversationOrUndefined & ignoreConversationNotFound accept both status=404 and code=not_found', { timeout: 60_000 }, async () => {
+test('getConversationOrUndefined & ignoreConversationNotFound accept both status=404 and code=not_found', async () => {
   const byStatus = new HelmxError('missing', 'missing', 404)
   const byCode = new HelmxError('not_found', 'missing', 500)
   const unexpected = new HelmxError('internal', 'boom', 500)
@@ -86,7 +86,7 @@ test('getConversationOrUndefined & ignoreConversationNotFound accept both status
   assert.equal(isConversationNotFoundError(unexpected), false)
 })
 
-test('listAllKvEntries terminates safely when backend returns repeated or cycling cursors', { timeout: 60_000 }, () => {
+test('listAllKvEntries terminates safely when backend returns repeated or cycling cursors', () => {
   const kvSameCursor: PluginKvHandle<string> = {
     get: () => undefined,
     set: () => {},
@@ -125,7 +125,7 @@ test('listAllKvEntries terminates safely when backend returns repeated or cyclin
   assert.equal(calls, 3)
 })
 
-test('createKeyedQueue serializes same key FIFO, runs distinct keys concurrently, and drains', { timeout: 60_000 }, async () => {
+test('createKeyedQueue serializes same key FIFO, runs distinct keys concurrently, and drains', async () => {
   const queue = createKeyedQueue<number>()
   const log: string[] = []
   let releaseFirst!: () => void
@@ -162,7 +162,7 @@ test('createKeyedQueue serializes same key FIFO, runs distinct keys concurrently
   assert.equal(drained, true)
 })
 
-test('isTopLevelHumanConversation checks undefined parent and human ownership', { timeout: 60_000 }, () => {
+test('isTopLevelHumanConversation checks undefined parent and human ownership', () => {
   assert.equal(isTopLevelHumanConversation(undefined), false)
   assert.equal(isTopLevelHumanConversation(sampleConv()), true)
   assert.equal(isTopLevelHumanConversation(sampleConv({ ownedBy: 'human' })), true)
@@ -170,7 +170,7 @@ test('isTopLevelHumanConversation checks undefined parent and human ownership', 
   assert.equal(isTopLevelHumanConversation(sampleConv({ parentConversationId: 99 })), false)
 })
 
-test('reportPluginError redacts title and detail before notification emission and swallows emit errors', { timeout: 60_000 }, () => {
+test('reportPluginError redacts title and detail before notification emission and swallows emit errors', () => {
   const emitted: Array<{ type: string; payload: unknown }> = []
   const redact = (s: string) => s.replace(/sk-secret/g, '[REDACTED]')
   const msg = reportPluginError(

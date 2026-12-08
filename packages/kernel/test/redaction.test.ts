@@ -2,11 +2,11 @@
  * Regression tests for redaction and streaming redaction: structured JSON redaction and SecretStash chunk boundaries.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { redactJsonValue } from '@helmx/protocol'
 import { SecretStash } from '../src/services/secret-stash.js'
 
-test('structured redaction covers values and keys with quotes/newlines while preserving existing placeholders', { timeout: 60_000 }, () => {
+test('structured redaction covers values and keys with quotes/newlines while preserving existing placeholders', () => {
   const stash = new SecretStash()
   const secret = ['example"value', 'next line'].join('\n')
   stash.addRedaction(secret)
@@ -16,7 +16,7 @@ test('structured redaction covers values and keys with quotes/newlines while pre
   assert.equal(JSON.stringify(result).includes('example'), false)
 })
 
-test('structured output rejects cycles, non-JSON values, and post-redaction key collisions', { timeout: 60_000 }, () => {
+test('structured output rejects cycles, non-JSON values, and post-redaction key collisions', () => {
   const cyclic: Record<string, unknown> = {}
   cyclic.self = cyclic
   for (const value of [cyclic, { value: undefined }, [NaN], new Map(), Array(1)]) {
@@ -25,7 +25,7 @@ test('structured output rejects cycles, non-JSON values, and post-redaction key 
   assert.throws(() => redactJsonValue({ first: 1, second: 2 }, () => 'same'), /Redacted output fields collide/)
 })
 
-test('streaming redaction covers secrets across chunks, overlapping prefixes, and former cut boundaries', { timeout: 60_000 }, () => {
+test('streaming redaction covers secrets across chunks, overlapping prefixes, and former cut boundaries', () => {
   for (const secret of ['ababa', '{{SECRET_mvch3tgr}}', '😀private😀', 'A'.repeat(5_000) + 'Z']) {
     const stash = new SecretStash()
     stash.addRedaction(secret)
@@ -42,7 +42,7 @@ test('streaming redaction covers secrets across chunks, overlapping prefixes, an
   }
 })
 
-test('secrets sharing a prefix preserve longest-match literal redaction semantics', { timeout: 60_000 }, () => {
+test('secrets sharing a prefix preserve longest-match literal redaction semantics', () => {
   const stash = new SecretStash()
   stash.addRedaction('abc')
   stash.addRedaction('abcdef')
@@ -51,7 +51,7 @@ test('secrets sharing a prefix preserve longest-match literal redaction semantic
   assert.equal(output, stash.redact('abcdef-more'))
 })
 
-test('ordinary streaming output flushes without waiting for fixed 4KiB buffer while redacting managed tokens across chunks', { timeout: 60_000 }, () => {
+test('ordinary streaming output flushes without waiting for fixed 4KiB buffer while redacting managed tokens across chunks', () => {
   const stash = new SecretStash()
   stash.addRedaction('managed-credential')
   const stream = stash.createStreamingRedactor()
@@ -61,7 +61,7 @@ test('ordinary streaming output flushes without waiting for fixed 4KiB buffer wh
   assert.equal(stream.flush(), '')
 })
 
-test('SecretStash cached regex invalidates cleanly on distinct add, duplicate add, disposer removal, and clear', { timeout: 60_000 }, () => {
+test('SecretStash cached regex invalidates cleanly on distinct add, duplicate add, disposer removal, and clear', () => {
   const stash = new SecretStash()
   assert.equal(stash.redact('hello world'), 'hello world')
 

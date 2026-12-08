@@ -12,7 +12,7 @@
  *    diagnostic; the CAS check is skipped when no expectedStateSeq is given (derived targets re-check ownership only).
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
 import type { ConvMeta } from '../src/runtime/store.js'
 import type { HelmxStore } from '../src/runtime/store.js'
@@ -20,8 +20,6 @@ import {
   assertGuardedMutationTarget,
   assertGuardShape,
 } from '../src/runtime/conversation-service/guarded-mutations.js'
-
-const timeout = { timeout: 60_000 } as const
 
 function makeHost(options: { ownership: 'human' | 'helmx'; seq?: number; deleted?: boolean; pendingAsks?: number }) {
   const meta = { stateChangeSeq: options.seq ?? 7 } as ConvMeta
@@ -43,7 +41,7 @@ function capture(fn: () => void): HelmxError {
   throw new Error('expected the guard to throw')
 }
 
-test('assertGuardShape rejects non-object, human expectation and malformed stateSeq synchronously (400)', timeout, () => {
+test('assertGuardShape rejects non-object, human expectation and malformed stateSeq synchronously (400)', () => {
   assert.throws(() => assertGuardShape(null as never), (err: unknown) => err instanceof HelmxError && err.status === 400)
   assert.throws(
     () => assertGuardShape({ expectedOwnership: 'human' as never }),
@@ -57,7 +55,7 @@ test('assertGuardShape rejects non-object, human expectation and malformed state
   assert.doesNotThrow(() => assertGuardShape({ expectedOwnership: 'helmx', expectedStateSeq: 0 }))
 })
 
-test('human ownership is always refused with 409 ownership_conflict and the unified mutation wording', timeout, () => {
+test('human ownership is always refused with 409 ownership_conflict and the unified mutation wording', () => {
   const host = makeHost({ ownership: 'human', seq: 7 })
   const plain = capture(() => assertGuardedMutationTarget(host, 11, {}, { action: 'mutation' }))
   assert.ok(plain.code === 'ownership_conflict' && plain.status === 409)
@@ -78,7 +76,7 @@ test('human ownership is always refused with 409 ownership_conflict and the unif
   assert.deepEqual(expected.details, { conversationId: 11, currentOwnership: 'human', expectedOwnership: 'helmx' })
 })
 
-test('expectedStateSeq: missing or tombstoned conversation → 404 not_found; stale watermark → 409 state_seq_conflict', timeout, () => {
+test('expectedStateSeq: missing or tombstoned conversation → 404 not_found; stale watermark → 409 state_seq_conflict', () => {
   const missing = capture(() =>
     assertGuardedMutationTarget(makeHost({ ownership: 'helmx' }), 3, { expectedStateSeq: 1 }, { action: 'mutation' }),
   )
@@ -112,7 +110,7 @@ test('expectedStateSeq: missing or tombstoned conversation → 404 not_found; st
   )
 })
 
-test('deletion action names the verb and the requested conversation for derived targets; CAS check only when requested', timeout, () => {
+test('deletion action names the verb and the requested conversation for derived targets; CAS check only when requested', () => {
   const host = makeHost({ ownership: 'human', seq: 9 })
   const derived = capture(() =>
     assertGuardedMutationTarget(host, 12, { expectedOwnership: 'helmx' }, {
@@ -148,7 +146,7 @@ test('deletion action names the verb and the requested conversation for derived 
   assert.deepEqual(root.details, { conversationId: 5, currentSeq: 9, expectedSeq: 4 })
 })
 
-test('rejectIfPendingAsk validates boolean shape (400) and atomically rejects with 409 ask_pending when pending asks exist', timeout, () => {
+test('rejectIfPendingAsk validates boolean shape (400) and atomically rejects with 409 ask_pending when pending asks exist', () => {
   const malformed = capture(() => assertGuardShape({ rejectIfPendingAsk: 'yes' as unknown as boolean }))
   assert.ok(malformed.code === 'validation_error' && malformed.status === 400)
 

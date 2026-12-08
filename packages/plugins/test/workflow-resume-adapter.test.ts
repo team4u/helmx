@@ -27,7 +27,7 @@ import { strict as assert } from 'node:assert'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { AgentSpawnRequest } from '@helmx/protocol'
@@ -38,8 +38,6 @@ import { createMemoryKvStore, WorkflowService, type WorkflowServiceHost } from '
 import { makeFauxProvider, type FauxProviderHandle } from './helpers/plugin-test-env.js'
 import { localShellPwd } from './helpers/local-shell-pwd.js'
 import { createEnvFabric } from '@helmx/envfabric'
-
-const timeout = { timeout: 60_000 } as const
 
 const META = (name: string) => `export const meta = { name: "${name}", description: "adapter regression" }\n`
 
@@ -126,9 +124,9 @@ function makeExternalHost(options: {
 
 describe('WorkflowService 生产适配：spawn/resume 端口参数面', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-adapter-'))
-  after(() => rmSync(dataDir, { recursive: true, force: true }))
+  afterAll(() => rmSync(dataDir, { recursive: true, force: true }))
 
-  it('首调不带 cwd 注入，resume 原样携带 schema+gate 且不传 agentType/cwd/isolation', timeout, async () => {
+  it('首调不带 cwd 注入，resume 原样携带 schema+gate 且不传 agentType/cwd/isolation', async () => {
     const host = makeExternalHost({ resumeReportsGate: true })
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     try {
@@ -180,7 +178,7 @@ describe('WorkflowService 生产适配：spawn/resume 端口参数面', () => {
     }
   })
 
-  it('外部 resume 不回报 gate：显式 gate_result_missing 失败，绝不本机补跑', timeout, async () => {
+  it('外部 resume 不回报 gate：显式 gate_result_missing 失败，绝不本机补跑', async () => {
     const host = makeExternalHost({ resumeReportsGate: false })
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     try {
@@ -207,7 +205,7 @@ describe('WorkflowService 生产适配：spawn/resume 端口参数面', () => {
     }
   })
 
-  it('Profile 外部路由（herdr 形态）：invokeSpawn 不注入 cwd，保留 Profile.workspace 路由空间', timeout, async () => {
+  it('Profile 外部路由（herdr 形态）：invokeSpawn 不注入 cwd，保留 Profile.workspace 路由空间', async () => {
     // herdr 插件接管 agent_spawn 时读同一个 protocol.AgentSpawnRequest：
     // cwd 缺省才走 Profile.runtime.workspace > parent > Hub 链。此处断言
     // invokeSpawn 出参面不携带 cwd（herdr resolveCwd 的 request.cwd 优先级
@@ -279,12 +277,12 @@ function pwdToolCall() {
 
 describe('真 KernelRuntime：cwd 继承与 resume 目录保真', () => {
   let rootDir: string
-  before(() => {
+  beforeAll(() => {
     rootDir = mkdtempSync(join(tmpdir(), 'wf-adapter-real-'))
   })
-  after(() => rmSync(rootDir, { recursive: true, force: true }))
+  afterAll(() => rmSync(rootDir, { recursive: true, force: true }))
 
-  it('父会话非 Hub cwd 由新 child 继承（request>Profile>parent>Hub 链）', timeout, async () => {
+  it('父会话非 Hub cwd 由新 child 继承（request>Profile>parent>Hub 链）', async () => {
     const dir = join(rootDir, 'inherit')
     const parentDir = join(dir, 'parent-work')
     mkdirSync(parentDir, { recursive: true })
@@ -339,7 +337,7 @@ describe('真 KernelRuntime：cwd 继承与 resume 目录保真', () => {
     }
   })
 
-  it('子会话经真实 action 改 cwd 后 resume：bash pwd 与 Gate 均在子 cwd，不被父 cwd 覆盖', timeout, async () => {
+  it('子会话经真实 action 改 cwd 后 resume：bash pwd 与 Gate 均在子 cwd，不被父 cwd 覆盖', async () => {
     const dir = join(rootDir, 'resume-cwd')
     const parentDir = join(dir, 'parent-work')
     const childDir = join(dir, 'child-work')

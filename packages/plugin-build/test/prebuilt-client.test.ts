@@ -6,7 +6,7 @@
  * - Failing compilation leaves no half-written `outDir` behind.
  */
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, test } from 'node:test'
+import { afterEach, beforeEach, test } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
@@ -31,7 +31,7 @@ afterEach(() => {
   rmSync(workDir, { recursive: true, force: true })
 })
 
-test('buildPluginClientBundleDir: auto-scans non-declaration modules, writes manifest.json + .mjs + .gz, and bundles CSS', { timeout: 60_000 }, async () => {
+test('buildPluginClientBundleDir: auto-scans non-declaration modules, writes manifest.json + .mjs + .gz, and bundles CSS', async () => {
   const clientRoot = join(workDir, 'src-client')
   const outDir = join(workDir, 'dist-client')
   mkdirSync(join(clientRoot, 'panels'), { recursive: true })
@@ -94,7 +94,7 @@ test('buildPluginClientBundleDir: auto-scans non-declaration modules, writes man
   assert.deepEqual(Object.keys(second.manifest.modules), ['index.tsx'])
 })
 
-test('buildPluginClientBundleDir: supports explicit modules, controlled npmRoots, async chunks + gzip, and Node bridge execution', { timeout: 60_000 }, async () => {
+test('buildPluginClientBundleDir: supports explicit modules, controlled npmRoots, async chunks + gzip, and Node bridge execution', async () => {
   const pluginDir = join(workDir, 'chart-plugin')
   const clientRoot = join(pluginDir, 'client')
   const outDir = join(pluginDir, 'dist-client')
@@ -149,7 +149,7 @@ test('buildPluginClientBundleDir: supports explicit modules, controlled npmRoots
   }
 })
 
-test('buildPluginClientBundleDir: rejects empty modules, missing clientRoot, and syntax errors without writing partial outDir', { timeout: 60_000 }, async () => {
+test('buildPluginClientBundleDir: rejects empty modules, missing clientRoot, and syntax errors without writing partial outDir', async () => {
   const clientRoot = join(workDir, 'bad-client')
   const outDir = join(workDir, 'bad-out')
   mkdirSync(clientRoot, { recursive: true })
@@ -170,7 +170,7 @@ test('buildPluginClientBundleDir: rejects empty modules, missing clientRoot, and
   assert.equal(existsSync(outDir), false, 'failed prebuild must not leave partial outDir on disk')
 })
 
-test('node-chunk-bridge does not permanently cache rejections; bundler avoids {} fallback & literal string corruption; module discovery uses code-unit order', { timeout: 60_000 }, async () => {
+test('node-chunk-bridge does not permanently cache rejections; bundler avoids {} fallback & literal string corruption; module discovery uses code-unit order', async () => {
   // 1. Discovery sorts by UTF-16 code unit ('Z.tsx' before 'a.tsx') and prebuild manifest keeps deterministic key order.
   const sortRoot = join(workDir, 'sort-client')
   const sortOut = join(workDir, 'sort-out')
@@ -245,7 +245,7 @@ test('node-chunk-bridge does not permanently cache rejections; bundler avoids {}
   }
 })
 
-test('buildPluginClientBundleDir: allows nested outDir inside clientRoot while rejecting enclosing, symlink, dangling, and non-prebuilt targets', { timeout: 60_000 }, async () => {
+test('buildPluginClientBundleDir: allows nested outDir inside clientRoot while rejecting enclosing, symlink, dangling, and non-prebuilt targets', async () => {
   const pluginDir = join(workDir, 'overlap-plugin')
   const clientRoot = join(pluginDir, 'client')
   const panelsDir = join(clientRoot, 'panels')
@@ -352,7 +352,7 @@ test('buildPluginClientBundleDir: allows nested outDir inside clientRoot while r
   assert.equal(readFileSync(cardFile, 'utf8'), 'export const Card = () => "card"\n')
 })
 
-test('buildPluginClientBundleDir: emitGzip=false writes plaintext .mjs/.js and manifest.json without .gz siblings', { timeout: 60_000 }, async () => {
+test('buildPluginClientBundleDir: emitGzip=false writes plaintext .mjs/.js and manifest.json without .gz siblings', async () => {
   const clientRoot = join(workDir, 'plain-client')
   const outDir = join(workDir, 'plain-dist')
   mkdirSync(clientRoot, { recursive: true })

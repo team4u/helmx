@@ -18,7 +18,7 @@
  *
  * runner: tsx --test；每项显式 timeout: 60_000 防死锁；命令加总超时。
  */
-import { mock, test, beforeEach, afterEach } from 'node:test'
+import { vi, test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -126,8 +126,8 @@ function installFetchMock(backends: Map<string, FakeBackend>): { calls: string[]
     }
     return new Response('not found', { status: 404 })
   }
-  const mocked = mock.method(globalThis, 'fetch', impl)
-  return { calls, restore: () => mocked.mock.restore() }
+  const mocked = vi.spyOn(globalThis, 'fetch').mockImplementation(impl)
+  return { calls, restore: () => mocked.mockRestore() }
 }
 
 // ---------------------------------------------------------------------------
@@ -294,7 +294,7 @@ afterEach(() => {
 // 1. catalog：协议分流 / thinkingLevelMap / adaptiveThinking
 // ---------------------------------------------------------------------------
 
-test('magpie1: magpieApi 协议分流与 baseUrl 挂点', { timeout: 60_000 }, () => {
+test('magpie1: magpieApi 协议分流与 baseUrl 挂点', () => {
   assert.deepEqual(magpieApi(['/v1/responses']), { api: 'openai-responses', endpoint: 'v1' })
   assert.deepEqual(magpieApi(['/v1/messages']), { api: 'anthropic-messages', endpoint: 'root' })
   assert.deepEqual(magpieApi([]), { api: 'openai-completions', endpoint: 'v1' })
@@ -302,7 +302,7 @@ test('magpie1: magpieApi 协议分流与 baseUrl 挂点', { timeout: 60_000 }, (
   assert.deepEqual(magpieApi(['/v1/messages', '/v1/responses']), { api: 'openai-responses', endpoint: 'v1' }, 'responses 优先')
 })
 
-test('magpie2: toPiModels 完整映射——api/baseUrl/thinkingLevelMap/forceAdaptiveThinking/ownedBy', { timeout: 60_000 }, () => {
+test('magpie2: toPiModels 完整映射——api/baseUrl/thinkingLevelMap/forceAdaptiveThinking/ownedBy', () => {
   const root = 'http://127.0.0.1:3425'
   const models = toPiModels(CATALOG.data as never, root)
   const byId = new Map(models.map((m) => [m.id, m]))
@@ -345,7 +345,7 @@ test('magpie2: toPiModels 完整映射——api/baseUrl/thinkingLevelMap/forceAd
   }
 })
 
-test('magpie3: thinkingLevelMap 边界——空档位 / Anthropic off 键语义', { timeout: 60_000 }, () => {
+test('magpie3: thinkingLevelMap 边界——空档位 / Anthropic off 键语义', () => {
   assert.equal(thinkingLevelMap([], false), undefined)
   const map = thinkingLevelMap(['none', 'high'], true)!
   assert.equal(map.off, 'none', '有 none 档时 off → none')
@@ -353,7 +353,7 @@ test('magpie3: thinkingLevelMap 边界——空档位 / Anthropic off 键语义'
   assert.equal('off' in mapNoNone, false, 'Anthropic 无 none 档时 off 键删除（SDK 缺省发送禁用 thinking）')
 })
 
-test('magpie4: adaptiveThinking 版本判定', { timeout: 60_000 }, () => {
+test('magpie4: adaptiveThinking 版本判定', () => {
   assert.equal(adaptiveThinking('claude-sonnet-4.6'), true)
   assert.equal(adaptiveThinking('anthropic/claude-opus-4.6-x'), true)
   assert.equal(adaptiveThinking('claude-opus-5-5'), true)
@@ -365,7 +365,7 @@ test('magpie4: adaptiveThinking 版本判定', { timeout: 60_000 }, () => {
 // 2. gateway 配置解析
 // ---------------------------------------------------------------------------
 
-test('magpie5: resolveGateway 优先级 / configuredRoot 语义 / 非法显式 URL 显式报错', { timeout: 60_000 }, () => {
+test('magpie5: resolveGateway 优先级 / configuredRoot 语义 / 非法显式 URL 显式报错', () => {
   const none = resolveGateway({}, {})
   assert.equal(none.root, DEFAULT_MAGPIE_ROOT)
   assert.equal(none.token, DEFAULT_MAGPIE_TOKEN)
@@ -421,7 +421,7 @@ test('magpie5: resolveGateway 优先级 / configuredRoot 语义 / 非法显式 U
 // 3. 真实宿主生命周期：providers 端口挂载 / 缺端口 501 / 默认停用不挂载
 // ---------------------------------------------------------------------------
 
-test('magpie6: 启用经 providers 端口挂载并拉取目录；停用后注销；baseUrl getter 跟随配置', { timeout: 60_000 }, async () => {
+test('magpie6: 启用经 providers 端口挂载并拉取目录；停用后注销；baseUrl getter 跟随配置', async () => {
   const env = await makeEnv()
   try {
     assert.equal(env.host.list().find((p) => p.id === MAGPIE)!.enabled, false, '默认停用注册')
@@ -470,7 +470,7 @@ test('magpie6: 启用经 providers 端口挂载并拉取目录；停用后注销
   }
 })
 
-test('magpie7: 宿主缺 providers 端口时启用显式 501（不静默降级）', { timeout: 60_000 }, async () => {
+test('magpie7: 宿主缺 providers 端口时启用显式 501（不静默降级）', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-magpie-test-'))
   const backends = new Map<string, FakeBackend>()
   const fetchMock = installFetchMock(backends)
@@ -508,7 +508,7 @@ test('magpie7: 宿主缺 providers 端口时启用显式 501（不静默降级�
 // 4. 动作契约
 // ---------------------------------------------------------------------------
 
-test('magpie8: 动作契约——status / refresh / quota（不含路由追踪动作）', { timeout: 60_000 }, async () => {
+test('magpie8: 动作契约——status / refresh / quota（不含路由追踪动作）', async () => {
   const env = await makeEnv()
   try {
     await env.host.enable(MAGPIE)
@@ -548,7 +548,7 @@ test('magpie8: 动作契约——status / refresh / quota（不含路由追踪�
 // 5. 诚实性纪律：失败显式 / 缓存与网关隔离 / 数据源隔离
 // ---------------------------------------------------------------------------
 
-test('magpie9: 显式配置网关失败——refresh 动作显式抛错（不静默）', { timeout: 60_000 }, async () => {
+test('magpie9: 显式配置网关失败——refresh 动作显式抛错（不静默）', async () => {
   const env = await makeEnv()
   try {
     await env.config.set(MAGPIE, { gatewayUrl: 'http://10.255.255.1:3425' })
@@ -572,7 +572,7 @@ test('magpie9: 显式配置网关失败——refresh 动作显式抛错（不静
   }
 })
 
-test('magpie10: 未配置默认 loopback 不可达静默空闲（无 errors[magpie] 噪音），显式 refresh 仍诚实 502；cache-only 永不失败', { timeout: 60_000 }, async () => {
+test('magpie10: 未配置默认 loopback 不可达静默空闲（无 errors[magpie] 噪音），显式 refresh 仍诚实 502；cache-only 永不失败', async () => {
   const env = await makeEnv({ backendAtDefault: { failModels: 'connect ECONNREFUSED 127.0.0.1:3425' } })
   try {
     await env.host.enable(MAGPIE)
@@ -620,7 +620,7 @@ test('magpie10: 未配置默认 loopback 不可达静默空闲（无 errors[magp
   }
 })
 
-test('magpie11: 通用 models.refresh 触发 status 更新（onCatalogChange 端口）', { timeout: 60_000 }, async () => {
+test('magpie11: 通用 models.refresh 触发 status 更新（onCatalogChange 端口）', async () => {
   const env = await makeEnv()
   try {
     await env.host.enable(MAGPIE)
@@ -653,7 +653,7 @@ test('magpie11: 通用 models.refresh 触发 status 更新（onCatalogChange 端
   }
 })
 
-test('magpie12: 缓存与网关隔离——切 root 后旧缓存不冒充；挂起请求结果不发布', { timeout: 60_000 }, async () => {
+test('magpie12: 缓存与网关隔离——切 root 后旧缓存不冒充；挂起请求结果不发布', async () => {
   const env = await makeEnv()
   try {
     await env.host.enable(MAGPIE)
@@ -682,7 +682,7 @@ test('magpie12: 缓存与网关隔离——切 root 后旧缓存不冒充；挂�
   }
 })
 
-test('magpie13: fetch 期间切 root——旧网关挂起结果不发布到新网关名下', { timeout: 60_000 }, async () => {
+test('magpie13: fetch 期间切 root——旧网关挂起结果不发布到新网关名下', async () => {
   // 第二次目录刷新挂起（gate）；发起刷新后切 root，释放 gate：
   // 挂起的旧 root 目录绝不 install / persist / 更新 status。
   let releaseGate: (() => void) | undefined
@@ -714,7 +714,7 @@ test('magpie13: fetch 期间切 root——旧网关挂起结果不发布到新�
   }
 })
 
-test('magpie14: 可达后失败——reachable:false 时 modelCount 不冒充实时成功', { timeout: 60_000 }, async () => {
+test('magpie14: 可达后失败——reachable:false 时 modelCount 不冒充实时成功', async () => {
   const backend: FakeBackend = { models: CATALOG, quotas: QUOTAS }
   const env = await makeEnv({ backendAtDefault: backend })
   try {
@@ -741,7 +741,7 @@ test('magpie14: 可达后失败——reachable:false 时 modelCount 不冒充实
 // 6. turn_settled：会话过滤 + 诊断
 // ---------------------------------------------------------------------------
 
-test('magpie17: turn_settled 只刷新 magpie/ 模型会话（kept 读法；不阻塞结算）', { timeout: 60_000 }, async () => {
+test('magpie17: turn_settled 只刷新 magpie/ 模型会话（kept 读法；不阻塞结算）', async () => {
   const env = await makeEnv()
   try {
     await env.host.enable(MAGPIE)
@@ -776,7 +776,7 @@ test('magpie17: turn_settled 只刷新 magpie/ 模型会话（kept 读法；不�
   }
 })
 
-test('magpie18: 配额失败不清空成「没有配额」——diagnostics 明确记录原因', { timeout: 60_000 }, async () => {
+test('magpie18: 配额失败不清空成「没有配额」——diagnostics 明确记录原因', async () => {
   const backend: FakeBackend = { models: CATALOG, quotas: QUOTAS }
   const env = await makeEnv({ backendAtDefault: backend })
   try {
@@ -803,7 +803,7 @@ test('magpie18: 配额失败不清空成「没有配额」——diagnostics 明�
 // 7. UI spec：无 Emoji / 求值表达式真实可取值 / scope 绑定
 // ---------------------------------------------------------------------------
 
-test('magpie19: UI spec 无 Emoji、scope 绑定 magpie、client 轨道组件导出真实可用', { timeout: 60_000 }, async () => {
+test('magpie19: UI spec 无 Emoji、scope 绑定 magpie、client 轨道组件导出真实可用', async () => {
   const env = await makeEnv({ backendAtDefault: { models: { data: [] }, quotas: { data: [] } } })
   try {
     await env.host.enable(MAGPIE)
@@ -859,7 +859,7 @@ test('magpie19: UI spec 无 Emoji、scope 绑定 magpie、client 轨道组件导
 // 8. provider 请求路径：auth 快照冻结 / stream 委托 baseUrl 修正
 // ---------------------------------------------------------------------------
 
-test('magpie20: auth.resolve 携带冻结 root 的 env；apiKey 与 root 同次快照', { timeout: 60_000 }, async () => {
+test('magpie20: auth.resolve 携带冻结 root 的 env；apiKey 与 root 同次快照', async () => {
   const env = await makeEnv()
   try {
     await env.host.enable(MAGPIE)
@@ -880,7 +880,7 @@ test('magpie20: auth.resolve 携带冻结 root 的 env；apiKey 与 root 同次�
   }
 })
 
-test('magpie21: provider stream 按请求时刻 root 修正 baseUrl（委托产生事件流）', { timeout: 60_000 }, async () => {
+test('magpie21: provider stream 按请求时刻 root 修正 baseUrl（委托产生事件流）', async () => {
   const env = await makeEnv()
   try {
     await env.host.enable(MAGPIE)
@@ -904,7 +904,7 @@ test('magpie21: provider stream 按请求时刻 root 修正 baseUrl（委托产�
   }
 })
 
-test('magpie22: stop() 取消启动后台刷新任务，停止后不再写 status doc 或触发 sidecar 读取', { timeout: 60_000 }, async () => {
+test('magpie22: stop() 取消启动后台刷新任务，停止后不再写 status doc 或触发 sidecar 读取', async () => {
   // 1) 后台刷新在途期间 dispose/stop，随后 resolve 成功结果：不写 status、不拉 quotas/trace
   {
     const refreshGate = deferred<{ providers: string[]; aborted: boolean; errors: Record<string, string>; models: never[]; providerCatalog: never[] }>()
@@ -966,7 +966,7 @@ test('magpie22: stop() 取消启动后台刷新任务，停止后不再写 statu
 // 23-24. 配额投影扩展（单位/池子/主账号）、modelOwners、onlyIfChanged 轮询与 refreshIntervalSec 配置
 // ---------------------------------------------------------------------------
 
-test('magpie23: quotaRows 保留非百分比单位、pool、last、readAt、resetsAt 与错误字段', { timeout: 60_000 }, () => {
+test('magpie23: quotaRows 保留非百分比单位、pool、last、readAt、resetsAt 与错误字段', () => {
   const now = Date.parse('2026-11-21T12:00:00Z')
   const resetsAt = '2026-11-21T14:00:00Z'
   const rows = quotaRows(
@@ -1057,7 +1057,7 @@ test('magpie23: quotaRows 保留非百分比单位、pool、last、readAt、rese
   assert.equal('windowLabel' in rows[8]!, false)
 })
 
-test('magpie24: status 暴露 modelOwners；onlyIfChanged 轮询无变更跳过目录落盘、变更时热更新；quota 回写 status；configSchema 含 showQuotaStatus 与 refreshIntervalSec', { timeout: 60_000 }, async () => {
+test('magpie24: status 暴露 modelOwners；onlyIfChanged 轮询无变更跳过目录落盘、变更时热更新；quota 回写 status；configSchema 含 showQuotaStatus 与 refreshIntervalSec', async () => {
   const backend: FakeBackend = {
     models: {
       data: [
@@ -1080,7 +1080,7 @@ test('magpie24: status 暴露 modelOwners；onlyIfChanged 轮询无变更跳过�
   })
   // 包装 refreshModels 以计数（仍委托真实 models.refresh）
   const origRefresh = env.models.refresh.bind(env.models)
-  const refreshSpy = mock.method(env.models, 'refresh', async (opts?: Parameters<typeof origRefresh>[0]) => {
+  const refreshSpy = vi.spyOn(env.models, 'refresh').mockImplementation(async (opts?: Parameters<typeof origRefresh>[0]) => {
     hostRefreshCount += 1
     return origRefresh(opts)
   })
@@ -1153,12 +1153,12 @@ test('magpie24: status 暴露 modelOwners；onlyIfChanged 轮询无变更跳过�
     assert.equal(intervalField?.maximum, 3600)
     assert.equal(intervalField?.integer, true)
   } finally {
-    refreshSpy.mock.restore()
+    refreshSpy.mockRestore()
     await env.close()
   }
 })
 
-test('magpie25: onlyIfChanged 目录变化仅请求一次 /v1/models、turn_settled 忽略 resetText 倒计时跳变、错误消息经 redact 脱敏、auto-refresh 跨实例正确移除 visibilitychange 监听', { timeout: 60_000 }, async () => {
+test('magpie25: onlyIfChanged 目录变化仅请求一次 /v1/models、turn_settled 忽略 resetText 倒计时跳变、错误消息经 redact 脱敏、auto-refresh 跨实例正确移除 visibilitychange 监听', async () => {
   const secretToken = 'sk-magpie-err-secret-777'
   const backend: FakeBackend = {
     models: {
@@ -1254,7 +1254,7 @@ test('magpie25: onlyIfChanged 目录变化仅请求一次 /v1/models、turn_sett
   }
 })
 
-test('magpie26: normalizeRoot / resolveGateway 严格拒绝 userinfo、query、hash、反斜杠、前导斜杠与控制字符', { timeout: 60_000 }, () => {
+test('magpie26: normalizeRoot / resolveGateway 严格拒绝 userinfo、query、hash、反斜杠、前导斜杠与控制字符', () => {
   const rejected = [
     'http://user:pass@127.0.0.1:3425',
     'http://@127.0.0.1:3425',
@@ -1280,7 +1280,7 @@ test('magpie26: normalizeRoot / resolveGateway 严格拒绝 userinfo、query、h
   assert.equal(normalizeRoot('https://gw.example.com/proxy/v1/'), 'https://gw.example.com/proxy')
 })
 
-test('magpie27: refresh(onlyIfChanged / full) 在途切网关拒 409 且不向旧网关拉配额；新网关空目录不误判已同步', { timeout: 60_000 }, async () => {
+test('magpie27: refresh(onlyIfChanged / full) 在途切网关拒 409 且不向旧网关拉配额；新网关空目录不误判已同步', async () => {
   let releaseGate1: (() => void) | undefined
   let releaseGate2: (() => void) | undefined
   const backendA: FakeBackend = { models: CATALOG, quotas: QUOTAS }
@@ -1339,7 +1339,7 @@ test('magpie27: refresh(onlyIfChanged / full) 在途切网关拒 409 且不向�
   }
 })
 
-test('magpie28: 受管技能 magpie 启动自举、停用即时消失（零幻影提示词）与重新启用恢复', { timeout: 60_000 }, async () => {
+test('magpie28: 受管技能 magpie 启动自举、停用即时消失（零幻影提示词）与重新启用恢复', async () => {
   const { createHelmx } = await import('../../hub/src/app.js')
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-magpie-skill-'))
   const backends = new Map<string, FakeBackend>([

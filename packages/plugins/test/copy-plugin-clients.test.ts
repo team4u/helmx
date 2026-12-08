@@ -17,7 +17,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { describe, test } from 'node:test'
+import { describe, test } from 'vitest'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { buildPluginClientBundleDir } from '@helmx/plugin-build'
@@ -241,7 +241,7 @@ async function fakeBuildBundle(
 }
 
 describe('copy-plugin-clients incremental fingerprint caching', () => {
-  test('cache hit skips esbuild; editing one plugin rebuilds ONLY that plugin; shared input edits invalidate all', { timeout: 60_000 }, async (t) => {
+  test('cache hit skips esbuild; editing one plugin rebuilds ONLY that plugin; shared input edits invalidate all', async (t) => {
     const { copyAndPrebuildPluginClients } = await copyClientsModPromise
     const root = useTempDir(t, 'helmx-copy-clients-hit-')
     const fixture = createPluginsFixture(root)
@@ -385,7 +385,7 @@ describe('copy-plugin-clients incremental fingerprint caching', () => {
     }
   })
 
-  test('missing, corrupted, or stray dist-client output files invalidate ONLY the affected plugin', { timeout: 60_000 }, async (t) => {
+  test('missing, corrupted, or stray dist-client output files invalidate ONLY the affected plugin', async (t) => {
     const { copyAndPrebuildPluginClients } = await copyClientsModPromise
     const root = useTempDir(t, 'helmx-copy-clients-missing-')
     const fixture = createPluginsFixture(root, { withChunkInAlpha: true })
@@ -454,7 +454,7 @@ describe('copy-plugin-clients incremental fingerprint caching', () => {
     assert.equal(existsSync(stray), false, 'stray files in dist-client must be purged on rebuild')
   })
 
-  test('HELMX_CLEAN_DIST=1 and --force bypass cache; cache miss wipes dist-client before re-calling factory for npmDependencies', { timeout: 60_000 }, async (t) => {
+  test('HELMX_CLEAN_DIST=1 and --force bypass cache; cache miss wipes dist-client before re-calling factory for npmDependencies', async (t) => {
     const { copyAndPrebuildPluginClients } = await copyClientsModPromise
     const root = useTempDir(t, 'helmx-copy-clients-force-')
     const fixture = createPluginsFixture(root)
@@ -564,7 +564,7 @@ describe('copy-plugin-clients incremental fingerprint caching', () => {
     assert.deepEqual(observedNpmRootsOnBuild, [1, 1, 1, 1, 1])
   })
 
-  test('real dist/index.js two-layer path skips module import on warm hit, skips esbuild on comment-only dist/index.js edit, and rebuilds when ref changes', { timeout: 60_000 }, async (t) => {
+  test('real dist/index.js two-layer path skips module import on warm hit, skips esbuild on comment-only dist/index.js edit, and rebuilds when ref changes', async (t) => {
     const { copyAndPrebuildPluginClients } = await copyClientsModPromise
     const root = useTempDir(t, 'helmx-copy-clients-fastpath-')
     const pluginsRoot = path.join(root, 'packages/plugins')
@@ -673,7 +673,7 @@ export function createSoloPlugin() {
     assert.deepEqual(builtCalls, ['builtin:solo'])
   })
 
-  test('deleting a plugin client directory prunes stale dist/<deleted>/client, dist-client, and orphan plugin dirs in both clean-dist and copy-plugin-clients', { timeout: 60_000 }, async (t) => {
+  test('deleting a plugin client directory prunes stale dist/<deleted>/client, dist-client, and orphan plugin dirs in both clean-dist and copy-plugin-clients', async (t) => {
     const { copyAndPrebuildPluginClients } = await copyClientsModPromise
     const cleanDistMod = (await import(
       pathToFileURL(path.join(pkgRoot, 'scripts', 'clean-dist.mjs')).href
@@ -723,7 +723,7 @@ export function createSoloPlugin() {
 })
 
 describe('pruneDist dist-client preservation', () => {
-  test('preserves dist/<name>/dist-client for live plugins, prunes removed plugins, and excludes dist-client from keptJsCount', { timeout: 60_000 }, (t) => {
+  test('preserves dist/<name>/dist-client for live plugins, prunes removed plugins, and excludes dist-client from keptJsCount', (t) => {
     const pkgRootDir = useTempDir(t, 'helmx-prune-dist-client-')
     writeFixtureFile(
       pkgRootDir,
@@ -772,7 +772,7 @@ describe('pruneDist dist-client preservation', () => {
 })
 
 describe('build-web incremental fingerprint caching', () => {
-  test('cache hit skips vite build; source/public/workspace/output changes and HELMX_CLEAN_DIST=1 invalidate', { timeout: 60_000 }, async (t) => {
+  test('cache hit skips vite build; source/public/workspace/output changes and HELMX_CLEAN_DIST=1 invalidate', async (t) => {
     const { runWebBuild, extractIndexAssetPaths } = await buildWebModPromise
     const root = useTempDir(t, 'helmx-build-web-')
     const webRoot = path.join(root, 'packages/web')

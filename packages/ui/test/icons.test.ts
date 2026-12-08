@@ -8,7 +8,7 @@
  *   (only components and types are exported).
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { HelmxIcon, type HelmxIconName } from '../src/index.js'
@@ -17,7 +17,7 @@ import * as IconsModule from '../src/icons.js'
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).React = React
 
-test('HelmxIcon: supports laptop / server / circle-slash / file and the shared extra vector icons (SSR)', { timeout: 60_000 }, () => {
+test('HelmxIcon: supports laptop / server / circle-slash / file and the shared extra vector icons (SSR)', () => {
   const cases: ReadonlyArray<[HelmxIconName, RegExp]> = [
     ['laptop', /lucide-laptop/],
     ['server', /lucide-server/],
@@ -46,7 +46,7 @@ test('HelmxIcon: supports laptop / server / circle-slash / file and the shared e
   assert.match(trimmed, /lucide-laptop/)
 })
 
-test('HelmxIcon: unknown icons and prototype-chain properties safely fall back to Circle', { timeout: 60_000 }, () => {
+test('HelmxIcon: unknown icons and prototype-chain properties safely fall back to Circle', () => {
   for (const bad of [undefined, '', 'does-not-exist', 'toString', 'constructor']) {
     const html = renderToString(e(HelmxIcon, { name: bad }))
     assert.match(html, /<svg\b/)
@@ -54,7 +54,7 @@ test('HelmxIcon: unknown icons and prototype-chain properties safely fall back t
   }
 })
 
-test('icons.tsx exports only the HelmxIcon runtime component', { timeout: 60_000 }, () => {
+test('icons.tsx exports only the HelmxIcon runtime component', () => {
   assert.deepEqual(Object.keys(IconsModule), ['HelmxIcon'])
   assert.equal(typeof IconsModule.HelmxIcon, 'function')
 })

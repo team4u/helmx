@@ -10,7 +10,7 @@
  * (records requests and returns real Response objects, matching the `test:unit` no-real-server rule);
  * disk IO uses real temp files cleaned up by `t.after`.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -84,7 +84,7 @@ function makeStubEnv(dataDir: string, extra: NodeJS.ProcessEnv = {}): NodeJS.Pro
 // put: relative paths resolve against caller cwd
 // ---------------------------------------------------------------------------
 
-test('put: relative path resolves against CLI cwd even when HELMX_ENV=1 and HELMX_CWD differ', { timeout: 60_000 }, async (t) => {
+test('put: relative path resolves against CLI cwd even when HELMX_ENV=1 and HELMX_CWD differ', async (t) => {
   const callerDir = useTempDir(t, 'helmx-cli-art-caller-')
   const sessionDir = useTempDir(t, 'helmx-cli-art-session-') // conversation cwd without the file
   const content = Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe, 0x89])
@@ -106,7 +106,7 @@ test('put: relative path resolves against CLI cwd even when HELMX_ENV=1 and HELM
   assert.deepEqual([...(hit.body as Uint8Array)], [...content], 'uploaded bytes match caller directory file')
 })
 
-test('put: relative path existing only in session cwd fails with ENOENT (never switches cwd or searches broadly)', { timeout: 60_000 }, async (t) => {
+test('put: relative path existing only in session cwd fails with ENOENT (never switches cwd or searches broadly)', async (t) => {
   const callerDir = useTempDir(t, 'helmx-cli-art-caller-')
   const sessionDir = useTempDir(t, 'helmx-cli-art-session-')
   await fsp.writeFile(path.join(sessionDir, 'only-in-session.bin'), 'x') // only in session directory
@@ -127,7 +127,7 @@ test('put: relative path existing only in session cwd fails with ENOENT (never s
 // put: ENOENT structured diagnostics
 // ---------------------------------------------------------------------------
 
-test('put: ENOENT diagnostics include requestedPath/resolvedPath/cliCwd/sessionCwd (--json details)', { timeout: 60_000 }, async (t) => {
+test('put: ENOENT diagnostics include requestedPath/resolvedPath/cliCwd/sessionCwd (--json details)', async (t) => {
   const callerDir = useTempDir(t, 'helmx-cli-art-caller-')
   const sessionDir = useTempDir(t, 'helmx-cli-art-session-')
   const hub = makeHubStub({ 'POST /api/conversations/3/artifacts': uploadRoute(3, 'missing.bin') })
@@ -147,7 +147,7 @@ test('put: ENOENT diagnostics include requestedPath/resolvedPath/cliCwd/sessionC
   assert.equal(hub.calls.length, 0, 'read failure must not contact Hub (zero fetch calls)')
 })
 
-test('put: omits sessionCwd note when HELMX_ENV is unset or HELMX_CWD equals cwd', { timeout: 60_000 }, async (t) => {
+test('put: omits sessionCwd note when HELMX_ENV is unset or HELMX_CWD equals cwd', async (t) => {
   const callerDir = useTempDir(t, 'helmx-cli-art-caller-')
   const hub = makeHubStub({ 'POST /api/conversations/3/artifacts': uploadRoute(3, 'missing.bin') })
   const noEnv = await runCliCaptured(
@@ -169,7 +169,7 @@ test('put: omits sessionCwd note when HELMX_ENV is unset or HELMX_CWD equals cwd
   assert.equal(hub.calls.length, 0, 'read failure must not contact Hub (zero fetch calls)')
 })
 
-test('put: read failure makes zero fetch calls even for missing absolute path', { timeout: 60_000 }, async (t) => {
+test('put: read failure makes zero fetch calls even for missing absolute path', async (t) => {
   const callerDir = useTempDir(t, 'helmx-cli-art-caller-')
   const otherDir = useTempDir(t, 'helmx-cli-art-other-')
   const hub = makeHubStub({ 'POST /api/conversations/3/artifacts': uploadRoute(3, 'abs-missing.bin') })
@@ -186,7 +186,7 @@ test('put: read failure makes zero fetch calls even for missing absolute path', 
 // get --output: path resolution, disk write, and byte counting
 // ---------------------------------------------------------------------------
 
-test('get --output: resolves relative path against CLI cwd, reports resolvedPath and actual bytes even without Content-Length', { timeout: 60_000 }, async (t) => {
+test('get --output: resolves relative path against CLI cwd, reports resolvedPath and actual bytes even without Content-Length', async (t) => {
   const callerDir = useTempDir(t, 'helmx-cli-art-get-')
   await fsp.mkdir(path.join(callerDir, 'out'))
   const content = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]), Buffer.from('artifact content-binary')])
@@ -224,7 +224,7 @@ test('get --output: resolves relative path against CLI cwd, reports resolvedPath
   assert.ok(text.out.includes(`(${content.length} bytes)`), `should echo actual byte count: ${text.out}`)
 })
 
-test('get --output: download failure prints diagnostic and keeps existing file intact', { timeout: 60_000 }, async (t) => {
+test('get --output: download failure prints diagnostic and keeps existing file intact', async (t) => {
   const callerDir = useTempDir(t, 'helmx-cli-art-get-')
   const output = path.join(callerDir, 'existing.bin')
   await fsp.writeFile(output, 'existing-deliverable')
@@ -249,7 +249,7 @@ test('get --output: download failure prints diagnostic and keeps existing file i
   assert.equal(await fsp.readFile(output, 'utf8'), 'existing-deliverable')
 })
 
-test('get --output & conversations file --output: auto-creates nested parent directories before writing', { timeout: 60_000 }, async (t) => {
+test('get --output & conversations file --output: auto-creates nested parent directories before writing', async (t) => {
   const callerDir = useTempDir(t, 'helmx-cli-art-get-')
   const payload = Buffer.from('nested-artifact-bytes')
   const hub = makeHubStub({
@@ -279,7 +279,7 @@ test('get --output & conversations file --output: auto-creates nested parent dir
   assert.deepEqual([...(await fsp.readFile(expectedFile))], [...payload])
 })
 
-test('get --output & conversations file --output: rejects empty or trailing-slash --output before contacting Hub (zero fetch)', { timeout: 60_000 }, async (t) => {
+test('get --output & conversations file --output: rejects empty or trailing-slash --output before contacting Hub (zero fetch)', async (t) => {
   const callerDir = useTempDir(t, 'helmx-cli-art-get-')
   const hub = makeHubStub({
     'GET /api/artifacts/art-9/content': () =>
@@ -300,7 +300,7 @@ test('get --output & conversations file --output: rejects empty or trailing-slas
   assert.equal(hub.calls.length, 0, 'invalid --output flag must fail before any Hub HTTP call')
 })
 
-test('get --output: write failure (ENOTDIR parent file & EISDIR existing dir) reports structured details, reason hint, and cancels stream', { timeout: 60_000 }, async (t) => {
+test('get --output: write failure (ENOTDIR parent file & EISDIR existing dir) reports structured details, reason hint, and cancels stream', async (t) => {
   const callerDir = useTempDir(t, 'helmx-cli-art-get-')
   await fsp.writeFile(path.join(callerDir, 'blocker'), 'not-a-dir')
   await fsp.mkdir(path.join(callerDir, 'existing-dir'))
@@ -362,7 +362,7 @@ test('get --output: write failure (ENOTDIR parent file & EISDIR existing dir) re
 // conversations file: workspace file read (text, --json, --current, binary --output)
 // ---------------------------------------------------------------------------
 
-test('conversations file: reads text (--plain / --json / --current), rejects binary without --output, and writes --output to caller cwd', { timeout: 60_000 }, async (t) => {
+test('conversations file: reads text (--plain / --json / --current), rejects binary without --output, and writes --output to caller cwd', async (t) => {
   const callerDir = useTempDir(t, 'helmx-cli-wsfile-caller-')
   const sessionDir = useTempDir(t, 'helmx-cli-wsfile-session-')
   const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff])

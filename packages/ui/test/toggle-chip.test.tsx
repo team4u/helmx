@@ -8,7 +8,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import React from 'react'
 import { UI_SHARED_EXPORTS } from '@helmx/protocol'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
@@ -25,16 +25,15 @@ afterEach(
   () => {
     resetHappyDom()
   },
-  { timeout: 60_000 },
 )
 
-test('ToggleChip and ToggleChipGroup are registered in UI_SHARED_EXPORTS', { timeout: 60_000 }, () => {
+test('ToggleChip and ToggleChipGroup are registered in UI_SHARED_EXPORTS', () => {
   const shared = UI_SHARED_EXPORTS as readonly string[]
   assert.ok(shared.includes('ToggleChip'), 'UI_SHARED_EXPORTS must include ToggleChip')
   assert.ok(shared.includes('ToggleChipGroup'), 'UI_SHARED_EXPORTS must include ToggleChipGroup')
 })
 
-test('ToggleChip SSR: supports xs/sm/md sizes, mono, semantic icon, nested Badge, and never injects check/plus icons', { timeout: 60_000 }, () => {
+test('ToggleChip SSR: supports xs/sm/md sizes, mono, semantic icon, nested Badge, and never injects check/plus icons', () => {
   const html = renderToString(
     e(
       ToggleChipGroup,
@@ -66,7 +65,7 @@ test('ToggleChip SSR: supports xs/sm/md sizes, mono, semantic icon, nested Badge
   assert.doesNotMatch(html, /lucide-plus/, 'ToggleChip must never render a plus icon')
 })
 
-test('ToggleChip DOM: role-aware ARIA attributes, semantic icon preservation, ref forwarding, and click toggle', { timeout: 60_000 }, async () => {
+test('ToggleChip DOM: role-aware ARIA attributes, semantic icon preservation, ref forwarding, and click toggle', async () => {
   ensureHappyDom()
   const container = document.createElement('div')
   document.body.appendChild(container)

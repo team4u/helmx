@@ -1,7 +1,7 @@
 /**
  * CLI dynamic action flag generation/collision safety and workflow/core API alignment tests.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -14,7 +14,7 @@ import {
   useTempDir,
 } from './helpers/cli-harness.js'
 
-test('dynamic actions: schema-to-flags, type coercion, --input mutual exclusion, cli.command path, conflict error', { timeout: 60_000 }, async (t) => {
+test('dynamic actions: schema-to-flags, type coercion, --input mutual exclusion, cli.command path, conflict error', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const manifests = [
     {
@@ -82,7 +82,7 @@ test('dynamic actions: schema-to-flags, type coercion, --input mutual exclusion,
   assert.match(help.out, /triggers fire/)
 })
 
-test('core commands still execute when dynamic commands attempt to shadow core paths; conflicts only fail dynamic invocations', { timeout: 60_000 }, async (t) => {
+test('core commands still execute when dynamic commands attempt to shadow core paths; conflicts only fail dynamic invocations', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -120,7 +120,7 @@ test('core commands still execute when dynamic commands attempt to shadow core p
   assert.equal(parseCliError(dyn).code, 'command_conflict')
 })
 
-test('workflows inspect/abort: positional argument maps to runId (dynamic action command)', { timeout: 60_000 }, async (t) => {
+test('workflows inspect/abort: positional argument maps to runId (dynamic action command)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const manifests = [
     {
@@ -162,7 +162,7 @@ test('workflows inspect/abort: positional argument maps to runId (dynamic action
   assert.deepEqual(abortHit.body, { input: { runId: 'run-1' } })
 })
 
-test('hidden dynamic actions do not expose commands', { timeout: 60_000 }, async (t) => {
+test('hidden dynamic actions do not expose commands', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {},
@@ -176,7 +176,7 @@ test('hidden dynamic actions do not expose commands', { timeout: 60_000 }, async
   assert.equal(parseCliError(r).code, 'unknown_command')
 })
 
-test('dynamic actions with empty command path or invalid segments fail explicitly', { timeout: 60_000 }, async (t) => {
+test('dynamic actions with empty command path or invalid segments fail explicitly', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {},
@@ -214,7 +214,7 @@ test('dynamic actions with empty command path or invalid segments fail explicitl
   assert.ok('error' in lines[2]!)
 })
 
-test('dynamic actions whose properties collide with reserved flag names remain invokable via --input', { timeout: 60_000 }, async (t) => {
+test('dynamic actions whose properties collide with reserved flag names remain invokable via --input', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -257,7 +257,7 @@ test('dynamic actions whose properties collide with reserved flag names remain i
   assert.match(extraDash.err, /stray --json/)
 })
 
-test('camelCase vs kebab-case property collision fails safely instead of last-wins while preserving non-colliding flags', { timeout: 60_000 }, async (t) => {
+test('camelCase vs kebab-case property collision fails safely instead of last-wins while preserving non-colliding flags', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -334,7 +334,7 @@ const WF_RUN_MANIFESTS = [
   },
 ]
 
-test('conversations entry: parses and validates [id] <entryId> and --current', { timeout: 60_000 }, async (t) => {
+test('conversations entry: parses and validates [id] <entryId> and --current', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -378,7 +378,7 @@ test('conversations entry: parses and validates [id] <entryId> and --current', {
   assert.equal(extra.code, 1)
 })
 
-test('conversations get: --limit/--turns/--cursor map to query params; --current reads env var', { timeout: 60_000 }, async (t) => {
+test('conversations get: --limit/--turns/--cursor map to query params; --current reads env var', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -443,7 +443,7 @@ test('conversations get: --limit/--turns/--cursor map to query params; --current
   assert.equal(hub.hits.length, hitsBeforeInvalid, 'invalid flag combinations must not hit Hub')
 })
 
-test('conversations list: --profile maps to profileId and --status validates against enum', { timeout: 60_000 }, async (t) => {
+test('conversations list: --profile maps to profileId and --status validates against enum', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -475,7 +475,7 @@ test('conversations list: --profile maps to profileId and --status validates aga
   assert.equal(parseCliError(bad).message, '--status must be working|blocked|done|idle|error, got "bogus"')
 })
 
-test('send --meta: passes JSON object as body.meta; rejects non-object JSON at CLI boundary', { timeout: 60_000 }, async (t) => {
+test('send --meta: passes JSON object as body.meta; rejects non-object JSON at CLI boundary', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -501,7 +501,7 @@ test('send --meta: passes JSON object as body.meta; rejects non-object JSON at C
   assert.ok(!('meta' in (hub.hits.at(-1)?.body as Record<string, unknown>)))
 })
 
-test('send --wait: uses ?wait=1; --json returns full result, human mode prints answer text', { timeout: 60_000 }, async (t) => {
+test('send --wait: uses ?wait=1; --json returns full result, human mode prints answer text', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const result = {
     conversationId: 7,
@@ -546,7 +546,7 @@ test('send --wait: uses ?wait=1; --json returns full result, human mode prints a
   assert.equal(parseCliError(failed).code, 'input_unanswered')
 })
 
-test('workflows runs: lists all runs, --current filters by conversationId, extra positionals rejected', { timeout: 60_000 }, async (t) => {
+test('workflows runs: lists all runs, --current filters by conversationId, extra positionals rejected', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -581,7 +581,7 @@ test('workflows runs: lists all runs, --current filters by conversationId, extra
   assert.equal(parseCliError(stray).code, 'unexpected_positional')
 })
 
-test('workflows run --wait: prints run/result on success and exits non-zero on failure', { timeout: 60_000 }, async (t) => {
+test('workflows run --wait: prints run/result on success and exits non-zero on failure', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const workflowName = `saved-${path.basename(dir)}`
   const doneRun = {
@@ -640,7 +640,7 @@ test('workflows run --wait: prints run/result on success and exits non-zero on f
   assert.equal(parseCliError(failed).code, 'workflow_failed')
 })
 
-test('workflows run: file positional reads script, name positional sets name, passes --resume-from-run-id and --args', { timeout: 60_000 }, async (t) => {
+test('workflows run: file positional reads script, name positional sets name, passes --resume-from-run-id and --args', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const workflowName = `saved-${path.basename(dir)}`
   const hub = await startMockHub(
@@ -685,7 +685,7 @@ test('workflows run: file positional reads script, name positional sets name, pa
   assert.equal(body?.input?.script, undefined)
 })
 
-test('plugins doc: GET /api/plugins/:id/docs/:name; --json returns full envelope, human mode prints value', { timeout: 60_000 }, async (t) => {
+test('plugins doc: GET /api/plugins/:id/docs/:name; --json returns full envelope, human mode prints value', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -726,7 +726,7 @@ test('plugins doc: GET /api/plugins/:id/docs/:name; --json returns full envelope
   assert.equal(parseCliError(noArgs).code, 'missing_id')
 })
 
-test('workflows run extensions: defaultCwd suppression, --args-file <path|->, and --result-only', { timeout: 60_000 }, async (t) => {
+test('workflows run extensions: defaultCwd suppression, --args-file <path|->, and --result-only', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-wf-ext-')
   const manifests = [
     {

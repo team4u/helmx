@@ -13,7 +13,7 @@
  *   fields — never enrollment tokens or other credentials.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { PluginUiContribution } from '@helmx/protocol'
@@ -27,7 +27,6 @@ import { HostStoreProviders } from './helpers/host-store.js'
 
 const e = React.createElement
 const EMOJI_REGEX = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u
-
 
 import type { NodeInfo } from '../src/nodes/node-center-model.js'
 
@@ -98,7 +97,7 @@ function clientProbeModule(name: string, slug: string): void {
 // Client track rendering
 // ---------------------------------------------------------------------------
 
-test('node slot client track: existing node renders contributions with faithful NodeDetailSlotProps', { timeout: 60_000 }, () => {
+test('node slot client track: existing node renders contributions with faithful NodeDetailSlotProps', () => {
   clientProbeModule('demo:ops', 'NodeOpsSection')
   const store = storeWith([
     {
@@ -121,7 +120,7 @@ test('node slot client track: existing node renders contributions with faithful 
   assert.doesNotMatch(html, EMOJI_REGEX)
 })
 
-test('node slot client track: component receives the real slotProps data', { timeout: 60_000 }, () => {
+test('node slot client track: component receives the real slotProps data', () => {
   seedPluginClientModule('demo:ops', 'node-data.tsx', {
     NodeData: (props: Record<string, unknown>) =>
       e('section', { 'data-node-data': String(props['nodeId'] ?? '') }, `node ${String(props['nodeId'] ?? '')} online=${String(props['isOnline'])}`),
@@ -140,7 +139,7 @@ test('node slot client track: component receives the real slotProps data', { tim
 // Mount boundaries
 // ---------------------------------------------------------------------------
 
-test('node slot mount boundaries: new-node enrollment mode and no-selection render no contributions', { timeout: 60_000 }, () => {
+test('node slot mount boundaries: new-node enrollment mode and no-selection render no contributions', () => {
   clientProbeModule('demo:ops', 'NodeOpsSection')
   const store = storeWith([
     {
@@ -165,7 +164,7 @@ test('node slot mount boundaries: new-node enrollment mode and no-selection rend
 // Multi-contribution ordering and plugin disabling
 // ---------------------------------------------------------------------------
 
-test('node slot multiple contributions: priority desc, order asc, stable', { timeout: 60_000 }, () => {
+test('node slot multiple contributions: priority desc, order asc, stable', () => {
   const contribModule = (mark: string) => ({ [mark]: () => e('section', { 'data-mark': mark }, `contrib-${mark}`) })
   seedPluginClientModule('demo:a', 'a1.tsx', contribModule('A'))
   seedPluginClientModule('demo:b', 'b1.tsx', contribModule('B'))
@@ -184,7 +183,7 @@ test('node slot multiple contributions: priority desc, order asc, stable', { tim
   assert.ok(posB !== -1 && posB < posA, 'higher priority wins (B before A)')
 })
 
-test('node slot plugin disabled: contribution vanishes immediately once removed from groupedUi', { timeout: 60_000 }, () => {
+test('node slot plugin disabled: contribution vanishes immediately once removed from groupedUi', () => {
   clientProbeModule('demo:ops', 'NodeOpsSection')
   const contribution: PluginUiContribution = {
     pluginId: 'demo:ops',
@@ -206,7 +205,7 @@ test('node slot plugin disabled: contribution vanishes immediately once removed 
 // Node-switch prop hygiene & honest offline state
 // ---------------------------------------------------------------------------
 
-test('node slot node switch: props never leak the previous node data', { timeout: 60_000 }, () => {
+test('node slot node switch: props never leak the previous node data', () => {
   clientProbeModule('demo:ops', 'NodeOpsSection')
   const store = storeWith([
     {
@@ -228,7 +227,7 @@ test('node slot node switch: props never leak the previous node data', { timeout
   assert.doesNotMatch(second, /worker-gpu-1/, 'no previous node ID lingers')
 })
 
-test('node slot offline node: honestly passes isOnline=false', { timeout: 60_000 }, () => {
+test('node slot offline node: honestly passes isOnline=false', () => {
   clientProbeModule('demo:ops', 'NodeOpsSection')
   const store = storeWith([
     {
@@ -250,7 +249,7 @@ test('node slot offline node: honestly passes isOnline=false', { timeout: 60_000
 // Credential boundaries
 // ---------------------------------------------------------------------------
 
-test('node slot slotProps carries only the four public protocol fields, never tokens or credentials', { timeout: 60_000 }, () => {
+test('node slot slotProps carries only the four public protocol fields, never tokens or credentials', () => {
   clientProbeModule('demo:ops', 'NodeOpsSection')
   const store = storeWith([
     {

@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -11,7 +11,7 @@ import { makeTestStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 
-test('已挂载插件视图在快照重建后重载模块与样式，无关插件失效不重建视图', { timeout: 60_000 }, async () => {
+test('已挂载插件视图在快照重建后重载模块与样式，无关插件失效不重建视图', async () => {
   Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
   mountSharedPluginNamespaces({ realHooks: true })
   const originalFetch = globalThis.fetch

@@ -3,10 +3,10 @@
  * 无法识别返回空串（回退普通代码样式，不猜造语言）。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { detectLanguage, languageFromFilename, languageFromMime } from '../src/conversation/code-language.js'
 
-test('languageFromFilename 按后缀推导语言', { timeout: 60_000 }, () => {
+test('languageFromFilename 按后缀推导语言', () => {
   assert.equal(languageFromFilename('index.ts'), 'typescript')
   assert.equal(languageFromFilename('App.TSX'), 'typescript')
   assert.equal(languageFromFilename('main.mjs'), 'javascript')
@@ -38,7 +38,7 @@ test('languageFromFilename 按后缀推导语言', { timeout: 60_000 }, () => {
   assert.equal(languageFromFilename('Main.scala'), 'scala')
 })
 
-test('languageFromFilename 无法识别时返回空串', { timeout: 60_000 }, () => {
+test('languageFromFilename 无法识别时返回空串', () => {
   assert.equal(languageFromFilename('binary'), '')
   assert.equal(languageFromFilename('archive.tar'), '')
   assert.equal(languageFromFilename('.dotfile'), '')
@@ -46,7 +46,7 @@ test('languageFromFilename 无法识别时返回空串', { timeout: 60_000 }, ()
   assert.equal(languageFromFilename(undefined), '')
 })
 
-test('languageFromMime 按 mimeType 推导语言（容忍参数与大小写）', { timeout: 60_000 }, () => {
+test('languageFromMime 按 mimeType 推导语言（容忍参数与大小写）', () => {
   assert.equal(languageFromMime('text/markdown; charset=utf-8'), 'markdown')
   assert.equal(languageFromMime('application/json'), 'json')
   assert.equal(languageFromMime('Application/JSON'), 'json')
@@ -62,7 +62,7 @@ test('languageFromMime 按 mimeType 推导语言（容忍参数与大小写）',
   assert.equal(languageFromMime(undefined), '')
 })
 
-test('detectLanguage 后缀优先、mimeType 兜底', { timeout: 60_000 }, () => {
+test('detectLanguage 后缀优先、mimeType 兜底', () => {
   assert.equal(detectLanguage('script.ts', 'text/plain'), 'typescript')
   assert.equal(detectLanguage('blob', 'application/json'), 'json')
   assert.equal(detectLanguage(undefined, 'application/json'), 'json')

@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { appendFile, cp } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, it, test } from 'node:test';
+import { describe, it, test, type TestContext } from 'vitest';
 import { useTempDir, sanitizedHostEnv } from '@helmx/test-kit/node';
 import { writeCurrentRelease } from '@helmx/env-io';
 import { readPidRecord } from '../../src/launcher/records.js';
@@ -50,7 +50,7 @@ function newShutdown(): { promise: Promise<void>; request: () => void } {
   return { promise, request };
 }
 
-async function setupAttach(t: import('node:test').TestContext, root: string, latest = '1.0.0'): Promise<AttachHarness> {
+async function setupAttach(t: TestContext, root: string, latest = '1.0.0'): Promise<AttachHarness> {
   const spec = { pkgName: PKG, latest, payloads: new Map<string, string>() };
   const core = createFakeCore(spec);
   const captured = captureIo(sanitizedHostEnv({ HELMX_PAYLOAD_PACKAGE: PKG }));
@@ -115,7 +115,7 @@ async function commitFixtureRelease(root: string, version: string, mode?: FakePa
 }
 
 // Keep serial: inspects process.listenerCount('SIGINT'/'SIGTERM') before/after foreground attach.
-test('attach streams log lines appended after readiness', { timeout: 60_000 }, async (t) => {
+test('attach streams log lines appended after readiness', async (t) => {
   const root = useTempDir(t, 'helmx-attach-stream-');
   await commitFixtureRelease(root, '2.0.0');
 
@@ -141,7 +141,7 @@ test('attach streams log lines appended after readiness', { timeout: 60_000 }, a
   });
 
   const record = await waitForPidRecord(root);
-  t.after(() => cleanupPid(record.pid));
+  t.onTestFinished(() => cleanupPid(record.pid));
   assert.deepEqual(await getJson(port, '/__version'), { version: '2.0.0' });
 
   // Appended hub log output reaches the operator's terminal through the attach loop.
@@ -164,15 +164,15 @@ test('attach streams log lines appended after readiness', { timeout: 60_000 }, a
   await waitUntilDead(record.pid);
 });
 
-describe('launcher-run', { concurrency: 4, timeout: 60_000 }, () => {
-it('attach installs on first use, streams the banner, and the shutdown signal stops only a verified hub', { timeout: 60_000 }, async (t) => {
+describe('launcher-run', { concurrent: true }, () => {
+it('attach installs on first use, streams the banner, and the shutdown signal stops only a verified hub', async (t) => {
   const h = await setupAttach(t, useTempDir(t, 'helmx-attach-install-'));
   await h.addPayload('1.0.0');
   const shutdown = newShutdown();
   const done = runHubForeground({ ...h.options(), shutdownSignal: shutdown.promise });
 
   const record = await waitForPidRecord(h.root);
-  t.after(() => cleanupPid(record.pid));
+  t.onTestFinished(() => cleanupPid(record.pid));
   assert.deepEqual(await getJson(h.port, '/__version'), { version: '1.0.0' });
   assert.match(h.outText(), /no release installed under/);
   await waitForText(h.outText, `hub 1.0.0 running: pid ${record.pid}`);
@@ -199,11 +199,11 @@ it('attach installs on first use, streams the banner, and the shutdown signal st
   await waitUntilDead(record.pid);
 });
 
-it('attach refuses to adopt a hub it did not start', { timeout: 60_000 }, async (t) => {
+it('attach refuses to adopt a hub it did not start', async (t) => {
   const h = await setupAttach(t, useTempDir(t, 'helmx-attach-refuse-'));
   await h.addPayload('1.0.0');
   const alienPid = spawnAlienProcess();
-  t.after(() => cleanupPid(alienPid));
+  t.onTestFinished(() => cleanupPid(alienPid));
   // A live pid record pointing at a foreign process is the adoption attempt.
   const { writePidRecord } = await import('../../src/launcher/records.js');
   await writePidRecord(h.root, {
@@ -220,7 +220,7 @@ it('attach refuses to adopt a hub it did not start', { timeout: 60_000 }, async 
   });
 });
 
-it('an unexpected hub death ends the attach with exit 1 and the log pointer', { timeout: 60_000 }, async (t) => {
+it('an unexpected hub death ends the attach with exit 1 and the log pointer', async (t) => {
   const root = useTempDir(t, 'helmx-attach-death-');
   await commitFixtureRelease(root, '1.0.0');
 
@@ -235,7 +235,7 @@ it('an unexpected hub death ends the attach with exit 1 and the log pointer', { 
   });
 
   const record = await waitForPidRecord(root);
-  t.after(() => cleanupPid(record.pid));
+  t.onTestFinished(() => cleanupPid(record.pid));
   assert.deepEqual(await getJson(port, '/__version'), { version: '1.0.0' });
 
   cleanupPid(record.pid); // kill the wrapper: the hub dies under the attach
@@ -244,7 +244,7 @@ it('an unexpected hub death ends the attach with exit 1 and the log pointer', { 
   assert.match(captured.errText(), /hub\.log/);
 });
 
-it('attach escalates to a process-tree kill when the hub ignores SIGTERM', { timeout: 60_000 }, async (t) => {
+it('attach escalates to a process-tree kill when the hub ignores SIGTERM', async (t) => {
   const root = useTempDir(t, 'helmx-attach-escalate-');
   await commitFixtureRelease(root, '1.0.0', 'ignore-signal');
   const captured = captureIo(sanitizedHostEnv({ HELMX_PAYLOAD_PACKAGE: PKG }));
@@ -263,7 +263,7 @@ it('attach escalates to a process-tree kill when the hub ignores SIGTERM', { tim
   });
 
   const record = await waitForPidRecord(root);
-  t.after(() => cleanupPid(record.pid));
+  t.onTestFinished(() => cleanupPid(record.pid));
   assert.deepEqual(await getJson(port, '/__version'), { version: '1.0.0' });
 
   shutdown.request();

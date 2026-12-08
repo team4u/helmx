@@ -13,7 +13,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, beforeEach, afterEach, test } from 'node:test'
+import { describe, beforeEach, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -61,7 +61,7 @@ describe("compaction-ui", () => {
 
   beforeEach(() => {
     savedResizeObserver = globalThis.ResizeObserver
-  }, { timeout: 60_000 })
+  })
 
   afterEach(() => {
     for (const r of activeRoots) {
@@ -76,7 +76,7 @@ describe("compaction-ui", () => {
     window.history.replaceState(null, '', '/')
     globalThis.fetch = originalFetch
     ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = savedResizeObserver
-  }, { timeout: 60_000 })
+  })
 
   function makeConversation(overrides: Partial<ConversationSummary> = {}): ConversationSummary {
     return {
@@ -157,7 +157,7 @@ describe("compaction-ui", () => {
   // 1. Pure functions: parseCompactSlashCommand
   // ---------------------------------------------------------------------------
 
-  test('parseCompactSlashCommand: exact /compact recognition with optional instructions', { timeout: 60_000 }, () => {
+  test('parseCompactSlashCommand: exact /compact recognition with optional instructions', () => {
     assert.deepEqual(parseCompactSlashCommand('/compact'), {})
     assert.deepEqual(parseCompactSlashCommand('/compact   '), {})
     assert.deepEqual(parseCompactSlashCommand('  /compact  '), {})
@@ -173,7 +173,7 @@ describe("compaction-ui", () => {
   // 2. ConversationTimeline: pending compaction divider rendering and fingerprint
   // ---------------------------------------------------------------------------
 
-  test('ConversationTimeline: compacting=true renders the in-progress divider with spinner ahead of queued messages', { timeout: 60_000 }, async () => {
+  test('ConversationTimeline: compacting=true renders the in-progress divider with spinner ahead of queued messages', async () => {
     ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = NoopResizeObserver
     const conversation = makeConversation({
       status: 'idle',
@@ -229,7 +229,7 @@ describe("compaction-ui", () => {
     assert.ok(dividerPos >= 0 && queuedPos > dividerPos, 'the pending divider renders before queued messages')
   })
 
-  test('ConversationTimeline: compacting changes keep the bottom anchor attached to the latest content', { timeout: 60_000 }, async () => {
+  test('ConversationTimeline: compacting changes keep the bottom anchor attached to the latest content', async () => {
     ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = NoopResizeObserver
 
     const baseConv = makeConversation({
@@ -278,7 +278,7 @@ describe("compaction-ui", () => {
   // 3. Composer: compacting=true switches to busy controls and placeholder (context readout moved to builtin:context-receipt)
   // ---------------------------------------------------------------------------
 
-  test('Composer: status=idle && compacting=true switches to busy/stop/queue controls', { timeout: 60_000 }, async () => {
+  test('Composer: status=idle && compacting=true switches to busy/stop/queue controls', async () => {
     ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = NoopResizeObserver
     const captured: CapturedRequest[] = []
     installApiStub(captured)
@@ -334,7 +334,7 @@ describe("compaction-ui", () => {
   // 4. Composer: /compact <instructions> forwarding and the repeat-submit guard
   // ---------------------------------------------------------------------------
 
-  test('Composer: /compact <instructions> forwards instructions; a repeat submit at compacting=true is blocked with a notice', { timeout: 60_000 }, async () => {
+  test('Composer: /compact <instructions> forwards instructions; a repeat submit at compacting=true is blocked with a notice', async () => {
     ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = NoopResizeObserver
     const captured: CapturedRequest[] = []
     installApiStub(captured)
@@ -411,7 +411,7 @@ describe("compaction-ui", () => {
   // 5. ConversationPane: more-menu disable with the in-progress copy, and the pending divider passthrough
   // ---------------------------------------------------------------------------
 
-  test('ConversationPane: at compacting=true the menu item disables showing the in-progress copy with spinner; the timeline renders the pending divider', { timeout: 60_000 }, async () => {
+  test('ConversationPane: at compacting=true the menu item disables showing the in-progress copy with spinner; the timeline renders the pending divider', async () => {
     ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = NoopResizeObserver
     const compactCalls: string[] = []
     let activeConversations: ConversationSummary[] = [

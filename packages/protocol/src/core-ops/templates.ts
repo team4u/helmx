@@ -3,7 +3,9 @@
  * Drives HTTP (`/api/templates*`), `core:templates.*` actions, and static `helmx templates *` CLI commands.
  */
 import { TEMPLATE_ID_PATTERN } from '../assets.js'
+import { CORE_HTTP_ROUTES } from '../core-rpc-routes.js'
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
+import { s } from '../schema-builder.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_EMPTY_INPUT_SCHEMA,
@@ -13,12 +15,8 @@ import {
   extendCoreObjectSchema,
   type CoreOperationSpec,
 } from './types.js'
-import type { JsonSchema } from '../plugin-contract-types.js'
 
-const TEMPLATE_ID_SCHEMA: JsonSchema = {
-  type: 'string',
-  pattern: TEMPLATE_ID_PATTERN.source,
-}
+const TEMPLATE_ID_SCHEMA = s.string({ pattern: TEMPLATE_ID_PATTERN })
 
 export const TEMPLATE_CORE_OPERATIONS = [
   {
@@ -29,9 +27,7 @@ export const TEMPLATE_CORE_OPERATIONS = [
     inputSchema: CORE_EMPTY_INPUT_SCHEMA,
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/templates',
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['templates.list'],
       methodNotAllowed: true,
     },
     cli: {
@@ -54,11 +50,8 @@ export const TEMPLATE_CORE_OPERATIONS = [
     ),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'PUT',
-      path: '/api/templates/:id',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['templates.save'],
       pathValidators: { id: 'id' },
-      bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.templateSave),
       methodNotAllowed: true,
     },
@@ -77,19 +70,11 @@ export const TEMPLATE_CORE_OPERATIONS = [
     domain: 'templates',
     id: 'delete',
     description: 'Delete prompt template',
-    inputSchema: {
-      type: 'object',
-      properties: { id: TEMPLATE_ID_SCHEMA },
-      required: ['id'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({ id: TEMPLATE_ID_SCHEMA }),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: {
-      method: 'DELETE',
-      path: '/api/templates/:id',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['templates.delete'],
       pathValidators: { id: 'id' },
-      bodyMode: 'none',
       methodNotAllowed: true,
     },
     cli: {

@@ -1,10 +1,9 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { captureTimelineScrollAnchor, restoreTimelineScrollAnchor } from '../src/conversation/timeline-scroll-anchor.js'
 
-
-test('captureTimelineScrollAnchor selects the first row intersecting the viewport and captures bottom/entryId/turnTailId', { timeout: 60_000 }, () => {
+test('captureTimelineScrollAnchor selects the first row intersecting the viewport and captures bottom/entryId/turnTailId', () => {
   const scroller = document.createElement('div')
   const visible = document.createElement('div')
   visible.dataset.entryId = 'visible'
@@ -28,7 +27,7 @@ test('captureTimelineScrollAnchor selects the first row intersecting the viewpor
   }
 })
 
-test('restoreTimelineScrollAnchor corrects only residual movement', { timeout: 60_000 }, () => {
+test('restoreTimelineScrollAnchor corrects only residual movement', () => {
   const scroller = document.createElement('div')
   const visible = document.createElement('div')
   visible.dataset.entryId = 'visible'
@@ -53,7 +52,7 @@ test('restoreTimelineScrollAnchor corrects only residual movement', { timeout: 6
   assert.deepEqual(writes, [45], 'only the remaining 45px shift is corrected')
 })
 
-test('restoreTimelineScrollAnchor recovers remounted assistant turn via data-turn-tail-id + bottom and ignores truly detached anchors', { timeout: 60_000 }, () => {
+test('restoreTimelineScrollAnchor recovers remounted assistant turn via data-turn-tail-id + bottom and ignores truly detached anchors', () => {
   const scroller = document.createElement('div')
   const detached = document.createElement('div')
   let top = 200
@@ -85,7 +84,7 @@ test('restoreTimelineScrollAnchor recovers remounted assistant turn via data-tur
   assert.deepEqual(writes, [320], 'compensates rect.bottom - anchor.bottom (380 - 260 = +120px)')
 })
 
-test('restoreTimelineScrollAnchor does not shift downward on connected SSE turn tail growth, but anchors bottom on connected headless mega-turn prepend', { timeout: 60_000 }, () => {
+test('restoreTimelineScrollAnchor does not shift downward on connected SSE turn tail growth, but anchors bottom on connected headless mega-turn prepend', () => {
   const scroller = document.createElement('div')
   const turn = document.createElement('div')
   turn.dataset.entryId = '20'

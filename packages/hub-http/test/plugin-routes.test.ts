@@ -8,7 +8,7 @@
  *   responses while preserving status/headers and skipping binary streams without buffering.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { brotliCompressSync, deflateSync, gunzipSync, gzipSync } from 'node:zlib'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { createHubHandler, type KernelHttpTarget, PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES } from '../src/index.js'
@@ -56,7 +56,7 @@ async function makeRouteHarness(plugins: PluginDefinition[], stash: SecretStash 
   }
 }
 
-test('ctx.route: supports PATCH & HEAD, extracts decoded :param segments, prefers static over param, and preserves 1-arg handlers', { timeout: 60_000 }, async () => {
+test('ctx.route: supports PATCH & HEAD, extracts decoded :param segments, prefers static over param, and preserves 1-arg handlers', async () => {
   const env = await makeRouteHarness([
     {
       id: 'ext:items',
@@ -147,7 +147,7 @@ test('ctx.route: supports PATCH & HEAD, extracts decoded :param segments, prefer
   }
 })
 
-test('ctx.route: rejects duplicate/colliding route patterns, duplicate param names, and invalid methods with 400 validation_error', { timeout: 60_000 }, async () => {
+test('ctx.route: rejects duplicate/colliding route patterns, duplicate param names, and invalid methods with 400 validation_error', async () => {
   const env = await makeRouteHarness([])
   try {
     // 1. Structural collision: /items/:a vs /items/:b under same method
@@ -236,7 +236,7 @@ test('ctx.route: rejects duplicate/colliding route patterns, duplicate param nam
   }
 })
 
-test('ctx.route: redacts text/*, application/json, +json, and SSE responses while passing binary streams without buffering', { timeout: 60_000 }, async () => {
+test('ctx.route: redacts text/*, application/json, +json, and SSE responses while passing binary streams without buffering', async () => {
   const stash = new SecretStash()
   const secretA = 'sk-route-secret-token-12345'
   const secretQuoted = 'secret-"quote"\nnextline'
@@ -363,7 +363,7 @@ test('ctx.route: redacts text/*, application/json, +json, and SSE responses whil
   }
 })
 
-test('ctx.route: open SSE stream blocks plugin.disable with 409 plugin_has_live_tasks until close, cancel, abort, or error while buffered responses release immediately', { timeout: 60_000 }, async () => {
+test('ctx.route: open SSE stream blocks plugin.disable with 409 plugin_has_live_tasks until close, cancel, abort, or error while buffered responses release immediately', async () => {
   const stash = new SecretStash()
   const secret = 'sk-sse-live-secret-98765'
   stash.addRedaction(secret)
@@ -481,7 +481,7 @@ test('ctx.route: open SSE stream blocks plugin.disable with 409 plugin_has_live_
   }
 })
 
-test('ctx.route: text/* and application/x-ndjson stream without full-body buffering; >4 MiB JSON streams cleanly without truncation', { timeout: 60_000 }, async () => {
+test('ctx.route: text/* and application/x-ndjson stream without full-body buffering; >4 MiB JSON streams cleanly without truncation', async () => {
   const stash = new SecretStash()
   const secret = 'sk-stream-boundary-secret-55555'
   stash.addRedaction(secret)
@@ -624,7 +624,7 @@ test('ctx.route: text/* and application/x-ndjson stream without full-body buffer
   }
 })
 
-test('createHubHandler + gzipJsonResponse: oversized (>4 MiB) streaming JSON streams without blocking under Accept-Encoding: gzip (with and without SecretStash)', { timeout: 60_000 }, async () => {
+test('createHubHandler + gzipJsonResponse: oversized (>4 MiB) streaming JSON streams without blocking under Accept-Encoding: gzip (with and without SecretStash)', async () => {
   const chunkPayloadSize = 64 * 1024
   const prefixChunkCount = Math.ceil((PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES + chunkPayloadSize) / chunkPayloadSize)
   const fillerChunk = 'z'.repeat(chunkPayloadSize)
@@ -721,7 +721,7 @@ test('createHubHandler + gzipJsonResponse: oversized (>4 MiB) streaming JSON str
   }
 })
 
-test('A6-HTTP pre-compressed plugin responses: gzip/deflate/br decompress and redact, bomb/unknown text fail 502, binary custom encoding passes through', { timeout: 60_000 }, async () => {
+test('A6-HTTP pre-compressed plugin responses: gzip/deflate/br decompress and redact, bomb/unknown text fail 502, binary custom encoding passes through', async () => {
   const stash = new SecretStash()
   const secret = 'sk-PRECOMPRESSED-SECRET-999'
   stash.addRedaction(secret)

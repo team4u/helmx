@@ -15,7 +15,7 @@
  * package; here `startHub` is only used as the real transport fixture.
  */
 import assert from 'node:assert/strict'
-import { test, before, after } from 'node:test'
+import { test, beforeAll, afterAll } from 'vitest'
 import { join } from 'node:path'
 import { writeFile, mkdir, symlink, chmod, readFile, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
@@ -455,7 +455,7 @@ async function registerDocPlugin(host: PluginHost): Promise<void> {
   await host.enable('builtin:statusboard')
 }
 
-before(async () => {
+beforeAll(async () => {
   dataDir = await makeTempDir('helmx-http-test-')
   auth = new AccountService(dataDir)
   processTokens = new ProcessTokenAuthority(dataDir)
@@ -480,17 +480,17 @@ before(async () => {
     ownedBy: 'helmx',
   })
   conversations.set(4, { ...summary(4, 'fork 4'), parentConversationId: 2 })
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(dataDir)
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // Auth boundaries
 // ---------------------------------------------------------------------------
 
-test('unconfigured before setup: all private endpoints return 401 (no anonymous setup bypass)', { timeout: 60_000 }, async () => {
+test('unconfigured before setup: all private endpoints return 401 (no anonymous setup bypass)', async () => {
   token = undefined
   const { handler } = makeHandlers()
   const res = await call(handler, 'GET', '/api/conversations', { auth: false })
@@ -498,7 +498,7 @@ test('unconfigured before setup: all private endpoints return 401 (no anonymous 
   assert.equal(res.body.error.code, 'unauthorized')
 })
 
-test('GET /api/auth/status faithfully reflects Bearer token: unconfigured / no token / wrong token all return false', { timeout: 60_000 }, async () => {
+test('GET /api/auth/status faithfully reflects Bearer token: unconfigured / no token / wrong token all return false', async () => {
   const { handler } = makeHandlers()
   // unconfigured + no token
   const noSetup = await call(handler, 'GET', '/api/auth/status', { auth: false })
@@ -512,7 +512,7 @@ test('GET /api/auth/status faithfully reflects Bearer token: unconfigured / no t
   token = saved
 })
 
-test('status after setup: no token false; wrong token false; valid token true', { timeout: 60_000 }, async () => {
+test('status after setup: no token false; wrong token false; valid token true', async () => {
   const { handler } = makeHandlers()
   const setup = await call(handler, 'POST', '/api/auth/setup', { auth: false, body: { password: 'hunter2hunter2' } })
   assert.equal(setup.status, 200)
@@ -528,7 +528,7 @@ test('status after setup: no token false; wrong token false; valid token true', 
   assert.deepEqual(ok.body, { configured: true, authenticated: true })
 })
 
-test('prevents cross-site pre-setup hijack: third-party Origin gets 403, non-JSON text/plain gets 415 without writing config; same-host JSON succeeds', { timeout: 60_000 }, async () => {
+test('prevents cross-site pre-setup hijack: third-party Origin gets 403, non-JSON text/plain gets 415 without writing config; same-host JSON succeeds', async () => {
   // Isolated dataDir: verify malicious cross-origin POST cannot hijack initial password setup
   const evilDir = await makeTempDir('helmx-http-evil-')
   try {
@@ -592,7 +592,7 @@ test('prevents cross-site pre-setup hijack: third-party Origin gets 403, non-JSO
   }
 })
 
-test('POST /api/auth/setup weak password returns 400 weak_password; repeat setup returns 409', { timeout: 60_000 }, async () => {
+test('POST /api/auth/setup weak password returns 400 weak_password; repeat setup returns 409', async () => {
   const { handler } = makeHandlers()
   const res = await call(handler, 'POST', '/api/auth/setup', { auth: false, body: { password: 'short' } })
   assert.equal(res.status, 400)
@@ -602,7 +602,7 @@ test('POST /api/auth/setup weak password returns 400 weak_password; repeat setup
   assert.equal(dup.body.error.code, 'already_setup')
 })
 
-test('POST /api/auth/login before setup returns 409 not_setup', { timeout: 60_000 }, async () => {
+test('POST /api/auth/login before setup returns 409 not_setup', async () => {
   // Isolated dataDir: shared fixture completed setup in first auth test, which would otherwise mask unconfigured branch
   const freshDir = await makeTempDir('helmx-http-nosetup-')
   try {
@@ -618,7 +618,7 @@ test('POST /api/auth/login before setup returns 409 not_setup', { timeout: 60_00
   }
 })
 
-test('POST /api/auth/login valid password returns 200 / wrong password returns 401 invalid_credentials', { timeout: 60_000 }, async () => {
+test('POST /api/auth/login valid password returns 200 / wrong password returns 401 invalid_credentials', async () => {
   const { handler } = makeHandlers()
   const ok = await call(handler, 'POST', '/api/auth/login', { auth: false, body: { password: 'hunter2hunter2' } })
   assert.equal(ok.status, 200)
@@ -628,7 +628,7 @@ test('POST /api/auth/login valid password returns 200 / wrong password returns 4
   assert.equal(bad.body.error.code, 'invalid_credentials')
 })
 
-test('bearer gate: managed process tokens classify as process (+scope) before setup, tampered/disposed ones never fall back to account digests, account tokens are user, no account binding is 501', { timeout: 60_000 }, async () => {
+test('bearer gate: managed process tokens classify as process (+scope) before setup, tampered/disposed ones never fall back to account digests, account tokens are user, no account binding is 501', async () => {
   const dir = await makeTempDir('helmx-http-tokenclasses-')
   try {
     const account = new AccountService(dir)
@@ -704,7 +704,7 @@ test('bearer gate: managed process tokens classify as process (+scope) before se
   }
 })
 
-test('invalid token returns 401; valid token passes', { timeout: 60_000 }, async () => {
+test('invalid token returns 401; valid token passes', async () => {
   const { handler } = makeHandlers()
   const bad = await call(handler, 'GET', '/api/conversations', { auth: false })
   assert.equal(bad.status, 401)
@@ -722,7 +722,7 @@ test('invalid token returns 401; valid token passes', { timeout: 60_000 }, async
 // Conversation lifecycle
 // ---------------------------------------------------------------------------
 
-test('POST /api/conversations create; PATCH update; DELETE conversation 200 (no ID-level exemption)', { timeout: 60_000 }, async () => {
+test('POST /api/conversations create; PATCH update; DELETE conversation 200 (no ID-level exemption)', async () => {
   const { handler } = makeHandlers()
   const created = await call(handler, 'POST', '/api/conversations', { body: { title: 'test conversation', cwd: '/tmp', tags: ['worker'] } })
   assert.equal(created.status, 201)
@@ -738,7 +738,7 @@ test('POST /api/conversations create; PATCH update; DELETE conversation 200 (no 
   assert.equal(gone.status, 404)
 })
 
-test('POST /api/conversations/bulk-delete: partial-success aggregation stays HTTP 200; validation errors return 400', { timeout: 60_000 }, async () => {
+test('POST /api/conversations/bulk-delete: partial-success aggregation stays HTTP 200; validation errors return 400', async () => {
   const { handler } = makeHandlers()
   const a = await call(handler, 'POST', '/api/conversations', { body: { title: 'bulk a', cwd: '/tmp' } })
   const b = await call(handler, 'POST', '/api/conversations', { body: { title: 'bulk b', cwd: '/tmp' } })
@@ -770,7 +770,7 @@ test('POST /api/conversations/bulk-delete: partial-success aggregation stays HTT
   assert.equal(extraField.status, 400)
 })
 
-test('bulk-delete route shape: GET returns 405, extra segments return 404, literal does not collide with :id', { timeout: 60_000 }, async () => {
+test('bulk-delete route shape: GET returns 405, extra segments return 404, literal does not collide with :id', async () => {
   const { handler } = makeHandlers()
   const get = await call(handler, 'GET', '/api/conversations/bulk-delete')
   assert.equal(get.status, 405)
@@ -778,7 +778,7 @@ test('bulk-delete route shape: GET returns 405, extra segments return 404, liter
   assert.equal(extra.status, 404)
 })
 
-test('POST /api/conversations rejects empty string model on creation: must be provider/model', { timeout: 60_000 }, async () => {  const { handler } = makeHandlers()
+test('POST /api/conversations rejects empty string model on creation: must be provider/model', async () => {  const { handler } = makeHandlers()
   const res = await call(handler, 'POST', '/api/conversations', { body: { model: '' } })
   assert.equal(res.status, 400)
   assert.equal(res.body.error.code, 'validation_error')
@@ -788,7 +788,7 @@ test('POST /api/conversations rejects empty string model on creation: must be pr
   assert.equal(ok.status, 201)
 })
 
-test('PATCH /:id model override and empty-string clearing boundary; other fields unaffected', { timeout: 60_000 }, async () => {
+test('PATCH /:id model override and empty-string clearing boundary; other fields unaffected', async () => {
   const { handler } = makeHandlers()
   // Valid provider/model override passes through
   const set = await call(handler, 'PATCH', `/api/conversations/${ROOT_CONVERSATION_ID}`, {
@@ -820,7 +820,7 @@ test('PATCH /:id model override and empty-string clearing boundary; other fields
   assert.equal(num.status, 400)
 })
 
-test('GET /api/conversations?profileId filter passes through (combines with tag/status in kernel)', { timeout: 60_000 }, async () => {
+test('GET /api/conversations?profileId filter passes through (combines with tag/status in kernel)', async () => {
   const { handler } = makeHandlers()
   const res = await call(handler, 'GET', '/api/conversations?profileId=worker')
   assert.equal(res.status, 200)
@@ -830,7 +830,7 @@ test('GET /api/conversations?profileId filter passes through (combines with tag/
   assert.deepEqual(none.body, [])
 })
 
-test('conversation list noise-reduction contract: top-level by default, all=1 returns all, parent=<id> direct children, invalid params 400', { timeout: 60_000 }, async () => {
+test('conversation list noise-reduction contract: top-level by default, all=1 returns all, parent=<id> direct children, invalid params 400', async () => {
   const { handler } = makeHandlers()
   // Default: top-level conversations only (no parentConversationId)
   const top = await call(handler, 'GET', '/api/conversations')
@@ -924,7 +924,7 @@ test('conversation list noise-reduction contract: top-level by default, all=1 re
   }
 })
 
-test('invalid conversationId and invalid fields return 400 validation_error', { timeout: 60_000 }, async () => {
+test('invalid conversationId and invalid fields return 400 validation_error', async () => {
   const { handler } = makeHandlers()
   const badId = await call(handler, 'GET', '/api/conversations/abc')
   assert.equal(badId.status, 400)
@@ -935,7 +935,7 @@ test('invalid conversationId and invalid fields return 400 validation_error', { 
   assert.equal(unknownField.status, 400)
 })
 
-test('GET /:id returns details (top-level summary fields + entries + nextCursor)', { timeout: 60_000 }, async () => {
+test('GET /:id returns details (top-level summary fields + entries + nextCursor)', async () => {
   detailFixture = detailOf()
   const { handler } = makeHandlers()
   const res = await call(handler, 'GET', `/api/conversations/${ROOT_CONVERSATION_ID}`)
@@ -953,7 +953,7 @@ test('GET /:id returns details (top-level summary fields + entries + nextCursor)
   assert.equal(typeof res.body.nextCursor, 'string')
 })
 
-test('GET /:id?limit/turns/cursor forwards to kernel.getConversationDetail; invalid values return 400', { timeout: 60_000 }, async () => {
+test('GET /:id?limit/turns/cursor forwards to kernel.getConversationDetail; invalid values return 400', async () => {
   detailFixture = detailOf()
   const { handler } = makeHandlers()
   const ok = await call(handler, 'GET', `/api/conversations/${ROOT_CONVERSATION_ID}?limit=10&cursor=${encodeURIComponent('{"a":1}')}`)
@@ -975,7 +975,7 @@ test('GET /:id?limit/turns/cursor forwards to kernel.getConversationDetail; inva
   assert.equal(emptyCursor.status, 400)
 })
 
-test('GET /:id returns 404 on missing conversation and 404 on extra segments', { timeout: 60_000 }, async () => {
+test('GET /:id returns 404 on missing conversation and 404 on extra segments', async () => {
   detailFixture = undefined
   const { handler } = makeHandlers()
   const missing = await call(handler, 'GET', '/api/conversations/999')
@@ -984,7 +984,7 @@ test('GET /:id returns 404 on missing conversation and 404 on extra segments', {
   assert.equal(extra.status, 404)
 })
 
-test('GET /:id/entries/:entryId single-entry endpoint: passthrough / 404 / 400 / extra segments', { timeout: 60_000 }, async () => {
+test('GET /:id/entries/:entryId single-entry endpoint: passthrough / 404 / 400 / extra segments', async () => {
   entryFixture = {
     id: '7',
     kind: 'pi.tool-result',
@@ -1016,7 +1016,7 @@ test('GET /:id/entries/:entryId single-entry endpoint: passthrough / 404 / 400 /
   assert.equal(wrongMethod.status, 404)
 })
 
-test('JSON response gzip: threshold / negotiation / Vary merge / Content-Length / round-trip integrity', { timeout: 60_000 }, async () => {
+test('JSON response gzip: threshold / negotiation / Vary merge / Content-Length / round-trip integrity', async () => {
   detailFixture = detailOf({
     entries: [
       {
@@ -1087,7 +1087,7 @@ test('JSON response gzip: threshold / negotiation / Vary merge / Content-Length 
   await head.text()
 })
 
-test('POST /:id/input validates origin/whenBusy enums and forwards to kernel.submitInput', { timeout: 60_000 }, async () => {
+test('POST /:id/input validates origin/whenBusy enums and forwards to kernel.submitInput', async () => {
   const { handler } = makeHandlers()
   const ok = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input`, {
     body: { text: '你好', origin: 'human', whenBusy: 'followUp' },
@@ -1106,7 +1106,7 @@ test('POST /:id/input validates origin/whenBusy enums and forwards to kernel.sub
   assert.equal(badWhenBusy.status, 400)
 })
 
-test('POST input meta: plain JSON objects pass through opts.meta; arrays/scalars/unknown fields return 400', { timeout: 60_000 }, async () => {
+test('POST input meta: plain JSON objects pass through opts.meta; arrays/scalars/unknown fields return 400', async () => {
   const { handler } = makeHandlers()
   const ok = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input`, {
     body: { text: 'x', meta: { source: 'cron', extra: { nested: [1, 2] } } },
@@ -1129,7 +1129,7 @@ test('POST input meta: plain JSON objects pass through opts.meta; arrays/scalars
   assert.equal(unknown.body.error.code, 'validation_error')
 })
 
-test('POST input?wait=1 invokes waitForInput and returns ConversationInputResult; invalid wait returns 400', { timeout: 60_000 }, async () => {
+test('POST input?wait=1 invokes waitForInput and returns ConversationInputResult; invalid wait returns 400', async () => {
   waitForInputResult = {
     conversationId: ROOT_CONVERSATION_ID,
     submissionId: 'sub-1',
@@ -1162,7 +1162,7 @@ test('POST input?wait=1 invokes waitForInput and returns ConversationInputResult
   waitForInputResult = undefined
 })
 
-test('POST /:id/input validates replaceFromEntryId and passes through; default preserves opts shape', { timeout: 60_000 }, async () => {
+test('POST /:id/input validates replaceFromEntryId and passes through; default preserves opts shape', async () => {
   const { handler } = makeHandlers()
   const ok = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input`, {
     body: { text: 'rewrite prompt', replaceFromEntryId: 5 },
@@ -1189,7 +1189,7 @@ test('POST /:id/input validates replaceFromEntryId and passes through; default p
   }
 })
 
-test('POST /:id/withdraw validates submissionId and calls withdrawQueuedInput', { timeout: 60_000 }, async () => {
+test('POST /:id/withdraw validates submissionId and calls withdrawQueuedInput', async () => {
   const { handler } = makeHandlers()
   const ok = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/withdraw`, {
     body: { submissionId: 42 },
@@ -1222,7 +1222,7 @@ test('POST /:id/withdraw validates submissionId and calls withdrawQueuedInput', 
   assert.equal(extra.status, 404)
 })
 
-test('POST /:id/promote validates submissionId and calls promoteQueuedInput', { timeout: 60_000 }, async () => {
+test('POST /:id/promote validates submissionId and calls promoteQueuedInput', async () => {
   const { handler } = makeHandlers()
   const ok = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/promote`, {
     body: { submissionId: 42 },
@@ -1238,7 +1238,7 @@ test('POST /:id/promote validates submissionId and calls promoteQueuedInput', { 
   assert.equal(nf.status, 404)
 })
 
-test('POST /:id/abort invokes abortConversation', { timeout: 60_000 }, async () => {
+test('POST /:id/abort invokes abortConversation', async () => {
   const { handler } = makeHandlers()
   const res = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/abort`)
   assert.equal(res.status, 200)
@@ -1249,7 +1249,7 @@ test('POST /:id/abort invokes abortConversation', { timeout: 60_000 }, async () 
 // Path segment decoding
 // ---------------------------------------------------------------------------
 
-test('encoded pluginId decodes cleanly: builtin%3Atriggers equals builtin:triggers', { timeout: 60_000 }, async () => {
+test('encoded pluginId decodes cleanly: builtin%3Atriggers equals builtin:triggers', async () => {
   const { handler } = makeHandlers()
   const encoded = await call(handler, 'GET', '/api/plugins/builtin%3Atriggers/config')
   assert.equal(encoded.status, 200)
@@ -1259,14 +1259,14 @@ test('encoded pluginId decodes cleanly: builtin%3Atriggers equals builtin:trigge
   assert.deepEqual(encoded.body, plain.body)
 })
 
-test('invalid percent-encoding returns 400 invalid_path_encoding', { timeout: 60_000 }, async () => {
+test('invalid percent-encoding returns 400 invalid_path_encoding', async () => {
   const { handler } = makeHandlers()
   const res = await call(handler, 'GET', '/api/plugins/builtin%3Aassistant%zz/config')
   assert.equal(res.status, 400)
   assert.equal(res.body.error.code, 'invalid_path_encoding')
 })
 
-test('extra path segments return 404: never fall into shorter routes (auth/status/foo, workflows abort/extra, etc.)', { timeout: 60_000 }, async () => {
+test('extra path segments return 404: never fall into shorter routes (auth/status/foo, workflows abort/extra, etc.)', async () => {
   const { handler } = makeHandlers()
   const statusFoo = await call(handler, 'GET', '/api/auth/status/foo')
   assert.equal(statusFoo.status, 404)
@@ -1278,7 +1278,7 @@ test('extra path segments return 404: never fall into shorter routes (auth/statu
   assert.equal(artifactsExtra.status, 404)
 })
 
-test('encoded slash (%2F) does not re-split segments: stays single segment after decode', { timeout: 60_000 }, async () => {
+test('encoded slash (%2F) does not re-split segments: stays single segment after decode', async () => {
   const { handler } = makeHandlers()
   // After decoding %2F becomes part of a single segment ('a/b') without re-splitting the route;
   // invalid profileId is then rejected with 400 by single-segment param validation.
@@ -1291,7 +1291,7 @@ test('encoded slash (%2F) does not re-split segments: stays single segment after
 // SSE
 // ---------------------------------------------------------------------------
 
-test('SSE initial snapshot + incremental events + unsubscription on disconnect (no leaked listeners)', { timeout: 60_000 }, async () => {
+test('SSE initial snapshot + incremental events + unsubscription on disconnect (no leaked listeners)', async () => {
   const { handler } = makeHandlers()
   const controller = new AbortController()
   const request = new Request('http://127.0.0.1:3202/api/events', {
@@ -1317,7 +1317,7 @@ test('SSE initial snapshot + incremental events + unsubscription on disconnect (
   assert.equal(hub0.listenerCount(), before - 1)
 })
 
-test('SSE unauthenticated returns 401', { timeout: 60_000 }, async () => {
+test('SSE unauthenticated returns 401', async () => {
   const { handler } = makeHandlers()
   const request = new Request('http://127.0.0.1:3202/api/events')
   const response = await handler(request)
@@ -1328,7 +1328,7 @@ test('SSE unauthenticated returns 401', { timeout: 60_000 }, async () => {
 // Profiles / Providers / Credentials / Skills / Models
 // ---------------------------------------------------------------------------
 
-test('profiles CRUD (real ProfileService + system online read/write; memory contract removed)', { timeout: 60_000 }, async () => {
+test('profiles CRUD (real ProfileService + system online read/write; memory contract removed)', async () => {
   const { handler } = makeHandlers()
   const profileEvents: Array<{ type: string; payload: any }> = []
   const off = hub0.subscribe((e) => {
@@ -1381,7 +1381,7 @@ test('profiles CRUD (real ProfileService + system online read/write; memory cont
   off()
 })
 
-test('profiles detail read failure throws explicitly rather than returning blank body that overwrites file', { timeout: 60_000 }, async () => {
+test('profiles detail read failure throws explicitly rather than returning blank body that overwrites file', async () => {
   const { handler } = makeHandlers()
   await profiles.save({ id: 'missing-system', name: 'Missing Body' })
   await rm(join(dataDir, 'profiles', 'missing-system', 'SYSTEM.md'))
@@ -1391,7 +1391,7 @@ test('profiles detail read failure throws explicitly rather than returning blank
   assert.equal(result.body.system, undefined)
 })
 
-test('profiles POST/PUT rejects disabled model binding pre-flight (409 model_disabled); non-blocking when port absent', { timeout: 60_000 }, async () => {
+test('profiles POST/PUT rejects disabled model binding pre-flight (409 model_disabled); non-blocking when port absent', async () => {
   // Fixture kernel omitting assertModelEnabled port: save stays unblocked (optional port semantics).
   {
     const { handler } = makeHandlers()
@@ -1432,7 +1432,7 @@ test('profiles POST/PUT rejects disabled model binding pre-flight (409 model_dis
   assert.equal(ok.body.model, 'faux/model')
 })
 
-test('profiles DELETE still bound by a conversation returns 409 profile_in_use', { timeout: 60_000 }, async () => {
+test('profiles DELETE still bound by a conversation returns 409 profile_in_use', async () => {
   const { handler } = makeHandlers()
   await call(handler, 'POST', '/api/profiles', {
     body: { id: 'bound-profile', name: 'in use', runtime: { kind: 'herdr', agent: 'agy' } },
@@ -1454,7 +1454,7 @@ test('profiles DELETE still bound by a conversation returns 409 profile_in_use',
   assert.equal(ok.status, 200)
 })
 
-test('profiles skills allowlist HTTP round-trip: three states (create/update/readback); invalid ID and wrong types reject', { timeout: 60_000 }, async () => {
+test('profiles skills allowlist HTTP round-trip: three states (create/update/readback); invalid ID and wrong types reject', async () => {
   const { handler } = makeHandlers()
   // Create: deduplicates allowlist + permits temporarily absent IDs (for later installation)
   const created = await call(handler, 'POST', '/api/profiles', {
@@ -1501,7 +1501,7 @@ test('profiles skills allowlist HTTP round-trip: three states (create/update/rea
   assert.equal(after.body.skills, undefined)
 })
 
-test('profiles hosting protection: managedByPlugin blocks delete/tamper; POST cannot spoof managed identity', { timeout: 60_000 }, async () => {
+test('profiles hosting protection: managedByPlugin blocks delete/tamper; POST cannot spoof managed identity', async () => {
   const { handler } = makeHandlers()
   // Trusted plugin asset writes directly (bypassing HTTP): ProfileService.save with managedByPlugin
   await profiles.save({
@@ -1562,7 +1562,7 @@ test('profiles hosting protection: managedByPlugin blocks delete/tamper; POST ca
   }
 })
 
-test('profiles reject removed runtime field at HTTP boundary with 400 validation_error', { timeout: 60_000 }, async () => {
+test('profiles reject removed runtime field at HTTP boundary with 400 validation_error', async () => {
   const { handler } = makeHandlers()
   const res = await call(handler, 'POST', '/api/profiles', {
     body: {
@@ -1575,14 +1575,14 @@ test('profiles reject removed runtime field at HTTP boundary with 400 validation
   assert.equal(res.body.error.code, 'validation_error')
 })
 
-test('profiles DELETE protects default assistant profile (rejects via bound conversation or default lock, never 200)', { timeout: 60_000 }, async () => {
+test('profiles DELETE protects default assistant profile (rejects via bound conversation or default lock, never 200)', async () => {
   const { handler } = makeHandlers()
   const del = await call(handler, 'DELETE', '/api/profiles/assistant')
   // Hits kernel DEFAULT_PROFILE_ID guard (403) when unbound, or conversation-in-use (409) when bound -- never allows 200.
   assert.ok(del.status === 403 || del.status === 409, `assistant deletion must be rejected (actual ${del.status})`)
 })
 
-test('providers PUT accepts canonical { providers } body and rejects raw arrays or invalid payloads', { timeout: 60_000 }, async () => {
+test('providers PUT accepts canonical { providers } body and rejects raw arrays or invalid payloads', async () => {
   const { handler } = makeHandlers()
   const array = [
     { id: 'groq', protocol: 'openai', baseUrl: 'https://api.groq.com/v1', models: ['llama-3.3-70b'], enabled: true },
@@ -1605,7 +1605,7 @@ test('providers PUT accepts canonical { providers } body and rejects raw arrays 
   assert.equal(notObj.status, 400)
 })
 
-test('credentials expose only id/configured with zero plaintext; PUT/DELETE take effect', { timeout: 60_000 }, async () => {
+test('credentials expose only id/configured with zero plaintext; PUT/DELETE take effect', async () => {
   const { handler } = makeHandlers()
   const put = await call(handler, 'PUT', '/api/credentials/groq', { body: { value: 'sk-super-secret' } })
   assert.equal(put.status, 200)
@@ -1619,7 +1619,7 @@ test('credentials expose only id/configured with zero plaintext; PUT/DELETE take
   assert.deepEqual(list2.body, [])
 })
 
-test('skills list + read {text}; path traversal rejected', { timeout: 60_000 }, async () => {
+test('skills list + read {text}; path traversal rejected', async () => {
   const { handler } = makeHandlers()
   const skillDir = join(dataDir, 'skills', 'demo-skill')
   await mkdir(join(skillDir, 'references'), { recursive: true })
@@ -1640,7 +1640,7 @@ test('skills list + read {text}; path traversal rejected', { timeout: 60_000 }, 
   assert.equal(traversal.body.error.code, 'path_traversal')
 })
 
-test('models/providers returns public provider metadata; mismatched path does not leak catalog', { timeout: 60_000 }, async () => {
+test('models/providers returns public provider metadata; mismatched path does not leak catalog', async () => {
   const { handler } = makeHandlers()
   const res = await call(handler, 'GET', '/api/models/providers')
   assert.equal(res.status, 200)
@@ -1648,7 +1648,7 @@ test('models/providers returns public provider metadata; mismatched path does no
   assert.equal((await call(handler, 'GET', '/api/models/providers/extra')).status, 404)
 })
 
-test('default config partial update supports omitting model field and rejects empty/invalid bodies', { timeout: 60_000 }, async () => {
+test('default config partial update supports omitting model field and rejects empty/invalid bodies', async () => {
   const calls: Array<
     | [string | undefined, string | undefined]
     | [string | undefined, string | undefined, string | undefined]
@@ -1677,14 +1677,14 @@ test('default config partial update supports omitting model field and rejects em
   assert.equal(calls.length, 3)
 })
 
-test('models returns catalog object (models array + thinkingLevels)', { timeout: 60_000 }, async () => {
+test('models returns catalog object (models array + thinkingLevels)', async () => {
   const { handler } = makeHandlers()
   const res = await call(handler, 'GET', '/api/models')
   assert.equal(res.status, 200)
   assert.ok(Array.isArray(res.body.models))
 })
 
-test('POST /api/models/refresh: empty/{} refreshes all, provider/providers/force pass through; invalid fields 400; unimplemented 501', { timeout: 60_000 }, async () => {
+test('POST /api/models/refresh: empty/{} refreshes all, provider/providers/force pass through; invalid fields 400; unimplemented 501', async () => {
   // 1) Mock implementation provided: empty body / {} / single provider / multi-provider + force passthrough.
   const calls: Array<{ providers?: string[]; force?: boolean } | undefined> = []
   const refreshResult = {
@@ -1741,7 +1741,7 @@ test('POST /api/models/refresh: empty/{} refreshes all, provider/providers/force
 // Artifacts (security boundaries + raw bytes)
 // ---------------------------------------------------------------------------
 
-test('artifacts list + content exact content-type/disposition/bytes; unknown 404', { timeout: 60_000 }, async () => {
+test('artifacts list + content exact content-type/disposition/bytes; unknown 404', async () => {
   const { handler } = makeHandlers()
   const source = join(dataDir, 'note.md')
   await writeFile(source, '# artifact\ncontent')
@@ -1759,7 +1759,7 @@ test('artifacts list + content exact content-type/disposition/bytes; unknown 404
   assert.equal(missing.status, 404)
 })
 
-test('non-ASCII artifact filename uses UTF-8 Content-Disposition without failing 500 on header encoding', { timeout: 60_000 }, async () => {
+test('non-ASCII artifact filename uses UTF-8 Content-Disposition without failing 500 on header encoding', async () => {
   const { handler } = makeHandlers()
   const metadata = await artifacts.writeUploaded(1, { name: '验收说明.md', mimeType: 'text/markdown', bytes: new TextEncoder().encode('# 中文文件') })
   for (const suffix of ['', '?inline=1']) {
@@ -1770,7 +1770,7 @@ test('non-ASCII artifact filename uses UTF-8 Content-Disposition without failing
   }
 })
 
-test('artifacts return binary payloads byte-for-byte verbatim (never decoded to string)', { timeout: 60_000 }, async () => {
+test('artifacts return binary payloads byte-for-byte verbatim (never decoded to string)', async () => {
   const { handler } = makeHandlers()
   // 8 bytes with 0xFF/0x81 sequences that UTF-8 decoding would corrupt
   const source = join(dataDir, 'blob.bin')
@@ -1789,7 +1789,7 @@ test('artifacts return binary payloads byte-for-byte verbatim (never decoded to 
   assert.deepEqual([...bytes], [...raw])
 })
 
-test('artifacts reject forged metadata (path=credentials.json) without leaking', { timeout: 60_000 }, async () => {
+test('artifacts reject forged metadata (path=credentials.json) without leaking', async () => {
   const evilRepo = new InMemoryArtifactRepository()
   const evilArtifacts = new ArtifactService(dataDir, evilRepo, stash)
   await writeFile(join(dataDir, 'credentials.json'), JSON.stringify({ providers: { x: { value: 'leak-me' } } }), { mode: 0o600 })
@@ -1813,7 +1813,7 @@ test('artifacts reject forged metadata (path=credentials.json) without leaking',
   assert.ok(!res.text.includes('leak-me'))
 })
 
-test('artifacts reject forged metadata (artifacts/<convId>/../../escape)', { timeout: 60_000 }, async () => {
+test('artifacts reject forged metadata (artifacts/<convId>/../../escape)', async () => {
   const evilRepo = new InMemoryArtifactRepository()
   const evilArtifacts = new ArtifactService(dataDir, evilRepo, stash)
   const secretFile = join(dataDir, 'escape-secret.txt')
@@ -1838,7 +1838,7 @@ test('artifacts reject forged metadata (artifacts/<convId>/../../escape)', { tim
   assert.ok(!res.text.includes('TOP-SECRET'))
 })
 
-test('artifacts reject symlink escape (file segment symlink outside artifacts dir)', { timeout: 60_000 }, async () => {
+test('artifacts reject symlink escape (file segment symlink outside artifacts dir)', async () => {
   const evilRepo = new InMemoryArtifactRepository()
   const evilArtifacts = new ArtifactService(dataDir, evilRepo, stash)
   const secretFile = join(dataDir, 'symlink-secret.txt')
@@ -1866,7 +1866,7 @@ test('artifacts reject symlink escape (file segment symlink outside artifacts di
   assert.ok(!res.text.includes('SYMLINK-SECRET'))
 })
 
-test('artifacts reject conversation directory symlink escape', { timeout: 60_000 }, async () => {
+test('artifacts reject conversation directory symlink escape', async () => {
   const evilRepo = new InMemoryArtifactRepository()
   const evilArtifacts = new ArtifactService(dataDir, evilRepo, stash)
   const outsideDir = join(dataDir, 'outside')
@@ -1898,7 +1898,7 @@ test('artifacts reject conversation directory symlink escape', { timeout: 60_000
   assert.ok(!res.text.includes('CONV-SYMLINK-SECRET'))
 })
 
-test('artifacts reject invalid or missing kind in metadata (500 artifact_metadata_illegal)', { timeout: 60_000 }, async () => {
+test('artifacts reject invalid or missing kind in metadata (500 artifact_metadata_illegal)', async () => {
   const evilRepo = new InMemoryArtifactRepository()
   const evilArtifacts = new ArtifactService(dataDir, evilRepo, stash)
   const valid = await evilArtifacts.writeUploaded(ROOT_CONVERSATION_ID, {
@@ -1928,7 +1928,7 @@ test('artifacts reject invalid or missing kind in metadata (500 artifact_metadat
   }
 })
 
-test('artifacts permission error is not disguised as missing file (non-ENOENT stays 500)', { timeout: 60_000 }, async () => {
+test('artifacts permission error is not disguised as missing file (non-ENOENT stays 500)', async () => {
   const repo = new InMemoryArtifactRepository()
   const artifactsNoPerm = new ArtifactService(dataDir, repo, stash)
   const source = join(dataDir, 'perm.md')
@@ -1973,7 +1973,7 @@ test('artifacts permission error is not disguised as missing file (non-ENOENT st
 // Search / Workflows
 // ---------------------------------------------------------------------------
 
-test('search?q= passes through; filter query params validate strictly and forward to kernel', { timeout: 60_000 }, async () => {
+test('search?q= passes through; filter query params validate strictly and forward to kernel', async () => {
   searchCalls.length = 0
   const { handler } = makeHandlers()
   const res = await call(handler, 'GET', '/api/search?q=hello')
@@ -2039,7 +2039,7 @@ test('search?q= passes through; filter query params validate strictly and forwar
   assert.equal(searchCalls.length, callCountBeforeBad, 'invalid search params must never invoke kernel.conversations.search')
 })
 
-test('hardcoded workflow/worktree routes removed: all return 404 (orchestration moved to /api/actions)', { timeout: 60_000 }, async () => {
+test('hardcoded workflow/worktree routes removed: all return 404 (orchestration moved to /api/actions)', async () => {
   const { handler } = makeHandlers()
   const list = await call(handler, 'GET', '/api/workflows')
   assert.equal(list.status, 404)
@@ -2055,7 +2055,7 @@ test('hardcoded workflow/worktree routes removed: all return 404 (orchestration 
 // Plugins (real PluginHost) / Actions
 // ---------------------------------------------------------------------------
 
-test('real PluginHost routes: public webhook bypasses auth; private requires token; handler sees original URL', { timeout: 60_000 }, async () => {
+test('real PluginHost routes: public webhook bypasses auth; private requires token; handler sees original URL', async () => {
   const { handler } = makeHandlers()
   publicHandlerCalls = []
   // Public exemption (reachable without token)
@@ -2088,14 +2088,14 @@ test('real PluginHost routes: public webhook bypasses auth; private requires tok
   assert.equal(extra.status, 404)
 })
 
-test('real PluginHost routes: encoded pluginId also matches (consistent across full-path matchers)', { timeout: 60_000 }, async () => {
+test('real PluginHost routes: encoded pluginId also matches (consistent across full-path matchers)', async () => {
   const { handler } = makeHandlers()
   const pub = await call(handler, 'POST', '/api/plugins/builtin%3Atriggers/routes/webhook/hook-2', { auth: false, body: {} })
   assert.equal(pub.status, 200)
   assert.equal(pub.body.got, '/api/plugins/builtin%3Atriggers/routes/webhook/hook-2')
 })
 
-test('real PluginHost routes: plugin handler 401 sets X-Helmx-Plugin-Route & CORS expose header while Hub auth 401 does not', { timeout: 60_000 }, async () => {
+test('real PluginHost routes: plugin handler 401 sets X-Helmx-Plugin-Route & CORS expose header while Hub auth 401 does not', async () => {
   const { handler } = makeHandlers()
   const hubRejected = await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/status', {
     auth: false,
@@ -2117,7 +2117,7 @@ test('real PluginHost routes: plugin handler 401 sets X-Helmx-Plugin-Route & COR
   )
 })
 
-test('plugins list; config PUT enforces { values } wrapper', { timeout: 60_000 }, async () => {
+test('plugins list; config PUT enforces { values } wrapper', async () => {
   const { handler } = makeHandlers()
   const list = await call(handler, 'GET', '/api/plugins')
   assert.equal(list.status, 200)
@@ -2134,7 +2134,7 @@ test('plugins list; config PUT enforces { values } wrapper', { timeout: 60_000 }
   assert.equal(badShape.body.error.code, 'validation_error')
 })
 
-test('GET /api/plugins/:id/manifest returns validated read-only projection with 401/404/405 guards', { timeout: 60_000 }, async () => {
+test('GET /api/plugins/:id/manifest returns validated read-only projection with 401/404/405 guards', async () => {
   const { handler } = makeHandlers()
   const res = await call(handler, 'GET', '/api/plugins/builtin%3Atriggers/manifest')
   assert.equal(res.status, 200)
@@ -2162,7 +2162,7 @@ test('GET /api/plugins/:id/manifest returns validated read-only projection with 
   assert.equal(extraSeg.status, 404)
 })
 
-test('GET /api/plugins/:id/docs/:name returns {pluginId,name,value}; private/undeclared/disabled/unknown return 404', { timeout: 60_000 }, async () => {
+test('GET /api/plugins/:id/docs/:name returns {pluginId,name,value}; private/undeclared/disabled/unknown return 404', async () => {
   const { handler } = makeHandlers()
   const ok = await call(handler, 'GET', '/api/plugins/builtin:statusboard/docs/board')
   assert.equal(ok.status, 200)
@@ -2188,7 +2188,7 @@ test('GET /api/plugins/:id/docs/:name returns {pluginId,name,value}; private/und
   assert.equal(extra.status, 404)
 })
 
-test('real actions: invocation 200; raw null return is not wrapped into {ok:true}', { timeout: 60_000 }, async () => {
+test('real actions: invocation 200; raw null return is not wrapped into {ok:true}', async () => {
   // Append an action returning null (null is a valid output)
   await pluginHost.register({
     id: 'builtin:nullish',
@@ -2226,7 +2226,7 @@ test('real actions: invocation 200; raw null return is not wrapped into {ok:true
   assert.deepEqual(echo.body, { echoed: 'hi' })
 })
 
-test('HTTP /api/actions enforces action visibility: GET omits internal; POST rejects internal (403) and allows ui/public', { timeout: 60_000 }, async () => {
+test('HTTP /api/actions enforces action visibility: GET omits internal; POST rejects internal (403) and allows ui/public', async () => {
   await pluginHost.register({
     id: 'builtin:vischeck',
     name: 'vischeck',
@@ -2290,7 +2290,7 @@ test('HTTP /api/actions enforces action visibility: GET omits internal; POST rej
 // Outbound JSON stash redaction
 // ---------------------------------------------------------------------------
 
-test('outbound JSON recursive redaction: catches quoted/multiline secrets without unredacting markers', { timeout: 60_000 }, async () => {
+test('outbound JSON recursive redaction: catches quoted/multiline secrets without unredacting markers', async () => {
   const kernel = makeKernel()
   const trickySecret = 'sk-"quoted"\nline-break\ttab'
   stash.addRedaction(trickySecret)
@@ -2309,7 +2309,7 @@ test('outbound JSON recursive redaction: catches quoted/multiline secrets withou
   assert.ok(res.text.includes(placeholder))
 })
 
-test('error.details also redacted', { timeout: 60_000 }, async () => {
+test('error.details also redacted', async () => {
   const kernel = makeKernel()
   const secret = 'err-detail-secret-123'
   stash.addRedaction(secret)
@@ -2326,14 +2326,14 @@ test('error.details also redacted', { timeout: 60_000 }, async () => {
 // Request body bounds
 // ---------------------------------------------------------------------------
 
-test('invalid JSON returns 400 invalid_json', { timeout: 60_000 }, async () => {
+test('invalid JSON returns 400 invalid_json', async () => {
   const { handler } = makeHandlers()
   const res = await call(handler, 'POST', '/api/auth/login', { auth: false, raw: '{not-json' })
   assert.equal(res.status, 400)
   assert.equal(res.body.error.code, 'invalid_json')
 })
 
-test('body exceeding 1MiB returns 413 body_too_large', { timeout: 60_000 }, async () => {
+test('body exceeding 1MiB returns 413 body_too_large', async () => {
   const { handler } = makeHandlers()
   const big = 'x'.repeat(1024 * 1024 + 100)
   const res = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input`, {
@@ -2343,7 +2343,7 @@ test('body exceeding 1MiB returns 413 body_too_large', { timeout: 60_000 }, asyn
   assert.equal(res.body.error.code, 'body_too_large')
 })
 
-test('unknown route 404; unsupported method 405', { timeout: 60_000 }, async () => {
+test('unknown route 404; unsupported method 405', async () => {
   const { handler } = makeHandlers()
   const nf = await call(handler, 'GET', '/api/no-such-thing')
   assert.equal(nf.status, 404)
@@ -2352,14 +2352,14 @@ test('unknown route 404; unsupported method 405', { timeout: 60_000 }, async () 
   assert.equal(mna.status, 405)
 })
 
-test('non-/api prefix returns 404 in pure API mode (no staticServe port; static hosting covered in @helmx/hub-http static-web.test.ts)', { timeout: 60_000 }, async () => {
+test('non-/api prefix returns 404 in pure API mode (no staticServe port; static hosting covered in @helmx/hub-http static-web.test.ts)', async () => {
   const kernel = makeKernel()
   const handler = createHubHandler({ kernel })
   const res = await call(handler, 'GET', '/favicon.ico')
   assert.equal(res.status, 404)
 })
 
-test('FileNotFoundError maps to 404 while other errors map to 500', { timeout: 60_000 }, async () => {
+test('FileNotFoundError maps to 404 while other errors map to 500', async () => {
   const kernel = makeKernel()
   ;(kernel as { plugins: unknown }).plugins = {
     ...(pluginHost as unknown as object),
@@ -2376,7 +2376,7 @@ test('FileNotFoundError maps to 404 while other errors map to 500', { timeout: 6
 // startHub: real Node listener + graceful close
 // ---------------------------------------------------------------------------
 
-test('startHub port:0 binds 127.0.0.1, serves real HTTP requests, closes promptly without leaking SSE listeners', { timeout: 60_000 }, async () => {
+test('startHub port:0 binds 127.0.0.1, serves real HTTP requests, closes promptly without leaking SSE listeners', async () => {
   const kernel = makeKernel()
   const handle = await startHub({ kernel, port: 0 })
   try {
@@ -2407,7 +2407,7 @@ test('startHub port:0 binds 127.0.0.1, serves real HTTP requests, closes promptl
   }
 })
 
-test('startHub real request: encoded pluginId hits action through node HTTP server', { timeout: 60_000 }, async () => {
+test('startHub real request: encoded pluginId hits action through node HTTP server', async () => {
   const kernel = makeKernel()
   const handle = await startHub({ kernel, port: 0 })
   try {
@@ -2423,7 +2423,7 @@ test('startHub real request: encoded pluginId hits action through node HTTP serv
   }
 })
 
-test('startHub(port:0) passes concrete URL to kernel.setHubUrl after listening', { timeout: 60_000 }, async () => {
+test('startHub(port:0) passes concrete URL to kernel.setHubUrl after listening', async () => {
   const kernel = makeKernel()
   setHubUrlCalls.length = 0
   const handle = await startHub({ kernel, port: 0 })
@@ -2443,7 +2443,7 @@ test('startHub(port:0) passes concrete URL to kernel.setHubUrl after listening',
   await handle2.close()
 })
 
-test('CORS: reflects allowed origins on Bearer APIs without Access-Control-Allow-Credentials and fences /api/auth/setup cross-site Origins', { timeout: 60_000 }, async () => {
+test('CORS: reflects allowed origins on Bearer APIs without Access-Control-Allow-Credentials and fences /api/auth/setup cross-site Origins', async () => {
   const { handler } = makeHandlers()
   const allowed = await handler(
     new Request('http://127.0.0.1:3202/api/conversations', {
@@ -2528,7 +2528,7 @@ test('CORS: reflects allowed origins on Bearer APIs without Access-Control-Allow
   }
 })
 
-test('productRoutes run authenticated ahead of core dispatch and fall through on undefined', { timeout: 60_000 }, async () => {
+test('productRoutes run authenticated ahead of core dispatch and fall through on undefined', async () => {
   const kernel = makeKernel()
   const seen: string[] = []
   const seenContexts: Array<{ authKind?: string; hasRedactor: boolean }> = []
@@ -2562,7 +2562,7 @@ test('productRoutes run authenticated ahead of core dispatch and fall through on
   assert.deepEqual(seen, ['/api/product/hello', '/api/conversations'], 'the product handler was consulted for the core path and declined')
 })
 
-test('jsonOk redaction allows shared-reference acyclic DAGs with undefined properties without throwing 500', { timeout: 60_000 }, async () => {
+test('jsonOk redaction allows shared-reference acyclic DAGs with undefined properties without throwing 500', async () => {
   const kernel = makeKernel()
   const sharedLeaf = { label: 'shared-ok', omitted: undefined }
   const handler = createHubHandler({
@@ -2580,7 +2580,7 @@ test('jsonOk redaction allows shared-reference acyclic DAGs with undefined prope
   assert.deepEqual(res.body, { left: { label: 'shared-ok' }, right: { label: 'shared-ok' } })
 })
 
-test('POST /api/env/exec stream=true: isolates stdout/stderr streaming redactors, preserves tail stream attribution, and avoids cross-stream secret concatenation', { timeout: 60_000 }, async () => {
+test('POST /api/env/exec stream=true: isolates stdout/stderr streaming redactors, preserves tail stream attribution, and avoids cross-stream secret concatenation', async () => {
   const localStash = new SecretStash()
   localStash.addRedaction('sk-OUTSECRET-12345')
   localStash.addRedaction('sk-ERRSECRET-67890')
@@ -2657,7 +2657,7 @@ test('POST /api/env/exec stream=true: isolates stdout/stderr streaming redactors
   assert.equal(frames2[frames2.length - 1]?.type, 'exit')
 })
 
-test('startHub redacts kernel secrets before console.error (adapter diagnostics never expose registered secrets)', { timeout: 60_000 }, async () => {
+test('startHub redacts kernel secrets before console.error (adapter diagnostics never expose registered secrets)', async () => {
   const localStash = new SecretStash()
   localStash.addRedaction('sk-NODE-ADAPTER-LEAK-42')
   const base = makeKernel()

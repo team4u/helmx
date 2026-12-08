@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import {
   GLOBAL_TEMPLATES_MAX_ITEMS,
   HelmxError,
@@ -20,10 +20,10 @@ import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
 import { apiCall } from './helpers/http-api.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
-describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 }, () => {
-  it('TemplateService CRUD, atomic reload, validation, 50-item cap, disabled-model preflight, and templates.changed event', { timeout: 60_000 }, async (t) => {
+describe('TemplateService & extended ProfileStarterPrompt', () => {
+  it('TemplateService CRUD, atomic reload, validation, 50-item cap, disabled-model preflight, and templates.changed event', async (t) => {
     const dir = await makeTempDir('helmx-templates-svc-')
-    t.after(() => cleanupDir(dir), { timeout: 60_000 })
+    t.onTestFinished(() => cleanupDir(dir))
 
     const events: HelmxEvent[] = []
     let blockedModel: string | undefined
@@ -139,9 +139,9 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
     assert.equal(updatedAtCap.label, 'T1-updated')
   })
 
-  it('ProfileService persists starter pinToEmpty, model, thinkingLevel and enforces 20-item cap + disabled model guard', { timeout: 60_000 }, async (t) => {
+  it('ProfileService persists starter pinToEmpty, model, thinkingLevel and enforces 20-item cap + disabled model guard', async (t) => {
     const dir = await makeTempDir('helmx-profile-starters-ext-')
-    t.after(() => cleanupDir(dir), { timeout: 60_000 })
+    t.onTestFinished(() => cleanupDir(dir))
 
     const profiles = new ProfileService(dir)
     const hooks = {
@@ -208,7 +208,7 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
     )
   })
 
-  it('HTTP /api/templates* and core:templates.* actions enforce four-end parity and host governance scope', { timeout: 60_000 }, async (t) => {
+  it('HTTP /api/templates* and core:templates.* actions enforce four-end parity and host governance scope', async (t) => {
     const dir = await makeTempDir('helmx-templates-runtime-')
     const { models } = makeFauxModels()
     const kernel = await KernelRuntime.open({
@@ -223,13 +223,13 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
     // once one throws; on Windows an open kernel's sqlite/WAL handles make cleanupDir fail (EBUSY/
     // EPERM), which would fail the test after its body passed and leave the kernel open — its
     // ref'ed handles then hang the shard until the suite timeout (no spec summary).
-    t.after(async () => {
+    t.onTestFinished(async () => {
       try {
         await kernel.close()
       } finally {
         await cleanupDir(dir)
       }
-    }, { timeout: 60_000 })
+    })
 
     // HTTP CRUD round-trip
     const initialList = await apiCall(kernel, 'GET', '/api/templates')

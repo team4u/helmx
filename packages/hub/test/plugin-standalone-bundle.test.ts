@@ -13,7 +13,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { KernelRuntime, createPluginDoctorHost } from '@helmx/kernel'
@@ -42,16 +42,16 @@ function listFilesRecursive(root: string, prefix = ''): string[] {
   return out.sort()
 }
 
-test('standalone bundle E2E: build -> 4-stage doctor -> PluginPackageManager.install(enable:true) with zero npm calls and live backend/frontend execution', { timeout: 60_000 }, async (t) => {
+test('standalone bundle E2E: build -> 4-stage doctor -> PluginPackageManager.install(enable:true) with zero npm calls and live backend/frontend execution', async (t) => {
   // node:test runs `after` hooks in registration order and Windows keeps SQLite / plugin files locked
   // until the runtime is closed: tear the kernel down BEFORE removing the temp dir (a `useTempDir`
   // cleanup registered first would run first and fail with EPERM on Windows).
   const rootDir = mkdtempSync(join(tmpdir(), 'helmx-standalone-e2e-'))
   const teardown: Array<() => Promise<void>> = []
-  t.after(async () => {
+  t.onTestFinished(async () => {
     for (const close of teardown.reverse()) await close()
     await cleanupDir(rootDir)
-  }, { timeout: 60_000 })
+  })
   const srcDir = join(rootDir, 'src-plugin')
   const bundleDir = join(rootDir, 'bundle-out')
   const hubDataDir = join(rootDir, 'hub-data')

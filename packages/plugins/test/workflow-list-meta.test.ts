@@ -7,13 +7,11 @@
  */
 
 import { strict as assert } from 'node:assert'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createMemoryKvStore, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
-
-const timeout = { timeout: 60_000 } as const
 
 function makeStateStore() {
   return createMemoryKvStore()
@@ -41,16 +39,16 @@ const host: WorkflowServiceHost = {
 
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'helmx-wf-listmeta-'))
-}, timeout)
+})
 
-after(async () => {
+afterAll(async () => {
   rmSync(root, { recursive: true, force: true })
-}, timeout)
+})
 
-describe('WorkflowService.list() 填充 meta 摘要', { timeout: 60_000 }, () => {
-  it('完整 meta：description/whenToUse/phases 全部填充', timeout, async () => {
+describe('WorkflowService.list() 填充 meta 摘要', () => {
+  it('完整 meta：description/whenToUse/phases 全部填充', async () => {
     const dataDir = join(root, 'full')
     const dir = join(dataDir, 'workflows')
     mkdirSync(dir, { recursive: true })
@@ -92,7 +90,7 @@ describe('WorkflowService.list() 填充 meta 摘要', { timeout: 60_000 }, () =>
     }
   })
 
-  it('仅必填 meta：description 填充、可选字段缺省', timeout, async () => {
+  it('仅必填 meta：description 填充、可选字段缺省', async () => {
     const dataDir = join(root, 'minimal')
     const dir = join(dataDir, 'workflows')
     mkdirSync(dir, { recursive: true })
@@ -116,7 +114,7 @@ describe('WorkflowService.list() 填充 meta 摘要', { timeout: 60_000 }, () =>
     }
   })
 
-  it('meta 非纯字面量（模板插值）：返回 metadataError，不阻断健康脚本', timeout, async () => {
+  it('meta 非纯字面量（模板插值）：返回 metadataError，不阻断健康脚本', async () => {
     const dataDir = join(root, 'impure')
     const dir = join(dataDir, 'workflows')
     mkdirSync(dir, { recursive: true })
@@ -150,7 +148,7 @@ describe('WorkflowService.list() 填充 meta 摘要', { timeout: 60_000 }, () =>
     }
   })
 
-  it('非 workflow 普通 .js 与非法名称仍被排除', timeout, async () => {
+  it('非 workflow 普通 .js 与非法名称仍被排除', async () => {
     const dataDir = join(root, 'exclude')
     const dir = join(dataDir, 'workflows')
     mkdirSync(dir, { recursive: true })

@@ -19,7 +19,7 @@ import assert from 'node:assert/strict'
 import { existsSync, lstatSync } from 'node:fs'
 import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import {
   HelmxError,
   SKILL_KIT_EXPORT_MAX_BYTES,
@@ -190,16 +190,16 @@ async function assertHelmxError(
 
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-kit-sync-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
-describe('KitSyncEngine manifest boundaries, symlink escape defense, and isolation', { timeout: 60_000 }, () => {
-  it('validates helmx/kit.json boundaries, rejects escapes/forbidden fields/duplicates, and isolates broken kits', { timeout: 60_000 }, async () => {
+describe('KitSyncEngine manifest boundaries, symlink escape defense, and isolation', () => {
+  it('validates helmx/kit.json boundaries, rejects escapes/forbidden fields/duplicates, and isolates broken kits', async () => {
     const dataDir = join(root, 'manifest-bounds')
     const extRoot = join(root, 'manifest-bounds-agents')
     const outsideDir = join(root, 'manifest-bounds-outside')
@@ -396,7 +396,7 @@ describe('KitSyncEngine manifest boundaries, symlink escape defense, and isolati
     await assertHelmxError(() => kitSync.recordKit({ id: 'kit-sym-profile' }), 'skill_path_escape', 403)
   })
 
-  it('rejects corrupt kits-state.json explicitly with 500 config_corrupt without silent reset', { timeout: 60_000 }, async () => {
+  it('rejects corrupt kits-state.json explicitly with 500 config_corrupt without silent reset', async () => {
     const dataDir = join(root, 'corrupt-state')
     await mkdir(dataDir, { recursive: true })
     const { engine: kitSync } = makeEngine({ dataDir })
@@ -431,8 +431,8 @@ describe('KitSyncEngine manifest boundaries, symlink escape defense, and isolati
   })
 })
 
-describe('KitSyncEngine 5-state reconciliation, L2/L3 protection, and cross-kit ownership', { timeout: 60_000 }, () => {
-  it('handles full sync lifecycle, L2/L3 preservation, zero Web false conflicts, deleted_locally anti-resurrection, conflicts, and owned_by_other_kit', { timeout: 60_000 }, async () => {
+describe('KitSyncEngine 5-state reconciliation, L2/L3 protection, and cross-kit ownership', () => {
+  it('handles full sync lifecycle, L2/L3 preservation, zero Web false conflicts, deleted_locally anti-resurrection, conflicts, and owned_by_other_kit', async () => {
     const dataDir = join(root, 'reconcile')
     const extRoot = join(root, 'reconcile-agents')
     const disabledModels = new Set<string>()
@@ -484,7 +484,6 @@ describe('KitSyncEngine 5-state reconciliation, L2/L3 protection, and cross-kit 
 
     // Pre-existing unmanaged template collision before first sync
     await templates.save('tpl-notes', { label: 'My Local Notes', prompt: 'My custom prompt' })
-
 
     // Step 1: initial uninstalled state
     const initial = await kitSync.listStatus()
@@ -695,7 +694,7 @@ describe('KitSyncEngine 5-state reconciliation, L2/L3 protection, and cross-kit 
     assert.equal(afterRemove.kits.find((k) => k.skillId === 'kit-alpha')?.status, 'uninstalled')
   })
 
-  it('flags remote node embedded path plugins as remote_plugin_path_unsupported while reconciling profiles, templates, and remote npm plugins', { timeout: 60_000 }, async () => {
+  it('flags remote node embedded path plugins as remote_plugin_path_unsupported while reconciling profiles, templates, and remote npm plugins', async () => {
     const dataDir = join(root, 'remote-kit')
     const remoteFiles: Record<string, string> = {
       'helmx/kit.json': JSON.stringify({
@@ -752,8 +751,8 @@ describe('KitSyncEngine 5-state reconciliation, L2/L3 protection, and cross-kit 
   })
 })
 
-describe('KitSyncEngine exportKit sanitization, 3 plugin modes, secret gates, and size cap', { timeout: 60_000 }, () => {
-  it('sanitizes L2/L3 fields, converts concrete models to modelHint, supports bundle/source/reference modes, and runs 4-stage doctor', { timeout: 60_000 }, async () => {
+describe('KitSyncEngine exportKit sanitization, 3 plugin modes, secret gates, and size cap', () => {
+  it('sanitizes L2/L3 fields, converts concrete models to modelHint, supports bundle/source/reference modes, and runs 4-stage doctor', async () => {
     const dataDir = join(root, 'export-modes')
     const managedStub: PortStub = { dataDir, externalSkillRoots: [] }
     const { engine: kitSync, profiles, templates, skills } = makeEngine(managedStub)
@@ -1004,7 +1003,7 @@ describe('KitSyncEngine exportKit sanitization, 3 plugin modes, secret gates, an
     ])
   })
 
-  it('enforces two-tier secret gate (SecretStash unbypassable + heuristic bypassable) and 4 MiB total cap', { timeout: 60_000 }, async () => {
+  it('enforces two-tier secret gate (SecretStash unbypassable + heuristic bypassable) and 4 MiB total cap', async () => {
     const dataDir = join(root, 'export-secrets')
     const { engine: kitSync, profiles, skills, stash } = makeEngine({ dataDir, externalSkillRoots: [] })
 

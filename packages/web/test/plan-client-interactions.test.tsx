@@ -14,7 +14,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, describe, test } from 'node:test'
+import { beforeAll, describe, test } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import * as React from 'react'
 import { act } from 'react'
@@ -90,7 +90,7 @@ let rawModule: Record<string, unknown>
 let components: PlanClientComponents
 
 describe('plan-client-interactions', () => {
-  before(async () => {
+  beforeAll(async () => {
     mountPluginNamespaceGlobals({ ...HelmxPluginClient })
     const mod = await importCompiledPluginClient(PLAN_PLUGIN_ID, PLAN_CLIENT_ROOT, 'index.tsx')
     rawModule = mod
@@ -101,7 +101,7 @@ describe('plan-client-interactions', () => {
       PlanWorkbenchPanel: mod['PlanWorkbenchPanel'] as PlanClientComponents['PlanWorkbenchPanel'],
       PlanToolRow: mod['PlanToolRow'] as PlanClientComponents['PlanToolRow'],
     }
-  }, { timeout: 60_000 })
+  })
 
   interface ActionCallRecord {
     actionId: string
@@ -308,7 +308,7 @@ describe('plan-client-interactions', () => {
     }
   }
 
-  test('locked shared contract constants, Fast Refresh exports, CSS output, and pure parsers', { timeout: 60_000 }, () => {
+  test('locked shared contract constants, Fast Refresh exports, CSS output, and pure parsers', () => {
     assert.equal(PLAN_PLUGIN_ID, 'builtin:plan')
     assert.equal(PLAN_SESSION_DOC, 'plan')
     assert.equal(PLAN_BADGES_DOC, 'plan-badges')
@@ -411,7 +411,7 @@ describe('plan-client-interactions', () => {
     assert.equal(planSaveStatsLabel(1, 42, 'en'), '1 line · 42 chars')
   })
 
-  test('PlanToolbarButton: active-only compact pill (null DOM in normal/unarmed state, composer command toggle still active, sleek pill + exit when active)', { timeout: 60_000 }, async () => {
+  test('PlanToolbarButton: active-only compact pill (null DOM in normal/unarmed state, composer command toggle still active, sleek pill + exit when active)', async () => {
     const spy = makeSpyCtx({ conversationId: 10 })
 
     // 1. Standby draft without setDraftMeta -> null, zero subscriptions
@@ -613,7 +613,7 @@ describe('plan-client-interactions', () => {
     }
   })
 
-  test('PlanToolbarButton: useComposerCommand registers local toggle handler across standby and eligible conversations only', { timeout: 60_000 }, async () => {
+  test('PlanToolbarButton: useComposerCommand registers local toggle handler across standby and eligible conversations only', async () => {
     const spy = makeSpyCtx({ conversationId: 10 })
     const registry = createComposerCommandRegistry()
     const metaWrites: Array<{ key: string; value: unknown }> = []
@@ -749,7 +749,7 @@ describe('plan-client-interactions', () => {
     assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_COMMAND_ID), false)
   })
 
-  test('PlanMenuItem: toggles standby inputMeta & persisted conversation cleanly inside Radix DropdownMenu and returns null on ineligible targets', { timeout: 60_000 }, async () => {
+  test('PlanMenuItem: toggles standby inputMeta & persisted conversation cleanly inside Radix DropdownMenu and returns null on ineligible targets', async () => {
     const spy = makeSpyCtx({ conversationId: 10 })
 
     // 1. Read-only standby / subagents (human or helmx) return null with zero subscriptions
@@ -911,7 +911,7 @@ describe('plan-client-interactions', () => {
     }
   })
 
-  test('PlanActiveTray: renders on draft/awaiting states, includes inline markdown preview, auto-opens workbench on desktop transition only', { timeout: 60_000 }, async () => {
+  test('PlanActiveTray: renders on draft/awaiting states, includes inline markdown preview, auto-opens workbench on desktop transition only', async () => {
     const spy = makeSpyCtx({ conversationId: 20 })
     const harness = createSessionDocHarness({
       [`${PLAN_PLUGIN_ID}/${PLAN_SESSION_DOC}/20`]: {
@@ -1076,7 +1076,7 @@ describe('plan-client-interactions', () => {
     }
   })
 
-  test('PlanWorkbenchPanel: loading, error+retry, empty state, formatted draft markdown, approved artifact metadata, and mode toggle', { timeout: 60_000 }, async () => {
+  test('PlanWorkbenchPanel: loading, error+retry, empty state, formatted draft markdown, approved artifact metadata, and mode toggle', async () => {
     const spy = makeSpyCtx({ conversationId: 30 })
 
     // 1. Loading & Error + Retry
@@ -1333,7 +1333,7 @@ describe('plan-client-interactions', () => {
     }
   })
 
-  test('computePlanDraftDiff & PlanWorkbenchPanel: revision diff switcher, hunk folding, oversized guard, and viewMode resets', { timeout: 60_000 }, async () => {
+  test('computePlanDraftDiff & PlanWorkbenchPanel: revision diff switcher, hunk folding, oversized guard, and viewMode resets', async () => {
     // 1. Pure computePlanDraftDiff: identical body with title change
     const titleOnly = computePlanDraftDiff(
       { title: 'Old Title', markdown: 'Line 1\r\nLine 2' },
@@ -1568,7 +1568,7 @@ describe('plan-client-interactions', () => {
     }
   })
 
-  test('PlanToolRow: renders plan_save & plan_propose from presentationMeta only (never JSON.parse(result)), handles error & missing meta honestly', { timeout: 60_000 }, async () => {
+  test('PlanToolRow: renders plan_save & plan_propose from presentationMeta only (never JSON.parse(result)), handles error & missing meta honestly', async () => {
     const spy = makeSpyCtx({ conversationId: 40 })
 
     // 1. plan_save with valid presentationMeta

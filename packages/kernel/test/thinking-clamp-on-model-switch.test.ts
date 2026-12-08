@@ -21,7 +21,7 @@ import { createPlatform } from '@helmx/platform'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, it, type TestContext } from 'node:test'
+import { afterAll, beforeAll, it, type TestContext } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Harness } from '@earendil-works/pi-durable'
 import { createModels, createProvider } from '@earendil-works/pi-ai/models'
@@ -34,11 +34,11 @@ import { createEnvFabric } from '@helmx/envfabric'
 type ThinkingSummary = ConversationSummary & { thinkingLevelOverride?: string }
 
 let savedModel: string | undefined
-before(() => {
+beforeAll(() => {
   savedModel = process.env['HELMX_MODEL']
   delete process.env['HELMX_MODEL']
 })
-after(() => {
+afterAll(() => {
   if (savedModel === undefined) delete process.env['HELMX_MODEL']
   else process.env['HELMX_MODEL'] = savedModel
 })
@@ -125,10 +125,10 @@ async function open(dir: string): Promise<Fixture> {
 async function fixture(t: TestContext): Promise<Fixture> {
   const dir = mkdtempSync(join(tmpdir(), 'helmx-thinking-clamp-'))
   const env = await open(dir)
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await env.kernel.close()
     rmSync(dir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
   return env
 }
 
@@ -146,7 +146,7 @@ async function assertThinking(kernel: KernelRuntime, id: number, effective: stri
   assert.equal((await sdkAgent(kernel, id)).thinkingLevel, effective || 'off', 'real SDK state must match mirror')
 }
 
-it('explicit override clamps while the model stays; a model switch without thinking change clears the stale override', { timeout: 60_000 }, async (t) => {
+it('explicit override clamps while the model stays; a model switch without thinking change clears the stale override', async (t) => {
   const { kernel } = await fixture(t)
   await kernel.models.setDefaultModel('faux-cap-a/model-a')
   const conv = await kernel.conversations.createConversation()
@@ -170,7 +170,7 @@ it('explicit override clamps while the model stays; a model switch without think
   await assertThinking(kernel, conv.id, 'high', 'high')
 })
 
-it('model switch clears the old override so the new model per-model default takes effect', { timeout: 60_000 }, async (t) => {
+it('model switch clears the old override so the new model per-model default takes effect', async (t) => {
   const { kernel } = await fixture(t)
   await kernel.models.setDefaultModel('faux-cap-a/model-a')
   await kernel.models.setModelThinkingDefault('faux-cap-b/model-b', 'minimal')
@@ -188,7 +188,7 @@ it('model switch clears the old override so the new model per-model default take
   await assertThinking(kernel, conv.id, '', undefined)
 })
 
-it('inheritance chain (no override) clamps too: global max becomes high on B and restores max on A', { timeout: 60_000 }, async (t) => {
+it('inheritance chain (no override) clamps too: global max becomes high on B and restores max on A', async (t) => {
   const { kernel } = await fixture(t)
   await kernel.models.setDefaultModel('faux-cap-b/model-b', 'max')
   const conv = await kernel.conversations.createConversation()
@@ -199,7 +199,7 @@ it('inheritance chain (no override) clamps too: global max becomes high on B and
   await assertThinking(kernel, conv.id, 'max', undefined)
 })
 
-it('Profile level aligns with Profile model; changing conversation Profile recomputes and clamps', { timeout: 60_000 }, async (t) => {
+it('Profile level aligns with Profile model; changing conversation Profile recomputes and clamps', async (t) => {
   const { kernel } = await fixture(t)
   await kernel.models.setDefaultModel('faux-cap-a/model-a')
   await kernel.services.profiles.save({
@@ -219,7 +219,7 @@ it('Profile level aligns with Profile model; changing conversation Profile recom
   await assertThinking(kernel, conv.id, 'high', undefined)
 })
 
-it('explicit max override + Profile model A->B alignment: override/effective/SDK all clamp to high and persist', { timeout: 60_000 }, async (t) => {
+it('explicit max override + Profile model A->B alignment: override/effective/SDK all clamp to high and persist', async (t) => {
   const { kernel } = await fixture(t)
   await kernel.models.setDefaultModel('faux-cap-a/model-a')
   await kernel.services.profiles.save({
@@ -245,7 +245,7 @@ it('explicit max override + Profile model A->B alignment: override/effective/SDK
   await assertThinking(kernel, conv.id, 'medium', undefined)
 })
 
-it('empty string (unconfigured) is not mistakenly clamped to off; off semantics remain intact', { timeout: 60_000 }, async (t) => {
+it('empty string (unconfigured) is not mistakenly clamped to off; off semantics remain intact', async (t) => {
   const { kernel } = await fixture(t)
   await kernel.models.setDefaultModel('faux-cap-b/model-b')
   // Global thinking level unconfigured: newly created conversation starts at '', SDK at 'off'.
@@ -262,7 +262,7 @@ it('empty string (unconfigured) is not mistakenly clamped to off; off semantics 
   await assertThinking(kernel, conv.id, '', undefined)
 })
 
-it('unknown capability (default faux shape) passes through without breaking existing contract', { timeout: 60_000 }, async (t) => {
+it('unknown capability (default faux shape) passes through without breaking existing contract', async (t) => {
   const { kernel } = await fixture(t)
   // legacy-1 declares no capabilities (reasoning: false, no map): max passes through verbatim,
   // matching the runtime-thinking-config.test.ts faux baseline.
@@ -273,7 +273,7 @@ it('unknown capability (default faux shape) passes through without breaking exis
   await assertThinking(kernel, conv.id, 'xhigh', 'xhigh')
 })
 
-it('spawn creates child clamped by target model capability; resume also clamps explicit effort', { timeout: 60_000 }, async (t) => {
+it('spawn creates child clamped by target model capability; resume also clamps explicit effort', async (t) => {
   const { kernel, capA, capB } = await fixture(t)
   await kernel.models.setDefaultModel('faux-cap-a/model-a', 'low')
   capA.core.setResponses([fauxAssistantMessage('A done')])
@@ -311,7 +311,7 @@ it('spawn creates child clamped by target model capability; resume also clamps e
   await assertThinking(kernel, childB, 'low', undefined)
 })
 
-it('tier preset thinking clamping and empty-string fallback stay aligned between ConversationService and spawnAgent', { timeout: 60_000 }, async (t) => {
+it('tier preset thinking clamping and empty-string fallback stay aligned between ConversationService and spawnAgent', async (t) => {
   const { kernel, models, capB } = await fixture(t)
   await kernel.models.setDefaultModel('faux-cap-a/model-a', 'medium')
   // Provide a tier targeting model-b (supports up to high) with preset thinkingLevel 'max' via capability registry:

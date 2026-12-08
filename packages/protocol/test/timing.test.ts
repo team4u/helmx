@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import { resolveConversationTiming } from '@helmx/protocol'
 import { resolveConversationTiming as resolveBrowserConversationTiming } from '@helmx/protocol/browser'
 
-test('resolveConversationTiming computes settled, live running, total, and ask waiting durations honestly', { timeout: 60_000 }, () => {
+test('resolveConversationTiming computes settled, live running, total, and ask waiting durations honestly', () => {
   assert.equal(resolveConversationTiming, resolveBrowserConversationTiming)
 
   // Idle / done state without live run

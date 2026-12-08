@@ -2,7 +2,7 @@
  * PluginHost docs & config tests: doc namespace isolation, JSON-safe boundaries, doc epoch guards,
  * transient ctx.doc/ctx.sessionDoc (durable: false), 2 MiB single-pass writes, ctx.getConfig(), and publicConfig redaction.
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   HelmxError,
@@ -46,13 +46,13 @@ beforeEach(async () => {
   docs = new MemoryDocStore()
   events = []
   eventPayloads = []
-}, { timeout: 60_000 })
+})
 
 afterEach(async () => {
   await cleanupDir(dataDir)
-}, { timeout: 60_000 })
+})
 
-test('doc namespace isolation pluginId:name; get returns clone preventing unpersisted mutations', { timeout: 60_000 }, async () => {
+test('doc namespace isolation pluginId:name; get returns clone preventing unpersisted mutations', async () => {
   const host = makeHost();
   await host.register({
     id: 'p:docs',
@@ -79,7 +79,7 @@ test('doc namespace isolation pluginId:name; get returns clone preventing unpers
   assert.equal(b.n, 5); // namespace isolated per plugin
 });
 
-test('setConfig explicitly rejects with 501 when ConfigStore is absent; persists when provided', { timeout: 60_000 }, async () => {
+test('setConfig explicitly rejects with 501 when ConfigStore is absent; persists when provided', async () => {
   const noStore = makeHost();
   await noStore.register({ id: 'p:cfg', definePlugin: () => {} });
   await assert.rejects(noStore.setConfig('p:cfg', { k: 1 }), (err: unknown) => {
@@ -102,7 +102,7 @@ test('setConfig explicitly rejects with 501 when ConfigStore is absent; persists
   assert.equal(withStore.getConfigSchema('p:cfg2').token?.type, 'string');
 });
 
-test('ui spec boundary refuse Map/Date/BigInt/loop/undefined:structuredClone will let through but JSON must lose data', { timeout: 60_000 }, async () => {
+test('ui spec boundary refuse Map/Date/BigInt/loop/undefined:structuredClone will let through but JSON must lose data', async () => {
   const host = makeHost();
   const bad: Array<[string, unknown]> = [
     ['Map', { id: 'x', json: { m: new Map([[1, 2]]) } }],
@@ -137,7 +137,7 @@ test('ui spec boundary refuse Map/Date/BigInt/loop/undefined:structuredClone wil
   assert.doesNotThrow(() => JSON.parse(JSON.stringify(ui)));
 });
 
-test('doc initial value/set/update boundary refuse non- JSON value; legal pure object/finite number array/null accept', { timeout: 60_000 }, async () => {
+test('doc initial value/set/update boundary refuse non- JSON value; legal pure object/finite number array/null accept', async () => {
   const host = makeHost();
   // initial value contains Map: register failed rollback (invalid_json_value is HelmxError, original on throw)
   await assert.rejects(
@@ -185,7 +185,7 @@ test('doc initial value/set/update boundary refuse non- JSON value; legal pure o
   assert.deepEqual(docs.get('p:doc:k', { n: -1, items: [] }).items, ['a']);
 });
 
-test('action output with Map/undefined/cycles fails explicitly at boundary without silent data loss', { timeout: 60_000 }, async () => {
+test('action output with Map/undefined/cycles fails explicitly at boundary without silent data loss', async () => {
   const host = makeHost();
   await host.register({
     id: 'p:out',
@@ -210,7 +210,7 @@ test('action output with Map/undefined/cycles fails explicitly at boundary witho
   await assertRejectsCode(() => host.invokeAction('p:out', 'undef-out', {}), 'invalid_json_value');
 });
 
-test('doc lifecycle regression: same ID unload after re- register (epoch reset is 1), old doc handle all reject and no side effects, new handle available', { timeout: 60_000 }, async () => {
+test('doc lifecycle regression: same ID unload after re- register (epoch reset is 1), old doc handle all reject and no side effects, new handle available', async () => {
   const host = makeHost();
   let oldHandle: PluginDocHandle<{ count: number }> | undefined;
   let newHandle: PluginDocHandle<{ count: number }> | undefined;
@@ -270,7 +270,7 @@ test('doc lifecycle regression: same ID unload after re- register (epoch reset i
   assert.deepEqual((docs as unknown as { get: (k: string, init: unknown) => unknown }).get('p:doc-lifecycle:state', null), { count: 42 });
 });
 
-test('ctx.doc durable: false keeps state strictly in memory (zero store I/O, clone, 2 MiB limit, public SSE/snapshot, eviction on disable)', { timeout: 60_000 }, async (t) => {
+test('ctx.doc durable: false keeps state strictly in memory (zero store I/O, clone, 2 MiB limit, public SSE/snapshot, eviction on disable)', async (t) => {
   const ops: string[] = [];
   const spyDocs: PluginDocStore = {
     get: (key, initial) => {
@@ -290,7 +290,7 @@ test('ctx.doc durable: false keeps state strictly in memory (zero store I/O, clo
     },
   };
   const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: makeHostApi(events), docs: spyDocs });
-  t.after(() => host.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => host.dispose());
 
   let privDoc!: PluginDocHandle<{ count: number }>;
   let pubDoc!: PluginDocHandle<{ phase: string; items: string[] }>;
@@ -345,7 +345,7 @@ test('ctx.doc durable: false keeps state strictly in memory (zero store I/O, clo
   assert.deepEqual(ops.filter((op) => op.startsWith('get:') || op.startsWith('set:')), []);
 });
 
-test('ctx.sessionDoc durable: false works without sessionDocs store, performs zero SQLite/store I/O, and cleans up on conversation.deleted & disable', { timeout: 60_000 }, async (t) => {
+test('ctx.sessionDoc durable: false works without sessionDocs store, performs zero SQLite/store I/O, and cleans up on conversation.deleted & disable', async (t) => {
   const sessionOps: string[] = [];
   const backing = new Map<string, string>();
   const spySessionDocs: PluginSessionDocStore = {
@@ -393,7 +393,7 @@ test('ctx.sessionDoc durable: false works without sessionDocs store, performs ze
 
   // 1. Works even with sessionDocs omitted completely.
   const noStoreHost = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: hostApi, docs });
-  t.after(() => noStoreHost.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => noStoreHost.dispose());
   await noStoreHost.register({
     id: 'p:transient-no-store',
     definePlugin: (ctx) => {
@@ -411,7 +411,7 @@ test('ctx.sessionDoc durable: false works without sessionDocs store, performs ze
     docs,
     sessionDocs: spySessionDocs,
   });
-  t.after(() => host.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => host.dispose());
 
   let transientHandle!: PluginSessionDocHandle<{ tps: number } | null>;
   await host.register({
@@ -440,7 +440,7 @@ test('ctx.sessionDoc durable: false works without sessionDocs store, performs ze
   assert.deepEqual(sessionOps.filter((op) => op !== 'flush'), []);
 });
 
-test('PluginSummary.publicConfig filters secret fields, merges defaults, redacts secrets, and updates via plugin.changed', { timeout: 60_000 }, async (t) => {
+test('PluginSummary.publicConfig filters secret fields, merges defaults, redacts secrets, and updates via plugin.changed', async (t) => {
   const cfgStore = new MemoryConfigStore();
   cfgStore.set('p:cfg-mixed', {
     apiKey: 'sk-live-secret',
@@ -458,7 +458,7 @@ test('PluginSummary.publicConfig filters secret fields, merges defaults, redacts
     config: cfgStore,
     redactText: (text) => text.replaceAll('sk-live-secret', '[REDACTED]'),
   });
-  t.after(() => host.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => host.dispose());
 
   await host.register({
     id: 'p:cfg-no-schema',
@@ -512,7 +512,7 @@ test('PluginSummary.publicConfig filters secret fields, merges defaults, redacts
   assert.equal('apiKey' in (lastChanged.plugin.publicConfig ?? {}), false);
 });
 
-test('ctx.doc.set uses single-pass serialization via store.setJson and enforces 2 MiB limit before writing', { timeout: 60_000 }, async () => {
+test('ctx.doc.set uses single-pass serialization via store.setJson and enforces 2 MiB limit before writing', async () => {
   const setJsonCalls: Array<{ key: string; json: string }> = [];
   let fallbackSetCalls = 0;
   const raw = new Map<string, string>();
@@ -565,7 +565,7 @@ test('ctx.doc.set uses single-pass serialization via store.setJson and enforces 
   }
 });
 
-test('ctx.getConfig(): merges configSchema defaults, clones non-secret values, allows defining/idle/stopWindow, and rejects with plugin_context_closed after disable/epoch advance', { timeout: 60_000 }, async () => {
+test('ctx.getConfig(): merges configSchema defaults, clones non-secret values, allows defining/idle/stopWindow, and rejects with plugin_context_closed after disable/epoch advance', async () => {
   const store = new MemoryConfigStore();
   store.set('p:cfg-ctx', { custom: 'persisted', retries: 5, unsetKey: undefined });
   const host = makeHost(store);

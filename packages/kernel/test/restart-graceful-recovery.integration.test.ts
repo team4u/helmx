@@ -24,7 +24,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
@@ -189,9 +189,9 @@ async function runSeederUntilSigkill(
   }
 }
 
-test('openHelmxDatabase: storage.close() preserves shared db; init failure closes db in catch to avoid FD leaks', { timeout: 60_000 }, async (t) => {
+test('openHelmxDatabase: storage.close() preserves shared db; init failure closes db in catch to avoid FD leaks', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'helmx-sqlite-proxy-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
 
   const db = await openHelmxDatabase(dir)
   await db.storage.close(BACKGROUND_CONTEXT)
@@ -202,7 +202,7 @@ test('openHelmxDatabase: storage.close() preserves shared db; init failure close
 
   // Seed partial broken schema: openNodeSqliteDatabase succeeds, then HELMX_SCHEMA index creation on helmx_artifacts(conversation_id) fails.
   const failDir = mkdtempSync(join(tmpdir(), 'helmx-sqlite-fail-'))
-  t.after(() => rmSync(failDir, { recursive: true, force: true }))
+  t.onTestFinished(() => rmSync(failDir, { recursive: true, force: true }))
   const seeded = await openNodeSqliteDatabase(join(failDir, 'state.sqlite'))
   await seeded.exec('CREATE TABLE helmx_artifacts (id TEXT PRIMARY KEY);')
   await seeded.close()
@@ -214,7 +214,7 @@ test('openHelmxDatabase: storage.close() preserves shared db; init failure close
   await recovered.close()
 })
 
-test('runtime.close() during streaming preserves continuity: GenerationTask returns to pending without restarts, resumes automatically, and runs prepare/start/reconcile in order', { timeout: 60_000 }, async (t) => {
+test('runtime.close() during streaming preserves continuity: GenerationTask returns to pending without restarts, resumes automatically, and runs prepare/start/reconcile in order', async (t) => {
   // Runtimes are closed BEFORE the dir is removed, in one hook (Windows: EBUSY on open SQLite handles,
   // and a failing after hook makes node:test skip the remaining hooks, leaking fs.watch handles).
   const runtimes: KernelRuntime[] = []
@@ -320,7 +320,7 @@ test('runtime.close() during streaming preserves continuity: GenerationTask retu
   assert.equal(await runtime2.conversations.getLastAssistantText(1), 'graceful restart continuation complete')
 })
 
-test('replay: safe read-only tools read and read_artifact automatically replay to finish turn after runtime.close()', { timeout: 60_000 }, async (t) => {
+test('replay: safe read-only tools read and read_artifact automatically replay to finish turn after runtime.close()', async (t) => {
   // Runtimes are closed BEFORE the dir is removed, in one hook (Windows: EBUSY on open SQLite handles,
   // and a failing after hook makes node:test skip the remaining hooks, leaking fs.watch handles).
   const runtimes: KernelRuntime[] = []
@@ -461,15 +461,15 @@ test('replay: safe read-only tools read and read_artifact automatically replay t
   )
 })
 
-test('real SIGKILL crash: read replays automatically and succeeds; bash never replays and settles as interrupted for model recovery', { timeout: 60_000 }, async (t) => {
+test('real SIGKILL crash: read replays automatically and succeeds; bash never replays and settles as interrupted for model recovery', async (t) => {
   // ---- A) read replays automatically after SIGKILL crash in child process ----
   // SIGKILL seeders leave no live handle in this process; dirs are removed in one hook.
   const readDir = mkdtempSync(join(tmpdir(), 'helmx-sigkill-read-'))
   const readSeedDir = mkdtempSync(join(tmpdir(), 'helmx-sigkill-read-seed-'))
-  t.after(() => {
+  t.onTestFinished(() => {
     rmSync(readSeedDir, { recursive: true, force: true })
     rmSync(readDir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
   writeFileSync(join(readDir, 'note.txt'), 'SIGKILL_READ_REPLAY_OK\n', 'utf8')
   await runSeederUntilSigkill(
     readSeedDir,
@@ -537,10 +537,10 @@ await new Promise(() => {})
   // ---- B) bash never replays after SIGKILL crash in child process and converges as interrupted ----
   const bashDir = mkdtempSync(join(tmpdir(), 'helmx-sigkill-bash-'))
   const bashSeedDir = mkdtempSync(join(tmpdir(), 'helmx-sigkill-bash-seed-'))
-  t.after(() => {
+  t.onTestFinished(() => {
     rmSync(bashSeedDir, { recursive: true, force: true })
     rmSync(bashDir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
   const markerPath = join(bashDir, 'run_count.txt')
   await runSeederUntilSigkill(
     bashSeedDir,

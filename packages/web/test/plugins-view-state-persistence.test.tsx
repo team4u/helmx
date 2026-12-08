@@ -19,7 +19,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, beforeEach, describe, test } from 'node:test'
+import { beforeAll, beforeEach, describe, test } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import * as React from 'react'
 import { act, useState } from 'react'
@@ -68,8 +68,6 @@ const { importCompiledPluginClient, mountPluginNamespaceGlobals } = await import
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 ;(globalThis as Record<string, unknown>).React = React
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 const CLIENT_ROOTS = {
   notes: fileURLToPath(new URL('../../plugins/src/notes/client', import.meta.url)),
@@ -336,7 +334,7 @@ interface LoadedComponents {
 let loaded: LoadedComponents
 
 describe('plugins-view-state-persistence', () => {
-  before(async () => {
+  beforeAll(async () => {
     mountPluginNamespaceGlobals({ ...HelmxPluginClient })
     const [notesMod, changesMod, swarmMod, planMod, wfLibMod, wfWbMod] = await Promise.all([
       importCompiledPluginClient('builtin:notes', CLIENT_ROOTS.notes, 'screen.tsx'),
@@ -354,14 +352,14 @@ describe('plugins-view-state-persistence', () => {
       WorkflowLibraryScreen: wfLibMod['WorkflowLibraryScreen'] as LoadedComponents['WorkflowLibraryScreen'],
       WorkflowWorkbenchPanel: wfWbMod['WorkflowWorkbenchPanel'] as LoadedComponents['WorkflowWorkbenchPanel'],
     }
-  }, TIMEOUT)
+  })
 
   beforeEach(() => {
     window.localStorage.clear()
     window.sessionStorage.clear()
-  }, TIMEOUT)
+  })
 
-  test('builtin:notes: expandedDirs & active-vault (local), search query (session), split isolation, in-memory-only drafts', TIMEOUT, async () => {
+  test('builtin:notes: expandedDirs & active-vault (local), search query (session), split isolation, in-memory-only drafts', async () => {
     const localStorage = createMemoryStorage()
     const sessionStorage = createMemoryStorage()
 
@@ -667,7 +665,7 @@ describe('plugins-view-state-persistence', () => {
     }
   })
 
-  test('builtin:changes: per-conversation selection & search persist across remount, deep-link params take precedence, and evictScope clears them', TIMEOUT, async () => {
+  test('builtin:changes: per-conversation selection & search persist across remount, deep-link params take precedence, and evictScope clears them', async () => {
     const localStorage = createMemoryStorage()
     const sessionStorage = createMemoryStorage()
 
@@ -912,7 +910,7 @@ describe('plugins-view-state-persistence', () => {
     }
   })
 
-  test('builtin:swarm: selectedGroupId & historyExpanded persist per conversation and yield to explicit params', TIMEOUT, async () => {
+  test('builtin:swarm: selectedGroupId & historyExpanded persist per conversation and yield to explicit params', async () => {
     const localStorage = createMemoryStorage()
     const sessionStorage = createMemoryStorage()
 
@@ -1160,7 +1158,7 @@ describe('plugins-view-state-persistence', () => {
     store4.dispose()
   })
 
-  test('builtin:plan: viewMode persists per conversation in local tier (surviving loading & fresh session), editing draft stays in-memory only, and evictScope clears it', TIMEOUT, async () => {
+  test('builtin:plan: viewMode persists per conversation in local tier (surviving loading & fresh session), editing draft stays in-memory only, and evictScope clears it', async () => {
     const localStorage = createMemoryStorage()
     const sessionStorage = createMemoryStorage()
 
@@ -1346,7 +1344,7 @@ describe('plugins-view-state-persistence', () => {
     }
   })
 
-  test('builtin:workflow: library filters persist in local tier (primary vs split) and workbench expanded runs persist per conversation in session tier', TIMEOUT, async () => {
+  test('builtin:workflow: library filters persist in local tier (primary vs split) and workbench expanded runs persist per conversation in session tier', async () => {
     const localStorage = createMemoryStorage()
     const sessionStorage = createMemoryStorage()
 

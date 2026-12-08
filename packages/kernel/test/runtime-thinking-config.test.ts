@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createPlatform } from '@helmx/platform'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, before, it, type TestContext } from 'node:test'
+import { afterAll, beforeAll, it, type TestContext } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Harness } from '@earendil-works/pi-durable'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
@@ -15,11 +15,11 @@ import { createEnvFabric } from '@helmx/envfabric'
 type Runtime = KernelRuntime & { faux: ReturnType<typeof makeFauxModels>['faux'] }
 type ThinkingSummary = ConversationSummary & { thinkingLevelOverride?: string }
 let savedModel: string | undefined
-before(() => {
+beforeAll(() => {
   savedModel = process.env['HELMX_MODEL']
   delete process.env['HELMX_MODEL']
 })
-after(() => {
+afterAll(() => {
   if (savedModel === undefined) delete process.env['HELMX_MODEL']
   else process.env['HELMX_MODEL'] = savedModel
 })
@@ -36,10 +36,10 @@ async function open(dir: string): Promise<Runtime> {
 async function fixture(t: TestContext): Promise<{ dir: string; kernel: Runtime }> {
   const dir = await makeTempDir('helmx-thinking-')
   const kernel = await open(dir)
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await kernel.close()
     await cleanupDir(dir)
-  }, { timeout: 60_000 })
+  })
   return { dir, kernel }
 }
 
@@ -57,7 +57,7 @@ async function assertThinking(kernel: KernelRuntime, id: number, effective: stri
   assert.equal((await sdkAgent(kernel, id)).thinkingLevel, effective || 'off', 'real SDK must match mirror')
 }
 
-it('changing global thinking keeps model; model override does not block thinking inheritance; refreshes emit events and advance seq', { timeout: 60_000 }, async (t) => {
+it('changing global thinking keeps model; model override does not block thinking inheritance; refreshes emit events and advance seq', async (t) => {
   const { dir, kernel } = await fixture(t)
   await kernel.models.setDefaultModel('faux/faux-1', 'low')
   const inherited = await kernel.conversations.createConversation()
@@ -65,7 +65,7 @@ it('changing global thinking keeps model; model override does not block thinking
   const seq = modelOverride.stateChangeSeq
   const frames: HelmxEventFrame[] = []
   const subscription = kernel.events.subscribe((frame) => frames.push(frame))
-  t.after(subscription, { timeout: 60_000 })
+  t.onTestFinished(subscription)
 
   await kernel.models.setDefaultModel(undefined, 'high')
   const config = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'))
@@ -83,7 +83,7 @@ it('changing global thinking keeps model; model override does not block thinking
   assert.equal((await sdkAgent(kernel, inherited.id)).model?.modelId, 'faux-2')
 })
 
-it('conversation override stays isolated and falls back to Profile/global when cleared; all cleared resets SDK to off', { timeout: 60_000 }, async (t) => {
+it('conversation override stays isolated and falls back to Profile/global when cleared; all cleared resets SDK to off', async (t) => {
   const { kernel } = await fixture(t)
   await kernel.models.setDefaultModel('faux/faux-1', 'low')
   await kernel.services.profiles.save({ id: 'expert', name: 'expert', thinkingLevel: 'medium' })
@@ -104,7 +104,7 @@ it('conversation override stays isolated and falls back to Profile/global when c
   assert.equal((await sdkAgent(kernel, conv.id)).model?.modelId, 'faux-1')
 })
 
-it('saving Profile refreshes model and thinking; switching Profile recomputes inheritance while retaining explicit overrides', { timeout: 60_000 }, async (t) => {
+it('saving Profile refreshes model and thinking; switching Profile recomputes inheritance while retaining explicit overrides', async (t) => {
   const { kernel } = await fixture(t)
   await kernel.models.setDefaultModel('faux/faux-1', 'low')
   await kernel.services.profiles.save({ id: 'expert', name: 'expert', model: 'faux/faux-1', thinkingLevel: 'medium' })
@@ -123,7 +123,7 @@ it('saving Profile refreshes model and thinking; switching Profile recomputes in
   assert.equal((await sdkAgent(kernel, conv.id)).model?.modelId, 'faux-1')
 })
 
-it('syncs thinking config even without model; clearing model removes stale SDK model', { timeout: 60_000 }, async (t) => {
+it('syncs thinking config even without model; clearing model removes stale SDK model', async (t) => {
   const { kernel } = await fixture(t)
   await kernel.models.setDefaultModel(undefined, 'high')
   const conv = await kernel.conversations.createConversation()
@@ -143,7 +143,7 @@ it('syncs thinking config even without model; clearing model removes stale SDK m
   await assertThinking(kernel, conv.id, '')
 })
 
-it('restarts recompute root and regular conversation inheritance while retaining overrides and cleared overrides', { timeout: 60_000 }, async (t) => {
+it('restarts recompute root and regular conversation inheritance while retaining overrides and cleared overrides', async (t) => {
   const { dir, kernel } = await fixture(t)
   await kernel.models.setDefaultModel('faux/faux-1', 'low')
   const inherited = await kernel.conversations.createConversation()
@@ -177,7 +177,7 @@ it('restarts recompute root and regular conversation inheritance while retaining
   }
 })
 
-it('fork preserves thinking override; clearing fork override does not affect original conversation', { timeout: 60_000 }, async (t) => {
+it('fork preserves thinking override; clearing fork override does not affect original conversation', async (t) => {
   const { kernel } = await fixture(t)
   await kernel.models.setDefaultModel('faux/faux-1', 'low')
   const conv = await kernel.conversations.createConversation()
@@ -198,7 +198,7 @@ it('fork preserves thinking override; clearing fork override does not affect ori
   await assertThinking(kernel, conv.id, 'max', 'max')
 })
 
-it('concurrent inheritance refresh and conversation updates serialize without losing override, title, or monotonic seq', { timeout: 60_000 }, async (t) => {
+it('concurrent inheritance refresh and conversation updates serialize without losing override, title, or monotonic seq', async (t) => {
   const { kernel } = await fixture(t)
   await kernel.models.setDefaultModel('faux/faux-1', 'low')
   const conv = await kernel.conversations.createConversation()
@@ -212,7 +212,7 @@ it('concurrent inheritance refresh and conversation updates serialize without lo
   assert.ok(kernel.conversations.getConversation(conv.id).stateChangeSeq > conv.stateChangeSeq)
 })
 
-it('spawn creates child with effort > Profile > global driving real SDK; resume syncs effort override and mirror', { timeout: 60_000 }, async (t) => {
+it('spawn creates child with effort > Profile > global driving real SDK; resume syncs effort override and mirror', async (t) => {
   const { kernel } = await fixture(t)
   await kernel.models.setDefaultModel('faux/faux-1', 'low')
   await kernel.services.profiles.save({ id: 'expert', name: 'expert', thinkingLevel: 'medium' })
@@ -249,7 +249,7 @@ it('spawn creates child with effort > Profile > global driving real SDK; resume 
 // Global per-model thinking defaults (config.json.modelThinkingLevels)
 // ---------------------------------------------------------------------------
 
-it('per-model default resolves between conversation override and Profile level, above the global fallback', { timeout: 60_000 }, async (t) => {
+it('per-model default resolves between conversation override and Profile level, above the global fallback', async (t) => {
   const { kernel } = await fixture(t)
   await kernel.models.setDefaultModel('faux/faux-1', 'low')
   await kernel.services.profiles.save({ id: 'expert', name: 'expert', thinkingLevel: 'medium' })
@@ -283,7 +283,7 @@ it('per-model default resolves between conversation override and Profile level, 
   await assertThinking(kernel, conv2.id, 'max')
 })
 
-it('setModelThinkingDefault persists config.json entries, clears single entries, and removes the field when empty', { timeout: 60_000 }, async (t) => {
+it('setModelThinkingDefault persists config.json entries, clears single entries, and removes the field when empty', async (t) => {
   const { dir, kernel } = await fixture(t)
   await kernel.models.setDefaultModel('faux/faux-1')
   await kernel.models.setModelThinkingDefault('faux/faux-1', 'high')
@@ -339,9 +339,9 @@ it('setModelThinkingDefault persists config.json entries, clears single entries,
   assert.equal('modelThinkingLevels' in config4, false)
 })
 
-it('startup loads config.json.modelThinkingLevels including slashed model IDs; corrupt shapes fail explicitly', { timeout: 60_000 }, async (t) => {
+it('startup loads config.json.modelThinkingLevels including slashed model IDs; corrupt shapes fail explicitly', async (t) => {
   const dir = await makeTempDir('helmx-thinking-permodel-')
-  t.after(async () => { await cleanupDir(dir) }, { timeout: 60_000 })
+  t.onTestFinished(async () => { await cleanupDir(dir) })
   writeFileSync(join(dir, 'config.json'), JSON.stringify({
     model: 'faux/faux-1',
     modelThinkingLevels: { 'faux/faux-1': 'high', 'faux/vendored/nested': 'max' },
@@ -368,14 +368,14 @@ it('startup loads config.json.modelThinkingLevels including slashed model IDs; c
   }
 })
 
-it('ConversationSummary.modelOverride reflects explicit override, omits inherited default, and survives restart', { timeout: 60_000 }, async (t) => {
+it('ConversationSummary.modelOverride reflects explicit override, omits inherited default, and survives restart', async (t) => {
   const { dir, kernel } = await fixture(t)
   await kernel.models.setDefaultModel('faux/faux-1')
   await kernel.services.profiles.save({ id: 'expert', name: 'expert', model: 'faux/faux-2' })
 
   const frames: HelmxEventFrame[] = []
   const unsub = kernel.events.subscribe((frame) => frames.push(frame))
-  t.after(unsub, { timeout: 60_000 })
+  t.onTestFinished(unsub)
 
   const inherited = await kernel.conversations.createConversation()
   const profileInherited = await kernel.conversations.createConversation({ profileId: 'expert' })
@@ -417,7 +417,7 @@ it('ConversationSummary.modelOverride reflects explicit override, omits inherite
   }
 })
 
-it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corrupt config fields, aligns disabled-model checks, and reports tier alignment rejections via emitDiagnostic', { timeout: 60_000 }, async (t) => {
+it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corrupt config fields, aligns disabled-model checks, and reports tier alignment rejections via emitDiagnostic', async (t) => {
   const { createModels } = await import('@earendil-works/pi-ai')
   const { HelmxError } = await import('@helmx/protocol')
   const { ModelRegistry } = await import('../src/runtime/model-registry.js')
@@ -426,7 +426,7 @@ it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corr
   const { JsonConfigFile } = await import('@helmx/env-io')
 
   const dir = await makeTempDir('helmx-model-reg-fixes-')
-  t.after(async () => { await cleanupDir(dir) }, { timeout: 60_000 })
+  t.onTestFinished(async () => { await cleanupDir(dir) })
 
   // 1. Constructor preserves defaults.thinkingLevel.
   const diagnostics: Array<{ level: string; source: string; message: string; error?: string }> = []
@@ -536,7 +536,7 @@ it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corr
 
   // 4. Consistent assertModelEnabled checks: clearing ('') disabled model's thinking default succeeds, setting rejects 409 model_disabled.
   const kernelDir = await makeTempDir('helmx-disabled-thinking-')
-  t.after(async () => { await cleanupDir(kernelDir) }, { timeout: 60_000 })
+  t.onTestFinished(async () => { await cleanupDir(kernelDir) })
   const kernel = await open(kernelDir)
   try {
     await kernel.models.setModelThinkingDefault('faux/faux-1', 'high')

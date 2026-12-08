@@ -8,7 +8,7 @@
  * '.\' disambiguation prefix).
  */
 import { posix, win32 } from 'node:path'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { isAbsoluteTargetPath, pathRulesForShape, targetPathShape } from '@helmx/protocol'
 
@@ -41,7 +41,7 @@ function corpus(): string[] {
 }
 
 describe('pathRulesForShape lexical rules aligned with node:path case by case', () => {
-  it('normalize / dirname / basename agree on the full corpus', { timeout: 60_000 }, () => {
+  it('normalize / dirname / basename agree on the full corpus', () => {
     for (const p of corpus()) {
       assert.equal(posixRules.normalize(p), posix.normalize(p), `posix.normalize(${JSON.stringify(p)})`)
       assert.equal(posixRules.dirname(p), posix.dirname(p), `posix.dirname(${JSON.stringify(p)})`)
@@ -52,7 +52,7 @@ describe('pathRulesForShape lexical rules aligned with node:path case by case', 
     }
   })
 
-  it('join agrees on all triples of the full combination', { timeout: 60_000 }, () => {
+  it('join agrees on all triples of the full combination', () => {
     const tokens = ['', 'a', '/a', 'C:\\a', 'C:', '\\\\srv\\share', '..', '.', 'b', '\\b', 'C:/a', 'a/', 'D:\\x', 'AB:']
     for (const a of tokens) {
       for (const b of tokens) {
@@ -64,12 +64,12 @@ describe('pathRulesForShape lexical rules aligned with node:path case by case', 
     }
   })
 
-  it('unknown shape falls back to POSIX (consistent with the kernel\'s original behavior)', { timeout: 60_000 }, () => {
+  it('unknown shape falls back to POSIX (consistent with the kernel\'s original behavior)', () => {
     assert.equal(pathRulesForShape(undefined), posixRules)
     assert.equal(pathRulesForShape('win32'), win32Rules)
   })
 
-  it('targeted spot checks of key behaviors (win32 device root / posix double-slash root / trailing-separator preservation)', { timeout: 60_000 }, () => {
+  it('targeted spot checks of key behaviors (win32 device root / posix double-slash root / trailing-separator preservation)', () => {
     assert.equal(win32Rules.normalize('C:/a/b'), 'C:\\a\\b')
     assert.equal(win32Rules.normalize('C:'), 'C:.')
     assert.equal(win32Rules.normalize('\\\\srv\\share'), '\\\\srv\\share\\')

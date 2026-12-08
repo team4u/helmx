@@ -3,7 +3,7 @@
  * disable->enable epoch isolation, async lifecycle races, stop-failure plugin.changed & HTTP bridge,
  * and redacted rollback diagnostics.
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -51,13 +51,13 @@ beforeEach(async () => {
   docs = new MemoryDocStore()
   events = []
   eventPayloads = []
-}, { timeout: 60_000 })
+})
 
 afterEach(async () => {
   await cleanupDir(dataDir)
-}, { timeout: 60_000 })
+})
 
-test('disable encounter in-flight action / tool / suspended spawn one rule 409, after end can deactivate', { timeout: 60_000 }, async () => {
+test('disable encounter in-flight action / tool / suspended spawn one rule 409, after end can deactivate', async () => {
   const host = makeHost();
   let release!: () => void;
   const gate = new Promise<void>((res) => (release = res));
@@ -87,7 +87,7 @@ test('disable encounter in-flight action / tool / suspended spawn one rule 409, 
   assert.equal(host.list().find((p) => p.id === 'p:busy')!.enabled, false);
 });
 
-test('suspended agent_spawn and self define task also count in-flight protect', { timeout: 60_000 }, async () => {
+test('suspended agent_spawn and self define task also count in-flight protect', async () => {
   const host = makeHost();
   await host.register({
     id: 'p:spawner',
@@ -108,7 +108,7 @@ test('suspended agent_spawn and self define task also count in-flight protect', 
   await host.disable('p:spawner');
 });
 
-test('runHook execute during disable by reject (hook in-flight count is task)', { timeout: 60_000 }, async () => {
+test('runHook execute during disable by reject (hook in-flight count is task)', async () => {
   const host = makeHost();
   let release!: () => void;
   const gate = new Promise<void>((res) => (release = res));
@@ -129,7 +129,7 @@ test('runHook execute during disable by reject (hook in-flight count is task)', 
   await host.disable('p:hooky');
 });
 
-test('service start failed: already start inverse to stop, register whole rollback', { timeout: 60_000 }, async () => {
+test('service start failed: already start inverse to stop, register whole rollback', async () => {
   const host = makeHost();
   const events: string[] = [];
   await assert.rejects(
@@ -177,7 +177,7 @@ test('service start failed: already start inverse to stop, register whole rollba
   assert.equal(host.listActions().length, 0);
 });
 
-test('normal disable: service by register inverse order stop', { timeout: 60_000 }, async () => {
+test('normal disable: service by register inverse order stop', async () => {
   const host = makeHost();
   const stops: string[] = [];
   await host.register({
@@ -194,7 +194,7 @@ test('normal disable: service by register inverse order stop', { timeout: 60_000
   assert.equal(host.list().find((p) => p.id === 'p:svc-ok')!.enabled, true);
 });
 
-test('dispose inverse order deactivate all plugin;dispose after invoke explicit errors', { timeout: 60_000 }, async () => {
+test('dispose inverse order deactivate all plugin;dispose after invoke explicit errors', async () => {
   const host = makeHost();
   const stops: string[] = [];
   await host.register({
@@ -216,7 +216,7 @@ test('dispose inverse order deactivate all plugin;dispose after invoke explicit 
   await host.dispose(); // idempotent
 });
 
-test('duplicate register / unknown plugin / not enabled plugin action invoke all explicit errors', { timeout: 60_000 }, async () => {
+test('duplicate register / unknown plugin / not enabled plugin action invoke all explicit errors', async () => {
   const host = makeHost();
   const def: PluginDefinition = { id: 'p:dup', definePlugin: () => {} };
   await host.register(def);
@@ -230,7 +230,7 @@ test('duplicate register / unknown plugin / not enabled plugin action invoke all
   await assertRejectsCode(() => host.invokeAction('p:off', 'x', {}), 'plugin_disabled');
 });
 
-test('disable→enable rebuild complete register cycle: duplicate ctx.doc / configSchema no longer throw duplicate, durable data keep', { timeout: 60_000 }, async () => {
+test('disable→enable rebuild complete register cycle: duplicate ctx.doc / configSchema no longer throw duplicate, durable data keep', async () => {
   const host = makeHost();
   await host.register({
     id: 'p:cycle',
@@ -261,7 +261,7 @@ test('disable→enable rebuild complete register cycle: duplicate ctx.doc / conf
   assert.deepEqual(host.list().find((p) => p.id === 'p:cycle')!.hooks, ['input']);
 });
 
-test('old context in disable after disallows continue register/modify:epoch make handle i.e. moment expires', { timeout: 60_000 }, async () => {
+test('old context in disable after disallows continue register/modify:epoch make handle i.e. moment expires', async () => {
   const host = makeHost();
   let stolen: Parameters<NonNullable<PluginDefinition['definePlugin']>>[0] | undefined;
   let stolenDoc: ReturnType<Parameters<NonNullable<PluginDefinition['definePlugin']>>[0]['doc']> | undefined;
@@ -298,7 +298,7 @@ test('old context in disable after disallows continue register/modify:epoch make
   void stolen;
 });
 
-test('ctx.dataDir is dedicated plugin subdirectory join(root, plugins, id) and created eagerly', { timeout: 60_000 }, async () => {
+test('ctx.dataDir is dedicated plugin subdirectory join(root, plugins, id) and created eagerly', async () => {
   const host = makeHost();
   let seen: string | undefined;
   await host.register({
@@ -312,7 +312,7 @@ test('ctx.dataDir is dedicated plugin subdirectory join(root, plugins, id) and c
   assert.ok(existsSync(seen!), 'plugin data directory should be created at registration');
 });
 
-test('disable awaits stop while gating invokeAction/executeTool/runHook; stop failure leaves no fake enabled state', { timeout: 60_000 }, async () => {
+test('disable awaits stop while gating invokeAction/executeTool/runHook; stop failure leaves no fake enabled state', async () => {
   const host = makeHost();
   let releaseStop!: () => void;
   const stopGate = new Promise<void>((res) => (releaseStop = res));
@@ -352,7 +352,7 @@ test('disable awaits stop while gating invokeAction/executeTool/runHook; stop fa
   assert.equal(host.list().find((p) => p.id === 'p:race')!.enabled, false);
 });
 
-test('runHook in disable await during do not by execute: not enabled plugin handler never invoke', { timeout: 60_000 }, async () => {
+test('runHook in disable await during do not by execute: not enabled plugin handler never invoke', async () => {
   const host = makeHost();
   let releaseStop!: () => void;
   const stopGate = new Promise<void>((res) => (releaseStop = res));
@@ -377,7 +377,7 @@ test('runHook in disable await during do not by execute: not enabled plugin hand
   await disabling;
 });
 
-test('teardown phase hides plugin from action listings immediately even while enabled remains true', { timeout: 60_000 }, async () => {
+test('teardown phase hides plugin from action listings immediately even while enabled remains true', async () => {
   const host = makeHost();
   try {
     const stopGate = deferred<void>();
@@ -414,7 +414,7 @@ test('teardown phase hides plugin from action listings immediately even while en
   }
 });
 
-test('register route in (definePlugin await suspended)runHook do not execute not enabled plugin handler', { timeout: 60_000 }, async () => {
+test('register route in (definePlugin await suspended)runHook do not execute not enabled plugin handler', async () => {
   const host = makeHost();
   let releaseDefine!: () => void;
   const defineGate = new Promise<void>((res) => (releaseDefine = res));
@@ -441,7 +441,7 @@ test('register route in (definePlugin await suspended)runHook do not execute not
   assert.equal(hookRan, true);
 });
 
-test('same plugin enable/disable serial: concurrency invoke do not hand over wrong execute', { timeout: 60_000 }, async () => {
+test('same plugin enable/disable serial: concurrency invoke do not hand over wrong execute', async () => {
   const host = makeHost();
   const order: string[] = [];
   let gateA!: () => void;
@@ -463,7 +463,7 @@ test('same plugin enable/disable serial: concurrency invoke do not hand over wro
   void gateA;
 });
 
-test('disable encounter stop failed: state deactivated (do not fake enabled=true) and error such as on throw', { timeout: 60_000 }, async () => {
+test('disable encounter stop failed: state deactivated (do not fake enabled=true) and error such as on throw', async () => {
   const host = makeHost();
   await host.register({
     id: 'p:stopfail',
@@ -480,7 +480,7 @@ test('disable encounter stop failed: state deactivated (do not fake enabled=true
   await host.disable('p:stopfail');
 });
 
-test('disable stop failure: already deactivated, still emits plugin.changed(enabled:false, ui:[]), rethrows original error, expires capabilities', { timeout: 60_000 }, async () => {
+test('disable stop failure: already deactivated, still emits plugin.changed(enabled:false, ui:[]), rethrows original error, expires capabilities', async () => {
   const host = makeHost();
   await host.register(fullPlugin('p:dfail', () => { throw new Error('svc blast'); }));
   assert.equal(host.listUi().length, 2);
@@ -537,7 +537,7 @@ test('disable stop failure: already deactivated, still emits plugin.changed(enab
   assert.equal(host.list().find((p) => p.id === 'p:dfail'), undefined);
 });
 
-test('unregister stop failure: plugin removed, still emits plugin.changed(enabled:false, ui:[]), rethrows original error', { timeout: 60_000 }, async () => {
+test('unregister stop failure: plugin removed, still emits plugin.changed(enabled:false, ui:[]), rethrows original error', async () => {
   const host = makeHost();
   await host.register(fullPlugin('p:ufail', () => { throw new Error('svc crash'); }));
   assert.equal(host.listUi().length, 2);
@@ -567,7 +567,7 @@ test('unregister stop failure: plugin removed, still emits plugin.changed(enable
   assert.ok(events.includes('release:p:ufail:7'));
 });
 
-test('stop and event publish both fail: preserves stop diagnostics (adds eventError) without masking root cause', { timeout: 60_000 }, async () => {
+test('stop and event publish both fail: preserves stop diagnostics (adds eventError) without masking root cause', async () => {
   const stopErr = new Error('stop diagnose');
   // Throw on `plugin.changed` in emitEvent while forwarding other events normally.
   const backend = makeHostApi(events);
@@ -602,7 +602,7 @@ test('stop and event publish both fail: preserves stop diagnostics (adds eventEr
   assert.equal(host.list().find((p) => p.id === 'p:double')!.enabled, false);
 });
 
-test('real HTTP bridge:stop failed disable error message seal can serialization can redaction (500 plugin_service_stop_failed),UI event still reach', { timeout: 60_000 }, async () => {
+test('real HTTP bridge:stop failed disable error message seal can serialization can redaction (500 plugin_service_stop_failed),UI event still reach', async () => {
   // real platform AccountService + SecretStash + createHubHandler: verify error message seal truly out obtain remove
   // (redactJsonValue strictly reject Error- - if diagnose not in produce where archive one, this in will change 500 invalid_json_value)
   const auth = new AccountService(dataDir);
@@ -658,7 +658,7 @@ test('real HTTP bridge:stop failed disable error message seal can serialization 
   assert.deepEqual(changedPayloads().at(-1)!.ui, []);
 });
 
-test('real HTTP bridge: double failed (stop + event publish) message seal same can serialization and keep double diagnose', { timeout: 60_000 }, async () => {
+test('real HTTP bridge: double failed (stop + event publish) message seal same can serialization and keep double diagnose', async () => {
   const auth = new AccountService(dataDir);
   const processTokens = new ProcessTokenAuthority(dataDir);
   const backend = makeHostApi(events);
@@ -713,7 +713,7 @@ test('real HTTP bridge: double failed (stop + event publish) message seal same c
   assert.equal(httpHost.list().find((p) => p.id === 'p:dbl')!.enabled, false);
 });
 
-test('register/enable/disable/unregister after success plugin.changed event; without state change reject do not', { timeout: 60_000 }, async () => {
+test('register/enable/disable/unregister after success plugin.changed event; without state change reject do not', async () => {
   const host = makeHost();
   const changed = () => events.filter((e) => e === 'event:plugin.changed').length;
   await host.register({ id: 'p:ev', definePlugin: () => {} });
@@ -733,7 +733,7 @@ test('register/enable/disable/unregister after success plugin.changed event; wit
   assert.equal(events.length, before); // reject not new increase event
 });
 
-test('plugin.changed carry ui contribution: enable contains all declaration, deactivate/unload is empty array', { timeout: 60_000 }, async () => {
+test('plugin.changed carry ui contribution: enable contains all declaration, deactivate/unload is empty array', async () => {
   const host = makeHost();
   await host.register({
     id: 'p:ui-sync',
@@ -783,7 +783,7 @@ test('plugin.changed carry ui contribution: enable contains all declaration, dea
   assert.ok(other.ui.every((u) => String(u.spec.id) === 'other-screen'));
 });
 
-test('rollbackIsolatedPlugin reports isolated enable + teardown failure via redacted emitDiagnostic (standalone and KernelRuntime)', { timeout: 60_000 }, async () => {
+test('rollbackIsolatedPlugin reports isolated enable + teardown failure via redacted emitDiagnostic (standalone and KernelRuntime)', async () => {
   const secret = 'sk-rollback-secret-999';
   const makeBrokenExternal = (id: string): PluginDefinition => ({
     id,

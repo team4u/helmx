@@ -8,7 +8,7 @@
  * - open=false renders nothing.
  */
 import './helpers/register-happy-dom.js'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import React from 'react'
 
@@ -19,7 +19,7 @@ const { DetailDrawer } = await import('../src/index.js')
 
 const e = React.createElement
 
-test('DetailDrawer SSR: renders the full .primary-drawer-* frame with composable slots (renderToString, no DOM)', { timeout: 60_000 }, () => {
+test('DetailDrawer SSR: renders the full .primary-drawer-* frame with composable slots (renderToString, no DOM)', () => {
   const html = renderToString(
     e(
       DetailDrawer,
@@ -53,7 +53,7 @@ test('DetailDrawer SSR: renders the full .primary-drawer-* frame with composable
   assert.ok(html.includes('Node detail: node-7f3a'), 'aria-label lands on the dialog content')
 })
 
-test('DetailDrawer SSR: no meta / footer slots render nothing extra; className extensions are appended', { timeout: 60_000 }, () => {
+test('DetailDrawer SSR: no meta / footer slots render nothing extra; className extensions are appended', () => {
   const html = renderToString(
     e(
       DetailDrawer,
@@ -77,7 +77,7 @@ test('DetailDrawer SSR: no meta / footer slots render nothing extra; className e
   assert.ok(html.includes('btn btn-ghost btn-sm'), 'close button class is overridable')
 })
 
-test('DetailDrawer SSR: migration slots (titleClassName/metaClassName/belowTitle/overlayClassName/aux/closeIcon) compose verbatim', { timeout: 60_000 }, () => {
+test('DetailDrawer SSR: migration slots (titleClassName/metaClassName/belowTitle/overlayClassName/aux/closeIcon) compose verbatim', () => {
   const html = renderToString(
     e(
       DetailDrawer,
@@ -108,12 +108,12 @@ test('DetailDrawer SSR: migration slots (titleClassName/metaClassName/belowTitle
   assert.ok(html.includes('nested-confirm'), 'aux renders inside the dialog root (after the portal)')
 })
 
-test('DetailDrawer SSR: open=false renders nothing', { timeout: 60_000 }, () => {
+test('DetailDrawer SSR: open=false renders nothing', () => {
   const html = renderToString(e(DetailDrawer, { open: false, onClose: () => {}, title: 'Hidden', children: 'body' }))
   assert.ok(html === '', 'closed drawer renders no markup')
 })
 
-test('DetailDrawer DOM interaction: header close button funnels into onClose exactly once', { timeout: 60_000 }, async () => {
+test('DetailDrawer DOM interaction: header close button funnels into onClose exactly once', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -147,7 +147,7 @@ test('DetailDrawer DOM interaction: header close button funnels into onClose exa
   container.remove()
 })
 
-test('DetailDrawer DOM interaction: Escape on the dialog content funnels into onClose (Radix chain)', { timeout: 60_000 }, async () => {
+test('DetailDrawer DOM interaction: Escape on the dialog content funnels into onClose (Radix chain)', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -179,7 +179,7 @@ test('DetailDrawer DOM interaction: Escape on the dialog content funnels into on
   container.remove()
 })
 
-test('DetailDrawer DOM interaction: onEscapeKeyDown is passed through verbatim; preventDefault keeps the drawer open', { timeout: 60_000 }, async () => {
+test('DetailDrawer DOM interaction: onEscapeKeyDown is passed through verbatim; preventDefault keeps the drawer open', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -235,7 +235,7 @@ test('DetailDrawer DOM interaction: onEscapeKeyDown is passed through verbatim; 
   container.remove()
 })
 
-test('DetailDrawer initialFocus="first-field": create drawers start on the first form control (falling back to the container)', { timeout: 60_000 }, async () => {
+test('DetailDrawer initialFocus="first-field": create drawers start on the first form control (falling back to the container)', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)

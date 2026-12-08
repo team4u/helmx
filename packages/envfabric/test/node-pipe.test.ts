@@ -9,7 +9,7 @@
  *   abnormal disconnect `node_pipe_closed`, bidirectional backpressure over >1 MiB stream,
  *   `detachable: true` vs blocking `hasBlockingPipes`, and remote spawn failure.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import http from 'node:http'
@@ -82,7 +82,7 @@ async function readAll(stream: NodeJS.ReadableStream): Promise<Buffer> {
   return Buffer.concat(chunks)
 }
 
-test('openPipeProcess: validation (400), offline (409), unsupported capability (501), draining (503)', { timeout: 60_000 }, async () => {
+test('openPipeProcess: validation (400), offline (409), unsupported capability (501), draining (503)', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   try {
     // Validation precedes reachability/capability checks
@@ -138,7 +138,7 @@ test('openPipeProcess: validation (400), offline (409), unsupported capability (
   }
 })
 
-test('acceptPipe + /ws/node-pipe gateway: rejects bad hello, hello timeout, and superseded epoch', { timeout: 60_000 }, async () => {
+test('acceptPipe + /ws/node-pipe gateway: rejects bad hello, hello timeout, and superseded epoch', async () => {
   const registry = new NodeRegistry({ authenticate: (id, token) => token === `${id}:secret` })
   const server = http.createServer()
   const gateway = attachNodePipeGateway(server, { registry, helloTimeoutMs: 150 })
@@ -221,7 +221,7 @@ test('acceptPipe + /ws/node-pipe gateway: rejects bad hello, hello timeout, and 
   }
 })
 
-test('local openPipeProcess: bidirectional stdio, stdin_eof separation, kill/close, and spawn failure', { timeout: 60_000 }, async () => {
+test('local openPipeProcess: bidirectional stdio, stdin_eof separation, kill/close, and spawn failure', async () => {
   const dir = await makeTempDir('helmx-local-pipe-')
   const fabric = createEnvFabric({ authenticate: () => false })
   try {
@@ -275,7 +275,7 @@ test('local openPipeProcess: bidirectional stdio, stdin_eof separation, kill/clo
   }
 })
 
-test('remote @helmx/node end-to-end: stdio roundtrip, stdin_eof vs exit, backpressure, detachable busy check, and node_pipe_closed on disconnect', { timeout: 60_000 }, async () => {
+test('remote @helmx/node end-to-end: stdio roundtrip, stdin_eof vs exit, backpressure, detachable busy check, and node_pipe_closed on disconnect', async () => {
   const dir = await makeTempDir('helmx-remote-pipe-')
   const nodeId = 'pipe-node-1'
   const token = `${nodeId}:pipe-secret`
@@ -473,7 +473,7 @@ test('remote @helmx/node end-to-end: stdio roundtrip, stdin_eof vs exit, backpre
   }
 })
 
-test('PipeTable: tracks blocking vs detachable and finalize destroys active streams with node_pipe_closed', { timeout: 60_000 }, async () => {
+test('PipeTable: tracks blocking vs detachable and finalize destroys active streams with node_pipe_closed', async () => {
   const { PipeTable } = await import('../src/pipe-table.js')
   const table = new PipeTable()
   const streamA = new PassThrough()

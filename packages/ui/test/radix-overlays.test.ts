@@ -1,4 +1,4 @@
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import React from 'react'
 import { renderToString } from 'react-dom/server'
@@ -22,7 +22,7 @@ import {
   TooltipContent,
 } from '../src/index.js'
 
-test('Popover 原语挂载、数据属性与无障碍属性（SSR）', { timeout: 60_000 }, () => {
+test('Popover 原语挂载、数据属性与无障碍属性（SSR）', () => {
   const openHtml = renderToString(
     React.createElement(
       PopoverRoot,
@@ -65,7 +65,7 @@ test('Popover 原语挂载、数据属性与无障碍属性（SSR）', { timeout
   assert.doesNotMatch(closedHtml, /不渲染内容/)
 })
 
-test('DropdownMenu 原语挂载、数据属性与角色属性（SSR）', { timeout: 60_000 }, () => {
+test('DropdownMenu 原语挂载、数据属性与角色属性（SSR）', () => {
   const menuHtml = renderToString(
     React.createElement(
       DropdownMenuRoot,
@@ -114,7 +114,7 @@ test('DropdownMenu 原语挂载、数据属性与角色属性（SSR）', { timeo
   assert.match(menuHtml, /popover-item-danger/)
 })
 
-test('Tooltip 原语挂载、无障碍属性与独立使用能力（SSR）', { timeout: 60_000 }, () => {
+test('Tooltip 原语挂载、无障碍属性与独立使用能力（SSR）', () => {
   const primitiveHtml = renderToString(
     React.createElement(
       TooltipProvider,

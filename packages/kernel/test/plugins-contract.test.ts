@@ -2,7 +2,7 @@
  * Core plugin contract tests: conversation scopes, public documents, host lifecycle ports, and relative routes.
  * runner: tsx --test; every test has explicit timeout: 60_000 to guard against deadlocks.
  */
-import test, { beforeEach, afterEach } from 'node:test';
+import { test, beforeEach, afterEach } from 'vitest';
 import assert from 'node:assert/strict';
 import { HelmxError, type ConversationSummary, type EnvExecResponse, type PluginDefinition } from '@helmx/protocol';
 import { PluginHost } from '../src/plugins/index.js';
@@ -167,7 +167,6 @@ function scopedPlugin(
   };
 }
 
-
 /** Registered tool name for `scopedPlugin` (kept in sync with derivation rule). */
 function scopedToolName(pluginId: string): string {
   return `scoped_tool_${pluginId.replaceAll(/[^A-Za-z0-9]/g, '_')}`;
@@ -177,17 +176,17 @@ beforeEach(async () => {
   dataDir = await makeTempDir('helmx-plugins-contract-');
   backend = new FakeBackend();
   docs = new MemoryDocStore();
-}, { timeout: 60_000 });
+});
 
 afterEach(async () => {
   await cleanupDir(dataDir);
-}, { timeout: 60_000 });
+});
 
 // ---------------------------------------------------------------------------
 // 1. ConversationScope: registration boundary validation
 // ---------------------------------------------------------------------------
 
-test('scope registration boundary: non-plain objects, unknown fields, and invalid elements reject with invalid_plugin_scope and roll back', { timeout: 60_000 }, async () => {
+test('scope registration boundary: non-plain objects, unknown fields, and invalid elements reject with invalid_plugin_scope and roll back', async () => {
   const host = makeHost();
   const badScopes: unknown[] = [
     'not-object',
@@ -232,7 +231,7 @@ test('scope registration boundary: non-plain objects, unknown fields, and invali
   assert.equal(ok.list().length, 1);
 });
 
-test('ownedBy and topLevelOnly scopes clone cleanly and enforce visibility and execution across root, subagent, and helmx conversations', { timeout: 60_000 }, async () => {
+test('ownedBy and topLevelOnly scopes clone cleanly and enforce visibility and execution across root, subagent, and helmx conversations', async () => {
   const host = makeHost();
   const scope = { topLevelOnly: true, ownedBy: 'human' as const };
   await host.register({
@@ -281,7 +280,7 @@ test('ownedBy and topLevelOnly scopes clone cleanly and enforce visibility and e
   assert.deepEqual((panelUi?.spec as { scope?: unknown })?.scope, scope);
 });
 
-test('modelProvider scope tracks live model switches and re-checks both tools and actions at execution', { timeout: 60_000 }, async () => {
+test('modelProvider scope tracks live model switches and re-checks both tools and actions at execution', async () => {
   const host = makeHost();
   const scope = { modelProviders: ['example'] };
   await host.register(scopedPlugin('p:model-provider', { tool: scope, action: scope }));
@@ -295,7 +294,7 @@ test('modelProvider scope tracks live model switches and re-checks both tools an
   await assertRejectsCode(() => host.invokeAction('p:model-provider', 'scoped_action', {}, { conversationId: 1 }), 'conversation_scope_violation', 403);
 });
 
-test('ui scope validates at registration boundary and enters manifest when valid', { timeout: 60_000 }, async () => {
+test('ui scope validates at registration boundary and enters manifest when valid', async () => {
   const host = makeHost();
   await assertRejectsCode(
     () =>
@@ -319,7 +318,7 @@ test('ui scope validates at registration boundary and enters manifest when valid
   assert.deepEqual((ui[0]!.spec as { scope?: unknown }).scope, { profileIds: ['superagent'] });
 });
 
-test('timeline.renderer matchMeta only allows { renderer: non-empty string }', { timeout: 60_000 }, async () => {
+test('timeline.renderer matchMeta only allows { renderer: non-empty string }', async () => {
   const host = makeHost();
   for (const [i, matchMeta] of [
     { renderer: '' },
@@ -353,7 +352,7 @@ test('timeline.renderer matchMeta only allows { renderer: non-empty string }', {
 // 2. listTools(conversation) scope filtering + executeTool / invokeAction double validation
 // ---------------------------------------------------------------------------
 
-test('listTools returns all tools when omitted or filters by scope (profileIds and tags) when conversation provided', { timeout: 60_000 }, async () => {
+test('listTools returns all tools when omitted or filters by scope (profileIds and tags) when conversation provided', async () => {
   const host = makeHost();
   await host.register(
     scopedPlugin('p:superagent-tools', {
@@ -399,7 +398,7 @@ test('listTools returns all tools when omitted or filters by scope (profileIds a
   assert.deepEqual(assistantView.map((t) => t.sourcePluginId), ['p:unscoped']);
 });
 
-test('explicit empty scope arrays match zero conversations rather than unconstrained; undefined fields stay unconstrained', { timeout: 60_000 }, async () => {
+test('explicit empty scope arrays match zero conversations rather than unconstrained; undefined fields stay unconstrained', async () => {
   const host = makeHost();
   await host.register(scopedPlugin('p:none', { tool: { conversationIds: [] } }));
   await host.register(scopedPlugin('p:partial', { tool: { profileIds: ['superagent'], tags: [] } }));
@@ -412,7 +411,7 @@ test('explicit empty scope arrays match zero conversations rather than unconstra
   assert.deepEqual(names, ['p:open']);
 });
 
-test('executeTool re-validates scope (403 on mismatch, allowed on match/no conversation; unscoped unchanged)', { timeout: 60_000 }, async () => {
+test('executeTool re-validates scope (403 on mismatch, allowed on match/no conversation; unscoped unchanged)', async () => {
   const host = makeHost();
   await host.register(
     scopedPlugin('p:guard', {
@@ -440,7 +439,7 @@ test('executeTool re-validates scope (403 on mismatch, allowed on match/no conve
   assert.deepEqual(await host.executeTool(scopedToolName('p:free'), {}, { conversationId: 1 }), { ok: true });
 });
 
-test('scope reads live conversation summary via host.getConversation and throws not_found if missing', { timeout: 60_000 }, async () => {
+test('scope reads live conversation summary via host.getConversation and throws not_found if missing', async () => {
   const host = makeHost();
   await host.register(
     scopedPlugin('p:gone', { tool: { conversationIds: [999] }, action: { conversationIds: [999] } }),
@@ -454,7 +453,7 @@ test('scope reads live conversation summary via host.getConversation and throws 
   );
 });
 
-test('exposeAsTool derived tool inherits scope and re-validates via invokeAction when executed', { timeout: 60_000 }, async () => {
+test('exposeAsTool derived tool inherits scope and re-validates via invokeAction when executed', async () => {
   const host = makeHost();
   await host.register({
     id: 'p:derived',
@@ -486,7 +485,7 @@ test('exposeAsTool derived tool inherits scope and re-validates via invokeAction
 // 3. Public documents: third `public` argument / getPublicDoc / plugin.doc.updated
 // ---------------------------------------------------------------------------
 
-test('ctx.doc public flag defaults to private; public writes emit JSON-safe plugin.doc.updated events', { timeout: 60_000 }, async () => {
+test('ctx.doc public flag defaults to private; public writes emit JSON-safe plugin.doc.updated events', async () => {
   const host = makeHost();
   let publicHandle!: { set: (v: { n: number }) => void; update: (fn: (c: { n: number }) => { n: number }) => void };
   let privateHandle!: { set: (v: { n: number }) => void };
@@ -517,7 +516,7 @@ test('ctx.doc public flag defaults to private; public writes emit JSON-safe plug
   assert.equal(docEvents().length, 2);
 });
 
-test('getPublicDoc reads public initial/written docs and returns unified 404 for private/missing/disabled/unregistered', { timeout: 60_000 }, async () => {
+test('getPublicDoc reads public initial/written docs and returns unified 404 for private/missing/disabled/unregistered', async () => {
   const host = makeHost();
   let publicHandle!: { set: (v: { n: number }) => void };
   await host.register({
@@ -573,7 +572,7 @@ test('getPublicDoc reads public initial/written docs and returns unified 404 for
   void publicHandle;
 });
 
-test('doc opts only allows { public?: boolean } and rejects unknown fields', { timeout: 60_000 }, async () => {
+test('doc opts only allows { public?: boolean } and rejects unknown fields', async () => {
   const host = makeHost();
   await assertRejectsCode(
     () =>
@@ -601,7 +600,7 @@ test('doc opts only allows { public?: boolean } and rejects unknown fields', { t
 // 4. Host lifecycle ports: manageConversation / onEvent / registerAskSeqResolver
 // ---------------------------------------------------------------------------
 
-test('ctx.host.manageConversation automatically injects caller pluginId and returns idempotent release handle', { timeout: 60_000 }, async () => {
+test('ctx.host.manageConversation automatically injects caller pluginId and returns idempotent release handle', async () => {
   const host = makeHost();
   let release!: () => void;
   await host.register({
@@ -630,7 +629,7 @@ test('ctx.host.manageConversation automatically injects caller pluginId and retu
   assert.ok(!backend.managed.has('3:p:manager2'));
 });
 
-test('register/enable failure leaks zero host lifecycle assets (definePlugin throws rolls back)', { timeout: 60_000 }, async () => {
+test('register/enable failure leaks zero host lifecycle assets (definePlugin throws rolls back)', async () => {
   const host = makeHost();
   await assertRejectsCode(
     () =>
@@ -669,7 +668,7 @@ test('register/enable failure leaks zero host lifecycle assets (definePlugin thr
   assert.equal(backend.managed.size, 0);
 });
 
-test('onEvent(workflow.settled): auto-unsubscribes on disable and counts in-flight callbacks as active tasks', { timeout: 60_000 }, async () => {
+test('onEvent(workflow.settled): auto-unsubscribes on disable and counts in-flight callbacks as active tasks', async () => {
   const host = makeHost();
   let settledRuns: string[] = [];
   await host.register({
@@ -708,7 +707,7 @@ test('onEvent(workflow.settled): auto-unsubscribes on disable and counts in-flig
   settledRuns = [];
 });
 
-test('stale-epoch ctx rejects host lifecycle acquisitions on disable', { timeout: 60_000 }, async () => {
+test('stale-epoch ctx rejects host lifecycle acquisitions on disable', async () => {
   const host = makeHost();
   let stolenHost: Parameters<NonNullable<PluginDefinition['definePlugin']>>[0]['host'] | undefined;
   await host.register({
@@ -724,7 +723,7 @@ test('stale-epoch ctx rejects host lifecycle acquisitions on disable', { timeout
   throwsCode(() => stolenHost!.onEvent('workflow.settled', () => {}), 'plugin_context_expired');
 });
 
-test('ctx.host wrapper forwards updateConversation / markConversationOwnership / createAsk for both builtin:* and external plugins', { timeout: 60_000 }, async () => {
+test('ctx.host wrapper forwards updateConversation / markConversationOwnership / createAsk for both builtin:* and external plugins', async () => {
   const host = makeHost();
   const marked: Array<{ id: number; owner: string }> = [];
   const updatedCalls: Array<{ id: number; patch: unknown }> = [];
@@ -775,7 +774,7 @@ test('ctx.host wrapper forwards updateConversation / markConversationOwnership /
 // 5. Relative route contracts (only relative paths permitted)
 // ---------------------------------------------------------------------------
 
-test('relative routing: host prepends plugin namespace and listRoutes returns full mounted path', { timeout: 60_000 }, async () => {
+test('relative routing: host prepends plugin namespace and listRoutes returns full mounted path', async () => {
   const host = makeHost();
   await host.register({
     id: 'builtin:triggers',
@@ -827,7 +826,7 @@ test('relative routing: host prepends plugin namespace and listRoutes returns fu
 // 6. Action CLI metadata extensions (defaultCwd, jsonFileFields, resultExtract)
 // ---------------------------------------------------------------------------
 
-test('action cli extensions: accepts valid specs and rejects bad refs, flag collisions, non-boolean requiresFlag, and non-public visibility', { timeout: 60_000 }, async () => {
+test('action cli extensions: accepts valid specs and rejects bad refs, flag collisions, non-boolean requiresFlag, and non-public visibility', async () => {
   const host = makeHost();
   const baseSchema = {
     type: 'object',

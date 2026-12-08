@@ -15,7 +15,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { Harness } from '@earendil-works/pi-durable'
 import { HelmxError } from '@helmx/protocol'
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import {
   messageTextsOf,
   openHubTestEnv,
@@ -25,13 +25,13 @@ import {
 
 let env: HubTestEnv
 
-before(async () => {
+beforeAll(async () => {
   env = await openHubTestEnv({ prefix: 'helmx-rewind-atomic-', swallowCloseError: true })
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await env?.close()
-}, { timeout: 60_000 })
+})
 
 function harnessOf(): Harness {
   return (env.kernel as unknown as { harness: Harness }).harness
@@ -42,7 +42,7 @@ async function askTurn(convId: number, text: string): Promise<void> {
   await env.kernel.conversations.waitForIdle(convId)
 }
 
-test('原子事务：rewind 与新输入同批提交、SDK 原始历史保留、详情投影与真实 provider 上下文排除旧问答', { timeout: 60_000 }, async () => {
+test('原子事务：rewind 与新输入同批提交、SDK 原始历史保留、详情投影与真实 provider 上下文排除旧问答', async () => {
   const contexts: TranscriptContext[] = []
   env.faux.setResponses([
     fauxAssistantMessage('one round answer'),
@@ -97,7 +97,7 @@ test('原子事务：rewind 与新输入同批提交、SDK 原始历史保留、
   assert.ok(providerTexts.some((t) => t.includes('one round issue')))
 })
 
-test('首轮覆盖与错误边界：全量截断保留 system；404 / 非法 entryId 400 / 重复覆盖 409 / 越过 reset 409', { timeout: 60_000 }, async () => {
+test('首轮覆盖与错误边界：全量截断保留 system；404 / 非法 entryId 400 / 重复覆盖 409 / 越过 reset 409', async () => {
   env.faux.setResponses([
     fauxAssistantMessage('old one round answer'),
     fauxAssistantMessage('all new one round answer'),
@@ -144,7 +144,7 @@ test('首轮覆盖与错误边界：全量截断保留 system；404 / 非法 ent
   )
 })
 
-test('并发双改同一条目：至多一次成功，另一次 409/404，无半成品 rewind', { timeout: 60_000 }, async () => {
+test('并发双改同一条目：至多一次成功，另一次 409/404，无半成品 rewind', async () => {
   env.faux.setResponses([
     fauxAssistantMessage('concurrency old answer'),
     fauxAssistantMessage('concurrency new answer A'),
@@ -176,7 +176,7 @@ test('并发双改同一条目：至多一次成功，另一次 409/404，无半
   }
 })
 
-test('迟到编辑在 input hook 挂起恢复后拒绝（409），且绝不中止已生效编辑的新回合', { timeout: 60_000 }, async () => {
+test('迟到编辑在 input hook 挂起恢复后拒绝（409），且绝不中止已生效编辑的新回合', async () => {
   let releaseHook!: () => void
   let enteredHook!: () => void
   let releaseModel!: () => void
@@ -227,7 +227,7 @@ test('迟到编辑在 input hook 挂起恢复后拒绝（409），且绝不中�
   }
 })
 
-test('input hook 接管拦截不产生 rewind 副作用；非 human / 非 helmx.input 目标显式拒绝', { timeout: 60_000 }, async () => {
+test('input hook 接管拦截不产生 rewind 副作用；非 human / 非 helmx.input 目标显式拒绝', async () => {
   let armed = true
   await env.kernel.plugins.register({
     id: 'test:input-block',
@@ -296,7 +296,7 @@ test('input hook 接管拦截不产生 rewind 副作用；非 human / 非 helmx.
   )
 })
 
-test('小分页投影、FTS 索引重建与新回合失败缓存失效', { timeout: 60_000 }, async () => {
+test('小分页投影、FTS 索引重建与新回合失败缓存失效', async () => {
   // 1. 小 limit 跨页且 marker 滑出单页后旧内容仍不复现 + FTS 即时与 rebuildFts 均排除旧记录
   env.faux.setResponses([
     fauxAssistantMessage('ftsa page one round answer'),

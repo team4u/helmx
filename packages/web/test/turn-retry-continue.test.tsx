@@ -14,7 +14,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
@@ -101,9 +101,9 @@ function collectTurnTextAndTools(turn: AssistantTurn): {
 
 afterEach(() => {
   resetHappyDom()
-}, { timeout: 60_000 })
+})
 
-test('TurnErrorNotice clicks call conversationsApi.continue without rewind; editTarget optional; Regenerate keeps replaceFromEntryId', { timeout: 60_000 }, async () => {
+test('TurnErrorNotice clicks call conversationsApi.continue without rewind; editTarget optional; Regenerate keeps replaceFromEntryId', async () => {
   const origContinue = conversationsApi.continue
   const origSubmitInput = conversationsApi.submitInput
   const continueCalls: number[] = []
@@ -271,7 +271,7 @@ test('TurnErrorNotice clicks call conversationsApi.continue without rewind; edit
   }
 })
 
-test('TurnErrorNotice "Ignore" patches { clearError: true } with the seen stateChangeSeq, shows pending while in flight, and surfaces rejections via error notice', { timeout: 60_000 }, async () => {
+test('TurnErrorNotice "Ignore" patches { clearError: true } with the seen stateChangeSeq, shows pending while in flight, and surfaces rejections via error notice', async () => {
   const origPatch = conversationsApi.patch
   const patchCalls: Array<{ id: number; body: unknown }> = []
   let releasePatch: (() => void) | undefined
@@ -366,7 +366,7 @@ test('TurnErrorNotice "Ignore" patches { clearError: true } with the seen stateC
   }
 })
 
-test('buildTimelineItems: suppresses un-executed toolCalls on failed messages and prunes superseded partial attempts cleanly', { timeout: 60_000 }, () => {
+test('buildTimelineItems: suppresses un-executed toolCalls on failed messages and prunes superseded partial attempts cleanly', () => {
   // 1. Mid-turn failure: completed step 1 tool preserved, failed step 2 keeps partial text but suppresses hallucinated toolCall
   const preRetryEntries: ConversationEntry[] = [
     { id: '1', kind: 'helmx.input', data: { text: 'Inspect files', origin: 'human' } },

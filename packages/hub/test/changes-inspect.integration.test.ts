@@ -14,7 +14,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { HelmxError } from '@helmx/protocol'
 import type { GitDiffFileResult, WorkspaceInspectResult } from '@helmx/plugins/contracts'
@@ -27,22 +27,20 @@ import {
 
 let gitTemplate: GitTemplate
 
-before(() => {
+beforeAll(() => {
   gitTemplate = createGitTemplate('helmx-changes-inspect-tpl-')
-}, { timeout: 60_000 })
+})
 
-after(() => {
+afterAll(() => {
   gitTemplate?.cleanup()
-}, { timeout: 60_000 })
+})
 
 function git(cwd: string, args: readonly string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf-8' })
 }
 
-describe('builtin:changes read-only workspace inspection actions', { timeout: 60_000 }, () => {
-  it('supports working / unpushed / commit (including root commit) / since scopes via real bare remote', {
-    timeout: 60_000,
-  }, async (t) => {
+describe('builtin:changes read-only workspace inspection actions', () => {
+  it('supports working / unpushed / commit (including root commit) / since scopes via real bare remote', async (t) => {
     const root = useTempDir(t, 'helmx-changes-scopes-')
     const repo = gitTemplate.cloneTo(join(root, 'repo'))
     const bare = join(root, 'origin.git')
@@ -168,9 +166,7 @@ describe('builtin:changes read-only workspace inspection actions', { timeout: 60
     }
   })
 
-  it('handles non-Git dirs, binary files, >1.2 MiB diffs, external symlinks, and stays working when builtin:worktree is disabled', {
-    timeout: 60_000,
-  }, async (t) => {
+  it('handles non-Git dirs, binary files, >1.2 MiB diffs, external symlinks, and stays working when builtin:worktree is disabled', async (t) => {
     const root = useTempDir(t, 'helmx-changes-edges-')
     const repo = gitTemplate.cloneTo(join(root, 'repo'))
     const nonGitDir = join(root, 'plain-dir')

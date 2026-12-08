@@ -14,7 +14,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
@@ -48,7 +48,7 @@ const CATALOG: SkillSummary[] = [
 // Pure model: slashMenuSkills
 // ---------------------------------------------------------------------------
 
-test('slashMenuSkills: undefined -> all visible skills; [] -> all hidden; whitelist filters exactly', { timeout: 60_000 }, () => {
+test('slashMenuSkills: undefined -> all visible skills; [] -> all hidden; whitelist filters exactly', () => {
   const enabled = new Set(['builtin:mentions', 'builtin:herdr'])
   // undefined: everything (including enabled-plugin managed ones)
   assert.deepEqual(
@@ -64,12 +64,12 @@ test('slashMenuSkills: undefined -> all visible skills; [] -> all hidden; whitel
   )
 })
 
-test('slashMenuSkills: a missing Profile shows no skills yet (never accidentally exposing all)', { timeout: 60_000 }, () => {
+test('slashMenuSkills: a missing Profile shows no skills yet (never accidentally exposing all)', () => {
   const enabled = new Set(['builtin:mentions'])
   assert.deepEqual(slashMenuSkills(undefined, CATALOG, enabled), [], 'missing Profile -> empty skill list')
 })
 
-test('slashMenuSkills: skills of a disabled plugin are always unavailable (even on a whitelist hit)', { timeout: 60_000 }, () => {
+test('slashMenuSkills: skills of a disabled plugin are always unavailable (even on a whitelist hit)', () => {
   const disabled = new Set(['builtin:mentions'])
   assert.deepEqual(
     slashMenuSkills({ id: 'p', skills: undefined }, CATALOG, disabled).map((s) => s.id),
@@ -87,7 +87,7 @@ test('slashMenuSkills: skills of a disabled plugin are always unavailable (even 
 // Pure model: slashMenuSkillsWithScope（会话/待命坐标的节点技能合并）
 // ---------------------------------------------------------------------------
 
-test('slashMenuSkillsWithScope: 节点来源技能补入，Hub 同名胜出，白名单与启用态同样生效', { timeout: 60_000 }, () => {
+test('slashMenuSkillsWithScope: 节点来源技能补入，Hub 同名胜出，白名单与启用态同样生效', () => {
   const enabled = new Set(['builtin:mentions'])
   const profile: Profile = { id: 'p', skills: undefined }
   const hubSkills: SkillSummary[] = [
@@ -193,7 +193,7 @@ async function mountComposer(
   }
 }
 
-test('interaction: profile.skills unset -> all visible skills enter the slash popover; builtin commands unaffected', { timeout: 60_000 }, async () => {
+test('interaction: profile.skills unset -> all visible skills enter the slash popover; builtin commands unaffected', async () => {
   const { typeSlash, unmount } = await mountComposer(conv(1, 'coder'), { profiles: [{ id: 'coder', tags: [] }] })
   try {
     const popover = await typeSlash('/')
@@ -209,7 +209,7 @@ test('interaction: profile.skills unset -> all visible skills enter the slash po
   }
 })
 
-test('interaction: profile.skills=[] -> no skills at all, only builtin commands', { timeout: 60_000 }, async () => {
+test('interaction: profile.skills=[] -> no skills at all, only builtin commands', async () => {
   const { typeSlash, unmount } = await mountComposer(conv(2, 'coder'), {
     profiles: [{ id: 'coder', tags: [], skills: [] }],
   })
@@ -224,7 +224,7 @@ test('interaction: profile.skills=[] -> no skills at all, only builtin commands'
   }
 })
 
-test('interaction: whitelisted profile -> only whitelisted skills; disabled-plugin managed skills never appear even on whitelist hits', { timeout: 60_000 }, async () => {
+test('interaction: whitelisted profile -> only whitelisted skills; disabled-plugin managed skills never appear even on whitelist hits', async () => {
   const plugins = [
     { id: 'builtin:mentions', name: 'mentions', enabled: true, hooks: [], actions: [], tools: [] },
     { id: 'builtin:herdr', name: 'herdr', enabled: false, hooks: [], actions: [], tools: [] },
@@ -245,7 +245,7 @@ test('interaction: whitelisted profile -> only whitelisted skills; disabled-plug
   }
 })
 
-test('interaction: current Profile missing -> no skills shown yet (better absent than overexposed)', { timeout: 60_000 }, async () => {
+test('interaction: current Profile missing -> no skills shown yet (better absent than overexposed)', async () => {
   const { typeSlash, unmount } = await mountComposer(conv(4, 'ghost'), { profiles: [{ id: 'coder', tags: [] }] })
   try {
     const popover = await typeSlash('/')
@@ -258,7 +258,7 @@ test('interaction: current Profile missing -> no skills shown yet (better absent
   }
 })
 
-test('interaction: switching Profile (simulating a store refresh) updates dependencies dynamically', { timeout: 60_000 }, async () => {
+test('interaction: switching Profile (simulating a store refresh) updates dependencies dynamically', async () => {
   // Store data changing under the same conversation profileId (e.g. refreshAssets after a save): once the
   // whitelist tightens, the popover follows. The behavior is guaranteed by the
   // useMemo([store.profiles, conversation.profileId, store.skills, enabledPluginIds]) dependency chain; the
@@ -271,7 +271,7 @@ test('interaction: switching Profile (simulating a store refresh) updates depend
   assert.deepEqual(b, ['tally'], 'after switching the bound Profile of the same conversation, the skill set follows profile.skills')
 })
 
-test('interaction: remote node conversation merges node skills into Composer / popover without dropping Hub skills', { timeout: 60_000 }, async () => {
+test('interaction: remote node conversation merges node skills into Composer / popover without dropping Hub skills', async () => {
   const originalFetch = globalThis.fetch
   const catalogQueries: Array<{ nodeId: string; cwd?: string }> = []
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {

@@ -9,7 +9,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
@@ -181,9 +181,9 @@ const flush = async (): Promise<void> => {
 afterEach(() => {
   resetRecoverableDrafts()
   resetHappyDom()
-}, { timeout: 60_000 })
+})
 
-test('prefill 整体替换文本 / 锚点 / 附件且同 tick 只消费一次；cancelEdit 清空并同步活草稿', { timeout: 60_000 }, async () => {
+test('prefill 整体替换文本 / 锚点 / 附件且同 tick 只消费一次；cancelEdit 清空并同步活草稿', async () => {
   const api = stubApi()
   const attachments = [{ id: 'art-1', name: 'a.txt', mimeType: 'text/plain', size: 3 }]
   const h = mount({ conversation: conv(1), prefill: { text: '旧消息', entryId: 7, attachments, tick: 1 } })
@@ -213,7 +213,7 @@ test('prefill 整体替换文本 / 锚点 / 附件且同 tick 只消费一次；
   }
 })
 
-test('send 成功：乐观清空草稿、提交 origin=human、在途反馈 true→false；再次 send 空草稿不提交', { timeout: 60_000 }, async () => {
+test('send 成功：乐观清空草稿、提交 origin=human、在途反馈 true→false；再次 send 空草稿不提交', async () => {
   const api = stubApi()
   const sending: boolean[] = []
   const h = mount({ conversation: conv(1), prefill: null, onSendingChange: (s) => sending.push(s) })
@@ -235,7 +235,7 @@ test('send 成功：乐观清空草稿、提交 origin=human、在途反馈 true
   }
 })
 
-test('send 失败：按冻结版本回滚文本与编辑目标，推送 updateFailed 错误通知（目标为该会话）', { timeout: 60_000 }, async () => {
+test('send 失败：按冻结版本回滚文本与编辑目标，推送 updateFailed 错误通知（目标为该会话）', async () => {
   const api = stubApi({ submitError: new Error('boom') })
   const h = mount({ conversation: conv(1), prefill: { text: '旧消息', entryId: 9, tick: 1 } })
   try {
@@ -253,7 +253,7 @@ test('send 失败：按冻结版本回滚文本与编辑目标，推送 updateFa
   }
 })
 
-test('精确命中插件斜杠命令走命令路径：调用插件 action、不提交、草稿清空；/new 与 /clear 作为会话命令即时执行', { timeout: 60_000 }, async () => {
+test('精确命中插件斜杠命令走命令路径：调用插件 action、不提交、草稿清空；/new 与 /clear 作为会话命令即时执行', async () => {
   const api = stubApi()
   const newThreads: number[] = []
   const h = mount({
@@ -291,7 +291,7 @@ test('精确命中插件斜杠命令走命令路径：调用插件 action、不�
   }
 })
 
-test('环境阻断：handleEnvBlocker 跨渲染身份稳定；阻断期间 send 拒绝并通知、strict 抛错；envConfigurable 变 false 复位', { timeout: 60_000 }, async () => {
+test('环境阻断：handleEnvBlocker 跨渲染身份稳定；阻断期间 send 拒绝并通知、strict 抛错；envConfigurable 变 false 复位', async () => {
   const api = stubApi()
   const h = mount({ conversation: conv(1), prefill: null, envConfigurable: true })
   try {
@@ -317,7 +317,7 @@ test('环境阻断：handleEnvBlocker 跨渲染身份稳定；阻断期间 send 
   }
 })
 
-test('sendExplicit：不消费草稿；working 时默认 steer、可显式 followUp；失败如实 reject 并通知', { timeout: 60_000 }, async () => {
+test('sendExplicit：不消费草稿；working 时默认 steer、可显式 followUp；失败如实 reject 并通知', async () => {
   const opts: { submitError?: Error } = {}
   const api = stubApi(opts)
   const h = mount({ conversation: conv(1), prefill: null, working: true })
@@ -340,7 +340,7 @@ test('sendExplicit：不消费草稿；working 时默认 steer、可显式 follo
   }
 })
 
-test('withdrawQueuedInput：撤回成功且草稿干净时整体替换为排队输入；草稿非空时仅通知不覆盖', { timeout: 60_000 }, async () => {
+test('withdrawQueuedInput：撤回成功且草稿干净时整体替换为排队输入；草稿非空时仅通知不覆盖', async () => {
   const originalWithdraw = conversationsApi.withdraw
   const h = mount({ conversation: conv(1), prefill: null })
   const queued = { id: 'q1', submissionId: 'sub-1', text: '排队消息', mode: 'steer' as const, origin: 'human' as const, createdAt: 1 }
@@ -365,7 +365,7 @@ test('withdrawQueuedInput：撤回成功且草稿干净时整体替换为排队�
   }
 })
 
-test('nextTurnOverride：idle 发送（含 ownedBy=helmx）透传 model/thinkingLevel 且仅在成功后消费；失败保留，busy/编辑/Ask 忽略且不消费', { timeout: 60_000 }, async () => {
+test('nextTurnOverride：idle 发送（含 ownedBy=helmx）透传 model/thinkingLevel 且仅在成功后消费；失败保留，busy/编辑/Ask 忽略且不消费', async () => {
   const opts: { submitError?: Error } = {}
   const api = stubApi(opts)
   const consumed: NextTurnModelOverride[] = []
@@ -426,7 +426,7 @@ test('nextTurnOverride：idle 发送（含 ownedBy=helmx）透传 model/thinking
   }
 })
 
-test('P0-2：send 失败且新草稿已修改、卸载或切换会话时绝不覆盖新草稿，始终发带内容提示的错误通知并支持恢复', { timeout: 60_000 }, async () => {
+test('P0-2：send 失败且新草稿已修改、卸载或切换会话时绝不覆盖新草稿，始终发带内容提示的错误通知并支持恢复', async () => {
   let rejectGate!: (err: Error) => void
   const createGate = (): Promise<void> =>
     new Promise<void>((_resolve, reject) => {
@@ -527,7 +527,7 @@ test('P0-2：send 失败且新草稿已修改、卸载或切换会话时绝不�
   }
 })
 
-test('P0-3：withdrawQueuedInput 仅附件非空也视为 draftModified；卸载/切换后持久化恢复槽位并通知（含 timeline withdrawQueuedForEdit）', { timeout: 60_000 }, async () => {
+test('P0-3：withdrawQueuedInput 仅附件非空也视为 draftModified；卸载/切换后持久化恢复槽位并通知（含 timeline withdrawQueuedForEdit）', async () => {
   const originalWithdraw = conversationsApi.withdraw
   const queued = {
     id: 'q1',
@@ -623,7 +623,7 @@ test('P0-3：withdrawQueuedInput 仅附件非空也视为 draftModified；卸载
   }
 })
 
-test('P1-4：/clear 与 /compact await 执行、受 commandPendingRef 并发保护、失败回滚未改草稿并支持 strict 抛错', { timeout: 60_000 }, async () => {
+test('P1-4：/clear 与 /compact await 执行、受 commandPendingRef 并发保护、失败回滚未改草稿并支持 strict 抛错', async () => {
   const api = stubApi()
   const originalReset = conversationsApi.reset
   const originalCompact = conversationsApi.compact

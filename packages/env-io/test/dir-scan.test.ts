@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict'
 import { lstat, mkdir, opendir, readdir, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { useTempDir } from '@helmx/test-kit/node'
 import { openDirScanner, scanDirectory, type DirScanHandle, type DirScanIo } from '../src/dir-scan.js'
 
@@ -71,7 +71,7 @@ const ioWithHandle = (
   lstat: lstatImpl,
 })
 
-test('entries whose lstat fails (EINVAL / EACCES / EPERM / no errno / ENOENT) are skipped and the rest are still listed', { timeout: 60_000 }, async (t) => {
+test('entries whose lstat fails (EINVAL / EACCES / EPERM / no errno / ENOENT) are skipped and the rest are still listed', async (t) => {
   const root = useTempDir(t, 'helmx-dir-scan-')
   await makeTree(root)
   await mkdir(path.join(root, 'locked-dir'))
@@ -112,7 +112,7 @@ test('entries whose lstat fails (EINVAL / EACCES / EPERM / no errno / ENOENT) ar
   )
 })
 
-test('paging continues where the previous page stopped and done marks the end; close is idempotent', { timeout: 60_000 }, async (t) => {
+test('paging continues where the previous page stopped and done marks the end; close is idempotent', async (t) => {
   const root = useTempDir(t, 'helmx-dir-scan-')
   await makeTree(root)
 
@@ -139,7 +139,7 @@ test('paging continues where the previous page stopped and done marks the end; c
   assert.equal(closed.error.path, root)
 })
 
-test('invalid page sizes yield invalid without touching the handle', { timeout: 60_000 }, async (t) => {
+test('invalid page sizes yield invalid without touching the handle', async (t) => {
   const root = useTempDir(t, 'helmx-dir-scan-')
   const opened = await openDirScanner(root)
   assert.ok(opened.ok)
@@ -152,7 +152,7 @@ test('invalid page sizes yield invalid without touching the handle', { timeout: 
   await opened.value.close()
 })
 
-test('only the directory handle itself can fail: opendir errors map onto FileError codes, a failing read is terminal', { timeout: 60_000 }, async (t) => {
+test('only the directory handle itself can fail: opendir errors map onto FileError codes, a failing read is terminal', async (t) => {
   const root = useTempDir(t, 'helmx-dir-scan-')
   const file = path.join(root, 'file.txt')
   await writeFile(file, 'x', 'utf8')
@@ -239,7 +239,7 @@ test('only the directory handle itself can fail: opendir errors map onto FileErr
   assert.equal(counters.closed, 1, 'scanDirectory opens no handle, so nothing extra is closed')
 })
 
-test('aborts: before open nothing is touched, while opening the handle is closed, before and during a page they stop the scan', { timeout: 60_000 }, async (t) => {
+test('aborts: before open nothing is touched, while opening the handle is closed, before and during a page they stop the scan', async (t) => {
   const root = useTempDir(t, 'helmx-dir-scan-')
   await makeTree(root)
 

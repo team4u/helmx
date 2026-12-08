@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, before, afterEach, test } from 'node:test'
+import { describe, beforeAll, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -69,10 +69,9 @@ function makeConversation(
   }
 }
 describe("screen-host-shell", () => {
-  before(() => {
+  beforeAll(() => {
     mountSharedPluginNamespaces({ realHooks: true })
   })
-
 
   afterEach(() => {
     if (root !== undefined) {
@@ -86,7 +85,7 @@ describe("screen-host-shell", () => {
     resetPluginClientCache()
   })
 
-  test('ScreenHost 双重头部去重容器、ScreenProps 注入与缺失视图 warn 原语', { timeout: 60_000 }, async () => {
+  test('ScreenHost 双重头部去重容器、ScreenProps 注入与缺失视图 warn 原语', async () => {
     // 1) 未注册视图渲染统一 .callout.callout-warn
     const emptyStore = makeTestStore({
       primaryTarget: { kind: 'screen', pluginId: 'ext:missing', screenId: 'overview' },
@@ -407,7 +406,7 @@ describe("screen-host-shell", () => {
     }
   })
 
-  test('ScreenHost 顶栏 titlePopover 替换静态标题、点击展开浮层并在清空后恢复静态标题', { timeout: 60_000 }, async () => {
+  test('ScreenHost 顶栏 titlePopover 替换静态标题、点击展开浮层并在清空后恢复静态标题', async () => {
     let togglePopover: ((enabled: boolean) => void) | undefined
     seedPluginClientModule(
       'ext-title-pop',
@@ -496,7 +495,7 @@ describe("screen-host-shell", () => {
     assert.ok(document.body.querySelector('.pane-title-popover') === null, '移除 titlePopover 后浮层应同步消失')
   })
 
-  test('CommandPaletteModal 单键快捷键徽章、聚焦分屏上下文与空查询排序', { timeout: 60_000 }, async () => {
+  test('CommandPaletteModal 单键快捷键徽章、聚焦分屏上下文与空查询排序', async () => {
     const dispatched: Array<CustomEvent> = []
     const onShortcut = (ev: Event) => {
       dispatched.push(ev as CustomEvent)
@@ -563,7 +562,7 @@ describe("screen-host-shell", () => {
     }
   })
 
-  test('AuthGate / ToastOverlay / Sidebar 原语与折叠按钮及零 Emoji / 零原生 select', { timeout: 60_000 }, async () => {
+  test('AuthGate / ToastOverlay / Sidebar 原语与折叠按钮及零 Emoji / 零原生 select', async () => {
     // 1) AuthGate 表单短密码触发 .callout.callout-error
     const authStore = makeTestStore({ authConfigured: false, authenticated: false })
     mount(

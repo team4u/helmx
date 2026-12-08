@@ -10,6 +10,7 @@ import { OMNIBOX_CORE_OPERATIONS } from './omnibox.js'
 import { PLUGIN_CORE_OPERATIONS } from './plugins.js'
 import { PROFILE_CORE_OPERATIONS } from './profiles.js'
 import { SKILL_CORE_OPERATIONS } from './skills.js'
+import type { CoreHttpRouteKey } from '../core-rpc-routes.js'
 import { TEMPLATE_CORE_OPERATIONS } from './templates.js'
 import type { CoreOperationSpec } from './types.js'
 
@@ -115,3 +116,7 @@ export const CORE_OPERATIONS = [
 
 export type AnyCoreOperation = (typeof CORE_OPERATIONS)[number]
 export type AnyCoreOperationKey = AnyCoreOperation['key']
+
+type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
+const _coreHttpRouteParityLock: AssertExact<AnyCoreOperationKey, CoreHttpRouteKey> = true
+void _coreHttpRouteParityLock

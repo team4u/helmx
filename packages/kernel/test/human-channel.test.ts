@@ -3,7 +3,7 @@
  * unforgeable input provenance (`input.channel`), `TurnSettledPayload.assistantText`,
  * non-builtin `ctx.host` ownership hardening, and HTTP `process`-token plugin mutation guard tests.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -76,7 +76,7 @@ async function openRuntimeWithCleanup(t: CleanupRegistrar, prefix: string) {
 // 1. Declaration boundary, disabled projection, doctor, unwired 501 & epoch/liveTasks
 // ---------------------------------------------------------------------------
 
-test('ctx.humanChannel declaration boundary validation, duplicate guard, and disabled projection', { timeout: 60_000 }, async (t) => {
+test('ctx.humanChannel declaration boundary validation, duplicate guard, and disabled projection', async (t) => {
   const dataDir = useTempDir(t, 'helmx-hc-decl-')
   const host = new PluginHost({
     dataDir,
@@ -84,7 +84,7 @@ test('ctx.humanChannel declaration boundary validation, duplicate guard, and dis
     host: { ...createPluginHostBackendFixture(), emitEvent: () => {} },
     docs: new MemoryDocStore(),
   })
-  t.after(() => host.dispose(), { timeout: 60_000 })
+  t.onTestFinished(() => host.dispose())
 
   // Invalid specs fail explicitly with 400 invalid_human_channel_spec.
   for (const badSpec of [
@@ -162,7 +162,7 @@ test('ctx.humanChannel declaration boundary validation, duplicate guard, and dis
   assert.deepEqual(manifest.humanChannel, summary?.humanChannel)
 })
 
-test('doctorPluginDir accepts ctx.humanChannel(spec) and rejects top-level handle invocations with 501', { timeout: 60_000 }, async (t) => {
+test('doctorPluginDir accepts ctx.humanChannel(spec) and rejects top-level handle invocations with 501', async (t) => {
   const dir = useTempDir(t, 'helmx-hc-doctor-')
   const buildProvider = createPluginBuildProvider()
 
@@ -217,7 +217,7 @@ test('doctorPluginDir accepts ctx.humanChannel(spec) and rejects top-level handl
   assert.equal(registerCheck?.error?.code, 'unsupported')
 })
 
-test('unwired backend.humanChannel rejects handle calls with 501 not_supported', { timeout: 60_000 }, async (t) => {
+test('unwired backend.humanChannel rejects handle calls with 501 not_supported', async (t) => {
   const dataDir = useTempDir(t, 'helmx-hc-unwired-')
   const host = new PluginHost({
     dataDir,
@@ -229,7 +229,7 @@ test('unwired backend.humanChannel rejects handle calls with 501 not_supported',
     },
     docs: new MemoryDocStore(),
   })
-  t.after(() => host.dispose(), { timeout: 60_000 })
+  t.onTestFinished(() => host.dispose())
 
   let channel!: HumanChannelHandle
   await host.register({
@@ -244,7 +244,7 @@ test('unwired backend.humanChannel rejects handle calls with 501 not_supported',
   assert.throws(() => channel.listAsks(1), isHelmxErr('not_supported', 501))
 })
 
-test('enable/disable lifecycle invalidates stale handle (409) and in-flight handle calls block disable via liveTasks', { timeout: 60_000 }, async (t) => {
+test('enable/disable lifecycle invalidates stale handle (409) and in-flight handle calls block disable via liveTasks', async (t) => {
   const dataDir = useTempDir(t, 'helmx-hc-live-')
   const gate = deferred<void>()
   const base = createPluginHostBackendFixture()
@@ -288,7 +288,7 @@ test('enable/disable lifecycle invalidates stale handle (409) and in-flight hand
     },
     docs: new MemoryDocStore(),
   })
-  t.after(() => host.dispose(), { timeout: 60_000 })
+  t.onTestFinished(() => host.dispose())
 
   let handle!: HumanChannelHandle
   await host.register({
@@ -319,7 +319,7 @@ test('enable/disable lifecycle invalidates stale handle (409) and in-flight hand
 // 2. Real KernelRuntime end-to-end channel flows, queue, asks, reset/compact/fork, ownership red line
 // ---------------------------------------------------------------------------
 
-test('real KernelRuntime: HumanChannelHandle full interactive lifecycle, durable channel provenance & red line', { timeout: 60_000 }, async (t) => {
+test('real KernelRuntime: HumanChannelHandle full interactive lifecycle, durable channel provenance & red line', async (t) => {
   const { kernel, faux } = await openRuntimeWithCleanup(t, 'helmx-hc-rt-')
 
   const toolGate = deferred<void>()
@@ -632,7 +632,7 @@ test('real KernelRuntime: HumanChannelHandle full interactive lifecycle, durable
 // 3. onInput hook anti-forging & non-builtin ctx.host ownership closure & HTTP process-token guard
 // ---------------------------------------------------------------------------
 
-test('onInput hooks cannot forge, strip, or mutate input.channel (continue or transform)', { timeout: 60_000 }, async (t) => {
+test('onInput hooks cannot forge, strip, or mutate input.channel (continue or transform)', async (t) => {
   const { kernel, faux } = await openRuntimeWithCleanup(t, 'helmx-hc-hook-forge-')
 
   let channel!: HumanChannelHandle
@@ -723,7 +723,7 @@ test('onInput hooks cannot forge, strip, or mutate input.channel (continue or tr
   })
 })
 
-test('ctx.host parity, core:* action parity, HTTP process token parity, self-approval & Plan Mode guards', { timeout: 60_000 }, async (t) => {
+test('ctx.host parity, core:* action parity, HTTP process token parity, self-approval & Plan Mode guards', async (t) => {
   const { kernel, faux } = await openRuntimeWithCleanup(t, 'helmx-hc-security-')
 
   let extHost!: HelmxHostApi
@@ -833,7 +833,7 @@ test('ctx.host parity, core:* action parity, HTTP process token parity, self-app
   //    - active Plan Mode (CONVERSATION_ACTION_GUARD_CAPABILITY_ID) blocks non-idempotent HTTP & action mutations for scoped tokens.
   const { token: userToken } = await kernel.auth.setup('human-pass-12345')
   const processHandle = kernel.processTokens.createProcessToken()
-  t.after(() => processHandle.dispose(), { timeout: 60_000 })
+  t.onTestFinished(() => processHandle.dispose())
   const unscopedProcessToken = processHandle.token
   const localHumanScoped = processHandle.tokenForScope({ nodeId: 'local', conversationId: humanConv.id })
   const remoteScoped = processHandle.tokenForScope({ nodeId: 'remote-a', conversationId: humanConv.id })
@@ -1020,7 +1020,6 @@ test('ctx.host parity, core:* action parity, HTTP process token parity, self-app
 
 test(
   'real KernelRuntime: HumanChannelHandle listAsks(includeDescendants) & descendant answerAsk boundary + CAS',
-  { timeout: 60_000 },
   async (t) => {
     const { kernel } = await openRuntimeWithCleanup(t, 'helmx-hc-desc-asks-')
 
@@ -1202,7 +1201,6 @@ test(
 
 test(
   'HumanChannelHandle listAsks & answerAsk terminate cleanly on cyclic parentConversationId graphs',
-  { timeout: 60_000 },
   async (t) => {
     const dataDir = useTempDir(t, 'helmx-hc-cycle-')
     const base = createPluginHostBackendFixture()
@@ -1305,7 +1303,7 @@ test(
         },
       },
     })
-    t.after(() => host.dispose(), { timeout: 60_000 })
+    t.onTestFinished(() => host.dispose())
 
     let channel!: HumanChannelHandle
     await host.register({

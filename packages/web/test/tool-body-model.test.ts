@@ -9,7 +9,7 @@
  *    与工具执行耗时（toolDurationMs）两个分别标注的累计口径（互不混入、非法值剔除）。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   asRecord,
   bashBodyData,
@@ -36,7 +36,7 @@ function trace(overrides: Partial<ToolTrace> = {}): ToolTrace {
 // 行切片
 // ---------------------------------------------------------------------------
 
-test('headLines：保留前 N 行并给出总行数与剩余行数', { timeout: 60_000 }, () => {
+test('headLines：保留前 N 行并给出总行数与剩余行数', () => {
   const slice = headLines('l1\nl2\nl3\nl4', 2)
   assert.equal(slice.visible, 'l1\nl2')
   assert.equal(slice.totalLines, 4)
@@ -46,7 +46,7 @@ test('headLines：保留前 N 行并给出总行数与剩余行数', { timeout: 
   assert.equal(all.visible, 'l1\nl2')
 })
 
-test('tailLines：保留最后 N 行并给出被折叠的前置行数', { timeout: 60_000 }, () => {
+test('tailLines：保留最后 N 行并给出被折叠的前置行数', () => {
   const slice = tailLines('l1\nl2\nl3\nl4', 2)
   assert.equal(slice.visible, 'l3\nl4')
   assert.equal(slice.hiddenLines, 2)
@@ -58,7 +58,7 @@ test('tailLines：保留最后 N 行并给出被折叠的前置行数', { timeou
 // 键值归一
 // ---------------------------------------------------------------------------
 
-test('inputKvEntries：短单行值内联，多行/长串/嵌套值块状', { timeout: 60_000 }, () => {
+test('inputKvEntries：短单行值内联，多行/长串/嵌套值块状', () => {
   const entries = inputKvEntries({
     path: '/a.ts',
     note: 'line1\nline2',
@@ -77,7 +77,7 @@ test('inputKvEntries：短单行值内联，多行/长串/嵌套值块状', { ti
   assert.equal(asRecord('x'), undefined)
 })
 
-test('prettyJson：异常输入不抛出', { timeout: 60_000 }, () => {
+test('prettyJson：异常输入不抛出', () => {
   assert.equal(prettyJson({ a: 1 }), '{\n  "a": 1\n}')
   const cyclic: Record<string, unknown> = {}
   cyclic.self = cyclic
@@ -88,7 +88,7 @@ test('prettyJson：异常输入不抛出', { timeout: 60_000 }, () => {
 // write / read / bash 数据提取
 // ---------------------------------------------------------------------------
 
-test('writeBodyData：路径语言与行数来自入参；bytesWritten 仅在成功时取用', { timeout: 60_000 }, () => {
+test('writeBodyData：路径语言与行数来自入参；bytesWritten 仅在成功时取用', () => {
   const input = { path: '/tmp/src/foo.ts', content: 'a\nb\nc' }
   const meta = { path: '/tmp/src/foo.ts', nodeId: 'local', bytesWritten: 10 }
   const done = writeBodyData(trace({ toolName: 'write', input, presentationMeta: meta }))
@@ -108,7 +108,7 @@ test('writeBodyData：路径语言与行数来自入参；bytesWritten 仅在成
   assert.equal(missing.lineCount, undefined)
 })
 
-test('readBodyData：正文始终来自 resultText（不消费 presentationMeta.content），路径优先 presentationMeta.path；spill 标记不做源码高亮', { timeout: 60_000 }, () => {
+test('readBodyData：正文始终来自 resultText（不消费 presentationMeta.content），路径优先 presentationMeta.path；spill 标记不做源码高亮', () => {
   const normal = readBodyData(
     trace({
       toolName: 'read',
@@ -174,7 +174,7 @@ test('readBodyData：正文始终来自 resultText（不消费 presentationMeta.
   assert.equal(unsupported.imageUnsupportedByModel, 'text-only-model')
 })
 
-test('bashBodyData：命令来自入参；exitCode/timedOut 仅类型收窄', { timeout: 60_000 }, () => {
+test('bashBodyData：命令来自入参；exitCode/timedOut 仅类型收窄', () => {
   const data = bashBodyData(
     trace({
       input: { command: 'ls -la' },
@@ -192,7 +192,7 @@ test('bashBodyData：命令来自入参；exitCode/timedOut 仅类型收窄', { 
   assert.equal(none.exitCode, undefined)
 })
 
-test('bashBodyData：非零退出且 resultText 为合成空输出标记时过滤为 undefined，真实输出与其它退出码保留', { timeout: 60_000 }, () => {
+test('bashBodyData：非零退出且 resultText 为合成空输出标记时过滤为 undefined，真实输出与其它退出码保留', () => {
   assert.equal(isSyntheticBashEmptyExitText('[exit code 7 (no output)]', 7), true)
   assert.equal(isSyntheticBashEmptyExitText('[exit code 0 (no output)]', 0), false)
   assert.equal(isSyntheticBashEmptyExitText('[exit code 7 (no output)]', null), false)
@@ -257,7 +257,7 @@ function validEditMeta(): Record<string, unknown> {
   }
 }
 
-test('toolRowStats：edit 完成且元数据合法才报 +N −N（已应用语义）', { timeout: 60_000 }, () => {
+test('toolRowStats：edit 完成且元数据合法才报 +N −N（已应用语义）', () => {
   const stats = toolRowStats(trace({ toolName: 'edit', presentationMeta: validEditMeta() }), enT)
   assert.deepEqual(
     { add: stats?.addCount, remove: stats?.removeCount },
@@ -268,7 +268,7 @@ test('toolRowStats：edit 完成且元数据合法才报 +N −N（已应用语�
   assert.equal(toolRowStats(trace({ toolName: 'edit', presentationMeta: { path: '/a', replaced: true } }), enT), undefined)
 })
 
-test('toolRowStats：edit 运行中报待执行片段统计，标题明示未应用', { timeout: 60_000 }, () => {
+test('toolRowStats：edit 运行中报待执行片段统计，标题明示未应用', () => {
   const stats = toolRowStats(
     trace({
       toolName: 'edit',
@@ -289,7 +289,7 @@ test('toolRowStats：edit 运行中报待执行片段统计，标题明示未应
   )
 })
 
-test('toolRowStats：write 报内容行数；插件 tool.view 接管不给宿主统计', { timeout: 60_000 }, () => {
+test('toolRowStats：write 报内容行数；插件 tool.view 接管不给宿主统计', () => {
   const stats = toolRowStats(trace({ toolName: 'write', input: { path: '/a', content: 'a\nb\nc' } }), enT)
   assert.equal(stats?.text, '3 lines')
   assert.equal(toolRowStats(trace({ toolName: 'write', input: { path: '/a' } }), enT), undefined)
@@ -318,7 +318,7 @@ function toolStep(overrides: Partial<ToolTrace> = {}): FoldableStep {
   return { kind: 'tool', tool: trace(overrides) }
 }
 
-test('summarizeStepGroup：混合思考与工具计数、isError/status=error 去重统计与正耗时累加', { timeout: 60_000 }, () => {
+test('summarizeStepGroup：混合思考与工具计数、isError/status=error 去重统计与正耗时累加', () => {
   const summary = summarizeStepGroup([
     thinkingStep('th1'),
     toolStep({ key: 't1', toolName: 'read', status: 'done', durationMs: 120 }),
@@ -339,7 +339,7 @@ test('summarizeStepGroup：混合思考与工具计数、isError/status=error �
   })
 })
 
-test('summarizeStepGroup：0 / 负值 / 非有限 / 缺失 durationMs 不计入，总和为 0 时省略 toolDurationMs', { timeout: 60_000 }, () => {
+test('summarizeStepGroup：0 / 负值 / 非有限 / 缺失 durationMs 不计入，总和为 0 时省略 toolDurationMs', () => {
   const noValidDuration = summarizeStepGroup([
     thinkingStep('th1'),
     toolStep({ key: 't1', status: 'done', durationMs: 0 }),
@@ -377,7 +377,7 @@ test('summarizeStepGroup：0 / 负值 / 非有限 / 缺失 durationMs 不计入�
   })
 })
 
-test('summarizeStepGroup：思考块携带的合规模型响应耗时单独累计为 modelDurationMs，与工具累计互不混入', { timeout: 60_000 }, () => {
+test('summarizeStepGroup：思考块携带的合规模型响应耗时单独累计为 modelDurationMs，与工具累计互不混入', () => {
   const summary = summarizeStepGroup([
     thinkingStep('th1', { responseDurationMs: 3200 }),
     thinkingStep('th2', { responseDurationMs: 1800 }),
@@ -388,7 +388,7 @@ test('summarizeStepGroup：思考块携带的合规模型响应耗时单独累�
   assert.equal(summary.toolDurationMs, 1200)
 })
 
-test('summarizeStepGroup：0 / 负值 / 非有限 / 缺失的模型响应耗时不计入，总和为 0 时省略 modelDurationMs', { timeout: 60_000 }, () => {
+test('summarizeStepGroup：0 / 负值 / 非有限 / 缺失的模型响应耗时不计入，总和为 0 时省略 modelDurationMs', () => {
   const none = summarizeStepGroup([
     thinkingStep('th1'),
     thinkingStep('th2', { responseDurationMs: 0 }),
@@ -410,7 +410,7 @@ test('summarizeStepGroup：0 / 负值 / 非有限 / 缺失的模型响应耗时�
   assert.equal('toolDurationMs' in partial, false)
 })
 
-test('summarizeStepGroup：按 endedAt 与 durationMs 计算并行工具精确区间并集 toolWallDurationMs，无时间戳混入时不伪造', { timeout: 60_000 }, () => {
+test('summarizeStepGroup：按 endedAt 与 durationMs 计算并行工具精确区间并集 toolWallDurationMs，无时间戳混入时不伪造', () => {
   // 1. 4 个并发工具同时跑 10s（区间高度重叠）：累计 40s，墙钟并集 10s
   const parallel = summarizeStepGroup([
     toolStep({ key: 't1', status: 'done', endedAt: 100_000, durationMs: 10_000 }),

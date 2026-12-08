@@ -5,7 +5,7 @@
  */
 
 import { strict as assert } from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import {
   extractAcceptedStructuredOutputFromEntries,
   parseSchemaCandidate,
@@ -14,35 +14,35 @@ import {
 
 const objectSchema = { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] } as Record<string, unknown>
 
-describe('parseSchemaCandidate', { timeout: 60_000 }, () => {
-  it('prefers fenced json block first (multi-line object)', { timeout: 60_000 }, () => {
+describe('parseSchemaCandidate', () => {
+  it('prefers fenced json block first (multi-line object)', () => {
     const text = 'before text\n```json\n{\n  "answer": "42"\n}\n```\nafter text'
     const result = parseSchemaCandidate(text, objectSchema)
     assert.deepEqual(result, { ok: true, value: { answer: '42' } })
   })
 
-  it('uses balanced scan to extract un-fenced JSON literals (including nested braces inside strings)', { timeout: 60_000 }, () => {
+  it('uses balanced scan to extract un-fenced JSON literals (including nested braces inside strings)', () => {
     const text = 'result below {"answer":"a}b{c"} please inspect'
     const result = parseSchemaCandidate(text, objectSchema)
     assert.deepEqual(result, { ok: true, value: { answer: 'a}b{c' } })
   })
 
-  it('supports scalar top-levels (null/number/boolean/string) via whole-text match', { timeout: 60_000 }, () => {
+  it('supports scalar top-levels (null/number/boolean/string) via whole-text match', () => {
     const scalarSchema = { type: 'number' } as Record<string, unknown>
     assert.deepEqual(parseSchemaCandidate(' 42 ', scalarSchema), { ok: true, value: 42 })
     const nullSchema = { type: 'null' } as Record<string, unknown>
     assert.deepEqual(parseSchemaCandidate('null', nullSchema), { ok: true, value: null })
   })
 
-  it('fails cleanly with original raw text when no candidate matches Schema', { timeout: 60_000 }, () => {
+  it('fails cleanly with original raw text when no candidate matches Schema', () => {
     const text = 'no any JSON'
     const result = parseSchemaCandidate(text, objectSchema)
     assert.deepEqual(result, { ok: false, raw: text })
   })
 })
 
-describe('validateJsonSchema', { timeout: 60_000 }, () => {
-  it('returns ok/errors validation wrapper for valid and invalid inputs', { timeout: 60_000 }, () => {
+describe('validateJsonSchema', () => {
+  it('returns ok/errors validation wrapper for valid and invalid inputs', () => {
     assert.deepEqual(validateJsonSchema({ answer: 'x' }, objectSchema), { ok: true, errors: [] })
     const bad = validateJsonSchema({ answer: 3 }, objectSchema)
     assert.equal(bad.ok, false)
@@ -50,8 +50,8 @@ describe('validateJsonSchema', { timeout: 60_000 }, () => {
   })
 })
 
-describe('extractAcceptedStructuredOutputFromEntries', { timeout: 60_000 }, () => {
-  it('ignores errored and unmatched results, extracting latest schema-valid accepted payload', { timeout: 60_000 }, () => {
+describe('extractAcceptedStructuredOutputFromEntries', () => {
+  it('ignores errored and unmatched results, extracting latest schema-valid accepted payload', () => {
     const entries = [
       {
         kind: 'pi.assistant',
@@ -81,7 +81,7 @@ describe('extractAcceptedStructuredOutputFromEntries', { timeout: 60_000 }, () =
     })
   })
 
-  it('supports valid null top-level and subsequent success overriding prior turn output', { timeout: 60_000 }, () => {
+  it('supports valid null top-level and subsequent success overriding prior turn output', () => {
     const nullSchema = { type: 'null' } as Record<string, unknown>
     assert.deepEqual(
       extractAcceptedStructuredOutputFromEntries(

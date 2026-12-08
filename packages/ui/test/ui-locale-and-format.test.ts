@@ -8,7 +8,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -28,7 +28,7 @@ function mount(node: React.ReactNode): { host: HTMLDivElement; root: Root } {
   return { host, root }
 }
 
-test('UiScope & useUiScopeId: stamps display:contents anchor when scoped, inherits ancestor scope, and passes through unwrapped when absent', { timeout: 60_000 }, () => {
+test('UiScope & useUiScopeId: stamps display:contents anchor when scoped, inherits ancestor scope, and passes through unwrapped when absent', () => {
   let observedOutside: string | undefined = 'sentinel'
   let observedInside: string | undefined
   let observedOverride: string | undefined
@@ -58,7 +58,7 @@ test('UiScope & useUiScopeId: stamps display:contents anchor when scoped, inheri
   assert.equal(observedOverride, 'ext:override')
 })
 
-test('UiLocaleProvider: supports static locale, reactive subscribe/getLocale, and bare DEFAULT_HELMX_LOCALE fallback', { timeout: 60_000 }, () => {
+test('UiLocaleProvider: supports static locale, reactive subscribe/getLocale, and bare DEFAULT_HELMX_LOCALE fallback', () => {
   const seen: Array<{ locale: string; translated: string }> = []
   function LocaleProbe(): React.ReactNode {
     const locale = HelmxUi.useUiLocale()
@@ -121,7 +121,7 @@ test('UiLocaleProvider: supports static locale, reactive subscribe/getLocale, an
   ])
 })
 
-test('shared UI primitives update labels with UiLocaleProvider without changing selected values', { timeout: 60_000 }, () => {
+test('shared UI primitives update labels with UiLocaleProvider without changing selected values', () => {
   let currentLocale: HelmxLocale = 'en'
   const listeners = new Set<() => void>()
   const setLocale = (next: HelmxLocale) => {
@@ -182,7 +182,7 @@ test('shared UI primitives update labels with UiLocaleProvider without changing 
   }
 })
 
-test('ViewBoundary translates its retry UI while preserving the original diagnostic across UiLocaleProvider changes', { timeout: 60_000 }, () => {
+test('ViewBoundary translates its retry UI while preserving the original diagnostic across UiLocaleProvider changes', () => {
   let currentLocale: HelmxLocale = 'en'
   const listeners = new Set<() => void>()
   const setLocale = (next: HelmxLocale) => {
@@ -234,7 +234,7 @@ test('ViewBoundary translates its retry UI while preserving the original diagnos
   }
 })
 
-test('ViewBoundary renders localized fallback instead of leaking broken subtree on empty error message', { timeout: 60_000 }, () => {
+test('ViewBoundary renders localized fallback instead of leaking broken subtree on empty error message', () => {
   let currentLocale: HelmxLocale = 'en'
   const listeners = new Set<() => void>()
   const setLocale = (next: HelmxLocale) => {
@@ -286,7 +286,7 @@ test('ViewBoundary renders localized fallback instead of leaking broken subtree 
   }
 })
 
-test('timing & byte formatters and resolveConversationTiming contract', { timeout: 60_000 }, () => {
+test('timing & byte formatters and resolveConversationTiming contract', () => {
   for (const name of ['formatTime', 'formatCompactTimestamp', 'formatDurationMs', 'formatStopwatchMs', 'formatOffsetMs', 'resolveConversationTiming', 'formatBytes'] as const) {
     assert.ok(
       (UI_SHARED_EXPORTS as readonly string[]).includes(name),

@@ -33,7 +33,7 @@
  *
  * runner: tsx --test；每项显式 timeout: 60_000。
  */
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -207,7 +207,7 @@ function parseItems(raw: string): MentionItem[] {
 // 1. UI 贡献与动作清单：composer.completer('@') + idempotent 动作
 // ---------------------------------------------------------------------------
 
-test('协作1: builtin:mentions 注册 @ 补全源（role-mentions 与 workspace-files）与幂等动作清单', { timeout: 60_000 }, async () => {
+test('协作1: builtin:mentions 注册 @ 补全源（role-mentions 与 workspace-files）与幂等动作清单', async () => {
   const env = await makeCollabEnv()
   try {
     const host = env.app.kernel.plugins!
@@ -268,7 +268,7 @@ test('协作1: builtin:mentions 注册 @ 补全源（role-mentions 与 workspace
 // 2. 真 HTTP 动作：过滤 / insertText / 只读 / 会话校验 / 上下文冲突
 // ---------------------------------------------------------------------------
 
-test('协作2: HTTP list_mentionable——query 过滤/insertText 尾随空格/只读零副作用/会话校验/上下文身份优先', { timeout: 60_000 }, async () => {
+test('协作2: HTTP list_mentionable——query 过滤/insertText 尾随空格/只读零副作用/会话校验/上下文身份优先', async () => {
   const env = await makeCollabHttpEnv()
   try {
     const kernel = env.app.kernel
@@ -339,7 +339,7 @@ test('协作2: HTTP list_mentionable——query 过滤/insertText 尾随空格/�
 // 3. 真 CLI 动态命令：--current / 无上下文 --input / 目录排除 / 冲突
 // ---------------------------------------------------------------------------
 
-test('协作3: CLI 动态命令 helmx mentions list_mentionable——--current/无上下文 --input/目录排除规则/上下文身份优先', { timeout: 60_000 }, async () => {
+test('协作3: CLI 动态命令 helmx mentions list_mentionable——--current/无上下文 --input/目录排除规则/上下文身份优先', async () => {
   const env = await makeCollabHttpEnv()
   const { runCli } = await import('../../cli/src/index.js')
   const run = async (argv: string[], extraEnv: NodeJS.ProcessEnv = {}): Promise<{ code: number; out: string; err: string }> => {
@@ -414,7 +414,7 @@ test('协作3: CLI 动态命令 helmx mentions list_mentionable——--current/�
 // 4. 点名委派真链路：subagent(agentType) → 真子会话 → 父目录/子 SYSTEM 隔离
 // ---------------------------------------------------------------------------
 
-test('协作4: 点名委派真链路——subagent(agentType reviewer) 派生真子会话，父收尾上下文含协作目录；默认第 1 层子代理剥离派工工具不含协作目录', { timeout: 60_000 }, async () => {
+test('协作4: 点名委派真链路——subagent(agentType reviewer) 派生真子会话，父收尾上下文含协作目录；默认第 1 层子代理剥离派工工具不含协作目录', async () => {
   const env = await makeCollabEnv()
   try {
     const kernel = env.app.kernel
@@ -482,7 +482,7 @@ test('协作4: 点名委派真链路——subagent(agentType reviewer) 派生真
 // 5. 工作区文件 `@` 补全端到端：真 HTTP + 真 CLI + 待命态 + 远端离线 409 + 停用清理
 // ---------------------------------------------------------------------------
 
-test('协作5: list_workspace_files——真 HTTP/CLI 补全、忽略目录、待命 profileId、远端离线 409 与停用清理', { timeout: 60_000 }, async () => {
+test('协作5: list_workspace_files——真 HTTP/CLI 补全、忽略目录、待命 profileId、远端离线 409 与停用清理', async () => {
   const env = await makeCollabHttpEnv()
   const workspaceDir = mkdtempSync(join(tmpdir(), 'helmx-mentions-int-ws-'))
   const { runCli } = await import('../../cli/src/index.js')

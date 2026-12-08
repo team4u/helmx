@@ -16,7 +16,7 @@
  *   （exposeAsTool / CLI 命令 / oneOf 输出）冒烟；跨树会话调用拒绝。
  */
 import { strict as assert } from 'node:assert'
-import { after, describe, it } from 'node:test'
+import { afterAll, describe, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -32,8 +32,6 @@ import { PluginHost } from '@helmx/kernel'
 import { PluginHostBackendFixtureBase } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore, MemoryKvStore, MemorySessionDocStore, makeFauxProvider, useTempDir, waitFor } from './helpers/plugin-test-env.js'
-
-const timeout = { timeout: 60_000 } as const
 
 // ---------------------------------------------------------------------------
 // 纯逻辑 fixtures
@@ -158,7 +156,7 @@ async function rejectsWith(
 // ---------------------------------------------------------------------------
 
 describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
-  it('成功插话：run 发起会话为 caller，提交参数与守卫事实完整', timeout, async () => {
+  it('成功插话：run 发起会话为 caller，提交参数与守卫事实完整', async () => {
     const p = makePurePorts()
     p.runs.set('wf_run0000000001', subagentRun())
     p.ownership.set(42, 'helmx')
@@ -200,7 +198,7 @@ describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
     assert.deepEqual(call.guard, { expectedOwnership: 'helmx', expectedStateSeq: 7 })
   })
 
-  it('无会话上下文（人工 HTTP/CLI）放行；caller 为 run 发起会话的祖先放行', timeout, async () => {
+  it('无会话上下文（人工 HTTP/CLI）放行；caller 为 run 发起会话的祖先放行', async () => {
     const p = makePurePorts()
     // run 由 10 发起（10 的父是 1）：1 是祖先，可插话。
     p.runs.set('wf_run0000000001', subagentRun({ conversationId: 10, nodes: [{ id: 'subagent-0', kind: 'agent', label: 'x', status: 'running', conversationId: 42 }] }))
@@ -212,7 +210,7 @@ describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
     assert.equal(p.submitted.length, 2)
   })
 
-  it('kind 非 subagent（DSL 工作流）显式拒绝', timeout, async () => {
+  it('kind 非 subagent（DSL 工作流）显式拒绝', async () => {
     const p = makePurePorts()
     p.runs.set('wf_dsl', subagentRun({ kind: undefined }))
     await rejectsWith(
@@ -223,7 +221,7 @@ describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
     assert.equal(p.submitted.length, 0)
   })
 
-  it('非 running 终态拒绝；级联取消窗口拒绝', timeout, async () => {
+  it('非 running 终态拒绝；级联取消窗口拒绝', async () => {
     const p = makePurePorts()
     p.runs.set('wf_done', subagentRun({ status: 'completed' }))
     await rejectsWith(
@@ -241,7 +239,7 @@ describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
     assert.equal(p.submitted.length, 0)
   })
 
-  it('无可插话目标（外部执行未回传控制引用 / 未就绪）拒绝；节点非 running 拒绝', timeout, async () => {
+  it('无可插话目标（外部执行未回传控制引用 / 未就绪）拒绝；节点非 running 拒绝', async () => {
     const p = makePurePorts()
     p.runs.set('wf_ext', subagentRun({ nodes: [{ id: 'subagent-0', kind: 'agent', label: 'x', status: 'running', executionId: 'herdr:pane-7', nodeId: 'local' }] }))
     await rejectsWith(
@@ -258,7 +256,7 @@ describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
     assert.equal(p.submitted.length, 0)
   })
 
-  it('run 仍 running 但子会话已结束（Gate 在途），拒绝启动额外回合', timeout, async () => {
+  it('run 仍 running 但子会话已结束（Gate 在途），拒绝启动额外回合', async () => {
     const p = makePurePorts()
     p.runs.set('wf_run0000000001', subagentRun())
     for (const status of ['idle', 'done', 'error'] as const) {
@@ -272,7 +270,7 @@ describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
     assert.equal(p.submitted.length, 0)
   })
 
-  it('子会话自身处于取消边界时拒绝插话', timeout, async () => {
+  it('子会话自身处于取消边界时拒绝插话', async () => {
     const p = makePurePorts()
     p.runs.set('wf_run0000000001', subagentRun())
     p.cancelling.add(42)
@@ -284,7 +282,7 @@ describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
     assert.equal(p.submitted.length, 0)
   })
 
-  it('父链读取的真实 IO 错误透传', timeout, async () => {
+  it('父链读取的真实 IO 错误透传', async () => {
     const p = makePurePorts()
     p.runs.set('wf_run0000000001', subagentRun())
     const ports = portsOf(p)
@@ -297,7 +295,7 @@ describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
     assert.equal(p.submitted.length, 0)
   })
 
-  it('多个在途子会话歧义拒绝（防御）', timeout, async () => {
+  it('多个在途子会话歧义拒绝（防御）', async () => {
     const p = makePurePorts()
     p.runs.set('wf_multi', subagentRun({
       nodes: [
@@ -313,7 +311,7 @@ describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
     assert.equal(p.submitted.length, 0)
   })
 
-  it('跨树 caller 拒绝：兄弟会话 / 无关会话 / run 后代（含子会话自身）均无权', timeout, async () => {
+  it('跨树 caller 拒绝：兄弟会话 / 无关会话 / run 后代（含子会话自身）均无权', async () => {
     const p = makePurePorts()
     p.runs.set('wf_run0000000001', subagentRun())
     // 2 与 run 发起会话 1 无祖先关系。
@@ -331,7 +329,7 @@ describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
     assert.equal(p.submitted.length, 0)
   })
 
-  it('子会话血统不可达 run 发起会话（记录漂移/伪装）拒绝', timeout, async () => {
+  it('子会话血统不可达 run 发起会话（记录漂移/伪装）拒绝', async () => {
     const p = makePurePorts()
     // 42 改挂到无关会话 2 之下：父链 42 → 2，不含 run 发起会话 1。
     p.conversations.set(42, conv(42, 2, 7))
@@ -344,7 +342,7 @@ describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
     assert.equal(p.submitted.length, 0)
   })
 
-  it('human 归属红线拒绝且不提交；bot/helmx 之外按 human 处理', timeout, async () => {
+  it('human 归属红线拒绝且不提交；bot/helmx 之外按 human 处理', async () => {
     const p = makePurePorts()
     p.ownership.set(42, 'human')
     p.runs.set('wf_run0000000001', subagentRun())
@@ -363,7 +361,7 @@ describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
     assert.equal(p.submitted.length, 0)
   })
 
-  it('内核守卫冲突（state_seq_conflict / ownership_conflict）原样透传', timeout, async () => {
+  it('内核守卫冲突（state_seq_conflict / ownership_conflict）原样透传', async () => {
     const p = makePurePorts()
     p.runs.set('wf_run0000000001', subagentRun())
     p.submitBehavior = () => {
@@ -380,7 +378,7 @@ describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
     )
   })
 
-  it('run 不存在 / 子会话已删除 not_found 透传；空白入参显式拒绝', timeout, async () => {
+  it('run 不存在 / 子会话已删除 not_found 透传；空白入参显式拒绝', async () => {
     const ports = portsOf(makePurePorts())
     await rejectsWith(() => steerBackgroundSubagent(ports, { runId: 'wf_missing', text: 'x' }, {}), 'not_found', 404)
     const p = makePurePorts()
@@ -416,7 +414,7 @@ describe('isAncestorOrSelf', () => {
   ])
   const parentOf = (id: number) => parents.get(id)
 
-  it('自身与祖先命中；无关与断链不命中', timeout, () => {
+  it('自身与祖先命中；无关与断链不命中', () => {
     assert.equal(isAncestorOrSelf(3, 3, parentOf), true)
     assert.equal(isAncestorOrSelf(3, 1, parentOf), true, '1 是 3 的祖父')
     assert.equal(isAncestorOrSelf(3, 9, parentOf), false, '无关会话')
@@ -424,7 +422,7 @@ describe('isAncestorOrSelf', () => {
     assert.equal(isAncestorOrSelf(9, 1, parentOf), false, '起点父链缺失即断链')
   })
 
-  it('父链环不死循环；深度上限按不可证明处理', timeout, () => {
+  it('父链环不死循环；深度上限按不可证明处理', () => {
     const cyclic = new Map<number, number>([
       [5, 6],
       [6, 5],
@@ -541,7 +539,7 @@ class SteerFakeBackend extends PluginHostBackendFixtureBase {
 
 describe('workflow 插件 steer 动作（端到端）', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-steer-e2e-'))
-  after(() => rmSync(dataDir, { recursive: true, force: true }))
+  afterAll(() => rmSync(dataDir, { recursive: true, force: true }))
 
   async function setup(): Promise<{ host: PluginHost; backend: SteerFakeBackend; runId: string }> {
     const backend = new SteerFakeBackend()
@@ -564,7 +562,7 @@ describe('workflow 插件 steer 动作（端到端）', () => {
     return { host, backend, runId }
   }
 
-  it('manifest 冒烟：exposeAsTool 直投、CLI 命令 workflows steer、oneOf 输出双分支', timeout, async () => {
+  it('manifest 冒烟：exposeAsTool 直投、CLI 命令 workflows steer、oneOf 输出双分支', async () => {
     const backend = new SteerFakeBackend()
     const host = new PluginHost({ buildProvider: createPluginBuildProvider(),
       dataDir,
@@ -587,7 +585,7 @@ describe('workflow 插件 steer 动作（端到端）', () => {
     await host.dispose()
   })
 
-  it('发起会话经 invokeAction 插话成功：参数、溯源 meta 与 CAS 守卫事实完整', timeout, async () => {
+  it('发起会话经 invokeAction 插话成功：参数、溯源 meta 与 CAS 守卫事实完整', async () => {
     const { host, backend, runId } = await setup()
     const out = (await host.invokeAction(
       WORKFLOW_PLUGIN_ID,
@@ -629,7 +627,7 @@ describe('workflow 插件 steer 动作（端到端）', () => {
     await host.dispose()
   })
 
-  it('exposeAsTool 派生工具双路径（全限定名与固定工具名 workflow_steer）可达', timeout, async () => {
+  it('exposeAsTool 派生工具双路径（全限定名与固定工具名 workflow_steer）可达', async () => {
     const { host, backend, runId } = await setup()
     for (const name of ['builtin:workflow.steer', WORKFLOW_STEER_TOOL_NAME]) {
       const out = (await host.executeTool(name, { runId, text: '换个思路' }, { conversationId: 1, callId: 'c2' })) as Record<string, unknown>
@@ -641,7 +639,7 @@ describe('workflow 插件 steer 动作（端到端）', () => {
     await host.dispose()
   })
 
-  it('跨树会话（非发起会话自身/祖先）调用拒绝且不提交', timeout, async () => {
+  it('跨树会话（非发起会话自身/祖先）调用拒绝且不提交', async () => {
     const { host, backend, runId } = await setup()
     const err = await rejectsWith(
       () => host.invokeAction(WORKFLOW_PLUGIN_ID, 'steer', { runId, text: 'x' }, { conversationId: 2 }),
@@ -653,7 +651,7 @@ describe('workflow 插件 steer 动作（端到端）', () => {
     await host.dispose()
   })
 
-  it('子会话归属 human 时拒绝（红线），恢复 helmx 后可插话', timeout, async () => {
+  it('子会话归属 human 时拒绝（红线），恢复 helmx 后可插话', async () => {
     const { host, backend, runId } = await setup()
     backend.ownership.set(42, 'human')
     await rejectsWith(
@@ -673,7 +671,7 @@ describe('workflow 插件 steer 动作（端到端）', () => {
     await host.dispose()
   })
 
-  it('事实过期（探针后水位被推进，如人类按键）时内核守卫冲突原样透传', timeout, async () => {
+  it('事实过期（探针后水位被推进，如人类按键）时内核守卫冲突原样透传', async () => {
     const { host, backend, runId } = await setup()
     // 模拟探针（现读 seq=7）与提交点之间子会话事实推进：内核原子复核拦下。
     backend.onBeforeGuardedSubmit = () => {
@@ -689,7 +687,7 @@ describe('workflow 插件 steer 动作（端到端）', () => {
     await host.dispose()
   })
 
-  it('run 已终态（abort 后）拒绝插话', timeout, async () => {
+  it('run 已终态（abort 后）拒绝插话', async () => {
     const { host, backend, runId } = await setup()
     await host.invokeAction(WORKFLOW_PLUGIN_ID, 'abort', { runId })
     const final = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'inspect', { runId })) as { run: { status: string } }
@@ -703,7 +701,7 @@ describe('workflow 插件 steer 动作（端到端）', () => {
     await host.dispose()
   })
 
-  it('before_turn 静态稳定性：顶层 human 会话始终保留 steer 工具（保前缀缓存），自动化/叶子子代理静态剥离', timeout, async () => {
+  it('before_turn 静态稳定性：顶层 human 会话始终保留 steer 工具（保前缀缓存），自动化/叶子子代理静态剥离', async () => {
     const backend = new SteerFakeBackend()
     const host = new PluginHost({
       buildProvider: createPluginBuildProvider(),
@@ -758,7 +756,7 @@ describe('workflow 插件 steer 动作（端到端）', () => {
   })
 })
 
-it('真实内核：在工具挂起期间纠偏，子代理读到新指令并将最终结果交回后台 run', timeout, async (t) => {
+it('真实内核：在工具挂起期间纠偏，子代理读到新指令并将最终结果交回后台 run', async (t) => {
   const dataDir = useTempDir(t, 'wf-steer-native-')
   const faux = makeFauxProvider()
   const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider] })

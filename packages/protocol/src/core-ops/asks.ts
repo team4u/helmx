@@ -2,7 +2,9 @@
  * Declarative Core Operation specifications for the `asks` domain.
  * Drives HTTP (`/api/asks*`), `core:asks.*` actions, and static `helmx asks *` CLI commands.
  */
+import { CORE_HTTP_ROUTES } from '../core-rpc-routes.js'
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
+import { s, SCHEMA_PRIMITIVES } from '../schema-builder.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_ID_SCHEMA,
@@ -11,10 +13,6 @@ import {
   extendCoreObjectSchema,
   type CoreOperationSpec,
 } from './types.js'
-import type { JsonSchema } from '../plugin-contract-types.js'
-
-const MAX_SAFE_INTEGER = 9007199254740991
-const SAFE_POSITIVE_INT: JsonSchema = { type: 'integer', minimum: 1, maximum: MAX_SAFE_INTEGER }
 
 export const ASK_CORE_OPERATIONS = [
   {
@@ -22,20 +20,13 @@ export const ASK_CORE_OPERATIONS = [
     domain: 'asks',
     id: 'list',
     description: 'List AskDoc approval requests, optionally filtered by conversationId and/or status',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        conversationId: SAFE_POSITIVE_INT,
-        status: { type: 'string', enum: ['pending', 'answered', 'cancelled', 'superseded'] },
-      },
-      additionalProperties: false,
-    },
+    inputSchema: s.object({
+      conversationId: s.optional(SCHEMA_PRIMITIVES.safePositiveInt),
+      status: s.optional(s.enum(['pending', 'answered', 'cancelled', 'superseded'] as const)),
+    }),
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/asks',
-      queryParams: ['conversationId', 'status'],
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['asks.list'],
     },
     cli: {
       command: ['asks', 'list'],
@@ -51,19 +42,11 @@ export const ASK_CORE_OPERATIONS = [
     domain: 'asks',
     id: 'cancel',
     description: 'Cancel a pending AskDoc approval request',
-    inputSchema: {
-      type: 'object',
-      properties: { id: CORE_ID_SCHEMA },
-      required: ['id'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({ id: CORE_ID_SCHEMA }),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/asks/:askId/cancel',
-      pathParams: { askId: 'id' },
+      ...CORE_HTTP_ROUTES['asks.cancel'],
       pathValidators: { askId: 'id' },
-      bodyMode: 'none',
     },
     cli: {
       command: ['asks', 'cancel'],
@@ -82,11 +65,8 @@ export const ASK_CORE_OPERATIONS = [
     inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.askAnswer, { id: CORE_ID_SCHEMA }, ['id']),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/asks/:askId/answer',
-      pathParams: { askId: 'id' },
+      ...CORE_HTTP_ROUTES['asks.answer'],
       pathValidators: { askId: 'id' },
-      bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.askAnswer),
     },
     cli: {

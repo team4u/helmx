@@ -5,7 +5,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, before, describe, test } from 'node:test'
+import { afterEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -127,9 +127,9 @@ const NOTES_MULTI_DOC_UI: PluginUiContribution[] = [
 ]
 
 describe('mobile-workspace-tabs', () => {
-  before(() => {
+  beforeAll(() => {
     mountSharedPluginNamespaces({ realHooks: true })
-  }, { timeout: 60_000 })
+  })
 
   afterEach(() => {
     if (root !== undefined) {
@@ -147,9 +147,9 @@ describe('mobile-workspace-tabs', () => {
       configurable: true,
       writable: true,
     })
-  }, { timeout: 60_000 })
+  })
 
-  test('pure helpers: background status priority, MRU ordering with active first, and subtitle derivation', { timeout: 60_000 }, () => {
+  test('pure helpers: background status priority, MRU ordering with active first, and subtitle derivation', () => {
     const bg1 = resolveBackgroundTabsStatusLight(
       [
         { key: 'c/1', label: 'Active Err', statusTone: 'failed', statusLabel: 'Error' },
@@ -224,7 +224,7 @@ describe('mobile-workspace-tabs', () => {
     assert.equal(resolveWorkspaceTabSubtitle('settings:profiles', catalog), undefined)
   })
 
-  test('mobile viewport (<= 860px) opens tabs as pinned by default so Conversations & Notes accumulate cleanly in [N]', { timeout: 60_000 }, () => {
+  test('mobile viewport (<= 860px) opens tabs as pinned by default so Conversations & Notes accumulate cleanly in [N]', () => {
     setViewportWidth(390)
     const store = makeTestStore({
       localePreference: 'en',
@@ -265,7 +265,7 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(tabs.every((t) => t.preview !== true), 'all tabs opened on mobile are pinned')
   })
 
-  test('[N] button renders in primary ScreenFrame & AgentStandbyPane on mobile, surfaces background status, and opens MRU TabSwitcherDialog (>= 6 search without autoFocus)', { timeout: 60_000 }, async () => {
+  test('[N] button renders in primary ScreenFrame & AgentStandbyPane on mobile, surfaces background status, and opens MRU TabSwitcherDialog (>= 6 search without autoFocus)', async () => {
     setViewportWidth(390, true)
     const conversations = [1, 2, 3, 4, 5, 6].map((id) =>
       makeConv(id, {
@@ -396,7 +396,7 @@ describe('mobile-workspace-tabs', () => {
     )
   })
 
-  test('ConversationPaneActions renders [N] on primary mobile, tags .conv-new-topic-btn, and exposes New topic inside ConversationMoreMenu', { timeout: 60_000 }, async () => {
+  test('ConversationPaneActions renders [N] on primary mobile, tags .conv-new-topic-btn, and exposes New topic inside ConversationMoreMenu', async () => {
     setViewportWidth(390, true)
     const conv = makeConv(1, { title: 'Mobile Chat' })
     const store = makeTestStore({
@@ -493,7 +493,7 @@ describe('mobile-workspace-tabs', () => {
     assert.equal(newThreadCount, 1, 'clicking New topic inside ConversationMoreMenu triggers onNewThread')
   })
 
-  test('TabSwitcherDialog auto-dismisses when closing a dirty background tab is vetoed by close guard', { timeout: 60_000 }, async () => {
+  test('TabSwitcherDialog auto-dismisses when closing a dirty background tab is vetoed by close guard', async () => {
     setViewportWidth(390, true)
     const store = makeTestStore({
       localePreference: 'en',
@@ -552,7 +552,7 @@ describe('mobile-workspace-tabs', () => {
     )
   })
 
-  test('Mobile [N] TabSwitcherDialog auto-closes on browser back (popstate / hashchange)', { timeout: 60_000 }, async () => {
+  test('Mobile [N] TabSwitcherDialog auto-closes on browser back (popstate / hashchange)', async () => {
     setViewportWidth(390, true)
     const store = makeTestStore({
       localePreference: 'en',
@@ -608,7 +608,7 @@ describe('mobile-workspace-tabs', () => {
     assert.equal(countBtn.getAttribute('aria-pressed'), 'false')
   })
 
-  test('Mobile slot deduplication & adaptive grouped [N] switcher: base dir turns into child doc, settings replace in-place, grouped MRU headers, directory shortcut, and guarded group close', { timeout: 60_000 }, async () => {
+  test('Mobile slot deduplication & adaptive grouped [N] switcher: base dir turns into child doc, settings replace in-place, grouped MRU headers, directory shortcut, and guarded group close', async () => {
     setViewportWidth(390, true)
     const store = makeTestStore({
       localePreference: 'en',
@@ -752,7 +752,7 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(host!.querySelector('.mobile-workspace-tab-switcher') === null)
   })
 
-  test('Mobile TabSwitcherDialog folds reopen/close-others/close-all into header `...` menu, hides redundant Close all on single tab, and renders no footer', { timeout: 60_000 }, async () => {
+  test('Mobile TabSwitcherDialog folds reopen/close-others/close-all into header `...` menu, hides redundant Close all on single tab, and renders no footer', async () => {
     setViewportWidth(360, true)
     const store = makeTestStore({
       localePreference: 'en',

@@ -4,7 +4,7 @@
  * - 人类消息胶囊正文同样走 MarkdownView（inline 语法解析、单换行硬换行、胶囊作用域样式继承）。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
@@ -16,7 +16,7 @@ const e = React.createElement
 const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
 const { StepGroup, ThinkingRow } = await import('../src/conversation/TimelineRows.js')
 
-test('HumanMessage 组件渲染：胶囊正文走 MarkdownView，inline 语法解析且单换行为硬换行', { timeout: 60_000 }, () => {
+test('HumanMessage 组件渲染：胶囊正文走 MarkdownView，inline 语法解析且单换行为硬换行', () => {
   const conv: ConversationSummary = {
     id: 1, profileId: 'assistant', title: '测试人类胶囊', tags: [], cwd: '/tmp',
     model: 'faux/faux-1', thinkingLevel: 'off', status: 'idle', stateChangeSeq: 1,
@@ -49,7 +49,7 @@ test('HumanMessage 组件渲染：胶囊正文走 MarkdownView，inline 语法�
   assert.match(html, /<br\s*\/?>/)
 })
 
-test('ThinkingRow 组件渲染：展开时使用 MarkdownView 渲染标题与列表并具备 thinking-expanded-body 类', { timeout: 60_000 }, () => {
+test('ThinkingRow 组件渲染：展开时使用 MarkdownView 渲染标题与列表并具备 thinking-expanded-body 类', () => {
   const markdownText = '# Deep thinking\n\n- 步骤一\n- 步骤二'
   const html = renderToString(
     e(
@@ -69,7 +69,7 @@ test('ThinkingRow 组件渲染：展开时使用 MarkdownView 渲染标题与列
   assert.doesNotMatch(html, /code-block-pre-flush/)
 })
 
-test('思考过程折叠契约：非进行中（思考结束或历史会话）默认自动折叠，不展开内容正文', { timeout: 60_000 }, () => {
+test('思考过程折叠契约：非进行中（思考结束或历史会话）默认自动折叠，不展开内容正文', () => {
   const markdownText = '# 思考内容\n\n已完成'
   const html = renderToString(
     e(
@@ -89,7 +89,7 @@ test('思考过程折叠契约：非进行中（思考结束或历史会话）�
   assert.doesNotMatch(html, /<h1[^>]*>思考内容<\/h1>/)
 })
 
-test('思考进行中契约：active=true 时默认展开并展示转圈 loader 与「正在思考…」', { timeout: 60_000 }, () => {
+test('思考进行中契约：active=true 时默认展开并展示转圈 loader 与「正在思考…」', () => {
   const markdownText = '# 思考中…'
   const html = renderToString(
     e(
@@ -105,7 +105,7 @@ test('思考进行中契约：active=true 时默认展开并展示转圈 loader 
   assert.match(html, /title="Collapse thinking"/)
 })
 
-test('响应与等待态：使用 spinner 转圈指示器，不带「正在等待响应…」文本', { timeout: 60_000 }, () => {
+test('响应与等待态：使用 spinner 转圈指示器，不带「正在等待响应…」文本', () => {
   const convWorking: ConversationSummary = {
     id: 1,
     profileId: 'assistant',
@@ -141,7 +141,7 @@ test('响应与等待态：使用 spinner 转圈指示器，不带「正在等�
   assert.doesNotMatch(html, /正在等待响应…/)
 })
 
-test('会话时间线思考生命周期契约：思考中展开，思考完后自动折叠并展现正文', { timeout: 60_000 }, () => {
+test('会话时间线思考生命周期契约：思考中展开，思考完后自动折叠并展现正文', () => {
   const convWorking: ConversationSummary = {
     id: 1,
     profileId: 'assistant',
@@ -233,13 +233,11 @@ test('会话时间线思考生命周期契约：思考中展开，思考完后�
   assert.doesNotMatch(htmlSettled, /thinking-expanded-body/)
 })
 
-
-
 // ---------------------------------------------------------------------------
 // 折叠组过程耗时展示契约（诚实口径：不冒充墙钟、不把整段响应标成思考耗时）
 // ---------------------------------------------------------------------------
 
-test('StepGroup: a known model duration renders once in the group summary', { timeout: 60_000 }, () => {
+test('StepGroup: a known model duration renders once in the group summary', () => {
   // The summary shows one bare total, with its accounting details available on hover.
   const html = renderToString(
     e(
@@ -261,7 +259,7 @@ test('StepGroup: a known model duration renders once in the group summary', { ti
   assert.doesNotMatch(html, /Thinking3\.2s/)
 })
 
-test('StepGroup: model and parallel tool durations contribute to one cumulative total', { timeout: 60_000 }, () => {
+test('StepGroup: model and parallel tool durations contribute to one cumulative total', () => {
   // 3.2s of model time plus two 5s tools contribute 13.2s; the tooltip explains parallel accounting.
   const html = renderToString(
     e(
@@ -283,7 +281,7 @@ test('StepGroup: model and parallel tool durations contribute to one cumulative 
   assert.doesNotMatch(html, /role="tooltip"/)
 })
 
-test('折叠组耗时契约：进行中（active）不展示耗时徽标；缺耗时不伪造', { timeout: 60_000 }, () => {
+test('折叠组耗时契约：进行中（active）不展示耗时徽标；缺耗时不伪造', () => {
   const activeHtml = renderToString(
     e(
       HostStoreProviders,

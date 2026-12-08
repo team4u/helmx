@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import type { Extension } from '@earendil-works/pi-durable'
 import {
   ARTIFACT_READ_META_SCHEMA,
@@ -35,8 +35,8 @@ import { CapabilityRegistry } from '../src/plugins/capability-registry.js'
 import { PluginTaskTracker } from '../src/plugins/tracking.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
-describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000 }, () => {
-  it('wrapToolExecute: passes through to underlying tool execute when not aborted', { timeout: 60_000 }, async () => {
+describe('RuntimeToolRegistry and wrapToolExecute unit tests', () => {
+  it('wrapToolExecute: passes through to underlying tool execute when not aborted', async () => {
     let calledWith: unknown = undefined
     const wrapped = wrapToolExecute(async (args) => {
       calledWith = args
@@ -50,7 +50,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     assert.deepEqual(res.output, [{ type: 'text', text: 'normal-output' }])
   })
 
-  it('installKernelTools: registers helmx-core extension (9 core tools) all wrapped with wrapToolExecute', { timeout: 60_000 }, async () => {
+  it('installKernelTools: registers helmx-core extension (9 core tools) all wrapped with wrapToolExecute', async () => {
     const installed: Extension[] = []
     const fakeRegistry = {
       install(ext: Extension) {
@@ -204,7 +204,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     assert.ok(disabledRes.output[0]!.text.includes('does not declare action'))
   })
 
-  it('run_action discover: true discovers public in-scope actions (including exposeToPrompt: false) and validates mutually exclusive flags', { timeout: 60_000 }, async () => {
+  it('run_action discover: true discovers public in-scope actions (including exposeToPrompt: false) and validates mutually exclusive flags', async () => {
     const installed: Extension[] = []
     const fakeToolDeps: HelmxToolDeps = {
       envFabric: createEnvFabric({}).execution,
@@ -535,7 +535,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     assert.equal(invokeCount, 0)
   })
 
-  it('installPluginTools and refreshPluginTools: hot-install and refresh plugin CapabilityDescriptor definitions', { timeout: 60_000 }, async () => {
+  it('installPluginTools and refreshPluginTools: hot-install and refresh plugin CapabilityDescriptor definitions', async () => {
     const installed: Extension[] = []
     const fakeRegistry = {
       install(ext: Extension) {
@@ -652,7 +652,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     assert.equal(installed[1]!.tools?.length, 0)
   })
 
-  it('wrapToolExecute: throws unified abort error if abortSignal fired during underlying execution (preserving Error reason)', { timeout: 60_000 }, async () => {
+  it('wrapToolExecute: throws unified abort error if abortSignal fired during underlying execution (preserving Error reason)', async () => {
     const ac1 = new AbortController()
     const wrappedNormal = wrapToolExecute(async () => {
       ac1.abort()
@@ -675,7 +675,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     )
   })
 
-  it('installKernelTools: only read-only tools read and read_artifact declare replay: "safe"; others remain non-safe by default', { timeout: 60_000 }, () => {
+  it('installKernelTools: only read-only tools read and read_artifact declare replay: "safe"; others remain non-safe by default', () => {
     const installed: Extension[] = []
     const fakeToolDeps: HelmxToolDeps = {
       envFabric: createEnvFabric({}).execution,
@@ -729,7 +729,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     }
   })
 
-  it('installPluginTools and CapabilityRegistry: validate and forward PluginToolSpec.replay (safe/unsafe/omitted)', { timeout: 60_000 }, () => {
+  it('installPluginTools and CapabilityRegistry: validate and forward PluginToolSpec.replay (safe/unsafe/omitted)', () => {
     const cap = new CapabilityRegistry()
     cap.registerTool('demo', {
       name: 'safe_tool',
@@ -821,7 +821,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     assert.equal(Object.hasOwn(byName.get('default_tool')!, 'replay'), false)
   })
 
-  it('pluginToolResult: explicitly separates output, structuredOutput, and presentationMeta (no details auto-mirror, strict schema + budget)', { timeout: 60_000 }, () => {
+  it('pluginToolResult: explicitly separates output, structuredOutput, and presentationMeta (no details auto-mirror, strict schema + budget)', () => {
     const redact = (t: string) => t.replaceAll('SECRET', '[REDACTED]')
     const structuredSchema = {
       type: 'object',
@@ -953,7 +953,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     )
   })
 
-  it('exposeAsTool action via RuntimeToolRegistry: forwards structuredOutputSchema, never misidentifies business objects as envelopes, and guards projectPresentationMeta', { timeout: 60_000 }, async () => {
+  it('exposeAsTool action via RuntimeToolRegistry: forwards structuredOutputSchema, never misidentifies business objects as envelopes, and guards projectPresentationMeta', async () => {
     const cap = new CapabilityRegistry()
     const tracker = new PluginTaskTracker()
     const outSchema = {
@@ -1100,7 +1100,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     assert.deepEqual(bare.structuredOutput, { output: 1, isError: 'x' })
   })
 
-  it('HookBridge.afterTool & prepareToolResultWith: enforce presentationMeta/structuredOutput guard once without double-redaction', { timeout: 60_000 }, async () => {
+  it('HookBridge.afterTool & prepareToolResultWith: enforce presentationMeta/structuredOutput guard once without double-redaction', async () => {
     let redactCalls = 0
     const redact = (t: string) => {
       redactCalls += 1
@@ -1346,7 +1346,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     assert.match(((rawDetailsRes['output'] as Array<{ text: string }>)[0] ?? { text: '' }).text, /accessor/)
   })
 
-  it('prepareToolResultWith: exempts self-bounded read/read_artifact/bash from outer spill while enforcing redaction and schema guard', { timeout: 60_000 }, async () => {
+  it('prepareToolResultWith: exempts self-bounded read/read_artifact/bash from outer spill while enforcing redaction and schema guard', async () => {
     let spillCalls = 0
     const artifacts = {
       spill: async (_convId: number, _id: string, text: string) => {
@@ -1381,7 +1381,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     assert.equal((spilledPlugin.output?.[0] as { text: string }).text, 'spilled:aaaaaaaa')
   })
 
-  it('guardToolExecutionResult: validates and redacts rest envelope fields without JSON.stringify, preserving output/diagnostics/usage/control and rejecting non-JSON disguises', { timeout: 60_000 }, () => {
+  it('guardToolExecutionResult: validates and redacts rest envelope fields without JSON.stringify, preserving output/diagnostics/usage/control and rejecting non-JSON disguises', () => {
     const redact = (s: string) => s.replaceAll('SECRET', '[REDACTED]')
 
     // 1. Valid complete envelope (output text+image, isError, diagnostics, usage, control, structuredOutput, details)
@@ -1637,7 +1637,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     assert.equal(getterOrToJsonInvoked, false, 'getters and toJSON disguises must never be invoked during guard')
   })
 
-  it('pluginToolResult & HookBridge.afterTool: validates, redacts, and passes through PluginToolResultEnvelope.control while rejecting invalid/forbidden payloads', { timeout: 60_000 }, async () => {
+  it('pluginToolResult & HookBridge.afterTool: validates, redacts, and passes through PluginToolResultEnvelope.control while rejecting invalid/forbidden payloads', async () => {
     const redact = (s: string) => s.replaceAll('SECRET', '[REDACTED]')
 
     // 1. Valid control shapes (including control-only envelope, terminate boolean, exact 128 KiB handoff, and redaction)
@@ -1807,7 +1807,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     assert.deepEqual(bridged['control'], { handoff: 'resume with [REDACTED]', terminate: true })
   })
 
-  it('setAbortFallback: merges redacted schema-validated output & details on ToolTask abort, cleans up on normal completion or non-abort error, and ignores broken fallback without dropping abort error', { timeout: 60_000 }, async () => {
+  it('setAbortFallback: merges redacted schema-validated output & details on ToolTask abort, cleans up on normal completion or non-abort error, and ignores broken fallback without dropping abort error', async () => {
     const installed: Extension[] = []
     const sharedRegistry = {
       install(ext: Extension) {
@@ -2019,7 +2019,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     assert.deepEqual(badFallbackMerged['output'], [])
   })
 
-  it('run_action invokes all CONVERSATION_ACTION_GUARD_CAPABILITY_ID providers with true idempotent and skips discover/describe', { timeout: 60_000 }, async () => {
+  it('run_action invokes all CONVERSATION_ACTION_GUARD_CAPABILITY_ID providers with true idempotent and skips discover/describe', async () => {
     const installed: Extension[] = []
     const cap = new CapabilityRegistry()
     const tracker = new PluginTaskTracker()

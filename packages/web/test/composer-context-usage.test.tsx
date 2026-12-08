@@ -9,7 +9,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import { readFileSync } from 'node:fs'
 import * as React from 'react'
 import { act } from 'react'
@@ -60,7 +60,7 @@ function mountComposerCss(withThemeVars = false): () => void {
 
 afterEach(() => {
   resetHappyDom()
-}, { timeout: 60_000 })
+})
 
 function conv(contextUsage: ConversationSummary['contextUsage']): ConversationSummary {
   return {
@@ -86,7 +86,7 @@ async function mountComposer(conversation: ConversationSummary): Promise<{ host:
   return { host, unmount: () => { act(() => root.unmount()); host.remove() } }
 }
 
-test('first open of an idle conversation after restart: merged list summary preserves contextUsage for status-slot plugins', { timeout: 60_000 }, async () => {
+test('first open of an idle conversation after restart: merged list summary preserves contextUsage for status-slot plugins', async () => {
   // The kernel fills the usage cache silently without an SSE frame: the snapshot summary
   // has no usage; only the HTTP detail carries it
   let receivedUsage: ConversationSummary['contextUsage']
@@ -144,7 +144,7 @@ test('first open of an idle conversation after restart: merged list summary pres
   }
 })
 
-test('CSS stacking regression: Popover 内容节点必须声明 z-index: 80，Select 保持 120，Dialog 内联层叠仍可覆盖', { timeout: 60_000 }, () => {
+test('CSS stacking regression: Popover 内容节点必须声明 z-index: 80，Select 保持 120，Dialog 内联层叠仍可覆盖', () => {
   const style = document.createElement('style')
   style.textContent = readHostStyles()
   document.head.appendChild(style)
@@ -181,7 +181,7 @@ test('CSS stacking regression: Popover 内容节点必须声明 z-index: 80，Se
   }
 })
 
-test('composer/status host slot: PluginSlot mounts in the status area; contributed components receive ComposerScopeProps', { timeout: 60_000 }, async () => {
+test('composer/status host slot: PluginSlot mounts in the status area; contributed components receive ComposerScopeProps', async () => {
   const { usePluginContext } = await import('@helmx/plugin-client')
   // SSR render (same convention as the profile-center slot tests): client components are
   // ready synchronously from the seeded cache, no real fetch from the dynamic-load effect.
@@ -230,7 +230,7 @@ test('composer/status host slot: PluginSlot mounts in the status area; contribut
   assert.ok(html.includes('probe-composer-status'), 'slot contributions render inside the composer status row')
 })
 
-test('composer/status DOM placement & empty collapse: telemetry row sits below .composer-box and collapses when empty', { timeout: 60_000 }, async () => {
+test('composer/status DOM placement & empty collapse: telemetry row sits below .composer-box and collapses when empty', async () => {
   function EmptyStatusProbe() {
     return null
   }
@@ -314,7 +314,7 @@ test('composer/status DOM placement & empty collapse: telemetry row sits below .
   }
 })
 
-test('composer/status renders no container without contributions (zero noise in the host status area)', { timeout: 60_000 }, async () => {
+test('composer/status renders no container without contributions (zero noise in the host status area)', async () => {
   const { host, unmount } = await mountComposer(conv({ tokens: 75_000, contextWindow: 200_000 }))
   try {
     assert.ok(host.querySelector('.composer-status-slot') === null, 'PluginSlot renders null without contributions')
@@ -324,7 +324,7 @@ test('composer/status renders no container without contributions (zero noise in 
   }
 })
 
-test('Composer localizes input aria, upload button and placeholder in zh-CN', { timeout: 60_000 }, async () => {
+test('Composer localizes input aria, upload button and placeholder in zh-CN', async () => {
   const conversation = conv({ tokens: null, contextWindow: 100_000, compacting: true })
   const storeZh = makeTestStore({ locale: 'zh-CN', conversations: [conversation] })
   const host = document.createElement('div')
@@ -350,7 +350,7 @@ test('Composer localizes input aria, upload button and placeholder in zh-CN', { 
   }
 })
 
-test('AgentStandbyPane mounts COMPOSER_STATUS_SLOT below .composer-box with effectiveModel and profileId', { timeout: 60_000 }, async () => {
+test('AgentStandbyPane mounts COMPOSER_STATUS_SLOT below .composer-box with effectiveModel and profileId', async () => {
   let received: ComposerStatusSlotProps | undefined
   function StandbyStatusProbe(props: ComposerStatusSlotProps) {
     received = props
@@ -413,7 +413,7 @@ test('AgentStandbyPane mounts COMPOSER_STATUS_SLOT below .composer-box with effe
   }
 })
 
-test('COMPOSER_TOOLBAR_SLOT mounts inside .composer-toolbar-left on both Composer and AgentStandbyPane with non-dirty setDraftMeta', { timeout: 60_000 }, async () => {
+test('COMPOSER_TOOLBAR_SLOT mounts inside .composer-toolbar-left on both Composer and AgentStandbyPane with non-dirty setDraftMeta', async () => {
   let receivedPersisted: ComposerToolbarSlotProps | undefined
   let receivedStandby: ComposerToolbarSlotProps | undefined
   function PersistedToolbarProbe(props: ComposerToolbarSlotProps) {
@@ -532,7 +532,7 @@ test('COMPOSER_TOOLBAR_SLOT mounts inside .composer-toolbar-left on both Compose
   }
 })
 
-test('conversationDurationLabel：仅 blocked 渲染「等待审批」秒表且不附累计，working / 空闲 / 完成一律 null；活跃态仍需共享时钟', { timeout: 60_000 }, async () => {
+test('conversationDurationLabel：仅 blocked 渲染「等待审批」秒表且不附累计，working / 空闲 / 完成一律 null；活跃态仍需共享时钟', async () => {
   const { conversationDurationLabel, conversationDurationNeedsLiveClock } = await import(
     '../src/conversation/conversation-duration-model.js'
   )
@@ -597,7 +597,7 @@ test('conversationDurationLabel：仅 blocked 渲染「等待审批」秒表且�
   assert.equal(conversationDurationLabel({ status: 'blocked', pendingAskCount: 1 }, now, tZh), null)
 })
 
-test('Composer ConversationDurationStatus：blocked 渲染「等待审批」warn 只读文本并撑开状态行，无等待审批时不渲染', { timeout: 60_000 }, async () => {
+test('Composer ConversationDurationStatus：blocked 渲染「等待审批」warn 只读文本并撑开状态行，无等待审批时不渲染', async () => {
   const { resetServerClock } = await import('../src/lib/server-clock.js')
   resetServerClock()
   const removeStyle = mountComposerCss(true)
@@ -660,7 +660,7 @@ test('Composer ConversationDurationStatus：blocked 渲染「等待审批」warn
   }
 })
 
-test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin dedupe) / non-slot plugin commands', { timeout: 60_000 }, async () => {
+test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin dedupe) / non-slot plugin commands', async () => {
   const originalFetch = globalThis.fetch
   const fetchCalls: Array<{ url: string; method: string; body?: string }> = []
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -949,7 +949,7 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
   }
 })
 
-test('Composer /plan executes registered useComposerCommand handler without banner or RPC and respects topLevelOnly/ownedBy scopes', { timeout: 60_000 }, async () => {
+test('Composer /plan executes registered useComposerCommand handler without banner or RPC and respects topLevelOnly/ownedBy scopes', async () => {
   const originalFetch = globalThis.fetch
   const fetchCalls: Array<{ url: string; method: string }> = []
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1110,7 +1110,7 @@ test('Composer /plan executes registered useComposerCommand handler without bann
   }
 })
 
-test('ComposerInputShell + menu: Escape returns focus to .composer-plus-trigger; action selection (onCloseMenu / menuCommands) does not steal focus from opened overlay', { timeout: 60_000 }, async () => {
+test('ComposerInputShell + menu: Escape returns focus to .composer-plus-trigger; action selection (onCloseMenu / menuCommands) does not steal focus from opened overlay', async () => {
   const originalFetch = globalThis.fetch
   let onCmdFocusAction: (() => void) | undefined
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -1275,7 +1275,7 @@ test('ComposerInputShell + menu: Escape returns focus to .composer-plus-trigger;
   }
 })
 
-test('composer/status single-line layout CSS: nowrap, overflow-x auto, non-shrinking telemetry, display:contents slot & empty collapse', { timeout: 60_000 }, async () => {
+test('composer/status single-line layout CSS: nowrap, overflow-x auto, non-shrinking telemetry, display:contents slot & empty collapse', async () => {
   const removeStyle = mountComposerCss()
 
   const populated = conv({ tokens: 75_000, contextWindow: 200_000 })
@@ -1344,7 +1344,7 @@ test('composer/status single-line layout CSS: nowrap, overflow-x auto, non-shrin
   }
 })
 
-test('composer/status horizontal overflow fade masks & vertical-wheel horizontal scrolling', { timeout: 60_000 }, async () => {
+test('composer/status horizontal overflow fade masks & vertical-wheel horizontal scrolling', async () => {
   const { host, unmount } = await mountComposer(conv({ tokens: 75_000, contextWindow: 200_000 }))
   try {
     const row = host.querySelector<HTMLElement>('.composer-status-row')

@@ -41,7 +41,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { createHubHandler } from '@helmx/hub-http'
 import { extractWorktreeExecutionMeta } from '@helmx/plugins/contracts'
@@ -84,16 +84,16 @@ let bgDir: string
 let bgRepo: string
 let bgEnv: RuntimeEnv | undefined
 
-before(() => {
+beforeAll(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-worktree-runtime-'))
   gitTemplate = createGitTemplate('helmx-worktree-runtime-tpl-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await Promise.allSettled([sharedEnv?.close(), bgEnv?.close()])
   gitTemplate?.cleanup()
   rmSync(rootDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 async function getSharedRuntime(): Promise<{ env: RuntimeEnv; dir: string; repo: string }> {
   if (!sharedEnv) {
@@ -249,9 +249,9 @@ async function agentReports(
 // disable matrix: builtin:worktree 停用面（工具消失 / 非隔离派生不受影响 / 隔离请求显式拒绝）
 // ---------------------------------------------------------------------------
 
-describe('worktree-runtime integration', { concurrency: 3, timeout: 60_000 }, () => {
-describe('builtin:worktree disable matrix', { timeout: 60_000 }, () => {
-  it('停用 builtin:worktree：cleanup_worktree 工具即时消失、非隔离 subagent 正常、isolation:worktree 显式 unsupported_runtime 不静默降级', { timeout: 60_000 }, async () => {
+describe('worktree-runtime integration', { concurrent: true }, () => {
+describe('builtin:worktree disable matrix', { sequential: true }, () => {
+  it('停用 builtin:worktree：cleanup_worktree 工具即时消失、非隔离 subagent 正常、isolation:worktree 显式 unsupported_runtime 不静默降级', async () => {
     const dir = join(rootDir, 't-disable-matrix')
     const repo = gitTemplate.cloneTo(join(dir, 'repo'))
     const env = await openRuntime(join(dir, 'data'), repo)
@@ -299,9 +299,9 @@ describe('builtin:worktree disable matrix', { timeout: 60_000 }, () => {
 // 1. real spawnAgent isolation:'worktree' all link (continuation fall back)
 // ---------------------------------------------------------------------------
 
-describe('shared-worktree-core', { concurrency: false, timeout: 60_000 }, () => {
-describe('builtin:worktree isolated derive (agent_spawn continuation)', { timeout: 60_000 }, () => {
-  it('spawnAgent isolation:worktree: real isolated tree + managed id back pass + gate in tree inside via + action clean up by default keep branch', { timeout: 60_000 }, async () => {
+describe('shared-worktree-core', { sequential: true }, () => {
+describe('builtin:worktree isolated derive (agent_spawn continuation)', () => {
+  it('spawnAgent isolation:worktree: real isolated tree + managed id back pass + gate in tree inside via + action clean up by default keep branch', async () => {
     const { env, dir, repo } = await getSharedRuntime()
     const parentId = await createSharedParent(env, repo, 't1')
     let resolved: AgentExecutionInfo | undefined
@@ -359,7 +359,7 @@ describe('builtin:worktree isolated derive (agent_spawn continuation)', { timeou
     assert.ok(branchList.includes(worktree!.branch), `branch ${worktree!.branch} should by default keep (got ${branchList.trim()})`)
   })
 
-  it('original generate subagent tool chain: model invoke subagent(isolation:worktree) create real isolated tree; tool output contains cleanup hint/worktreeId', { timeout: 60_000 }, async () => {
+  it('original generate subagent tool chain: model invoke subagent(isolation:worktree) create real isolated tree; tool output contains cleanup hint/worktreeId', async () => {
     const { env, dir, repo } = await getSharedRuntime()
     const parentId = await createSharedParent(env, repo, 't1b')
     env.faux.setResponses([
@@ -404,8 +404,8 @@ describe('builtin:worktree isolated derive (agent_spawn continuation)', { timeou
 // 2. gate failed / model failed / cancel after worktree and uncommitted artifact keep (guard against mistakenly delete regression)
 // ---------------------------------------------------------------------------
 
-describe('failed path asset keep (guard against continuation converge mistakenly delete regression)', { timeout: 60_000 }, () => {
-  it('gate failed: sub-conversation already produce out uncommitted file after worktree keep (supply person class inspect view),gate_failed explicit on throw', { timeout: 60_000 }, async () => {
+describe('failed path asset keep (guard against continuation converge mistakenly delete regression)', () => {
+  it('gate failed: sub-conversation already produce out uncommitted file after worktree keep (supply person class inspect view),gate_failed explicit on throw', async () => {
     const { env, repo } = await getSharedRuntime()
     const parentId = await createSharedParent(env, repo, 't2a')
     let resolved: AgentExecutionInfo | undefined
@@ -449,7 +449,7 @@ describe('failed path asset keep (guard against continuation converge mistakenly
     assert.ok(!existsSync(wtPath), 'explicit clean up after worktree directory should by remove (artifact follow directory discard, this before after placement is already inspect view)')
   })
 
-  it('model turn failed (schema two time do not together rule):worktree and since has uncommitted artifact keep', { timeout: 60_000 }, async () => {
+  it('model turn failed (schema two time do not together rule):worktree and since has uncommitted artifact keep', async () => {
     const { env, repo } = await getSharedRuntime()
     const parentId = await createSharedParent(env, repo, 't2b')
     let resolved: AgentExecutionInfo | undefined
@@ -484,7 +484,7 @@ describe('failed path asset keep (guard against continuation converge mistakenly
     assert.ok(existsSync(preExisting), 'uncommitted artifact must keep')
   })
 
-  it('run in cancel (abort): real wrap-up after worktree and uncommitted artifact keep', { timeout: 60_000 }, async () => {
+  it('run in cancel (abort): real wrap-up after worktree and uncommitted artifact keep', async () => {
     const { env, repo } = await getSharedRuntime()
     const parentId = await createSharedParent(env, repo, 't2c')
     let entered = false
@@ -535,8 +535,8 @@ describe('failed path asset keep (guard against continuation converge mistakenly
 // 3. run in occupy:force:true still worktree_in_use,settle after can clean up
 // ---------------------------------------------------------------------------
 
-describe('occupy in worktree clean up protect', { timeout: 60_000 }, () => {
-  it('model turn still in execute:force:true still worktree_in_use;settle after via action clean up succeeded', { timeout: 60_000 }, async () => {
+describe('occupy in worktree clean up protect', () => {
+  it('model turn still in execute:force:true still worktree_in_use;settle after via action clean up succeeded', async () => {
     const { env, repo } = await getSharedRuntime()
     const parentId = await createSharedParent(env, repo, 't3')
     const held = heldResponse(() => {})
@@ -602,8 +602,8 @@ describe('occupy in worktree clean up protect', { timeout: 60_000 }, () => {
 // 4. action boundary validate (HTTP action Schema + authentication + error code pass-through)
 // ---------------------------------------------------------------------------
 
-describe('cleanup_worktree action boundary (HTTP Schema/authentication/pass-through)', { timeout: 60_000 }, () => {
-  it('action boundary validate: unknown key/many choose/zero choose/illegal type explicit 400; not register choose 404 do not trigger touch actual clean up', { timeout: 60_000 }, async () => {
+describe('cleanup_worktree action boundary (HTTP Schema/authentication/pass-through)', () => {
+  it('action boundary validate: unknown key/many choose/zero choose/illegal type explicit 400; not register choose 404 do not trigger touch actual clean up', async () => {
     const { env } = await getSharedRuntime()
     // unknown key reject (action inputSchema additionalProperties:false).
     const unknownKey = await postCleanup(env, { conversationId: 5, oops: true })
@@ -641,7 +641,7 @@ describe('cleanup_worktree action boundary (HTTP Schema/authentication/pass-thro
     assert.equal(unregistered.json.error.code, 'not_found')
   })
 
-  it('succeeded invoke actual clean up (real worktree by remove,worktreeId throughout through); not register choose user error code not_found pass-through', { timeout: 60_000 }, async () => {
+  it('succeeded invoke actual clean up (real worktree by remove,worktreeId throughout through); not register choose user error code not_found pass-through', async () => {
     const { env, repo } = await getSharedRuntime()
     const parentId = await createSharedParent(env, repo, 't4b')
     // real derive a managed worktree(clean: without take verify artifact, verify non- force succeeded link).
@@ -683,7 +683,7 @@ describe('cleanup_worktree action boundary (HTTP Schema/authentication/pass-thro
     assert.ok(String(missing.json.error.message).includes('未找到'), `error message should note only clean up register record:${missing.json.error.message}`)
   })
 
-  it('not carries token 401(action end point same force authentication)', { timeout: 60_000 }, async () => {
+  it('not carries token 401(action end point same force authentication)', async () => {
     const { env } = await getSharedRuntime()
     const noAuth = await env.handler(
       new Request('http://127.0.0.1:3202/api/actions/builtin%3Aworktree/cleanup_worktree', {
@@ -701,8 +701,8 @@ describe('cleanup_worktree action boundary (HTTP Schema/authentication/pass-thro
 // 5. external plugin agent_spawn handled: unify register and explicit reject
 // ---------------------------------------------------------------------------
 
-describe('external runtime agentType without plugin take over', { timeout: 60_000 }, () => {
-  it('external runtime agentType without plugin take over: original generate execute row explicit unsupported_runtime(kernel zero plugin point name, never false succeeded)', { timeout: 60_000 }, async () => {
+describe('external runtime agentType without plugin take over', () => {
+  it('external runtime agentType without plugin take over: original generate execute row explicit unsupported_runtime(kernel zero plugin point name, never false succeeded)', async () => {
     const { env, repo } = await getSharedRuntime()
     const parentId = await createSharedParent(env, repo, 't5d')
     await assert.rejects(
@@ -721,7 +721,7 @@ describe('external runtime agentType without plugin take over', { timeout: 60_00
     )
   })
 
-  it('isolation: worktree + agentType: tier/coder rejects before worktree allocation (validation_error, zero orphan worktrees)', { timeout: 60_000 }, async () => {
+  it('isolation: worktree + agentType: tier/coder rejects before worktree allocation (validation_error, zero orphan worktrees)', async () => {
     const { env, repo } = await getSharedRuntime()
     const parentId = await createSharedParent(env, repo, 't5e-tier-wt')
     const worktreesBefore = (
@@ -761,8 +761,8 @@ describe('external runtime agentType without plugin take over', { timeout: 60_00
 // 6. same sub-conversation concurrency resume mutual exclusion (gate/structure output do not mutual grab)
 // ---------------------------------------------------------------------------
 
-describe('same sub-conversation concurrency resume mutual exclusion', { timeout: 60_000 }, () => {
-  it('first resume in-flight when second concurrency resume explicit subagent_in_use; first gate and structure output normal complete', { timeout: 60_000 }, async () => {
+describe('same sub-conversation concurrency resume mutual exclusion', () => {
+  it('first resume in-flight when second concurrency resume explicit subagent_in_use; first gate and structure output normal complete', async () => {
     const { env, repo } = await getSharedRuntime()
     const parentId = await createSharedParent(env, repo, 't6')
     // first tune: create bind set worktree sub-conversation.
@@ -839,8 +839,8 @@ describe('same sub-conversation concurrency resume mutual exclusion', { timeout:
 // 7. createHelmx real background combine:subagent(background:true, isolation:worktree, gate)
 // ---------------------------------------------------------------------------
 
-describe('createHelmx background subagent all chain (background + worktree + gate + parent turn first end)', { concurrency: false, timeout: 60_000 }, () => {
-  it('background run phase:run running, sub-conversation in gate, clean up reject; release gate after settle and to parent conversation idempotent gather report runId/worktree', { timeout: 60_000 }, async () => {
+describe('createHelmx background subagent all chain (background + worktree + gate + parent turn first end)', { sequential: true }, () => {
+  it('background run phase:run running, sub-conversation in gate, clean up reject; release gate after settle and to parent conversation idempotent gather report runId/worktree', async () => {
     const { env, repo } = await getBgRuntime()
     const parentId = await createSharedParent(env, repo, 't9')
     const kernel = env.kernel
@@ -970,7 +970,7 @@ describe('createHelmx background subagent all chain (background + worktree + gat
     }
   })
 
-  it('sync subagent(isolation: worktree, background: false) aborted by parent keeps worktree metadata in tool result & details and stays cleanable via returned worktreeId', { timeout: 60_000 }, async () => {
+  it('sync subagent(isolation: worktree, background: false) aborted by parent keeps worktree metadata in tool result & details and stays cleanable via returned worktreeId', async () => {
     const { env, repo } = await getBgRuntime()
     const parentId = await createSharedParent(env, repo, 't-sync-wt-abort')
     let childEntered = false
@@ -1072,7 +1072,7 @@ describe('createHelmx background subagent all chain (background + worktree + gat
     }
   })
 
-  it('HTTP user fork from worktree-isolated subagent yields human top-level conversation mapped to repoRoot before and after worktree cleanup', { timeout: 60_000 }, async () => {
+  it('HTTP user fork from worktree-isolated subagent yields human top-level conversation mapped to repoRoot before and after worktree cleanup', async () => {
     const { env, dir, repo } = await getBgRuntime()
     const userToken = await createFastTestUserToken(join(dir, 'data'))
     const parentId = await createSharedParent(env, repo, 't-wt-fork-cwd')

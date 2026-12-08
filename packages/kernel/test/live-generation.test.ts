@@ -16,7 +16,7 @@
  *    streaming generation.taskId source.
  */
 import { strict as assert } from 'node:assert'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
@@ -34,14 +34,14 @@ import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
 // 1. Pure functions: bounded projection
 // ---------------------------------------------------------------------------
 
-describe('liveGenerationOf: bounded projection (generic facts, zero policy)', { timeout: 60_000 }, () => {
-  it('valid taskId+attempt with missing/empty message omits message', { timeout: 60_000 }, () => {
+describe('liveGenerationOf: bounded projection (generic facts, zero policy)', () => {
+  it('valid taskId+attempt with missing/empty message omits message', () => {
     assert.deepEqual(liveGenerationOf({ attempt: 1 }, 7), { taskId: 7, attempt: 1 })
     assert.deepEqual(liveGenerationOf({ attempt: 3, message: { content: [] } }, 7), { taskId: 7, attempt: 3 })
     assert.deepEqual(liveGenerationOf({ attempt: 2, message: undefined }, 7), { taskId: 7, attempt: 2 })
   })
 
-  it('projects text / thinking / toolCall (name+arguments) and provider cumulative usage', { timeout: 60_000 }, () => {
+  it('projects text / thinking / toolCall (name+arguments) and provider cumulative usage', () => {
     const generation = liveGenerationOf(
       {
         attempt: 1,
@@ -72,7 +72,7 @@ describe('liveGenerationOf: bounded projection (generic facts, zero policy)', { 
     })
   })
 
-  it('filters invalid/unknown chunks or omits projection wholesale without fabricating', { timeout: 60_000 }, () => {
+  it('filters invalid/unknown chunks or omits projection wholesale without fabricating', () => {
     // Non-positive-integer attempt / taskId: omits entire generation (never fabricates identity; LiveStateShape guard).
     assert.equal(liveGenerationOf({ attempt: 0 }, 7), undefined)
     assert.equal(liveGenerationOf({ attempt: Number.NaN }, 7), undefined)
@@ -95,7 +95,7 @@ describe('liveGenerationOf: bounded projection (generic facts, zero policy)', { 
     assert.equal(nanUsage?.message?.usage, undefined)
   })
 
-  it('deriveConversationLive reads generation (taskId comes from live.run; missing run skips projection)', { timeout: 60_000 }, () => {
+  it('deriveConversationLive reads generation (taskId comes from live.run; missing run skips projection)', () => {
     const live = deriveConversationLive(
       7,
       {
@@ -128,7 +128,7 @@ describe('liveGenerationOf: bounded projection (generic facts, zero policy)', { 
 // 2. EventHub boundary shape validation
 // ---------------------------------------------------------------------------
 
-describe('conversation.live generation event boundary validation', { timeout: 60_000 }, () => {
+describe('conversation.live generation event boundary validation', () => {
   function hubOf(): EventHub {
     return new EventHub({
       initialSeq: 0,
@@ -148,7 +148,7 @@ describe('conversation.live generation event boundary validation', { timeout: 60
 
   const baseLive = { conversationId: 1, text: '', tools: [], updatedAt: 1 }
 
-  it('valid generation (taskId+attempt-only or full projection) passes publishTransientLive; durable publish rejects live and validates entry.taskId', { timeout: 60_000 }, () => {
+  it('valid generation (taskId+attempt-only or full projection) passes publishTransientLive; durable publish rejects live and validates entry.taskId', () => {
     const hub = hubOf()
     try {
       const received: number[] = []
@@ -191,7 +191,7 @@ describe('conversation.live generation event boundary validation', { timeout: 60
     }
   })
 
-  it('invalid generation / entry.taskId rejects explicitly without advancing seq (never silently degrades)', { timeout: 60_000 }, () => {
+  it('invalid generation / entry.taskId rejects explicitly without advancing seq (never silently degrades)', () => {
     const hub = hubOf()
     try {
       const rejects: unknown[] = [
@@ -235,16 +235,16 @@ describe('conversation.live generation event boundary validation', { timeout: 60
 // 3. Real SDK: live frames during streaming carry generation facts
 // ---------------------------------------------------------------------------
 
-describe('ConversationTracker real SDK: live frame generation facts', { timeout: 60_000 }, () => {
+describe('ConversationTracker real SDK: live frame generation facts', () => {
   let root = ''
 
-  before(async () => {
+  beforeAll(async () => {
     root = await makeTempDir('helmx-live-generation-')
-  }, { timeout: 60_000 })
+  })
 
-  after(async () => {
+  afterAll(async () => {
     await cleanupDir(root)
-  }, { timeout: 60_000 })
+  })
 
   async function openTracker(options?: { tokensPerSecond?: number }): Promise<{
     tracker: ConversationTracker
@@ -316,7 +316,7 @@ describe('ConversationTracker real SDK: live frame generation facts', { timeout:
     }
   }
 
-  it('text streaming: live frames carry generation (taskId/attempt, monotonic cumulative message, cleared on settle; matches entry.taskId)', { timeout: 60_000 }, async () => {
+  it('text streaming: live frames carry generation (taskId/attempt, monotonic cumulative message, cleared on settle; matches entry.taskId)', async () => {
     // Throttled stream (faux tokensPerSecond): partial commit cadence (100ms) yields multiple cumulative snapshots.
     const { tracker, harness, lives, entries, faux, close } = await openTracker({ tokensPerSecond: 20 })
     try {
@@ -373,7 +373,7 @@ describe('ConversationTracker real SDK: live frame generation facts', { timeout:
     }
   })
 
-  it('pure tool-call streaming: live frames still flow as arguments grow (fingerprint includes generation) with bounded argument projection', { timeout: 60_000 }, async () => {
+  it('pure tool-call streaming: live frames still flow as arguments grow (fingerprint includes generation) with bounded argument projection', async () => {
     const { tracker, harness, lives, faux, close } = await openTracker({ tokensPerSecond: 20 })
     try {
       const conv = await harness.createConversation(

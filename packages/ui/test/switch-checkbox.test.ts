@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import React from 'react'
 import { renderToString } from 'react-dom/server'
 import { Checkbox, Switch } from '../src/index.js'
@@ -10,7 +10,7 @@ const e = React.createElement
 // 1. Switch 组件 SSR 渲染与无障碍契约
 // ---------------------------------------------------------------------------
 
-test('Switch：基础状态、受控 checked、WAI-ARIA 属性与零 Emoji', { timeout: 60_000 }, () => {
+test('Switch：基础状态、受控 checked、WAI-ARIA 属性与零 Emoji', () => {
   const offHtml = renderToString(
     e(Switch, {
       checked: false,
@@ -70,7 +70,7 @@ test('Switch：基础状态、受控 checked、WAI-ARIA 属性与零 Emoji', { t
 // 2. Checkbox 组件 SSR 渲染与半选状态契约
 // ---------------------------------------------------------------------------
 
-test('Checkbox：未选、勾选、半选（indeterminate）、无障碍与零 Emoji', { timeout: 60_000 }, () => {
+test('Checkbox：未选、勾选、半选（indeterminate）、无障碍与零 Emoji', () => {
   const uncheckedHtml = renderToString(
     e(Checkbox, {
       checked: false,

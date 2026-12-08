@@ -6,7 +6,7 @@
  *    子会话导航不触发折叠、使用 KvGrid / Callout 宿主原语、损坏显式标注且不伪造成功。
  */
 import assert from 'node:assert/strict'
-import { before, test } from 'node:test'
+import { beforeAll, test } from 'vitest'
 import type { ConversationEntry, TimelineRendererProps } from '@helmx/protocol'
 import {
   React,
@@ -24,12 +24,12 @@ let parsers: Awaited<ReturnType<typeof importWorkflowParsers>>
 let BackgroundReportCard: (props: TimelineRendererProps) => React.ReactElement
 let SubagentSteerCard: (props: TimelineRendererProps) => React.ReactElement
 
-before(async () => {
+beforeAll(async () => {
   parsers = await importWorkflowParsers()
   const client = await importWorkflowClientModule('index.tsx', undefined, { realHooks: true })
   BackgroundReportCard = client['BackgroundReportCard'] as typeof BackgroundReportCard
   SubagentSteerCard = client['SubagentSteerCard'] as typeof SubagentSteerCard
-}, { timeout: 60_000 })
+})
 
 interface ReportOverrides {
   kind?: 'subagent_report' | 'workflow_report'
@@ -102,7 +102,7 @@ async function withCapturedClipboard(run: (captured: string[]) => Promise<void>)
 // 1. 纯解析：meta.report 直读、result 语义、终态与损坏输入
 // ---------------------------------------------------------------------------
 
-test('parse: string 与 JSON result 均保留（null/false/0/空串不丢），直读 meta.report 不刮文本', { timeout: 60_000 }, () => {
+test('parse: string 与 JSON result 均保留（null/false/0/空串不丢），直读 meta.report 不刮文本', () => {
   const cases: Array<{ result: unknown; expect: unknown }> = [
     { result: '纯文本结论', expect: '纯文本结论' },
     { result: { done: true, n: 2 }, expect: { done: true, n: 2 } },
@@ -127,7 +127,7 @@ test('parse: string 与 JSON result 均保留（null/false/0/空串不丢），�
   if (!none.invalid) assert.equal(none.hasResult, false)
 })
 
-test('parse: failed/aborted 终态、error、execution、otherRunningTasks、meta 一致性', { timeout: 60_000 }, () => {
+test('parse: failed/aborted 终态、error、execution、otherRunningTasks、meta 一致性', () => {
   const failed = parsers.parseBackgroundReportEntry(
     makeReportEntry({
       kind: 'workflow_report',
@@ -169,7 +169,7 @@ test('parse: failed/aborted 终态、error、execution、otherRunningTasks、met
   )
 })
 
-test('parse: 缺失或损坏 meta.report / meta.kind 返回 invalid 且保留原文（不回退正文 JSON 刮取）', { timeout: 60_000 }, () => {
+test('parse: 缺失或损坏 meta.report / meta.kind 返回 invalid 且保留原文（不回退正文 JSON 刮取）', () => {
   const missingReport = parsers.parseBackgroundReportEntry(makeReportEntry({ omitReport: true }))
   assert.equal(missingReport.invalid, true)
   if (missingReport.invalid) assert.ok(missingReport.rawText.includes('wf_abc123'))
@@ -183,7 +183,7 @@ test('parse: 缺失或损坏 meta.report / meta.kind 返回 invalid 且保留原
   assert.equal(parsers.parseBackgroundReportEntry(makeReportEntry({ meta: { kind: 'other' } })).invalid, true)
 })
 
-test('preview: 完成看结果首行；失败优先错误且截断', { timeout: 60_000 }, () => {
+test('preview: 完成看结果首行；失败优先错误且截断', () => {
   const done = parsers.parseBackgroundReportEntry(makeReportEntry({ report: { result: 'abcdefgh\nsecond' } }))
   if (!done.invalid) {
     assert.equal(parsers.backgroundReportPreview(done, 120), 'abcdefgh')
@@ -197,7 +197,7 @@ test('preview: 完成看结果首行；失败优先错误且截断', { timeout: 
 // 2. BackgroundReportCard DOM：默认收起 / 展开 / 复制 / 导航 / 损坏
 // ---------------------------------------------------------------------------
 
-test('card: 默认收起单行回执，展开挂载 KvGrid 与正文并保持焦点与唯一 ID', { timeout: 60_000 }, async () => {
+test('card: 默认收起单行回执，展开挂载 KvGrid 与正文并保持焦点与唯一 ID', async () => {
   const h = createWorkflowHostHarness({ conversationId: 1, locale: 'en' })
   const entry = makeReportEntry({ report: { result: '首行结论\n\n详细正文第二段' } })
   const ui = h.mountNode(e(BackgroundReportCard, { entry, conversationId: 1 }))
@@ -241,7 +241,7 @@ test('card: 默认收起单行回执，展开挂载 KvGrid 与正文并保持焦
   }
 })
 
-test('card: 复制原文实写剪贴板且不触发折叠开关', { timeout: 60_000 }, async () => {
+test('card: 复制原文实写剪贴板且不触发折叠开关', async () => {
   const h = createWorkflowHostHarness({ conversationId: 1, locale: 'en' })
   const entry = makeReportEntry({ report: { result: '首行结论\n\n详细正文第二段' } })
   const ui = h.mountNode(e(BackgroundReportCard, { entry, conversationId: 1 }))
@@ -259,7 +259,7 @@ test('card: 复制原文实写剪贴板且不触发折叠开关', { timeout: 60_
   }
 })
 
-test('card: JSON result 缩进代码块；失败/中止默认展开；工作流标题与在途快照', { timeout: 60_000 }, () => {
+test('card: JSON result 缩进代码块；失败/中止默认展开；工作流标题与在途快照', () => {
   const h = createWorkflowHostHarness({ conversationId: 1, locale: 'en' })
   const jsonUi = h.mountNode(e(BackgroundReportCard, { entry: makeReportEntry({ kind: 'workflow_report', report: { result: { done: true } } }), conversationId: 1 }))
   try {
@@ -307,7 +307,7 @@ test('card: JSON result 缩进代码块；失败/中止默认展开；工作流�
   }
 })
 
-test('card: execution.conversationId 才给子会话入口（不触发折叠）；支持具名任务', { timeout: 60_000 }, () => {
+test('card: execution.conversationId 才给子会话入口（不触发折叠）；支持具名任务', () => {
   const h = createWorkflowHostHarness({ conversationId: 1, locale: 'en' })
   const plainUi = h.mountNode(e(BackgroundReportCard, { entry: makeReportEntry({ report: { result: 'ok' } }), conversationId: 1 }))
   try {
@@ -365,7 +365,7 @@ test('card: execution.conversationId 才给子会话入口（不触发折叠）�
   }
 })
 
-test('card: 损坏数据显式标注并默认展开保留原文，不伪造完成态', { timeout: 60_000 }, () => {
+test('card: 损坏数据显式标注并默认展开保留原文，不伪造完成态', () => {
   const h = createWorkflowHostHarness({ conversationId: 1, locale: 'en' })
   const ui = h.mountNode(
     e(BackgroundReportCard, {
@@ -390,7 +390,7 @@ test('card: 损坏数据显式标注并默认展开保留原文，不伪造完�
   }
 })
 
-test('card: 字符串汇报通过 MarkdownView 渲染（含块级 Markdown 语义），subagent_report 优先传 executionConversationId，workflow_report 回退宿主 conversationId', { timeout: 60_000 }, () => {
+test('card: 字符串汇报通过 MarkdownView 渲染（含块级 Markdown 语义），subagent_report 优先传 executionConversationId，workflow_report 回退宿主 conversationId', () => {
   const h = createWorkflowHostHarness({ conversationId: 1, locale: 'en' })
   const subUi = h.mountNode(
     e(BackgroundReportCard, {
@@ -446,7 +446,7 @@ test('card: 字符串汇报通过 MarkdownView 渲染（含块级 Markdown 语�
 // 3. SubagentSteerCard（父会话插话纠偏）解析与 DOM 渲染
 // ---------------------------------------------------------------------------
 
-test('SubagentSteerCard: 解析与渲染父会话插话纠偏（默认收起、展开显示来源/Markdown、复制纠偏正文、跳转父会话；损坏态默认展开）', { timeout: 60_000 }, async () => {
+test('SubagentSteerCard: 解析与渲染父会话插话纠偏（默认收起、展开显示来源/Markdown、复制纠偏正文、跳转父会话；损坏态默认展开）', async () => {
   const validEntry: ConversationEntry = {
     id: '91',
     kind: 'helmx.input',

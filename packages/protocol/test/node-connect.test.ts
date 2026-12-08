@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import {
   assertSchemaCompilable,
   CORE_CLI_COMMAND_PATHS,
@@ -10,7 +10,7 @@ import {
   resolveDefaultHubUrl,
 } from '../src/index.js'
 
-test('node-connect: buildNodeConnectGuide formats normal URLs/tokens & placeholders unquoted and single-quotes special chars', { timeout: 60_000 }, () => {
+test('node-connect: buildNodeConnectGuide formats normal URLs/tokens & placeholders unquoted and single-quotes special chars', () => {
   const normal = buildNodeConnectGuide('https://hub.example.com:3202/', {
     nodeId: 'gpu-1',
     token: 'gpu-1:sec_abc-123',
@@ -48,7 +48,7 @@ test('node-connect: buildNodeConnectGuide formats normal URLs/tokens & placehold
   )
 })
 
-test('node-connect: loopback detection, listen summary formatting, and default URL selection', { timeout: 60_000 }, () => {
+test('node-connect: loopback detection, listen summary formatting, and default URL selection', () => {
   assert.equal(isLoopbackHubUrl('http://127.0.0.1:3202'), true)
   assert.equal(isLoopbackHubUrl('http://localhost:3202'), true)
   assert.equal(isLoopbackHubUrl('http://[::1]:3202'), true)
@@ -91,7 +91,7 @@ test('node-connect: loopback detection, listen summary formatting, and default U
   assert.equal(resolveDefaultHubUrl(undefined), '<HUB_URL>')
 })
 
-test('core-ops/nodes: declarative NODE_CORE_OPERATIONS specs stay structurally valid and security-compliant', { timeout: 60_000 }, () => {
+test('core-ops/nodes: declarative NODE_CORE_OPERATIONS specs stay structurally valid and security-compliant', () => {
   assert.equal(NODE_CORE_OPERATIONS.length, 11)
 
   const seenKeys = new Set<string>()

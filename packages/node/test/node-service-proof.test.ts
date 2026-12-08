@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { join } from 'node:path'
 import { useTempDir } from '@helmx/test-kit/node'
 import { getNodeServiceStatus, renderServiceSpec } from '../src/daemon/service.js'
 
-test('systemd args individually escape quotes, specifiers, and env expansion', { timeout: 60_000 }, () => {
+test('systemd args individually escape quotes, specifiers, and env expansion', () => {
   const spec = renderServiceSpec({
     platform: 'linux', nodePath: '/usr/bin/node', cliEntryPath: '/opt/helmx/cli.js',
     dataDir: '/tmp/中文 %h $HOME "quoted"', serviceHome: '/tmp/home',
@@ -15,7 +15,7 @@ test('systemd args individually escape quotes, specifiers, and env expansion', {
   assert.throws(() => renderServiceSpec({ platform: 'linux', cliEntryPath: '/tmp/cli.js', dataDir: 'bad\nExecStart=/evil' }), /control character/)
 })
 
-test('Windows registration uses Task Scheduler XML so args skip cmd expansion', { timeout: 60_000 }, () => {
+test('Windows registration uses Task Scheduler XML so args skip cmd expansion', () => {
   const spec = renderServiceSpec({
     platform: 'win32', nodePath: 'C:\\Program Files\\node.exe', cliEntryPath: 'C:\\helmx\\cli.js',
     dataDir: 'C:\\中文 %USERPROFILE% & $x\\', serviceHome: '/tmp/home',
@@ -30,7 +30,7 @@ test('Windows registration uses Task Scheduler XML so args skip cmd expansion', 
   assert.equal(spec.installCmd.includes('/TR'), false)
 })
 
-test('Windows install status follows platform task query and reports unknown on query failure', { timeout: 60_000 }, async (t) => {
+test('Windows install status follows platform task query and reports unknown on query failure', async (t) => {
   const dir = useTempDir(t, 'helmx-service-proof-')
   const options = { platform: 'win32' as const, serviceHome: join(dir, 'home') }
   const actual = await getNodeServiceStatus('/tmp/cli.js', dir, { ...options, execCommand: { run: async () => ({ code: 0, stdout: '"HelmxNode","Running"', stderr: '' }) } })
@@ -42,7 +42,7 @@ test('Windows install status follows platform task query and reports unknown on 
   assert.match(failure.detail ?? '', /status query command failed/)
 })
 
-test('Windows service queries recognize localized status and missing-task messages', { timeout: 60_000 }, async (t) => {
+test('Windows service queries recognize localized status and missing-task messages', async (t) => {
   const dir = useTempDir(t, 'helmx-service-localized-')
   const cases = [
     { code: 0, stdout: '"HelmxNode","正在运行"', stderr: '', installed: true, running: 'running' },
@@ -60,7 +60,7 @@ test('Windows service queries recognize localized status and missing-task messag
   }
 })
 
-test('PID in launchctl single-task dictionary indicates actual running state', { timeout: 60_000 }, async (t) => {
+test('PID in launchctl single-task dictionary indicates actual running state', async (t) => {
   const dir = useTempDir(t, 'helmx-launchctl-proof-')
   const status = await getNodeServiceStatus('/tmp/cli.js', dir, {
     platform: 'darwin', serviceHome: dir,
@@ -70,7 +70,7 @@ test('PID in launchctl single-task dictionary indicates actual running state', {
   assert.equal(status.running, 'running')
 })
 
-test('systemd Environment=PATH escaping preserves literal $VAR, escapes % and quotes spaces, and rejects control chars', { timeout: 60_000 }, () => {
+test('systemd Environment=PATH escaping preserves literal $VAR, escapes % and quotes spaces, and rejects control chars', () => {
   const spec = renderServiceSpec({
     platform: 'linux',
     nodePath: '/usr/bin/node',

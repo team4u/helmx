@@ -21,7 +21,7 @@
  */
 
 import { strict as assert } from 'node:assert'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -52,8 +52,6 @@ import {
   type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
 
-const timeout = { timeout: 60_000 } as const
-
 const trackedTempDirs: string[] = []
 function trackedTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -61,11 +59,11 @@ function trackedTempDir(prefix: string): string {
   return dir
 }
 
-after(() => {
+afterAll(() => {
   for (const dir of trackedTempDirs) {
     rmSync(dir, { recursive: true, force: true })
   }
-}, timeout)
+})
 
 // ---------------------------------------------------------------------------
 // 确定性 host fake
@@ -142,8 +140,8 @@ const META = (name: string) => `export const meta = { name: "${name}", descripti
 // 确定性 API 拒绝
 // ---------------------------------------------------------------------------
 
-describe('workflow determinism', { concurrency: 4, timeout: 60_000 }, () => {
-  it('rejects Date.now / Math.random / new Date / new globalThis.Date / eval / Function', timeout, async () => {
+describe('workflow determinism', { concurrent: true }, () => {
+  it('rejects Date.now / Math.random / new Date / new globalThis.Date / eval / Function', async () => {
     const probes = [
       'return Date.now()',
       'return Math.random()',
@@ -160,7 +158,7 @@ describe('workflow determinism', { concurrency: 4, timeout: 60_000 }, () => {
     }
   })
 
-  it('Date with explicit argument is allowed (timestamps via args pattern)', timeout, async () => {
+  it('Date with explicit argument is allowed (timestamps via args pattern)', async () => {
     const host = makeFakeHost()
     const result = await runWorkflow({
       script: META('date-ok') + 'return new Date(0).getTime()',
@@ -170,7 +168,7 @@ describe('workflow determinism', { concurrency: 4, timeout: 60_000 }, () => {
     assert.equal(result.value, 0)
   })
 
-  it('deterministic globalThis.Date is the restricted constructor', timeout, async () => {
+  it('deterministic globalThis.Date is the restricted constructor', async () => {
     // globalThis.Date 与词法 Date 一致受限，且 instance 检查不误伤。
     const host = makeFakeHost()
     const result = await runWorkflow({
@@ -187,7 +185,7 @@ describe('workflow determinism', { concurrency: 4, timeout: 60_000 }, () => {
 // ---------------------------------------------------------------------------
 
 describe('workflow abort', () => {
-  it('terminates an infinite-loop script without hanging the main thread', timeout, async () => {
+  it('terminates an infinite-loop script without hanging the main thread', async () => {
     const controller = new AbortController()
     const firstSpawned = deferred<void>()
     const host = makeFakeHost()
@@ -208,7 +206,7 @@ describe('workflow abort', () => {
     assert.ok(result.status === 'killed' || result.status === 'failed', `status: ${result.status}`)
   })
 
-  it('terminates a synchronous spin loop via worker terminate', timeout, async () => {
+  it('terminates a synchronous spin loop via worker terminate', async () => {
     const host = makeFakeHost()
     const controller = new AbortController()
     const promise = runWorkflow({ script: META('spin-sync') + 'while (true) {}', host, signal: controller.signal })
@@ -217,7 +215,7 @@ describe('workflow abort', () => {
     assert.equal(result.status, 'killed')
   })
 
-  it('leaves no worker threads behind after abort', timeout, async () => {
+  it('leaves no worker threads behind after abort', async () => {
     const host = makeFakeHost()
     const controller = new AbortController()
     const promise = runWorkflow({ script: META('spin2') + 'while (true) {}', host, signal: controller.signal })
@@ -228,7 +226,7 @@ describe('workflow abort', () => {
     assert.ok(Array.isArray(handles))
   })
 
-  it('settles blocking action node as aborted with settledAt, durationMs, and error on abort', timeout, async () => {
+  it('settles blocking action node as aborted with settledAt, durationMs, and error on abort', async () => {
     const controller = new AbortController()
     const actionEntered = deferred<void>()
     let releaseAction: (() => void) | undefined
@@ -261,7 +259,7 @@ describe('workflow abort', () => {
     assert.equal(node.error, 'Workflow aborted.')
   })
 
-  it('keeps in-flight nodes as running when suspended for restart recovery', timeout, async () => {
+  it('keeps in-flight nodes as running when suspended for restart recovery', async () => {
     const controller = new AbortController()
     const agentEntered = deferred<void>()
     let releaseAgent: (() => void) | undefined
@@ -294,7 +292,7 @@ describe('workflow abort', () => {
     }
   })
 
-  it('marks only the fatal culprit node as failed and remaining in-flight parallel siblings as aborted', timeout, async () => {
+  it('marks only the fatal culprit node as failed and remaining in-flight parallel siblings as aborted', async () => {
     const agentEntered = deferred<void>()
     let releaseAgent: (() => void) | undefined
     const host = makeFakeHost({
@@ -349,7 +347,7 @@ describe('workflow abort', () => {
 // ---------------------------------------------------------------------------
 
 describe('workflow meta', () => {
-  it('accepts a pure literal and strips export for the vm body', timeout, () => {
+  it('accepts a pure literal and strips export for the vm body', () => {
     const { meta, body } = extractMeta(
       'export const meta = { name: "n", description: "d", phases: [{ title: "P" }] }\nreturn meta.name',
     )
@@ -358,7 +356,7 @@ describe('workflow meta', () => {
     assert.ok(body.includes('const meta'))
   })
 
-  it('rejects interpolation, variables, calls, and unclosed literals', timeout, () => {
+  it('rejects interpolation, variables, calls, and unclosed literals', () => {
     const bad = [
       'export const meta = { name: `a${1}`, description: "d" }',
       'export const meta = { name: x, description: "d" }',
@@ -370,12 +368,12 @@ describe('workflow meta', () => {
     }
   })
 
-  it('rejects pathological literal that spins (timeout)', timeout, () => {
+  it('rejects pathological literal that spins (timeout)', () => {
     const evil = 'export const meta = { name: (() => { while (true) {} })(), description: "d" }'
     assert.throws(() => extractMeta(evil), WorkflowMetaError)
   })
 
-  it('braces inside strings and comments do not break the scanner', timeout, () => {
+  it('braces inside strings and comments do not break the scanner', () => {
     const { meta } = extractMeta(
       'export const meta = { name: "a}b", description: "x /* { */ }", phases: [{ title: "p}q" }] }',
     )
@@ -387,8 +385,8 @@ describe('workflow meta', () => {
 // pipeline / parallel / concurrency
 // ---------------------------------------------------------------------------
 
-describe('workflow orchestration', { concurrency: 4, timeout: 60_000 }, () => {
-  it('pipeline has no per-stage barrier: early items reach stage 2 before slow stage-1 siblings', timeout, async () => {
+describe('workflow orchestration', { concurrent: true }, () => {
+  it('pipeline has no per-stage barrier: early items reach stage 2 before slow stage-1 siblings', async () => {
     const events: string[] = []
     const host = makeFakeHost({
       agentResult: (prompt) => {
@@ -428,7 +426,7 @@ describe('workflow orchestration', { concurrency: 4, timeout: 60_000 }, () => {
     assert.ok(slowSpawn > fastSpawn, `slow should start after fast (events: ${events.join(',')})`)
   })
 
-  it('parallel is a barrier: results ordered, failures collapse to null', timeout, async () => {
+  it('parallel is a barrier: results ordered, failures collapse to null', async () => {
     const host = makeFakeHost()
     const result = await runWorkflow({
       script:
@@ -448,7 +446,7 @@ describe('workflow orchestration', { concurrency: 4, timeout: 60_000 }, () => {
     assert.deepEqual(result.value, ['ok:a', null, 'ok:c'])
   })
 
-  it('enforces the concurrency limit', timeout, async () => {
+  it('enforces the concurrency limit', async () => {
     let running = 0
     let peak = 0
     const host = makeFakeHost()
@@ -474,7 +472,7 @@ describe('workflow orchestration', { concurrency: 4, timeout: 60_000 }, () => {
     assert.ok(peak <= 2, `peak concurrency ${peak} exceeded limit 2`)
   })
 
-  it('agent cap is fatal', timeout, async () => {
+  it('agent cap is fatal', async () => {
     const host = makeFakeHost()
     const result = await runWorkflow({
       script:
@@ -490,7 +488,7 @@ describe('workflow orchestration', { concurrency: 4, timeout: 60_000 }, () => {
     assert.ok(result.error!.includes('cap'))
   })
 
-  it('caps of zero/negative/non-integer are rejected by the service (deadlock guard)', timeout, async () => {
+  it('caps of zero/negative/non-integer are rejected by the service (deadlock guard)', async () => {
     const make = (opts: { concurrency?: number; agentCap?: number }) =>
       () =>
         new WorkflowService({
@@ -511,8 +509,8 @@ describe('workflow orchestration', { concurrency: 4, timeout: 60_000 }, () => {
 // agent schema 与 gate
 // ---------------------------------------------------------------------------
 
-describe('workflow agent schema and gate', { concurrency: 4, timeout: 60_000 }, () => {
-  it('validates structured output against the schema (failure surfaces as null)', timeout, async () => {
+describe('workflow agent schema and gate', { concurrent: true }, () => {
+  it('validates structured output against the schema (failure surfaces as null)', async () => {
     const host = makeFakeHost({
       agentResult: () => 'not json at all',
     })
@@ -530,7 +528,7 @@ describe('workflow agent schema and gate', { concurrency: 4, timeout: 60_000 }, 
     assert.equal(result.value, null)
   })
 
-  it('accepts a schema-valid answer as a parsed object', timeout, async () => {
+  it('accepts a schema-valid answer as a parsed object', async () => {
     const host = makeFakeHost({ agentResult: () => JSON.stringify({ a: 42 }) })
     const result = await runWorkflow({
       script:
@@ -545,7 +543,7 @@ describe('workflow agent schema and gate', { concurrency: 4, timeout: 60_000 }, 
     assert.deepEqual(result.value, { a: 42 })
   })
 
-  it('rejects a schema whose root is not object', timeout, async () => {
+  it('rejects a schema whose root is not object', async () => {
     const host = makeFakeHost()
     const result = await runWorkflow({
       script:
@@ -559,7 +557,7 @@ describe('workflow agent schema and gate', { concurrency: 4, timeout: 60_000 }, 
     assert.ok(result.error!.includes('type: "object"'))
   })
 
-  it('runs gate exactly once via host.runGate; failure fails the agent', timeout, async () => {
+  it('runs gate exactly once via host.runGate; failure fails the agent', async () => {
     let gateRuns = 0
     const host = makeFakeHost()
     const real = host.spawnAgent.bind(host)
@@ -595,7 +593,7 @@ describe('workflow agent schema and gate', { concurrency: 4, timeout: 60_000 }, 
     assert.ok(errorEntry, 'gate failure recorded as agent error')
   })
 
-  it('gate on a host without runGate is an explicit failure, not a silent pass', timeout, async () => {
+  it('gate on a host without runGate is an explicit failure, not a silent pass', async () => {
     const host = makeFakeHost()
     const result = await runWorkflow({
       script: META('gate-nohost') + 'await agent("g", { gate: "true" })',
@@ -610,8 +608,8 @@ describe('workflow agent schema and gate', { concurrency: 4, timeout: 60_000 }, 
 // journal 重放（agent）
 // ---------------------------------------------------------------------------
 
-describe('workflow journal replay (agent)', { concurrency: 4, timeout: 60_000 }, () => {
-  it('replays the matching prefix and breaks the chain on mismatch', timeout, async () => {
+describe('workflow journal replay (agent)', { concurrent: true }, () => {
+  it('replays the matching prefix and breaks the chain on mismatch', async () => {
     const entries: WorkflowJournalEntry[] = []
     const append = (e: JournalWriteInput) => {
       if (e.type === 'agent') entries.push({ v: 1, seq: entries.length, ...e } as WorkflowJournalEntry)
@@ -661,7 +659,7 @@ describe('workflow journal replay (agent)', { concurrency: 4, timeout: 60_000 },
     assert.deepEqual(replay2.value, ['ok:CHANGED', 'ok:two'])
   })
 
-  it('replayed result still checked against schema; mismatch breaks chain', timeout, async () => {
+  it('replayed result still checked against schema; mismatch breaks chain', async () => {
     // 手工构造一条 schema 不符的 journal 行。
     const key = agentJournalKey({ prompt: 'p' })
     const bad: WorkflowJournalEntry[] = [
@@ -689,7 +687,7 @@ describe('workflow journal replay (agent)', { concurrency: 4, timeout: 60_000 },
     assert.deepEqual(result.value, { a: 1 })
   })
 
-  it('inconsistent journal line (plain agent key falsely marked resumed:true) is rejected as cache and runs live', timeout, async () => {
+  it('inconsistent journal line (plain agent key falsely marked resumed:true) is rejected as cache and runs live', async () => {
     // 普通调用（keyInput 无 resume）的账本行不可能携带 resumed:true：这是
     // 伪造/不一致 fixture，不得当合法缓存复用。注意：真正的 resume 调用行
     // （key 含 resume 槽）已合法参与逐项前缀匹配（见 workflow-resume-replay
@@ -721,8 +719,8 @@ describe('workflow journal replay (agent)', { concurrency: 4, timeout: 60_000 },
 // action 原语与账本
 // ---------------------------------------------------------------------------
 
-describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () => {
-  it('action results replay from journal without re-execution (side-effect safety)', timeout, async () => {
+describe('workflow action primitive', { concurrent: true }, () => {
+  it('action results replay from journal without re-execution (side-effect safety)', async () => {
     const { host, getCount } = makeCountingActionHost()
     const appends: JournalWriteInput[] = []
     const append = (e: JournalWriteInput) => {
@@ -750,7 +748,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.deepEqual(r2.value, { n: 1 })
   })
 
-  it('action key mismatch (changed input) runs live for idempotent action', timeout, async () => {
+  it('action key mismatch (changed input) runs live for idempotent action', async () => {
     const { host, getCount } = makeCountingActionHost()
     const lines: WorkflowJournalEntry[] = [
       { v: 1, seq: 0, type: 'action_started', index: 0, key: actionJournalKey('p.echo', { x: 1 }), scopePath: 'root', scopeCallIndex: 0, idempotent: true },
@@ -766,7 +764,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.deepEqual(result.value, { n: 1 })
   })
 
-  it('action key mismatch for non-idempotent action rejects replay to prevent repeating side effects', timeout, async () => {
+  it('action key mismatch for non-idempotent action rejects replay to prevent repeating side effects', async () => {
     const { host, getCount } = makeCountingActionHost()
     const lines: WorkflowJournalEntry[] = [
       { v: 1, seq: 0, type: 'action_started', index: 0, key: actionJournalKey('p.echo', { x: 1 }), scopePath: 'root', scopeCallIndex: 0 },
@@ -782,7 +780,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.match(result.error ?? '', /workflow_action_uncertain/)
   })
 
-  it('resume with failed idempotent action and non-idempotent action suffix rejects entering live', timeout, async () => {
+  it('resume with failed idempotent action and non-idempotent action suffix rejects entering live', async () => {
     let nonIdemCalled = 0
     let idemCalled = 0
     const host = makeFakeHost({
@@ -820,7 +818,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.match(result.error ?? '', /workflow_action_uncertain/)
   })
 
-  it('a fatal replay conflict cannot be caught or bypassed by concurrent calls', timeout, async () => {
+  it('a fatal replay conflict cannot be caught or bypassed by concurrent calls', async () => {
     for (const body of [
       'try { await action("p.read", {}) } catch {} return await action("p.write", {})',
       'return await parallel([() => action("p.read", {}), () => action("p.write", {})])',
@@ -843,7 +841,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     }
   })
 
-  it('resume with all idempotent actions in suffix safely proceeds to live retry', timeout, async () => {
+  it('resume with all idempotent actions in suffix safely proceeds to live retry', async () => {
     let act0Called = 0
     let act1Called = 0
     const host = makeFakeHost({
@@ -881,7 +879,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.deepEqual(result.value, [{ v: 0 }, { v: 1 }])
   })
 
-  it('action journal write failure on started line is fatal (uncertain)', timeout, async () => {
+  it('action journal write failure on started line is fatal (uncertain)', async () => {
     const { host } = makeCountingActionHost()
     let failAppend = true
     const result = await runWorkflow({
@@ -899,7 +897,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.ok(result.error!.includes('workflow_action_uncertain'), result.error)
   })
 
-  it('action result journal write failure after execution is fatal uncertain', timeout, async () => {
+  it('action result journal write failure after execution is fatal uncertain', async () => {
     const { host, getCount } = makeCountingActionHost()
     let startedWritten = false
     const result = await runWorkflow({
@@ -921,7 +919,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.equal(getCount(), 1, 'handler ran once before terminal line failed')
   })
 
-  it('replay bookkeeping failure is fatal, not silently tolerated', timeout, async () => {
+  it('replay bookkeeping failure is fatal, not silently tolerated', async () => {
     const { host, getCount } = makeCountingActionHost()
     const lines: WorkflowJournalEntry[] = [
       { v: 1, seq: 0, type: 'action_started', index: 0, key: actionJournalKey('p.echo', { x: 1 }), scopePath: 'root', scopeCallIndex: 0 },
@@ -945,7 +943,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.ok((replayNode?.error ?? '').includes('replay bookkeeping failed'), replayNode?.error)
   })
 
-  it('non-JSON input is rejected before any host call', timeout, async () => {
+  it('non-JSON input is rejected before any host call', async () => {
     const { host, getCount } = makeCountingActionHost()
     const result = await runWorkflow({
       script: META('a5') + 'const v = await action("p.echo", undefined)\nreturn typeof v',
@@ -956,7 +954,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.equal(getCount(), 1)
   })
 
-  it('action failure throws by default (parallel/pipeline still absorb) and action.withMeta returns structured error', timeout, async () => {
+  it('action failure throws by default (parallel/pipeline still absorb) and action.withMeta returns structured error', async () => {
     const host = makeFakeHost({
       actionHandler: () => {
         throw new Error('boom')
@@ -987,7 +985,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.deepEqual(viaParallel.value, [null])
   })
 
-  it('agent and action share one ordered index space and obey concurrency semaphore', timeout, async () => {
+  it('agent and action share one ordered index space and obey concurrency semaphore', async () => {
     let currentInFlight = 0
     let maxInFlight = 0
     const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -1041,7 +1039,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.ok(ids.includes('action-3'))
   })
 
-  it('aborted workflow does not execute queued actions behind semaphore', timeout, async () => {
+  it('aborted workflow does not execute queued actions behind semaphore', async () => {
     let actionCount = 0
     let agentCount = 0
     const abortCtrl = new AbortController()
@@ -1083,7 +1081,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.equal(agentCount, 0)
   })
 
-  it('prepareAction pre-flight rejection writes idempotent failure line without action_started', timeout, async () => {
+  it('prepareAction pre-flight rejection writes idempotent failure line without action_started', async () => {
     let prepareCalls = 0
     const appends: JournalWriteInput[] = []
     const append = (e: JournalWriteInput) => {
@@ -1126,7 +1124,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.equal(read.failedActions, 0)
   })
 
-  it('action() opts validation and label/phase propagation', timeout, async () => {
+  it('action() opts validation and label/phase propagation', async () => {
     const { host } = makeCountingActionHost()
     // 1) 正常传递 opts (idempotent, label, phase)
     const result = await runWorkflow({
@@ -1163,7 +1161,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.match(badIdemRes.error ?? '', /action\(\) opts.idempotent must be a boolean/)
   })
 
-  it('idempotent action replay semantics: ok:true replays without re-execution, ok:false allowed to resume', timeout, async () => {
+  it('idempotent action replay semantics: ok:true replays without re-execution, ok:false allowed to resume', async () => {
     const { host, getCount } = makeCountingActionHost({
       prepareAction: async (actionId) => ({ pluginId: 'p', actionId, idempotent: true }),
     })
@@ -1208,7 +1206,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.equal(readFail.failedActions, 0)
   })
 
-  it('agent-line journal write failures are carried in WorkflowRunResult.journalIoErrors (run continues)', timeout, async () => {
+  it('agent-line journal write failures are carried in WorkflowRunResult.journalIoErrors (run continues)', async () => {
     // 记账失败只损失 resume 优化，不得中断 run；但错误必须随 result 暴露，
     // 绝不静默吞掉（journal.ts 自我声明：计数暴露供宿主诊断，绝不隐瞒）。
     const host = makeFakeHost()
@@ -1248,7 +1246,7 @@ function tmpJournalPath(name: string): string {
 }
 
 describe('journal writer and reader', () => {
-  it('reads back written lines in seq order', timeout, async () => {
+  it('reads back written lines in seq order', async () => {
     const path = tmpJournalPath('ok.jsonl')
     const writer = new JournalWriter(path)
     await writer.append({ type: 'agent', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, text: 'a' })
@@ -1264,7 +1262,7 @@ describe('journal writer and reader', () => {
     assert.equal(read.entries[2]!.type, 'action')
   })
 
-  it('dangling action_started (crash mid-execution) reports actionUncertain regardless of seq position', timeout, async () => {
+  it('dangling action_started (crash mid-execution) reports actionUncertain regardless of seq position', async () => {
     const path = tmpJournalPath('dangling.jsonl')
     const writer = new JournalWriter(path)
     await writer.append({ type: 'agent', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, text: 'a' })
@@ -1282,7 +1280,7 @@ describe('journal writer and reader', () => {
     assert.equal(readJournal(path2).actionUncertain, true)
   })
 
-  it('failed action terminal line (ok:false) is uncertain for resume (side effect may have happened)', timeout, async () => {
+  it('failed action terminal line (ok:false) is uncertain for resume (side effect may have happened)', async () => {
     const path = tmpJournalPath('failed-action.jsonl')
     const writer = new JournalWriter(path)
     await writer.append({ type: 'action_started', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0 })
@@ -1293,7 +1291,7 @@ describe('journal writer and reader', () => {
     assert.equal(read.failedActions, 1)
   })
 
-  it('corrupt terminal line after action makes it uncertain, not silently re-runnable', timeout, async () => {
+  it('corrupt terminal line after action makes it uncertain, not silently re-runnable', async () => {
     const path = tmpJournalPath('corrupt.jsonl')
     const writer = new JournalWriter(path)
     await writer.append({ type: 'action_started', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0 })
@@ -1304,7 +1302,7 @@ describe('journal writer and reader', () => {
     assert.equal(read.actionUncertain, true)
   })
 
-  it('unknown-type parsed line is conservatively uncertain (not guessed as agent)', timeout, async () => {
+  it('unknown-type parsed line is conservatively uncertain (not guessed as agent)', async () => {
     const path = tmpJournalPath('unknown-type.jsonl')
     writeFileSync(
       path,
@@ -1319,7 +1317,7 @@ describe('journal writer and reader', () => {
     assert.ok(read.ioErrors >= 1)
   })
 
-  it('truncated agent-only tail counts ioErrors but stays replayable', timeout, async () => {
+  it('truncated agent-only tail counts ioErrors but stays replayable', async () => {
     const path = tmpJournalPath('agenttail.jsonl')
     const writer = new JournalWriter(path)
     await writer.append({ type: 'agent', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, text: 'a' })
@@ -1332,7 +1330,7 @@ describe('journal writer and reader', () => {
     assert.equal(read.entries.length, 1)
   })
 
-  it('unreadable journal file (EISDIR) reports readFailed + uncertain; missing file (ENOENT) is empty', timeout, async () => {
+  it('unreadable journal file (EISDIR) reports readFailed + uncertain; missing file (ENOENT) is empty', async () => {
     // chmod 000 对 root 无效；目录路径产生真实 EISDIR 读错误（非 ENOENT）。
     const path = tmpJournalPath('eisdir.jsonl')
     mkdirSync(path, { recursive: true })
@@ -1347,7 +1345,7 @@ describe('journal writer and reader', () => {
     assert.equal(missing.readFailed, undefined)
   })
 
-  it('writer to unopenable path fails action lines explicitly, tolerates agent lines', timeout, async () => {
+  it('writer to unopenable path fails action lines explicitly, tolerates agent lines', async () => {
     const writer = new JournalWriter('/proc/definitely/not/writable.jsonl')
     await writer.append({ type: 'agent', index: 0, key: 'k', scopePath: 'root', scopeCallIndex: 0, ok: true })
     assert.ok(writer.agentIoErrors >= 1)
@@ -1357,7 +1355,7 @@ describe('journal writer and reader', () => {
     )
   })
 
-  it('dangling action_started with idempotent:true reports actionUncertain as false', timeout, async () => {
+  it('dangling action_started with idempotent:true reports actionUncertain as false', async () => {
     const path = tmpJournalPath('idem-dangling.jsonl')
     const writer = new JournalWriter(path)
     await writer.append({ type: 'agent', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, text: 'a' })
@@ -1367,7 +1365,7 @@ describe('journal writer and reader', () => {
     assert.equal(read.actionUncertain, false, 'dangling idempotent action_started should not be uncertain')
   })
 
-  it('failed action with idempotent:true reports actionUncertain as false and failedActions=0', timeout, async () => {
+  it('failed action with idempotent:true reports actionUncertain as false and failedActions=0', async () => {
     const path = tmpJournalPath('idem-failed.jsonl')
     const writer = new JournalWriter(path)
     await writer.append({ type: 'action_started', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, idempotent: true })
@@ -1378,14 +1376,14 @@ describe('journal writer and reader', () => {
     assert.equal(read.failedActions, 0)
   })
 
-  it('invalid idempotent value (non-boolean/false) is treated as corrupt uncertain', timeout, async () => {
+  it('invalid idempotent value (non-boolean/false) is treated as corrupt uncertain', async () => {
     const path = tmpJournalPath('idem-corrupt.jsonl')
     writeFileSync(path, '{"v":1,"seq":0,"type":"action_started","index":0,"key":"k0","scopePath":"root","scopeCallIndex":0,"idempotent":false}\n')
     const read = readJournal(path)
     assert.equal(read.actionUncertain, true, 'idempotent:false or invalid must be treated as corrupt/uncertain')
   })
 
-  it('JournalReplay allows overwriting prior idempotent action at same coordinate and rejects non-idempotent duplicates', timeout, async () => {
+  it('JournalReplay allows overwriting prior idempotent action at same coordinate and rejects non-idempotent duplicates', async () => {
     const path = tmpJournalPath('idem-replay-overwrite.jsonl')
     const writer = new JournalWriter(path)
     await writer.append({
@@ -1571,10 +1569,10 @@ function makeServiceHost(options: { actionFail?: boolean } = {}): WorkflowServic
   return host
 }
 
-describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
+describe('WorkflowService', { concurrent: true }, () => {
   const dataDir = trackedTempDir('wf-service-')
 
-  it('新 run 省略会话时以 standalone 运行；resume 复用原 run 目标并拒绝改投', timeout, async () => {
+  it('新 run 省略会话时以 standalone 运行；resume 复用原 run 目标并拒绝改投', async () => {
     const host = makeServiceHost()
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     const standalone = await service.run({ script: META('standalone-entry') + 'return 1' })
@@ -1598,7 +1596,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('run returns immediately with running summary; wait resolves result', timeout, async () => {
+  it('run returns immediately with running summary; wait resolves result', async () => {
     const host = makeServiceHost()
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     const summary = await service.run({ conversationId: 1, script: META('svc1') + 'return 1 + 1' })
@@ -1609,7 +1607,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('bad meta fails terminally in the record (not left running)', timeout, async () => {
+  it('bad meta fails terminally in the record (not left running)', async () => {
     const host = makeServiceHost()
     const state = makeStateStore()
     const service = new WorkflowService({ dataDir, host, kv: state })
@@ -1625,7 +1623,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('store flush failure after run leaves no dangling active and wait reports the failure', timeout, async () => {
+  it('store flush failure after run leaves no dangling active and wait reports the failure', async () => {
     const host = makeServiceHost()
     const state = makeFailingFlushStore(1)
     const service = new WorkflowService({ dataDir, host, kv: state })
@@ -1638,7 +1636,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await assert.rejects(() => service.close(), /simulated store flush failure/)
   })
 
-  it('first state flush failure rejects run without leaving active or writer', timeout, async () => {
+  it('first state flush failure rejects run without leaving active or writer', async () => {
     const host = makeServiceHost()
     const state = makeFailingFlushStore(0)
     const service = new WorkflowService({ dataDir, host, kv: state })
@@ -1650,7 +1648,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await assert.rejects(() => service.close(), /simulated store flush failure/)
   })
 
-  it('ambiguous short action id is rejected; fully qualified works', timeout, async () => {
+  it('ambiguous short action id is rejected; fully qualified works', async () => {
     const host = makeServiceHost()
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     const bad = await service.run({
@@ -1675,7 +1673,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('abort kills the run and awaits in-flight child conversation aborts', timeout, async () => {
+  it('abort kills the run and awaits in-flight child conversation aborts', async () => {
     let resolveSpawn: (() => void) | undefined
     const spawnEntered = deferred<void>()
     let spawned = 0
@@ -1714,7 +1712,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('aborting an in-flight non-idempotent action settles header/detail nodes as aborted and marks nonResumableCode=workflow_action_uncertain', timeout, async () => {
+  it('aborting an in-flight non-idempotent action settles header/detail nodes as aborted and marks nonResumableCode=workflow_action_uncertain', async () => {
     const actionEntered = deferred<void>()
     let releaseAction: (() => void) | undefined
     const host = makeServiceHost()
@@ -1755,7 +1753,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('aborting idempotent/queued nodes settles both running and pending to aborted with resumable=true and allows resumeFromRunId', timeout, async () => {
+  it('aborting idempotent/queued nodes settles both running and pending to aborted with resumable=true and allows resumeFromRunId', async () => {
     const firstEntered = deferred<void>()
     let releaseFirst: (() => void) | undefined
     let blockFirst = true
@@ -1818,7 +1816,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('resumeFromRunId replays completed agents; uncertain journal rejects explicitly', timeout, async () => {
+  it('resumeFromRunId replays completed agents; uncertain journal rejects explicitly', async () => {
     const host = makeServiceHost()
     const state = makeStateStore()
     const service = new WorkflowService({ dataDir, host, kv: state })
@@ -1861,7 +1859,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('resume with failed-action journal is rejected (side effect may have happened)', timeout, async () => {
+  it('resume with failed-action journal is rejected (side effect may have happened)', async () => {
     const host = makeServiceHost({ actionFail: true })
     const state = makeStateStore()
     const service = new WorkflowService({ dataDir, host, kv: state })
@@ -1886,7 +1884,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('resume with unreadable journal rejects with journal_read_failed (never empty-ledger rerun)', timeout, async () => {
+  it('resume with unreadable journal rejects with journal_read_failed (never empty-ledger rerun)', async () => {
     const host = makeServiceHost()
     const state = makeStateStore()
     const service = new WorkflowService({ dataDir, host, kv: state })
@@ -1916,7 +1914,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('resume with corrupted-but-safe journal lines surfaces ioErrors in run diagnostics (not silently fewer replays)', timeout, async () => {
+  it('resume with corrupted-but-safe journal lines surfaces ioErrors in run diagnostics (not silently fewer replays)', async () => {
     const host = makeServiceHost()
     const state = makeStateStore()
     const service = new WorkflowService({ dataDir, host, kv: state })
@@ -1948,7 +1946,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('args are persisted and reused on resume (deterministic branches preserved)', timeout, async () => {
+  it('args are persisted and reused on resume (deterministic branches preserved)', async () => {
     const host = makeServiceHost()
     const state = makeStateStore()
     const service = new WorkflowService({ dataDir, host, kv: state })
@@ -1972,7 +1970,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('concurrent runs namespace agentIds (no cross-run clobber in global agentSessions)', timeout, async () => {
+  it('concurrent runs namespace agentIds (no cross-run clobber in global agentSessions)', async () => {
     const host = makeServiceHost()
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore(), concurrency: 4 })
     const [s1, s2] = await Promise.all([
@@ -1989,7 +1987,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('resume uses this-run convId first (two parallel runs with resume do not cross wires)', timeout, async () => {
+  it('resume uses this-run convId first (two parallel runs with resume do not cross wires)', async () => {
     let nextConv = 500
     const resumeRefs: string[][] = []
     const host = makeServiceHost()
@@ -2031,7 +2029,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('leftover running record from a previous process is marked failed on next run', timeout, async () => {
+  it('leftover running record from a previous process is marked failed on next run', async () => {
     const state = makeStateStore()
     const host = makeServiceHost()
     seedRunningWorkflowHeader(state, dataDir, 'wf_deadbeef0000', 1)
@@ -2043,7 +2041,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('init failure is retryable (a crashed first init does not permanently mark recovered)', timeout, async () => {
+  it('init failure is retryable (a crashed first init does not permanently mark recovered)', async () => {
     const committed = new Map<string, string>()
     const pending = new Map<string, string>()
     let flushOk = false
@@ -2102,7 +2100,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('redact hook scrubs string values in persisted args/result/error (value-level, not stringify)', timeout, async () => {
+  it('redact hook scrubs string values in persisted args/result/error (value-level, not stringify)', async () => {
     const SECRET = 'sk-super-secret-123'
     const host = makeServiceHost()
     const state = makeStateStore()
@@ -2125,7 +2123,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('validates request: exactly one source, safe name, size limit', timeout, async () => {
+  it('validates request: exactly one source, safe name, size limit', async () => {
     const service = new WorkflowService({ dataDir, host: makeServiceHost(), kv: makeStateStore() })
     await assert.rejects(() => service.run({ conversationId: 1, name: 'a', script: 'x' }), /exactly one of/)
     await assert.rejects(() => service.run({ conversationId: 1 }), /必须提供/)
@@ -2134,7 +2132,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('saved-name symlink escaping the workflows dir is rejected', timeout, async () => {
+  it('saved-name symlink escaping the workflows dir is rejected', async () => {
     const wfDataDir = mkdtempSync(join(tmpdir(), 'wf-symlink-'))
     const service = new WorkflowService({ dataDir: wfDataDir, host: makeServiceHost(), kv: makeStateStore() })
     const dir = join(wfDataDir, 'workflows')
@@ -2153,7 +2151,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     }
   })
 
-  it('list() only exposes saved workflows with meta declarations', timeout, async () => {
+  it('list() only exposes saved workflows with meta declarations', async () => {
     const wfDataDir = mkdtempSync(join(tmpdir(), 'wf-list-'))
     const host = makeServiceHost()
     const service = new WorkflowService({ dataDir: wfDataDir, host, kv: makeStateStore() })
@@ -2172,7 +2170,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     }
   })
 
-  it('savedName only appears in runs launched by saved name（inline script runs do not carry it）', timeout, async () => {
+  it('savedName only appears in runs launched by saved name（inline script runs do not carry it）', async () => {
     const wfDataDir = mkdtempSync(join(tmpdir(), 'wf-saved-name-'))
     const host = makeServiceHost()
     const service = new WorkflowService({ dataDir: wfDataDir, host, kv: makeStateStore() })
@@ -2194,7 +2192,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     }
   })
 
-  it('progress timeline is persisted periodically, not only at terminal state', timeout, async () => {
+  it('progress timeline is persisted periodically, not only at terminal state', async () => {
     const host = makeServiceHost()
     const state = makeStateStore()
     const service = new WorkflowService({ dataDir, host, kv: state })
@@ -2217,7 +2215,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('env.exec builtin action executes commands via host.execEnv and handles allowFailure', timeout, async () => {
+  it('env.exec builtin action executes commands via host.execEnv and handles allowFailure', async () => {
     const executed: Array<{ command: string | string[]; allowFailure?: boolean }> = []
     const baseHost = makeServiceHost()
     const host: WorkflowServiceHost = {
@@ -2290,7 +2288,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('env.exec fails with 501 when host does not configure execEnv', timeout, async () => {
+  it('env.exec fails with 501 when host does not configure execEnv', async () => {
     const baseHost = makeServiceHost()
     const host: WorkflowServiceHost = {
       ...baseHost,
@@ -2311,7 +2309,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('preflight rejection (unknown/ambiguous/inputSchema) preserves completed prefix and allows resume', timeout, async () => {
+  it('preflight rejection (unknown/ambiguous/inputSchema) preserves completed prefix and allows resume', async () => {
     let agent1Runs = 0
     let fixedActionRuns = 0
     const baseHost = makeServiceHost()
@@ -2400,7 +2398,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('validateEnvExecInput preflight rejects relative cwd, invalid nodeId, and out-of-range timeoutMs without action_started', timeout, async () => {
+  it('validateEnvExecInput preflight rejects relative cwd, invalid nodeId, and out-of-range timeoutMs without action_started', async () => {
     const baseHost = makeServiceHost()
     const host: WorkflowServiceHost = {
       ...baseHost,
@@ -2460,7 +2458,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('unawaited env.exec cancels and drains the pending execution channel on script error', timeout, async () => {
+  it('unawaited env.exec cancels and drains the pending execution channel on script error', async () => {
     const sentinelFile = join(dataDir, `sentinel-${Date.now()}.txt`)
     const abortObserved = deferred<void>()
     // 泄漏命令只在测试显式放行时才"完成"，不依赖墙钟：磁盘快慢不能决定用例结果。
@@ -2516,7 +2514,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     await service.close()
   })
 
-  it('normalizeWorkflowArgs：正确解包单层/双层 JSON 字符串并保持标量与对象原样', timeout, () => {
+  it('normalizeWorkflowArgs：正确解包单层/双层 JSON 字符串并保持标量与对象原样', () => {
     assert.equal(normalizeWorkflowArgs(undefined), undefined)
     assert.equal(normalizeWorkflowArgs(null), null)
     assert.equal(normalizeWorkflowArgs(42), 42)
@@ -2534,7 +2532,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     assert.equal(normalizeWorkflowArgs('[ broken json'), '[ broken json')
   })
 
-  it('service.run：字符串形式的 args 自动规范化并持久化为对象，脚本内 args.topics.map 正常执行', timeout, async () => {
+  it('service.run：字符串形式的 args 自动规范化并持久化为对象，脚本内 args.topics.map 正常执行', async () => {
     const strDataDir = mkdtempSync(join(tmpdir(), 'wf-str-args-'))
     const host = makeServiceHost()
     const state = makeStateStore()
@@ -2558,7 +2556,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     }
   })
 
-  it('host-adapter：DSL agent({ nodeId, cwd }) 透传 nodeId 到 AgentSpawnRequest，续接 resume 不携带 nodeId', timeout, async () => {
+  it('host-adapter：DSL agent({ nodeId, cwd }) 透传 nodeId 到 AgentSpawnRequest，续接 resume 不携带 nodeId', async () => {
     const nodeDataDir = mkdtempSync(join(tmpdir(), 'wf-dsl-nodeid-'))
     const spawns: Array<Record<string, unknown>> = []
     const baseHost = makeServiceHost()
@@ -2595,7 +2593,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     }
   })
 
-  it('host-adapter：DSL 原位重挂对原生 conversationId 省略 nodeId 和 cwd', timeout, async () => {
+  it('host-adapter：DSL 原位重挂对原生 conversationId 省略 nodeId 和 cwd', async () => {
     const reattachDir = mkdtempSync(join(tmpdir(), 'wf-dsl-reattach-nodeid-'))
     const spawns: Array<Record<string, unknown>> = []
     const baseHost = makeServiceHost()

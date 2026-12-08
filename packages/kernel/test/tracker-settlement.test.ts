@@ -19,7 +19,7 @@
  * Driven by a real Harness (faux provider + real SQLite + real observer pipeline), same wiring as live-generation tests.
  */
 import { strict as assert } from 'node:assert'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
@@ -32,13 +32,13 @@ import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
 
 let root = ''
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-tracker-settlement-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
 function convMeta(id: number): ConvMeta {
   return {
@@ -143,12 +143,12 @@ async function openTracker(): Promise<{
 // 1. Pure function: logical-run identity across handOver
 // ---------------------------------------------------------------------------
 
-describe('isContinuedRun: logical-run identity (generic facts, zero policy)', { timeout: 60_000 }, () => {
-  it('same taskId is the same run', { timeout: 60_000 }, () => {
+describe('isContinuedRun: logical-run identity (generic facts, zero policy)', () => {
+  it('same taskId is the same run', () => {
     assert.ok(isContinuedRun({ taskId: 7, inputs: [1] }, { taskId: 7, inputs: [1] }))
   })
 
-  it('handOver: taskId changed, first kept, inputs carried (equal or grown) is the same run', { timeout: 60_000 }, () => {
+  it('handOver: taskId changed, first kept, inputs carried (equal or grown) is the same run', () => {
     assert.ok(isContinuedRun({ taskId: 7, inputs: [1], first: 10 }, { taskId: 9, inputs: [1], first: 10 }))
     assert.ok(
       isContinuedRun({ taskId: 7, inputs: [1], first: 10 }, { taskId: 9, inputs: [1, 2], first: 10 }),
@@ -156,7 +156,7 @@ describe('isContinuedRun: logical-run identity (generic facts, zero policy)', { 
     )
   })
 
-  it('replacement run: fresh first is a new run even when taskId changed in one collapsed snapshot', { timeout: 60_000 }, () => {
+  it('replacement run: fresh first is a new run even when taskId changed in one collapsed snapshot', () => {
     assert.ok(!isContinuedRun({ taskId: 7, inputs: [1], first: 10 }, { taskId: 9, inputs: [2], first: 12 }))
     assert.ok(
       !isContinuedRun({ taskId: 7, inputs: [1], first: 10 }, { taskId: 9, inputs: [2] }),
@@ -164,11 +164,11 @@ describe('isContinuedRun: logical-run identity (generic facts, zero policy)', { 
     )
   })
 
-  it('run disappearance is never a continuation', { timeout: 60_000 }, () => {
+  it('run disappearance is never a continuation', () => {
     assert.ok(!isContinuedRun({ taskId: 7, inputs: [1], first: 10 }, undefined))
   })
 
-  it('first unrecorded on both sides falls back to inputs carry-over', { timeout: 60_000 }, () => {
+  it('first unrecorded on both sides falls back to inputs carry-over', () => {
     assert.ok(isContinuedRun({ taskId: 7, inputs: [1, 2] }, { taskId: 9, inputs: [1, 2, 3] }))
     assert.ok(!isContinuedRun({ taskId: 7, inputs: [1] }, { taskId: 9, inputs: [2] }))
     assert.ok(
@@ -182,8 +182,8 @@ describe('isContinuedRun: logical-run identity (generic facts, zero policy)', { 
 // 2. Runtime: exact settlement emission with real handOver rounds
 // ---------------------------------------------------------------------------
 
-describe('ConversationTracker settlement vs run handOver (real harness)', { timeout: 60_000 }, () => {
-  it('a multi-round tool turn settles exactly once at the true run end', { timeout: 60_000 }, async () => {
+describe('ConversationTracker settlement vs run handOver (real harness)', () => {
+  it('a multi-round tool turn settles exactly once at the true run end', async () => {
     const { tracker, harness, settled, faux, close, conversationId } = await openTracker()
     try {
       const conv = await harness.conversation(conversationId as never, BACKGROUND_CONTEXT)
@@ -212,7 +212,7 @@ describe('ConversationTracker settlement vs run handOver (real harness)', { time
     }
   })
 
-  it('back-to-back turns each settle once (suppression must not swallow new runs)', { timeout: 60_000 }, async () => {
+  it('back-to-back turns each settle once (suppression must not swallow new runs)', async () => {
     const { tracker, harness, settled, faux, close, conversationId } = await openTracker()
     try {
       const conv = await harness.conversation(conversationId as never, BACKGROUND_CONTEXT)
@@ -245,7 +245,7 @@ describe('ConversationTracker settlement vs run handOver (real harness)', { time
     }
   })
 
-  it('multi-round tool handOver preserves runStartedAt without resetting, and back-to-back turns exclude idle time', { timeout: 60_000 }, async () => {
+  it('multi-round tool handOver preserves runStartedAt without resetting, and back-to-back turns exclude idle time', async () => {
     const { tracker, store, harness, settled, summaries, faux, close, conversationId } = await openTracker()
     try {
       const conv = await harness.conversation(conversationId as never, BACKGROUND_CONTEXT)
@@ -316,7 +316,7 @@ describe('ConversationTracker settlement vs run handOver (real harness)', { time
     }
   })
 
-  it('explicit abort settles once and accumulates runDurationMs without double-counting', { timeout: 60_000 }, async () => {
+  it('explicit abort settles once and accumulates runDurationMs without double-counting', async () => {
     const { tracker, store, harness, settled, summaries, faux, close, conversationId } = await openTracker()
     let releaseGate = () => {}
     const gate = new Promise<void>((resolve) => {
@@ -363,7 +363,7 @@ describe('ConversationTracker settlement vs run handOver (real harness)', { time
     }
   })
 
-  it('startup observe with no live run clears stale runStartedAt without inflating runDurationMs', { timeout: 60_000 }, async () => {
+  it('startup observe with no live run clears stale runStartedAt without inflating runDurationMs', async () => {
     const dir = join(root, `stale-start-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
     let convId = 0
     // Phase 1: create idle conversation, then stamp a stale runStartedAt (10 minutes ago) to simulate crash without resume.
@@ -447,7 +447,7 @@ describe('ConversationTracker settlement vs run handOver (real harness)', { time
     }
   })
 
-  it('setPendingAskCount emits upsert and bumps stateChangeSeq when count is unchanged (1 -> 1) but pendingAskSince shifts', { timeout: 60_000 }, async () => {
+  it('setPendingAskCount emits upsert and bumps stateChangeSeq when count is unchanged (1 -> 1) but pendingAskSince shifts', async () => {
     const { tracker, store, summaries, close, conversationId } = await openTracker()
     try {
       store.putAsk({
@@ -502,7 +502,7 @@ describe('ConversationTracker settlement vs run handOver (real harness)', { time
     }
   })
 
-  it('adoptInitial with pre-existing live.run and missing runStartedAt restores runStartedAt from helmx.input createdAt and accumulates runDurationMs on settle', { timeout: 60_000 }, async () => {
+  it('adoptInitial with pre-existing live.run and missing runStartedAt restores runStartedAt from helmx.input createdAt and accumulates runDurationMs on settle', async () => {
     const dir = join(root, `recover-start-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
     const inputCreatedAt = Date.now() - 5_000
     let convId = 0

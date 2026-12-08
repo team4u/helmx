@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { matchesConversationScope, type ConversationScopeTarget } from '@helmx/protocol'
 
@@ -10,15 +10,15 @@ const conv = (over: Partial<ConversationScopeTarget>): ConversationScopeTarget =
 })
 
 describe('matchesConversationScope', () => {
-  it('undefined scope is unrestricted (always matches)', { timeout: 60_000 }, () => {
+  it('undefined scope is unrestricted (always matches)', () => {
     assert.equal(matchesConversationScope(undefined, conv({})), true)
   })
 
-  it('empty-object scope is equivalent to unrestricted', { timeout: 60_000 }, () => {
+  it('empty-object scope is equivalent to unrestricted', () => {
     assert.equal(matchesConversationScope({}, conv({})), true)
   })
 
-  it('multiple values within a field are OR-ed', { timeout: 60_000 }, () => {
+  it('multiple values within a field are OR-ed', () => {
     const target = conv({ id: 7, profileId: 'worker', tags: ['router', 'watchdog'] })
     assert.equal(matchesConversationScope({ conversationIds: [7, 8] }, target), true)
     assert.equal(matchesConversationScope({ conversationIds: [9] }, target), false)
@@ -27,7 +27,7 @@ describe('matchesConversationScope', () => {
     assert.equal(matchesConversationScope({ tags: ['other'] }, target), false)
   })
 
-  it('different fields are AND-ed', { timeout: 60_000 }, () => {
+  it('different fields are AND-ed', () => {
     const target = conv({ id: 3, profileId: 'worker', tags: ['router'] })
     assert.equal(
       matchesConversationScope({ conversationIds: [3], profileIds: ['worker'], tags: ['router'] }, target),
@@ -43,7 +43,7 @@ describe('matchesConversationScope', () => {
     )
   })
 
-  it('absent fields are unrestricted', { timeout: 60_000 }, () => {
+  it('absent fields are unrestricted', () => {
     const target = conv({ id: 5, profileId: 'audit', tags: [] })
     assert.equal(matchesConversationScope({ conversationIds: [5] }, target), true)
     assert.equal(matchesConversationScope({ profileIds: ['audit'] }, target), true)
@@ -51,14 +51,14 @@ describe('matchesConversationScope', () => {
     assert.equal(matchesConversationScope({ conversationIds: [5], profileIds: ['audit'] }, target), true)
   })
 
-  it('explicit empty arrays match no conversation', { timeout: 60_000 }, () => {
+  it('explicit empty arrays match no conversation', () => {
     const target = conv({})
     assert.equal(matchesConversationScope({ conversationIds: [] }, target), false)
     assert.equal(matchesConversationScope({ tags: [] }, target), false)
     assert.equal(matchesConversationScope({ profileIds: [] }, target), false)
   })
 
-  it('ownedBy filters by ownership with default human semantics', { timeout: 60_000 }, () => {
+  it('ownedBy filters by ownership with default human semantics', () => {
     const omittedOwner = conv({})
     const humanOwner = conv({ ownedBy: 'human' })
     const helmxOwner = conv({ ownedBy: 'helmx' })
@@ -70,7 +70,7 @@ describe('matchesConversationScope', () => {
     assert.equal(matchesConversationScope({ ownedBy: 'helmx' }, helmxOwner), true)
   })
 
-  it('topLevelOnly filters child conversations when true and is unrestricted when false', { timeout: 60_000 }, () => {
+  it('topLevelOnly filters child conversations when true and is unrestricted when false', () => {
     const root = conv({})
     const child = conv({ parentConversationId: 1 })
     assert.equal(matchesConversationScope({ topLevelOnly: true }, root), true)
@@ -79,7 +79,7 @@ describe('matchesConversationScope', () => {
     assert.equal(matchesConversationScope({ topLevelOnly: false }, child), true)
   })
 
-  it('supports unpersisted standby targets with optional id', { timeout: 60_000 }, () => {
+  it('supports unpersisted standby targets with optional id', () => {
     const standby: ConversationScopeTarget = {
       profileId: 'assistant',
       tags: [],

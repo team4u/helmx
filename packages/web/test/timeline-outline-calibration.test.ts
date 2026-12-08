@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -19,7 +19,6 @@ let origScrollIntoView: ((...args: unknown[]) => void) | undefined
 let origGBCR: (() => DOMRect) | undefined
 let manualRaf: { flush(cycles: number): void; restore(): void } | undefined
 describe("timeline-outline-calibration", () => {
-
 
   afterEach(() => {
     if (root !== undefined) act(() => root?.unmount())
@@ -203,7 +202,7 @@ describe("timeline-outline-calibration", () => {
     return writes.filter((w) => w !== 0)
   }
 
-  test('平台判定后一次校正：静态残余偏差（回归现场 -49.625px）', { timeout: 60_000 }, async () => {
+  test('平台判定后一次校正：静态残余偏差（回归现场 -49.625px）', async () => {
     const raf = installManualRaf()
     stubScrollIntoView()
     await renderTimeline({ entries: HEADING_ENTRIES })
@@ -224,7 +223,7 @@ describe("timeline-outline-calibration", () => {
     assert.equal(writes.length, countAfter, '对齐后不重复校正')
   })
 
-  test('晚发位移二次校正：首次平台校正后目标再次偏移仍被纠正', { timeout: 60_000 }, async () => {
+  test('晚发位移二次校正：首次平台校正后目标再次偏移仍被纠正', async () => {
     const raf = installManualRaf()
     stubScrollIntoView()
     await renderTimeline({ entries: HEADING_ENTRIES })
@@ -246,7 +245,7 @@ describe("timeline-outline-calibration", () => {
     assert.deepEqual(correctionWrites(writes), [-20, -49.625], '首个平台校正 -20，晚发位移后再次校正到 -49.625')
   })
 
-  test('用户主动滚动取消：绝不与用户竞争滚动位置', { timeout: 60_000 }, async () => {
+  test('用户主动滚动取消：绝不与用户竞争滚动位置', async () => {
     const raf = installManualRaf()
     stubScrollIntoView()
     await renderTimeline({ entries: HEADING_ENTRIES })
@@ -264,7 +263,7 @@ describe("timeline-outline-calibration", () => {
     assert.deepEqual(correctionWrites(writes), [], '用户输入后校准取消，无任何校正写入')
   })
 
-  test('下一定位请求作废在途校准：仅当前代执行校正', { timeout: 60_000 }, async () => {
+  test('下一定位请求作废在途校准：仅当前代执行校正', async () => {
     const raf = installManualRaf()
     stubScrollIntoView()
     await renderTimeline({ entries: HEADING_ENTRIES })
@@ -281,7 +280,7 @@ describe("timeline-outline-calibration", () => {
     assert.equal(correctionWrites(writes).length, 1, '仅首个代的校准执行一次校正')
   })
 
-  test('目标尚未加载时不消费 tick：请求保留，目标加载 commit 后处理', { timeout: 60_000 }, async () => {
+  test('目标尚未加载时不消费 tick：请求保留，目标加载 commit 后处理', async () => {
     const calls = stubScrollIntoView()
     const partial = [humanEntry('1', '问')]
     await renderTimeline({ entries: partial, outlineScrollRequest: REQUEST })
@@ -298,7 +297,7 @@ describe("timeline-outline-calibration", () => {
     assert.equal(calls(), 1, 'tick 消费后不重复处理')
   })
 
-  test('搜索高亮定位复用校准：按目标中心线对容器中心一次校正', { timeout: 60_000 }, async () => {
+  test('搜索高亮定位复用校准：按目标中心线对容器中心一次校正', async () => {
     const raf = installManualRaf()
     stubScrollIntoView()
     await renderTimeline({ entries: HEADING_ENTRIES })
@@ -325,7 +324,7 @@ describe("timeline-outline-calibration", () => {
     assert.deepEqual(correctionWrites(writes), [-440], '居中对齐按目标中心线偏差一次校正')
   })
 
-  test('初始挂载即携带搜索高亮：校准不被生命周期 effect 误杀，晚发位移仍被校正', { timeout: 60_000 }, async () => {
+  test('初始挂载即携带搜索高亮：校准不被生命周期 effect 误杀，晚发位移仍被校正', async () => {
     const raf = installManualRaf()
     stubScrollIntoView()
     // 挂载时 store.highlightedEntry 已有值：ref callback 在 commit 阶段先于
@@ -350,7 +349,7 @@ describe("timeline-outline-calibration", () => {
     assert.equal(writes.length, settled, '对齐后静默期内不再写入')
   })
 
-  test('换会话：旧会话在途校准被取消，新会话 ref 启动的校准不被误杀', { timeout: 60_000 }, async () => {
+  test('换会话：旧会话在途校准被取消，新会话 ref 启动的校准不被误杀', async () => {
     const raf = installManualRaf()
     stubScrollIntoView()
     await renderTimeline({ entries: HEADING_ENTRIES, highlightedEntry: { conversationId: 10, entryId: '2' } })

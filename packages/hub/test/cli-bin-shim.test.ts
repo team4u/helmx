@@ -21,7 +21,7 @@
  * spawns the script directly on POSIX and as `sh <script>` through the Git for Windows (MSYS) `sh.exe` on Windows —
  * the shim's real Windows caller (WSL / Git Bash) — and skips with an explicit reason when no POSIX shell exists.
  */
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -40,7 +40,7 @@ const isWindows = process.platform === 'win32'
 
 let rootDir: string
 
-test('setup: create temporary directory', { timeout: 60_000 }, () => {
+test('setup: create temporary directory', () => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-cli-shim-'))
 })
 
@@ -180,7 +180,7 @@ async function readLines(path: string): Promise<string[]> {
 // 1. POSIX host generation
 // ---------------------------------------------------------------------------
 
-test('POSIX host: helmx is a direct exec shim (byte-identical to legacy, 0o755) with no helmx.cmd', { timeout: 60_000 }, async () => {
+test('POSIX host: helmx is a direct exec shim (byte-identical to legacy, 0o755) with no helmx.cmd', async () => {
   const dir = await mkdtemp(join(rootDir, 'posix-'))
   try {
     // Host platform is injected: on Windows runners the real host would (correctly) emit the Windows shim instead.
@@ -207,7 +207,7 @@ test('POSIX host: helmx is a direct exec shim (byte-identical to legacy, 0o755) 
 // 2. Simulated win32 host generation
 // ---------------------------------------------------------------------------
 
-test('simulated win32 host: helmx resolves runtime node.exe (keeps host paths for entry); helmx.cmd matches legacy byte-for-byte', { timeout: 60_000 }, async () => {
+test('simulated win32 host: helmx resolves runtime node.exe (keeps host paths for entry); helmx.cmd matches legacy byte-for-byte', async () => {
   const execPath = 'C:\\Program Files\\helmx space\\node.exe'
   const dir = await mkdtemp(join(rootDir, 'win32-'))
   try {
@@ -244,7 +244,7 @@ test('simulated win32 host: helmx resolves runtime node.exe (keeps host paths fo
   }
 })
 
-test('simulated win32 host: % doubling escape in helmx.cmd never regresses', { timeout: 60_000 }, async () => {
+test('simulated win32 host: % doubling escape in helmx.cmd never regresses', async () => {
   const execPath = 'C:\\tools 100%\\node.exe'
   const dir = await mkdtemp(join(rootDir, 'cmd-escape-'))
   try {
@@ -261,7 +261,7 @@ test('simulated win32 host: % doubling escape in helmx.cmd never regresses', { t
 // 3. Stale script overwrite and idempotence
 // ---------------------------------------------------------------------------
 
-test('stale script overwrite: unconditionally replaces stale helmx (including legacy buggy Windows exec script) and helmx.cmd; idempotent', { timeout: 60_000 }, async () => {
+test('stale script overwrite: unconditionally replaces stale helmx (including legacy buggy Windows exec script) and helmx.cmd; idempotent', async () => {
   const execPath = 'C:\\Program Files\\nodejs\\node.exe'
   const dir = await mkdtemp(join(rootDir, 'rewrite-'))
   try {
@@ -307,7 +307,8 @@ test('stale script overwrite: unconditionally replaces stale helmx (including le
 // 4. shQuote pure helper: round-trips verbatim through sh
 // ---------------------------------------------------------------------------
 
-test('shQuote: round-trips verbatim through sh (spaces / single quotes / double quotes / backslashes / $ / symbols / newlines / %)', { timeout: 60_000, skip: posixSh === undefined ? 'no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one' : false }, async () => {
+test('shQuote: round-trips verbatim through sh (spaces / single quotes / double quotes / backslashes / $ / symbols / newlines / %)', async (t) => {
+  if (posixSh === undefined) t.skip('no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one')
   const sh = requirePosixSh()
   const samples = [
     'C:\\Program Files\\helmx\\node.exe',
@@ -343,7 +344,8 @@ function assertExecTarget(lines: string[], expected: string): void {
   assert.ok(lines.includes(`exec ${expected}`), `must exec the converter output verbatim (${expected}); record:\n${lines.join('\n')}`)
 }
 
-test('win32 helmx shim execution: executes wslpath result cleanly; node path and entry/user args pass through verbatim', { timeout: 60_000, skip: posixSh === undefined ? 'no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one' : false }, async () => {
+test('win32 helmx shim execution: executes wslpath result cleanly; node path and entry/user args pass through verbatim', async (t) => {
+  if (posixSh === undefined) t.skip('no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one')
   const execPath = 'C:\\Program Files\\helmx space\\node.exe'
   const { dir, helmx, plan } = await prepareWin32Shim(execPath)
   try {
@@ -371,7 +373,8 @@ test('win32 helmx shim execution: executes wslpath result cleanly; node path and
   }
 })
 
-test('win32 helmx shim execution: falls back to cygpath cleanly when wslpath is unavailable', { timeout: 60_000, skip: posixSh === undefined ? 'no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one' : false }, async () => {
+test('win32 helmx shim execution: falls back to cygpath cleanly when wslpath is unavailable', async (t) => {
+  if (posixSh === undefined) t.skip('no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one')
   const execPath = 'C:\\Program Files\\nodejs\\node.exe'
   const { dir, helmx } = await prepareWin32Shim(execPath)
   try {
@@ -402,7 +405,8 @@ async function runExpectingExit(script: string, args: readonly string[], env: Re
   return assert.fail('shim must exit non-zero instead of succeeding')
 }
 
-test('win32 helmx shim execution: exits 127 with readable diagnostics when both wslpath and cygpath are missing', { timeout: 60_000, skip: posixSh === undefined ? 'no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one' : false }, async () => {
+test('win32 helmx shim execution: exits 127 with readable diagnostics when both wslpath and cygpath are missing', async (t) => {
+  if (posixSh === undefined) t.skip('no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one')
   const execPath = 'C:\\Program Files\\nodejs\\node.exe'
   const { dir, helmx } = await prepareWin32Shim(execPath)
   try {
@@ -417,7 +421,8 @@ test('win32 helmx shim execution: exits 127 with readable diagnostics when both 
   }
 })
 
-test('win32 helmx shim execution: rejects untrusted converter outputs (empty stdout or non-executable file) with exit 127', { timeout: 60_000, skip: posixSh === undefined ? 'no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one' : false }, async () => {
+test('win32 helmx shim execution: rejects untrusted converter outputs (empty stdout or non-executable file) with exit 127', async (t) => {
+  if (posixSh === undefined) t.skip('no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one')
   const execPath = 'C:\\Program Files\\nodejs\\node.exe'
   // Case A: wslpath exits zero with empty stdout, cygpath missing.
   {
@@ -456,7 +461,7 @@ test('win32 helmx shim execution: rejects untrusted converter outputs (empty std
 // 6. Env injection (Electron host) and HELMX_CLI_ENTRY explicit entrypoint (packaged app layout)
 // ---------------------------------------------------------------------------
 
-test('env injection: all three wrappers inject ELECTRON_RUN_AS_NODE=1 via env/set while preserving legacy output when unset', { timeout: 60_000 }, () => {
+test('env injection: all three wrappers inject ELECTRON_RUN_AS_NODE=1 via env/set while preserving legacy output when unset', () => {
   const base: CliShimPlan = { execPath: '/opt/electron/helmx', entryArgs: ['/release/cli/dist/index.js'] }
   const withEnv: CliShimPlan = { ...base, env: { ELECTRON_RUN_AS_NODE: '1' } }
 
@@ -482,7 +487,8 @@ test('env injection: all three wrappers inject ELECTRON_RUN_AS_NODE=1 via env/se
   assert.ok(!buildWindowsPosixShim(base).includes('exec env '), 'must omit env prefix when no env is configured')
 })
 
-test('env injection live execution: POSIX shim takes effect via sh (child sees ELECTRON_RUN_AS_NODE=1)', { timeout: 60_000, skip: posixSh === undefined ? 'no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one' : false }, async () => {
+test('env injection live execution: POSIX shim takes effect via sh (child sees ELECTRON_RUN_AS_NODE=1)', async (t) => {
+  if (posixSh === undefined) t.skip('no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one')
   const dir = await mkdtemp(join(rootDir, 'env-real-'))
   try {
     // Use node binary itself as stand-in "Electron": shim runs env ELECTRON_RUN_AS_NODE=1 node -e 'print env'
@@ -502,7 +508,7 @@ test('env injection live execution: POSIX shim takes effect via sh (child sees E
   }
 })
 
-test('HELMX_CLI_ENTRY: generates shim directly from explicit entrypoint without probing repo tree; preserves default when unset', { timeout: 60_000 }, async () => {
+test('HELMX_CLI_ENTRY: generates shim directly from explicit entrypoint without probing repo tree; preserves default when unset', async () => {
   const dir = await mkdtemp(join(rootDir, 'explicit-entry-'))
   const entry = '/opt/helmx-release/cli/dist/index.js'
   const prev = process.env.HELMX_CLI_ENTRY
@@ -532,7 +538,7 @@ test('HELMX_CLI_ENTRY: generates shim directly from explicit entrypoint without 
 const cliBinPort: CliBinDirectoryPort = installCliBinDir
 assert.equal(typeof cliBinPort, 'function')
 
-test('write failure: reports exactly one warning with the OS diagnosis and resolves undefined (no throw, no fabricated dir)', { timeout: 60_000 }, async () => {
+test('write failure: reports exactly one warning with the OS diagnosis and resolves undefined (no throw, no fabricated dir)', async () => {
   const dir = await mkdtemp(join(rootDir, 'write-fail-'))
   try {
     // A regular file at the bin path makes mkdir fail (EEXIST); nothing below it can be written.
@@ -548,6 +554,6 @@ test('write failure: reports exactly one warning with the OS diagnosis and resol
   }
 })
 
-test('teardown: clean up temporary directory', { timeout: 60_000 }, () => {
+test('teardown: clean up temporary directory', () => {
   rmSync(rootDir, { recursive: true, force: true })
 })

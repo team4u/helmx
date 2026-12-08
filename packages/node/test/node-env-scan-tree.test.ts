@@ -7,11 +7,11 @@
 import assert from 'node:assert/strict'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { useTempDir } from '@helmx/test-kit/node'
 import { createNodeEnvRpcServer } from '../src/daemon/env-rpc-server.js'
 
-test('envScanTree RPC: scans nested tree in one call, respects filters/cap, skips symlinks, validates boundary', { timeout: 60_000 }, async (t) => {
+test('envScanTree RPC: scans nested tree in one call, respects filters/cap, skips symlinks, validates boundary', async (t) => {
   const root = useTempDir(t, 'helmx-node-scan-tree-')
   await mkdir(path.join(root, 'notes', 'daily'), { recursive: true })
   await mkdir(path.join(root, 'ignored-dir'), { recursive: true })
@@ -25,9 +25,9 @@ test('envScanTree RPC: scans nested tree in one call, respects filters/cap, skip
   await symlink(path.join(root, 'index.md'), path.join(root, 'sym.md'))
 
   const server = createNodeEnvRpcServer({ defaultCwd: root })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server.dispose()
-  }, { timeout: 60_000 })
+  })
 
   const res = await server.envScanTree!({
     path: root,

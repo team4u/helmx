@@ -3,7 +3,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, beforeEach, describe, test } from 'node:test'
+import { beforeAll, beforeEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
@@ -21,7 +21,6 @@ import {
   MODIFIED_OVERVIEW_MS,
   SAMPLE_INDEX,
   SAMPLE_NOTES,
-  TIMEOUT,
   buttonByText,
   createDeferred,
   createDomWysiwygLoader,
@@ -44,19 +43,19 @@ import {
 describe('notes-client-interactions', () => {
   let resetNotesCacheForTests: () => void = () => {}
 
-  before(async () => {
+  beforeAll(async () => {
     await loadNotesComponents()
     const cacheMod = await importBuiltinClientModule('builtin:notes', 'notes-cache.ts')
     resetNotesCacheForTests = cacheMod['resetNotesCacheForTests'] as () => void
-  }, { timeout: 60_000 })
+  })
 
   beforeEach(() => {
     window.localStorage.clear()
     window.sessionStorage.clear()
     resetNotesCacheForTests()
-  }, { timeout: 60_000 })
+  })
 
-  test('Unified stream: zero Emoji/native controls/nested buttons/ScreenToolbar/MasterDetail, on-demand TabStrip, compact dates, relative folder hide, and Tags Popover', TIMEOUT, async () => {
+  test('Unified stream: zero Emoji/native controls/nested buttons/ScreenToolbar/MasterDetail, on-demand TabStrip, compact dates, relative folder hide, and Tags Popover', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const harness = createHarness({
       locale: 'en',
@@ -192,7 +191,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Screen sidebar Portal takeover: collapsed-by-default tree, iconless file rows, data-sidebar-nav-close mobile gating, roving arrow nav, and split-pane Folders Popover fallback', TIMEOUT, async () => {
+  test('Screen sidebar Portal takeover: collapsed-by-default tree, iconless file rows, data-sidebar-nav-close mobile gating, roving arrow nav, and split-pane Folders Popover fallback', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const primaryHarness = createHarness({
       locale: 'zh-CN',
@@ -346,7 +345,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Multi-Note TabStrip + Activity keep-alive: on-demand TabStrip, preview vs pinned, switching preserves dirty draft & Undo/Redo, dirty close ConfirmDialog, localStorage primary-only & pruning', TIMEOUT, async () => {
+  test('Multi-Note TabStrip + Activity keep-alive: on-demand TabStrip, preview vs pinned, switching preserves dirty draft & Undo/Redo, dirty close ConfirmDialog, localStorage primary-only & pruning', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const editorCounters = { mounts: 0, destroys: 0 }
     let indexData = structuredClone(SAMPLE_INDEX)
@@ -582,7 +581,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Incremental rendering: renders 80 cards initially and loads remaining batch on Show more', TIMEOUT, async () => {
+  test('Incremental rendering: renders 80 cards initially and loads remaining batch on Show more', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const manyNotes = Array.from({ length: 95 }, (_, idx) => ({
       path: `inbox/2026-04/note-${String(idx + 1).padStart(3, '0')}.md`,
@@ -642,7 +641,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Reader & Editor: minimal paper header, duplicate H1 dedup, clickable reader tags, ... note menu (copy path/reload/delete), collapsible raw record, CAS save & 409 conflict', TIMEOUT, async () => {
+  test('Reader & Editor: minimal paper header, duplicate H1 dedup, clickable reader tags, ... note menu (copy path/reload/delete), collapsible raw record, CAS save & 409 conflict', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     let failConflictOnce = true
     const noteStore = structuredClone(SAMPLE_NOTES)
@@ -905,7 +904,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Client Attachments: reading resolveImage + strict assets/ boundary + non-.md download interception + Attachments strip + WYSIWYG toolbar/paste/drop upload + error handling + unmount revoke', TIMEOUT, async () => {
+  test('Client Attachments: reading resolveImage + strict assets/ boundary + non-.md download interception + Attachments strip + WYSIWYG toolbar/paste/drop upload + error handling + unmount revoke', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
 
     const createdUrls: string[] = []
@@ -1192,7 +1191,7 @@ describe('notes-client-interactions', () => {
     assert.ok(revokedUrls.includes('blob:notes-test-1'), 'unmounting NotesLibraryScreen must revoke cached blob URLs')
   })
 
-  test('Auto-search return & cross-folder search rescue', TIMEOUT, async () => {
+  test('Auto-search return & cross-folder search rescue', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const harness = createHarness({
       locale: 'zh-CN',
@@ -1253,7 +1252,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Live meta.rev auto-refresh & split CTA routing: refreshes clean kept-alive notes while preserving open editor & original sha256', TIMEOUT, async () => {
+  test('Live meta.rev auto-refresh & split CTA routing: refreshes clean kept-alive notes while preserving open editor & original sha256', async () => {
     const notesConv = makeNotesConv(7, 'notes')
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [notesConv] })
 
@@ -1355,7 +1354,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Open Notes Assistant CTA: ignores derived @notes subagent and helmx-owned sessions', TIMEOUT, async () => {
+  test('Open Notes Assistant CTA: ignores derived @notes subagent and helmx-owned sessions', async () => {
     const derivedSubagentConv: ConversationSummary = {
       ...makeNotesConv(11, 'notes'),
       parentConversationId: 1,
@@ -1387,7 +1386,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('NoteBodySurface collapses custom extraFields behind Properties toggle and expands KvGrid on click', TIMEOUT, async () => {
+  test('NoteBodySurface collapses custom extraFields behind Properties toggle and expands KvGrid on click', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: [] })
     const extraContent = '---\ntitle: Clipping With Source\nsource: https://example.com\n---\n\nBody text.'
     const extraNote = {
@@ -1455,7 +1454,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Card clicks & mobile sidebar taps open pinned tabs; standalone remount builds pure in-memory tabs from initialPath', TIMEOUT, async () => {
+  test('Card clicks & mobile sidebar taps open pinned tabs; standalone remount builds pure in-memory tabs from initialPath', async () => {
     setBuiltinClientStub({
       docs: {
         meta: { rev: 1 },
@@ -1643,7 +1642,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('SSR renderToString: renders safely without browser DOM globals', TIMEOUT, () => {
+  test('SSR renderToString: renders safely without browser DOM globals', () => {
     setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: [] })
     const harness = createHarness({
       locale: 'zh-CN',

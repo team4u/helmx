@@ -24,7 +24,7 @@ import './helpers/register-happy-dom.js'
 import { resetHappyDom } from './helpers/dom-harness.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import React from 'react'
 
 const { act } = await import('react')
@@ -55,7 +55,7 @@ async function mount(element: React.ReactElement): Promise<{ host: HTMLElement; 
   }
 }
 
-test('TimelineRow: display-only row is a labelled non-interactive group in four-zone order with no button', { timeout: 60_000 }, () => {
+test('TimelineRow: display-only row is a labelled non-interactive group in four-zone order with no button', () => {
   const html = renderToString(
     e(TimelineRow, {
       title: 'Done',
@@ -72,7 +72,7 @@ test('TimelineRow: display-only row is a labelled non-interactive group in four-
   assert.match(html, /helmx-timeline-row-title" id="[^"]*">Done<\/span>/, 'title text is complete and unwrapped')
 })
 
-test('TimelineRow: disclosure-only row toggles through one real button and flips chevron + aria-expanded', { timeout: 60_000 }, async () => {
+test('TimelineRow: disclosure-only row toggles through one real button and flips chevron + aria-expanded', async () => {
   let toggles = 0
   let open = false
   const ui = await mount(
@@ -117,7 +117,7 @@ test('TimelineRow: disclosure-only row toggles through one real button and flips
   }
 })
 
-test('TimelineRow: navigation-only row navigates without declaring disclosure semantics', { timeout: 60_000 }, async () => {
+test('TimelineRow: navigation-only row navigates without declaring disclosure semantics', async () => {
   let navigations = 0
   const ui = await mount(
     e(TimelineRow, {
@@ -150,7 +150,7 @@ test('TimelineRow: navigation-only row navigates without declaring disclosure se
   }
 })
 
-test('TimelineRow: disclosure + navigation renders two sibling buttons (never nested) with independent hit areas', { timeout: 60_000 }, async () => {
+test('TimelineRow: disclosure + navigation renders two sibling buttons (never nested) with independent hit areas', async () => {
   const log: string[] = []
   const ui = await mount(
     e(TimelineRow, {
@@ -225,7 +225,7 @@ test('TimelineRow: disclosure + navigation renders two sibling buttons (never ne
   }
 })
 
-test('TimelineRow: actions container wraps slot-injected IconButtons in the shared action language', { timeout: 60_000 }, async () => {
+test('TimelineRow: actions container wraps slot-injected IconButtons in the shared action language', async () => {
   const ui = await mount(
     e(TimelineRow, {
       title: 'Subagent report',
@@ -250,7 +250,7 @@ test('TimelineRow: actions container wraps slot-injected IconButtons in the shar
   }
 })
 
-test('TimelineRow: composed accessible name references real nodes (status light, badge, elapsed) and blank optionals leave no dangling ids', { timeout: 60_000 }, () => {
+test('TimelineRow: composed accessible name references real nodes (status light, badge, elapsed) and blank optionals leave no dangling ids', () => {
   const html = renderToString(
     e(TimelineRow, {
       title: 'Question',
@@ -346,7 +346,7 @@ function mountRowWithStyles(): { host: HTMLElement; style: HTMLStyleElement } {
   return { host, style }
 }
 
-test('TimelineRow CSS: single-line layout with leading-to-title gap, muted icon, non-shrinking title/elapsed and ellipsis summary', { timeout: 60_000 }, async () => {
+test('TimelineRow CSS: single-line layout with leading-to-title gap, muted icon, non-shrinking title/elapsed and ellipsis summary', async () => {
   const { host, style } = mountRowWithStyles()
   const root = createRoot(host)
   try {
@@ -413,7 +413,7 @@ test('TimelineRow CSS: single-line layout with leading-to-title gap, muted icon,
   }
 })
 
-test('TimelineRow CSS: actions container re-sizes every control to one tier (overrides .btn-sm), icon-only square', { timeout: 60_000 }, async () => {
+test('TimelineRow CSS: actions container re-sizes every control to one tier (overrides .btn-sm), icon-only square', async () => {
   const { host, style } = mountRowWithStyles()
   const root = createRoot(host)
   try {
@@ -467,7 +467,7 @@ test('TimelineRow CSS: actions container re-sizes every control to one tier (ove
   }
 })
 
-test('TimelineRow CSS: an empty slot leaves no phantom action wrapper, gap or margin', { timeout: 60_000 }, async () => {
+test('TimelineRow CSS: an empty slot leaves no phantom action wrapper, gap or margin', async () => {
   const { host, style } = mountRowWithStyles()
   const root = createRoot(host)
   try {
@@ -523,7 +523,7 @@ test('TimelineRow CSS: an empty slot leaves no phantom action wrapper, gap or ma
   }
 })
 
-test('TimelineRow CSS: row badges stay compact 18px single-line and stylesheet uses only helmx-* classes', { timeout: 60_000 }, async () => {
+test('TimelineRow CSS: row badges stay compact 18px single-line and stylesheet uses only helmx-* classes', async () => {
   const { host, style } = mountRowWithStyles()
   const root = createRoot(host)
   try {
@@ -557,7 +557,7 @@ test('TimelineRow CSS: row badges stay compact 18px single-line and stylesheet u
   }
 })
 
-test('TimelineRow CSS: narrow container stays single-line for default rows, hides secondary, preserves elapsed/status and hover/touch contracts', { timeout: 60_000 }, () => {
+test('TimelineRow CSS: narrow container stays single-line for default rows, hides secondary, preserves elapsed/status and hover/touch contracts', () => {
   const css = rowCss()
   const narrowPanes = narrowPaneBlocks(css)
   assert.equal(narrowPanes.length, 2, 'exactly two narrow-pane container blocks: the default single-line block and the opt-in stacked block')
@@ -589,7 +589,7 @@ test('TimelineRow CSS: narrow container stays single-line for default rows, hide
   assert.match(touch, /\.helmx-timeline-row:not\(\[data-error\]\) \.helmx-timeline-row-icon \{ opacity: 0\.9; \}/, 'touch lifts the muted business icon but never overrides the error state')
 })
 
-test('TimelineRow CSS: right rhythm — light → ↗ → action icons edge-to-edge, ↗ shares the ghost icon color, expanded chevron stays gray', { timeout: 60_000 }, () => {
+test('TimelineRow CSS: right rhythm — light → ↗ → action icons edge-to-edge, ↗ shares the ghost icon color, expanded chevron stays gray', () => {
   const css = rowCss()
   const blocks = cssBlocks(css)
   const root = blocks.find((b) => b.selector === '.helmx-timeline-row')!
@@ -624,7 +624,7 @@ test('TimelineRow CSS: right rhythm — light → ↗ → action icons edge-to-e
   assert.doesNotMatch(css, /::(?:before|after)/, 'no pseudo-element hit areas in the row stylesheet')
 })
 
-test('TimelineRow CSS: narrow container stacks only opt-in `stacked` rows — title line, then secondary line, then summary line', { timeout: 60_000 }, () => {
+test('TimelineRow CSS: narrow container stacks only opt-in `stacked` rows — title line, then secondary line, then summary line', () => {
   const css = rowCss()
   const stackedRaw = narrowPaneBlocks(css)[1]
   assert.ok(stackedRaw !== undefined, 'the stacked narrow-pane container block follows the default single-line block')
@@ -687,7 +687,7 @@ test('TimelineRow CSS: narrow container stacks only opt-in `stacked` rows — ti
   assert.deepEqual(ellipsisOwners(css), ['.helmx-timeline-row-summary'], 'exactly one selector owns text-overflow: ellipsis — the summary')
 })
 
-test('TimelineRow: `stacked` is an explicit opt-in attribute on the row root and leaves the other row attributes untouched', { timeout: 60_000 }, async () => {
+test('TimelineRow: `stacked` is an explicit opt-in attribute on the row root and leaves the other row attributes untouched', async () => {
   const ui = await mount(
     e(TimelineRow, {
       title: 'Subagent',
@@ -716,7 +716,7 @@ test('TimelineRow: `stacked` is an explicit opt-in attribute on the row root and
   assert.doesNotMatch(unset, /data-stacked/, 'default rows carry no data-stacked attribute')
 })
 
-test('TimelineRow CSS: status zone is a flex group so a badge and a status light never touch', { timeout: 60_000 }, async () => {
+test('TimelineRow CSS: status zone is a flex group so a badge and a status light never touch', async () => {
   const { host, style } = mountRowWithStyles()
   const root = createRoot(host)
   try {

@@ -6,7 +6,7 @@
  * Real pipeline: fabric.openTunnel -> registry.openTunnel -> daemon
  * nodeTunnelOpen(host) -> TCP -> /ws/node-tunnel binary byte stream.
  */
-import { test, before, after } from 'node:test'
+import { test, beforeAll, afterAll } from 'vitest'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import net from 'node:net'
@@ -24,13 +24,13 @@ import { testRegistryOf } from '../src/testing.js'
 
 let rootDir: string
 
-before(async () => {
+beforeAll(async () => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-tunnel-bin-'))
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   rmSync(rootDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 /** Minimal EnvFabric Hub (HTTP server + both gateways + real daemon). */
 async function startHub(
@@ -86,7 +86,7 @@ async function startBinaryEchoServer(): Promise<{ port: number; close(): Promise
   return { port, close: () => new Promise<void>((resolve) => server.close(() => resolve())) }
 }
 
-test('arbitrary TCP: host pass-through + large binary payload round-trips byte-for-byte', { timeout: 60_000 }, async () => {
+test('arbitrary TCP: host pass-through + large binary payload round-trips byte-for-byte', async () => {
   const echo = await startBinaryEchoServer()
   const hub = await startHub((id, token) => id === 'bin-node' && token === 'bin-node:secret', 'bin-node')
   try {
@@ -120,7 +120,7 @@ test('arbitrary TCP: host pass-through + large binary payload round-trips byte-f
   }
 })
 
-test('arbitrary TCP: request-response-shutdown flushes completely without truncating trailing data', { timeout: 60_000 }, async () => {
+test('arbitrary TCP: request-response-shutdown flushes completely without truncating trailing data', async () => {
   // Server waits for 'req', writes a large response, then closes. Hub keeps the write side open and
   // closes only after reading the full response -- verifying shutdown flushes completely without tail loss.
   // (Note: WS tunnels lack TCP half-close -- duplex.end closes the whole stream, so FIN half-close is not
@@ -157,7 +157,7 @@ test('arbitrary TCP: request-response-shutdown flushes completely without trunca
   }
 })
 
-test('arbitrary TCP: abort during connection setup fails explicitly and cleans up', { timeout: 60_000 }, async () => {
+test('arbitrary TCP: abort during connection setup fails explicitly and cleans up', async () => {
   const echo = await startBinaryEchoServer()
   const hub = await startHub((id, token) => id === 'abort-node' && token === 'abort-node:secret', 'abort-node')
   try {
@@ -185,7 +185,7 @@ test('arbitrary TCP: abort during connection setup fails explicitly and cleans u
   }
 })
 
-test('arbitrary TCP: duplex destroys when daemon disconnects so consumers observe teardown', { timeout: 60_000 }, async () => {
+test('arbitrary TCP: duplex destroys when daemon disconnects so consumers observe teardown', async () => {
   const echo = await startBinaryEchoServer()
   const hub = await startHub((id, token) => id === 'disc-node' && token === 'disc-node:secret', 'disc-node')
   try {

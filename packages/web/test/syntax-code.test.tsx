@@ -8,7 +8,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -67,7 +67,7 @@ function codeEl(host: HTMLElement): HTMLElement {
 const TS_HEAD = 'const answer: number = 42\n'
 const TS_APPENDED = TS_HEAD + 'export { answer }\n'
 
-test('流式增量帧与高亮同帧提交，不退回纯文本', { timeout: 60_000 }, async () => {
+test('流式增量帧与高亮同帧提交，不退回纯文本', async () => {
   const m = createMount()
   try {
     m.render(e(SyntaxCode, { code: TS_HEAD, language: 'typescript' }))
@@ -84,7 +84,7 @@ test('流式增量帧与高亮同帧提交，不退回纯文本', { timeout: 60_
   }
 })
 
-test('模块缓存就绪后新挂载代码块首帧即高亮', { timeout: 60_000 }, async () => {
+test('模块缓存就绪后新挂载代码块首帧即高亮', async () => {
   // 预热：确保同进程模块级缓存就绪
   const warm = createMount()
   warm.render(e(SyntaxCode, { code: 'let x = 1\n', language: 'typescript' }))
@@ -107,7 +107,7 @@ test('模块缓存就绪后新挂载代码块首帧即高亮', { timeout: 60_000
   }
 })
 
-test('扩展语言（dockerfile/protobuf/nginx/powershell）与别名（docker/proto/vue）同步高亮且文件名推导对齐', { timeout: 60_000 }, async () => {
+test('扩展语言（dockerfile/protobuf/nginx/powershell）与别名（docker/proto/vue）同步高亮且文件名推导对齐', async () => {
   assert.equal(resolveHighlightLanguage('docker'), 'dockerfile')
   assert.equal(resolveHighlightLanguage('proto'), 'protobuf')
   assert.equal(resolveHighlightLanguage('vue'), 'xml')
@@ -132,7 +132,7 @@ test('扩展语言（dockerfile/protobuf/nginx/powershell）与别名（docker/p
   }
 })
 
-test('diff / patch 代码块按行施加语义底色且保留 +++ / --- 文件头中性样式', { timeout: 60_000 }, async () => {
+test('diff / patch 代码块按行施加语义底色且保留 +++ / --- 文件头中性样式', async () => {
   assert.equal(classifyDiffLine('@@ -1,2 +1,2 @@'), 'meta')
   assert.equal(classifyDiffLine('+added'), 'add')
   assert.equal(classifyDiffLine('-removed'), 'del')

@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -36,7 +36,6 @@ let root: Root | undefined
 let host: HTMLElement | undefined
 describe("conversation-outline", () => {
 
-
   afterEach(() => {
     if (root !== undefined) act(() => root?.unmount())
     root = undefined
@@ -50,7 +49,7 @@ describe("conversation-outline", () => {
   // 1. outline-model 纯函数测试
   // ---------------------------------------------------------------------------
 
-  test('stripInlineMarkdown 与 summarizeOutlineText：清理行内格式、取首个非空行并回退附件计数', { timeout: 60_000 }, () => {
+  test('stripInlineMarkdown 与 summarizeOutlineText：清理行内格式、取首个非空行并回退附件计数', () => {
     assert.equal(stripInlineMarkdown('**加粗** 与 `code` 及 [链接](https://example.com)'), '加粗 与 code 及 链接')
     assert.equal(summarizeOutlineText('\n\n# 第一行标题\n第二行正文', 0, enT), '第一行标题')
     assert.equal(summarizeOutlineText('- 列表首项\n第二行', 0, enT), '列表首项')
@@ -58,7 +57,7 @@ describe("conversation-outline", () => {
     assert.equal(summarizeOutlineText('', 0, enT), '(empty message)')
   })
 
-  test('buildMarkdownOutline：为 Markdown H1~H3 生成稳定定位节点', { timeout: 60_000 }, () => {
+  test('buildMarkdownOutline：为 Markdown H1~H3 生成稳定定位节点', () => {
     assert.deepEqual(buildMarkdownOutline('# 总览\n\n## 安装\n\n### 验证\n#### 细节'), [
       { kind: 'heading', key: 'outline:markdown:0', entryId: 'markdown-preview', headingIndex: 0, level: 1, text: '总览' },
       { kind: 'heading', key: 'outline:markdown:1', entryId: 'markdown-preview', headingIndex: 1, level: 2, text: '安装' },
@@ -66,7 +65,7 @@ describe("conversation-outline", () => {
     ])
   })
 
-  test('extractMarkdownHeadings：提取 H1~H3 并严格跳过代码块围栏内的 # 注释', { timeout: 60_000 }, () => {
+  test('extractMarkdownHeadings：提取 H1~H3 并严格跳过代码块围栏内的 # 注释', () => {
     const md = [
       '# 架构总览',
       '一些介绍文字',
@@ -94,7 +93,7 @@ describe("conversation-outline", () => {
     assert.deepEqual(extractMarkdownHeadingLines(''), [])
   })
 
-  test('extractMarkdownHeadings 与 AST 同源：支持 Setext 标题、4 反引号嵌套围栏与缩进代码块过滤', { timeout: 60_000 }, () => {
+  test('extractMarkdownHeadings 与 AST 同源：支持 Setext 标题、4 反引号嵌套围栏与缩进代码块过滤', () => {
     const md = [
       'Setext 一级标题',
       '===',
@@ -129,7 +128,7 @@ describe("conversation-outline", () => {
     )
   })
 
-  test('buildConversationOutline 与 filterOutlineNodes：构建完整树、支持关键词过滤与父提问保留', { timeout: 60_000 }, () => {
+  test('buildConversationOutline 与 filterOutlineNodes：构建完整树、支持关键词过滤与父提问保留', () => {
     const entries: ConversationEntry[] = [
       { id: '1', kind: 'helmx.input', data: { id: 'in-1', text: '帮我分析数据库慢查询\n附上日志', origin: 'human' }, createdAt: 1000 },
       {
@@ -205,7 +204,7 @@ describe("conversation-outline", () => {
     assert.equal(byTurnTag[0]?.entryId, '4')
   })
 
-  test('buildConversationOutline：pending=true 的精简分割线标注为「正在精简上下文…」，已落库精简仍为「上下文已精简」', { timeout: 60_000 }, () => {
+  test('buildConversationOutline：pending=true 的精简分割线标注为「正在精简上下文…」，已落库精简仍为「上下文已精简」', () => {
     const entries: ConversationEntry[] = [
       { id: '1', kind: 'helmx.input', data: { id: 'in-1', text: '旧问题', origin: 'human' }, createdAt: 1000 },
       { id: '2', kind: 'pi.compaction', model: [{ role: 'user', content: '摘要' }] },
@@ -219,7 +218,7 @@ describe("conversation-outline", () => {
     assert.equal(dividers[1]!.entryId, 'compacting:live')
   })
 
-  test('resolveActiveOutlineEntryId：按滚动基准线推导当前激活条目', { timeout: 60_000 }, () => {
+  test('resolveActiveOutlineEntryId：按滚动基准线推导当前激活条目', () => {
     assert.equal(resolveActiveOutlineEntryId([]), undefined)
     // 全部在基准线下方（刚在顶部）时取首项
     assert.equal(
@@ -265,7 +264,7 @@ describe("conversation-outline", () => {
     }
   }
 
-  test('ConversationPane 顶栏渲染大纲按钮，打开浮层后支持搜索过滤与点击滚动定位目标消息/章节', { timeout: 60_000 }, async () => {
+  test('ConversationPane 顶栏渲染大纲按钮，打开浮层后支持搜索过滤与点击滚动定位目标消息/章节', async () => {
     const conv = makeConv(10)
     const entries: ConversationEntry[] = [
       { id: '101', kind: 'helmx.input', data: { id: 'q1', text: '第一个问题：如何配置节点隧道？', origin: 'human' }, createdAt: 1000 },
@@ -349,7 +348,7 @@ describe("conversation-outline", () => {
     }
   })
 
-  test('ConversationPane 大纲业务卡节点：tool.view 卡经 cardId 二级锚精确定位卡片 DOM，plugin-card 按 entryId 定位', { timeout: 60_000 }, async () => {
+  test('ConversationPane 大纲业务卡节点：tool.view 卡经 cardId 二级锚精确定位卡片 DOM，plugin-card 按 entryId 定位', async () => {
     // 机制信号替身：宿主注册表命中 subagent 工具与背景汇报 renderer（零插件特判）；
     // 预置插件 client 模块缓存并以同 hash fetch 探测命中缓存（不落网络）。
     seedPluginClientModule('builtin:workflow', 'index.tsx', {
@@ -479,7 +478,7 @@ describe("conversation-outline", () => {
     }
   })
 
-  test('ConversationOutlinePopover 三态切换：默认「对话」过滤非人工/卡片，切「仅提问」与「全部」精准生效；showModeToggle=false 保持全量展示', { timeout: 60_000 }, async () => {
+  test('ConversationOutlinePopover 三态切换：默认「对话」过滤非人工/卡片，切「仅提问」与「全部」精准生效；showModeToggle=false 保持全量展示', async () => {
     const items = buildTimelineItems(
       [
         { id: '1', kind: 'helmx.input', data: { id: 'q1', text: '人类第一问', origin: 'human' }, createdAt: 1000 },
@@ -585,7 +584,7 @@ describe("conversation-outline", () => {
     assert.equal(labels().length, 5)
   })
 
-  test('ConversationPane 大纲当前项粒度：同一回合多个标题仅「当前读到的标题节」一个 is-current，滚动推进时随之移动且父提问不铺底色', { timeout: 60_000 }, async () => {
+  test('ConversationPane 大纲当前项粒度：同一回合多个标题仅「当前读到的标题节」一个 is-current，滚动推进时随之移动且父提问不铺底色', async () => {
     // 机制替身：IO 交出「越过基线区」的包装行；滚动几何与标题位置随 scrollTop 联动（远离底部 → 固定 96px 基线）
     class FakeIO {
       static instances: FakeIO[] = []
@@ -704,7 +703,7 @@ describe("conversation-outline", () => {
     }
   })
 
-  test('ConversationPane 顶栏浮层展示创建时间/累计运行/已结算轮次/实时计时，大纲顶栏与助手行展示单轮与累计耗时', { timeout: 60_000 }, async () => {
+  test('ConversationPane 顶栏浮层展示创建时间/累计运行/已结算轮次/实时计时，大纲顶栏与助手行展示单轮与累计耗时', async () => {
     resetServerClock()
     const createdAt = new Date(2026, 10, 10, 14, 0, 0).getTime()
     const now = Date.now()
@@ -794,7 +793,7 @@ describe("conversation-outline", () => {
     assert.equal(assistantDuration.textContent, '4.2s')
   })
 
-  test('ConversationPane 大纲仅索引 .msg-ai-block 直接子代 .msg-ai-body 标题，忽略嵌套卡片内的标题', { timeout: 60_000 }, async () => {
+  test('ConversationPane 大纲仅索引 .msg-ai-block 直接子代 .msg-ai-body 标题，忽略嵌套卡片内的标题', async () => {
     seedPluginClientModule('builtin:workflow', 'index.tsx', {
       SubagentToolView: () =>
         e(
@@ -876,7 +875,7 @@ describe("conversation-outline", () => {
     }
   })
 
-  test('粗指针触控环境打开大纲浮层时聚焦浮层容器而非搜索框，避免弹出软键盘', { timeout: 60_000 }, async () => {
+  test('粗指针触控环境打开大纲浮层时聚焦浮层容器而非搜索框，避免弹出软键盘', async () => {
     const originalMatchMedia = window.matchMedia
     const origFetch = globalThis.fetch
     window.matchMedia = ((query: string) => ({

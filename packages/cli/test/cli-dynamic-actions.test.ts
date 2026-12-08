@@ -13,7 +13,7 @@
  *   line under --json) and never blocks the other dynamic commands; invoking it re-raises its own error,
  *   while command path conflicts still abort the whole dynamic load.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -64,7 +64,7 @@ function action(cli: unknown, properties: Record<string, unknown> = {}, required
   }
 }
 
-test('manifest validation: positional field must exist in inputSchema.properties', { timeout: 60_000 }, async (t) => {
+test('manifest validation: positional field must exist in inputSchema.properties', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-')
   const hub = await startActionsHub([action({ command: ['gadget', 'deploy'], positional: [{ field: 'ghost' }] })], {}, t)
   const r = await runCliCaptured(['gadget', 'deploy', 'x', '--json'], makeCliEnv(hub.url, dir))
@@ -74,7 +74,7 @@ test('manifest validation: positional field must exist in inputSchema.properties
   assert.match(err.message, /ghost/)
 })
 
-test('manifest validation: readFileInto target must exist and be type: string; duplicate fields/targets rejected', { timeout: 60_000 }, async (t) => {
+test('manifest validation: readFileInto target must exist and be type: string; duplicate fields/targets rejected', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-')
   const cases: Array<{ cli: unknown; properties: Record<string, unknown>; match: RegExp }> = [
     {
@@ -128,7 +128,7 @@ test('manifest validation: readFileInto target must exist and be type: string; d
   }
 })
 
-test('manifest validation: required positional cannot follow an optional positional; timeoutMs validation', { timeout: 60_000 }, async (t) => {
+test('manifest validation: required positional cannot follow an optional positional; timeoutMs validation', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-')
   const cases: Array<{ cli: unknown; match: RegExp }> = [
     {
@@ -164,7 +164,7 @@ test('manifest validation: required positional cannot follow an optional positio
   }
 })
 
-test('manifest validation: positional field colliding with reserved flag name (input/current) is rejected', { timeout: 60_000 }, async (t) => {
+test('manifest validation: positional field colliding with reserved flag name (input/current) is rejected', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-')
   const hub = await startActionsHub(
     [action({ command: ['gadget', 'deploy'], positional: [{ field: 'current' }] }, { current: { type: 'string' } })],
@@ -178,7 +178,7 @@ test('manifest validation: positional field colliding with reserved flag name (i
   assert.match(err.message, /collides with a reserved flag name/)
 })
 
-test('manifest validation: rejects unknown keys and prototype-polluting names; checks Object.hasOwn instead of prototype chain', { timeout: 60_000 }, async (t) => {
+test('manifest validation: rejects unknown keys and prototype-polluting names; checks Object.hasOwn instead of prototype chain', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-')
   // Field name `toString`: `in` checks pass via prototype chain, whereas Object.hasOwn rejects
   const hubToString = await startActionsHub(
@@ -233,7 +233,7 @@ test('manifest validation: rejects unknown keys and prototype-polluting names; c
   assert.match(errUnknown.message, /unknown key .?dest/)
 })
 
-test('positional type coercion: strict true/false booleans, JSON parsing by schema type, raw strings', { timeout: 60_000 }, async (t) => {
+test('positional type coercion: strict true/false booleans, JSON parsing by schema type, raw strings', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-')
   const manifest = {
     pluginId: 'builtin:gadget',
@@ -316,7 +316,7 @@ const READ_FILE_MANIFEST = {
   },
 }
 
-test('readFileInto: reads files into target field; coerces plain values per schema type', { timeout: 60_000 }, async (t) => {
+test('readFileInto: reads files into target field; coerces plain values per schema type', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-')
   const hub = await startActionsHub([READ_FILE_MANIFEST], {}, t)
   const env = makeCliEnv(hub.url, dir)
@@ -379,7 +379,7 @@ test('readFileInto: reads files into target field; coerces plain values per sche
   assert.equal(parseCliError(badNum).code, 'invalid_flag_value')
 })
 
-test('numeric positional coercion follows the strict numeric --flag rule: empty, hex and exponent forms never become numbers', { timeout: 60_000 }, async (t) => {
+test('numeric positional coercion follows the strict numeric --flag rule: empty, hex and exponent forms never become numbers', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-num-')
   const hub = await startActionsHub([READ_FILE_MANIFEST], {}, t)
   const env = makeCliEnv(hub.url, dir)
@@ -414,7 +414,7 @@ test('numeric positional coercion follows the strict numeric --flag rule: empty,
   assert.ok(newHits.every((hit) => hit.method === 'GET' && hit.path === '/api/actions'), JSON.stringify(newHits.map((h) => `${h.method} ${h.path}`)))
 })
 
-test('readFileInto: rejects directories as non-regular files and surfaces permission errors explicitly', { timeout: 60_000 }, async (t) => {
+test('readFileInto: rejects directories as non-regular files and surfaces permission errors explicitly', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-')
   const hub = await startActionsHub([READ_FILE_MANIFEST], {}, t)
   const env = makeCliEnv(hub.url, dir)
@@ -468,7 +468,7 @@ test('readFileInto: rejects directories as non-regular files and surfaces permis
 // Positional vs flag conflicts / --input mutual exclusion semantics
 // ---------------------------------------------------------------------------
 
-test('positional conflicts with matching flag explicitly (no silent override); --input stays raw', { timeout: 60_000 }, async (t) => {
+test('positional conflicts with matching flag explicitly (no silent override); --input stays raw', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-')
   const hub = await startActionsHub([READ_FILE_MANIFEST], {}, t)
   const env = makeCliEnv(hub.url, dir)
@@ -501,7 +501,7 @@ test('positional conflicts with matching flag explicitly (no silent override); -
 // Generic virtual plugin reuse: positional + readFileInto + timeoutMs combined (non-workflow domain)
 // ---------------------------------------------------------------------------
 
-test('generic virtual plugin dynamic command: end-to-end positional + file + timeoutMs (--current injects context only)', { timeout: 60_000 }, async (t) => {
+test('generic virtual plugin dynamic command: end-to-end positional + file + timeoutMs (--current injects context only)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-')
   // Unrelated to workflows (report table export): verifies generic extension points without hardcoding
   const manifest = {
@@ -571,7 +571,7 @@ test('generic virtual plugin dynamic command: end-to-end positional + file + tim
 // --wait semantics core check (timeoutMs=0 passthrough; terminal failures propagate server error envelope)
 // ---------------------------------------------------------------------------
 
-test('--wait terminal failure: propagates server workflow_failed envelope with non-zero exit; --json preserves details', { timeout: 60_000 }, async (t) => {
+test('--wait terminal failure: propagates server workflow_failed envelope with non-zero exit; --json preserves details', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-')
   // Reuses read-file manifest while having server return a failure envelope: verifies CLI does not turn HTTP errors into success
   const hub = await startActionsHub(
@@ -595,7 +595,7 @@ test('--wait terminal failure: propagates server workflow_failed envelope with n
 // cli.timeoutMs passthrough: small timeout overrides default; 0 disables timeout
 // ---------------------------------------------------------------------------
 
-test('cli.timeoutMs override takes effect: 300ms slow response times out with actual ms in message', { timeout: 60_000 }, async (t) => {
+test('cli.timeoutMs override takes effect: 300ms slow response times out with actual ms in message', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-')
   const manifest = {
     pluginId: 'builtin:gadget',
@@ -631,7 +631,7 @@ test('cli.timeoutMs override takes effect: 300ms slow response times out with ac
   assert.match(err.message, /300ms/, 'error message must state the configured ms override rather than hardcoded 30000ms')
 })
 
-test('cli.timeoutMs=0: does not apply request timeout to slow responses (supports long --wait)', { timeout: 60_000 }, async (t) => {
+test('cli.timeoutMs=0: does not apply request timeout to slow responses (supports long --wait)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-')
   const manifest = {
     pluginId: 'builtin:gadget',
@@ -662,7 +662,7 @@ test('cli.timeoutMs=0: does not apply request timeout to slow responses (support
 // output only; --json keeps the raw contract shape (never parsed maps)
 // ---------------------------------------------------------------------------
 
-test('action output: human rendering resolves nested LocalizedText display copy; --json keeps raw shape', { timeout: 60_000 }, async (t) => {
+test('action output: human rendering resolves nested LocalizedText display copy; --json keeps raw shape', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-')
   // apps-list-shaped payload: display metadata nested three levels deep
   const payload = {
@@ -709,7 +709,7 @@ test('action output: human rendering resolves nested LocalizedText display copy;
   assert.ok(!rh.out.includes('"zh-CN"'), `raw localized map must not leak into human output:\n${rh.out}`)
 })
 
-test('action visibility: ui and internal actions are hidden from dynamic CLI commands; invalid visibility fails explicitly', { timeout: 60_000 }, async (t) => {
+test('action visibility: ui and internal actions are hidden from dynamic CLI commands; invalid visibility fails explicitly', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-vis-')
   const hub = await startActionsHub(
     [
@@ -774,7 +774,7 @@ test('action visibility: ui and internal actions are hidden from dynamic CLI com
   assert.equal(parseCliError(badRes).code, 'invalid_manifest')
 })
 
-test('enum and const schemas preserve real number/boolean/string/json types for flags and positionals', { timeout: 60_000 }, async (t) => {
+test('enum and const schemas preserve real number/boolean/string/json types for flags and positionals', async (t) => {
   const schema = {
     type: 'object',
     properties: {
@@ -855,7 +855,7 @@ test('enum and const schemas preserve real number/boolean/string/json types for 
   assert.equal(parseCliError(badBoolPos).code, 'invalid_flag_value')
 })
 
-test('core:* actions are never dynamically mounted by CLI, never conflict with static core commands, and show truthful CLI in actions list', { timeout: 60_000 }, async (t) => {
+test('core:* actions are never dynamically mounted by CLI, never conflict with static core commands, and show truthful CLI in actions list', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-core-actions-')
   const coreSearch = {
     pluginId: 'core:conversations',
@@ -926,7 +926,7 @@ test('core:* actions are never dynamically mounted by CLI, never conflict with s
   assert.ok(!listed.out.includes('(hidden)'))
 })
 
-test('resolveReadFilePositional resolves relative file arguments against ctx.cwd (not process.cwd())', { timeout: 60_000 }, async (t) => {
+test('resolveReadFilePositional resolves relative file arguments against ctx.cwd (not process.cwd())', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-action-cwd-')
   const workDir = useTempDir(t, 'helmx-cli-action-workdir-')
   await fsp.mkdir(path.join(workDir, 'scripts'), { recursive: true })
@@ -971,7 +971,7 @@ function brokenPositional(pluginId: string, id: string, command: string[]): unkn
   }
 }
 
-test('fault isolation: a bad manifest is reported as a warning and never blocks the other dynamic commands; invoking it re-raises its own error', { timeout: 60_000 }, async (t) => {
+test('fault isolation: a bad manifest is reported as a warning and never blocks the other dynamic commands; invoking it re-raises its own error', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-isolation-')
   const hub = await startActionsHub(
     [
@@ -1028,7 +1028,7 @@ test('fault isolation: a bad manifest is reported as a warning and never blocks 
   assert.match(help.err, /helmx: plugin action malformed manifest entry /)
 })
 
-test('fault isolation limits: a same-path valid action still runs with a warning, while command path conflicts remain global failures', { timeout: 60_000 }, async (t) => {
+test('fault isolation limits: a same-path valid action still runs with a warning, while command path conflicts remain global failures', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-isolation-')
   // A skipped manifest sharing the path of a valid one does not unregister the valid command
   const dupHub = await startActionsHub(

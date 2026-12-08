@@ -3,7 +3,7 @@
  * and `builtin:changes` client `diff-model.ts` helpers (`computeWordDiffSegments`, target builders).
  */
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
 import {
   mergeDiffFileEntries,
@@ -22,10 +22,8 @@ import {
   formatInspectGitCommand,
 } from '../src/changes/client/diff-model.js'
 
-describe('git-diff validators and -z parsers', { timeout: 60_000 }, () => {
-  it('validateRelativeGitPath accepts clean POSIX repo paths and rejects traversal/absolute/backslash/control chars', {
-    timeout: 60_000,
-  }, () => {
+describe('git-diff validators and -z parsers', () => {
+  it('validateRelativeGitPath accepts clean POSIX repo paths and rejects traversal/absolute/backslash/control chars', () => {
     assert.equal(validateRelativeGitPath('src/index.ts'), 'src/index.ts')
     assert.equal(validateRelativeGitPath('a/.hidden/file.txt'), 'a/.hidden/file.txt')
 
@@ -38,7 +36,7 @@ describe('git-diff validators and -z parsers', { timeout: 60_000 }, () => {
     }
   })
 
-  it('validateGitCommitSha accepts 7..64 hex SHAs and rejects flag/ref injection', { timeout: 60_000 }, () => {
+  it('validateGitCommitSha accepts 7..64 hex SHAs and rejects flag/ref injection', () => {
     assert.equal(validateGitCommitSha(' 1a2b3c4 '), '1a2b3c4')
     assert.equal(validateGitCommitSha('a'.repeat(40)), 'a'.repeat(40))
     for (const bad of ['', '123456', '--exec=rm', 'HEAD~1', 'main', `${'a'.repeat(65)}`]) {
@@ -50,9 +48,7 @@ describe('git-diff validators and -z parsers', { timeout: 60_000 }, () => {
     }
   })
 
-  it('parsePorcelainV2Z skips rename second NUL token without inflating dirtyFileCount and parses branch/ab headers', {
-    timeout: 60_000,
-  }, () => {
+  it('parsePorcelainV2Z skips rename second NUL token without inflating dirtyFileCount and parses branch/ab headers', () => {
     const tokens = [
       '# branch.oid 1234567890abcdef1234567890abcdef12345678',
       '# branch.head feat/demo',
@@ -75,9 +71,7 @@ describe('git-diff validators and -z parsers', { timeout: 60_000 }, () => {
     assert.deepEqual(parsed.untrackedPaths, ['src/untracked.ts'])
   })
 
-  it('parseNumstatZ / parseNameStatusZ / mergeDiffFileEntries handle binaries, renames, T/U normalization, and 500-file cap', {
-    timeout: 60_000,
-  }, () => {
+  it('parseNumstatZ / parseNameStatusZ / mergeDiffFileEntries handle binaries, renames, T/U normalization, and 500-file cap', () => {
     const numstat = [
       '10\t2\tsrc/app.ts',
       '-\t-\tassets/logo.png',
@@ -118,7 +112,7 @@ describe('git-diff validators and -z parsers', { timeout: 60_000 }, () => {
     assert.equal(merged.summary.dirtyFileCount, 12)
   })
 
-  it('parseGitLogZ marks unpushed commits and detects maxCommits truncation', { timeout: 60_000 }, () => {
+  it('parseGitLogZ marks unpushed commits and detects maxCommits truncation', () => {
     const raw = [
       ['aaa'.repeat(13) + 'a', 'aaaaaaa', 'feat: third', 'Alice', '1700000300'].join('\x1f'),
       ['bbb'.repeat(13) + 'b', 'bbbbbbb', 'fix: second', 'Bob', '1700000200'].join('\x1f'),
@@ -134,9 +128,7 @@ describe('git-diff validators and -z parsers', { timeout: 60_000 }, () => {
     assert.equal(parsed.commits[1]!.unpushed, undefined)
   })
 
-  it('parseUnifiedDiffHunks parses add/remove/context line numbers accurately and skips no-newline markers', {
-    timeout: 60_000,
-  }, () => {
+  it('parseUnifiedDiffHunks parses add/remove/context line numbers accurately and skips no-newline markers', () => {
     const patch = [
       'diff --git a/foo.ts b/foo.ts',
       'index 111..222 100644',
@@ -161,9 +153,7 @@ describe('git-diff validators and -z parsers', { timeout: 60_000 }, () => {
     assert.deepEqual(hunks[0]!.rows[4], { kind: 'context', oldLine: 12, newLine: 13, text: 'return keep' })
   })
 
-  it('computeWordDiffSegments reconstructs lines verbatim and returns undefined above char budget', {
-    timeout: 60_000,
-  }, () => {
+  it('computeWordDiffSegments reconstructs lines verbatim and returns undefined above char budget', () => {
     const oldText = 'const answer = oldValue + 1'
     const newText = 'const answer = newValue + 2'
     const res = computeWordDiffSegments(oldText, newText)
@@ -192,7 +182,7 @@ describe('git-diff validators and -z parsers', { timeout: 60_000 }, () => {
     assert.equal(computeWordDiffSegments('a'.repeat(3000), 'b'.repeat(3000)), undefined)
   })
 
-  it('buildChangesScreenTarget & formatInspectGitCommand omit empty params cleanly', { timeout: 60_000 }, () => {
+  it('buildChangesScreenTarget & formatInspectGitCommand omit empty params cleanly', () => {
     assert.equal(buildChangesScreenTarget({}), 'screen:builtin:changes/inspector')
     assert.equal(
       buildChangesScreenTarget({ conv: 5, scope: 'since', base: 'abc1234', file: 'src/a.ts' }),

@@ -5,7 +5,7 @@
  * - 真实 KernelRuntime 内 env.exec 零 token 消耗直接执行命令。
  */
 import { strict as assert } from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,7 +20,6 @@ import { createMemoryKvStore, WorkflowService } from '../src/workflow/runs/index
 import { makeFauxProvider } from './helpers/plugin-test-env.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
-const timeout = { timeout: 60_000 } as const
 const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
 
 function isProcessAlive(pid: number): boolean {
@@ -33,7 +32,7 @@ function isProcessAlive(pid: number): boolean {
 }
 
 describe('workflow real-SDK integration (faux provider)', () => {
-  it('agent() without explicit agentType spawns via default assistant profile end to end', timeout, async () => {
+  it('agent() without explicit agentType spawns via default assistant profile end to end', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'wf-sdk-'))
     const faux = makeFauxProvider()
 
@@ -82,7 +81,7 @@ describe('workflow real-SDK integration (faux provider)', () => {
     }
   })
 
-  it('real env.exec child processes are cancelled on early return and script failure', timeout, async () => {
+  it('real env.exec child processes are cancelled on early return and script failure', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'wf-exec-cleanup-'))
     const faux = makeFauxProvider()
     const app = await createHelmx({
@@ -156,7 +155,7 @@ describe('workflow real-SDK integration (faux provider)', () => {
     }
   })
 
-  it('env.exec in real KernelRuntime executes command without consuming tokens', timeout, async () => {
+  it('env.exec in real KernelRuntime executes command without consuming tokens', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'wf-env-exec-real-'))
     const faux = makeFauxProvider()
 

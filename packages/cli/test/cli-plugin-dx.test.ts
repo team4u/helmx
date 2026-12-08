@@ -4,7 +4,7 @@
  * Uses real `runCli` + mock Hub HTTP contract (real fetch boundary);
  * `init` verifies generated files, invalid name rejection, non-empty dir guard, and `--json` output.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -28,7 +28,7 @@ const DOCTOR_REPORT = {
   checks: [{ id: 'manifest', label: 'x' }],
 }
 
-test('plugins doctor: POST /api/plugins/doctor accepts --path/positional/id', { timeout: 60_000 }, async (t) => {
+test('plugins doctor: POST /api/plugins/doctor accepts --path/positional/id', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const hub = await startMockHub(
     {
@@ -80,7 +80,7 @@ test('plugins doctor: POST /api/plugins/doctor accepts --path/positional/id', { 
   assert.equal(hub.hits.length, 4)
 })
 
-test('plugins doctor: human mode prints check results and exits non-zero on failure', { timeout: 60_000 }, async (t) => {
+test('plugins doctor: human mode prints check results and exits non-zero on failure', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const failing = {
     dir: '/abs/bad',
@@ -104,7 +104,7 @@ test('plugins doctor: human mode prints check results and exits non-zero on fail
   assert.ok(r.out.includes('Result: failed checks found'))
 })
 
-test('plugins reload: POST /api/plugins/:id/reload (with URI encoding)', { timeout: 60_000 }, async (t) => {
+test('plugins reload: POST /api/plugins/:id/reload (with URI encoding)', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const hub = await startMockHub(
     {
@@ -128,7 +128,7 @@ test('plugins reload: POST /api/plugins/:id/reload (with URI encoding)', { timeo
   assert.equal(hub.hits[0]!.method, 'POST')
 })
 
-test('plugins rescan:POST /api/plugins/rescan', { timeout: 60_000 }, async (t) => {
+test('plugins rescan:POST /api/plugins/rescan', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const hub = await startMockHub(
     {
@@ -149,7 +149,7 @@ test('plugins rescan:POST /api/plugins/rescan', { timeout: 60_000 }, async (t) =
   assert.equal(hub.hits[0]!.path, '/api/plugins/rescan')
 })
 
-test('plugins install: passes source, sets enable in --enable body, checks human output, rejects empty source', { timeout: 60_000 }, async (t) => {
+test('plugins install: passes source, sets enable in --enable body, checks human output, rejects empty source', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const npmSource = 'npm:helmx-plugin-foo@^1.2.0'
   const installBody = {
@@ -201,7 +201,7 @@ test('plugins install: passes source, sets enable in --enable body, checks human
   assert.equal(hub.hits.length, 2)
 })
 
-test('plugins update: POST /api/plugins/:id/update (with URI encoding), --source, and human output', { timeout: 60_000 }, async (t) => {
+test('plugins update: POST /api/plugins/:id/update (with URI encoding), --source, and human output', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const hub = await startMockHub(
     {
@@ -257,7 +257,7 @@ test('plugins update: POST /api/plugins/:id/update (with URI encoding), --source
   assert.equal(hub.hits.length, 2, 'validation failures must not hit Hub')
 })
 
-test('plugins update --all: updates only managed plugins sequentially, handles mixed results and empty managed list', { timeout: 60_000 }, async (t) => {
+test('plugins update --all: updates only managed plugins sequentially, handles mixed results and empty managed list', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const managedMeta = (id: string, version: string) => ({
     installId: `inst-${id}`,
@@ -341,7 +341,7 @@ test('plugins update --all: updates only managed plugins sequentially, handles m
   assert.deepEqual(JSON.parse(emptyJson.out), { total: 0, updated: 0, unchanged: 0, failed: 0, results: [] })
 })
 
-test('plugins remove: --json non-interactive, --yes bypass, and non-interactive without --yes confirmation check', { timeout: 60_000 }, async (t) => {
+test('plugins remove: --json non-interactive, --yes bypass, and non-interactive without --yes confirmation check', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const hub = await startMockHub(
     {
@@ -385,7 +385,7 @@ test('plugins remove: --json non-interactive, --yes bypass, and non-interactive 
   assert.equal(hub.hits.length, 2)
 })
 
-test('plugins install/update/remove: forwards all 4 source kinds and Hub error envelopes', { timeout: 60_000 }, async (t) => {
+test('plugins install/update/remove: forwards all 4 source kinds and Hub error envelopes', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const sources = [
     'npm:helmx-plugin-foo@^1.2.0',
@@ -421,7 +421,7 @@ test('plugins install/update/remove: forwards all 4 source kinds and Hub error e
   assert.equal(parseCliError(err).code, 'plugin_not_managed')
 })
 
-test('plugins init: generates local skeleton (default full template: plugin.json + index.ts + tsconfig.json + client/index.tsx)', { timeout: 60_000 }, async (t) => {
+test('plugins init: generates local skeleton (default full template: plugin.json + index.ts + tsconfig.json + client/index.tsx)', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const env = makeCliEnv('http://127.0.0.1:1', dataDir)
   // Runs without Hub (local command): unreachable Hub URL proves no network calls are made
@@ -474,7 +474,7 @@ test('plugins init: generates local skeleton (default full template: plugin.json
   assert.ok(r2.out.includes('helmx plugins enable another-one'))
 })
 
-test('plugins init --template minimal: backend ping action only, no client directory', { timeout: 60_000 }, async (t) => {
+test('plugins init --template minimal: backend ping action only, no client directory', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const env = makeCliEnv('http://127.0.0.1:1', dataDir)
   const r = await runCliCaptured(['plugins', 'init', 'mini-pl', '--template', 'minimal', '--json'], env)
@@ -498,7 +498,7 @@ test('plugins init --template minimal: backend ping action only, no client direc
   assert.notEqual(bad.code, 0)
 })
 
-test('plugins init: rejects invalid names and non-empty directory unless --force is passed', { timeout: 60_000 }, async (t) => {
+test('plugins init: rejects invalid names and non-empty directory unless --force is passed', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const env = makeCliEnv('http://127.0.0.1:1', dataDir)
   const bad = await runCliCaptured(['plugins', 'init', 'builtin:x'], env)
@@ -525,7 +525,7 @@ test('plugins init: rejects invalid names and non-empty directory unless --force
   assert.ok(body3.dir.startsWith(parent))
 })
 
-test('plugins build: local prebuilt bundle compilation (--json, --out, --module, clientDependencies, and error guards)', { timeout: 60_000 }, async (t) => {
+test('plugins build: local prebuilt bundle compilation (--json, --out, --module, clientDependencies, and error guards)', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-build-')
   const env = makeCliEnv('http://127.0.0.1:1', dataDir)
 
@@ -602,7 +602,7 @@ test('plugins build: local prebuilt bundle compilation (--json, --out, --module,
   assert.match(linkedErr.message, /clientRoot symlink escapes plugin directory/)
 })
 
-test('plugins types: syncs offline .helmx/types, cleans stale files, preserves user tsconfig.json, and validates guards', { timeout: 60_000 }, async (t) => {
+test('plugins types: syncs offline .helmx/types, cleans stale files, preserves user tsconfig.json, and validates guards', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-types-')
   const env = makeCliEnv('http://127.0.0.1:1', dataDir)
 
@@ -704,7 +704,7 @@ test('plugins types: syncs offline .helmx/types, cleans stale files, preserves u
   assert.equal(parseCliError(symRes).code, 'invalid_target_dir')
 })
 
-test('plugins install --enable surfaces enableError and exits non-zero; plugins client --output resolves cwd and reports UTF-8 bytes', { timeout: 60_000 }, async (t) => {
+test('plugins install --enable surfaces enableError and exits non-zero; plugins client --output resolves cwd and reports UTF-8 bytes', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const workDir = useTempDir(t, 'helmx-cli-client-cwd-')
   const utf8Code = 'export const msg = "你好，世界";\n'
@@ -812,7 +812,7 @@ test('plugins install --enable surfaces enableError and exits non-zero; plugins 
   assert.equal(await fsp.readFile(expectedOut, 'utf8'), utf8Code)
 })
 
-test('writeSdkTypesToDir backs up existing .helmx/types before atomic swap and restores on failure', { timeout: 60_000 }, async (t) => {
+test('writeSdkTypesToDir backs up existing .helmx/types before atomic swap and restores on failure', async (t) => {
   const pluginDir = useTempDir(t, 'helmx-sdk-rollback-')
   const typesDir = path.join(pluginDir, '.helmx', 'types')
   await fsp.mkdir(typesDir, { recursive: true })
@@ -837,7 +837,7 @@ test('writeSdkTypesToDir backs up existing .helmx/types before atomic swap and r
   assert.deepEqual(leftovers, ['types'])
 })
 
-test('SDK types snapshot reuse is content-verified: a built dist snapshot is trusted only while its fingerprint cache and output hash still match', { timeout: 60_000 }, async (t) => {
+test('SDK types snapshot reuse is content-verified: a built dist snapshot is trusted only while its fingerprint cache and output hash still match', async (t) => {
   const repoRoot = useTempDir(t, 'helmx-sdk-fingerprint-')
   const cliPkgRoot = path.join(repoRoot, 'packages', 'cli')
   const scriptPath = path.join(cliPkgRoot, 'scripts', 'generate-sdk-types.mjs')
@@ -900,7 +900,7 @@ test('SDK types snapshot reuse is content-verified: a built dist snapshot is tru
   assert.equal(verifyBuiltSdkTypesSnapshot(locations), null)
 })
 
-test('plugins build --bundle: compiles standalone plugin, runs 4-stage doctor, enforces mutual exclusion and error codes', { timeout: 60_000 }, async (t) => {
+test('plugins build --bundle: compiles standalone plugin, runs 4-stage doctor, enforces mutual exclusion and error codes', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-standalone-bundle-')
   const env = makeCliEnv('http://127.0.0.1:1', dataDir)
 

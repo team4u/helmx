@@ -11,7 +11,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { readHostStyles } from './helpers/host-styles.js'
@@ -60,7 +60,7 @@ const enT = createWebTranslator('en')
 // Pure model
 // ---------------------------------------------------------------------------
 
-test('detectCompletionToken: Chinese/path-slash queries; emails/URLs/times never mis-trigger', { timeout: 60_000 }, () => {
+test('detectCompletionToken: Chinese/path-slash queries; emails/URLs/times never mis-trigger', () => {
   assert.deepEqual(detectCompletionToken('@'), { trigger: '@', query: '', tokenStart: 0 })
   assert.deepEqual(detectCompletionToken('看 @中文文档'), { trigger: '@', query: '中文文档', tokenStart: 2 })
   assert.deepEqual(detectCompletionToken('@docs/子目录/文件'), { trigger: '@', query: 'docs/子目录/文件', tokenStart: 0 })
@@ -76,7 +76,7 @@ test('detectCompletionToken: Chinese/path-slash queries; emails/URLs/times never
   assert.equal(detectCompletionToken('a/b'), null, 'a mid-path slash never triggers a command')
 })
 
-test('replaceTriggerToken: replaces only the pre-caret trigger token, keeping surrounding text', { timeout: 60_000 }, () => {
+test('replaceTriggerToken: replaces only the pre-caret trigger token, keeping surrounding text', () => {
   // Caret 5 (after 旧, before the space): the token @旧 is replaced; the text after it (including the original space) stays verbatim
   assert.deepEqual(replaceTriggerToken('前缀 @旧 中缀 后缀', 5, '@新引用 '), {
     next: '前缀 @新引用  中缀 后缀',
@@ -87,7 +87,7 @@ test('replaceTriggerToken: replaces only the pre-caret trigger token, keeping su
   assert.deepEqual(replaceTriggerToken('看 @中文 呀', 5, '@文档 '), { next: '看 @文档  呀', nextCaret: 6 })
 })
 
-test('completersForTrigger: trigger + scope filtering with stable priority desc', { timeout: 60_000 }, () => {
+test('completersForTrigger: trigger + scope filtering with stable priority desc', () => {
   const mk = (pluginId: string, spec: Record<string, unknown>): PluginUiContribution => ({
     pluginId,
     surface: 'composer.completer',
@@ -133,7 +133,7 @@ test('completersForTrigger: trigger + scope filtering with stable priority desc'
   )
 })
 
-test('extract/parse: per-item boundary validation; invalid items dropped with diagnostics', { timeout: 60_000 }, () => {
+test('extract/parse: per-item boundary validation; invalid items dropped with diagnostics', () => {
   const good = { id: 'a', label: 'A', insertText: 'x' }
   const doc = extractCompletionItems({ items: [good, { id: '', label: 'B', insertText: 'y' }, null, { id: 'c', label: 'C', insertText: 'z', hint: 1 }] }, 'items', enT)
   assert.equal(doc.items!.length, 1)
@@ -147,7 +147,7 @@ test('extract/parse: per-item boundary validation; invalid items dropped with di
   assert.match(parseCompletionActionResult({ nope: 1 }, enT).error!, /missing the items array/)
 })
 
-test('verifyCompletionActionManifest: requires a real manifest with idempotent:true', { timeout: 60_000 }, () => {
+test('verifyCompletionActionManifest: requires a real manifest with idempotent:true', () => {
   const actions: ActionManifest[] = [
     { pluginId: 'p1', id: 'search', description: '', inputSchema: {}, outputSchema: {}, idempotent: true },
     { pluginId: 'p1', id: 'mutate', description: '', inputSchema: {}, outputSchema: {} },
@@ -157,7 +157,7 @@ test('verifyCompletionActionManifest: requires a real manifest with idempotent:t
   assert.match(verifyCompletionActionManifest(actions, 'p1', 'ghost', enT)!, /not registered/)
 })
 
-test('buildCompletionActionCall: a real conversation passes conversationId; draft state decides profileId by schema or rejects explicitly', { timeout: 60_000 }, () => {
+test('buildCompletionActionCall: a real conversation passes conversationId; draft state decides profileId by schema or rejects explicitly', () => {
   const profileAware: ActionManifest = {
     pluginId: 'builtin:mentions',
     id: 'list_mentionable',
@@ -202,7 +202,7 @@ test('buildCompletionActionCall: a real conversation passes conversationId; draf
   assert.match(rejected.error!, /requires an existing conversation/)
 })
 
-test('merge/filter: plugin+source namespace dedupe, cap truncation, whitespace AND filtering', { timeout: 60_000 }, () => {
+test('merge/filter: plugin+source namespace dedupe, cap truncation, whitespace AND filtering', () => {
   const item = (id: string, label: string): { id: string; label: string; insertText: string } => ({ id, label, insertText: id })
   const merged = mergeCompletionItems([
     { pluginId: 'host', items: [item('a', '产物 A'), item('a', '产物 A 重复')] },
@@ -344,7 +344,7 @@ const manifest = (pluginId: string, id: string, idempotent = true): ActionManife
   pluginId, id, description: '', inputSchema: {}, outputSchema: {}, idempotent,
 })
 
-test('interaction: @ shows only plugin doc-source candidates, never host artifacts; picking keeps text and caret', { timeout: 60_000 }, async () => {
+test('interaction: @ shows only plugin doc-source candidates, never host artifacts; picking keeps text and caret', async () => {
   const app = await mount(conv(1), {
     ui: [docCompleter('p1', '@', 'catalog')],
     docs: { 'p1/catalog': { items: [{ id: 'memory', label: '@记忆库', insertText: '@记忆库 ' }] } },
@@ -369,7 +369,7 @@ test('interaction: @ shows only plugin doc-source candidates, never host artifac
   }
 })
 
-test('interaction: Enter with the @ popover open only picks the profile and keeps it in the textarea — no message sent', { timeout: 60_000 }, async () => {
+test('interaction: Enter with the @ popover open only picks the profile and keeps it in the textarea — no message sent', async () => {
   const originalSubmit = conversationsApi.submitInput
   let submitCalls = 0
   conversationsApi.submitInput = (async () => {
@@ -419,7 +419,7 @@ test('interaction: Enter with the @ popover open only picks the profile and keep
   }
 })
 
-test('regression: with conversation artifacts but no registered @ sources, no popover opens and Enter is not swallowed', { timeout: 60_000 }, async () => {
+test('regression: with conversation artifacts but no registered @ sources, no popover opens and Enter is not swallowed', async () => {
   const app = await mount(conv(10), {
     artifacts: [artFixture('art-1', '报告.pdf', 'application/pdf', 1024)],
   })
@@ -444,7 +444,7 @@ test('regression: with conversation artifacts but no registered @ sources, no po
   }
 })
 
-test('interaction: # and : activate only registered sources; scope-missing sources never participate', { timeout: 60_000 }, async () => {
+test('interaction: # and : activate only registered sources; scope-missing sources never participate', async () => {
   const app = await mount(conv(2, ['worker']), {
     ui: [
       docCompleter('p1', '#', 'tags', { scope: { tags: ['worker'] } }),
@@ -468,7 +468,7 @@ test('interaction: # and : activate only registered sources; scope-missing sourc
   }
 })
 
-test('interaction: action sources pass the real conversationId + manifest verification (unregistered/non-idempotent rejected and distinguishable)', { timeout: 60_000 }, async () => {
+test('interaction: action sources pass the real conversationId + manifest verification (unregistered/non-idempotent rejected and distinguishable)', async () => {
   const app = await mount(conv(3), {
     ui: [actionCompleter('p1', '@', 'search'), actionCompleter('p2', '#', 'mutate')],
     actions: [manifest('p1', 'search', true), manifest('p2', 'mutate', false)],
@@ -495,7 +495,7 @@ test('interaction: action sources pass the real conversationId + manifest verifi
   }
 })
 
-test('interaction: request race — a late response after switching conversations never restores the popover', { timeout: 60_000 }, async () => {
+test('interaction: request race — a late response after switching conversations never restores the popover', async () => {
   let release: ((v: unknown) => void) | undefined
   const app = await mount(conv(4), {
     ui: [actionCompleter('p1', '@', 'search')],
@@ -519,7 +519,7 @@ test('interaction: request race — a late response after switching conversation
   }
 })
 
-test('interaction: with >15 candidates keyboard cycling stays within the visible set; the truncation hint shows', { timeout: 60_000 }, async () => {
+test('interaction: with >15 candidates keyboard cycling stays within the visible set; the truncation hint shows', async () => {
   const items = Array.from({ length: 20 }, (_, i) => ({ id: `i${i}`, label: `@候选${i}`, insertText: `@候选${i} ` }))
   const app = await mount(conv(5), {
     ui: [docCompleter('p1', '@', 'big')],
@@ -541,7 +541,7 @@ test('interaction: with >15 candidates keyboard cycling stays within the visible
   }
 })
 
-test('interaction: grouped @ popover shows section headers, balanced 5/group quota, icons, and seamless cross-group keyboard nav', { timeout: 60_000 }, async () => {
+test('interaction: grouped @ popover shows section headers, balanced 5/group quota, icons, and seamless cross-group keyboard nav', async () => {
   const makeItems = (prefix: string, count: number) =>
     Array.from({ length: count }, (_, i) => ({
       id: `${prefix}-${i}`,
@@ -581,7 +581,7 @@ test('interaction: grouped @ popover shows section headers, balanced 5/group quo
   }
 })
 
-test('interaction: picking @ reference stages deduped capsules, previews on click, sends empty-body references, restores on error, and restores via prefill', { timeout: 60_000 }, async () => {
+test('interaction: picking @ reference stages deduped capsules, previews on click, sends empty-body references, restores on error, and restores via prefill', async () => {
   const wsRef = {
     provider: 'core:workspace',
     id: 'src/app.ts#L10-L20',
@@ -747,7 +747,7 @@ test('interaction: picking @ reference stages deduped capsules, previews on clic
   }
 })
 
-test('interaction: Enter during IME composing picks no candidate and submits no draft', { timeout: 60_000 }, async () => {
+test('interaction: Enter during IME composing picks no candidate and submits no draft', async () => {
   const app = await mount(conv(6), {
     ui: [docCompleter('p1', '@', 'd')],
     docs: { 'p1/d': { items: [{ id: 'x', label: '@中文', insertText: '@中文 ' }] } },
@@ -767,7 +767,7 @@ test('interaction: Enter during IME composing picks no candidate and submits no 
   }
 })
 
-test('interaction: mid-caret trigger — replaces the pre-caret token; post-caret text never moves', { timeout: 60_000 }, async () => {
+test('interaction: mid-caret trigger — replaces the pre-caret token; post-caret text never moves', async () => {
   const app = await mount(conv(7), {
     ui: [docCompleter('p1', '#', 'd')],
     docs: { 'p1/d': { items: [{ id: 'x', label: '#词语', insertText: '#词语 ' }] } },
@@ -791,7 +791,7 @@ test('interaction: mid-caret trigger — replaces the pre-caret token; post-care
   }
 })
 
-test('interaction: prefill.onlyIfEmpty refuses with a warning on a non-empty draft; prefills normally when idle', { timeout: 60_000 }, async () => {
+test('interaction: prefill.onlyIfEmpty refuses with a warning on a non-empty draft; prefills normally when idle', async () => {
   const app = await mount(conv(8), {})
   try {
     await app.type('正在编辑的草稿')
@@ -813,7 +813,7 @@ test('interaction: prefill.onlyIfEmpty refuses with a warning on a non-empty dra
   }
 })
 
-test('regression: the three-source slash command & skill popover is unaffected', { timeout: 60_000 }, async () => {
+test('regression: the three-source slash command & skill popover is unaffected', async () => {
   const app = await mount(conv(9), {})
   try {
     await app.type('/')
@@ -833,7 +833,7 @@ test('regression: the three-source slash command & skill popover is unaffected',
 // CSS cascade regression
 // ---------------------------------------------------------------------------
 
-test('CSS 回归：Radix Popper wrapper 是 0×0 的 fixed 盒，命令/补全浮层不得沿用基类的绝对定位与百分比宽度（否则塌缩成 10px 细条）', { timeout: 60_000 }, () => {
+test('CSS 回归：Radix Popper wrapper 是 0×0 的 fixed 盒，命令/补全浮层不得沿用基类的绝对定位与百分比宽度（否则塌缩成 10px 细条）', () => {
   // Regression background: CommandPopover / CompletionPopover render through Radix PopoverContent (non-portalled),
   // so they live inside `[data-radix-popper-content-wrapper]` (position: fixed, 0×0). The `.composer-popover` base
   // class is designed for the old inline-in-.composer-box layout (position: absolute + width relative to 100%);
@@ -885,7 +885,7 @@ test('CSS 回归：Radix Popper wrapper 是 0×0 的 fixed 盒，命令/补全�
   }
 })
 
-test('CommandPopover renders >12 items (25) with keyboard nav past index 12 and caps at 100 with tooManyTitle', { timeout: 60_000 }, async () => {
+test('CommandPopover renders >12 items (25) with keyboard nav past index 12 and caps at 100 with tooManyTitle', async () => {
   const anchor = document.createElement('div')
   document.body.appendChild(anchor)
   const anchorRef = { current: anchor }
@@ -973,7 +973,7 @@ test('CommandPopover renders >12 items (25) with keyboard nav past index 12 and 
   }
 })
 
-test('P3-2：CommandPopover 在 anchorRef.current 为空时不渲染内容且不拦截捕获阶段键盘事件', { timeout: 60_000 }, async () => {
+test('P3-2：CommandPopover 在 anchorRef.current 为空时不渲染内容且不拦截捕获阶段键盘事件', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -1030,7 +1030,7 @@ test('P3-2：CommandPopover 在 anchorRef.current 为空时不渲染内容且不
 // Shared @helmx/ui popover primitives (PopoverHeader / PopoverItem / LoadingState / EmptyState)
 // ---------------------------------------------------------------------------
 
-test('CommandPopover / CompletionPopover render through the shared PopoverHeader + PopoverItem primitives and keep keyboard pick, Esc close and state feedback', { timeout: 60_000 }, async () => {
+test('CommandPopover / CompletionPopover render through the shared PopoverHeader + PopoverItem primitives and keep keyboard pick, Esc close and state feedback', async () => {
   const anchor = document.createElement('div')
   document.body.appendChild(anchor)
   const anchorRef = { current: anchor }

@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { HelmxError, type PluginKvHandle } from '@helmx/protocol'
 import { PluginHost, PLUGIN_KV_MAX_VALUE_BYTES } from '../src/plugins/index.js'
 import { SecretStash } from '../src/services/index.js'
@@ -54,7 +54,7 @@ async function openKvEnv(
   }
 }
 
-test('ctx.kv: CRUD, prefix/cursor pagination, isolation, and restart persistence on state.sqlite', { timeout: 60_000 }, async () => {
+test('ctx.kv: CRUD, prefix/cursor pagination, isolation, and restart persistence on state.sqlite', async () => {
   const dir = await makeTempDir('helmx-kv-crud-')
   try {
     const env1 = await openKvEnv(dir)
@@ -170,7 +170,7 @@ test('ctx.kv: CRUD, prefix/cursor pagination, isolation, and restart persistence
   }
 })
 
-test('ctx.kv: auto-redacts registered secrets via SecretStash before SQLite persistence (including quotes/newlines)', { timeout: 60_000 }, async () => {
+test('ctx.kv: auto-redacts registered secrets via SecretStash before SQLite persistence (including quotes/newlines)', async () => {
   const dir = await makeTempDir('helmx-kv-redact-')
   const stash = new SecretStash()
   const simpleSecret = 'sk-kv-secret-value-987654321'
@@ -211,7 +211,7 @@ test('ctx.kv: auto-redacts registered secrets via SecretStash before SQLite pers
   }
 })
 
-test('ctx.kv: enforces 256 KiB per-entry limit (413 plugin_kv_too_large), validates inputs, and protects prior values', { timeout: 60_000 }, async () => {
+test('ctx.kv: enforces 256 KiB per-entry limit (413 plugin_kv_too_large), validates inputs, and protects prior values', async () => {
   assert.equal(PLUGIN_KV_MAX_VALUE_BYTES, 256 * 1024)
   const dir = await makeTempDir('helmx-kv-bounds-')
   const env = await openKvEnv(dir, { maxKvValueBytes: 128 })
@@ -269,7 +269,7 @@ test('ctx.kv: enforces 256 KiB per-entry limit (413 plugin_kv_too_large), valida
   }
 })
 
-test('ctx.kv: epoch guards reject post-disable writes, allow stopWindow flush, fail 501 when unwired, and pass doctorPluginDir', { timeout: 60_000 }, async () => {
+test('ctx.kv: epoch guards reject post-disable writes, allow stopWindow flush, fail 501 when unwired, and pass doctorPluginDir', async () => {
   const dir = await makeTempDir('helmx-kv-epoch-')
   const env = await openKvEnv(dir)
   try {

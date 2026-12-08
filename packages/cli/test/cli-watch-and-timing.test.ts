@@ -1,7 +1,7 @@
 /**
  * CLI SSE watch (`events watch` / `conversations watch` settle, timeout & abort) and timing observability tests.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   formatAskWaiting,
@@ -21,7 +21,7 @@ import {
   waitFor,
 } from './helpers/cli-harness.js'
 
-test('events watch: SSE snapshot + deltas, --json emits one line per event', { timeout: 60_000 }, async (t) => {
+test('events watch: SSE snapshot + deltas, --json emits one line per event', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const snapshot = {
     bootId: '00000000-0000-0000-0000-000000000001',
@@ -60,7 +60,7 @@ test('events watch: SSE snapshot + deltas, --json emits one line per event', { t
   assert.match(human.out, /notification/)
 })
 
-test('conversations watch: settles via SSE upserts; --json NDJSON frames; --quiet prints only the final line', { timeout: 60_000 }, async (t) => {
+test('conversations watch: settles via SSE upserts; --json NDJSON frames; --quiet prints only the final line', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const conv = makeConversationSummary({ id: 7, title: 'deploy', status: 'working' })
   const upsert = (seq: number, patch: Record<string, unknown>) =>
@@ -106,7 +106,7 @@ test('conversations watch: settles via SSE upserts; --json NDJSON frames; --quie
   assert.match(quiet.out, /settled: done/)
 })
 
-test('conversations watch: error settle exits 1, not-found, stream_closed, --timeout exits 124, and the self-watch guard', { timeout: 60_000 }, async (t) => {
+test('conversations watch: error settle exits 1, not-found, stream_closed, --timeout exits 124, and the self-watch guard', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const conv = makeConversationSummary({ id: 9, title: 'boom', status: 'working' })
   const snapshot = `event: snapshot\ndata: ${JSON.stringify({ bootId: 'b1', seq: 5, conversations: [conv], pendingAsks: [], plugins: [] })}\n\n`
@@ -211,7 +211,7 @@ test('conversations watch: error settle exits 1, not-found, stream_closed, --tim
   assert.match(human.out, /settled: error/)
 })
 
-test('conversations watch: a status outside the protocol enum is never accepted (upsert ignored; snapshot entry treated as absent)', { timeout: 60_000 }, async (t) => {
+test('conversations watch: a status outside the protocol enum is never accepted (upsert ignored; snapshot entry treated as absent)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const conv = makeConversationSummary({ id: 13, title: 'odd', status: 'working' })
   const upsert = (seq: number, conversation: Record<string, unknown>) =>
@@ -253,7 +253,7 @@ test('conversations watch: a status outside the protocol enum is never accepted 
   assert.equal(parseCliError(rejected).code, 'conversation_not_found')
 })
 
-test('conversations watch: settles while the SSE connection stays open (no res.end), and the client disconnects', { timeout: 60_000 }, async (t) => {
+test('conversations watch: settles while the SSE connection stays open (no res.end), and the client disconnects', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const conv = makeConversationSummary({ id: 11, title: 'deploy', status: 'working' })
   const upsert = (seq: number, patch: Record<string, unknown>) =>
@@ -273,7 +273,7 @@ test('conversations watch: settles while the SSE connection stays open (no res.e
         res.write(upsert(7, { status: 'done', unread: true, doing: undefined }))
         // A real Hub never ends the SSE stream after a settle frame: keep the connection open,
         // only closing it in teardown (registered later than the hub cleanup, so it runs first).
-        t.after(() => res.end())
+        t.onTestFinished(() => { res.end() })
         return null
       },
     },
@@ -290,7 +290,7 @@ test('conversations watch: settles while the SSE connection stays open (no res.e
   await waitFor(() => clientDisconnected, { timeoutMs: 5_000, message: 'watch must disconnect from the SSE stream after settle' })
 })
 
-test('conversations watch: deterministic abort against a stream that ignores AbortSignal and never rejects read()', { timeout: 60_000 }, async (t) => {
+test('conversations watch: deterministic abort against a stream that ignores AbortSignal and never rejects read()', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const conv = makeConversationSummary({ id: 12, title: 'deploy', status: 'working' })
   const snapshotFrame = `event: snapshot\ndata: ${JSON.stringify({ bootId: 'b1', seq: 5, conversations: [conv], pendingAsks: [], plugins: [] })}\n\n`
@@ -335,7 +335,7 @@ test('conversations watch: deterministic abort against a stream that ignores Abo
   assert.match(hungCancel.out, /"type":"result"/)
 })
 
-test('CLI timing helpers: deterministic duration/stopwatch formatting, honest conversation timing, and human projection', { timeout: 60_000 }, () => {
+test('CLI timing helpers: deterministic duration/stopwatch formatting, honest conversation timing, and human projection', () => {
   // formatDurationMs: settled tiers without carry artifacts
   assert.equal(formatDurationMs(undefined), '')
   assert.equal(formatDurationMs(-1), '')
@@ -447,7 +447,7 @@ test('CLI timing helpers: deterministic duration/stopwatch formatting, honest co
   assert.equal(formatAskWaiting({ status: 'pending' }, now), '')
 })
 
-test('conversations list and get: human timing observability without fabricating 0s, and verbatim --json passthrough', { timeout: 60_000 }, async (t) => {
+test('conversations list and get: human timing observability without fabricating 0s, and verbatim --json passthrough', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-timing-')
   const baseNow = Date.now()
   const blockedWaitOnly = makeConversationSummary({
@@ -592,7 +592,7 @@ test('conversations list and get: human timing observability without fabricating
   assert.equal(parsedBlocked['runDurationMs'], 0)
 })
 
-test('conversations watch and asks list: surface timing honestly in human mode and keep --json intact', { timeout: 60_000 }, async (t) => {
+test('conversations watch and asks list: surface timing honestly in human mode and keep --json intact', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-watch-asks-timing-')
   const baseNow = Date.now()
   const activeConv = makeConversationSummary({

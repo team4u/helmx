@@ -20,7 +20,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { resetServerClock } from '../src/lib/server-clock.js'
@@ -137,7 +137,7 @@ function preLineCount(host: HTMLElement, selector: string): number {
 // edit
 // ---------------------------------------------------------------------------
 
-test('edit running：显示Pending change hunks，不带文件行号', { timeout: 60_000 }, async () => {
+test('edit running：显示Pending change hunks，不带文件行号', async () => {
   const m = createMount()
   try {
     await m.render(
@@ -183,7 +183,7 @@ test('edit running：显示Pending change hunks，不带文件行号', { timeout
   }
 })
 
-test('edit pending → success：完成且元数据合法后切换为内核真实差异（真实行号）', { timeout: 60_000 }, async () => {
+test('edit pending → success：完成且元数据合法后切换为内核真实差异（真实行号）', async () => {
   const m = createMount()
   try {
     const input = { path: '/a.ts', oldText: 'const a = 1', newText: 'const a = 2' }
@@ -218,7 +218,7 @@ test('edit pending → success：完成且元数据合法后切换为内核真�
   }
 })
 
-test('edit completed with artifactId: renders applied diff cleanly alongside open-artifact button', { timeout: 60_000 }, async () => {
+test('edit completed with artifactId: renders applied diff cleanly alongside open-artifact button', async () => {
   const m = createMount()
   try {
     modalCalls.length = 0
@@ -259,7 +259,7 @@ test('edit completed with artifactId: renders applied diff cleanly alongside ope
   }
 })
 
-test('edit failure：错误与请求的变更片段（执行失败不判定文件已变），绝不显示已应用差异', { timeout: 60_000 }, async () => {
+test('edit failure：错误与请求的变更片段（执行失败不判定文件已变），绝不显示已应用差异', async () => {
   const m = createMount()
   try {
     await m.render(
@@ -284,7 +284,7 @@ test('edit failure：错误与请求的变更片段（执行失败不判定文�
   }
 })
 
-test('edit 成功但元数据缺失/非法：显式诊断并默认展开原始数据，不伪造差异', { timeout: 60_000 }, async () => {
+test('edit 成功但元数据缺失/非法：显式诊断并默认展开原始数据，不伪造差异', async () => {
   const m = createMount()
   try {
     await m.render(
@@ -309,7 +309,7 @@ test('edit 成功但元数据缺失/非法：显式诊断并默认展开原始�
   }
 })
 
-test('edit unknown：与 running/done/error 区分，不虚构执行状态', { timeout: 60_000 }, async () => {
+test('edit unknown：与 running/done/error 区分，不虚构执行状态', async () => {
   const m = createMount()
   try {
     await m.render(
@@ -323,7 +323,7 @@ test('edit unknown：与 running/done/error 区分，不虚构执行状态', { t
   }
 })
 
-test('edit 已应用差异：单删单增行对词级加深', { timeout: 60_000 }, async () => {
+test('edit 已应用差异：单删单增行对词级加深', async () => {
   const m = createMount()
   try {
     await m.render(
@@ -349,7 +349,7 @@ test('edit 已应用差异：单删单增行对词级加深', { timeout: 60_000 
   }
 })
 
-test('edit 服务端截断：如实提示不可取回；长差异折叠后可展开全部已传行', { timeout: 60_000 }, async () => {
+test('edit 服务端截断：如实提示不可取回；长差异折叠后可展开全部已传行', async () => {
   const m = createMount()
   try {
     const rows = Array.from({ length: 40 }, (_, i) =>
@@ -383,7 +383,7 @@ test('edit 服务端截断：如实提示不可取回；长差异折叠后可展
   }
 })
 
-test('edit 大输入超预算：明确提示跳过差异计算，保留原始参数入口', { timeout: 60_000 }, async () => {
+test('edit 大输入超预算：明确提示跳过差异计算，保留原始参数入口', async () => {
   const m = createMount()
   try {
     const huge = 'x'.repeat(70_000)
@@ -407,7 +407,7 @@ test('edit 大输入超预算：明确提示跳过差异计算，保留原始参
 // write / read / bash
 // ---------------------------------------------------------------------------
 
-test('write：默认前 12 行 + 共 N 行 + 展开全部 + 复制完整源码', { timeout: 60_000 }, async () => {
+test('write：默认前 12 行 + 共 N 行 + 展开全部 + 复制完整源码', async () => {
   let clipboardText = ''
   const origClipboardDesc = Object.getOwnPropertyDescriptor(globalThis.navigator, 'clipboard')
   Object.defineProperty(globalThis.navigator, 'clipboard', {
@@ -447,7 +447,7 @@ test('write：默认前 12 行 + 共 N 行 + 展开全部 + 复制完整源码',
   }
 })
 
-test('write：失败显示执行失败与错误详情（不断言未写入）；成功显示写入内容与字节事实', { timeout: 60_000 }, async () => {
+test('write：失败显示执行失败与错误详情（不断言未写入）；成功显示写入内容与字节事实', async () => {
   const m = createMount()
   try {
     await m.render(
@@ -485,7 +485,7 @@ test('write：失败显示执行失败与错误详情（不断言未写入）；
   }
 })
 
-test('read：spill 输出不做源码高亮并保留产物入口；普通结果按路径语言高亮', { timeout: 60_000 }, async () => {
+test('read：spill 输出不做源码高亮并保留产物入口；普通结果按路径语言高亮', async () => {
   const m = createMount()
   try {
     const spillText = 'head line\n…[输出超长，已截断…]\n[Artifact] id=abc-1 path=x（调用工具 read_artifact 获取全文）'
@@ -588,7 +588,7 @@ test('read：spill 输出不做源码高亮并保留产物入口；普通结果�
   }
 })
 
-test('bash：命令可复制；输出默认尾 8 行、标注折叠前 N 行、可展开全部；退出码如实', { timeout: 60_000 }, async () => {
+test('bash：命令可复制；输出默认尾 8 行、标注折叠前 N 行、可展开全部；退出码如实', async () => {
   let clipboardText = ''
   const origClipboardDesc = Object.getOwnPropertyDescriptor(globalThis.navigator, 'clipboard')
   Object.defineProperty(globalThis.navigator, 'clipboard', {
@@ -638,7 +638,7 @@ test('bash：命令可复制；输出默认尾 8 行、标注折叠前 N 行、�
   }
 })
 
-test('bash：运行中无输出如实提示，不伪造输出', { timeout: 60_000 }, async () => {
+test('bash：运行中无输出如实提示，不伪造输出', async () => {
   const m = createMount()
   try {
     await m.render(bodyUi(trace({ toolName: 'bash', status: 'running', input: { command: 'sleep 1' } })))
@@ -648,7 +648,7 @@ test('bash：运行中无输出如实提示，不伪造输出', { timeout: 60_00
   }
 })
 
-test('bash：非零退出且仅含合成空输出标记时，去重不渲染多余 pre 代码块；真实输出或不同文本仍保留', { timeout: 60_000 }, async () => {
+test('bash：非零退出且仅含合成空输出标记时，去重不渲染多余 pre 代码块；真实输出或不同文本仍保留', async () => {
   const syntheticTrace = trace({
     toolName: 'bash',
     status: 'error',
@@ -702,7 +702,7 @@ test('bash：非零退出且仅含合成空输出标记时，去重不渲染多�
 // 通用工具
 // ---------------------------------------------------------------------------
 
-test('通用工具：键值展示多行入参；原始数据展开保留完整 JSON 与原始输出', { timeout: 60_000 }, async () => {
+test('通用工具：键值展示多行入参；原始数据展开保留完整 JSON 与原始输出', async () => {
   const m = createMount()
   try {
     await m.render(
@@ -735,7 +735,7 @@ test('通用工具：键值展示多行入参；原始数据展开保留完整 J
 // TraceRow 集成（无插件接管使用内置体；tool.view 接管行为不变）
 // ---------------------------------------------------------------------------
 
-test('TraceRow：无插件接管时点击展开内置展开体，再点击收起', { timeout: 60_000 }, async () => {
+test('TraceRow：无插件接管时点击展开内置展开体，再点击收起', async () => {
   const m = createMount()
   try {
     await m.render(rowUi(trace({ toolName: 'bash', input: { command: 'ls' }, resultText: 'a\nb' })))
@@ -756,7 +756,7 @@ test('TraceRow：无插件接管时点击展开内置展开体，再点击收起
   }
 })
 
-test('TraceRow：运行中行右侧仅显示实时耗时秒表，无锚点留空不编造', { timeout: 60_000 }, async () => {
+test('TraceRow：运行中行右侧仅显示实时耗时秒表，无锚点留空不编造', async () => {
   resetServerClock()
   const m = createMount()
   try {
@@ -782,7 +782,7 @@ test('TraceRow：运行中行右侧仅显示实时耗时秒表，无锚点留空
   }
 })
 
-test('TraceRow：tool.view inline 保留原始数据入口，不提供宿主专属展开体', { timeout: 60_000 }, async () => {
+test('TraceRow：tool.view inline 保留原始数据入口，不提供宿主专属展开体', async () => {
   const m = createMount()
   try {
     await m.render(
@@ -811,7 +811,7 @@ test('TraceRow：tool.view inline 保留原始数据入口，不提供宿主专�
   }
 })
 
-test('TraceRow：单行统计 write 行数与 edit +N −N；无统计不渲染徽标', { timeout: 60_000 }, async () => {
+test('TraceRow：单行统计 write 行数与 edit +N −N；无统计不渲染徽标', async () => {
   const m = createMount()
   try {
     await m.render(rowUi(trace({ toolName: 'write', input: { path: '/a', content: 'a\nb\nc' } })))
@@ -842,7 +842,7 @@ test('TraceRow：单行统计 write 行数与 edit +N −N；无统计不渲染�
   }
 })
 
-test('原型属性同名工具走通用展示，不误当作内置 React 组件', { timeout: 60_000 }, async () => {
+test('原型属性同名工具走通用展示，不误当作内置 React 组件', async () => {
   const m = createMount()
   try {
     for (const toolName of ['toString', 'constructor', '__proto__']) {
@@ -855,7 +855,7 @@ test('原型属性同名工具走通用展示，不误当作内置 React 组件'
   }
 })
 
-test('TraceRow：摘要完整渲染命令首行且不按字符数截断，宽度裁剪交给 CSS 省略', { timeout: 60_000 }, async () => {
+test('TraceRow：摘要完整渲染命令首行且不按字符数截断，宽度裁剪交给 CSS 省略', async () => {
   const style = document.createElement('style')
   style.textContent = readHostStyles()
   document.head.appendChild(style)
@@ -902,7 +902,7 @@ test('TraceRow：摘要完整渲染命令首行且不按字符数截断，宽度
 // TraceRow 左侧 chevron 折叠指示器与 StepGroup 折叠错误徽标 / 总耗时
 // ---------------------------------------------------------------------------
 
-test('TraceRow：公共行由真实按钮承接，四区顺序固定，chevron 位于 leading 区首位并随展开切换，result 区只放耗时文本', { timeout: 60_000 }, async () => {
+test('TraceRow：公共行由真实按钮承接，四区顺序固定，chevron 位于 leading 区首位并随展开切换，result 区只放耗时文本', async () => {
   const m = createMount()
   try {
     await m.render(
@@ -952,7 +952,7 @@ test('TraceRow：公共行由真实按钮承接，四区顺序固定，chevron �
   }
 })
 
-test('ask_user 行：chevron 同样位于 leading 区首位，结果徽标进 result 区', { timeout: 60_000 }, async () => {
+test('ask_user 行：chevron 同样位于 leading 区首位，结果徽标进 result 区', async () => {
   const m = createMount()
   try {
     await m.render(
@@ -989,7 +989,7 @@ test('ask_user 行：chevron 同样位于 leading 区首位，结果徽标进 re
   }
 })
 
-test('StepGroup：收起且含失败工具时展示失败徽标与总耗时；展开后隐藏失败徽标并保留总耗时', { timeout: 60_000 }, async () => {
+test('StepGroup：收起且含失败工具时展示失败徽标与总耗时；展开后隐藏失败徽标并保留总耗时', async () => {
   const m = createMount()
   try {
     const steps: FoldableStep[] = [
@@ -1048,7 +1048,7 @@ test('StepGroup：收起且含失败工具时展示失败徽标与总耗时；�
   }
 })
 
-test('StepGroup: one total with localized timing details on hover and keyboard focus', { timeout: 60_000 }, async () => {
+test('StepGroup: one total with localized timing details on hover and keyboard focus', async () => {
   const m = createMount()
   const localeStore = makeTestStore({ locale: 'en' })
   const steps: FoldableStep[] = [
@@ -1100,7 +1100,7 @@ test('StepGroup: one total with localized timing details on hover and keyboard f
   }
 })
 
-test('StepGroup：进行中（active=true）不显示总耗时，单思考步委派 ThinkingRow 不嵌套摘要', { timeout: 60_000 }, async () => {
+test('StepGroup：进行中（active=true）不显示总耗时，单思考步委派 ThinkingRow 不嵌套摘要', async () => {
   const m = createMount()
   try {
     const steps: FoldableStep[] = [
@@ -1228,7 +1228,7 @@ function readUiRowCss(): string {
   return readFileSync(new URL('../../ui/src/primitives/TimelineRow.css', import.meta.url), 'utf8')
 }
 
-test('TraceRow 结构回归：普通 bash 行完整显示工具名与耗时，仅摘要可省略，窄栏双层不隐藏耗时', { timeout: 60_000 }, async () => {
+test('TraceRow 结构回归：普通 bash 行完整显示工具名与耗时，仅摘要可省略，窄栏双层不隐藏耗时', async () => {
   const style = document.createElement('style')
   style.textContent = readHostStyles()
   document.head.appendChild(style)
@@ -1257,7 +1257,7 @@ test('TraceRow 结构回归：普通 bash 行完整显示工具名与耗时，�
   }
 })
 
-test('TraceRow 结构回归：子代理会话内部工具行与普通行同契约（bash 完整、耗时完整、无嵌套按钮）', { timeout: 60_000 }, async () => {
+test('TraceRow 结构回归：子代理会话内部工具行与普通行同契约（bash 完整、耗时完整、无嵌套按钮）', async () => {
   const style = document.createElement('style')
   style.textContent = readHostStyles()
   document.head.appendChild(style)
@@ -1314,7 +1314,7 @@ test('TraceRow 结构回归：子代理会话内部工具行与普通行同契�
   }
 })
 
-test('TraceRow 结构回归：replaceRow 插件行经宿主 disclosure 桥保留 IO 面板、outline 锚点与兄弟按钮，导航不吞折叠', { timeout: 60_000 }, async () => {
+test('TraceRow 结构回归：replaceRow 插件行经宿主 disclosure 桥保留 IO 面板、outline 锚点与兄弟按钮，导航不吞折叠', async () => {
   const style = document.createElement('style')
   style.textContent = readHostStyles()
   document.head.appendChild(style)
@@ -1411,7 +1411,7 @@ test('TraceRow 结构回归：replaceRow 插件行经宿主 disclosure 桥保留
   }
 })
 
-test('TraceRow：tool.view 透传 presentationMeta 且不再透传 siblingCalls/structuredOutput（inline 与 replaceRow 行为不变）', { timeout: 60_000 }, async () => {
+test('TraceRow：tool.view 透传 presentationMeta 且不再透传 siblingCalls/structuredOutput（inline 与 replaceRow 行为不变）', async () => {
   const received: Array<Record<string, unknown>> = []
   seedPluginClientModule('demo:toolview', 'index.tsx', {
     ProbeToolView: (props: Record<string, unknown>) => {
@@ -1492,7 +1492,7 @@ test('TraceRow：tool.view 透传 presentationMeta 且不再透传 siblingCalls/
   }
 })
 
-test('ConversationTimeline 端到端装配：toolResult.details 透传至 ToolViewProps.presentationMeta，并通过 TimelineToolCallsContext 按 toolName 分片供给 useTimelineToolCalls（无关工具更新零通知）', { timeout: 60_000 }, async () => {
+test('ConversationTimeline 端到端装配：toolResult.details 透传至 ToolViewProps.presentationMeta，并通过 TimelineToolCallsContext 按 toolName 分片供给 useTimelineToolCalls（无关工具更新零通知）', async () => {
   resetPluginClientCache()
   const receivedProps = new Map<string, Record<string, unknown>>()
   const observedShards = new Map<string, ReadonlyArray<{ callId: string; status: string; presentationMeta?: Readonly<Record<string, unknown>> }>>()
@@ -1699,7 +1699,7 @@ test('ConversationTimeline 端到端装配：toolResult.details 透传至 ToolVi
   }
 })
 
-test('TraceRow：replaceRow=true 经 props.disclosure 把宿主 IO 面板接入公共行，保留插件跳转并展示完整入参/输出/截断与原始数据', { timeout: 60_000 }, async () => {
+test('TraceRow：replaceRow=true 经 props.disclosure 把宿主 IO 面板接入公共行，保留插件跳转并展示完整入参/输出/截断与原始数据', async () => {
   resetPluginClientCache()
   let cardClicks = 0
   seedPluginClientModule('demo:cards', 'index.tsx', {

@@ -2,7 +2,10 @@
  * Declarative Core Operation specifications for the `conversations` (incl. `search` and `artifacts_list`) domain.
  * Drives HTTP (`/api/conversations*`, `/api/search`), `core:conversations.*` actions, and static CLI commands.
  */
+import { CORE_HTTP_ROUTES } from '../core-rpc-routes.js'
+import type { JsonSchema } from '../plugin-contract-types.js'
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
+import { s, SCHEMA_PRIMITIVES } from '../schema-builder.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_EMPTY_INPUT_SCHEMA,
@@ -12,13 +15,15 @@ import {
   extendCoreObjectSchema,
   type CoreOperationSpec,
 } from './types.js'
-import type { JsonSchema } from '../plugin-contract-types.js'
 
-const MAX_SAFE_INTEGER = 9007199254740991
-const SAFE_POSITIVE_INT: JsonSchema = { type: 'integer', minimum: 1, maximum: MAX_SAFE_INTEGER }
-const SAFE_NON_NEGATIVE_INT: JsonSchema = { type: 'integer', minimum: 0, maximum: MAX_SAFE_INTEGER }
-const OWNERSHIP_SCHEMA: JsonSchema = { type: 'string', enum: ['human', 'helmx'] }
-const NON_EMPTY_STRING: JsonSchema = { type: 'string', minLength: 1 }
+const SAFE_POSITIVE_INT = SCHEMA_PRIMITIVES.safePositiveInt
+const SAFE_NON_NEGATIVE_INT = SCHEMA_PRIMITIVES.safeNonNegativeInt
+const OWNERSHIP_SCHEMA = s.enum(['human', 'helmx'] as const)
+const NON_EMPTY_STRING = SCHEMA_PRIMITIVES.nonEmptyString
+const SUBMISSION_OUTPUT_SCHEMA = s.object(
+  { submissionId: s.string() },
+  { additionalProperties: true },
+)
 
 /**
  * Compose an action-only mutation request schema: required `conversationId`, optional action controls,
@@ -45,10 +50,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationSearchQuery),
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/search',
-      queryParams: ['q', 'limit', 'maxPerConversation', 'profileId', 'ownedBy', 'topLevelOnly'],
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['conversations.search'],
     },
     cli: {
       command: ['search'],
@@ -69,18 +71,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationListQuery),
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/conversations',
-      queryParams: {
-        profileId: 'profileId',
-        status: 'status',
-        tag: 'tag',
-        ownedBy: 'ownedBy',
-        parent: 'parentConversationId',
-        topLevelOnly: 'topLevelOnly',
-        all: 'all',
-      },
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['conversations.list'],
       methodNotAllowed: true,
     },
     cli: {
@@ -100,27 +91,20 @@ export const CONVERSATION_CORE_OPERATIONS = [
     id: 'get',
     description:
       'Get conversation summary and paginated timeline entries (limit 1..500 or turn-aligned turns 1..50, mutually exclusive; view "full" [default] or "compact" for timing/tool metadata; use nextCursor for older pages)',
-    inputSchema: {
-      type: 'object',
-      properties: {
+    inputSchema: s.object(
+      {
         conversationId: SAFE_POSITIVE_INT,
-        limit: { type: 'integer', minimum: 1, maximum: 500 },
-        turns: { type: 'integer', minimum: 1, maximum: 50 },
-        cursor: NON_EMPTY_STRING,
-        view: { type: 'string', enum: ['full', 'compact'] },
+        limit: s.optional(s.integer({ minimum: 1, maximum: 500 })),
+        turns: s.optional(s.integer({ minimum: 1, maximum: 50 })),
+        cursor: s.optional(NON_EMPTY_STRING),
+        view: s.optional(s.enum(['full', 'compact'] as const)),
       },
-      required: ['conversationId'],
-      additionalProperties: false,
-      not: { type: 'object', required: ['limit', 'turns'] },
-    },
+      { not: { type: 'object', required: ['limit', 'turns'] } },
+    ),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/conversations/:id',
-      pathParams: { id: 'conversationId' },
+      ...CORE_HTTP_ROUTES['conversations.get'],
       pathValidators: { id: 'positiveInt' },
-      queryParams: ['limit', 'turns', 'cursor', 'view'],
-      bodyMode: 'none',
       methodNotAllowed: true,
     },
     cli: {
@@ -137,22 +121,14 @@ export const CONVERSATION_CORE_OPERATIONS = [
     domain: 'conversations',
     id: 'entry',
     description: 'Read a single untruncated timeline entry from a conversation',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        conversationId: SAFE_POSITIVE_INT,
-        entryId: SAFE_POSITIVE_INT,
-      },
-      required: ['conversationId', 'entryId'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({
+      conversationId: SAFE_POSITIVE_INT,
+      entryId: SAFE_POSITIVE_INT,
+    }),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/conversations/:id/entries/:entryId',
-      pathParams: { id: 'conversationId', entryId: 'entryId' },
+      ...CORE_HTTP_ROUTES['conversations.entry'],
       pathValidators: { id: 'positiveInt', entryId: 'positiveInt' },
-      bodyMode: 'none',
     },
     cli: {
       command: ['conversations', 'entry'],
@@ -175,10 +151,8 @@ export const CONVERSATION_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationInit),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/conversations',
+      ...CORE_HTTP_ROUTES['conversations.create'],
       status: 201,
-      bodyMode: 'required',
       methodNotAllowed: true,
     },
     cli: {
@@ -204,11 +178,8 @@ export const CONVERSATION_CORE_OPERATIONS = [
     ),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'PATCH',
-      path: '/api/conversations/:id',
-      pathParams: { id: 'conversationId' },
+      ...CORE_HTTP_ROUTES['conversations.update'],
       pathValidators: { id: 'positiveInt' },
-      bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationPatch),
       methodNotAllowed: true,
     },
@@ -235,11 +206,8 @@ export const CONVERSATION_CORE_OPERATIONS = [
     ),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'PUT',
-      path: '/api/conversations/:id/runtime-model',
-      pathParams: { id: 'conversationId' },
+      ...CORE_HTTP_ROUTES['conversations.runtime_model'],
       pathValidators: { id: 'positiveInt' },
-      bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationRuntimeModel),
       methodNotAllowed: true,
     },
@@ -263,22 +231,14 @@ export const CONVERSATION_CORE_OPERATIONS = [
       'Submit input to a conversation (optionally waiting for the reply); forces origin="agent" in session or process-token context and supports optional CAS expectedStateSeq',
     inputSchema: extendCoreObjectSchema(
       REQUEST_SCHEMAS.conversationInput,
-      { conversationId: SAFE_POSITIVE_INT, wait: { type: 'boolean' } },
+      { conversationId: SAFE_POSITIVE_INT, wait: s.boolean() },
       ['conversationId'],
     ),
-    outputSchema: {
-      type: 'object',
-      properties: { submissionId: { type: 'string' } },
-      required: ['submissionId'],
-    },
+    outputSchema: SUBMISSION_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/conversations/:id/input',
+      ...CORE_HTTP_ROUTES['conversations.send'],
       status: 202,
-      pathParams: { id: 'conversationId' },
       pathValidators: { id: 'positiveInt' },
-      queryParams: ['wait'],
-      bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationInput),
     },
     cli: {
@@ -293,7 +253,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     action: {
       exposeToPrompt: false,
       inputSchema: conversationMutationActionInputSchema(REQUEST_SCHEMAS.conversationInput, {
-        wait: { type: 'boolean' },
+        wait: s.boolean(),
       }),
     },
   },
@@ -305,22 +265,14 @@ export const CONVERSATION_CORE_OPERATIONS = [
       'Continue an idle conversation from its current context without rewinding or adding a new user message (optionally waiting for the reply); self-continue forbidden',
     inputSchema: extendCoreObjectSchema(
       CORE_EMPTY_INPUT_SCHEMA,
-      { conversationId: SAFE_POSITIVE_INT, wait: { type: 'boolean' } },
+      { conversationId: SAFE_POSITIVE_INT, wait: s.boolean() },
       ['conversationId'],
     ),
-    outputSchema: {
-      type: 'object',
-      properties: { submissionId: { type: 'string' } },
-      required: ['submissionId'],
-    },
+    outputSchema: SUBMISSION_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/conversations/:id/continue',
+      ...CORE_HTTP_ROUTES['conversations.continue'],
       status: 202,
-      pathParams: { id: 'conversationId' },
       pathValidators: { id: 'positiveInt' },
-      queryParams: ['wait'],
-      bodyMode: 'none',
     },
     cli: {
       command: ['conversations', 'continue'],
@@ -329,7 +281,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     action: {
       exposeToPrompt: false,
       inputSchema: conversationMutationActionInputSchema(CORE_EMPTY_INPUT_SCHEMA, {
-        wait: { type: 'boolean' },
+        wait: s.boolean(),
       }),
     },
   },
@@ -345,11 +297,8 @@ export const CONVERSATION_CORE_OPERATIONS = [
     ),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/conversations/:id/withdraw',
-      pathParams: { id: 'conversationId' },
+      ...CORE_HTTP_ROUTES['conversations.withdraw'],
       pathValidators: { id: 'positiveInt' },
-      bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationWithdraw),
     },
     cli: {
@@ -373,11 +322,8 @@ export const CONVERSATION_CORE_OPERATIONS = [
     ),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/conversations/:id/promote',
-      pathParams: { id: 'conversationId' },
+      ...CORE_HTTP_ROUTES['conversations.promote'],
       pathValidators: { id: 'positiveInt' },
-      bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationPromote),
     },
     cli: {
@@ -395,19 +341,11 @@ export const CONVERSATION_CORE_OPERATIONS = [
     id: 'abort',
     description:
       'Abort the currently running turn of another conversation (self-abort forbidden)',
-    inputSchema: {
-      type: 'object',
-      properties: { conversationId: SAFE_POSITIVE_INT },
-      required: ['conversationId'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({ conversationId: SAFE_POSITIVE_INT }),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/conversations/:id/abort',
-      pathParams: { id: 'conversationId' },
+      ...CORE_HTTP_ROUTES['conversations.abort'],
       pathValidators: { id: 'positiveInt' },
-      bodyMode: 'none',
     },
     cli: {
       command: ['abort'],
@@ -430,11 +368,8 @@ export const CONVERSATION_CORE_OPERATIONS = [
     ),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/conversations/:id/reset',
-      pathParams: { id: 'conversationId' },
+      ...CORE_HTTP_ROUTES['conversations.reset'],
       pathValidators: { id: 'positiveInt' },
-      bodyMode: 'optional',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationReset),
     },
     cli: {
@@ -458,12 +393,9 @@ export const CONVERSATION_CORE_OPERATIONS = [
     ),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/conversations/:id/compact',
+      ...CORE_HTTP_ROUTES['conversations.compact'],
       status: 202,
-      pathParams: { id: 'conversationId' },
       pathValidators: { id: 'positiveInt' },
-      bodyMode: 'optional',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationCompact),
     },
     cli: {
@@ -488,12 +420,9 @@ export const CONVERSATION_CORE_OPERATIONS = [
     ),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/conversations/:id/fork',
+      ...CORE_HTTP_ROUTES['conversations.fork'],
       status: 201,
-      pathParams: { id: 'conversationId' },
       pathValidators: { id: 'positiveInt' },
-      bodyMode: 'optional',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationFork),
     },
     cli: {
@@ -514,19 +443,11 @@ export const CONVERSATION_CORE_OPERATIONS = [
     domain: 'conversations',
     id: 'delete',
     description: 'Delete another conversation and its derived child subtree (self-delete forbidden)',
-    inputSchema: {
-      type: 'object',
-      properties: { conversationId: SAFE_POSITIVE_INT },
-      required: ['conversationId'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({ conversationId: SAFE_POSITIVE_INT }),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: {
-      method: 'DELETE',
-      path: '/api/conversations/:id',
-      pathParams: { id: 'conversationId' },
+      ...CORE_HTTP_ROUTES['conversations.delete'],
       pathValidators: { id: 'positiveInt' },
-      bodyMode: 'none',
       methodNotAllowed: true,
     },
     cli: {
@@ -547,9 +468,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationBulkDelete),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/conversations/bulk-delete',
-      bodyMode: 'required',
+      ...CORE_HTTP_ROUTES['conversations.bulk_delete'],
       methodNotAllowed: true,
     },
     cli: {
@@ -566,19 +485,11 @@ export const CONVERSATION_CORE_OPERATIONS = [
     domain: 'conversations',
     id: 'artifacts_list',
     description: 'List conversation artifacts metadata (GET /api/conversations/:id/artifacts)',
-    inputSchema: {
-      type: 'object',
-      properties: { conversationId: SAFE_POSITIVE_INT },
-      required: ['conversationId'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({ conversationId: SAFE_POSITIVE_INT }),
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/conversations/:id/artifacts',
-      pathParams: { id: 'conversationId' },
+      ...CORE_HTTP_ROUTES['conversations.artifacts_list'],
       pathValidators: { id: 'positiveInt' },
-      bodyMode: 'none',
     },
     cli: {
       command: ['artifacts', 'list'],

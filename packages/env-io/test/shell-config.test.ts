@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -49,8 +49,8 @@ function makeFakeIo(opts: FakeIoOptions): { io: ShellProbeIo; probeCalls: Array<
   return { io, probeCalls }
 }
 
-describe('shell-config: Windows Git Bash detection and WSL filtering', { timeout: 60_000 }, () => {
-  it('finds Git Bash under %ProgramW6432%, %LOCALAPPDATA%, %USERPROFILE%\\scoop, and %SCOOP%', { timeout: 60_000 }, async () => {
+describe('shell-config: Windows Git Bash detection and WSL filtering', () => {
+  it('finds Git Bash under %ProgramW6432%, %LOCALAPPDATA%, %USERPROFILE%\\scoop, and %SCOOP%', async () => {
     {
       const target = 'D:\\Programs\\Git\\bin\\bash.exe'
       const { io } = makeFakeIo({
@@ -83,7 +83,7 @@ describe('shell-config: Windows Git Bash detection and WSL filtering', { timeout
     }
   })
 
-  it('derives D:\\Git, mingw64, and Scoop shim paths via where.exe git.exe when defaults are absent', { timeout: 60_000 }, async () => {
+  it('derives D:\\Git, mingw64, and Scoop shim paths via where.exe git.exe when defaults are absent', async () => {
     // 1) D:\Git\cmd\git.exe -> D:\Git\bin\bash.exe
     {
       const bash = 'D:\\Git\\bin\\bash.exe'
@@ -124,7 +124,7 @@ describe('shell-config: Windows Git Bash detection and WSL filtering', { timeout
     }
   })
 
-  it('skips System32 and WindowsApps WSL launchers from where.exe bash.exe and picks MSYS2 bash.exe', { timeout: 60_000 }, async () => {
+  it('skips System32 and WindowsApps WSL launchers from where.exe bash.exe and picks MSYS2 bash.exe', async () => {
     const msysBash = 'C:\\msys64\\usr\\bin\\bash.exe'
     const { io } = makeFakeIo({
       existingPaths: [
@@ -149,7 +149,7 @@ describe('shell-config: Windows Git Bash detection and WSL filtering', { timeout
     assert.deepEqual(res, { ok: true, value: { shell: msysBash, args: ['-c'], commandTransport: 'argv' } })
   })
 
-  it('fails explicitly when only WSL launchers exist and no native Windows Bash is found', { timeout: 60_000 }, async () => {
+  it('fails explicitly when only WSL launchers exist and no native Windows Bash is found', async () => {
     const { io } = makeFakeIo({
       existingPaths: [
         'C:\\Windows\\System32\\bash.exe',
@@ -177,7 +177,7 @@ describe('shell-config: Windows Git Bash detection and WSL filtering', { timeout
     }
   })
 
-  it('honors explicit customShellPath=System32\\bash.exe with stdin mode; fails when missing', { timeout: 60_000 }, async () => {
+  it('honors explicit customShellPath=System32\\bash.exe with stdin mode; fails when missing', async () => {
     const wsl = 'C:\\Windows\\System32\\bash.exe'
     assert.equal(isLegacyWslBashPath(wsl, { SystemRoot: 'C:\\Windows' }), true)
     assert.equal(isWslBashLauncherPath('D:\\Custom\\Microsoft\\WindowsApps\\bash.exe', {}), true)
@@ -189,7 +189,7 @@ describe('shell-config: Windows Git Bash detection and WSL filtering', { timeout
     assert.deepEqual(missing, { ok: false, message: 'Custom shell path not found: D:\\missing\\bash.exe' })
   })
 
-  it('preserves /bin/bash -> which bash -> sh fallback on linux', { timeout: 60_000 }, async () => {
+  it('preserves /bin/bash -> which bash -> sh fallback on linux', async () => {
     {
       const { io } = makeFakeIo({ platform: 'linux', existingPaths: ['/bin/bash'] })
       assert.deepEqual(await resolveShellConfigWithIo(undefined, io), {
@@ -217,7 +217,7 @@ describe('shell-config: Windows Git Bash detection and WSL filtering', { timeout
     }
   })
 
-  it('execProbe settles on timeout even when detached grandchild holds stdout and bounds stdout accumulation', { timeout: 60_000 }, async (t) => {
+  it('execProbe settles on timeout even when detached grandchild holds stdout and bounds stdout accumulation', async (t) => {
     const dir = useTempDir(t, 'helmx-shell-probe-')
     const { execProbe } = createNodeShellProbeIo()
 
@@ -238,7 +238,7 @@ describe('shell-config: Windows Git Bash detection and WSL filtering', { timeout
       // pid file always finds it gone and silently skips the kill, leaking the detached grandchild
       // (it left the probe's process group, so `killProcessTree` cannot reach it either).
       let grandPid: number | undefined
-      t.after(() => {
+      t.onTestFinished(() => {
         if (grandPid !== undefined && Number.isInteger(grandPid) && grandPid > 0) {
           try {
             process.kill(grandPid, 'SIGKILL')
@@ -246,7 +246,7 @@ describe('shell-config: Windows Git Bash detection and WSL filtering', { timeout
             // already exited
           }
         }
-      }, { timeout: 60_000 })
+      })
 
       const script = [
         "const fs = require('node:fs');",

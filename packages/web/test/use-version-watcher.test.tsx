@@ -8,7 +8,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -244,7 +244,6 @@ let harness: Harness | undefined
 let entryCleanup: (() => void) | undefined
 describe("use-version-watcher", () => {
 
-
   afterEach(() => {
     harness?.unmount()
     harness = undefined
@@ -264,13 +263,13 @@ describe("use-version-watcher", () => {
     document.body.innerHTML = ''
     document.head.innerHTML = ''
     setVisible(true)
-  }, { timeout: 60_000 })
+  })
 
   // ---------------------------------------------------------------------------
   // bootId 触发与 clean 刷新
   // ---------------------------------------------------------------------------
 
-  test('bootId 首次快照只建基线不探测；之后变化立即探测且指纹未变不刷新', { timeout: 60_000 }, async () => {
+  test('bootId 首次快照只建基线不探测；之后变化立即探测且指纹未变不刷新', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -290,7 +289,7 @@ describe("use-version-watcher", () => {
     assert.equal(h.reloads(), 0)
   })
 
-  test('bootId 变化后探测到新入口：clean 状态自动 reload 一次，后续探测不重复刷新', { timeout: 60_000 }, async () => {
+  test('bootId 变化后探测到新入口：clean 状态自动 reload 一次，后续探测不重复刷新', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -309,7 +308,7 @@ describe("use-version-watcher", () => {
     assert.equal(h.reloads(), 1, 'reload 已触发过，不重复')
   })
 
-  test('dev 入口（无 /assets/ module script）整体休眠：任何触发都不探测不刷新', { timeout: 60_000 }, async () => {
+  test('dev 入口（无 /assets/ module script）整体休眠：任何触发都不探测不刷新', async () => {
     harness = mountWatcher()
     const h = harness
     h.renderStore('boot-1')
@@ -331,7 +330,7 @@ describe("use-version-watcher", () => {
   // dirty 挂起与 clean 补刷
   // ---------------------------------------------------------------------------
 
-  test('会话 Composer 有本地草稿时不自动 reload：挂起提示 + 立即刷新动作；dirty 转清后自动补刷一次', { timeout: 60_000 }, async () => {
+  test('会话 Composer 有本地草稿时不自动 reload：挂起提示 + 立即刷新动作；dirty 转清后自动补刷一次', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -362,7 +361,7 @@ describe("use-version-watcher", () => {
     assert.equal(h.reloads(), 1, 'dirty 转清自动补刷')
   })
 
-  test('待命草稿（任意坐标非空正文）挂起，并区分当前可见与后台草稿；草稿清空后补刷', { timeout: 60_000 }, async () => {
+  test('待命草稿（任意坐标非空正文）挂起，并区分当前可见与后台草稿；草稿清空后补刷', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -393,7 +392,7 @@ describe("use-version-watcher", () => {
     assert.equal(h.reloads(), 1)
   })
 
-  test('探测失败不误判：dirty 现场保持原状，不产生待刷新提示', { timeout: 60_000 }, async () => {
+  test('探测失败不误判：dirty 现场保持原状，不产生待刷新提示', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -424,7 +423,7 @@ describe("use-version-watcher", () => {
   const htmlOf = (entry: string): Response =>
     new Response(builtIndexHtml(entry), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
 
-  test('在途探测期间 bootId 变化不吞快速触发：完成后立刻补探并采用最新结果', { timeout: 60_000 }, async () => {
+  test('在途探测期间 bootId 变化不吞快速触发：完成后立刻补探并采用最新结果', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -456,7 +455,7 @@ describe("use-version-watcher", () => {
     })
   })
 
-  test('卸载时在途探测回包被丢弃：不推进状态、不触发 reload', { timeout: 60_000 }, async () => {
+  test('卸载时在途探测回包被丢弃：不推进状态、不触发 reload', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -483,7 +482,7 @@ describe("use-version-watcher", () => {
   // 弹窗与焦点保护（保守挂起条件）
   // ---------------------------------------------------------------------------
 
-  test('任意 activeModal（含只读 artifact-preview）挂起自动刷新；关闭后自动补刷', { timeout: 60_000 }, async () => {
+  test('任意 activeModal（含只读 artifact-preview）挂起自动刷新；关闭后自动补刷', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -504,7 +503,7 @@ describe("use-version-watcher", () => {
     assert.equal(h.reloads(), 1, '弹窗关闭自动补刷')
   })
 
-  test('草稿 + 弹窗同时在场：deferReason 如实组合，两者都解除后才补刷', { timeout: 60_000 }, async () => {
+  test('草稿 + 弹窗同时在场：deferReason 如实组合，两者都解除后才补刷', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -534,7 +533,7 @@ describe("use-version-watcher", () => {
     assert.equal(h.reloads(), 1)
   })
 
-  test('空输入框或未改动预填值聚焦不误拦；实际编辑挂起，删回原值或失焦后自动补刷', { timeout: 60_000 }, async () => {
+  test('空输入框或未改动预填值聚焦不误拦；实际编辑挂起，删回原值或失焦后自动补刷', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -576,7 +575,7 @@ describe("use-version-watcher", () => {
     input.remove()
   })
 
-  test('聚焦中的脏输入框被直接卸载或 display:none 隐藏时，无 focusout 也自愈并补刷', { timeout: 60_000 }, async () => {
+  test('聚焦中的脏输入框被直接卸载或 display:none 隐藏时，无 focusout 也自愈并补刷', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -608,7 +607,7 @@ describe("use-version-watcher", () => {
     wrap.remove()
   })
 
-  test('聚焦中的脏输入框从 DOM 移除（如 AuthGate/重命名卸载）时自动自愈补刷', { timeout: 60_000 }, async () => {
+  test('聚焦中的脏输入框从 DOM 移除（如 AuthGate/重命名卸载）时自动自愈补刷', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -635,7 +634,7 @@ describe("use-version-watcher", () => {
     assert.equal(h.reloads(), 1, 'DOM 移除后自动解除挂起并补刷')
   })
 
-  test('受管 Composer 空 textarea 聚焦不误拦，仅 IME 组合输入期间保护', { timeout: 60_000 }, async () => {
+  test('受管 Composer 空 textarea 聚焦不误拦，仅 IME 组合输入期间保护', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -671,7 +670,7 @@ describe("use-version-watcher", () => {
     textarea.remove()
   })
 
-  test('非受管 contenteditable（如 Notes/Profile WYSIWYG）输入改动时保护，受管 WYSIWYG 空框聚焦不误拦', { timeout: 60_000 }, async () => {
+  test('非受管 contenteditable（如 Notes/Profile WYSIWYG）输入改动时保护，受管 WYSIWYG 空框聚焦不误拦', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -723,7 +722,7 @@ describe("use-version-watcher", () => {
     unmanagedCe.remove()
   })
 
-  test('分屏与抽屉内的会话草稿计为当前可见，其余隐藏会话计为后台草稿', { timeout: 60_000 }, async () => {
+  test('分屏与抽屉内的会话草稿计为当前可见，其余隐藏会话计为后台草稿', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -801,7 +800,7 @@ describe("use-version-watcher", () => {
     updatedAt: 1,
   }
 
-  test('Composer 实例上报与卸载清报：旧实例残留不阻塞刷新', { timeout: 60_000 }, async () => {
+  test('Composer 实例上报与卸载清报：旧实例残留不阻塞刷新', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -866,7 +865,7 @@ describe("use-version-watcher", () => {
   // visibility / focus 节流与轮询
   // ---------------------------------------------------------------------------
 
-  test('visibilitychange 变 visible 与 focus 立即探测，5s 节流窗口内不重复', { timeout: 60_000 }, async () => {
+  test('visibilitychange 变 visible 与 focus 立即探测，5s 节流窗口内不重复', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -899,7 +898,7 @@ describe("use-version-watcher", () => {
     })
   })
 
-  test('visible 期间按周期轮询；hidden 暂停；恢复 visible 后继续', { timeout: 60_000 }, async () => {
+  test('visible 期间按周期轮询；hidden 暂停；恢复 visible 后继续', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     await withTimings({ pollIntervalMs: 15, visibilityThrottleMs: 0 }, async () => {
       harness = mountWatcher()
@@ -925,7 +924,7 @@ describe("use-version-watcher", () => {
   // vite:preloadError 弱网安全守卫
   // ---------------------------------------------------------------------------
 
-  test('vite:preloadError：/index.html 指纹未变时不强刷整页，暴露可恢复 preloadError 状态并推送通知', { timeout: 60_000 }, async () => {
+  test('vite:preloadError：/index.html 指纹未变时不强刷整页，暴露可恢复 preloadError 状态并推送通知', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher(builtIndexHtml(CURRENT_ENTRY))
     const h = harness
@@ -954,7 +953,7 @@ describe("use-version-watcher", () => {
     assert.equal(h.view().preloadError, false, '重试后可复位 preloadError 状态')
   })
 
-  test('vite:preloadError：探测失败（500 / 离线）同样不强刷整页，保留草稿并暴露可恢复状态', { timeout: 60_000 }, async () => {
+  test('vite:preloadError：探测失败（500 / 离线）同样不强刷整页，保留草稿并暴露可恢复状态', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -972,7 +971,7 @@ describe("use-version-watcher", () => {
     assert.equal(h.view().preloadError, true)
   })
 
-  test('vite:preloadError：探测到 /index.html 指纹确已变更时升级重载（clean 立即刷新、dirty 挂起转清补刷）', { timeout: 60_000 }, async () => {
+  test('vite:preloadError：探测到 /index.html 指纹确已变更时升级重载（clean 立即刷新、dirty 挂起转清补刷）', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher(builtIndexHtml(NEW_ENTRY))
     const h = harness
@@ -1006,7 +1005,7 @@ describe("use-version-watcher", () => {
     assert.equal(h.reloads(), 1, '防重复刷新')
   })
 
-  test('vite:preloadError：先弱网失败后服务端发版，再次探测确认指纹变更后升级刷新', { timeout: 60_000 }, async () => {
+  test('vite:preloadError：先弱网失败后服务端发版，再次探测确认指纹变更后升级刷新', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher(builtIndexHtml(CURRENT_ENTRY))
     const h = harness
@@ -1029,7 +1028,7 @@ describe("use-version-watcher", () => {
     assert.equal(h.reloads(), 1, '指纹变化后按版本更新逻辑刷新')
   })
 
-  test('vite:preloadError 命中新指纹但 storage 不可用：fail-closed 保留横幅与手动刷新', { timeout: 60_000 }, async () => {
+  test('vite:preloadError 命中新指纹但 storage 不可用：fail-closed 保留横幅与手动刷新', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher(builtIndexHtml(NEW_ENTRY))
     const h = harness
@@ -1058,7 +1057,7 @@ describe("use-version-watcher", () => {
   // WebView-safe 刷新：导航阶梯、手动不短路、升级重试与跨页防环
   // ---------------------------------------------------------------------------
 
-  test('手动「立即刷新」不被一次性闸门短路：自动刷新已尝试（页面未真正导航）后仍可再触发', { timeout: 60_000 }, async () => {
+  test('手动「立即刷新」不被一次性闸门短路：自动刷新已尝试（页面未真正导航）后仍可再触发', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -1083,7 +1082,7 @@ describe("use-version-watcher", () => {
     assert.equal(h.reloads(), 3, '手动动作可重复触发，不受自动闸门/名额约束')
   })
 
-  test('WebView 吞掉同址导航时自动升级 cache-buster：URL 保留 pathname/query/hash 且不累积', { timeout: 60_000 }, async () => {
+  test('WebView 吞掉同址导航时自动升级 cache-buster：URL 保留 pathname/query/hash 且不累积', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     const stub = makeStubLocation({ pathname: '/', search: '?x=1', hash: '#/c/7' })
     harness = mountWatcher(builtIndexHtml(CURRENT_ENTRY), { location: stub.location })
@@ -1118,7 +1117,7 @@ describe("use-version-watcher", () => {
     })
   })
 
-  test('升级 timer 被后续手动导航取代：待决窗口内手动点击只发一次导航，不追加自动升级', { timeout: 60_000 }, async () => {
+  test('升级 timer 被后续手动导航取代：待决窗口内手动点击只发一次导航，不追加自动升级', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     const stub = makeStubLocation({ hash: '#/c/3' })
     harness = mountWatcher(builtIndexHtml(CURRENT_ENTRY), { location: stub.location })
@@ -1146,7 +1145,7 @@ describe("use-version-watcher", () => {
     })
   })
 
-  test('升级窗口内出现本地输入现场：放弃自动升级；转清后自动路径也不再重复导航，手动仍可用', { timeout: 60_000 }, async () => {
+  test('升级窗口内出现本地输入现场：放弃自动升级；转清后自动路径也不再重复导航，手动仍可用', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     const stub = makeStubLocation({ hash: '#/c/9' })
     harness = mountWatcher(builtIndexHtml(CURRENT_ENTRY), { location: stub.location })
@@ -1180,7 +1179,7 @@ describe("use-version-watcher", () => {
     })
   })
 
-  test('同目标入口的自动刷新跨页仅一次：上一页未落地不再自动刷，横幅与手动动作保留', { timeout: 60_000 }, async () => {
+  test('同目标入口的自动刷新跨页仅一次：上一页未落地不再自动刷，横幅与手动动作保留', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     // 模拟上一页已对同一新入口自动发起过刷新（WebView 回吐旧缓存、未真正落地）
     sessionStorage.setItem(FINGERPRINT_RELOAD_GUARD_KEY, NEW_ENTRY)
@@ -1201,7 +1200,7 @@ describe("use-version-watcher", () => {
     assert.equal(h.reloads(), 1, '手动刷新不受跨页防环约束')
   })
 
-  test('storage 不可用：指纹驱动的自动刷新同样拒绝（fail-closed 防跨页无限刷新），保留横幅与手动', { timeout: 60_000 }, async () => {
+  test('storage 不可用：指纹驱动的自动刷新同样拒绝（fail-closed 防跨页无限刷新），保留横幅与手动', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness
@@ -1251,7 +1250,7 @@ describe("use-version-watcher", () => {
   // 卸载清理
   // ---------------------------------------------------------------------------
 
-  test('卸载后清理 listener 与轮询 timer：事件不再探测，周期不再触发', { timeout: 60_000 }, async () => {
+  test('卸载后清理 listener 与轮询 timer：事件不再探测，周期不再触发', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     await withTimings({ pollIntervalMs: 15, visibilityThrottleMs: 0 }, async () => {
       harness = mountWatcher()
@@ -1277,7 +1276,7 @@ describe("use-version-watcher", () => {
   // Provider 集成：SSE snapshot 的 bootId 暴露为 store.kernelBootId
   // ---------------------------------------------------------------------------
 
-  test('HelmxStoreProvider：snapshot 把 bootId 暴露到 store.kernelBootId，重连换代后推进', { timeout: 60_000 }, async () => {
+  test('HelmxStoreProvider：snapshot 把 bootId 暴露到 store.kernelBootId，重连换代后推进', async () => {
     const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
     const { useHelmxStore } = await import('../src/lib/store-context.js')
 
@@ -1392,7 +1391,7 @@ describe("use-version-watcher", () => {
     }
   })
 
-  test('App 版本横幅集成：渲染显式 type=button 立即刷新按钮并直连 reloadNow 触发导航', { timeout: 60_000 }, async () => {
+  test('App 版本横幅集成：渲染显式 type=button 立即刷新按钮并直连 reloadNow 触发导航', async () => {
     const { App } = await import('../src/App.js')
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     const originalFetch = globalThis.fetch
@@ -1471,7 +1470,7 @@ describe("use-version-watcher", () => {
     }
   })
 
-  test('P0-4 & P3-3：@helmx/ui DetailDrawer 打开期间挂起版本自动刷新，关闭后自动补刷；preloadError 通知按 en/zh-CN 本地化且不因语言切换重复注册监听', { timeout: 60_000 }, async () => {
+  test('P0-4 & P3-3：@helmx/ui DetailDrawer 打开期间挂起版本自动刷新，关闭后自动补刷；preloadError 通知按 en/zh-CN 本地化且不因语言切换重复注册监听', async () => {
     const { DetailDrawer } = await import('@helmx/ui')
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     let html = builtIndexHtml(CURRENT_ENTRY)
@@ -1567,7 +1566,7 @@ describe("use-version-watcher", () => {
     }
   })
 
-  test('窄屏收起右舞台（rightOpen=false 但保留 rightStage.tabs）不再误判 modalOpen，可正常自动刷新', { timeout: 60_000 }, async () => {
+  test('窄屏收起右舞台（rightOpen=false 但保留 rightStage.tabs）不再误判 modalOpen，可正常自动刷新', async () => {
     const origMatchMedia = window.matchMedia
     window.matchMedia = ((query: string) => ({
       matches: false,
@@ -1610,7 +1609,7 @@ describe("use-version-watcher", () => {
     }
   })
 
-  test('主舞台多文档脏标签与右舞台脏标签（含收起保活与右舞台最大化）均能挂起并在清除后自动补刷', { timeout: 60_000 }, async () => {
+  test('主舞台多文档脏标签与右舞台脏标签（含收起保活与右舞台最大化）均能挂起并在清除后自动补刷', async () => {
     const origMatchMedia = window.matchMedia
     window.matchMedia = ((query: string) => ({
       matches: query === '(min-width: 1024px)',
@@ -1696,7 +1695,7 @@ describe("use-version-watcher", () => {
     }
   })
 
-  test('纯 CSS 变更与 pre-captured initialEntry：运行期动态注入 link 不误报，CSS hash 变更触发刷新', { timeout: 60_000 }, async () => {
+  test('纯 CSS 变更与 pre-captured initialEntry：运行期动态注入 link 不误报，CSS hash 变更触发刷新', async () => {
     const initialHtml =
       `<!doctype html><html><head>` +
       `<script type="module" crossorigin src="${CURRENT_ENTRY}"></script>` +
@@ -1744,7 +1743,7 @@ describe("use-version-watcher", () => {
     assert.equal(h.reloads(), 1, 'clean 状态下纯 CSS 升级立即自动刷新')
   })
 
-  test('会话内非 Composer 表单脏态（如 AskCard 未提交草稿）在失焦后仍挂起，清空后补刷', { timeout: 60_000 }, async () => {
+  test('会话内非 Composer 表单脏态（如 AskCard 未提交草稿）在失焦后仍挂起，清空后补刷', async () => {
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     harness = mountWatcher()
     const h = harness

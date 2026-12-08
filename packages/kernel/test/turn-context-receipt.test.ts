@@ -10,7 +10,7 @@
  */
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import type { Message } from '@earendil-works/pi-ai'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationTurnContextEvent, HelmxEventFrame } from '@helmx/protocol'
@@ -26,16 +26,16 @@ import { openRuntime } from './helpers/runtime-fixture.js'
 
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-turn-context-receipt-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
-describe('buildTurnContextEvent', { timeout: 60_000 }, () => {
-  it('measures only delivered SDK tools (ignoring internal schemas), respects section ordering, flags warn sections, counts images as 4800 chars, and redacts before hashing', { timeout: 60_000 }, () => {
+describe('buildTurnContextEvent', () => {
+  it('measures only delivered SDK tools (ignoring internal schemas), respects section ordering, flags warn sections, counts images as 4800 chars, and redacts before hashing', () => {
     const secret = 'sk-super-secret-value-12345'
     const redact = (text: string): string => text.replaceAll(secret, '[REDACTED]')
 
@@ -146,8 +146,8 @@ describe('buildTurnContextEvent', { timeout: 60_000 }, () => {
   })
 })
 
-describe('EventHub.dispatchTransientTurnContext', { timeout: 60_000 }, () => {
-  it('delivers internally with seq=0 and zero SSE broadcast, while EventHub.publish rejects conversation.turn_context', { timeout: 60_000 }, () => {
+describe('EventHub.dispatchTransientTurnContext', () => {
+  it('delivers internally with seq=0 and zero SSE broadcast, while EventHub.publish rejects conversation.turn_context', () => {
     const hub = new EventHub({
       initialSeq: 0,
       snapshot: () => ({ seq: 0, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [] }),
@@ -193,8 +193,8 @@ describe('EventHub.dispatchTransientTurnContext', { timeout: 60_000 }, () => {
   })
 })
 
-describe('KernelRuntime real conversation.turn_context integration', { timeout: 60_000 }, () => {
-  it('emits conversation.turn_context even with no mutating hooks, keeps SSE clean, and rejects plugin emitEvent spoofing', { timeout: 60_000 }, async () => {
+describe('KernelRuntime real conversation.turn_context integration', () => {
+  it('emits conversation.turn_context even with no mutating hooks, keeps SSE clean, and rejects plugin emitEvent spoofing', async () => {
     const dir = join(root, 'kernel-turn-context-e2e')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     const received: ConversationTurnContextEvent[] = []
@@ -271,7 +271,7 @@ describe('KernelRuntime real conversation.turn_context integration', { timeout: 
     }
   })
 
-  it('inheritPromptPrefix freezes converged parent prefix for same-model forks and falls back on model or plugin epoch change', { timeout: 60_000 }, async () => {
+  it('inheritPromptPrefix freezes converged parent prefix for same-model forks and falls back on model or plugin epoch change', async () => {
     const dir = join(root, 'kernel-inherit-prefix')
     const { models, faux } = makeFauxModels({
       models: [{ id: 'faux-1' }, { id: 'faux-2' }],

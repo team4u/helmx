@@ -18,7 +18,7 @@
  *   and cross-plugin action references (validated on target enable without blocking valid registration order).
  */
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'vitest';
 import {
   HelmxError,
   KNOWN_PLUGIN_UI_SURFACES,
@@ -44,7 +44,7 @@ function registerCompleter(ui: UiRegistry, pluginId: string, id: string, source:
   ui.registerUi(pluginId, 'composer.completer', { id, label: id, trigger: '@', source });
 }
 
-test('composerCompleter: disallowed client track, trigger allowlist, and source shape validation', { timeout: 60_000 }, () => {
+test('composerCompleter: disallowed client track, trigger allowlist, and source shape validation', () => {
   const ui = new UiRegistry(createPluginBuildProvider());
 
   // Valid action sources (including cross-plugin references)
@@ -76,7 +76,7 @@ test('composerCompleter: disallowed client track, trigger allowlist, and source 
   );
 });
 
-test('composerCompleter: doc/sessionDoc sources still enforce safe source shape without define-time doc reference checks', { timeout: 60_000 }, () => {
+test('composerCompleter: doc/sessionDoc sources still enforce safe source shape without define-time doc reference checks', () => {
   const ui = new UiRegistry(createPluginBuildProvider());
   registerCompleter(ui, 'p1', 'd1', { kind: 'doc', name: 'items', itemsField: 'entries' });
   registerCompleter(ui, 'p1', 's1', { kind: 'sessionDoc', name: 'ctx', itemsField: 'list' });
@@ -97,7 +97,7 @@ test('composerCompleter: doc/sessionDoc sources still enforce safe source shape 
 // UiRegistry boundaries: plugin.slot
 // ---------------------------------------------------------------------------
 
-test('plugin.slot: requires client reference, clientRoot, valid relative module path, and build provider', { timeout: 60_000 }, () => {
+test('plugin.slot: requires client reference, clientRoot, valid relative module path, and build provider', () => {
   const ui = new UiRegistry(createPluginBuildProvider());
 
   ui.registerUi(
@@ -149,7 +149,7 @@ test('plugin.slot: requires client reference, clientRoot, valid relative module 
 // UiRegistry boundaries: display copy fields (LocalizedText)
 // ---------------------------------------------------------------------------
 
-test('display copy fields: one registerUi guard covers label/title/description on every surface (maps accepted, blanks rejected)', { timeout: 60_000 }, () => {
+test('display copy fields: one registerUi guard covers label/title/description on every surface (maps accepted, blanks rejected)', () => {
   const ui = new UiRegistry(createPluginBuildProvider());
   const badCopy: unknown[] = [
     '', '   ', 42, true, null, [], { fr: 'x' }, { 'zh-cn': 'x' }, { en: 1 }, { en: '' }, { en: 'Hi', 'zh-CN': ' ' },
@@ -319,7 +319,7 @@ const noopAction = (id: string, extra: Partial<PluginActionSpec<unknown, unknown
   ...extra,
 });
 
-test('host: new contracts preserve contributions across register/disable/enable and ctx.ui methods derive from UI_SURFACES', { timeout: 60_000 }, async () => {
+test('host: new contracts preserve contributions across register/disable/enable and ctx.ui methods derive from UI_SURFACES', async () => {
   const { host, dataDir } = await createHost();
   // definePlugin runs on register and again on enable: both must expose the same method set.
   const ctxUiMethods = new Set<string>();
@@ -383,7 +383,7 @@ test('host: new contracts preserve contributions across register/disable/enable 
   }
 });
 
-test('host: completer binding to own action validates missing/non-idempotent actions at end of define phase', { timeout: 60_000 }, async () => {
+test('host: completer binding to own action validates missing/non-idempotent actions at end of define phase', async () => {
   const { host, dataDir } = await createHost();
   try {
     // Referencing undeclared action rejects at end of define phase (registration fails cleanly with no leftover UI)
@@ -437,7 +437,7 @@ test('host: completer binding to own action validates missing/non-idempotent act
   }
 });
 
-test('host: completer cross-plugin actions validate on target enable without blocking valid registration order', { timeout: 60_000 }, async () => {
+test('host: completer cross-plugin actions validate on target enable without blocking valid registration order', async () => {
   const { host, dataDir } = await createHost();
   const consumer = (target?: string): PluginDefinition => ({
     id: 'test:consumer',

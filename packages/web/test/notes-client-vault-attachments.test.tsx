@@ -3,7 +3,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, beforeEach, describe, test } from 'node:test'
+import { beforeAll, beforeEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { importBuiltinClientModule } from './helpers/builtin-clients.js'
@@ -18,7 +18,6 @@ import {
   MODIFIED_OVERVIEW_MS,
   SAMPLE_INDEX,
   SAMPLE_NOTES,
-  TIMEOUT,
   buttonByText,
   createDeferred,
   createDomWysiwygLoader,
@@ -41,19 +40,19 @@ import {
 describe('notes-client-vault-attachments', () => {
   let resetNotesCacheForTests: () => void = () => {}
 
-  before(async () => {
+  beforeAll(async () => {
     await loadNotesComponents()
     const cacheMod = await importBuiltinClientModule('builtin:notes', 'notes-cache.ts')
     resetNotesCacheForTests = cacheMod['resetNotesCacheForTests'] as () => void
-  }, { timeout: 60_000 })
+  })
 
   beforeEach(() => {
     window.localStorage.clear()
     window.sessionStorage.clear()
     resetNotesCacheForTests()
-  }, { timeout: 60_000 })
+  })
 
-  test('New Note entries: Topbar CTA (honors folder filter), empty Vault/Folder CTAs, and ?create=1 StrictMode-safe deep link', TIMEOUT, async () => {
+  test('New Note entries: Topbar CTA (honors folder filter), empty Vault/Folder CTAs, and ?create=1 StrictMode-safe deep link', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     let seq = 0
     const createdPayloads: Array<Record<string, unknown>> = []
@@ -194,7 +193,7 @@ describe('notes-client-vault-attachments', () => {
     }
   })
 
-  test('Edit-mode attachment removal supports Undo across auto-save, cleans orphans only on Done (protecting shared & open-draft refs), reclaims removed session uploads, and cascade-deletes via ConfirmDialog precheck', TIMEOUT, async () => {
+  test('Edit-mode attachment removal supports Undo across auto-save, cleans orphans only on Done (protecting shared & open-draft refs), reclaims removed session uploads, and cascade-deletes via ConfirmDialog precheck', async () => {
     const noteAPath = 'topics/guide-a.md'
     const noteBPath = 'topics/draft-b.md'
     const noteCPath = 'topics/note-c.md'
@@ -689,7 +688,7 @@ describe('notes-client-vault-attachments', () => {
     }
   })
 
-  test('Multi-Vault UI: Vault Switcher, persisted active vault & ?vault= sync, dirty flush before switch, README.md session isolation, Link Folder & Manage Vaults drawers, and external Ask AI reference', TIMEOUT, async () => {
+  test('Multi-Vault UI: Vault Switcher, persisted active vault & ?vault= sync, dirty flush before switch, README.md session isolation, Link Folder & Manage Vaults drawers, and external Ask AI reference', async () => {
     const vaultsList = [
       { id: 'default', label: 'Default Vault', path: '/vaults/default', isDefault: true, exists: true },
       { id: 'work', label: 'Work Docs', path: '/vaults/work', isDefault: false, exists: true },
@@ -963,7 +962,7 @@ describe('notes-client-vault-attachments', () => {
     }
   })
 
-  test('Phase 2 Knowledge Hub UI wiring: client.tsx exports, sourceConversation chip, Outline popover, Backlinks, History CAS restore, and double-click prose edit', { timeout: 60_000 }, async () => {
+  test('Phase 2 Knowledge Hub UI wiring: client.tsx exports, sourceConversation chip, Outline popover, Backlinks, History CAS restore, and double-click prose edit', async () => {
     const clientMod = await importBuiltinClientModule('builtin:notes', 'client.tsx')
     assert.equal(typeof clientMod['NotesLibraryScreen'], 'function', 'client.tsx must export NotesLibraryScreen')
     assert.equal(typeof clientMod['ComposerCaptureMenuItem'], 'function', 'client.tsx must export ComposerCaptureMenuItem')
@@ -1196,7 +1195,7 @@ describe('notes-client-vault-attachments', () => {
     }
   })
 
-  test('Remote-node Vault UI: node Select picker, <nodeId> · <path> prefix + Offline badge, and clean offline EmptyState', TIMEOUT, async () => {
+  test('Remote-node Vault UI: node Select picker, <nodeId> · <path> prefix + Offline badge, and clean offline EmptyState', async () => {
     const addedCalls: Array<Record<string, unknown>> = []
     const vaultsList = [
       { id: 'default', label: 'My Notes', nodeId: 'local', path: '/vaults/default', isDefault: true, exists: true, online: true },
@@ -1354,7 +1353,7 @@ describe('notes-client-vault-attachments', () => {
     }
   })
 
-  test('Sticky TabStrip Outline stays isolated to the active visible tab across <Activity> multi-tab switches', TIMEOUT, async () => {
+  test('Sticky TabStrip Outline stays isolated to the active visible tab across <Activity> multi-tab switches', async () => {
     const noteAContent = '---\ntitle: "Alpha Doc"\n---\n\n## Shared Section\n\nAlpha part 1.\n\n## Alpha Deep\n\nAlpha part 2.'
     const noteA = {
       path: 'topics/alpha.md',
@@ -1510,7 +1509,7 @@ describe('notes-client-vault-attachments', () => {
     }
   })
 
-  test('Vault autoCommit switches in Manage/Link drawers and History drawer states (off/enable, empty entries, parent repo)', TIMEOUT, async () => {
+  test('Vault autoCommit switches in Manage/Link drawers and History drawer states (off/enable, empty entries, parent repo)', async () => {
     const addedCalls: Array<Record<string, unknown>> = []
     const updatedCalls: Array<Record<string, unknown>> = []
     let vaultsFetchCount = 0

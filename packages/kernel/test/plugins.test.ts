@@ -2,7 +2,7 @@
  * PluginHost core tests: HookPipeline ordering/results, action bus schemas, LocalizedText display copy,
  * configSchema validation, $async schema precompilation, and hook payload boundary tightening.
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { HelmxError, type PluginConfigFieldSchema, type PluginDefinition } from '@helmx/protocol'
 import { PluginHost, validatePluginInput, type PluginConfigStore } from '../src/plugins/index.js'
@@ -25,13 +25,13 @@ beforeEach(async () => {
   docs = new MemoryDocStore()
   events = []
   eventPayloads = []
-}, { timeout: 60_000 })
+})
 
 afterEach(async () => {
   await cleanupDir(dataDir)
-}, { timeout: 60_000 })
+})
 
-test('priority and same priority register order: high priority first run, same priority by register order', { timeout: 60_000 }, async () => {
+test('priority and same priority register order: high priority first run, same priority by register order', async () => {
   const host = makeHost();
   const order: string[] = [];
   await host.register({
@@ -66,7 +66,7 @@ test('priority and same priority register order: high priority first run, same p
   assert.deepEqual(order, ['a-p10', 'b-p10', 'a-p0']);
 });
 
-test('transform.value pass downstream: after continue handle see to change write after payload', { timeout: 60_000 }, async () => {
+test('transform.value pass downstream: after continue handle see to change write after payload', async () => {
   const host = makeHost();
   const seen: string[] = [];
   await host.register({
@@ -90,7 +90,7 @@ test('transform.value pass downstream: after continue handle see to change write
   assert.deepEqual(seen, ['low:rewritten']);
 });
 
-test('handled short route: after continue handle do not execute, by default behavior by take over', { timeout: 60_000 }, async () => {
+test('handled short route: after continue handle do not execute, by default behavior by take over', async () => {
   const host = makeHost();
   let downstreamRan = false;
   await host.register({
@@ -111,7 +111,7 @@ test('handled short route: after continue handle do not execute, by default beha
   assert.equal(downstreamRan, false);
 });
 
-test('input block carry reason short route; block missing reason explicit errors', { timeout: 60_000 }, async () => {
+test('input block carry reason short route; block missing reason explicit errors', async () => {
   const inputBlockedHost = makeHost();
   await inputBlockedHost.register({
     id: 'p:input-guard',
@@ -145,7 +145,7 @@ test('input block carry reason short route; block missing reason explicit errors
   );
 });
 
-test('before_turn return block explicit invalid_hook_result;turn_settled block rotate exception isolated alert do not block assert downstream', { timeout: 60_000 }, async () => {
+test('before_turn return block explicit invalid_hook_result;turn_settled block rotate exception isolated alert do not block assert downstream', async () => {
   const host = makeHost();
   await host.register({
     id: 'p:illegal',
@@ -202,7 +202,7 @@ test('before_turn return block explicit invalid_hook_result;turn_settled block r
   assert.match(payload.title, /p:settle-bad turn compute hook exception/);
 });
 
-test('hook return undefined etc. price continue;transform missing value / break must want field / unknown action all explicit errors', { timeout: 60_000 }, async () => {
+test('hook return undefined etc. price continue;transform missing value / break must want field / unknown action all explicit errors', async () => {
   const host = makeHost();
   await host.register({
     id: 'p:void',
@@ -251,7 +251,7 @@ test('hook return undefined etc. price continue;transform missing value / break 
   await assertRejectsCode(() => h4.runHook('input', makeInput()), 'invalid_hook_result');
 });
 
-test('hook execute throw exception: wrap hook_execution_failed and not silently', { timeout: 60_000 }, async () => {
+test('hook execute throw exception: wrap hook_execution_failed and not silently', async () => {
   const host = makeHost();
   await host.register({
     id: 'p:throw',
@@ -276,7 +276,7 @@ test('hook execute throw exception: wrap hook_execution_failed and not silently'
   );
 });
 
-test('HookPipeline: concurrent add+sort during run() never re-orders active iteration array (no skip/duplicate)', { timeout: 60_000 }, async () => {
+test('HookPipeline: concurrent add+sort during run() never re-orders active iteration array (no skip/duplicate)', async () => {
   const pipeline = new HookPipeline('input');
   const calls: string[] = [];
   const payload = {
@@ -304,7 +304,7 @@ test('HookPipeline: concurrent add+sort during run() never re-orders active iter
   assert.deepEqual(calls, ['a', 'b', 'c', 'a', 'b']);
 });
 
-test('invokeAction: reference validation failed 400 validation_error, output violate about 500 invalid_plugin_output', { timeout: 60_000 }, async () => {
+test('invokeAction: reference validation failed 400 validation_error, output violate about 500 invalid_plugin_output', async () => {
   const host = makeHost();
   await host.register({
     id: 'builtin:demo',
@@ -355,7 +355,7 @@ test('invokeAction: reference validation failed 400 validation_error, output vio
   });
 });
 
-test('parseQualifiedActionId:pluginId contains ":" when by first "." correct split', { timeout: 60_000 }, () => {
+test('parseQualifiedActionId:pluginId contains ":" when by first "." correct split', () => {
   assert.deepEqual(PluginHost.parseQualifiedActionId('builtin:mentions.list_mentionable'), {
     pluginId: 'builtin:mentions',
     actionId: 'list_mentionable',
@@ -368,7 +368,7 @@ test('parseQualifiedActionId:pluginId contains ":" when by first "." correct spl
   assert.throws(() => PluginHost.parseQualifiedActionId('trailing.'), HelmxError);
 });
 
-test('listActions / listTools:manifest field accurate,exposeAsTool action derive tool', { timeout: 60_000 }, async () => {
+test('listActions / listTools:manifest field accurate,exposeAsTool action derive tool', async () => {
   const host = makeHost();
   await host.register({
     id: 'builtin:mixed',
@@ -429,7 +429,7 @@ test('listActions / listTools:manifest field accurate,exposeAsTool action derive
   );
 });
 
-test('action declaration missing inputSchema/outputSchema in register boundary explicit reject', { timeout: 60_000 }, async () => {
+test('action declaration missing inputSchema/outputSchema in register boundary explicit reject', async () => {
   const host = makeHost();
   await assert.rejects(
     host.register({
@@ -454,7 +454,7 @@ test('action declaration missing inputSchema/outputSchema in register boundary e
   assert.equal(host.list().length, 0);
 });
 
-test('definition display copy: name/description LocalizedText one rule at register boundary, no builtin ID special-casing', { timeout: 60_000 }, async () => {
+test('definition display copy: name/description LocalizedText one rule at register boundary, no builtin ID special-casing', async () => {
   const host = makeHost();
   const badCopy: unknown[] = [
     '', '   ', 42, true, null, [], {},
@@ -507,7 +507,7 @@ test('definition display copy: name/description LocalizedText one rule at regist
   assert.equal(minimal.description, undefined);
 });
 
-test('ctx.configSchema: label/description display copy validated at declaration (invalid_config_schema)', { timeout: 60_000 }, async () => {
+test('ctx.configSchema: label/description display copy validated at declaration (invalid_config_schema)', async () => {
   const host = makeHost();
   const badCopy: unknown[] = [
     '', '   ', 42, true, null, [], { fr: 'x' }, { 'zh-cn': 'x' }, { en: 1 }, { en: '' }, { en: 'Hi', 'zh-CN': ' ' },
@@ -627,7 +627,7 @@ test('ctx.configSchema: label/description display copy validated at declaration 
   await host.dispose();
 });
 
-test('action declaration with $async schema fails immediately at register boundary (invalid_plugin_schema) with full rollback', { timeout: 60_000 }, async () => {
+test('action declaration with $async schema fails immediately at register boundary (invalid_plugin_schema) with full rollback', async () => {
   const host = makeHost();
   await assertRejectsCode(
     () =>
@@ -667,14 +667,14 @@ test('action declaration with $async schema fails immediately at register bounda
   assert.equal(host.list().length, 0);
 });
 
-test('$async schema passed directly to validatePluginInput still rejects invalid input rather than treating Promise as truthy', { timeout: 60_000 }, async () => {
+test('$async schema passed directly to validatePluginInput still rejects invalid input rather than treating Promise as truthy', async () => {
   // An $async validator would return a Promise; boolean checks would mistakenly accept them as truthy.
   // Verify direct calls reject invalid input synchronously as well as at compile time.
   const schema = { type: 'object', properties: { n: { type: 'number' } }, required: ['n'], $async: true } as never;
   throwsCode(() => validatePluginInput('p', 'a', schema, { n: 'not-a-number' }), 'invalid_plugin_schema');
 });
 
-test('model allows empty string: without model config root conversation also can before_turn validate', { timeout: 60_000 }, async () => {
+test('model allows empty string: without model config root conversation also can before_turn validate', async () => {
   const host = makeHost();
   let ran = false;
   await host.register({
@@ -693,7 +693,7 @@ test('model allows empty string: without model config root conversation also can
   assert.equal(ran, true);
 });
 
-test('hook number field tight: non- integer/negative id/negative seq reject, legal empty text by default data via', { timeout: 60_000 }, async () => {
+test('hook number field tight: non- integer/negative id/negative seq reject, legal empty text by default data via', async () => {
   const host = makeHost();
   // drive plugin: payload validate only for actual reference and pipeline execute
   await host.register({
@@ -732,7 +732,7 @@ test('hook number field tight: non- integer/negative id/negative seq reject, leg
   assert.equal(ok.action, 'transform');
 });
 
-test('agent_spawn hook validates onResolved, onGateResult, attachments, meta, and gateTimeoutMs fields', { timeout: 60_000 }, async () => {
+test('agent_spawn hook validates onResolved, onGateResult, attachments, meta, and gateTimeoutMs fields', async () => {
   const host = makeHost();
   try {
       await host.register({
@@ -773,7 +773,7 @@ test('agent_spawn hook validates onResolved, onGateResult, attachments, meta, an
   }
 });
 
-test('input/before_turn/turn_settled hooks validate ConversationInput attachments and meta schemas; ConversationInputPipeline enforces boundary independently', { timeout: 60_000 }, async () => {
+test('input/before_turn/turn_settled hooks validate ConversationInput attachments and meta schemas; ConversationInputPipeline enforces boundary independently', async () => {
   const host = makeHost();
   try {
     let transformedInput: unknown;
@@ -871,7 +871,7 @@ test('input/before_turn/turn_settled hooks validate ConversationInput attachment
   }
 });
 
-test('builtin plugin runtime enable failure records lastError and emits plugin.changed; plugin surface invokes CONVERSATION_ACTION_GUARD_CAPABILITY_ID', { timeout: 60_000 }, async () => {
+test('builtin plugin runtime enable failure records lastError and emits plugin.changed; plugin surface invokes CONVERSATION_ACTION_GUARD_CAPABILITY_ID', async () => {
   const { CONVERSATION_ACTION_GUARD_CAPABILITY_ID } = await import('@helmx/protocol');
   const host = makeHost();
   let shouldFailStart = false;

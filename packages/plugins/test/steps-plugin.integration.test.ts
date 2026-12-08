@@ -10,7 +10,7 @@
  *   or clears if rewound before any `update_steps` call.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -31,8 +31,6 @@ import {
   waitFor,
   type FauxProviderHandle,
 } from './helpers/plugin-test-env.js'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 interface CapturedTurn {
   modelId: string
@@ -89,7 +87,7 @@ function readStepsDoc(kernel: StepsIntegrationEnv['app']['kernel'], convId: numb
   return kernel.plugins.getPublicSessionDoc(STEPS_PLUGIN_ID, STEPS_SESSION_DOC, convId).value as StepsSessionView | null
 }
 
-test('end-to-end update_steps persistence, disable cleanup, and rewind recovery', TIMEOUT, async () => {
+test('end-to-end update_steps persistence, disable cleanup, and rewind recovery', async () => {
   const env = await openStepsIntegrationEnv()
   try {
     const { kernel } = env.app
@@ -223,7 +221,7 @@ test('end-to-end update_steps persistence, disable cleanup, and rewind recovery'
   }
 })
 
-test('cross-plugin interop: /plan strips update_steps during planning and restores it when exiting to normal', TIMEOUT, async () => {
+test('cross-plugin interop: /plan strips update_steps during planning and restores it when exiting to normal', async () => {
   const env = await openStepsIntegrationEnv()
   try {
     const { kernel } = env.app

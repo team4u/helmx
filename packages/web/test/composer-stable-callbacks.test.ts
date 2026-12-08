@@ -14,7 +14,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
@@ -170,7 +170,7 @@ const flush = async (): Promise<void> => {
 
 const testFile = (): File => new File(['x'], '笔记.txt', { type: 'text/plain' })
 
-test('upload completion syncs the live draft: stale snapshot text never flows back after the await; the next send carries full text and attachments', { timeout: 60_000 }, async () => {
+test('upload completion syncs the live draft: stale snapshot text never flows back after the await; the next send carries full text and attachments', async () => {
   const gate = deferred<void>()
   const api = stubApi({ uploadGate: gate.promise })
   const { store } = makeStore()
@@ -203,7 +203,7 @@ test('upload completion syncs the live draft: stale snapshot text never flows ba
   }
 })
 
-test('switching A -> B mid-upload: the upload stays bound to A and never leaks attachments into B', { timeout: 60_000 }, async () => {
+test('switching A -> B mid-upload: the upload stays bound to A and never leaks attachments into B', async () => {
   const gate = deferred<void>()
   const api = stubApi({ uploadGate: gate.promise })
   const { store } = makeStore()
@@ -232,7 +232,7 @@ test('switching A -> B mid-upload: the upload stays bound to A and never leaks a
   }
 })
 
-test('switching A -> B mid-send: the submit lands on A only; B draft stays unpolluted by A write-backs', { timeout: 60_000 }, async () => {
+test('switching A -> B mid-send: the submit lands on A only; B draft stays unpolluted by A write-backs', async () => {
   const gate = deferred<void>()
   const api = stubApi({ submitGate: gate.promise })
   const { store } = makeStore()
@@ -258,7 +258,7 @@ test('switching A -> B mid-send: the submit lands on A only; B draft stays unpol
   }
 })
 
-test('after switching A -> B the B draft is fresh: prefill lands normally; onlyIfEmpty refusals never leak A residue', { timeout: 60_000 }, async () => {
+test('after switching A -> B the B draft is fresh: prefill lands normally; onlyIfEmpty refusals never leak A residue', async () => {
   const api = stubApi()
   const { store, notices: readNotices } = makeStore()
   const app = mountComposer(store)
@@ -294,7 +294,7 @@ test('after switching A -> B the B draft is fresh: prefill lands normally; onlyI
   }
 })
 
-test('the env-bar block state never loops on unrelated re-renders: the blocker callback outlet keeps a stable identity', { timeout: 60_000 }, async () => {
+test('the env-bar block state never loops on unrelated re-renders: the blocker callback outlet keeps a stable identity', async () => {
   const api = stubApi()
   const { store } = makeStore({ detail: true })
   const app = mountComposer(store)
@@ -332,7 +332,7 @@ test('the env-bar block state never loops on unrelated re-renders: the blocker c
   }
 })
 
-test('unrelated re-renders while the slash popover is open never re-bind its global keyboard listeners (boundary callback identities stay stable)', { timeout: 60_000 }, async () => {
+test('unrelated re-renders while the slash popover is open never re-bind its global keyboard listeners (boundary callback identities stay stable)', async () => {
   const gate = deferred<void>()
   const api = stubApi({ uploadGate: gate.promise })
   const { store } = makeStore()

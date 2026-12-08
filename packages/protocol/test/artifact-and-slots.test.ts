@@ -2,7 +2,7 @@
  * Artifact kind contract and host-reserved slot protocol constant lock tests.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   ARTIFACT_KINDS,
   COMPOSER_DOCK_SLOT,
@@ -21,22 +21,22 @@ import {
   type PluginSlotContributionSpec,
 } from '../src/index.js'
 
-test('COMPOSER_DOCK_SLOT, COMPOSER_MENU_SLOT, COMPOSER_STATUS_SLOT, and COMPOSER_TOOLBAR_SLOT are exported and follow the builtin:composer/* namespace', { timeout: 60_000 }, () => {
+test('COMPOSER_DOCK_SLOT, COMPOSER_MENU_SLOT, COMPOSER_STATUS_SLOT, and COMPOSER_TOOLBAR_SLOT are exported and follow the builtin:composer/* namespace', () => {
   assert.equal(COMPOSER_STATUS_SLOT, 'builtin:composer/status')
   assert.equal(COMPOSER_TOOLBAR_SLOT, 'builtin:composer/toolbar')
   assert.equal(COMPOSER_MENU_SLOT, 'builtin:composer/menu')
   assert.equal(COMPOSER_DOCK_SLOT, 'builtin:composer/dock')
 })
 
-test('OVERVIEW_CARD_META_SLOT is exported and follows the builtin:overview/* namespace', { timeout: 60_000 }, () => {
+test('OVERVIEW_CARD_META_SLOT is exported and follows the builtin:overview/* namespace', () => {
   assert.equal(OVERVIEW_CARD_META_SLOT, 'builtin:overview/card-meta')
 })
 
-test('MODEL_PROVIDER_DETAIL_SECTION_SLOT is exported and follows the builtin:model/* namespace', { timeout: 60_000 }, () => {
+test('MODEL_PROVIDER_DETAIL_SECTION_SLOT is exported and follows the builtin:model/* namespace', () => {
   assert.equal(MODEL_PROVIDER_DETAIL_SECTION_SLOT, 'builtin:model/provider-detail-section')
 })
 
-test('HOST_SLOT_CATALOG: single read-only catalog covers exactly the 8 real host slots', { timeout: 60_000 }, () => {
+test('HOST_SLOT_CATALOG: single read-only catalog covers exactly the 8 real host slots', () => {
   assert.deepEqual(HOST_SLOT_TARGETS, [
     PROFILE_DETAIL_SECTION_SLOT,
     MODEL_PROVIDER_DETAIL_SECTION_SLOT,
@@ -63,7 +63,7 @@ test('HOST_SLOT_CATALOG: single read-only catalog covers exactly the 8 real host
   assert.deepEqual([...seen], [...HOST_SLOT_TARGETS])
 })
 
-test('PluginSlotContributionSpec: client component reference is required', { timeout: 60_000 }, () => {
+test('PluginSlotContributionSpec: client component reference is required', () => {
   const validSpec: PluginSlotContributionSpec = {
     id: 'slot-ok',
     target: COMPOSER_STATUS_SLOT,
@@ -79,7 +79,7 @@ test('PluginSlotContributionSpec: client component reference is required', { tim
   assert.ok(missingClient)
 })
 
-test('ArtifactKind / isArtifactKind / ArtifactMetadata.kind required-field contract', { timeout: 60_000 }, () => {
+test('ArtifactKind / isArtifactKind / ArtifactMetadata.kind required-field contract', () => {
   assert.deepEqual([...ARTIFACT_KINDS], ['upload', 'registered', 'spill'])
   for (const kind of ['upload', 'registered', 'spill'] as const satisfies readonly ArtifactKind[]) {
     assert.equal(isArtifactKind(kind), true)

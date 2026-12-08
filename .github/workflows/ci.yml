@@ -70,11 +70,11 @@ jobs:
         if: matrix.run_static_checks
         run: pnpm check:hygiene
 
-      # GitHub standard runners expose only 4 vCPUs. scripts/test-suites.mjs defaults to running as
-      # many test files in parallel as there are vCPUs, yet every file spawns its own Hub/git/node
-      # child processes, so the default 4-way fan-out oversubscribes the CPU on multi-turn chain tests
-      # (observed as CI timing jitter). 3 workers keeps the dynamic IPC scheduling path (2 would fall
-      # back to unbalanced static sharding) while leaving CPU headroom for the spawned child processes.
+      # GitHub standard runners expose only 4 vCPUs. vitest.config.ts reads TEST_CONCURRENCY via
+      # resolveTestConcurrency to cap maxWorkers (defaulting to the host vCPU count), yet test files
+      # spawn their own Hub/git/node child processes, so a 4-way fan-out oversubscribes the CPU on
+      # multi-turn chain tests (observed as CI timing jitter). Capping maxWorkers at 3 leaves CPU
+      # headroom for spawned child processes while keeping parallel execution throughput high.
       - name: Run ${{ matrix.suite }} tests
         run: pnpm test:${{ matrix.suite }}:run
         env:

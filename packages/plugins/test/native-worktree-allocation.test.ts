@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { SecretStash } from '@helmx/kernel'
 import { runNativeSpawn } from '@helmx/kernel/testing'
@@ -36,22 +36,22 @@ import {
 let rootDir: string
 let gitTemplate: GitTemplate
 
-before(() => {
+beforeAll(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-native-worktree-alloc-'))
   gitTemplate = createGitTemplate('helmx-native-wt-alloc-tpl-')
-}, { timeout: 60_000 })
+})
 
-after(() => {
+afterAll(() => {
   gitTemplate.cleanup()
   removeDirSync(rootDir)
-}, { timeout: 60_000 })
+})
 
 function makeGitRepo(dir: string): string {
   return gitTemplate.cloneTo(dir)
 }
 
-describe('原生 isolation: worktree 基础链路', { timeout: 60_000 }, () => {
-  it('创建真实 worktree 与 helmx/spawn-* 分支；onResolved 回传 worktree；子会话与 gate 均在 worktree 内执行', { timeout: 60_000 }, async () => {
+describe('原生 isolation: worktree 基础链路', () => {
+  it('创建真实 worktree 与 helmx/spawn-* 分支；onResolved 回传 worktree；子会话与 gate 均在 worktree 内执行', async () => {
     const dir = join(rootDir, 't1')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -108,7 +108,7 @@ describe('原生 isolation: worktree 基础链路', { timeout: 60_000 }, () => {
     }
   })
 
-  it('gate 真实在 worktree 目录内执行（pwd 校验 + 文件存在性校验）', { timeout: 60_000 }, async () => {
+  it('gate 真实在 worktree 目录内执行（pwd 校验 + 文件存在性校验）', async () => {
     const dir = join(rootDir, 't1-gate')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -139,8 +139,8 @@ describe('原生 isolation: worktree 基础链路', { timeout: 60_000 }, () => {
   })
 })
 
-describe('并发 worktree 分配（per-repo mutex）', { timeout: 60_000 }, () => {
-  it('Promise.all 同时 4 个 allocate：全部成功创建，无 config.lock 冲突', { timeout: 60_000 }, async () => {
+describe('并发 worktree 分配（per-repo mutex）', () => {
+  it('Promise.all 同时 4 个 allocate：全部成功创建，无 config.lock 冲突', async () => {
     const dir = join(rootDir, 't2')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -165,8 +165,8 @@ describe('并发 worktree 分配（per-repo mutex）', { timeout: 60_000 }, () =
   })
 })
 
-describe('非 Git 目录显式拒绝', { timeout: 60_000 }, () => {
-  it('allocate 在非 Git 目录抛 not_a_git_repo（附真实 git 输出）', { timeout: 60_000 }, async () => {
+describe('非 Git 目录显式拒绝', () => {
+  it('allocate 在非 Git 目录抛 not_a_git_repo（附真实 git 输出）', async () => {
     const dir = join(rootDir, 't3')
     const notRepo = join(dir, 'plain')
     mkdirSync(notRepo, { recursive: true })
@@ -186,7 +186,7 @@ describe('非 Git 目录显式拒绝', { timeout: 60_000 }, () => {
     }
   })
 
-  it('runNativeSpawn 在非 Git 目录传 isolation: worktree 抛 not_a_git_repo，不派生子会话', { timeout: 60_000 }, async () => {
+  it('runNativeSpawn 在非 Git 目录传 isolation: worktree 抛 not_a_git_repo，不派生子会话', async () => {
     const dir = join(rootDir, 't3b')
     const notRepo = join(dir, 'plain')
     mkdirSync(notRepo, { recursive: true })
@@ -212,7 +212,7 @@ describe('非 Git 目录显式拒绝', { timeout: 60_000 }, () => {
     }
   })
 
-  it('allocate 与 isolation: worktree 在不存在目录或普通文件处抛 cwd_not_found（含 local 宿主机提示），不误报 not_a_git_repo', { timeout: 60_000 }, async () => {
+  it('allocate 与 isolation: worktree 在不存在目录或普通文件处抛 cwd_not_found（含 local 宿主机提示），不误报 not_a_git_repo', async () => {
     const dir = join(rootDir, 't3c')
     const missing = join(dir, 'does-not-exist')
     const regularFile = join(dir, 'regular-file')
@@ -255,8 +255,8 @@ describe('非 Git 目录显式拒绝', { timeout: 60_000 }, () => {
   })
 })
 
-describe('dirty 源仓库诚实提示', { timeout: 60_000 }, () => {
-  it('dirtySource 如实记录；before_turn 段落含 <worktree_context>（dirty 提示 + 提交提醒）且 prompt 不重复注入', { timeout: 60_000 }, async () => {
+describe('dirty 源仓库诚实提示', () => {
+  it('dirtySource 如实记录；before_turn 段落含 <worktree_context>（dirty 提示 + 提交提醒）且 prompt 不重复注入', async () => {
     const dir = join(rootDir, 't4')
     const repo = makeGitRepo(join(dir, 'repo'))
     // 源工作区制造未提交修改（不 commit）。
@@ -292,8 +292,8 @@ describe('dirty 源仓库诚实提示', { timeout: 60_000 }, () => {
   })
 })
 
-describe('resume 续接绑定 worktree 的子会话', { timeout: 60_000 }, () => {
-  it('沿用原 worktree 不二次创建；onResolved 回传 worktree 元数据', { timeout: 60_000 }, async () => {
+describe('resume 续接绑定 worktree 的子会话', () => {
+  it('沿用原 worktree 不二次创建；onResolved 回传 worktree 元数据', async () => {
     const dir = join(rootDir, 't5')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -342,7 +342,7 @@ describe('resume 续接绑定 worktree 的子会话', { timeout: 60_000 }, () =>
     }
   })
 
-  it('resume 传冲突 cwd 显式抛 resume_cwd_conflict（不静默搬家）', { timeout: 60_000 }, async () => {
+  it('resume 传冲突 cwd 显式抛 resume_cwd_conflict（不静默搬家）', async () => {
     const dir = join(rootDir, 't5b')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -380,7 +380,7 @@ describe('resume 续接绑定 worktree 的子会话', { timeout: 60_000 }, () =>
     }
   })
 
-  it('worktree 目录被删后 resume 显式抛 worktree_missing', { timeout: 60_000 }, async () => {
+  it('worktree 目录被删后 resume 显式抛 worktree_missing', async () => {
     const dir = join(rootDir, 't5c')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -418,8 +418,8 @@ describe('resume 续接绑定 worktree 的子会话', { timeout: 60_000 }, () =>
   })
 })
 
-describe('从已有 worktree 再派生（嵌套隔离）', { timeout: 60_000 }, () => {
-  it('sourceCwd 为隔离 worktree 时定位真正主仓：同级分配不嵌套 .helmx-worktrees；baseCommit 取实际源 HEAD', { timeout: 60_000 }, async () => {
+describe('从已有 worktree 再派生（嵌套隔离）', () => {
+  it('sourceCwd 为隔离 worktree 时定位真正主仓：同级分配不嵌套 .helmx-worktrees；baseCommit 取实际源 HEAD', async () => {
     const dir = join(rootDir, 't12')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -454,8 +454,8 @@ describe('从已有 worktree 再派生（嵌套隔离）', { timeout: 60_000 }, 
   })
 })
 
-describe('持久化元数据机密检查', { timeout: 60_000 }, () => {
-  it('allocate 目标路径含 secret（redact 差异）拒绝且不落库', { timeout: 60_000 }, async () => {
+describe('持久化元数据机密检查', () => {
+  it('allocate 目标路径含 secret（redact 差异）拒绝且不落库', async () => {
     const dir = join(rootDir, 't13b')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -481,8 +481,8 @@ describe('持久化元数据机密检查', { timeout: 60_000 }, () => {
   })
 })
 
-describe('inspect 只读检视：成功输出脱敏与 diff 驱动隔离（真实 git）', { timeout: 60_000 }, () => {
-  it('diff/status 成功输出经 redact 脱敏：已登记秘密替换为 [REDACTED]，绝不原样回显', { timeout: 60_000 }, async () => {
+describe('inspect 只读检视：成功输出脱敏与 diff 驱动隔离（真实 git）', () => {
+  it('diff/status 成功输出经 redact 脱敏：已登记秘密替换为 [REDACTED]，绝不原样回显', async () => {
     const dir = join(rootDir, 't16')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -521,9 +521,7 @@ describe('inspect 只读检视：成功输出脱敏与 diff 驱动隔离（真�
     }
   })
 
-  it('diff 固定 --no-ext-diff --no-textconv：自定义 diff 驱动与 textconv 过滤器均不触发（对照组可触发）', {
-    timeout: 60_000,
-  }, async () => {
+  it('diff 固定 --no-ext-diff --no-textconv：自定义 diff 驱动与 textconv 过滤器均不触发（对照组可触发）', async () => {
     const dir = join(rootDir, 't17')
     const repo = makeGitRepo(join(dir, 'repo'))
     // 自定义外部 diff 驱动与 textconv 过滤器：被调用即落 marker 文件并输出特征串。
@@ -570,9 +568,7 @@ describe('inspect 只读检视：成功输出脱敏与 diff 驱动隔离（真�
     }
   })
 
-  it('已登记基线失效（baseCommit 不可达）显式 worktree_check_failed 并附真实 git 输出，无 fallback', {
-    timeout: 60_000,
-  }, async () => {
+  it('已登记基线失效（baseCommit 不可达）显式 worktree_check_failed 并附真实 git 输出，无 fallback', async () => {
     const dir = join(rootDir, 't18')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -601,10 +597,8 @@ describe('inspect 只读检视：成功输出脱敏与 diff 驱动隔离（真�
   })
 })
 
-describe('inspect 受限采集与按需单文件预算（受控 exec 分块注入）', { timeout: 60_000 }, () => {
-  it('inspect 仅跑 -z 元数据（绝不跑全量 diff），超过 500 文件保留真实总数并显式截断；inspectFile 拦截超大行数并携带防护参数', {
-    timeout: 60_000,
-  }, async () => {
+describe('inspect 受限采集与按需单文件预算（受控 exec 分块注入）', () => {
+  it('inspect 仅跑 -z 元数据（绝不跑全量 diff），超过 500 文件保留真实总数并显式截断；inspectFile 拦截超大行数并携带防护参数', async () => {
     const base = 'a1b2c3d4'.repeat(5)
     const head = 'e5f6a7b8'.repeat(5)
     const statusTokens = [
@@ -725,9 +719,7 @@ describe('inspect 受限采集与按需单文件预算（受控 exec 分块注�
     }
   })
 
-  it('git 失败显式 worktree_check_failed：长输出诊断截断（不静默当成功、不整段携带超长输出）', {
-    timeout: 60_000,
-  }, async () => {
+  it('git 失败显式 worktree_check_failed：长输出诊断截断（不静默当成功、不整段携带超长输出）', async () => {
     const base = 'a1b2c3d4'.repeat(5)
     const head = 'e5f6a7b8'.repeat(5)
     const stub = stubChunkedExec((args) => {
@@ -781,8 +773,8 @@ describe('inspect 受限采集与按需单文件预算（受控 exec 分块注�
   })
 })
 
-describe('多级派生 baseBranch 字段', { timeout: 60_000 }, () => {
-  it('detached HEAD 源目录：baseBranch 不记录（undefined），worktree 正常创建', { timeout: 60_000 }, async () => {
+describe('多级派生 baseBranch 字段', () => {
+  it('detached HEAD 源目录：baseBranch 不记录（undefined），worktree 正常创建', async () => {
     const dir = join(rootDir, 't19')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -797,7 +789,7 @@ describe('多级派生 baseBranch 字段', { timeout: 60_000 }, () => {
     }
   })
 
-  it('baseBranch 含已登记 secret：显式 worktree_metadata_secret 拒绝且不落库', { timeout: 60_000 }, async () => {
+  it('baseBranch 含已登记 secret：显式 worktree_metadata_secret 拒绝且不落库', async () => {
     const dir = join(rootDir, 't19b')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -821,10 +813,8 @@ describe('多级派生 baseBranch 字段', { timeout: 60_000 }, () => {
   })
 })
 
-describe('allocate 批量 Git 预检与非常规布局诚实拒绝', { timeout: 60_000 }, () => {
-  it('单次 allocate 全程仅触发 4 条 git 子命令（3 条预检 + 1 条 worktree add），且子目录 sourceCwd 精确定位仓库根', {
-    timeout: 60_000,
-  }, async () => {
+describe('allocate 批量 Git 预检与非常规布局诚实拒绝', () => {
+  it('单次 allocate 全程仅触发 4 条 git 子命令（3 条预检 + 1 条 worktree add），且子目录 sourceCwd 精确定位仓库根', async () => {
     const dir = join(rootDir, 't23-batch')
     const repo = makeGitRepo(join(dir, 'repo'))
     const subDir = join(repo, 'nested', 'module')
@@ -857,9 +847,7 @@ describe('allocate 批量 Git 预检与非常规布局诚实拒绝', { timeout: 
     }
   })
 
-  it('裸仓库（bare）、--separate-git-dir 与无初始提交仓库（unborn HEAD）均返回精确错误码', {
-    timeout: 60_000,
-  }, async () => {
+  it('裸仓库（bare）、--separate-git-dir 与无初始提交仓库（unborn HEAD）均返回精确错误码', async () => {
     const dir = join(rootDir, 't23-layouts')
     mkdirSync(dir, { recursive: true })
     const docs = new MemoryKvStore()

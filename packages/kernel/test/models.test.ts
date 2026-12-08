@@ -12,7 +12,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { after, before, beforeEach, describe, test } from 'node:test'
+import { afterAll, beforeAll, beforeEach, describe, test } from 'vitest'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import { createServer } from 'node:http'
 import { AddressInfo } from 'node:net'
@@ -138,17 +138,17 @@ class FakeGateway {
 let openaiGateway: FakeGateway
 let anthropicGateway: FakeGateway
 
-before(async () => {
+beforeAll(async () => {
   openaiGateway = new FakeGateway('openai')
   anthropicGateway = new FakeGateway('anthropic')
   await openaiGateway.start()
   await anthropicGateway.start()
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await openaiGateway.stop()
   await anthropicGateway.stop()
-}, { timeout: 60_000 })
+})
 
 const ENV_VARS = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY'] as const
 let envBackup: Record<string, string | undefined> = {}
@@ -161,12 +161,12 @@ beforeEach(() => {
   }
 })
 
-after(async () => {
+afterAll(async () => {
   for (const [name, value] of Object.entries(envBackup)) {
     if (value === undefined) delete process.env[name]
     else process.env[name] = value
   }
-}, { timeout: 60_000 })
+})
 
 function openaiCompatConfig(baseUrl: string): ProviderConfig {
   return {
@@ -207,8 +207,8 @@ async function drainStream(stream: AsyncIterable<unknown>): Promise<{ done: bool
 // Compatible gateways: real SDK request assembly (local fake HTTP, explicitly not external models)
 // ---------------------------------------------------------------------------
 
-describe('compatible gateway (openai protocol)', { timeout: 60_000 }, () => {
-  test('static model window is explicitly marked unknown (helmxContextWindowKnown preserved across setProvider/getModel)', { timeout: 60_000 }, () => {
+describe('compatible gateway (openai protocol)', () => {
+  test('static model window is explicitly marked unknown (helmxContextWindowKnown preserved across setProvider/getModel)', () => {
     const models = buildModels({
       providers: [openaiCompatConfig('http://127.0.0.1:9/v1')],
       apiKeys: () => ({}),
@@ -226,7 +226,7 @@ describe('compatible gateway (openai protocol)', { timeout: 60_000 }, () => {
     assert.equal(knownContextWindowOf(undefined), undefined)
   })
 
-  test('listModelCatalog projects only real known windows: omits static default / non-positive / non-finite', { timeout: 60_000 }, async () => {
+  test('listModelCatalog projects only real known windows: omits static default / non-positive / non-finite', async () => {
     const models = createModels()
     const base = {
       name: 'w',
@@ -265,7 +265,7 @@ describe('compatible gateway (openai protocol)', { timeout: 60_000 }, () => {
     assert.equal(knownContextWindowOf(list[2] as never), undefined, 'Infinity must not pass through')
   })
 
-  test('streamSimple assembles baseURL/path/bearer/modelId and receives live streaming response', { timeout: 60_000 }, async () => {
+  test('streamSimple assembles baseURL/path/bearer/modelId and receives live streaming response', async () => {
     const models = buildModels({
       providers: [openaiCompatConfig(`${openaiGateway.url}/v1`)],
       apiKeys: () => ({ 'gw-openai': 'fixture-gw-key-111' }),
@@ -288,7 +288,7 @@ describe('compatible gateway (openai protocol)', { timeout: 60_000 }, () => {
     assert.equal((req.body as { model?: string }).model, 'gw-openai-model')
   })
 
-  test('checkAuth and getAuth reflect injected credentials (real SDK semantics)', { timeout: 60_000 }, async () => {
+  test('checkAuth and getAuth reflect injected credentials (real SDK semantics)', async () => {
     const models = buildModels({
       providers: [openaiCompatConfig(`${openaiGateway.url}/v1`)],
       apiKeys: () => ({ 'gw-openai': 'fixture-gw-key-111' }),
@@ -310,8 +310,8 @@ describe('compatible gateway (openai protocol)', { timeout: 60_000 }, () => {
   })
 })
 
-describe('compatible gateway (anthropic protocol)', { timeout: 60_000 }, () => {
-  test('streamSimple assembles /v1/messages path and x-api-key header', { timeout: 60_000 }, async () => {
+describe('compatible gateway (anthropic protocol)', () => {
+  test('streamSimple assembles /v1/messages path and x-api-key header', async () => {
     const models = buildModels({
       providers: [anthropicCompatConfig(anthropicGateway.url)],
       apiKeys: () => ({ 'gw-anthropic': 'fixture-gw-key-222' }),
@@ -339,8 +339,8 @@ describe('compatible gateway (anthropic protocol)', { timeout: 60_000 }, () => {
 // Official providers: SDK checkAuth semantics + credentials override env vars
 // ---------------------------------------------------------------------------
 
-describe('PI full provider suite', { timeout: 60_000 }, () => {
-  test('registers all built-in providers cleanly, preserving native metadata and zero-model providers', { timeout: 60_000 }, () => {
+describe('PI full provider suite', () => {
+  test('registers all built-in providers cleanly, preserving native metadata and zero-model providers', () => {
     const models = buildModels({ providers: [], apiKeys: () => ({}) })
     const native = builtinProviders()
     assert.deepEqual(models.getProviders().map((provider) => provider.id), native.map((provider) => provider.id))
@@ -367,14 +367,14 @@ describe('PI full provider suite', { timeout: 60_000 }, () => {
     assert.equal('dynamic' in deepseek, false)
   })
 
-  test('injects keys for non-OpenAI/Anthropic native providers without inventing API Keys for OAuth-only ones', { timeout: 60_000 }, async () => {
+  test('injects keys for non-OpenAI/Anthropic native providers without inventing API Keys for OAuth-only ones', async () => {
     const models = buildModels({ providers: [], apiKeys: () => ({ deepseek: 'fixture-deepseek', 'openai-codex': 'fixture-not-oauth' }) })
     assert.equal((await models.getAuth('deepseek'))?.auth.apiKey, 'fixture-deepseek')
     assert.equal(models.getProvider('openai-codex')?.auth.apiKey, undefined)
     assert.ok(models.getProvider('openai-codex')?.auth.oauth)
   })
 
-  test('preserves Cloudflare native config validation and auth header conversion without raw Bearer override', { timeout: 60_000 }, async () => {
+  test('preserves Cloudflare native config validation and auth header conversion without raw Bearer override', async () => {
     const models = buildModels({ providers: [], apiKeys: () => ({ 'cloudflare-ai-gateway': 'fixture-cloudflare' }) })
     const apiKey = models.getProvider('cloudflare-ai-gateway')?.auth.apiKey
     assert.ok(apiKey)
@@ -388,7 +388,7 @@ describe('PI full provider suite', { timeout: 60_000 }, () => {
     assert.equal(auth?.env?.['CLOUDFLARE_ACCOUNT_ID'], 'fixture-account')
   })
 
-  test('custom gateways preserve explicit override and disablement semantics', { timeout: 60_000 }, () => {
+  test('custom gateways preserve explicit override and disablement semantics', () => {
     const override = { ...openaiCompatConfig('http://127.0.0.1/v1'), id: 'deepseek' }
     const enabled = buildModels({ providers: [override], apiKeys: () => ({}) })
     assert.deepEqual(enabled.getModels('deepseek').map((model) => model.id), ['gw-openai-model'])
@@ -396,7 +396,7 @@ describe('PI full provider suite', { timeout: 60_000 }, () => {
     assert.deepEqual(disabled.getModels('deepseek'), builtinProviders().find((provider) => provider.id === 'deepseek')!.getModels())
   })
 
-  test('extraProviders registers runtime providers without dropping catalog summary fields', { timeout: 60_000 }, () => {
+  test('extraProviders registers runtime providers without dropping catalog summary fields', () => {
     const faux = fauxProvider({ provider: 'plugin-fx', models: [{ id: 'fx-model' }] })
     const models = buildModels({ providers: [], apiKeys: () => ({}), extraProviders: [faux.provider] })
     assert.ok(models.getProvider('plugin-fx'))
@@ -409,7 +409,7 @@ describe('PI full provider suite', { timeout: 60_000 }, () => {
     assert.equal(fx.dynamic, undefined)
   })
 
-  test('listModelProviders attaches dynamic/baseUrl/pluginId (via providerOwners)', { timeout: 60_000 }, () => {
+  test('listModelProviders attaches dynamic/baseUrl/pluginId (via providerOwners)', () => {
     const faux = fauxProvider({ provider: 'plugin-owned', models: [{ id: 'owned-model' }] })
     const models = buildModels({ providers: [], apiKeys: () => ({}), extraProviders: [faux.provider] })
     const owners = new Map([['plugin-owned', 'builtin:demo']])
@@ -427,8 +427,8 @@ describe('PI full provider suite', { timeout: 60_000 }, () => {
   })
 })
 
-describe('file-backed dynamic catalog cache (models-store.json)', { timeout: 60_000 }, () => {
-  test('ENOENT returns undefined; write/update/delete persist and concurrent updates never lose writes', { timeout: 60_000 }, async (t) => {
+describe('file-backed dynamic catalog cache (models-store.json)', () => {
+  test('ENOENT returns undefined; write/update/delete persist and concurrent updates never lose writes', async (t) => {
     const dataDir = useTempDir(t, 'helmx-models-store-')
     const store = createFileModelsStore(dataDir)
     assert.equal(await store.read('p1'), undefined)
@@ -464,7 +464,7 @@ describe('file-backed dynamic catalog cache (models-store.json)', { timeout: 60_
     }
   })
 
-  test('corrupt file explicitly throws models_store_corrupted rather than silently acting empty', { timeout: 60_000 }, async (t) => {
+  test('corrupt file explicitly throws models_store_corrupted rather than silently acting empty', async (t) => {
     const dataDir = useTempDir(t, 'helmx-models-store-corrupt-')
     const path = join(dataDir, 'models-store.json')
     await writeFile(path, '{invalid-json')
@@ -488,8 +488,8 @@ describe('file-backed dynamic catalog cache (models-store.json)', { timeout: 60_
   })
 })
 
-describe('official provider auth', { timeout: 60_000 }, () => {
-  test('no credentials and no env vars: checkAuth returns undefined (validly unavailable, no fallback)', { timeout: 60_000 }, async () => {
+describe('official provider auth', () => {
+  test('no credentials and no env vars: checkAuth returns undefined (validly unavailable, no fallback)', async () => {
     const models = buildModels({ providers: [], apiKeys: () => ({}) })
     assert.equal(await models.checkAuth('openai'), undefined)
     assert.equal(await models.checkAuth('anthropic'), undefined)
@@ -499,7 +499,7 @@ describe('official provider auth', { timeout: 60_000 }, () => {
     assert.ok(official.every((e: ModelCatalogEntry) => !e.available))
   })
 
-  test('env var fallback: official provider native semantics', { timeout: 60_000 }, async () => {
+  test('env var fallback: official provider native semantics', async () => {
     process.env['OPENAI_API_KEY'] = OPENAI_FIXTURE_KEY
     const models = buildModels({ providers: [], apiKeys: () => ({}) })
     const auth = await models.getAuth('openai')
@@ -508,7 +508,7 @@ describe('official provider auth', { timeout: 60_000 }, () => {
     assert.equal(auth.source, 'OPENAI_API_KEY')
   })
 
-  test('injected credential key overrides env var', { timeout: 60_000 }, async () => {
+  test('injected credential key overrides env var', async () => {
     process.env['OPENAI_API_KEY'] = 'env-should-lose'
     const models = buildModels({ providers: [], apiKeys: () => ({ openai: OPENAI_FIXTURE_KEY }) })
     const auth = await models.getAuth('openai')
@@ -517,7 +517,7 @@ describe('official provider auth', { timeout: 60_000 }, () => {
     assert.notEqual(auth.auth.apiKey, 'env-should-lose')
   })
 
-  test('oauth and other auth strategies remain intact after key injection', { timeout: 60_000 }, async () => {
+  test('oauth and other auth strategies remain intact after key injection', async () => {
     const models = buildModels({ providers: [], apiKeys: () => ({ anthropic: ANTHROPIC_FIXTURE_KEY }) })
     const provider = models.getProvider('anthropic')
     assert.ok(provider, 'anthropic provider should be registered')
@@ -527,7 +527,7 @@ describe('official provider auth', { timeout: 60_000 }, () => {
     assert.equal(auth.auth.apiKey, ANTHROPIC_FIXTURE_KEY)
   })
 
-  test('requesting model without credentials terminates stream with explicit error, never fake answer', { timeout: 60_000 }, async () => {
+  test('requesting model without credentials terminates stream with explicit error, never fake answer', async () => {
     const models = buildModels({ providers: [], apiKeys: () => ({}) })
     const model = models.getModel('openai', 'gpt-5.2')
     assert.ok(model, 'model in official catalog should resolve')
@@ -547,8 +547,8 @@ describe('official provider auth', { timeout: 60_000 }, () => {
 // Model catalog and error semantics
 // ---------------------------------------------------------------------------
 
-describe('listModelCatalog error semantics', { timeout: 60_000 }, () => {
-  test('unconfigured gateway model reports available=false (valid state, does not throw)', { timeout: 60_000 }, async () => {
+describe('listModelCatalog error semantics', () => {
+  test('unconfigured gateway model reports available=false (valid state, does not throw)', async () => {
     const models = buildModels({
       providers: [openaiCompatConfig(`${openaiGateway.url}/v1`)],
       apiKeys: () => ({}),
@@ -560,7 +560,7 @@ describe('listModelCatalog error semantics', { timeout: 60_000 }, () => {
     assert.equal(entry.available, false)
   })
 
-  test('read/protocol error thrown by checkAuth must propagate upward instead of silently reporting available=false', { timeout: 60_000 }, async () => {
+  test('read/protocol error thrown by checkAuth must propagate upward instead of silently reporting available=false', async () => {
     const models = buildModels({
       providers: [openaiCompatConfig(`${openaiGateway.url}/v1`)],
       apiKeys: () => ({}),
@@ -592,13 +592,13 @@ describe('listModelCatalog error semantics', { timeout: 60_000 }, () => {
 // Model ref parsing
 // ---------------------------------------------------------------------------
 
-describe('model references', { timeout: 60_000 }, () => {
-  test('parseModelRef splits provider/model', { timeout: 60_000 }, () => {
+describe('model references', () => {
+  test('parseModelRef splits provider/model', () => {
     assert.deepEqual(parseModelRef('openai/gpt-5.2'), { provider: 'openai', modelId: 'gpt-5.2' })
     assert.deepEqual(parseModelRef('gw-x/model-with/slash'), { provider: 'gw-x', modelId: 'model-with/slash' })
   })
 
-  test('invalid references and missing config error explicitly', { timeout: 60_000 }, () => {
+  test('invalid references and missing config error explicitly', () => {
     assert.throws(() => parseModelRef('noslash'), HelmxError)
     assert.throws(() => parseModelRef('/leading'), HelmxError)
     assert.throws(() => parseModelRef('trailing/'), HelmxError)
@@ -611,7 +611,7 @@ describe('model references', { timeout: 60_000 }, () => {
   })
 })
 
-describe('compaction thinking resolution (wrapModelsForCompaction)', { timeout: 60_000 }, () => {
+describe('compaction thinking resolution (wrapModelsForCompaction)', () => {
   interface CapturedCall {
     provider: string
     modelId: string
@@ -647,7 +647,7 @@ describe('compaction thinking resolution (wrapModelsForCompaction)', { timeout: 
     ],
   })
 
-  test('per-model default applies when no explicit compaction level is set; explicit level still wins', { timeout: 60_000 }, async () => {
+  test('per-model default applies when no explicit compaction level is set; explicit level still wins', async () => {
     const { models, main, compaction, captured, respond } = await fixtureCompaction()
     main.setResponses([respond('main passthrough')])
     compaction.setResponses([respond('summary'), respond('summary'), respond('summary')])
@@ -681,7 +681,7 @@ describe('compaction thinking resolution (wrapModelsForCompaction)', { timeout: 
     assert.deepEqual(captured.at(-1), { provider: 'fx-sum', modelId: 'sum-model', reasoning: 'minimal' })
   })
 
-  test('without a compaction model the conversation request passes through untouched', { timeout: 60_000 }, async () => {
+  test('without a compaction model the conversation request passes through untouched', async () => {
     const { models, main, captured, respond } = await fixtureCompaction()
     main.setResponses([respond('main passthrough')])
     const wrapped = wrapModelsForCompaction(models, () => ({

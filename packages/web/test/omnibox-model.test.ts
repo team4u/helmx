@@ -9,7 +9,7 @@
  * - `surface-context` promotion, deduplication, `sectionOrder`, `contextOnly` filtering, and empty-state curation
  */
 import assert from 'node:assert/strict'
-import { describe, test } from 'node:test'
+import { describe, test } from 'vitest'
 import type {
   ActionManifest,
   CommandSpec,
@@ -211,7 +211,7 @@ function makeMemoryStorage(): MemoryStorage {
 }
 
 describe('omnibox-model', () => {
-  test('prefix parsing honors > and # ONLY and never hijacks : or @', { timeout: 60_000 }, () => {
+  test('prefix parsing honors > and # ONLY and never hijacks : or @', () => {
     const cmd = parseOmniboxQuery('> theme dark', 'all')
     assert.equal(cmd.prefixMode, '>')
     assert.equal(cmd.effectiveScope, 'commands')
@@ -240,7 +240,7 @@ describe('omnibox-model', () => {
     assert.equal(atQuery.searchText, '@gpu-1')
   })
 
-  test('scope cycling and 6-layer Escape action (including clear-context-only) cover all states', { timeout: 60_000 }, () => {
+  test('scope cycling and 6-layer Escape action (including clear-context-only) cover all states', () => {
     assert.equal(resolveNextOmniboxScope('all', 1), 'tabs')
     assert.equal(resolveNextOmniboxScope('tabs', 1), 'conversations')
     assert.equal(resolveNextOmniboxScope('conversations', 1), 'pages')
@@ -275,7 +275,7 @@ describe('omnibox-model', () => {
     )
   })
 
-  test('resolveOmniboxSurfaceContext maps all 9 targets, sanitizes params, and gates suggest eligibility', { timeout: 60_000 }, () => {
+  test('resolveOmniboxSurfaceContext maps all 9 targets, sanitizes params, and gates suggest eligibility', () => {
     const convSurf = resolveOmniboxSurfaceContext(
       { kind: 'conversation', conversationId: 12 },
       makeConv(12, { profileId: 'coder' }),
@@ -345,7 +345,7 @@ describe('omnibox-model', () => {
     assert.equal(isSurfaceSuggestEligible({ kind: 'skills' }), false)
   })
 
-  test('bilingual matching, acronym scoring (pf / md), and honest snippet highlights', { timeout: 60_000 }, () => {
+  test('bilingual matching, acronym scoring (pf / md), and honest snippet highlights', () => {
     const plugins: PluginSummary[] = [
       {
         id: 'builtin:port-forward',
@@ -436,7 +436,7 @@ describe('omnibox-model', () => {
     ])
   })
 
-  test('frecency bounded LRU caps at 32 entries, stores only id/count/lastUsedAt, and boosts ranking', { timeout: 60_000 }, () => {
+  test('frecency bounded LRU caps at 32 entries, stores only id/count/lastUsedAt, and boosts ranking', () => {
     const storage = makeMemoryStorage()
     let entries = loadFrecencyEntries(storage)
     assert.deepEqual(entries, [])
@@ -465,7 +465,7 @@ describe('omnibox-model', () => {
     )
   })
 
-  test('all 8 autonomous domain modules assemble 0ms sources cleanly (centers, dedup, providers, skills, nodes, plugins, workbench, templates)', { timeout: 60_000 }, () => {
+  test('all 8 autonomous domain modules assemble 0ms sources cleanly (centers, dedup, providers, skills, nodes, plugins, workbench, templates)', () => {
     assert.deepEqual(
       OMNIBOX_DOMAIN_MODULES.map((m) => m.id),
       ['conversation', 'overview', 'profiles', 'models', 'skills', 'nodes', 'plugins', 'shell'],
@@ -738,7 +738,7 @@ describe('omnibox-model', () => {
     assert.ok(commandItems.some((c) => c.id === 'builtin:create-node'))
   })
 
-  test('anti-chaos ranking: empty state is curated, non-empty All enforces Top-K quotas & Sync-Upper / Async-Lower isolation', { timeout: 60_000 }, () => {
+  test('anti-chaos ranking: empty state is curated, non-empty All enforces Top-K quotas & Sync-Upper / Async-Lower isolation', () => {
     const manyPages: OmniboxItem[] = Array.from({ length: 12 }, (_, idx) => ({
       id: `skill:deploy-${idx}`,
       kind: 'page',
@@ -890,7 +890,7 @@ describe('omnibox-model', () => {
     assert.equal(tZh('modals.omnibox.scope.all'), '全部')
   })
 
-  test('context-aware affinity: bounded boosts never beat Tier 0 Top Hit, surface-context promotes & deduplicates, and sectionOrder adapts per surface', { timeout: 60_000 }, () => {
+  test('context-aware affinity: bounded boosts never beat Tier 0 Top Hit, surface-context promotes & deduplicates, and sectionOrder adapts per surface', () => {
     assert.equal(computeAffinityBonus('primary'), OMNIBOX_PRIMARY_AFFINITY_BONUS)
     assert.equal(computeAffinityBonus('domain'), OMNIBOX_DOMAIN_AFFINITY_BONUS)
     assert.equal(computeAffinityBonus('none'), 0)
@@ -1103,7 +1103,7 @@ describe('omnibox-model', () => {
     assert.ok(modelsKeys.indexOf('resources') < modelsKeys.indexOf('messages'))
   })
 
-  test('contextOnly mode strictly filters to active surface (up to 24 sync + 24 async, honest counts) and > / # prefixes suspend it', { timeout: 60_000 }, () => {
+  test('contextOnly mode strictly filters to active surface (up to 24 sync + 24 async, honest counts) and > / # prefixes suspend it', () => {
     const conv12 = makeConv(12, { title: 'Release checklist', profileId: 'coder' })
     const conv99 = makeConv(99, { title: 'Release unrelated', profileId: 'writer' })
     const convCtx = makeDomainCtx({
@@ -1243,7 +1243,7 @@ describe('omnibox-model', () => {
     assert.ok(modelsContextOnlyEmpty.rows.some((r) => r.id === 'builtin:create-model-gateway'))
   })
 
-  test('recent conversations prioritize same profile on standby/conversation while keeping urgent attention first', { timeout: 60_000 }, () => {
+  test('recent conversations prioritize same profile on standby/conversation while keeping urgent attention first', () => {
     const convs = [
       makeConv(1, { title: 'Writer error', profileId: 'writer', status: 'error', updatedAt: 100 }),
       makeConv(2, { title: 'Writer newer idle', profileId: 'writer', status: 'idle', updatedAt: 5000 }),
@@ -1262,7 +1262,7 @@ describe('omnibox-model', () => {
     )
   })
 
-  test('regressions: empty-state frecency dedup, view:* swap only on setting intent, no false View-all, strict #id FTS filter, prompt templates', { timeout: 60_000 }, () => {
+  test('regressions: empty-state frecency dedup, view:* swap only on setting intent, no false View-all, strict #id FTS filter, prompt templates', () => {
     const plugins: PluginSummary[] = [
       {
         id: 'builtin:workflow',
@@ -1522,7 +1522,7 @@ describe('omnibox-model', () => {
     assert.deepEqual(filteredHits, [])
   })
 
-  test('workspace tabs integration: empty-state MRU bounce, semantic tab groups, 0ms multi-doc dedup, bounded open-tab boost, and status filtering', { timeout: 60_000 }, () => {
+  test('workspace tabs integration: empty-state MRU bounce, semantic tab groups, 0ms multi-doc dedup, bounded open-tab boost, and status filtering', () => {
     const notesPlugin: PluginSummary = {
       id: 'builtin:notes',
       name: { en: 'Notes', 'zh-CN': '笔记' },

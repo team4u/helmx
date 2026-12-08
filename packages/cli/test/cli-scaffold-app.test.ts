@@ -11,7 +11,7 @@
  * Cross-package imports: matches web tests importing kernel source (tsx source-level resolution in tests only),
  * adding no runtime dependency from `@helmx/cli` to `@helmx/kernel`.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -61,7 +61,7 @@ async function scaffoldFiles(dir: string): Promise<string[]> {
   return ['plugin.json', 'index.ts', 'README.md', ...entries.map((e) => `client/${e}`)]
 }
 
-test('plugins init --template app: template validation and output file list', { timeout: 60_000 }, async (t) => {
+test('plugins init --template app: template validation and output file list', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-app-')
   const env = makeCliEnv('http://127.0.0.1:1', dataDir)
   const r = await runCliCaptured(['plugins', 'init', 'desk-app', '--template', 'app', '--json'], env)
@@ -83,7 +83,7 @@ test('plugins init --template app: template validation and output file list', { 
   assert.ok(bad.err.includes('minimal') && bad.err.includes('full') && bad.err.includes('app'))
 })
 
-test('plugins init --template app: backend and frontend content contracts', { timeout: 60_000 }, async (t) => {
+test('plugins init --template app: backend and frontend content contracts', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-app-')
   const r = await runCliCaptured(['plugins', 'init', 'desk-app', '--template', 'app', '--json'], makeCliEnv('http://127.0.0.1:1', dataDir))
   assert.equal(r.code, 0, r.err)
@@ -189,7 +189,7 @@ test('plugins init --template app: backend and frontend content contracts', { ti
   }
 })
 
-test('plugins init --template app end-to-end: real 4-stage doctor passes with main screen', { timeout: 60_000 }, async (t) => {
+test('plugins init --template app end-to-end: real 4-stage doctor passes with main screen', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-app-')
   const r = await runCliCaptured(['plugins', 'init', 'eval-app', '--template', 'app', '--json'], makeCliEnv('http://127.0.0.1:1', dataDir))
   assert.equal(r.code, 0, r.err)
@@ -206,7 +206,7 @@ test('plugins init --template app end-to-end: real 4-stage doctor passes with ma
   assert.deepEqual(report.screens, ['main'])
 })
 
-test('comparison: full template passes doctor with empty screens list', { timeout: 60_000 }, async (t) => {
+test('comparison: full template passes doctor with empty screens list', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-app-')
   const r = await runCliCaptured(['plugins', 'init', 'panel-only', '--template', 'full', '--json'], makeCliEnv('http://127.0.0.1:1', dataDir))
   assert.equal(r.code, 0, r.err)

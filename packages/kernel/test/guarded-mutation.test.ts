@@ -20,7 +20,7 @@
  *   success paths advance the watermark by exactly one (handoff / background compaction taskId).
  */
 
-import test from 'node:test'
+import { test, beforeAll, afterAll } from 'vitest'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -88,19 +88,19 @@ function isHelmxError(code: string, status: number) {
 
 let root: string
 
-test.before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-guarded-')
-}, { timeout: 60_000 })
+})
 
-test.after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // 1. Core race: ownership flips inside the await window
 // ---------------------------------------------------------------------------
 
-test('guarded abort: flipping ownership to human inside await window -> 409 ownership_conflict, SDK abort untouched', { timeout: 60_000 }, async () => {
+test('guarded abort: flipping ownership to human inside await window -> 409 ownership_conflict, SDK abort untouched', async () => {
   const dir = join(root, 't-guarded-abort-race')
   const kernel = await openRuntime(dir)
   let barrier: { release: () => void } | undefined
@@ -135,7 +135,7 @@ test('guarded abort: flipping ownership to human inside await window -> 409 owne
   }
 })
 
-test('control group: same barrier hits legacy window; plain abortConversation still aborts after flip to human (preserves legacy semantics)', { timeout: 60_000 }, async () => {
+test('control group: same barrier hits legacy window; plain abortConversation still aborts after flip to human (preserves legacy semantics)', async () => {
   const dir = join(root, 't-plain-abort-window')
   const kernel = await openRuntime(dir)
   let barrier: { release: () => void } | undefined
@@ -163,7 +163,7 @@ test('control group: same barrier hits legacy window; plain abortConversation st
   }
 })
 
-test('guarded submit: flipping to human inside preparation window -> 409, zero commit side effects (no title / no input entry)', { timeout: 60_000 }, async () => {
+test('guarded submit: flipping to human inside preparation window -> 409, zero commit side effects (no title / no input entry)', async () => {
   const dir = join(root, 't-guarded-submit-race')
   const kernel = await openRuntime(dir)
   let barrier: { release: () => void } | undefined
@@ -197,7 +197,7 @@ test('guarded submit: flipping to human inside preparation window -> 409, zero c
 // 2. Success paths and deterministic rejections
 // ---------------------------------------------------------------------------
 
-test('guarded steer whenIdle=reject: idle conversation atomically rejects without starting turn or inserting input entry', { timeout: 60_000 }, async () => {
+test('guarded steer whenIdle=reject: idle conversation atomically rejects without starting turn or inserting input entry', async () => {
   const kernel = await openRuntime(join(root, 't-guarded-steer-idle'))
   try {
     const conversation = await kernel.conversations.createConversation({ title: 'idle automated conversation' })
@@ -218,7 +218,7 @@ test('guarded steer whenIdle=reject: idle conversation atomically rejects withou
   }
 })
 
-test('guarded abort success path: helmx conversation in-flight turn aborts when authorized', { timeout: 60_000 }, async () => {
+test('guarded abort success path: helmx conversation in-flight turn aborts when authorized', async () => {
   const dir = join(root, 't-guarded-abort-ok')
   const kernel = await openRuntime(dir)
   try {
@@ -239,7 +239,7 @@ test('guarded abort success path: helmx conversation in-flight turn aborts when 
   }
 })
 
-test('guarded submit success path: helmx conversation submits agent input and completes turn', { timeout: 60_000 }, async () => {
+test('guarded submit success path: helmx conversation submits agent input and completes turn', async () => {
   const dir = join(root, 't-guarded-submit-ok')
   const kernel = await openRuntime(dir)
   try {
@@ -259,7 +259,7 @@ test('guarded submit success path: helmx conversation submits agent input and co
   }
 })
 
-test('guarded rejection matrix: human ownership / stale seq / missing target / invalid guard', { timeout: 60_000 }, async () => {
+test('guarded rejection matrix: human ownership / stale seq / missing target / invalid guard', async () => {
   const dir = join(root, 't-guarded-reject-matrix')
   const kernel = await openRuntime(dir)
   try {
@@ -308,7 +308,7 @@ test('guarded rejection matrix: human ownership / stale seq / missing target / i
   }
 })
 
-test('guarded submit rejects replaceFromEntryId (automation cannot rewrite history)', { timeout: 60_000 }, async () => {
+test('guarded submit rejects replaceFromEntryId (automation cannot rewrite history)', async () => {
   const dir = join(root, 't-guarded-no-rewrite')
   const kernel = await openRuntime(dir)
   try {
@@ -327,7 +327,7 @@ test('guarded submit rejects replaceFromEntryId (automation cannot rewrite histo
 // 3. Normal human APIs remain unaffected
 // ---------------------------------------------------------------------------
 
-test('normal API semantics unchanged: submitInput / abortConversation operate normally under human ownership', { timeout: 60_000 }, async () => {
+test('normal API semantics unchanged: submitInput / abortConversation operate normally under human ownership', async () => {
   const dir = join(root, 't-plain-api-regression')
   const kernel = await openRuntime(dir)
   try {
@@ -350,7 +350,7 @@ test('normal API semantics unchanged: submitInput / abortConversation operate no
 // 4. Per-conversation serial gate: serialized per conversation, non-blocking across conversations
 // ---------------------------------------------------------------------------
 
-test('guarded mutation serial gate: serialized within conversation; early failures never poison subsequent calls', { timeout: 60_000 }, async () => {
+test('guarded mutation serial gate: serialized within conversation; early failures never poison subsequent calls', async () => {
   const dir = join(root, 't-guarded-gate')
   const kernel = await openRuntime(dir)
   try {
@@ -380,7 +380,7 @@ test('guarded mutation serial gate: serialized within conversation; early failur
 // 5. Ownership persistence on helmx_conversations.owned_by column (O(1), no JSON doc)
 // ---------------------------------------------------------------------------
 
-test('conversation ownership persists on helmx_conversations.owned_by column across restarts without helmx_docs map', { timeout: 60_000 }, async () => {
+test('conversation ownership persists on helmx_conversations.owned_by column across restarts without helmx_docs map', async () => {
   const dir = join(root, 't-owned-by-column')
   let convId = 0
   const kernel = await openRuntime(dir)
@@ -429,7 +429,7 @@ test('conversation ownership persists on helmx_conversations.owned_by column acr
 //    + stale meta preservation + strict markConversationOwnership boundary validation
 // ---------------------------------------------------------------------------
 
-test('guarded reset: flipping ownership to human inside await window -> 409 ownership_conflict, SDK reset untouched', { timeout: 60_000 }, async () => {
+test('guarded reset: flipping ownership to human inside await window -> 409 ownership_conflict, SDK reset untouched', async () => {
   const dir = join(root, 't-guarded-reset-race')
   const kernel = await openRuntime(dir)
   let barrier: { release: () => void } | undefined
@@ -461,7 +461,7 @@ test('guarded reset: flipping ownership to human inside await window -> 409 owne
   }
 })
 
-test('guarded compact: flipping ownership to human inside await window -> 409 ownership_conflict, compaction never enqueued', { timeout: 60_000 }, async () => {
+test('guarded compact: flipping ownership to human inside await window -> 409 ownership_conflict, compaction never enqueued', async () => {
   const dir = join(root, 't-guarded-compact-race')
   const kernel = await openRuntime(dir)
   let barrier: { release: () => void } | undefined
@@ -488,7 +488,7 @@ test('guarded compact: flipping ownership to human inside await window -> 409 ow
   }
 })
 
-test('guarded reset/compact: rejection matrix, redaction, and success path (+1 seq)', { timeout: 60_000 }, async () => {
+test('guarded reset/compact: rejection matrix, redaction, and success path (+1 seq)', async () => {
   const dir = join(root, 't-guarded-context-matrix')
   const kernel = await openRuntime(dir)
   try {
@@ -567,7 +567,7 @@ test('guarded reset/compact: rejection matrix, redaction, and success path (+1 s
   }
 })
 
-test('context ops preserve concurrent metadata updates during async SDK reset (no stale snapshot clobber)', { timeout: 60_000 }, async () => {
+test('context ops preserve concurrent metadata updates during async SDK reset (no stale snapshot clobber)', async () => {
   const dir = join(root, 't-reset-stale-meta')
   const kernel = await openRuntime(dir)
   try {
@@ -597,7 +597,7 @@ test('context ops preserve concurrent metadata updates during async SDK reset (n
   }
 })
 
-test('markConversationOwnership rejects legacy/invalid owner values with 400 validation_error (never silently coerces to human)', { timeout: 60_000 }, async () => {
+test('markConversationOwnership rejects legacy/invalid owner values with 400 validation_error (never silently coerces to human)', async () => {
   const dir = join(root, 't-ownership-strict-boundary')
   const kernel = await openRuntime(dir)
   try {
@@ -628,7 +628,7 @@ test('markConversationOwnership rejects legacy/invalid owner values with 400 val
 // 7. Guarded update / withdraw / delete mid-await races + untitled CAS + ownership inheritance
 // ---------------------------------------------------------------------------
 
-test('guarded update: flipping ownership to human inside await window -> 409 ownership_conflict, zero config mutation', { timeout: 60_000 }, async () => {
+test('guarded update: flipping ownership to human inside await window -> 409 ownership_conflict, zero config mutation', async () => {
   const dir = join(root, 't-guarded-update-race')
   const kernel = await openRuntime(dir)
   let barrier: { release: () => void } | undefined
@@ -657,7 +657,7 @@ test('guarded update: flipping ownership to human inside await window -> 409 own
   }
 })
 
-test('guarded update: rejection matrix and success path (+1 seq, ownedBy preserved)', { timeout: 60_000 }, async () => {
+test('guarded update: rejection matrix and success path (+1 seq, ownedBy preserved)', async () => {
   const dir = join(root, 't-guarded-update-matrix')
   const kernel = await openRuntime(dir)
   try {
@@ -692,7 +692,7 @@ test('guarded update: rejection matrix and success path (+1 seq, ownedBy preserv
   }
 })
 
-test('guarded withdraw: flipping ownership to human inside await window -> 409 ownership_conflict, queued input stays intact', { timeout: 60_000 }, async () => {
+test('guarded withdraw: flipping ownership to human inside await window -> 409 ownership_conflict, queued input stays intact', async () => {
   const dir = join(root, 't-guarded-withdraw-race')
   const kernel = await openRuntime(dir)
   let releaseTurn!: () => void
@@ -783,7 +783,7 @@ test('guarded withdraw: flipping ownership to human inside await window -> 409 o
   }
 })
 
-test('guarded promote: flipping ownership to human inside submission barrier -> 409 ownership_conflict, then helmx promotes cleanly', { timeout: 60_000 }, async () => {
+test('guarded promote: flipping ownership to human inside submission barrier -> 409 ownership_conflict, then helmx promotes cleanly', async () => {
   const dir = join(root, 't-guarded-promote-race')
   const kernel = await openRuntime(dir)
   let releaseTurn: () => void = () => {}
@@ -855,7 +855,7 @@ test('guarded promote: flipping ownership to human inside submission barrier -> 
   }
 })
 
-test('guarded delete: flipping ownership to human inside deleteOneConversation await window -> 409 ownership_conflict, conversation survives', { timeout: 60_000 }, async () => {
+test('guarded delete: flipping ownership to human inside deleteOneConversation await window -> 409 ownership_conflict, conversation survives', async () => {
   const dir = join(root, 't-guarded-delete-race')
   const kernel = await openRuntime(dir)
   let barrier: { release: () => void } | undefined
@@ -880,7 +880,7 @@ test('guarded delete: flipping ownership to human inside deleteOneConversation a
   }
 })
 
-test('guarded bulk delete: same-batch parent+descendant ids collapse to deleted; human-owned and missing ids fail per item', { timeout: 60_000 }, async () => {
+test('guarded bulk delete: same-batch parent+descendant ids collapse to deleted; human-owned and missing ids fail per item', async () => {
   const dir = join(root, 't-guarded-bulk-delete-collapse')
   const kernel = await openRuntime(dir)
   try {
@@ -907,7 +907,7 @@ test('guarded bulk delete: same-batch parent+descendant ids collapse to deleted;
   }
 })
 
-test('guarded submit with expectedStateSeq on untitled conversation succeeds without self-conflict and derives title only after commit', { timeout: 60_000 }, async () => {
+test('guarded submit with expectedStateSeq on untitled conversation succeeds without self-conflict and derives title only after commit', async () => {
   const dir = join(root, 't-guarded-untitled-cas')
   const kernel = await openRuntime(dir)
   try {
@@ -944,7 +944,7 @@ test('guarded submit with expectedStateSeq on untitled conversation succeeds wit
   }
 })
 
-test('createConversation and forkConversation inherit parent/source ownership and honor explicit ownedBy', { timeout: 60_000 }, async () => {
+test('createConversation and forkConversation inherit parent/source ownership and honor explicit ownedBy', async () => {
   const dir = join(root, 't-create-fork-ownership')
   const kernel = await openRuntime(dir)
   try {
@@ -1014,7 +1014,7 @@ test('createConversation and forkConversation inherit parent/source ownership an
   }
 })
 
-test('createConversation validates parentConversationId (400 invalid, 404 missing/deleted)', { timeout: 60_000 }, async () => {
+test('createConversation validates parentConversationId (400 invalid, 404 missing/deleted)', async () => {
   const dir = join(root, 't-create-parent-validation')
   const kernel = await openRuntime(dir)
   try {
@@ -1040,7 +1040,7 @@ test('createConversation validates parentConversationId (400 invalid, 404 missin
   }
 })
 
-test('A1-Path 4: HTTP process token has full human/helmx parity, locks send origin to agent, enforces CAS, and blocks self-mutation/self-approval', { timeout: 60_000 }, async () => {
+test('A1-Path 4: HTTP process token has full human/helmx parity, locks send origin to agent, enforces CAS, and blocks self-mutation/self-approval', async () => {
   const dir = join(root, 't-http-process-token-guard')
   const kernel = await openRuntime(dir)
   const proc = kernel.processTokens.createProcessToken()
@@ -1194,7 +1194,7 @@ test('A1-Path 4: HTTP process token has full human/helmx parity, locks send orig
 // 11. Cascade deletion admission barrier & active-child-abort deadlock immunity
 // ---------------------------------------------------------------------------
 
-test('cascade delete blocks concurrent child submitInput across deleteOneConversation await window (single & bulk)', { timeout: 60_000 }, async () => {
+test('cascade delete blocks concurrent child submitInput across deleteOneConversation await window (single & bulk)', async () => {
   for (const mode of ['single', 'bulk'] as const) {
     const dir = join(root, `t-cascade-delete-race-${mode}`)
     const kernel = await openRuntime(dir)
@@ -1237,7 +1237,7 @@ test('cascade delete blocks concurrent child submitInput across deleteOneConvers
   }
 })
 
-test('deleting active parent with live spawned child completes cleanly without deadlocking abortConversationGuarded', { timeout: 60_000 }, async () => {
+test('deleting active parent with live spawned child completes cleanly without deadlocking abortConversationGuarded', async () => {
   const dir = join(root, 't-cascade-delete-active-spawn')
   const kernel = await openRuntime(dir)
   try {

@@ -18,7 +18,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import {
   fauxAssistantMessage,
   fauxToolCall,
@@ -36,13 +36,13 @@ import { createEnvFabric } from '@helmx/envfabric'
 let savedHelmxModel: string | undefined
 let tmpRoot: string
 
-before(() => {
+beforeAll(() => {
   savedHelmxModel = process.env['HELMX_MODEL']
   delete process.env['HELMX_MODEL']
   tmpRoot = mkdtempSync(join(tmpdir(), 'helmx-spawn-fork-'))
 })
 
-after(() => {
+afterAll(() => {
   if (savedHelmxModel === undefined) delete process.env['HELMX_MODEL']
   else process.env['HELMX_MODEL'] = savedHelmxModel
   rmSync(tmpRoot, { recursive: true, force: true })
@@ -89,8 +89,8 @@ function userMessageTexts(
   return texts
 }
 
-describe('selectCleanForkAnchorEntryId pure boundary cases', { timeout: 60_000 }, () => {
-  it('returns undefined for empty history and system-message-only history', { timeout: 60_000 }, () => {
+describe('selectCleanForkAnchorEntryId pure boundary cases', () => {
+  it('returns undefined for empty history and system-message-only history', () => {
     assert.equal(selectCleanForkAnchorEntryId({ entries: [], contributions: [] }), undefined)
     assert.equal(
       selectCleanForkAnchorEntryId({
@@ -101,7 +101,7 @@ describe('selectCleanForkAnchorEntryId pure boundary cases', { timeout: 60_000 }
     )
   })
 
-  it('reset without handover returns undefined; reset with user handover returns handover entryId', { timeout: 60_000 }, () => {
+  it('reset without handover returns undefined; reset with user handover returns handover entryId', () => {
     assert.equal(
       selectCleanForkAnchorEntryId({
         entries: [{ id: 5 }],
@@ -118,7 +118,7 @@ describe('selectCleanForkAnchorEntryId pure boundary cases', { timeout: 60_000 }
     )
   })
 
-  it('completed multi-turn conversation returns last entryId; trailing omitted aborted entries fall back to valid anchor', { timeout: 60_000 }, () => {
+  it('completed multi-turn conversation returns last entryId; trailing omitted aborted entries fall back to valid anchor', () => {
     assert.equal(
       selectCleanForkAnchorEntryId({
         entries: [{ id: '1' }, { id: '2' }, { id: '3' }, { id: '4' }],
@@ -141,7 +141,7 @@ describe('selectCleanForkAnchorEntryId pure boundary cases', { timeout: 60_000 }
     )
   })
 
-  it('partial parallel toolCalls with dangling calls fall back before the unclosed assistant entry', { timeout: 60_000 }, () => {
+  it('partial parallel toolCalls with dangling calls fall back before the unclosed assistant entry', () => {
     const view = {
       entries: [{ id: 1 }, { id: 2 }, { id: 3 }],
       contributions: [
@@ -171,7 +171,7 @@ describe('selectCleanForkAnchorEntryId pure boundary cases', { timeout: 60_000 }
     assert.equal(selectCleanForkAnchorEntryId(settled), 4)
   })
 
-  it('distinguishes closed vs unclosed [assistant(toolCall), toolResult] within a single contributions[i] item', { timeout: 60_000 }, () => {
+  it('distinguishes closed vs unclosed [assistant(toolCall), toolResult] within a single contributions[i] item', () => {
     // Fully closed within a single entry: [assistant(tc-1), toolResult(tc-1)] preserves current entry.
     assert.equal(
       selectCleanForkAnchorEntryId({
@@ -225,7 +225,7 @@ describe('selectCleanForkAnchorEntryId pure boundary cases', { timeout: 60_000 }
     )
   })
 
-  it('returns undefined when truncating an unclosed assistant leaves only system messages or on invalid IDs', { timeout: 60_000 }, () => {
+  it('returns undefined when truncating an unclosed assistant leaves only system messages or on invalid IDs', () => {
     assert.equal(
       selectCleanForkAnchorEntryId({
         entries: [{ id: 1 }, { id: 2 }],
@@ -248,8 +248,8 @@ describe('selectCleanForkAnchorEntryId pure boundary cases', { timeout: 60_000 }
   })
 })
 
-describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { timeout: 60_000 }, () => {
-  it('mid-turn fork and parallel double fork inherit settled context without unclosed toolCalls or missing_result', { timeout: 60_000 }, async () => {
+describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () => {
+  it('mid-turn fork and parallel double fork inherit settled context without unclosed toolCalls or missing_result', async () => {
     const dir = join(tmpRoot, 'mid-turn-parallel')
     const { models, faux } = makeFauxModels({ models: [{ id: 'faux-1', reasoning: true }] })
 
@@ -342,7 +342,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { tim
     }
   })
 
-  it('same-profile and cross-profile model / effort / cwd inheritance precedence and explicit overrides', { timeout: 60_000 }, async () => {
+  it('same-profile and cross-profile model / effort / cwd inheritance precedence and explicit overrides', async () => {
     const dir = join(tmpRoot, 'inheritance-priority')
     const profileDir = join(dir, 'profile-cwd')
     const parentDir = join(dir, 'parent-cwd')
@@ -464,7 +464,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { tim
     }
   })
 
-  it('per-model thinking defaults: explicit effort outranks them; fork model switches drop the parent override', { timeout: 60_000 }, async () => {
+  it('per-model thinking defaults: explicit effort outranks them; fork model switches drop the parent override', async () => {
     const dir = join(tmpRoot, 'per-model-thinking')
     const parentDir = join(dir, 'parent-cwd')
     mkdirSync(parentDir, { recursive: true })
@@ -580,7 +580,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { tim
     }
   })
 
-  it('structured output isolation, SecretStash zero-leakage, and pre-hook rejections', { timeout: 60_000 }, async () => {
+  it('structured output isolation, SecretStash zero-leakage, and pre-hook rejections', async () => {
     const dir = join(tmpRoot, 'isolation-and-rejects')
     const { models, faux } = makeFauxModels({
       models: [
@@ -823,7 +823,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { tim
     }
   })
 
-  it('nodeId inheritance precedence and resolveSpawnTarget({ fork: true }) with real online remote nodes', { timeout: 60_000 }, async () => {
+  it('nodeId inheritance precedence and resolveSpawnTarget({ fork: true }) with real online remote nodes', async () => {
     const dir = join(tmpRoot, 'remote-node-priority')
     const parentCwd = join(dir, 'parent-cwd')
     const profileCwd = join(dir, 'profile-cwd')
@@ -987,7 +987,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { tim
     }
   })
 
-  it('fork after helmx.rewind (replaceFromEntryId) inherits only rewritten clean history and excludes erased turns', { timeout: 60_000 }, async () => {
+  it('fork after helmx.rewind (replaceFromEntryId) inherits only rewritten clean history and excludes erased turns', async () => {
     const dir = join(tmpRoot, 'rewind-then-fork')
     const { models, faux } = makeFauxModels({ models: [{ id: 'faux-1', reasoning: true }] })
 
@@ -1049,7 +1049,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { tim
     }
   })
 
-  it('agent_spawn hook transform validation: invalid fork returns invalid_hook_result; flip to fork:true or retarget rejects before model call', { timeout: 60_000 }, async () => {
+  it('agent_spawn hook transform validation: invalid fork returns invalid_hook_result; flip to fork:true or retarget rejects before model call', async () => {
     const dir = join(tmpRoot, 'hook-transform-guard')
     const { models, faux } = makeFauxModels({ models: [{ id: 'faux-1', reasoning: true }] })
     faux.setResponses([fauxAssistantMessage('establish valid parent history')])
@@ -1173,8 +1173,8 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { tim
   })
 })
 
-describe('KernelRuntime.forkConversation optional entryId clean anchor', { timeout: 60_000 }, () => {
-  it('trims trailing unclosed toolCall when forkConversation(id) omits entryId mid-turn and continues cleanly; empty history throws 409 fork_empty_history', { timeout: 60_000 }, async () => {
+describe('KernelRuntime.forkConversation optional entryId clean anchor', () => {
+  it('trims trailing unclosed toolCall when forkConversation(id) omits entryId mid-turn and continues cleanly; empty history throws 409 fork_empty_history', async () => {
     const dir = join(tmpRoot, 'conv-fork-clean-anchor')
     const { models, faux } = makeFauxModels({ models: [{ id: 'faux-1', reasoning: true }] })
 
@@ -1325,7 +1325,7 @@ describe('KernelRuntime.forkConversation optional entryId clean anchor', { timeo
     }
   })
 
-  it('A1-Path 3: native spawn preflight/resume/reattach/submitChildInput refuse human-owned child (409 ownership_conflict)', { timeout: 60_000 }, async () => {
+  it('A1-Path 3: native spawn preflight/resume/reattach/submitChildInput refuse human-owned child (409 ownership_conflict)', async () => {
     const dir = mkdtempSync(join(tmpRoot, 'child-ownership-'))
     const { models, faux } = makeFauxModels()
     const kernel = await KernelRuntime.open({
@@ -1386,7 +1386,7 @@ describe('KernelRuntime.forkConversation optional entryId clean anchor', { timeo
     }
   })
 
-  it('projects forkedFrom across peer forkConversation, spawnAgent({ fork: true }), SSE upserts, cold restart, and multi-hop tombstoned artifact GC', { timeout: 60_000 }, async () => {
+  it('projects forkedFrom across peer forkConversation, spawnAgent({ fork: true }), SSE upserts, cold restart, and multi-hop tombstoned artifact GC', async () => {
     const dir = mkdtempSync(join(tmpRoot, 'fork-lineage-'))
     const open = () => {
       const { models, faux } = makeFauxModels()

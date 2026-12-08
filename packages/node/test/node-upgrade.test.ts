@@ -5,7 +5,7 @@
  * (`HELMX_NPM_PACKAGE`), engine hook delegation through `performNodeUpgrade`, verbatim rollback
  * on commit failure, and error-class identity with `@helmx/env-io`.
  */
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import rawFs from 'node:fs';
@@ -110,7 +110,7 @@ function makeHooks(log: UpgradeLog) {
 // 1. Node version resolution
 // ---------------------------------------------------------------------------
 
-test('getNodeVersion: reads package.json and honors HELMX_VERSION_OVERRIDE', { timeout: 60_000 }, () => {
+test('getNodeVersion: reads package.json and honors HELMX_VERSION_OVERRIDE', () => {
   const self = getNodeVersion();
   assert.match(self, /^\d+\.\d+\.\d+/);
   const prev = process.env.HELMX_VERSION_OVERRIDE;
@@ -123,7 +123,7 @@ test('getNodeVersion: reads package.json and honors HELMX_VERSION_OVERRIDE', { t
   }
 });
 
-test('detectNodeInstallMode: distinguishes source/link checkouts from published release artifacts without using version', { timeout: 60_000 }, async () => {
+test('detectNodeInstallMode: distinguishes source/link checkouts from published release artifacts without using version', async () => {
   const dir = await tempDir('helmx-node-mode-');
   try {
     // 1. TypeScript source entry (link-bins -> tsx -> packages/node/src/cli.ts) is always source, even with high version.
@@ -174,7 +174,7 @@ test('detectNodeInstallMode: distinguishes source/link checkouts from published 
   }
 });
 
-test('resolveEffectiveNodeVersion: release prefers current.json; source ignores current.json and reports own package version', { timeout: 60_000 }, async () => {
+test('resolveEffectiveNodeVersion: release prefers current.json; source ignores current.json and reports own package version', async () => {
   const dir = await tempDir('helmx-node-upgrade-');
   try {
     assert.equal(await resolveEffectiveNodeVersion(dir, 'release'), getNodeVersion());
@@ -201,7 +201,7 @@ test('resolveEffectiveNodeVersion: release prefers current.json; source ignores 
   }
 });
 
-test('resolveDaemonLaunchTarget: source ignores current.json; release keeps current.json precedence and explicit missing-entry error', { timeout: 60_000 }, async () => {
+test('resolveDaemonLaunchTarget: source ignores current.json; release keeps current.json precedence and explicit missing-entry error', async () => {
   const dir = await tempDir('helmx-node-launch-target-');
   try {
     const selfEntry = path.join(dir, 'src', 'cli.ts');
@@ -235,7 +235,7 @@ test('resolveDaemonLaunchTarget: source ignores current.json; release keeps curr
 // 2. Unified canonical current.json contract (shared with @helmx/env-io)
 // ---------------------------------------------------------------------------
 
-test('canonical current.json: ENOENT returns null, atomic 0600 writes round-trip, idempotent delete', { timeout: 60_000 }, async () => {
+test('canonical current.json: ENOENT returns null, atomic 0600 writes round-trip, idempotent delete', async () => {
   const dir = await tempDir('helmx-node-upgrade-');
   assert.equal(await readCurrentRelease(dir), null);
 
@@ -255,7 +255,7 @@ test('canonical current.json: ENOENT returns null, atomic 0600 writes round-trip
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('canonical current.json: corrupt or incomplete records throw explicitly rather than returning null', { timeout: 60_000 }, async () => {
+test('canonical current.json: corrupt or incomplete records throw explicitly rather than returning null', async () => {
   const dir = await tempDir('helmx-node-upgrade-');
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(path.join(dir, 'current.json'), '{ not json', 'utf8');
@@ -273,7 +273,7 @@ test('canonical current.json: corrupt or incomplete records throw explicitly rat
 // 3. Node wiring over the shared update engine
 // ---------------------------------------------------------------------------
 
-test('checkNodeUpgrade: queries the @helmx/node package latest and falls back to getNodeVersion', { timeout: 60_000 }, async () => {
+test('checkNodeUpgrade: queries the @helmx/node package latest and falls back to getNodeVersion', async () => {
   const dir = await tempDir('helmx-node-upgrade-');
   const { fetchFn, urls } = makeRegistryFetch('1.2.0');
   const result = await checkNodeUpgrade(dir, { currentVersion: '1.0.0', fetchFn });
@@ -302,7 +302,7 @@ test('checkNodeUpgrade: queries the @helmx/node package latest and falls back to
   await fs.rm(dir2, { recursive: true, force: true });
 });
 
-test('single package name: HELMX_NPM_PACKAGE drives registry URL and staged layout', { timeout: 60_000 }, async () => {
+test('single package name: HELMX_NPM_PACKAGE drives registry URL and staged layout', async () => {
   const dir = await tempDir('helmx-node-upgrade-');
   const prevNodePkg = process.env.HELMX_NPM_PACKAGE;
   process.env.HELMX_NPM_PACKAGE = '@custom/node';
@@ -322,7 +322,7 @@ test('single package name: HELMX_NPM_PACKAGE drives registry URL and staged layo
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performNodeUpgrade: success path delegates engine hooks and writes canonical current.json', { timeout: 60_000 }, async () => {
+test('performNodeUpgrade: success path delegates engine hooks and writes canonical current.json', async () => {
   const dir = await tempDir('helmx-node-upgrade-');
   const log: UpgradeLog = { draining: [], execCount: { value: 0 }, shutdownPids: [] };
   const { replacement, calls } = makeReplacement(4242);
@@ -358,7 +358,7 @@ test('performNodeUpgrade: success path delegates engine hooks and writes canonic
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performNodeUpgrade: commit failure restores the previous canonical current.json record verbatim', { timeout: 60_000 }, async () => {
+test('performNodeUpgrade: commit failure restores the previous canonical current.json record verbatim', async () => {
   const dir = await tempDir('helmx-node-upgrade-');
   const originalCurrent = {
     version: '1.0.0',
@@ -387,7 +387,7 @@ test('performNodeUpgrade: commit failure restores the previous canonical current
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('adapter rejects with the shared update-engine error classes (instanceof identity)', { timeout: 60_000 }, async () => {
+test('adapter rejects with the shared update-engine error classes (instanceof identity)', async () => {
   const dir = await tempDir('helmx-node-upgrade-');
   await assert.rejects(
     () =>

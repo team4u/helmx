@@ -10,7 +10,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import { registerHooks } from 'node:module'
 import * as React from 'react'
 import { act, useCallback, useMemo, useState } from 'react'
@@ -62,8 +62,6 @@ const { TerminalTitlePopover } = await import('../src/terminal/client/TerminalTi
 const { TerminalWorkspaceScreen } = await import('../src/terminal/client/screen.tsx')
 import type { TerminalListItem } from '../src/terminal/client/types.ts'
 import type { XtermAddonConstructors } from '../src/terminal/client/xterm-manager.ts'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 function createMinimalXtermCtors(): XtermAddonConstructors {
   class MinimalTerminal {
@@ -342,7 +340,7 @@ afterEach(() => {
   activeContainer?.remove()
   activeContainer = null
   resetHappyDom()
-}, { timeout: 60_000 })
+})
 
 function mountInProviders(
   harness: ReturnType<typeof createHarness>,
@@ -373,7 +371,7 @@ function mountInProviders(
 }
 
 describe('TerminalTitlePopover & topbar title popover', () => {
-  test('TerminalTitlePopover renders full metadata rows, status light, warn highlight, and offline note', TIMEOUT, () => {
+  test('TerminalTitlePopover renders full metadata rows, status light, warn highlight, and offline note', () => {
     const createdAt = Date.UTC(2026, 3, 10, 9, 15, 30)
     const lastActivityAt = Date.UTC(2026, 3, 10, 10, 45, 5)
     const terminal: TerminalListItem = {
@@ -448,7 +446,7 @@ describe('TerminalTitlePopover & topbar title popover', () => {
     assert.ok(text.includes(formatTerminalFullTimestamp(lastActivityAt)), '应显示最近活动时间')
   })
 
-  test('TerminalTitlePopover omits paneTitle when identical to title and stays calm when idle', TIMEOUT, () => {
+  test('TerminalTitlePopover omits paneTitle when identical to title and stays calm when idle', () => {
     const terminal: TerminalListItem = {
       id: 'term-idle',
       nodeId: 'local',
@@ -485,7 +483,7 @@ describe('TerminalTitlePopover & topbar title popover', () => {
     assert.equal((host.textContent ?? '').includes('Size'), false, '无尺寸时隐藏尺寸行')
   })
 
-  test('TerminalWorkspaceScreen: active terminal title clicks open popover and hydrates via list; Overview stays non-clickable', TIMEOUT, async () => {
+  test('TerminalWorkspaceScreen: active terminal title clicks open popover and hydrates via list; Overview stays non-clickable', async () => {
     const createdAt = Date.UTC(2026, 4, 1, 8, 0, 0)
     const lastActivityAt = Date.UTC(2026, 4, 1, 8, 30, 0)
     const docs: Record<string, unknown> = {

@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import { HelmxError, validateOrThrow, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
 import {
   TerminalPasteImageStore,
@@ -183,7 +183,6 @@ import {
   decodeTmuxOctalBytes,
 } from '../src/terminal/tmux-protocol.js'
 
-const TEST_TIMEOUT = { timeout: 60_000 } as const
 const utf8Encoder = new TextEncoder()
 const utf8Decoder = new TextDecoder('utf-8')
 
@@ -445,7 +444,7 @@ const REAL_AGY_AVAILABLE =
 // ===========================================================================
 
 describe('builtin:terminal contracts & schemas', () => {
-  it('exposes spec constants, allowlists, and plain-English JSON Schemas for all 17 actions', TEST_TIMEOUT, () => {
+  it('exposes spec constants, allowlists, and plain-English JSON Schemas for all 17 actions', () => {
     assert.equal(TERMINAL_PLUGIN_ID, 'builtin:terminal')
     assert.equal(TERMINAL_SCREEN_ID, 'workspace')
     assert.equal(TERMINAL_PANEL_ID, 'terminal')
@@ -556,7 +555,7 @@ describe('builtin:terminal contracts & schemas', () => {
 // ===========================================================================
 
 describe('builtin:terminal tmux-protocol byte framer & parser', () => {
-  it('decodes %output octal escapes and preserves split multi-byte UTF-8 across 1-byte chunks', TEST_TIMEOUT, () => {
+  it('decodes %output octal escapes and preserves split multi-byte UTF-8 across 1-byte chunks', () => {
     // Raw bytes: `%output %0 你好世界\015\012\134\033[32m🚀\033[0m\n`
     const wireBytes = Buffer.concat([
       Buffer.from('%output %0 ', 'ascii'),
@@ -602,7 +601,7 @@ describe('builtin:terminal tmux-protocol byte framer & parser', () => {
     assert.equal(utf8Decoder.decode(extOutputs[0]!.data), '终端输出\r\n')
   })
 
-  it('matches %begin/%end/%error strictly FIFO, ignores flags=0 unsolicited blocks, and protects captured payload lines', TEST_TIMEOUT, async () => {
+  it('matches %begin/%end/%error strictly FIFO, ignores flags=0 unsolicited blocks, and protects captured payload lines', async () => {
     const unsolicited: number[] = []
     const subscriptions: Array<{ name: string; paneId: string; value: string }> = []
     const exits: Array<string | undefined> = []
@@ -662,7 +661,7 @@ describe('builtin:terminal tmux-protocol byte framer & parser', () => {
     assert.deepEqual(exits, ['server exited'])
   })
 
-  it('rejects all pending commands on failPendingCommands and flags oversized lines', TEST_TIMEOUT, async () => {
+  it('rejects all pending commands on failPendingCommands and flags oversized lines', async () => {
     const errors: string[] = []
     const parser = new TmuxControlParser(
       { onProtocolError: (ev) => errors.push(ev.code) },
@@ -690,7 +689,7 @@ describe('builtin:terminal tmux-protocol byte framer & parser', () => {
 // ===========================================================================
 
 describe('builtin:terminal tmux-commands & capability probe', () => {
-  it('builds pure-argv new-session and hook commands with isolated -L helmx-<ownerId> -f /dev/null', TEST_TIMEOUT, () => {
+  it('builds pure-argv new-session and hook commands with isolated -L helmx-<ownerId> -f /dev/null', () => {
     const argv = buildNewSessionArgs({
       ownerId: 'a1b2c3d4e5f6',
       sessionName: 'term_01',
@@ -752,7 +751,7 @@ describe('builtin:terminal tmux-commands & capability probe', () => {
     assert.ok(hookArgs[7]!.length <= 'needs_attention:'.length + 160)
   })
 
-  it('encodes literal input in <=256B chunks for both -H and -l modes while preserving UTF-8 and bracketed paste', TEST_TIMEOUT, () => {
+  it('encodes literal input in <=256B chunks for both -H and -l modes while preserving UTF-8 and bracketed paste', () => {
     const payload = `\x1b[200~${'中文测试'.repeat(40)}\x1b[201~`
     const totalBytes = utf8Encoder.encode(payload).length
     assert.ok(totalBytes > 256)
@@ -789,7 +788,7 @@ describe('builtin:terminal tmux-commands & capability probe', () => {
     )
   })
 
-  it('parses tmux versions and probe outputs across modern, legacy, missing, and win32 nodes', TEST_TIMEOUT, () => {
+  it('parses tmux versions and probe outputs across modern, legacy, missing, and win32 nodes', () => {
     assert.deepEqual(parseTmuxVersion('tmux 3.5a'), { major: 3, minor: 5, raw: 'tmux 3.5a' })
     assert.deepEqual(parseTmuxVersion('tmux next-3.6'), { major: 3, minor: 6, raw: 'tmux next-3.6' })
 
@@ -852,7 +851,7 @@ describe('builtin:terminal tmux-commands & capability probe', () => {
 // ===========================================================================
 
 describe('builtin:terminal ring-buffer', () => {
-  it('strips ANSI escapes, handles CR spinner overwrites, and enforces 200-line & 128 KiB limits', TEST_TIMEOUT, () => {
+  it('strips ANSI escapes, handles CR spinner overwrites, and enforces 200-line & 128 KiB limits', () => {
     assert.equal(stripAnsiAndControl('\x1b[31mError\x1b[0m\x1b]0;title\x07 ok'), 'Error ok')
 
     const buf = new TerminalRingBuffer(200, 128 * 1024)
@@ -885,7 +884,7 @@ describe('builtin:terminal ring-buffer', () => {
 // ===========================================================================
 
 describe('builtin:terminal 3-axis state machine & summary projector', () => {
-  it('parses Hook @helmx_state with allowlist, control-char stripping, and 160-char truncation', TEST_TIMEOUT, () => {
+  it('parses Hook @helmx_state with allowlist, control-char stripping, and 160-char truncation', () => {
     const parsed = parseHookStatePayload(
       `needs_attention:\x1b[33mApprove\x07\u0085 change\n\t ${'z'.repeat(200)}`,
     )
@@ -902,7 +901,7 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     assert.equal(sanitizeSignalSummary('   \x00\x07  '), undefined)
   })
 
-  it('parses OSC 9 / 777 / 99 (including split chunks) and standalone BEL without double-counting', TEST_TIMEOUT, () => {
+  it('parses OSC 9 / 777 / 99 (including split chunks) and standalone BEL without double-counting', () => {
     const parser = new OscBellParser()
     assert.deepEqual(parser.feed('\x1b]9;Waiting '), [])
     assert.deepEqual(parser.feed('for approval\x07'), [
@@ -917,7 +916,7 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     assert.deepEqual(parser.feed('plain alert\x07'), [{ protocol: 'bel' }])
   })
 
-  it('never flips to working on arbitrary %output bytes, enforces orthogonal focus, PendingIdle 1.2s confirmation, and send startup grace', TEST_TIMEOUT, () => {
+  it('never flips to working on arbitrary %output bytes, enforces orthogonal focus, PendingIdle 1.2s confirmation, and send startup grace', () => {
     let nowMs = 10_000
     const scheduled = new Map<number, { fn: () => void; at: number }>()
     let nextTimerId = 1
@@ -1049,7 +1048,7 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     sm.dispose()
   })
 
-  it('classifies agy esc-to-interrupt, Chinese/tool Braille spinners, and whole_recent spinners above 25+ lines as working, and requires 3 consecutive non-working captures to leave working', TEST_TIMEOUT, () => {
+  it('classifies agy esc-to-interrupt, Chinese/tool Braille spinners, and whole_recent spinners above 25+ lines as working, and requires 3 consecutive non-working captures to leave working', () => {
     // 1. Direct `esc to interrupt` in bottom8 classifies as working without requiring a separate spinner
     const escOnly = classifyAgentScreen('agy', {
       screenLines: ['Running tool output line', 'esc to interrupt'],
@@ -1128,7 +1127,7 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     sm.dispose()
   })
 
-  it('distinguishes interactive shells (idle_hint), non-shell processes (unknown), runtime-wrapped CLIs, and agent-specific rules', TEST_TIMEOUT, () => {
+  it('distinguishes interactive shells (idle_hint), non-shell processes (unknown), runtime-wrapped CLIs, and agent-specific rules', () => {
     // Interactive shell recognition (ignoring leading `-` and path prefixes)
     for (const sh of ['sh', '-zsh', '/bin/bash', 'fish', 'nu', 'nushell', 'pwsh', 'elvish']) {
       assert.equal(isInteractiveShellCommand(sh), true, `expected ${sh} to be interactive shell`)
@@ -1265,7 +1264,7 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     )
   })
 
-  it('projects lightweight summary doc with discrete statusTone/statusLabel per terminal (zero ms timestamps)', TEST_TIMEOUT, () => {
+  it('projects lightweight summary doc with discrete statusTone/statusLabel per terminal (zero ms timestamps)', () => {
     const s1 = projectTerminalSummary([
       { id: 't1', processState: 'running', signalKind: 'needs_attention', unreadAttention: false, attachedClients: 1 },
       { id: 't2', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 },
@@ -1360,7 +1359,7 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
 // ===========================================================================
 
 describe('builtin:terminal presets, security validation & restrictToCwd', () => {
-  it('merges 4 built-in presets, supports CRUD + builtin override reset, and blocks invalid/reserved inputs', TEST_TIMEOUT, () => {
+  it('merges 4 built-in presets, supports CRUD + builtin override reset, and blocks invalid/reserved inputs', () => {
     const defaults = mergePresets({ items: [] })
     assert.deepEqual(
       defaults.map((p) => p.id),
@@ -1435,7 +1434,7 @@ describe('builtin:terminal presets, security validation & restrictToCwd', () => 
     }
   })
 
-  it('enforces Profile.restrictToCwd across create (node, lexical, canonical, command override) and target-scoped actions', TEST_TIMEOUT, async () => {
+  it('enforces Profile.restrictToCwd across create (node, lexical, canonical, command override) and target-scoped actions', async () => {
     const scope = {
       restricted: true,
       conversationNodeId: 'node-a',
@@ -1501,7 +1500,7 @@ describe('builtin:terminal presets, security validation & restrictToCwd', () => 
     )
   })
 
-  it('validates and persists server-synced shortcut & mobile toolbar preferences with bounded counts and clean errors', TEST_TIMEOUT, () => {
+  it('validates and persists server-synced shortcut & mobile toolbar preferences with bounded counts and clean errors', () => {
     const defaults = normalizePreferencesDoc(undefined)
     assert.equal(defaults.keybindings.length, 6)
     assert.deepEqual(defaults.mobileToolbarIds, [...DEFAULT_MOBILE_TOOLBAR_IDS])
@@ -1584,7 +1583,7 @@ describe('builtin:terminal presets, security validation & restrictToCwd', () => 
 // ===========================================================================
 
 describe('builtin:terminal actor & manager (mocked pipes)', () => {
-  it('rejects win32 nodes immediately with 400 terminal_platform_unsupported and probes mocked claude/codex presets', TEST_TIMEOUT, async () => {
+  it('rejects win32 nodes immediately with 400 terminal_platform_unsupported and probes mocked claude/codex presets', async () => {
     const provider: TerminalPipeProvider = {
       getNodeInfo(nodeId) {
         if (nodeId === 'win-box') return { id: 'win-box', online: true, platform: 'win32' }
@@ -1651,7 +1650,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     await manager.stop()
   })
 
-  it('probeNode rejects incomplete/non-zero probe output without poisoning cache and does not pin tmux-unavailable results', TEST_TIMEOUT, async () => {
+  it('probeNode rejects incomplete/non-zero probe output without poisoning cache and does not pin tmux-unavailable results', async () => {
     assert.equal(hasProbeOutputMarker('TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\n'), true)
     assert.equal(hasProbeOutputMarker('TMUX_FOUND=0\nBIN:agy=1\n'), true)
     assert.equal(hasProbeOutputMarker(''), false)
@@ -1746,7 +1745,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     }
   })
 
-  it('createHostTerminalPipeProvider.exec drains pre-buffered stdout before returning and propagates pipe transport errors', TEST_TIMEOUT, async () => {
+  it('createHostTerminalPipeProvider.exec drains pre-buffered stdout before returning and propagates pipe transport errors', async () => {
     let mode: 'fast-buffered' | 'timeout-error' = 'fast-buffered'
     const fakeCtx = {
       host: {
@@ -1793,7 +1792,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     )
   })
 
-  it('isolates slow client 512 KiB backpressure, handles hydration queue overflow, and debounces 80ms resize', TEST_TIMEOUT, async () => {
+  it('isolates slow client 512 KiB backpressure, handles hydration queue overflow, and debounces 80ms resize', async () => {
     let cmdSeq = 1
     let currentPipe: FakePipeHandle | undefined
     const provider: TerminalPipeProvider = {
@@ -1919,7 +1918,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     actor.dispose()
   })
 
-  it('marks hydrating client desynced when >256 KiB output arrives during snapshot capture and recovers via re-hydrate', TEST_TIMEOUT, async () => {
+  it('marks hydrating client desynced when >256 KiB output arrives during snapshot capture and recovers via re-hydrate', async () => {
     let cmdSeq = 1
     let holdCapture = true
     let releaseCapture: (() => void) | undefined
@@ -2012,7 +2011,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     actor.dispose()
   })
 
-  it('enforces send LRU dedup, generation CAS, cancellable wait, nodeBusyReason, and offline closing tombstones', TEST_TIMEOUT, async () => {
+  it('enforces send LRU dedup, generation CAS, cancellable wait, nodeBusyReason, and offline closing tombstones', async () => {
     let nodeOnline = true
     const killedSessions: string[] = []
     let pipeCmdSeq = 1
@@ -2174,7 +2173,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     await manager.stop()
   })
 
-  it('answers ping with pong, marks hydration seq with sync:true, and skips redundant refresh-client on unchanged focus', TEST_TIMEOUT, async () => {
+  it('answers ping with pong, marks hydration seq with sync:true, and skips redundant refresh-client on unchanged focus', async () => {
     let pipeCmdSeq = 1
     let livePipe: FakePipeHandle | undefined
 
@@ -2271,7 +2270,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     await manager.stop()
   })
 
-  it('captures snapshotSeq synchronously at %end so trailing %output in the same chunk is replayed (no silent drop)', TEST_TIMEOUT, async () => {
+  it('captures snapshotSeq synchronously at %end so trailing %output in the same chunk is replayed (no silent drop)', async () => {
     let cmdSeq = 1
     let pipeRef: FakePipeHandle | undefined
 
@@ -2352,7 +2351,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     actor.dispose()
   })
 
-  it('preserves concurrent create/restart/close mutations across awaits without stale sessionsDoc overwrites', TEST_TIMEOUT, async () => {
+  it('preserves concurrent create/restart/close mutations across awaits without stale sessionsDoc overwrites', async () => {
     let pipeCmdSeq = 1
     let releaseRespawn: (() => void) | undefined
     let releaseKill: (() => void) | undefined
@@ -2452,7 +2451,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     await manager.stop()
   })
 
-  it('supports CLI model selection (flag injection, dedup, restart preservation, shell 400 rejection) and cached agy models probing', TEST_TIMEOUT, async () => {
+  it('supports CLI model selection (flag injection, dedup, restart preservation, shell 400 rejection) and cached agy models probing', async () => {
     // Pure parser & merge helpers
     const parsedAgy = parseAgyModelsOutput(
       [
@@ -2686,7 +2685,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     await manager.stop()
   })
 
-  it('holds wait(idle_hint) during post-send startup grace and detects runtime-wrapped claude via ps', TEST_TIMEOUT, async () => {
+  it('holds wait(idle_hint) during post-send startup grace and detects runtime-wrapped claude via ps', async () => {
     let fgCmd = 'zsh'
     let screenLine = '$ '
     let pipeCmdSeq = 1
@@ -2786,7 +2785,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     await manager.stop()
   })
 
-  it('supports read deterministic pagination, linear grep with contextLines, alternateScreen honesty, and 409 node_offline on offline history/grep', TEST_TIMEOUT, async () => {
+  it('supports read deterministic pagination, linear grep with contextLines, alternateScreen honesty, and 409 node_offline on offline history/grep', async () => {
     let nodeOnline = true
     let alternateOn = false
     let cmdSeq = 1
@@ -2945,7 +2944,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     await manager.stop()
   })
 
-  it('supports send auto bracketed paste + ESC/0x9b sanitization + 40ms enter delay for agents, raw send for shells, multi-step steps, liveTasks, and abort cancellation', TEST_TIMEOUT, async () => {
+  it('supports send auto bracketed paste + ESC/0x9b sanitization + 40ms enter delay for agents, raw send for shells, multi-step steps, liveTasks, and abort cancellation', async () => {
     let cmdSeq = 1
     const pipesBySession = new Map<string, { pipe: FakePipeHandle; timestamps: Array<{ cmd: string; at: number }> }>()
 
@@ -3120,7 +3119,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     await manager.stop()
   })
 
-  it('wakes wait({ matchText }) on incoming ANSI-stripped output without premature idle_hint resolution and respects matchCaseSensitive', TEST_TIMEOUT, async () => {
+  it('wakes wait({ matchText }) on incoming ANSI-stripped output without premature idle_hint resolution and respects matchCaseSensitive', async () => {
     let cmdSeq = 1
     let livePipe: FakePipeHandle | undefined
 
@@ -3209,16 +3208,16 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
 // 8. Real Local tmux 3.5a + agy End-to-End Tests
 // ===========================================================================
 
-describe('builtin:terminal real local tmux 3.5a & agy integration', { timeout: 60_000, skip: REAL_TMUX_AVAILABLE ? false : 'requires a POSIX host with real tmux installed' }, () => {
-  it('probes real local tmux 3.5a & agy binary, runs UTF-8 roundtrip, live_tmux vs cached_tail read, hydration, Hook wait, restart CAS, owner isolation, and stop() keeping tmux alive', TEST_TIMEOUT, async (t) => {
+describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
+  it('probes real local tmux 3.5a & agy binary, runs UTF-8 roundtrip, live_tmux vs cached_tail read, hydration, Hook wait, restart CAS, owner isolation, and stop() keeping tmux alive', async (t) => {
+    if (!REAL_TMUX_AVAILABLE) t.skip('requires a POSIX host with real tmux installed')
     const ownerA = `testa${randomBytes(4).toString('hex')}`
     const ownerB = `testb${randomBytes(4).toString('hex')}`
-    t.after(
+    t.onTestFinished(
       async () => {
         killTestTmuxServer(ownerA)
         killTestTmuxServer(ownerB)
       },
-      { timeout: 60_000 },
     )
 
     const nodeState = { online: true, platform: process.platform }
@@ -3488,13 +3487,14 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', { timeout: 6
     await managerB.stop()
   })
 
-  it('classifies real newly launched idle agy inside isolated tmux as idle_hint (NOT working) and waits accurately across shell foreground commands', { ...TEST_TIMEOUT, skip: REAL_AGY_AVAILABLE ? false : 'requires the real agy CLI on PATH' }, async (t) => {
+  it('classifies real newly launched idle agy inside isolated tmux as idle_hint (NOT working) and waits accurately across shell foreground commands', async (t) => {
+    if (!REAL_TMUX_AVAILABLE) t.skip('requires a POSIX host with real tmux installed')
+    if (!REAL_AGY_AVAILABLE) t.skip('requires the real agy CLI on PATH')
     const owner = `testagy${randomBytes(4).toString('hex')}`
-    t.after(
+    t.onTestFinished(
       async () => {
         killTestTmuxServer(owner)
       },
-      { timeout: 60_000 },
     )
 
     const nodeState = { online: true, platform: process.platform }
@@ -3568,13 +3568,13 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', { timeout: 6
     await manager.stop()
   })
 
-  it('retains >600 scrollback lines in real tmux (history-limit 10000), paginates/greps accurately, enforces offline 409, runs send steps, and wakes wait({ matchText })', TEST_TIMEOUT, async (t) => {
+  it('retains >600 scrollback lines in real tmux (history-limit 10000), paginates/greps accurately, enforces offline 409, runs send steps, and wakes wait({ matchText })', async (t) => {
+    if (!REAL_TMUX_AVAILABLE) t.skip('requires a POSIX host with real tmux installed')
     const owner = `testauto${randomBytes(4).toString('hex')}`
-    t.after(
+    t.onTestFinished(
       async () => {
         killTestTmuxServer(owner)
       },
-      { timeout: 60_000 },
     )
 
     const nodeState = { online: true, platform: process.platform }
@@ -3705,7 +3705,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', { timeout: 6
 })
 
 describe('builtin:terminal hydration scrollback & pre-hydration resize invariants', () => {
-  it('buildHydrationSnapshotPayload trims trailing blanks on first screen (historyCount === 0) and places cursor restore at the end', TEST_TIMEOUT, () => {
+  it('buildHydrationSnapshotPayload trims trailing blanks on first screen (historyCount === 0) and places cursor restore at the end', () => {
     // 1. 32-row pane with 3 non-empty lines and cursorY = 2 -> ONLY 3 lines + cursor restore
     const sparseLines = ['prompt$ echo hi', 'hi', 'prompt$ ', ...Array.from({ length: 29 }, () => '')]
     const sparsePayload = buildHydrationSnapshotPayload({
@@ -3749,7 +3749,7 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     assert.equal(filledPayload.indexOf('\x1b[29;8H'), filledPayload.length - '\x1b[29;8H'.length)
   })
 
-  it('buildHydrationSnapshotPayload trims leading blank history lines, preserves exact visible rows when history exists, and falls back cleanly when all history is blank', TEST_TIMEOUT, () => {
+  it('buildHydrationSnapshotPayload trims leading blank history lines, preserves exact visible rows when history exists, and falls back cleanly when all history is blank', () => {
     // 1. Real history after leading blank voids (e.g. from `clear` / resize)
     const rows = 8
     const linesWithHistory = [
@@ -3807,7 +3807,7 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     assert.equal(fallbackPayload, 'prompt$ ls\r\nREADME.md\x1b[0m\x1b[?25h\x1b[2;3H')
   })
 
-  it('buildHydrationSnapshotPayload clamps alternate screen to rows and restores cursor visibility/position at the end', TEST_TIMEOUT, () => {
+  it('buildHydrationSnapshotPayload clamps alternate screen to rows and restores cursor visibility/position at the end', () => {
     const altLines = Array.from({ length: 12 }, (_, idx) => `alt-${idx}`)
     const payload = buildHydrationSnapshotPayload({
       lines: altLines,
@@ -3821,7 +3821,7 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     assert.equal(payload, `${expectedBody}\x1b[0m\x1b[?25l\x1b[6;11H`)
   })
 
-  it('actor.attachClient with initialSize emits refresh-client -C BEFORE display-message and capture-pane during hydration', TEST_TIMEOUT, async () => {
+  it('actor.attachClient with initialSize emits refresh-client -C BEFORE display-message and capture-pane during hydration', async () => {
     let cmdSeq = 1
     let paneCols = 120
     let paneRows = 32
@@ -3921,7 +3921,7 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     actor.dispose()
   })
 
-  it('isPureMouseWheelInput matches pure SGR wheel payloads and actor.sendInput forwards them to tmux without clearing unreadAttention', TEST_TIMEOUT, async () => {
+  it('isPureMouseWheelInput matches pure SGR wheel payloads and actor.sendInput forwards them to tmux without clearing unreadAttention', async () => {
     const encoder = new TextEncoder()
     assert.equal(isPureMouseWheelInput({ text: '\x1b[<64;10;5M' }), true)
     assert.equal(isPureMouseWheelInput({ text: '\x1b[<64;10;5M\x1b[<65;10;5M\x1b[<66;1;2M\x1b[<67;3;4M' }), true)
@@ -4026,7 +4026,7 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     actor.dispose()
   })
 
-  it('parseDescendantProcessPids & findEphemeralDescendantPids parse multi-level POSIX ps trees, exclude zombies/unrelated trees, and diff against baseline', TEST_TIMEOUT, () => {
+  it('parseDescendantProcessPids & findEphemeralDescendantPids parse multi-level POSIX ps trees, exclude zombies/unrelated trees, and diff against baseline', () => {
     const psOut = [
       '    1     0 Ss',
       ' 1000     1 Ss',
@@ -4049,7 +4049,7 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     assert.equal(parseDescendantProcessPids(psOut, 0).size, 0)
   })
 
-  it('TerminalStateMachine fast-enters working, clears stale unreadAttention, holds idle during background work, and enforces handoff window on release', TEST_TIMEOUT, () => {
+  it('TerminalStateMachine fast-enters working, clears stale unreadAttention, holds idle during background work, and enforces handoff window on release', () => {
     let now = 10_000
     const pendingEvents: boolean[] = []
     const sm = new TerminalStateMachine({
@@ -4130,7 +4130,7 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     sm.dispose()
   })
 
-  it('TerminalActor holds working while ephemeral background child processes exist under pane_pid (agent + shell + daemon promotion) and marks unreadAttention once truly done', TEST_TIMEOUT, async () => {
+  it('TerminalActor holds working while ephemeral background child processes exist under pane_pid (agent + shell + daemon promotion) and marks unreadAttention once truly done', async () => {
     const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
     const waitUntil = async (predicate: () => boolean, timeoutMs = 2_500): Promise<void> => {
       const deadline = Date.now() + timeoutMs
@@ -4374,7 +4374,7 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     )
   })
 
-  it('validates keybinding presetIds and target, clears screen safely, and prunes exited terminals', TEST_TIMEOUT, async () => {
+  it('validates keybinding presetIds and target, clears screen safely, and prunes exited terminals', async () => {
     // 1. Keybinding presetIds & target validation
     const defaults = normalizePreferencesDoc(undefined)
     const saved = applyPreferencesSave(
@@ -4774,7 +4774,7 @@ function createLifecycleManager(
 }
 
 describe('builtin:terminal review regression hardening', () => {
-  it('JSON Schemas: steps reject empty steps, keys are bounded, and launch config never appears in public DTOs', TEST_TIMEOUT, () => {
+  it('JSON Schemas: steps reject empty steps, keys are bounded, and launch config never appears in public DTOs', () => {
     assert.equal(TERMINAL_LAUNCH_DOC, 'launch')
     // send.steps items must carry at least one non-empty action
     assert.throws(
@@ -4812,7 +4812,7 @@ describe('builtin:terminal review regression hardening', () => {
     assert.deepEqual(toPublicPreset({ id: 'p', name: 'P', command: 'x', args: ['a'], env: { E: '1' } }), { id: 'p', name: 'P' })
   })
 
-  it('create: trimmed requestId shares one lock, capacity admission is atomic across concurrent creates, and failed provisioning is compensated', TEST_TIMEOUT, async () => {
+  it('create: trimmed requestId shares one lock, capacity admission is atomic across concurrent creates, and failed provisioning is compensated', async () => {
     const hooks: LifecycleHooks = {
       nodeOnline: true,
       setOptionExitCode: 0,
@@ -4897,7 +4897,7 @@ describe('builtin:terminal review regression hardening', () => {
     await manager.stop()
   })
 
-  it('close/reconcile delete records only after the remote session is confirmed gone and keep retry tombstones otherwise', TEST_TIMEOUT, async () => {
+  it('close/reconcile delete records only after the remote session is confirmed gone and keep retry tombstones otherwise', async () => {
     const hooks: LifecycleHooks = {
       nodeOnline: true,
       setOptionExitCode: 0,
@@ -4955,7 +4955,7 @@ describe('builtin:terminal review regression hardening', () => {
     await manager.stop()
   })
 
-  it('send: in-flight requestId retries are coalesced, same-terminal input is serialized, and restart shares the operation lock', TEST_TIMEOUT, async () => {
+  it('send: in-flight requestId retries are coalesced, same-terminal input is serialized, and restart shares the operation lock', async () => {
     const hooks: LifecycleHooks = {
       nodeOnline: true,
       setOptionExitCode: 0,
@@ -5024,7 +5024,7 @@ describe('builtin:terminal review regression hardening', () => {
     await manager.stop()
   })
 
-  it('WS keys frames are bounded and rejected wholesale on any non-allowlisted token', TEST_TIMEOUT, async () => {
+  it('WS keys frames are bounded and rejected wholesale on any non-allowlisted token', async () => {
     let cmdSeq = 1
     let currentPipe: FakePipeHandle | undefined
     const provider: TerminalPipeProvider = {
@@ -5106,7 +5106,7 @@ describe('builtin:terminal review regression hardening', () => {
     actor.dispose()
   })
 
-  it('serializes concurrent input batches so WebSocket frames cannot interleave text and submit keys', TEST_TIMEOUT, async () => {
+  it('serializes concurrent input batches so WebSocket frames cannot interleave text and submit keys', async () => {
     let cmdSeq = 1
     let currentPipe: FakePipeHandle | undefined
     const provider: TerminalPipeProvider = {
@@ -5182,7 +5182,7 @@ describe('builtin:terminal review regression hardening', () => {
     actor.dispose()
   })
 
-  it('hydration snapshot honours the byte budget (newest lines kept) and desyncs congested clients instead of buffering unboundedly', TEST_TIMEOUT, async () => {
+  it('hydration snapshot honours the byte budget (newest lines kept) and desyncs congested clients instead of buffering unboundedly', async () => {
     let cmdSeq = 1
     let currentPipe: FakePipeHandle | undefined
     const mkProvider = (): TerminalPipeProvider => ({
@@ -5264,7 +5264,7 @@ describe('builtin:terminal review regression hardening', () => {
     actor.dispose()
   })
 
-  it('wait matchedLine redacts BEFORE the 240-char bound so a truncated secret never leaks a prefix', TEST_TIMEOUT, async () => {
+  it('wait matchedLine redacts BEFORE the 240-char bound so a truncated secret never leaks a prefix', async () => {
     const SECRET = 'SECRET_TOKEN_12345'
     const hooks: LifecycleHooks = {
       nodeOnline: true,
@@ -5316,7 +5316,7 @@ describe('builtin:terminal review regression hardening', () => {
     await manager.stop()
   })
 
-  it('legacy public sessions records carrying command/args/env are re-published under the public contract and never reach a DTO', TEST_TIMEOUT, async () => {
+  it('legacy public sessions records carrying command/args/env are re-published under the public contract and never reach a DTO', async () => {
     const hooks: LifecycleHooks = {
       nodeOnline: true,
       setOptionExitCode: 0,
@@ -5420,7 +5420,7 @@ describe('builtin:terminal review regression hardening', () => {
     await manager.stop()
   })
 
-  it('reconnect: only valid tmux hydration metadata with pane_dead=0 resumes offline -> running with a cleared exitCode; attach() alone never does', TEST_TIMEOUT, async () => {
+  it('reconnect: only valid tmux hydration metadata with pane_dead=0 resumes offline -> running with a cleared exitCode; attach() alone never does', async () => {
     let cmdSeq = 1
     let hydrationReply: 'alive' | 'dead' | 'garbled' | 'empty' = 'alive'
     const deadExit = 7
@@ -5540,7 +5540,7 @@ describe('builtin:terminal review regression hardening', () => {
     actor.dispose()
   })
 
-  it('create and restart default COLORTERM=truecolor while letting explicit env.COLORTERM override it', TEST_TIMEOUT, async () => {
+  it('create and restart default COLORTERM=truecolor while letting explicit env.COLORTERM override it', async () => {
     const recordedArgs: string[][] = []
     let cmdSeq = 1
     const provider: TerminalPipeProvider = {
@@ -5613,7 +5613,7 @@ describe('builtin:terminal review regression hardening', () => {
     }
   })
 
-  it('sniffTerminalPasteImage and readImageUploadStreamWithLimit validate magic bytes and stream limits', { timeout: 60_000 }, async () => {
+  it('sniffTerminalPasteImage and readImageUploadStreamWithLimit validate magic bytes and stream limits', async () => {
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01])
     const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
     const gif89Bytes = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00])
@@ -5681,7 +5681,7 @@ describe('builtin:terminal review regression hardening', () => {
     )
   })
 
-  it('TerminalPasteImageStore enforces local/restricted/remote storage, offline 409, and cleanup/orphan GC', { timeout: 60_000 }, async () => {
+  it('TerminalPasteImageStore enforces local/restricted/remote storage, offline 409, and cleanup/orphan GC', async () => {
     const baseDir = await mkdtemp(join(tmpdir(), 'helmx-term-paste-'))
     const dataDir = join(baseDir, 'data')
     const cwdDir = join(baseDir, 'workspace')

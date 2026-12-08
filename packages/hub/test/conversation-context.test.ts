@@ -16,7 +16,7 @@ import {
 } from '@helmx/protocol'
 import { createBirpc } from 'birpc'
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import WebSocket from 'ws'
 import { FileNotFoundError } from '@helmx/env-io'
 import type { HubConnectionLocal, NodeMetadata } from '@helmx/envfabric'
@@ -78,7 +78,7 @@ async function registerFakeNode(
   }
 }
 
-before(async () => {
+beforeAll(async () => {
   env = await openHubHttpEnv({
     prefix: 'helmx-conv-ctx-',
     swallowCloseError: true,
@@ -88,12 +88,12 @@ before(async () => {
   nodeClosers.push(await registerFakeNode(env.hubUrl, 'win-build', winIssued.token, 'win32'))
   const silentIssued = await env.kernel.nodes.issueNodeToken('silent-node')
   nodeClosers.push(await registerFakeNode(env.hubUrl, 'silent-node', silentIssued.token, ''))
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   for (const close of nodeClosers) close()
   await env?.close()
-}, { timeout: 60_000 })
+})
 
 function harnessOf(): Harness {
   return (env.kernel as unknown as { harness: Harness }).harness
@@ -126,7 +126,7 @@ async function uploadArtifact(
 // 1. reset / compact / fork
 // ---------------------------------------------------------------------------
 
-test('reset：清空上下文、handoff 进入新上下文、seq 推进并广播；空 handoff 合法；未知会话 404', { timeout: 60_000 }, async () => {
+test('reset：清空上下文、handoff 进入新上下文、seq 推进并广播；空 handoff 合法；未知会话 404', async () => {
   env.faux.setResponses([fauxAssistantMessage('one round answer')])
   const conv = await env.kernel.conversations.createConversation({ title: 'reset test' })
   await env.kernel.conversations.submitInput(conv.id, 'one round issue')
@@ -164,7 +164,7 @@ test('reset：清空上下文、handoff 进入新上下文、seq 推进并广播
   )
 })
 
-test('compact：返回后台任务 ID 并进入 SDK 调度；未知会话 404', { timeout: 60_000 }, async () => {
+test('compact：返回后台任务 ID 并进入 SDK 调度；未知会话 404', async () => {
   env.faux.setResponses([fauxAssistantMessage('ordinary answer one')])
   const conv = await env.kernel.conversations.createConversation({ title: 'compress test' })
   await env.kernel.conversations.submitInput(conv.id, 'one segment enough long dialog content 1')
@@ -183,7 +183,7 @@ test('compact：返回后台任务 ID 并进入 SDK 调度；未知会话 404', 
   )
 })
 
-test('fork：从既有条目或省略 entryId 干净锚点分叉（继承父链/profile/cwd/model、默认与自定义标题）及 409/404/400 边界', { timeout: 60_000 }, async () => {
+test('fork：从既有条目或省略 entryId 干净锚点分叉（继承父链/profile/cwd/model、默认与自定义标题）及 409/404/400 边界', async () => {
   env.faux.setResponses([fauxAssistantMessage('source conversation answer')])
   const source = await env.kernel.conversations.createConversation({ title: 'source conversation' })
   await env.kernel.conversations.submitInput(source.id, 'source conversation one question')
@@ -248,7 +248,7 @@ test('fork：从既有条目或省略 entryId 干净锚点分叉（继承父链/
 // 2. withdraw 与 HTTP 上下文路由契约（含 replaceFromEntryId HTTP 透传）
 // ---------------------------------------------------------------------------
 
-test('withdraw：忙碌会话排队 followUp 可撤回并从 queuedInputs 消失且不执行，二次撤回返回 settled', { timeout: 60_000 }, async () => {
+test('withdraw：忙碌会话排队 followUp 可撤回并从 queuedInputs 消失且不执行，二次撤回返回 settled', async () => {
   let releaseFirst: (() => void) | undefined
   const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve })
   try {
@@ -298,7 +298,7 @@ test('withdraw：忙碌会话排队 followUp 可撤回并从 queuedInputs 消失
   }
 })
 
-test('HTTP 上下文路由：reset / compact / fork / replaceFromEntryId / withdraw 状态码与错误信封', { timeout: 60_000 }, async () => {
+test('HTTP 上下文路由：reset / compact / fork / replaceFromEntryId / withdraw 状态码与错误信封', async () => {
   env.faux.setResponses([fauxAssistantMessage('http path answer')])
   const conv = await env.kernel.conversations.createConversation({ title: 'HTTP context' })
   await env.kernel.conversations.submitInput(conv.id, 'http path one question')
@@ -381,7 +381,7 @@ test('HTTP 上下文路由：reset / compact / fork / replaceFromEntryId / withd
 // 3. 会话 create/update cwd 按目标节点平台统一收口（原 conversation-cwd-normalize.test.ts）
 // ---------------------------------------------------------------------------
 
-test('cwd 收口（create）：相对路径拒绝不入库；本机归一；远端 win32 转换与坏 POSIX 根拒绝；未知平台透传', { timeout: 60_000 }, async () => {
+test('cwd 收口（create）：相对路径拒绝不入库；本机归一；远端 win32 转换与坏 POSIX 根拒绝；未知平台透传', async () => {
   const beforeCount = env.kernel.conversations.listConversations().length
   for (const bad of ['relative/ws', './x', 'C:relative']) {
     await assert.rejects(
@@ -418,7 +418,7 @@ test('cwd 收口（create）：相对路径拒绝不入库；本机归一；远�
   assert.equal(silent.cwd, '/home/user/project')
 })
 
-test('cwd 收口（update）：显式 cwd 修改、仅迁移 nodeId 与仅改标题均按契约收口', { timeout: 60_000 }, async () => {
+test('cwd 收口（update）：显式 cwd 修改、仅迁移 nodeId 与仅改标题均按契约收口', async () => {
   const conv = await env.kernel.conversations.createConversation({ nodeId: 'win-build', cwd: '/mnt/c/first' })
   assert.equal(conv.cwd, 'C:\\first')
 
@@ -449,7 +449,7 @@ test('cwd 收口（update）：显式 cwd 修改、仅迁移 nodeId 与仅改标
 // 4. 多模态输入附件（原 input-attachments.test.ts）
 // ---------------------------------------------------------------------------
 
-test('附件授权：本会话与父会话允许挂载、跨会话越权 403、不存在 404、重复 ID 去重', { timeout: 60_000 }, async () => {
+test('附件授权：本会话与父会话允许挂载、跨会话越权 403、不存在 404、重复 ID 去重', async () => {
   const parent = await env.kernel.conversations.createConversation({ title: 'parent conversation' })
   const child = await env.kernel.conversations.createConversation({ title: 'sub-conversation', parentConversationId: parent.id })
   const other = await env.kernel.conversations.createConversation({ title: 'without closure conversation' })
@@ -534,7 +534,7 @@ test('附件授权：本会话与父会话允许挂载、跨会话越权 403、�
   assert.equal((await env.kernel.conversations.resolveAuthorizedAttachments(child.id, [ownId, ownId])).length, 1)
 })
 
-test('submitInput 附件：纯文本清单与 SQLite 零 base64 膨胀；图片多模态块；越权与 hook 改写复核', { timeout: 60_000 }, async () => {
+test('submitInput 附件：纯文本清单与 SQLite 零 base64 膨胀；图片多模态块；越权与 hook 改写复核', async () => {
   const captured: unknown[] = []
   const captureStep: FauxResponseStep = (context) => {
     const users = context.messages.filter((m) => m.role === 'user').map((m) => (m as { content: unknown }).content)
@@ -623,7 +623,7 @@ test('submitInput 附件：纯文本清单与 SQLite 零 base64 膨胀；图片�
   }
 })
 
-test('spawnAgent 附件：前置授权拒绝不建子会话；合法派生注入 [Attached Files]', { timeout: 60_000 }, async () => {
+test('spawnAgent 附件：前置授权拒绝不建子会话；合法派生注入 [Attached Files]', async () => {
   const parent = await env.kernel.conversations.createConversation({ title: 'derive parent' })
   const other = await env.kernel.conversations.createConversation({ title: 'without closure' })
   const otherArt = await uploadArtifact(other.id, 'foreign.bin', new Uint8Array([9]))
@@ -653,7 +653,7 @@ test('spawnAgent 附件：前置授权拒绝不建子会话；合法派生注入
   assert.ok((childPrompt as string).includes('[Attached Files]') && (childPrompt as string).includes(`id=${artId}`))
 })
 
-test('peer fork：子会话分叉独立顶层且清空标签/用户路由归属 human、删除源会话保留分叉附件并在末代删除后自动回收', { timeout: 60_000 }, async () => {
+test('peer fork：子会话分叉独立顶层且清空标签/用户路由归属 human、删除源会话保留分叉附件并在末代删除后自动回收', async () => {
   // 1. Forking a child conversation with runtime tags & ownedBy='helmx' yields an independent top-level conversation with tags=[];
   //    HTTP user fork forces ownedBy='human' while direct kernel fork without parentConversationId also stays top-level.
   const rootConv = await env.kernel.conversations.createConversation({ title: 'fork root parent' })

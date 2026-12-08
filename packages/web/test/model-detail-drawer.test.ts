@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import React from 'react'
 
 // Ordering constraint: happy-dom must be registered before react-dom/client,
@@ -87,7 +87,7 @@ function chipCheckedMap(container: HTMLElement): Map<string, boolean> {
 //    enabled state never overrides the cutoff)
 // ---------------------------------------------------------------------------
 
-test('ModelDetailDrawer: huge catalog truncates the first frame to 80 chips before expanding', { timeout: 60_000 }, () => {
+test('ModelDetailDrawer: huge catalog truncates the first frame to 80 chips before expanding', () => {
   const provider = makeBulkProvider(100, ['m-95'])
 
   const html = renderDrawerHtml({ provider })
@@ -107,7 +107,7 @@ test('ModelDetailDrawer: huge catalog truncates the first frame to 80 chips befo
   assert.match(html, /Disable all/)
 })
 
-test('ModelDetailDrawer: small catalog (under 80) shows no cutoff hint; a filter term renders all matches', { timeout: 60_000 }, () => {
+test('ModelDetailDrawer: small catalog (under 80) shows no cutoff hint; a filter term renders all matches', () => {
   // Small catalog: no hidden-count copy
   const small = renderDrawerHtml({ provider: makeBulkProvider(20, ['m-19']) })
   assert.doesNotMatch(small, /\d+ hidden/)
@@ -122,7 +122,7 @@ test('ModelDetailDrawer: small catalog (under 80) shows no cutoff hint; a filter
 //    only; saving submits the complete list
 // ---------------------------------------------------------------------------
 
-test('ModelDetailDrawer: bulk toggles narrow to matches under a filter term and never touch models outside the search', { timeout: 60_000 }, async () => {
+test('ModelDetailDrawer: bulk toggles narrow to matches under a filter term and never touch models outside the search', async () => {
   const provider: ProviderItem = {
     id: 'openai',
     name: 'OpenAI',
@@ -224,7 +224,7 @@ test('ModelDetailDrawer: bulk toggles narrow to matches under a filter term and 
   container.remove()
 })
 
-test('ModelDetailDrawer: bulk disable without a filter term applies to the whole list', { timeout: 60_000 }, async () => {
+test('ModelDetailDrawer: bulk disable without a filter term applies to the whole list', async () => {
   const provider: ProviderItem = {
     id: 'groq',
     name: 'Groq',
@@ -281,7 +281,7 @@ test('ModelDetailDrawer: bulk disable without a filter term applies to the whole
 // 3. Interaction: expanding renders every model and clears the hidden hint
 // ---------------------------------------------------------------------------
 
-test('ModelDetailDrawer: expanding renders all models and clears the hidden hint; collapsing restores the cutoff', { timeout: 60_000 }, async () => {
+test('ModelDetailDrawer: expanding renders all models and clears the hidden hint; collapsing restores the cutoff', async () => {
   const provider = makeBulkProvider(100, ['m-95'])
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -340,7 +340,7 @@ function makeTaggedProvider(): ProviderItem {
   }
 }
 
-test('ModelDetailDrawer SSR: thinking and context-window tags render adjacently in one chip, thinking first; unknown windows add none', { timeout: 60_000 }, () => {
+test('ModelDetailDrawer SSR: thinking and context-window tags render adjacently in one chip, thinking first; unknown windows add none', () => {
   const html = renderDrawerHtml({ provider: makeTaggedProvider() })
 
   // The two badges are directly adjacent (same map expansion, same chip);
@@ -356,7 +356,7 @@ test('ModelDetailDrawer SSR: thinking and context-window tags render adjacently 
   assert.equal((html.match(/context/g) ?? []).length, 1, 'only the known-window model carries a context tag')
 })
 
-test('ModelDetailDrawer DOM: chip badges mount in tags order; untagged models render no badges', { timeout: 60_000 }, async () => {
+test('ModelDetailDrawer DOM: chip badges mount in tags order; untagged models render no badges', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -400,7 +400,7 @@ test('ModelDetailDrawer DOM: chip badges mount in tags order; untagged models re
 //    gateways editable with an empty value blocking the save
 // ---------------------------------------------------------------------------
 
-test('ModelDetailDrawer: plugin gateway endpoint renders read-only and points at the plugin configuration (no fake editing)', { timeout: 60_000 }, () => {
+test('ModelDetailDrawer: plugin gateway endpoint renders read-only and points at the plugin configuration (no fake editing)', () => {
   // Reproduces the user scenario: trying to change the magpie gateway address
   // in the model UI — the field used to be editable but the save chain never
   // persisted baseUrl, so edits bounced back to the default address.
@@ -433,7 +433,7 @@ test('ModelDetailDrawer: plugin gateway endpoint renders read-only and points at
   assert.match(html, /not stored in the kernel credential vault/)
 })
 
-test('ModelDetailDrawer: built-in provider endpoint is read-only with the fixed-endpoint hint', { timeout: 60_000 }, () => {
+test('ModelDetailDrawer: built-in provider endpoint is read-only with the fixed-endpoint hint', () => {
   const provider: ProviderItem = {
     id: 'ollama',
     name: 'Ollama',
@@ -451,7 +451,7 @@ test('ModelDetailDrawer: built-in provider endpoint is read-only with the fixed-
   assert.match(html, /built in and cannot be changed/)
 })
 
-test('ModelDetailDrawer: custom gateway endpoint editable; saving an empty value fails explicitly without submitting', { timeout: 60_000 }, async () => {
+test('ModelDetailDrawer: custom gateway endpoint editable; saving an empty value fails explicitly without submitting', async () => {
   const provider: ProviderItem = {
     id: 'my-gateway',
     name: 'My Gateway',
@@ -510,7 +510,7 @@ test('ModelDetailDrawer: custom gateway endpoint editable; saving an empty value
 // 6. zh-CN locale rendering
 // ---------------------------------------------------------------------------
 
-test('ModelDetailDrawer zh-CN: renders credentials form, model chips and interpolated counts in Chinese', { timeout: 60_000 }, () => {
+test('ModelDetailDrawer zh-CN: renders credentials form, model chips and interpolated counts in Chinese', () => {
   const provider: ProviderItem = {
     id: 'openai',
     name: 'OpenAI',
@@ -553,7 +553,7 @@ test('ModelDetailDrawer zh-CN: renders credentials form, model chips and interpo
   assert.match(html, /密钥密文将安全存储于系统保密箱中/)
 })
 
-test('ModelDetailDrawer: dynamic plugin gateway exposes Test connection and clickable Plugin Center navigation; !filterEligible disables unsavable chips', { timeout: 60_000 }, async () => {
+test('ModelDetailDrawer: dynamic plugin gateway exposes Test connection and clickable Plugin Center navigation; !filterEligible disables unsavable chips', async () => {
   const openedTargets: unknown[] = []
   const store = makeTestStore()
   ;(store.actions as unknown as { openTarget: (target: unknown) => void }).openTarget = (target) => {
@@ -638,7 +638,7 @@ test('ModelDetailDrawer: dynamic plugin gateway exposes Test connection and clic
   }
 })
 
-test('ModelDetailDrawer: custom gateway create & delete confirm flow', { timeout: 60_000 }, async () => {
+test('ModelDetailDrawer: custom gateway create & delete confirm flow', async () => {
   const created: unknown[] = []
   const deleted: string[] = []
   const container = document.createElement('div')
@@ -754,7 +754,7 @@ test('ModelDetailDrawer: custom gateway create & delete confirm flow', { timeout
   }
 })
 
-test('ModelDetailDrawer: saving omits inline status text and standalone save pushes unified toast', { timeout: 60_000 }, async () => {
+test('ModelDetailDrawer: saving omits inline status text and standalone save pushes unified toast', async () => {
   const { assetsApi } = await import('../src/lib/api.js')
   const originalSetCredential = assetsApi.setCredential
   const originalFetch = globalThis.fetch
@@ -830,7 +830,7 @@ test('ModelDetailDrawer: saving omits inline status text and standalone save pus
   }
 })
 
-test('ModelDetailDrawer: SSE refresh with same provider.id preserves unsaved form edits and stale async test/save results are discarded', { timeout: 60_000 }, async () => {
+test('ModelDetailDrawer: SSE refresh with same provider.id preserves unsaved form edits and stale async test/save results are discarded', async () => {
   let resolveTest!: (v: { success: boolean; message?: string }) => void
   const firstTestPromise = new Promise<{ success: boolean; message?: string }>((r) => {
     resolveTest = r
@@ -947,7 +947,7 @@ test('ModelDetailDrawer: SSE refresh with same provider.id preserves unsaved for
   }
 })
 
-test('MODEL_PROVIDER_DETAIL_SECTION_SLOT: mounts only for existing providers and forwards ModelProviderDetailSlotProps', { timeout: 60_000 }, () => {
+test('MODEL_PROVIDER_DETAIL_SECTION_SLOT: mounts only for existing providers and forwards ModelProviderDetailSlotProps', () => {
   seedPluginClientModule('builtin:magpie', 'settings.tsx', {
     MagpieProviderDetailSection: (props: Record<string, unknown>) =>
       e('section', {

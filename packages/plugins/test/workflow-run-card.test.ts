@@ -9,7 +9,7 @@
  *   同源有效状态不假完成、瘦身 run 折叠零 inspect 请求、展开结果按需 inspect 并缓存与失败重试。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { waitFor } from '@helmx/test-kit'
 import type { ConversationSummary } from '@helmx/protocol'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../src/contracts.js'
@@ -54,7 +54,7 @@ function summary(id: number, status: ConversationSummary['status'], parent?: num
 // 1. 纯逻辑：Phase 分组 / 日志 / 统计 / 恢复与重放（信任后端 run.resumable）
 // ---------------------------------------------------------------------------
 
-test('buildWorkflowPhaseSections：保留全部节点、合并声明阶段、未匹配归默认阶段、诚实 aborted/pending', { timeout: 60_000 }, () => {
+test('buildWorkflowPhaseSections：保留全部节点、合并声明阶段、未匹配归默认阶段、诚实 aborted/pending', () => {
   const r = run({
     status: 'running',
     phases: [
@@ -90,7 +90,7 @@ test('buildWorkflowPhaseSections：保留全部节点、合并声明阶段、未
   assert.equal(pendingCheck[0]!.status, 'pending')
 })
 
-test('extractWorkflowLogs / formatNodeStats / resolveNodeModel / resolveRunModels', { timeout: 60_000 }, () => {
+test('extractWorkflowLogs / formatNodeStats / resolveNodeModel / resolveRunModels', () => {
   const logs = m.extractWorkflowLogs(
     run({
       progress: [
@@ -147,7 +147,7 @@ test('extractWorkflowLogs / formatNodeStats / resolveNodeModel / resolveRunModel
   )
 })
 
-test('canResumeWorkflowRun / canResumeSubagentRun / canReplayWorkflowRun / listResumableFailedRuns：权威消费 run.resumable', { timeout: 60_000 }, () => {
+test('canResumeWorkflowRun / canResumeSubagentRun / canReplayWorkflowRun / listResumableFailedRuns：权威消费 run.resumable', () => {
   assert.equal(m.canResumeWorkflowRun(run({ status: 'failed', resumable: true })), true)
   assert.equal(m.canResumeWorkflowRun(run({ status: 'failed', resumable: false })), false)
   assert.equal(m.canResumeWorkflowRun(run({ status: 'failed' })), false, '缺失 resumable=true 不猜测可恢复')
@@ -188,7 +188,7 @@ test('canResumeWorkflowRun / canResumeSubagentRun / canReplayWorkflowRun / listR
   assert.deepEqual(list.map((r) => r.id), ['wf_1', 'wf_2'])
 })
 
-test('parseResumeFailedResult：严格校验 resumed[].id 与 skipped[].{runId,reason}', { timeout: 60_000 }, () => {
+test('parseResumeFailedResult：严格校验 resumed[].id 与 skipped[].{runId,reason}', () => {
   assert.deepEqual(
     m.parseResumeFailedResult({
       resumed: [{ id: 'wf_1' }, { id: 'wf_2' }],
@@ -207,7 +207,7 @@ test('parseResumeFailedResult：严格校验 resumed[].id 与 skipped[].{runId,r
 // 2. 纯逻辑：统一计时器与实时摘要（含 ConversationLive.tools）
 // ---------------------------------------------------------------------------
 
-test('resolveRunElapsedMs / resolveNodeElapsedMs / summarizeWorkflowTiming / resolveSubagentElapsedMs', { timeout: 60_000 }, () => {
+test('resolveRunElapsedMs / resolveNodeElapsedMs / summarizeWorkflowTiming / resolveSubagentElapsedMs', () => {
   const t0 = 1_700_000_000_000
   assert.equal(m.resolveRunElapsedMs(run({ status: 'running', createdAt: t0 }), t0 + 4_000), 4_000)
   assert.equal(m.resolveRunElapsedMs(run({ status: 'running', createdAt: t0 })), undefined)
@@ -242,7 +242,7 @@ test('resolveRunElapsedMs / resolveNodeElapsedMs / summarizeWorkflowTiming / res
   )
 })
 
-test('resolveLiveSnippet：优先级 loadError > pendingAsk > live.tools > live.text > live.thinking > doing > error/done', { timeout: 60_000 }, () => {
+test('resolveLiveSnippet：优先级 loadError > pendingAsk > live.tools > live.text > live.thinking > doing > error/done', () => {
   const conv = makeConvSummary(11, { cwd: '/workspace/demo', doing: '兜底 doing' })
   assert.deepEqual(
     m.resolveLiveSnippet(
@@ -323,7 +323,7 @@ test('resolveLiveSnippet：优先级 loadError > pendingAsk > live.tools > live.
   )
 })
 
-test('extractCleanPreviewLine：跳过前置标题与代码块围栏提取首条实质正文，纯标题/纯代码块回退可读文本', { timeout: 60_000 }, () => {
+test('extractCleanPreviewLine：跳过前置标题与代码块围栏提取首条实质正文，纯标题/纯代码块回退可读文本', () => {
   assert.equal(
     m.extractCleanPreviewLine('## 总结报告\n\n- **通过**：核心逻辑已对齐 `outputPreview`'),
     '通过：核心逻辑已对齐 outputPreview',
@@ -344,7 +344,7 @@ test('extractCleanPreviewLine：跳过前置标题与代码块围栏提取首条
 // 3. SSR & DOM：同源状态、零 Emoji、按需懒加载 inspect 完整结果
 // ---------------------------------------------------------------------------
 
-test('DOM：WorkflowToolView 与 WorkflowWorkbenchPanel 同源有效状态不假完成，零 Emoji 无分屏按钮', { timeout: 60_000 }, async () => {
+test('DOM：WorkflowToolView 与 WorkflowWorkbenchPanel 同源有效状态不假完成，零 Emoji 无分屏按钮', async () => {
   const conv11 = makeConvSummary(11, { status: 'working', parentConversationId: 1, doing: '后台补测试' })
   const wfRun = run({
     id: 'wf_straggler',
@@ -406,7 +406,7 @@ test('DOM：WorkflowToolView 与 WorkflowWorkbenchPanel 同源有效状态不假
   }
 })
 
-test('DOM：瘦身 run 折叠零 inspect 请求；点击 Expand 按需拉取并缓存完整结果，失败显式报错可重试', { timeout: 60_000 }, async () => {
+test('DOM：瘦身 run 折叠零 inspect 请求；点击 Expand 按需拉取并缓存完整结果，失败显式报错可重试', async () => {
   const slimRun = run({
     id: 'wf_slim',
     kind: 'workflow',
@@ -466,7 +466,7 @@ test('DOM：瘦身 run 折叠零 inspect 请求；点击 Expand 按需拉取并�
   }
 })
 
-test('DOM：WorkflowRunCard 字符串结果通过 MarkdownView 渲染并携带 run.conversationId', { timeout: 60_000 }, async () => {
+test('DOM：WorkflowRunCard 字符串结果通过 MarkdownView 渲染并携带 run.conversationId', async () => {
   const mdRun = run({
     id: 'wf_md',
     kind: 'workflow',
@@ -502,7 +502,7 @@ test('DOM：WorkflowRunCard 字符串结果通过 MarkdownView 渲染并携带 r
   }
 })
 
-test('DOM：ExecutionNodeRow 的 prompt 与字符串 output 走宿主 MarkdownView（优先传节点 conversationId）；gate 与 JSON output 保留 pre', { timeout: 60_000 }, async () => {
+test('DOM：ExecutionNodeRow 的 prompt 与字符串 output 走宿主 MarkdownView（优先传节点 conversationId）；gate 与 JSON output 保留 pre', async () => {
   const conv11 = makeConvSummary(11, { parentConversationId: 1, status: 'idle', title: '子代理节点' })
   const richRun = run({
     id: 'wf_node_md',
@@ -604,7 +604,7 @@ test('DOM：ExecutionNodeRow 的 prompt 与字符串 output 走宿主 MarkdownVi
   }
 })
 
-test('WorkflowWorkbenchPanel：切换 conversationId 时重置 openRunIds 与 resultOpenIds 折叠状态', { timeout: 60_000 }, async () => {
+test('WorkflowWorkbenchPanel：切换 conversationId 时重置 openRunIds 与 resultOpenIds 折叠状态', async () => {
   const conv1 = summary(1, 'idle')
   const conv2 = summary(2, 'idle')
   const makeCompleted = (convId: number, runId: string, resultText: string): WorkflowRunSummary => ({
@@ -675,7 +675,7 @@ test('WorkflowWorkbenchPanel：切换 conversationId 时重置 openRunIds 与 re
   }
 })
 
-test('DOM：WorkflowWorkbenchPanel 统一模型徽章展示（独立子代理、折叠/展开工作流卡、多模型去重溢出与纯 action 隐藏）', { timeout: 60_000 }, async () => {
+test('DOM：WorkflowWorkbenchPanel 统一模型徽章展示（独立子代理、折叠/展开工作流卡、多模型去重溢出与纯 action 隐藏）', async () => {
   const rootConv = summary(1, 'idle')
   const convLiveSub = makeConvSummary(11, {
     parentConversationId: 1,
@@ -821,7 +821,7 @@ test('DOM：WorkflowWorkbenchPanel 统一模型徽章展示（独立子代理、
   }
 })
 
-test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号分隔、消费 outputPreview）且瘦身步骤/独立子代理详情按需懒 inspect 回填', { timeout: 60_000 }, async () => {
+test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号分隔、消费 outputPreview）且瘦身步骤/独立子代理详情按需懒 inspect 回填', async () => {
   const rootConv = summary(1, 'idle')
   const conv11 = makeConvSummary(11, { parentConversationId: 1, status: 'done', title: '子代理节点' })
   const conv12 = makeConvSummary(12, { parentConversationId: 1, parentToolCallId: 'call-live', status: 'working', title: '运行中子代理' })
@@ -1028,7 +1028,7 @@ test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号
   }
 })
 
-test('WorkflowWorkbenchPanel：running/blocked 置顶但与已结束卡片一致默认收起；其余按时间倒序；用户展开态跨后台刷新与运行结束保持，手动收起绝不回弹（含时间线聚焦与独立子代理）', { timeout: 60_000 }, async () => {
+test('WorkflowWorkbenchPanel：running/blocked 置顶但与已结束卡片一致默认收起；其余按时间倒序；用户展开态跨后台刷新与运行结束保持，手动收起绝不回弹（含时间线聚焦与独立子代理）', async () => {
   const rootConv = summary(1, 'idle')
   const convBlocked = makeConvSummary(11, {
     parentConversationId: 1,
@@ -1254,7 +1254,7 @@ test('WorkflowWorkbenchPanel：running/blocked 置顶但与已结束卡片一致
   }
 })
 
-test('WorkflowWorkbenchPanel：working 子代理按创建锚点旧→新固定展示，后台 updatedAt 刷新不跳位；结束后按 updatedAt 回到已结束区', { timeout: 60_000 }, async () => {
+test('WorkflowWorkbenchPanel：working 子代理按创建锚点旧→新固定展示，后台 updatedAt 刷新不跳位；结束后按 updatedAt 回到已结束区', async () => {
   const rootConv = summary(1, 'idle')
   const convOld = makeConvSummary(11, { parentConversationId: 1, status: 'working', title: '先启动子代理', createdAt: 100, updatedAt: 100 })
   const convNew = makeConvSummary(12, { parentConversationId: 1, status: 'working', title: '后启动子代理', createdAt: 300, updatedAt: 300 })

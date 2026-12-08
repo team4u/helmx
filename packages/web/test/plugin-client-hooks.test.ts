@@ -9,7 +9,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -141,7 +141,7 @@ function mountProbe<T>(store: HelmxExternalStore, use: () => T): { result: () =>
     },
   }
 }
-test('useConversations：返回宿主 store.conversations（同一引用，实时数据源）', { timeout: 60_000 }, () => {
+test('useConversations：返回宿主 store.conversations（同一引用，实时数据源）', () => {
   const convs = [summary(1, 'idle'), summary(2, 'working')]
   const store = makeStore({ conversations: convs })
   const { result } = renderProbe(store, useConversations)
@@ -149,7 +149,7 @@ test('useConversations：返回宿主 store.conversations（同一引用，实�
   assert.equal(result!.length, 2)
 })
 
-test('useConversation：详情缺失且无失败时自动加载一次（客户端 effects 真实执行）', { timeout: 60_000 }, () => {
+test('useConversation：详情缺失且无失败时自动加载一次（客户端 effects 真实执行）', () => {
   const calls: LoadCall[] = []
   const store = makeStore({ conversations: [summary(11, 'working')] })
   spyAction(store, 'loadConversationDetail', async (id, force) => {
@@ -165,7 +165,7 @@ test('useConversation：详情缺失且无失败时自动加载一次（客户�
   probe.unmount()
 })
 
-test('useConversation：详情已加载或加载失败时不重复发请求', { timeout: 60_000 }, () => {
+test('useConversation：详情已加载或加载失败时不重复发请求', () => {
   const calls: LoadCall[] = []
   const detail = { ...summary(11, 'idle'), entries: [], nextCursor: undefined }
   const loaded = makeStore({ conversationDetails: { 11: detail } })
@@ -191,7 +191,7 @@ test('useConversation：详情已加载或加载失败时不重复发请求', { 
   p2.unmount()
 })
 
-test('useConversation：pendingAsks 按会话过滤，live/summary 如实透传', { timeout: 60_000 }, () => {
+test('useConversation：pendingAsks 按会话过滤，live/summary 如实透传', () => {
   const conv = { ...summary(21, 'blocked') }
   const live = { conversationId: 21, text: '流式中', tools: [], updatedAt: 9 }
   const store = makeStore({
@@ -206,7 +206,7 @@ test('useConversation：pendingAsks 按会话过滤，live/summary 如实透传'
   assert.equal(r!.summary?.status, 'blocked')
 })
 
-test('useConversation：conversationId 为 undefined 时返回空视图且不发请求', { timeout: 60_000 }, () => {
+test('useConversation：conversationId 为 undefined 时返回空视图且不发请求', () => {
   const calls: LoadCall[] = []
   const store = makeStore({})
   spyAction(store, 'loadConversationDetail', async (id, force) => {
@@ -223,7 +223,7 @@ test('useConversation：conversationId 为 undefined 时返回空视图且不发
   probe.unmount()
 })
 
-test('useConversation：reload 调用 loadConversationDetail(id, true) 强制刷新', { timeout: 60_000 }, () => {
+test('useConversation：reload 调用 loadConversationDetail(id, true) 强制刷新', () => {
   const calls: LoadCall[] = []
   const store = makeStore({ conversationDetails: { 11: { ...summary(11, 'idle'), entries: [] } } })
   spyAction(store, 'loadConversationDetail', async (id, force) => {
@@ -244,7 +244,7 @@ test('useConversation：reload 调用 loadConversationDetail(id, true) 强制刷
 // openConversationDrawer：统一子会话抽屉入口（不改变工作台开关状态）
 // ---------------------------------------------------------------------------
 
-test('createPluginClientContext.openConversationDrawer：工作台打开时将子会话加入右舞台标签组并保留同行工作台', { timeout: 60_000 }, () => {
+test('createPluginClientContext.openConversationDrawer：工作台打开时将子会话加入右舞台标签组并保留同行工作台', () => {
   const store = makeStore({ workbenchOpen: true })
   const ctx = createPluginClientContext(createPluginClientHostPort(store), 'test:plugin', 1)
   ctx.openConversationDrawer(42)
@@ -263,7 +263,7 @@ test('createPluginClientContext.openConversationDrawer：工作台打开时将�
   assert.equal(store.getWorkbenchSlice().workbenchOpen, true)
 })
 
-test('createPluginClientContext.openConversationDrawer：工作台关闭时同样只开右舞台会话，不强制打开工作台', { timeout: 60_000 }, () => {
+test('createPluginClientContext.openConversationDrawer：工作台关闭时同样只开右舞台会话，不强制打开工作台', () => {
   const store = makeStore({ workbenchOpen: false })
   const ctx = createPluginClientContext(createPluginClientHostPort(store), 'test:plugin', undefined)
   ctx.openConversationDrawer(7)
@@ -272,7 +272,7 @@ test('createPluginClientContext.openConversationDrawer：工作台关闭时同�
   assert.equal(store.getWorkbenchSlice().workbenchOpen, false, '子会话入口不得强制展开工作台')
 })
 
-test('createPluginClientHostPort.openTarget：宽视口保留 split，窄视口 (<=860px) 且右舞台空闲时退化为主屏打开以防挤压', { timeout: 60_000 }, () => {
+test('createPluginClientHostPort.openTarget：宽视口保留 split，窄视口 (<=860px) 且右舞台空闲时退化为主屏打开以防挤压', () => {
   type RecordedCall = { target: Parameters<HelmxStoreActions['openTarget']>[0]; split?: boolean }
   const installMatchMedia = (matches: boolean): (() => void) => {
     const prev = Object.getOwnPropertyDescriptor(window, 'matchMedia')
@@ -326,7 +326,7 @@ test('createPluginClientHostPort.openTarget：宽视口保留 split，窄视口 
   assert.deepEqual(mobileActiveSplitCalls, [{ target: 'screen:builtin:changes/inspector?conv=2', split: true }])
 })
 
-test('createPluginClientHostPort.openAgentStandby：分屏/窄屏退化、幂等追加草稿、清空模板与在途保护', { timeout: 60_000 }, () => {
+test('createPluginClientHostPort.openAgentStandby：分屏/窄屏退化、幂等追加草稿、清空模板与在途保护', () => {
   type RecordedCall = { target: Parameters<HelmxStoreActions['openTarget']>[0]; split?: boolean }
   const installMatchMedia = (matches: boolean): (() => void) => {
     const prev = Object.getOwnPropertyDescriptor(window, 'matchMedia')

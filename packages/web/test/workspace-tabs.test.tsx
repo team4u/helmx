@@ -14,7 +14,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, PluginSummary, Profile } from '@helmx/protocol/browser'
@@ -172,10 +172,10 @@ afterEach(() => {
   globalThis.fetch = originalFetch
   clearWindowUiStateStorage()
   resetStandbyDrafts()
-}, { timeout: 60_000 })
+})
 
 describe('workspace-tabs-model (pure controller)', () => {
-  test('canonical keys collapse screen sp.* params & center drawers while remembering latest target params', { timeout: 60_000 }, () => {
+  test('canonical keys collapse screen sp.* params & center drawers while remembering latest target params', () => {
     const catalog = makeCatalog()
     assert.equal(targetToWorkspaceTabKey({ kind: 'conversation', conversationId: 42 }), 'c/42')
     assert.equal(targetToWorkspaceTabKey({ kind: 'agent', profileId: 'assistant', nodeId: 'dev', cwd: '/repo' }), 'agent:assistant')
@@ -235,7 +235,7 @@ describe('workspace-tabs-model (pure controller)', () => {
     })
   })
 
-  test('preview vs pinned object-aware defaults, family-scoped preview replacement, and automatic promotions', { timeout: 60_000 }, () => {
+  test('preview vs pinned object-aware defaults, family-scoped preview replacement, and automatic promotions', () => {
     const catalog = makeCatalog({
       conversations: [
         makeConv(1, { status: 'idle', completionSeq: 2, updatedAt: 100 }),
@@ -347,7 +347,7 @@ describe('workspace-tabs-model (pure controller)', () => {
     assert.equal(state.strip.activeKey, 'c/99')
   })
 
-  test('live conversation status lights: failed on error, blocked on blocked/ask, working on working, background hollow ring on background/compacting, done on inactive unread only', { timeout: 60_000 }, () => {
+  test('live conversation status lights: failed on error, blocked on blocked/ask, working on working, background hollow ring on background/compacting, done on inactive unread only', () => {
     const enT = createWebTranslator('en')
     assert.deepEqual(
       resolveConversationTabStatus(makeConv(1, { status: 'error', pendingAskCount: 2, unread: true }), true),
@@ -487,7 +487,7 @@ describe('workspace-tabs-model (pure controller)', () => {
     assert.equal(state.strip.tabs.find((t) => t.key === 'c/2')?.statusTone, undefined)
   })
 
-  test('persistence via WorkspaceScene + UiStateStore: durable local baseline pinned-only, excludes agent standby, strict schema & error safety', { timeout: 60_000 }, () => {
+  test('persistence via WorkspaceScene + UiStateStore: durable local baseline pinned-only, excludes agent standby, strict schema & error safety', () => {
     assert.equal(isPersistableWorkspaceTabKey('c/1'), true)
     assert.equal(isPersistableWorkspaceTabKey('overview'), true)
     assert.equal(isPersistableWorkspaceTabKey('screen:builtin:notes/library'), true)
@@ -617,7 +617,7 @@ describe('workspace-tabs-model (pure controller)', () => {
     throwingUiState.dispose()
   })
 
-  test('pruning & visibility: guards cold-boot catalogs, prunes deleted convs & disabled plugins, batch close, sole standby fixed', { timeout: 60_000 }, () => {
+  test('pruning & visibility: guards cold-boot catalogs, prunes deleted convs & disabled plugins, batch close, sole standby fixed', () => {
     const bootCatalog = makeCatalog({
       conversations: [],
       conversationsLoaded: false,
@@ -790,7 +790,7 @@ describe('workspace-tabs-model (pure controller)', () => {
     assert.equal(seededConv.strip.tabs[0]!.preview, true)
   })
 
-  test('closeWorkspaceTabSet: fixed/unknown candidates no-op, active close picks neighbor or fallbackActiveKey, recentlyClosed stacks newest-first with companion right stage', { timeout: 60_000 }, () => {
+  test('closeWorkspaceTabSet: fixed/unknown candidates no-op, active close picks neighbor or fallbackActiveKey, recentlyClosed stacks newest-first with companion right stage', () => {
     const catalog = makeCatalog()
     const openThreePinned = (): WorkspaceTabsControllerState => {
       let state = syncWorkspacePrimaryTarget(
@@ -894,7 +894,7 @@ describe('workspace-tabs-model (pure controller)', () => {
     )
   })
 
-  test('resolvePrimaryNewTopicProfileId prefers active human-selectable profile and falls back cleanly', { timeout: 60_000 }, () => {
+  test('resolvePrimaryNewTopicProfileId prefers active human-selectable profile and falls back cleanly', () => {
     const profiles: Profile[] = [
       { id: 'assistant', name: 'Personal Assistant', description: '', skills: [] },
       { id: 'coder', name: 'Coder', description: '', skills: [] },
@@ -958,7 +958,7 @@ describe('workspace-tabs-model (pure controller)', () => {
 })
 
 describe('<WorkspaceTabBar /> & App Stage Integration', () => {
-  test('SSR renderToString safety for desktop single-preview and sole standby states', { timeout: 60_000 }, () => {
+  test('SSR renderToString safety for desktop single-preview and sole standby states', () => {
     const singleConvStore = makeTestStore({
       primaryTarget: { kind: 'conversation', conversationId: 1 },
       conversations: [makeConv(1, { title: 'SSR Active Topic' })],
@@ -986,7 +986,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     assert.doesNotMatch(standbyHtml, /helmx-tab-strip-menu-btn/, 'fresh sole standby tab without closed history omits tab menu button')
   })
 
-  test('DOM interactions: desktop always-visible vs mobile hidden, double-click pin, sp.* param restore, close neighbor nav, i18n, and pruning', { timeout: 60_000 }, async () => {
+  test('DOM interactions: desktop always-visible vs mobile hidden, double-click pin, sp.* param restore, close neighbor nav, i18n, and pruning', async () => {
     const deleteCalls: number[] = []
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
@@ -1272,7 +1272,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('DOM interactions: trailing [+] opens #/a/<profile>, sole standby fixed: true, closing sole conv lands on #/a/<profile>, Split right menu', { timeout: 60_000 }, async () => {
+  test('DOM interactions: trailing [+] opens #/a/<profile>, sole standby fixed: true, closing sole conv lands on #/a/<profile>, Split right menu', async () => {
     const profiles: Profile[] = [
       { id: 'assistant', name: 'Personal Assistant', description: '', skills: [] },
       { id: 'coder', name: 'Coder', description: '', skills: [] },
@@ -1444,7 +1444,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('DOM interactions: Close All from [c/1, agent:coder (active)] settles on sole fixed agent:coder without falling back to c/1 profile', { timeout: 60_000 }, async () => {
+  test('DOM interactions: Close All from [c/1, agent:coder (active)] settles on sole fixed agent:coder without falling back to c/1 profile', async () => {
     const profiles: Profile[] = [
       { id: 'assistant', name: 'Personal Assistant', description: '', skills: [] },
       { id: 'coder', name: 'Coder', description: '', skills: [] },
@@ -1511,7 +1511,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('App.tsx placement: mounts <WorkspaceTabBar /> directly inside main.helmx-main-stage above .helmx-panes', { timeout: 60_000 }, async () => {
+  test('App.tsx placement: mounts <WorkspaceTabBar /> directly inside main.helmx-main-stage above .helmx-panes', async () => {
     const origMatchMedia = window.matchMedia
     window.matchMedia = ((query: string): MediaQueryList => {
       const matches = query.includes('min-width: 1024px')
@@ -1608,7 +1608,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('recentlyClosed LIFO stack caps at 10, excludes standby, prunes deleted/disabled items, and reopens with sp.* params pinned', { timeout: 60_000 }, () => {
+  test('recentlyClosed LIFO stack caps at 10, excludes standby, prunes deleted/disabled items, and reopens with sp.* params pinned', () => {
     const convs = Array.from({ length: 13 }, (_, idx) => makeConv(idx + 1, { title: `Topic ${idx + 1}` }))
     const catalog = makeCatalog({ conversations: convs })
     let state = createEmptyWorkspaceTabsState()
@@ -1672,7 +1672,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     assert.equal(reopenLastClosedWorkspaceTab(state, prunedCatalog).reopened?.key, 'c/11')
   })
 
-  test('store-owned workspaceTabs: composer-dirty auto-pins without TabStrip dirty dot & logout() clears memory + UiStateStore', { timeout: 60_000 }, () => {
+  test('store-owned workspaceTabs: composer-dirty auto-pins without TabStrip dirty dot & logout() clears memory + UiStateStore', () => {
     const sessionMem = createMemoryUiStateStorage()
     const localMem = createMemoryUiStateStorage()
     const uiState = new UiStateStore({
@@ -1743,7 +1743,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('store close guards: a fully vetoed candidate set closes nothing and auto-activates the vetoed tab; force close bypasses guards', { timeout: 60_000 }, () => {
+  test('store close guards: a fully vetoed candidate set closes nothing and auto-activates the vetoed tab; force close bypasses guards', () => {
     const store = makeTestStore({
       locale: 'en',
       primaryTarget: { kind: 'conversation', conversationId: 1 },
@@ -1794,7 +1794,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('sole non-escapable fallback tab marks fixed: true when profiles: [] and relaxes to fixed: false on 2nd tab or profile load', { timeout: 60_000 }, async () => {
+  test('sole non-escapable fallback tab marks fixed: true when profiles: [] and relaxes to fixed: false on 2nd tab or profile load', async () => {
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const path = String(input)
       if (path === '/api/profiles') {
@@ -1874,7 +1874,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('desktop inline rightMaximized hides <WorkspaceTabBar /> and restores it when un-maximized', { timeout: 60_000 }, async () => {
+  test('desktop inline rightMaximized hides <WorkspaceTabBar /> and restores it when un-maximized', async () => {
     const origMatchMedia = window.matchMedia
     window.matchMedia = ((query: string): MediaQueryList => ({
       matches: query.includes('min-width: 1024px'),
@@ -1929,7 +1929,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('sidebar default pinned working items & explicit pinned settings: conversations/views open pinned, row menu omits redundant Pin, and Ctrl+Click/middle-click pin settings centers', { timeout: 60_000 }, async () => {
+  test('sidebar default pinned working items & explicit pinned settings: conversations/views open pinned, row menu omits redundant Pin, and Ctrl+Click/middle-click pin settings centers', async () => {
     const sidebarUi: HelmxStoreValue['uiContributions'] = [
       ...NOTES_UI,
       {
@@ -2111,7 +2111,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('Omnibox attaches Open badge to open canonical workspace tabs only, exposes Reopen closed tab command, and resolveRightFrameIcon aligns icons', { timeout: 60_000 }, () => {
+  test('Omnibox attaches Open badge to open canonical workspace tabs only, exposes Reopen closed tab command, and resolveRightFrameIcon aligns icons', () => {
     const groupedUi = groupUiContributions(NOTES_UI)
     const conv1 = makeConv(1, { title: 'Open Conv', status: 'idle' })
     const conv2 = makeConv(2, { title: 'Working Conv', status: 'working' })
@@ -2251,7 +2251,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     )
   })
 
-  test('async standby commit before SSE delivers new conversation never bounces primaryTarget back and replaces agent tab in-place once SSE arrives', { timeout: 60_000 }, () => {
+  test('async standby commit before SSE delivers new conversation never bounces primaryTarget back and replaces agent tab in-place once SSE arrives', () => {
     const store = makeTestStore({
       locale: 'en',
       primaryTarget: { kind: 'conversation', conversationId: 1 },
@@ -2291,7 +2291,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     assert.equal(conv9Tab.preview, false, 'committed c/9 is pinned')
   })
 
-  test('WorkspaceTabBar & RightStageTabBar live-sync hollow blue background ring from pluginDocs and contextUsage.compacting', { timeout: 60_000 }, async () => {
+  test('WorkspaceTabBar & RightStageTabBar live-sync hollow blue background ring from pluginDocs and contextUsage.compacting', async () => {
     const workflowPanel = {
       pluginId: 'builtin:workflow',
       surface: 'workbench.panel' as const,
@@ -2411,7 +2411,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('multi-doc screen workspaceTabs: canonical keys, lossless parse, cold-boot re-keying, sidebar MRU restore, and host port openTarget/closeTarget', { timeout: 60_000 }, () => {
+  test('multi-doc screen workspaceTabs: canonical keys, lossless parse, cold-boot re-keying, sidebar MRU restore, and host port openTarget/closeTarget', () => {
     const multiDocUi: HelmxStoreValue['uiContributions'] = [
       {
         pluginId: 'builtin:notes',
@@ -2543,7 +2543,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     store.dispose()
   })
 
-  test('Activity Rail uses WorkspaceTabs MRU exclusively: restores pinned tabs by MRU and falls back cleanly when tabs are closed or preview-replaced', { timeout: 60_000 }, () => {
+  test('Activity Rail uses WorkspaceTabs MRU exclusively: restores pinned tabs by MRU and falls back cleanly when tabs are closed or preview-replaced', () => {
     const multiDocUi: HelmxStoreValue['uiContributions'] = [
       {
         pluginId: 'builtin:notes',
@@ -2650,7 +2650,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('screen dynamic statusTone/statusLabel maps cleanly onto WorkspaceTabs and RightStageShell tabs (including null clear & hidden Activity updates)', { timeout: 60_000 }, async () => {
+  test('screen dynamic statusTone/statusLabel maps cleanly onto WorkspaceTabs and RightStageShell tabs (including null clear & hidden Activity updates)', async () => {
     const multiDocUi = [
       {
         pluginId: 'ext:term',
@@ -2846,7 +2846,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('declarative workspaceTabs.itemStatus projects live SSE pluginDocs status lights onto unvisited/background tabs, suppresses done when active, and avoids redundant scene persistence', { timeout: 60_000 }, async () => {
+  test('declarative workspaceTabs.itemStatus projects live SSE pluginDocs status lights onto unvisited/background tabs, suppresses done when active, and avoids redundant scene persistence', async () => {
     const TERMINAL_ITEM_STATUS_UI: typeof NOTES_UI = [
       {
         pluginId: 'ext:runner',
@@ -2950,7 +2950,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('directory base tab aggregates workspaceTabs.itemStatus excluding viewed doc item, and single-page screen tab projects sidebarItem.badge onto [N] TabCountButton', { timeout: 60_000 }, async () => {
+  test('directory base tab aggregates workspaceTabs.itemStatus excluding viewed doc item, and single-page screen tab projects sidebarItem.badge onto [N] TabCountButton', async () => {
     const MIXED_SCREEN_UI: typeof NOTES_UI = [
       {
         pluginId: 'ext:runner',
@@ -3139,7 +3139,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('desktop multi-doc base directory turns into pinned child doc in-place, respects explicit directory pin, and Activity Rail returns to directory only when sidebar is expanded', { timeout: 60_000 }, async () => {
+  test('desktop multi-doc base directory turns into pinned child doc in-place, respects explicit directory pin, and Activity Rail returns to directory only when sidebar is expanded', async () => {
     const MULTI_DOC_NOTES_UI: HelmxStoreValue['uiContributions'] = [
       {
         pluginId: 'builtin:notes',
@@ -3278,7 +3278,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('replaceWorkspaceTab invariants: reflexive target update, preview/pinned preservation, dedupe merge, and never pollutes recentlyClosed', { timeout: 60_000 }, () => {
+  test('replaceWorkspaceTab invariants: reflexive target update, preview/pinned preservation, dedupe merge, and never pollutes recentlyClosed', () => {
     const notesScreen = {
       pluginId: 'builtin:notes',
       surface: 'screen' as const,
@@ -3342,7 +3342,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     assert.equal(merged.strip.activeKey, 'agent:coder')
   })
 
-  test('standby draft auto-pin, sole standby clean replacement vs dirty protection, right-stage migration, and narrow mobile scoped preview', { timeout: 60_000 }, () => {
+  test('standby draft auto-pin, sole standby clean replacement vs dirty protection, right-stage migration, and narrow mobile scoped preview', () => {
     const origMatchMedia = window.matchMedia
     let narrowViewport = false
     window.matchMedia = ((query: string): MediaQueryList => ({
@@ -3535,7 +3535,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('reorderWorkspaceTab & store.actions.reorderWorkspaceTab persist new order, preserve preview/activeKey, and align closeWorkspaceTabsToRight', { timeout: 60_000 }, () => {
+  test('reorderWorkspaceTab & store.actions.reorderWorkspaceTab persist new order, preserve preview/activeKey, and align closeWorkspaceTabsToRight', () => {
     const store = makeTestStore({
       locale: 'en',
       primaryTarget: { kind: 'conversation', conversationId: 1 },

@@ -13,7 +13,7 @@
  *    失败与 rollback stop 失败诊断（pluginId + JSON-safe stop 错误）。
  * runner: tsx --test；每项 timeout: 60_000。
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -280,7 +280,7 @@ function stopWriterPlugin(id: string, opts: { writeKey: string; failStop?: boole
   return { definition, firstHandle }
 }
 
-test('disable 路径：service.stop 内经 await 后仍能写 ctx.doc，且序列化存储读回', { timeout: 60_000 }, async () => {
+test('disable 路径：service.stop 内经 await 后仍能写 ctx.doc，且序列化存储读回', async () => {
   const { definition, firstHandle } = stopWriterPlugin('test:stop-writer', { writeKey: 'disable-path' })
   const host = makeHost()
   await host.register(definition)
@@ -304,7 +304,7 @@ test('disable 路径：service.stop 内经 await 后仍能写 ctx.doc，且序�
   await host.dispose()
 })
 
-test('dispose 路径：service.stop 内经 await 后仍能写 ctx.doc（受控进程拆毁含最终持久化）', { timeout: 60_000 }, async () => {
+test('dispose 路径：service.stop 内经 await 后仍能写 ctx.doc（受控进程拆毁含最终持久化）', async () => {
   const { definition } = stopWriterPlugin('test:stop-writer2', { writeKey: 'dispose-path' })
   const host = makeHost()
   await host.register(definition)
@@ -313,7 +313,7 @@ test('dispose 路径：service.stop 内经 await 后仍能写 ctx.doc（受控�
   assert.deepEqual(persisted, { phase: 'stopped-final', key: 'dispose-path' }, 'dispose 的受控 stop 链同样完成最终持久化')
 })
 
-test('窗口边界：stop 返回后运行期残留回调写入被拒（窗口不因 phase=deactivating 全开）', { timeout: 60_000 }, async () => {
+test('窗口边界：stop 返回后运行期残留回调写入被拒（窗口不因 phase=deactivating 全开）', async () => {
   // 窗口语义（PluginState.stopDocWrites 按状态标记而非异步上下文传播）：
   // - stop 窗口内：本插件本周期句柄的写入放行——含引擎 close 等待的旧 promise
   //   链（这些链在 stop 之前创建，不继承 stop 的异步上下文，只能按状态标记判定）；
@@ -358,7 +358,7 @@ test('窗口边界：stop 返回后运行期残留回调写入被拒（窗口不
   await host.dispose()
 })
 
-test('窗口语义：stop 窗口内引擎式旧 promise 链（不继承 stop 异步上下文）的写入放行', { timeout: 60_000 }, async () => {
+test('窗口语义：stop 窗口内引擎式旧 promise 链（不继承 stop 异步上下文）的写入放行', async () => {
   // 真实引擎 close 的在途 settle 链在 stop 之前创建：await close 等待它完成时，
   // 这些链的 doc 写入不携带 stop 的 AsyncLocalStorage 上下文——窗口必须按
   // 插件状态标记放行（这正是选择 stopDocWrites 标记而非 ALS 的原因）。
@@ -407,7 +407,7 @@ test('窗口语义：stop 窗口内引擎式旧 promise 链（不继承 stop 异
   await host.dispose()
 })
 
-test('窗口边界：reenable 后旧周期句柄写入被拒（epoch 更替）', { timeout: 60_000 }, async () => {
+test('窗口边界：reenable 后旧周期句柄写入被拒（epoch 更替）', async () => {
   const { definition, firstHandle } = stopWriterPlugin('test:reenable', { writeKey: 'cycle1' })
   const host = makeHost()
   await host.register(definition)
@@ -427,7 +427,7 @@ test('窗口边界：reenable 后旧周期句柄写入被拒（epoch 更替）',
 // 3. 真实 builtin:workflow 受控关停：运行中任务终态落 records + runs 并重启一致
 // ---------------------------------------------------------------------------
 
-test('真实 workflow 插件：运行中 run 受控 dispose，终态落私有 records 与公共 runs，重启读取一致，无 unhandled rejection', { timeout: 60_000 }, async () => {
+test('真实 workflow 插件：运行中 run 受控 dispose，终态落私有 records 与公共 runs，重启读取一致，无 unhandled rejection', async () => {
   const unhandled: unknown[] = []
   const onUnhandled = (err: unknown) => unhandled.push(err)
   process.on('unhandledRejection', onUnhandled)
@@ -493,7 +493,7 @@ test('真实 workflow 插件：运行中 run 受控 dispose，终态落私有 re
 // 4. start 屏障回滚聚合：start 失败 + 之前插件 stop 失败 双诊断
 // ---------------------------------------------------------------------------
 
-test('start 屏障：某插件 start 失败且先前插件 stop 失败，错误同时含原始失败与 rollback stop 诊断', { timeout: 60_000 }, async () => {
+test('start 屏障：某插件 start 失败且先前插件 stop 失败，错误同时含原始失败与 rollback stop 诊断', async () => {
   const host = makeHost({ deferServices: true })
   // 先启插件：stop 故意失败（rollback 阶段可诊断）。
   await host.register({
@@ -545,7 +545,7 @@ test('start 屏障：某插件 start 失败且先前插件 stop 失败，错误�
 // 5. flush 契约：真实持久化端口（镜像已写 ≠ 持久化完成）
 // ---------------------------------------------------------------------------
 
-test('flush 契约：records.flush 是真实排队写冲刷（flush 未完成/失败时 spawn 不得启动）', { timeout: 60_000 }, async () => {
+test('flush 契约：records.flush 是真实排队写冲刷（flush 未完成/失败时 spawn 不得启动）', async () => {
   // flushGate 阻塞 records flush：startBackgroundAgent 的 durable running 快照
   // 写入后必须 await flush 完成才允许发起 spawn 副作用（旧空实现会立即 spawn）。
   const host = makeHost()
@@ -580,7 +580,7 @@ test('flush 契约：records.flush 是真实排队写冲刷（flush 未完成/�
   await host.dispose()
 })
 
-test('flush 失败：durable 快照 flush 失败时 run 拒绝且零 spawn（不静默派生子任务）', { timeout: 60_000 }, async () => {
+test('flush 失败：durable 快照 flush 失败时 run 拒绝且零 spawn（不静默派生子任务）', async () => {
   const host = makeHost()
   const { createWorkflowPlugin } = await import('../src/workflow.js')
   let spawnCalls = 0
@@ -605,7 +605,7 @@ test('flush 失败：durable 快照 flush 失败时 run 拒绝且零 spawn（不
   await host.dispose()
 })
 
-test('受控 stop：末尾 await kv.flush 且瞬态投影零持久写入', { timeout: 60_000 }, async () => {
+test('受控 stop：末尾 await kv.flush 且瞬态投影零持久写入', async () => {
   const host = makeHost()
   const { createWorkflowPlugin } = await import('../src/workflow.js')
   await host.register(createWorkflowPlugin())

@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -103,13 +103,12 @@ const liveSse = (live: ConversationLive): string => `event: conversation.live\nd
 const mountedCleanups: Array<() => Promise<void> | void> = []
 describe("helmx-store-rerender-isolation", () => {
 
-
   afterEach(async () => {
     while (mountedCleanups.length > 0) {
       const fn = mountedCleanups.pop()
       await fn?.()
     }
-  }, { timeout: 60_000 })
+  })
 
   async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 10_000): Promise<void> {
     const deadline = Date.now() + timeoutMs
@@ -121,7 +120,7 @@ describe("helmx-store-rerender-isolation", () => {
     }
   }
 
-  test('conversation.live 流式增量只重渲染订阅对应会话的子树，不级联重渲染静态面板、Sidebar 与其他分屏会话', { timeout: 60_000 }, async () => {
+  test('conversation.live 流式增量只重渲染订阅对应会话的子树，不级联重渲染静态面板、Sidebar 与其他分屏会话', async () => {
     window.history.replaceState(null, '', '#/c/1')
     const originalFetch = globalThis.fetch
     let sseStream: ControlledEventStream | undefined
@@ -428,7 +427,7 @@ describe("helmx-store-rerender-isolation", () => {
     assert.equal(commitCounts.pluginCenter, 0, 'PluginCenter 不应因 #2 的 live 帧重渲染')
   })
 
-  test('StoreRequestManager 并发去重、epoch 取消、不可见会话中止与 dispose 清理契约', { timeout: 60_000 }, async () => {
+  test('StoreRequestManager 并发去重、epoch 取消、不可见会话中止与 dispose 清理契约', async () => {
     const manager = new StoreRequestManager()
     let executions = 0
     let resolveFirst!: (val: string) => void
@@ -498,7 +497,7 @@ describe("helmx-store-rerender-isolation", () => {
     assert.equal(timerFired, false, 'dispose() 应清理所有挂起 delay 定时器')
   })
 
-  test('HelmxExternalStore 领域隔离、reportLoad 幂等空操作与缺 Provider 显式抛错契约', { timeout: 60_000 }, async () => {
+  test('HelmxExternalStore 领域隔离、reportLoad 幂等空操作与缺 Provider 显式抛错契约', async () => {
     const store = new HelmxExternalStore({
       primaryTarget: { kind: 'conversation', conversationId: 1 },
       rightFrame: null,
@@ -583,7 +582,7 @@ describe("helmx-store-rerender-isolation", () => {
     assert.match(observedError.message, /must be called inside/)
   })
 
-  test('failedDocs 仅在冷却窗口内抑制重复请求，冷却到期或 retryPluginDoc 可立即重试恢复', { timeout: 60_000 }, async () => {
+  test('failedDocs 仅在冷却窗口内抑制重复请求，冷却到期或 retryPluginDoc 可立即重试恢复', async () => {
     const originalFetch = globalThis.fetch
     let calls = 0
     let shouldFail = true
@@ -655,7 +654,7 @@ describe("helmx-store-rerender-isolation", () => {
     }
   })
 
-  test('PluginUiView 按 pluginId 精准订阅且 memoize PluginClientContext：无关插件更新零级联重渲染', { timeout: 60_000 }, async () => {
+  test('PluginUiView 按 pluginId 精准订阅且 memoize PluginClientContext：无关插件更新零级联重渲染', async () => {
     const store = new HelmxExternalStore({
       primaryTarget: { kind: 'conversation', conversationId: 1 },
       rightFrame: null,
@@ -789,7 +788,7 @@ describe("helmx-store-rerender-isolation", () => {
     assert.ok(seenContexts[0] === seenContexts[2], '同 pluginId 换 hash 期间 memoized PluginClientContext 引用保持稳定')
   })
 
-  test('useConversationLive(id, active=false) 在隐藏保活期间冻结快照零重渲染，恢复 active=true 后立即对齐最新流式帧', { timeout: 60_000 }, async () => {
+  test('useConversationLive(id, active=false) 在隐藏保活期间冻结快照零重渲染，恢复 active=true 后立即对齐最新流式帧', async () => {
     const store = new HelmxExternalStore({
       primaryTarget: { kind: 'conversation', conversationId: 1 },
       rightFrame: null,

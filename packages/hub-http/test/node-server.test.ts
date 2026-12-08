@@ -1,4 +1,3 @@
-// @test-pool: node-shared
 /**
  * `@helmx/hub-http` node adapter tests: `writeWebResponse` (Web Response -> node `res`) unit
  * semantics with mock `ServerResponse` objects, and `startHub(port: 0)` real-listener behaviour
@@ -11,7 +10,7 @@
  *
  * Runner: tsx --test; every case has explicit timeout: 60_000 against deadlocks.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import type http from 'node:http'
@@ -23,7 +22,7 @@ import { serializeEventFrame, type EventStreamHandle, type EventStreamSink } fro
 // writeWebResponse: mock `ServerResponse` objects
 // ---------------------------------------------------------------------------
 
-test('writeWebResponse: null-body response resolves on finish, preserves multi-value set-cookie and status', { timeout: 60_000 }, async () => {
+test('writeWebResponse: null-body response resolves on finish, preserves multi-value set-cookie and status', async () => {
   class MockServerResponse extends EventEmitter {
     writableEnded = false
     headersSent = false
@@ -59,7 +58,7 @@ test('writeWebResponse: null-body response resolves on finish, preserves multi-v
   assert.ok(res.writableEnded === true)
 })
 
-test('writeWebResponse rejects on res error events for null-body responses', { timeout: 60_000 }, async () => {
+test('writeWebResponse rejects on res error events for null-body responses', async () => {
   class MockServerResponse extends EventEmitter {
     writableEnded = false
     headersSent = false
@@ -80,7 +79,7 @@ test('writeWebResponse rejects on res error events for null-body responses', { t
   )
 })
 
-test('writeWebResponse: streaming response rejects on res error and destroys (cancels) the source stream', { timeout: 60_000 }, async () => {
+test('writeWebResponse: streaming response rejects on res error and destroys (cancels) the source stream', async () => {
   let streamCancelled = false
   const streamBody = new ReadableStream<Uint8Array>({
     pull(controller) {
@@ -164,7 +163,7 @@ async function waitFor(condition: () => boolean, label: string, timeoutMs = 5_00
   }
 }
 
-test('startHub(port:0) binds 127.0.0.1, reports url/port and writes listen info back to the kernel hooks', { timeout: 60_000 }, async () => {
+test('startHub(port:0) binds 127.0.0.1, reports url/port and writes listen info back to the kernel hooks', async () => {
   const urls: string[] = []
   const listenInfos: HubListenInfo[] = []
   const hub = await startHub({
@@ -197,7 +196,7 @@ test('startHub(port:0) binds 127.0.0.1, reports url/port and writes listen info 
   await hub2.close()
 })
 
-test('startHub real listener: bearer gate and CORS envelope of the kernel handler pass through unchanged', { timeout: 60_000 }, async () => {
+test('startHub real listener: bearer gate and CORS envelope of the kernel handler pass through unchanged', async () => {
   const hub = await startHub({ kernel: makeStubKernel({ verifyToken: async () => false }), port: 0 })
   try {
     const unauth = await fetch(`${hub.url}/api/conversations`)
@@ -216,7 +215,7 @@ test('startHub real listener: bearer gate and CORS envelope of the kernel handle
   }
 })
 
-test('client disconnect aborts the in-flight request signal: SSE subscription is released without waiting for close()', { timeout: 60_000 }, async () => {
+test('client disconnect aborts the in-flight request signal: SSE subscription is released without waiting for close()', async () => {
   const events = new CountingEventHub()
   const hub = await startHub({ kernel: makeStubKernel({ events }), port: 0 })
   try {
@@ -234,7 +233,7 @@ test('client disconnect aborts the in-flight request signal: SSE subscription is
   }
 })
 
-test('close() aborts in-flight requests (SSE), releases subscriptions and finishes promptly', { timeout: 60_000 }, async () => {
+test('close() aborts in-flight requests (SSE), releases subscriptions and finishes promptly', async () => {
   const events = new CountingEventHub()
   const hub = await startHub({ kernel: makeStubKernel({ events }), port: 0 })
   const sse = await fetch(`${hub.url}/api/events`, { headers: { authorization: 'Bearer t' } })

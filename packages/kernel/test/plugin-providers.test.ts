@@ -6,7 +6,7 @@
  * and ownership) without bringing up the model gateway, verifying host decoupling from the
  * runtime port implementation.
  */
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { HelmxError, type PluginDefinition } from '@helmx/protocol';
 import type { Provider } from '@earendil-works/pi-ai';
@@ -134,7 +134,7 @@ async function dispose(host: PluginHost, dir: string): Promise<void> {
 // Declaration validation boundaries
 // ---------------------------------------------------------------------------
 
-test('provider declarations missing required shape are rejected explicitly', { timeout: 60_000 }, async () => {
+test('provider declarations missing required shape are rejected explicitly', async () => {
   const { host, dir } = await makeHost(new FakeProviderRegistry());
   try {
     const bad = (over: Record<string, unknown>) =>
@@ -180,7 +180,7 @@ test('provider declarations missing required shape are rejected explicitly', { t
 // enable / disable / re-enable
 // ---------------------------------------------------------------------------
 
-test('enable mounts, disable unmounts, and re-enable remounts with exact ownership and order', { timeout: 60_000 }, async () => {
+test('enable mounts, disable unmounts, and re-enable remounts with exact ownership and order', async () => {
   const registry = new FakeProviderRegistry();
   const { host, dir } = await makeHost(registry);
   try {
@@ -235,7 +235,7 @@ test('enable mounts, disable unmounts, and re-enable remounts with exact ownersh
   }
 });
 
-test('default-disabled registration collects declarations without mounting providers while keeping configSchema', { timeout: 60_000 }, async () => {
+test('default-disabled registration collects declarations without mounting providers while keeping configSchema', async () => {
   const registry = new FakeProviderRegistry();
   const { host, dir } = await makeHost(registry);
   try {
@@ -257,7 +257,7 @@ test('default-disabled registration collects declarations without mounting provi
   }
 });
 
-test('default-disabled plugin succeeds register even without providers port, and enable fails explicitly with 501', { timeout: 60_000 }, async () => {
+test('default-disabled plugin succeeds register even without providers port, and enable fails explicitly with 501', async () => {
   const { host, dir } = await makeHost();
   try {
     // Missing port: disabled probe must succeed (declaration does not mount), unaffected by missing port
@@ -283,7 +283,7 @@ test('default-disabled plugin succeeds register even without providers port, and
   }
 });
 
-test('service.start runs after provider mounting finishes so services can depend on own providers', { timeout: 60_000 }, async () => {
+test('service.start runs after provider mounting finishes so services can depend on own providers', async () => {
   const registry = new FakeProviderRegistry();
   const { host, dir } = await makeHost(registry);
   try {
@@ -306,7 +306,7 @@ test('service.start runs after provider mounting finishes so services can depend
   }
 });
 
-test('register: capabilities stay hidden from listings until provider mount finishes (enabled+idle atomic commit)', { timeout: 60_000 }, async () => {
+test('register: capabilities stay hidden from listings until provider mount finishes (enabled+idle atomic commit)', async () => {
   const mountGate = deferred<void>();
   const port: PluginProviderPort = {
     register: async () => {
@@ -343,7 +343,7 @@ test('register: capabilities stay hidden from listings until provider mount fini
   }
 });
 
-test('service.start failure releases all already-mounted providers in reverse order', { timeout: 60_000 }, async () => {
+test('service.start failure releases all already-mounted providers in reverse order', async () => {
   const registry = new FakeProviderRegistry();
   const { host, dir } = await makeHost(registry);
   try {
@@ -381,7 +381,7 @@ test('service.start failure releases all already-mounted providers in reverse or
   }
 });
 
-test('second provider mount failure releases the first provider', { timeout: 60_000 }, async () => {
+test('second provider mount failure releases the first provider', async () => {
   const registry = new FakeProviderRegistry();
   registry.failRegisterOn = 'second';
   const { host, dir } = await makeHost(registry);
@@ -412,7 +412,7 @@ test('second provider mount failure releases the first provider', { timeout: 60_
   }
 });
 
-test('expired ctx (old epoch) can no longer declare providers', { timeout: 60_000 }, async () => {
+test('expired ctx (old epoch) can no longer declare providers', async () => {
   const registry = new FakeProviderRegistry();
   const { host, dir } = await makeHost(registry);
   try {
@@ -444,7 +444,7 @@ test('expired ctx (old epoch) can no longer declare providers', { timeout: 60_00
   }
 });
 
-test('in-flight provider stream preflight rejects disable cleanly without leaving services partially stopped', { timeout: 60_000 }, async () => {
+test('in-flight provider stream preflight rejects disable cleanly without leaving services partially stopped', async () => {
   const registry = new FakeProviderRegistry();
   const { host, dir } = await makeHost(registry);
   try {
@@ -486,7 +486,7 @@ test('in-flight provider stream preflight rejects disable cleanly without leavin
   }
 });
 
-test('unregister also preflights idle state before unmounting providers in reverse order', { timeout: 60_000 }, async () => {
+test('unregister also preflights idle state before unmounting providers in reverse order', async () => {
   const registry = new FakeProviderRegistry();
   const { host, dir } = await makeHost(registry);
   try {
@@ -514,7 +514,7 @@ test('unregister also preflights idle state before unmounting providers in rever
   }
 });
 
-test('provider unmount failure aggregates diagnostics explicitly instead of swallowing errors', { timeout: 60_000 }, async () => {
+test('provider unmount failure aggregates diagnostics explicitly instead of swallowing errors', async () => {
   const registry = new FakeProviderRegistry();
   const { host, dir } = await makeHost(registry);
   try {
@@ -541,7 +541,7 @@ test('provider unmount failure aggregates diagnostics explicitly instead of swal
   }
 });
 
-test('plugins declaring no providers are unaffected when optional providers port is omitted', { timeout: 60_000 }, async () => {
+test('plugins declaring no providers are unaffected when optional providers port is omitted', async () => {
   const { host, dir } = await makeHost(); // without providers port
   try {
     await host.register(
@@ -561,7 +561,7 @@ test('plugins declaring no providers are unaffected when optional providers port
   }
 });
 
-test('disable works normally when providers port omits optional assertIdle preflight', { timeout: 60_000 }, async () => {
+test('disable works normally when providers port omits optional assertIdle preflight', async () => {
   const registry = new FakeProviderRegistry();
   const port: PluginProviderPort = { register: registry.register.bind(registry) };
   const { host, dir } = await makeHost(port);

@@ -9,7 +9,7 @@
  * - At most one concurrent `bindIdentityFromJoinToken` succeeds per process (in-process lock);
  * - `shellEnv` prepends managed `helmx` bin dir onto `PATH` (remote bash can run `helmx`).
  */
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -71,7 +71,7 @@ const lifecycleHubLocal = (ack: RegisterAck): FakeHubLocal => ({
 // 1. Initial connection failure -> backoff reconnect succeeds
 // ---------------------------------------------------------------------------
 
-test('reconnects after initial connection failure when Hub starts late', { timeout: 60_000 }, async () => {
+test('reconnects after initial connection failure when Hub starts late', async () => {
   const dir = await tempDir('helmx-dlc-firstfail-');
   const port = await reservePort();
   const logs: string[] = [];
@@ -111,7 +111,7 @@ test('reconnects after initial connection failure when Hub starts late', { timeo
 // 2. waitUntilRegistered stays false after disconnect, flips true after reconnect
 // ---------------------------------------------------------------------------
 
-test('waitUntilRegistered returns false after disconnect and flips true on reconnect', { timeout: 60_000 }, async () => {
+test('waitUntilRegistered returns false after disconnect and flips true on reconnect', async () => {
   const dir = await tempDir('helmx-dlc-wait-');
   let registerAck: RegisterAck = ACCEPT_ALL;
   const hub = await startFakeHub({ local: lifecycleHubLocal((input) => registerAck(input)) });
@@ -151,7 +151,7 @@ test('waitUntilRegistered returns false after disconnect and flips true on recon
 // 3. Repeated rejections: keep at most one concurrent connection
 // ---------------------------------------------------------------------------
 
-test('keeps at most one connection during repeated register rejections', { timeout: 60_000 }, async () => {
+test('keeps at most one connection during repeated register rejections', async () => {
   const dir = await tempDir('helmx-dlc-reject-');
   let registerAck: RegisterAck = () => ({ ok: false, heartbeatMs: 0, reason: 'rejected' });
   const hub = await startFakeHub({ local: lifecycleHubLocal((input) => registerAck(input)) });
@@ -186,7 +186,7 @@ test('keeps at most one connection during repeated register rejections', { timeo
 // 4. Keeps event loop alive across offline backoff reconnects (unref regression)
 // ---------------------------------------------------------------------------
 
-test('stays alive across offline backoff reconnects without unref draining the event loop', { timeout: 60_000 }, async () => {
+test('stays alive across offline backoff reconnects without unref draining the event loop', async () => {
   const dir = await tempDir('helmx-dlc-alive-');
   const port = await reservePort();
   const daemon = await createNodeDaemon({
@@ -222,7 +222,7 @@ test('stays alive across offline backoff reconnects without unref draining the e
 // 5. close() awaits active generation cleanup (kills remote exec children)
 // ---------------------------------------------------------------------------
 
-test('close awaits generation cleanup (kills active envExec child processes)', { timeout: 60_000 }, async () => {
+test('close awaits generation cleanup (kills active envExec child processes)', async () => {
   const dir = await tempDir('helmx-dlc-close-');
   const hub = await startFakeHub({ local: lifecycleHubLocal(ACCEPT_ALL) });
   const daemon = await createNodeDaemon({
@@ -264,7 +264,7 @@ test('close awaits generation cleanup (kills active envExec child processes)', {
 // 6. Rejects invalid identity / token / hubUrl explicitly
 // ---------------------------------------------------------------------------
 
-test('readNodeIdentity strictly validates parsed objects (rejects null/arrays/bad fields)', { timeout: 60_000 }, async () => {
+test('readNodeIdentity strictly validates parsed objects (rejects null/arrays/bad fields)', async () => {
   const dir = await tempDir('helmx-dlc-badid-');
   const file = path.join(dir, 'node.json');
   const cases: unknown[] = [
@@ -297,7 +297,7 @@ test('readNodeIdentity strictly validates parsed objects (rejects null/arrays/ba
   }
 });
 
-test('parseJoinToken rejects local, whitespace, and control-character tokens', { timeout: 60_000 }, () => {
+test('parseJoinToken rejects local, whitespace, and control-character tokens', () => {
   assert.equal(parseJoinToken('local:secret'), null, 'local ID must not be used as JOIN nodeId');
   assert.equal(parseJoinToken(' node-1:secret'), null, 'leading whitespace rejected');
   assert.equal(parseJoinToken('node-1:secret '), null, 'trailing whitespace rejected');
@@ -307,7 +307,7 @@ test('parseJoinToken rejects local, whitespace, and control-character tokens', {
   assert.deepEqual(parseJoinToken('node.9_x:s3c'), { nodeId: 'node.9_x', secret: 's3c' });
 });
 
-test('bindIdentityFromJoinToken rejects invalid hubUrl without leaking token', { timeout: 60_000 }, async () => {
+test('bindIdentityFromJoinToken rejects invalid hubUrl without leaking token', async () => {
   const dir = await tempDir('helmx-dlc-bind-');
   try {
     await assert.rejects(bindIdentityFromJoinToken(dir, 'n-1:sec', 'ftp://x'), /protocol must be http/);
@@ -328,7 +328,7 @@ test('bindIdentityFromJoinToken rejects invalid hubUrl without leaking token', {
   }
 });
 
-test('writeNodeIdentity validates inputs and rejects invalid identities', { timeout: 60_000 }, async () => {
+test('writeNodeIdentity validates inputs and rejects invalid identities', async () => {
   const dir = await tempDir('helmx-dlc-write-');
   try {
     await assert.rejects(writeNodeIdentity(dir, { nodeId: 'local', token: 'x' }), /invalid node identity/);
@@ -347,7 +347,7 @@ test('writeNodeIdentity validates inputs and rejects invalid identities', { time
 // 7. Concurrent bind: at most one distinct nodeId succeeds
 // ---------------------------------------------------------------------------
 
-test('concurrent bindIdentityFromJoinToken with distinct nodeIds succeeds for exactly one caller', { timeout: 60_000 }, async () => {
+test('concurrent bindIdentityFromJoinToken with distinct nodeIds succeeds for exactly one caller', async () => {
   const dir = await tempDir('helmx-dlc-race-');
   try {
     const results = await Promise.allSettled([
@@ -383,7 +383,7 @@ test('concurrent bindIdentityFromJoinToken with distinct nodeIds succeeds for ex
 // 8. createNodeDaemon input validation + shellEnv prepending managed helmx bin
 // ---------------------------------------------------------------------------
 
-test('createNodeDaemon rejects invalid identity or hubUrl', { timeout: 60_000 }, async () => {
+test('createNodeDaemon rejects invalid identity or hubUrl', async () => {
   const dir = await tempDir('helmx-dlc-badopts-');
   try {
     await assert.rejects(
@@ -411,7 +411,7 @@ test('createNodeDaemon rejects invalid identity or hubUrl', { timeout: 60_000 },
   }
 });
 
-test('daemon shellEnv carries hubUrl and dataDir without requiring local helmx client', { timeout: 60_000 }, async () => {
+test('daemon shellEnv carries hubUrl and dataDir without requiring local helmx client', async () => {
   const dir = await tempDir('helmx-dlc-env-');
   const hub = await startFakeHub({ local: lifecycleHubLocal(ACCEPT_ALL) });
   const daemon = await createNodeDaemon({
@@ -437,7 +437,7 @@ test('daemon shellEnv carries hubUrl and dataDir without requiring local helmx c
   }
 });
 
-test('daemon child process env sets HELMX_HUB_URL to node actual hubUrl', { timeout: 60_000 }, async () => {
+test('daemon child process env sets HELMX_HUB_URL to node actual hubUrl', async () => {
   const dir = await tempDir('helmx-dlc-env-');
   const hub = await startFakeHub({ local: lifecycleHubLocal(ACCEPT_ALL) });
   const daemon = await createNodeDaemon({
@@ -458,7 +458,7 @@ test('daemon child process env sets HELMX_HUB_URL to node actual hubUrl', { time
   }
 });
 
-test('node.json.lock recovers stale dead-PID lock automatically without wedging bindIdentityFromJoinToken', { timeout: 60_000 }, async () => {
+test('node.json.lock recovers stale dead-PID lock automatically without wedging bindIdentityFromJoinToken', async () => {
   const dir = await tempDir('helmx-dlc-stalelock-');
   try {
     // Write a lock owned by a dead PID (99999999 is far beyond PID_MAX on Linux/macOS).
@@ -471,7 +471,7 @@ test('node.json.lock recovers stale dead-PID lock automatically without wedging 
   }
 });
 
-test('registration rejection logs/surfaces exact Hub reason and helmx-node start -d fails non-zero instead of exiting 0', { timeout: 60_000 }, async () => {
+test('registration rejection logs/surfaces exact Hub reason and helmx-node start -d fails non-zero instead of exiting 0', async () => {
   const dir = await tempDir('helmx-dlc-reject-reason-');
   const hub = await startFakeHub({
     local: lifecycleHubLocal(() => ({ ok: false, heartbeatMs: 0, reason: 'invalid_token_revoked' })),

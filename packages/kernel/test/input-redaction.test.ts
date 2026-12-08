@@ -14,7 +14,7 @@
  * Honesty: all assertions inspect real SQLite files and faux-captured model requests with no mocks.
  * Runner: tsx --test; every test specifies timeout: 60_000.
  */
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -82,7 +82,7 @@ function sqliteTablesContaining(dbPath: string, needle: string): string[] {
   }
 }
 
-test('direct input with managed token and stash secret is redacted end-to-end across text/meta/title/entry/FTS/SQLite', { timeout: 60_000 }, async () => {
+test('direct input with managed token and stash secret is redacted end-to-end across text/meta/title/entry/FTS/SQLite', async () => {
   const env = await makeEnv('helmx-input-redact-direct-')
   try {
     const conversation = await env.kernel.conversations.createConversation()
@@ -142,7 +142,7 @@ test('direct input with managed token and stash secret is redacted end-to-end ac
   }
 })
 
-test('input hook transform output containing secrets is redacted end-to-end while preserving transform semantics', { timeout: 60_000 }, async () => {
+test('input hook transform output containing secrets is redacted end-to-end while preserving transform semantics', async () => {
   const env = await makeEnv('helmx-input-redact-transform-')
   try {
     await env.kernel.plugins.register({

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
+import { test } from 'vitest'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createHelmx } from '../../hub/src/app.js'
 import { KernelRuntime } from '@helmx/kernel'
@@ -112,10 +112,10 @@ async function verifyShutdownPersistence(options: { autoRecover: boolean }): Pro
   }
 }
 
-test('真实 SQLite（默认 autoRecoverOnRestart=true）：关闭在途工作流后走 suspend 挂起落盘 running + phase=suspended 与最终投影', { timeout: 60_000 }, async () => {
+test('真实 SQLite（默认 autoRecoverOnRestart=true）：关闭在途工作流后走 suspend 挂起落盘 running + phase=suspended 与最终投影', async () => {
   await verifyShutdownPersistence({ autoRecover: true })
 })
 
-test('真实 SQLite（autoRecoverOnRestart=false 回退路径）：关闭在途工作流后落盘 aborted 终态与最终投影', { timeout: 60_000 }, async () => {
+test('真实 SQLite（autoRecoverOnRestart=false 回退路径）：关闭在途工作流后落盘 aborted 终态与最终投影', async () => {
   await verifyShutdownPersistence({ autoRecover: false })
 })

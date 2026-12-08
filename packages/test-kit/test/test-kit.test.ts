@@ -11,7 +11,7 @@ import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
-import { test, type TestContext } from 'node:test'
+import { test, type TestContext } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import { createBirpc } from 'birpc'
 import * as ts from 'typescript'
@@ -68,7 +68,7 @@ import {
 const SRC_INDEX_PATH = fileURLToPath(new URL('../src/index.ts', import.meta.url))
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
 
-test('src/index.ts stays purely isomorphic: zero node:* runtime or type imports', { timeout: 60_000 }, () => {
+test('src/index.ts stays purely isomorphic: zero node:* runtime or type imports', () => {
   const sourceText = readFileSync(SRC_INDEX_PATH, 'utf8')
   const sf = ts.createSourceFile(SRC_INDEX_PATH, sourceText, ts.ScriptTarget.Latest, true)
   const specifiers: string[] = []
@@ -88,19 +88,21 @@ test('src/index.ts stays purely isomorphic: zero node:* runtime or type imports'
   }
 })
 
-test('check-test-hygiene rejects newly added subtests and cross-package test helpers', { timeout: 60_000 }, () => {
+test('check-test-hygiene rejects suite-timeout-env mutations and cross-package test helpers', () => {
   // Use a non-.test.ts suffix so concurrent test-suites.mjs / whole-repo hygiene scans never
   // treat this temporary fixture as an uncovered test file while --files still classifies it
   // under packages/web/test/.
   const fixtureDir = join(REPO_ROOT, 'packages', 'web', 'test', `.helmx-hygiene-gate-fixture-${process.pid}`)
   mkdirSync(fixtureDir, { recursive: true })
   const fixture = join(fixtureDir, 'new.fixture.ts')
+  const timeoutEnvKey = ['HELMX', 'TEST', 'SUITE', 'TIMEOUT', 'MS'].join('_')
   try {
     writeFileSync(fixture, [
       "import { fixture } from '../../../kernel/test/helpers/fixture.js'",
-      "import test from 'node:test'",
-      "test('outer', { timeout: 60_000 }, async (t) => {",
-      "  await t.test('nested', async () => {})",
+      "import { test } from 'vitest'",
+      "test('bad', () => {",
+      `  process.env.${timeoutEnvKey} = '1'`,
+      '  void fixture',
       '})',
       '',
     ].join('\n'), 'utf8')
@@ -110,18 +112,18 @@ test('check-test-hygiene rejects newly added subtests and cross-package test hel
       fixture,
     ], { cwd: REPO_ROOT, encoding: 'utf8' })
     assert.equal(result.status, 1, result.stderr)
-    assert.match(result.stderr, /subtest-timeout-missing/)
+    assert.match(result.stderr, /suite-timeout-env/)
     assert.match(result.stderr, /cross-package-test-helper/)
   } finally {
     rmSync(fixtureDir, { recursive: true, force: true })
   }
 })
 
-test('resetDomEnvironment is safe when no browser DOM exists', { timeout: 60_000 }, () => {
+test('resetDomEnvironment is safe when no browser DOM exists', () => {
   assert.doesNotThrow(() => resetDomEnvironment())
 })
 
-test('resetDomEnvironment clears DOM, storage, and history through the shared browser contract', { timeout: 60_000 }, () => {
+test('resetDomEnvironment clears DOM, storage, and history through the shared browser contract', () => {
   const removedBodyAttrs: string[] = []
   const removedDocumentAttrs: string[] = []
   let localStorageClears = 0
@@ -168,7 +170,7 @@ test('resetDomEnvironment clears DOM, storage, and history through the shared br
   }
 })
 
-test('DTO factories: makeConversationSummary / makeProfile / makePluginSummary defaults and override semantics', { timeout: 60_000 }, () => {
+test('DTO factories: makeConversationSummary / makeProfile / makePluginSummary defaults and override semantics', () => {
   const convDefault = makeConversationSummary()
   assert.equal(convDefault.id, 1)
   assert.equal(convDefault.title, 'conv-1')
@@ -220,7 +222,7 @@ test('DTO factories: makeConversationSummary / makeProfile / makePluginSummary d
   assert.deepEqual(pluginCustom.tools, ['subagent'])
 })
 
-test('deferred / sleep / waitFor / jsonResponse isomorphic async and response utilities', { timeout: 60_000 }, async () => {
+test('deferred / sleep / waitFor / jsonResponse isomorphic async and response utilities', async () => {
   const okGate = deferred<string>()
   let settled = false
   void okGate.promise.then((value) => {
@@ -271,7 +273,7 @@ test('deferred / sleep / waitFor / jsonResponse isomorphic async and response ut
   assert.equal(await emptyRes.text(), '')
 })
 
-test('waitFor uses fast exponential backoff by default and honors explicit intervalMs', { timeout: 60_000 }, async () => {
+test('waitFor uses fast exponential backoff by default and honors explicit intervalMs', async () => {
   const origSetTimeout = globalThis.setTimeout
   const recordedDelays: number[] = []
   globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
@@ -298,7 +300,7 @@ test('waitFor uses fast exponential backoff by default and honors explicit inter
   }
 })
 
-test('assertRejectsCode is one implementation on both entries and strictly validates error code and status', { timeout: 60_000 }, async () => {
+test('assertRejectsCode is one implementation on both entries and strictly validates error code and status', async () => {
   class CodedError extends Error {
     readonly code: string
     readonly status?: number
@@ -347,10 +349,10 @@ test('assertRejectsCode is one implementation on both entries and strictly valid
   )
 })
 
-test('useTempDir / makeTempDir / cleanupDir lifecycle auto-cleanup and explicit cleanup', { timeout: 60_000 }, async () => {
+test('useTempDir / makeTempDir / cleanupDir lifecycle auto-cleanup and explicit cleanup', async () => {
   const callbacks: Array<() => void | Promise<void>> = []
-  const fakeContext = {
-    after(fn: () => void | Promise<void>) {
+  const fakeContext: CleanupRegistrar = {
+    onTestFinished(fn: () => void | Promise<void>) {
       callbacks.push(fn)
     },
   }
@@ -370,11 +372,10 @@ test('useTempDir / makeTempDir / cleanupDir lifecycle auto-cleanup and explicit 
   await cleanupDir(manualDir)
 })
 
-test('registerClosableTempDir closes before removing, in one hook, even when close fails', { timeout: 60_000 }, async () => {
+test('registerClosableTempDir closes before removing, in one hook, even when close fails', async () => {
   const callbacks: Array<() => Promise<void>> = []
   const fakeContext: CleanupRegistrar = {
-    after(fn, options) {
-      assert.equal(options?.timeout, 60_000, 'after hook must carry the 60s hygiene timeout')
+    onTestFinished(fn) {
       callbacks.push(fn as () => Promise<void>)
     },
   }
@@ -383,7 +384,7 @@ test('registerClosableTempDir closes before removing, in one hook, even when clo
     order.push('close')
   })
   assert.ok(existsSync(dir))
-  assert.equal(callbacks.length, 1, 'exactly one after hook must be registered so close and rm cannot be split')
+  assert.equal(callbacks.length, 1, 'exactly one cleanup hook must be registered so close and rm cannot be split')
   writeFileSync(join(dir, 'state.sqlite'), 'x', 'utf8')
   await callbacks[0]!()
   assert.deepEqual(order, ['close'])
@@ -392,7 +393,7 @@ test('registerClosableTempDir closes before removing, in one hook, even when clo
   // A failing close must still remove the dir (try/finally), and the failure must propagate.
   const failingCallbacks: Array<() => Promise<void>> = []
   const failingContext: CleanupRegistrar = {
-    after(fn) {
+    onTestFinished(fn) {
       failingCallbacks.push(fn as () => Promise<void>)
     },
   }
@@ -407,7 +408,7 @@ test('registerClosableTempDir closes before removing, in one hook, even when clo
   assert.equal(existsSync(failingDir), false, 'dir removed even when close fails')
 })
 
-test('isForcedKillExit: POSIX signal/137 always, Windows code=1 only with parent-kill or ready evidence', { timeout: 60_000 }, () => {
+test('isForcedKillExit: POSIX signal/137 always, Windows code=1 only with parent-kill or ready evidence', () => {
   assert.equal(isForcedKillExit({ code: null, signal: 'SIGKILL' }), true)
   assert.equal(isForcedKillExit({ code: 137, signal: null }), true)
   assert.equal(isForcedKillExit({ code: 0, signal: null }), false)
@@ -419,7 +420,7 @@ test('isForcedKillExit: POSIX signal/137 always, Windows code=1 only with parent
   assert.equal(isForcedKillExit({ code: 2, signal: null }, { killedByParent: true }), false)
 })
 
-test('sanitizedHostEnv strips host-managed vars case-insensitively and supports safe overrides', { timeout: 60_000 }, () => {
+test('sanitizedHostEnv strips host-managed vars case-insensitively and supports safe overrides', () => {
   const managedUpper = new Set(HOST_MANAGED_HELMX_ENV_NAMES.map((name) => name.toUpperCase()))
   const savedEntries = Object.entries(process.env).filter(
     ([key]) => managedUpper.has(key.toUpperCase()) || key.toUpperCase() === 'HELMX_TEST_KIT_KEEP',
@@ -479,7 +480,7 @@ test('sanitizedHostEnv strips host-managed vars case-insensitively and supports 
   }
 })
 
-test('cross-platform path/shell helpers: real-path directory equality, sibling worktree placement, pwd mapping, shell quoting, git config paths, platform cleanup input', { timeout: 60_000 }, (t) => {
+test('cross-platform path/shell helpers: real-path directory equality, sibling worktree placement, pwd mapping, shell quoting, git config paths, platform cleanup input', (t) => {
   const root = useTempDir(t, 'helmx-test-kit-pathcmp-')
   const parent = join(root, 'shared')
   const wtDir = join(parent, '.helmx-worktrees')
@@ -545,7 +546,7 @@ test('cross-platform path/shell helpers: real-path directory equality, sibling w
   assert.equal(sameFileSystemPath(gitCanonicalPath(wt), wt), true)
 })
 
-test('cleanup platform helpers: fail-closed assertion shape and the real-user continue path', { timeout: 60_000 }, async () => {
+test('cleanup platform helpers: fail-closed assertion shape and the real-user continue path', async () => {
   const failClosed = async (): Promise<never> => {
     throw Object.assign(new Error('节点 local（平台 win32）不支持进程占用扫描'), {
       code: 'worktree_usage_unverifiable',
@@ -589,7 +590,7 @@ test('cleanup platform helpers: fail-closed assertion shape and the real-user co
   }
 })
 
-test('startMockHub: default actions, multiple response shapes, hit recording, and autoRegisterCleanup', { timeout: 60_000 }, async (t) => {
+test('startMockHub: default actions, multiple response shapes, hit recording, and autoRegisterCleanup', async (t) => {
   const hub = await startMockHub(
     {
       'POST /api/echo': async (body) => ({ status: 201, body: { echoed: body } }),
@@ -697,7 +698,7 @@ test('startMockHub: default actions, multiple response shapes, hit recording, an
   assert.deepEqual(await plainPostRes.json(), { got: 'raw-text-body' })
 })
 
-test('initGitRepo and createGitTemplate: repository bootstrap and isolated cpSync clones', { timeout: 60_000 }, (t) => {
+test('initGitRepo and createGitTemplate: repository bootstrap and isolated cpSync clones', (t) => {
   const scratch = useTempDir(t, 'helmx-test-kit-git-')
   const standalone = join(scratch, 'standalone')
   initGitRepo(standalone, { 'nested/hello.txt': 'hello\n' })
@@ -765,7 +766,7 @@ test('initGitRepo and createGitTemplate: repository bootstrap and isolated cpSyn
   )
 })
 
-test('@helmx/test-kit/dom: idempotent happy-dom registration, baseline fetch, and full global/DOM reset', { timeout: 60_000 }, async () => {
+test('@helmx/test-kit/dom: idempotent happy-dom registration, baseline fetch, and full global/DOM reset', async () => {
   const fakeReact = { version: '19-test' }
   ensureHappyDom({ react: fakeReact })
   // Second registration call must be a clean no-op
@@ -841,16 +842,6 @@ test('@helmx/test-kit/dom: idempotent happy-dom registration, baseline fetch, an
   assert.ok(g.React === fakeReact)
   assert.equal(g.IS_REACT_ACT_ENVIRONMENT, true)
   assert.equal(navigator.language, baselineLang)
-
-  // Verify AST purity classifier recognizes @helmx/test-kit/dom as dom-shared
-  const { analyzeTestSourcePurity } = await import('../../../scripts/lib/test-sharding.mjs')
-  const classified = analyzeTestSourcePurity(
-    ts,
-    'dom-via-test-kit.test.ts',
-    `import test from 'node:test'\nimport { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'\ntest('d', { timeout: 60_000 }, () => { ensureHappyDom(); resetHappyDom() })`,
-  )
-  assert.equal(classified.pool, 'dom-shared')
-  assert.equal(classified.pure, false)
 })
 
 // ---------------------------------------------------------------------------
@@ -938,11 +929,11 @@ async function startFakeGateway(t: TestContext): Promise<FakeGateway> {
   const address = server.address()
   assert.ok(address !== null && typeof address !== 'string')
   gateway.wsUrl = `ws://127.0.0.1:${address.port}`
-  t.after(() => gateway.close(), { timeout: 60_000 })
+  t.onTestFinished(() => gateway.close())
   return gateway
 }
 
-test('openNodeWsConnection: JSON birpc round-trips both ways, drops non-JSON frames, and close() is idempotent, reaches the gateway and fails later calls explicitly', { timeout: 60_000 }, async (t) => {
+test('openNodeWsConnection: JSON birpc round-trips both ways, drops non-JSON frames, and close() is idempotent, reaches the gateway and fails later calls explicitly', async (t) => {
   const gateway = await startFakeGateway(t)
   const checkReply = { ok: true, value: { currentVersion: '1.2.3', latestVersion: '9.9.9', updateAvailable: true } }
   const connection = await openNodeWsConnection(gateway.wsUrl, 'fx-node', {
@@ -993,7 +984,7 @@ test('openNodeWsConnection: JSON birpc round-trips both ways, drops non-JSON fra
   await assert.rejects(connection.rpc.heartbeat('fx-node'), /rpc is closed/)
 })
 
-test('openNodeWsConnection rejects when the gateway refuses the socket instead of resolving a half-open connection', { timeout: 60_000 }, async (t) => {
+test('openNodeWsConnection rejects when the gateway refuses the socket instead of resolving a half-open connection', async (t) => {
   const gateway = await startFakeGateway(t)
   await gateway.close()
   await assert.rejects(openNodeWsConnection(gateway.wsUrl, 'fx-dead', {}), /ECONNREFUSED/)

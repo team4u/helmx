@@ -2,7 +2,9 @@
  * Declarative Core Operation specifications for the `nodes` domain.
  * Drives HTTP (`/api/nodes*`), `core:nodes.*` actions, and static `helmx nodes *` CLI commands.
  */
+import { CORE_HTTP_ROUTES } from '../core-rpc-routes.js'
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
+import { s } from '../schema-builder.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_EMPTY_INPUT_SCHEMA,
@@ -24,9 +26,7 @@ export const NODE_CORE_OPERATIONS = [
     inputSchema: CORE_EMPTY_INPUT_SCHEMA,
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/nodes',
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['nodes.list'],
     },
     cli: {
       command: ['nodes', 'list'],
@@ -44,9 +44,7 @@ export const NODE_CORE_OPERATIONS = [
     inputSchema: CORE_EMPTY_INPUT_SCHEMA,
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/nodes/endpoints',
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['nodes.endpoints'],
     },
     cli: {
       command: ['nodes', 'endpoints'],
@@ -62,24 +60,15 @@ export const NODE_CORE_OPERATIONS = [
     id: 'dirs',
     description:
       'List immediate subdirectories (and optionally regular files) of a directory on a compute node (defaults to node home directory when path is omitted)',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        id: CORE_NODE_ID_SCHEMA,
-        path: { type: 'string', minLength: 1, maxLength: 4096 },
-        includeFiles: { type: 'boolean' },
-      },
-      required: ['id'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({
+      id: CORE_NODE_ID_SCHEMA,
+      path: s.optional(s.string({ minLength: 1, maxLength: 4096 })),
+      includeFiles: s.optional(s.boolean()),
+    }),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/nodes/:id/dirs',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['nodes.dirs'],
       pathValidators: { id: 'nodeId' },
-      queryParams: ['path', 'includeFiles'],
-      bodyMode: 'none',
     },
     cli: {
       command: ['nodes', 'dirs'],
@@ -98,10 +87,8 @@ export const NODE_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.nodeIssue),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/nodes/issue',
+      ...CORE_HTTP_ROUTES['nodes.issue'],
       status: 201,
-      bodyMode: 'required',
       responseHeaders: { 'cache-control': 'no-store' },
       redactResponse: false,
     },
@@ -118,19 +105,11 @@ export const NODE_CORE_OPERATIONS = [
     domain: 'nodes',
     id: 'remove',
     description: 'Remove a registered remote BYOM node and disconnect it immediately',
-    inputSchema: {
-      type: 'object',
-      properties: { id: CORE_NODE_ID_SCHEMA },
-      required: ['id'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({ id: CORE_NODE_ID_SCHEMA }),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: {
-      method: 'DELETE',
-      path: '/api/nodes/:id',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['nodes.remove'],
       pathValidators: { id: 'nodeId' },
-      bodyMode: 'none',
     },
     cli: {
       command: ['nodes', 'remove'],
@@ -145,22 +124,14 @@ export const NODE_CORE_OPERATIONS = [
     domain: 'nodes',
     id: 'upgrade_check',
     description: 'Check available @helmx/node updates for a remote node (defaults to current conversation node when omitted)',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        id: CORE_NODE_ID_SCHEMA,
-        registryUrl: { type: 'string' },
-      },
-      additionalProperties: false,
-    },
+    inputSchema: s.object({
+      id: s.optional(CORE_NODE_ID_SCHEMA),
+      registryUrl: s.optional(s.string()),
+    }),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/nodes/:id/upgrade/check',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['nodes.upgrade_check'],
       pathValidators: { id: 'nodeId' },
-      queryParams: ['registryUrl'],
-      bodyMode: 'none',
     },
     cli: {
       command: ['nodes', 'upgrade'],
@@ -180,11 +151,8 @@ export const NODE_CORE_OPERATIONS = [
     inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.nodeUpgrade, { id: CORE_NODE_ID_SCHEMA }, ['id']),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/nodes/:id/upgrade',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['nodes.upgrade'],
       pathValidators: { id: 'nodeId' },
-      bodyMode: 'optional',
     },
     cli: {
       command: ['nodes', 'upgrade'],
@@ -201,19 +169,11 @@ export const NODE_CORE_OPERATIONS = [
     domain: 'nodes',
     id: 'auto_upgrade_retry',
     description: 'Retry Hub-managed automatic version-follow upgrade immediately for an online remote node',
-    inputSchema: {
-      type: 'object',
-      properties: { id: CORE_NODE_ID_SCHEMA },
-      required: ['id'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({ id: CORE_NODE_ID_SCHEMA }),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'POST',
-      path: '/api/nodes/:id/auto-upgrade/retry',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['nodes.auto_upgrade_retry'],
       pathValidators: { id: 'nodeId' },
-      bodyMode: 'none',
     },
     cli: {
       command: ['nodes', 'retry-upgrade'],
@@ -231,9 +191,7 @@ export const NODE_CORE_OPERATIONS = [
     inputSchema: CORE_EMPTY_INPUT_SCHEMA,
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/nodes/forward',
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['nodes.forwards'],
     },
     cli: {
       command: ['nodes', 'forwards'],
@@ -248,19 +206,11 @@ export const NODE_CORE_OPERATIONS = [
     domain: 'nodes',
     id: 'forward_inspect',
     description: 'Inspect a single active TCP port-forwarding session by forwardId',
-    inputSchema: {
-      type: 'object',
-      properties: { id: CORE_FORWARD_ID_SCHEMA },
-      required: ['id'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({ id: CORE_FORWARD_ID_SCHEMA }),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/nodes/forward/:id',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['nodes.forward_inspect'],
       pathValidators: { id: 'forwardId' },
-      bodyMode: 'none',
     },
     cli: {
       command: ['nodes', 'forward-inspect'],
@@ -276,19 +226,11 @@ export const NODE_CORE_OPERATIONS = [
     domain: 'nodes',
     id: 'forward_stop',
     description: 'Stop an active TCP port-forwarding session (closes Hub listener and node tunnels)',
-    inputSchema: {
-      type: 'object',
-      properties: { id: CORE_FORWARD_ID_SCHEMA },
-      required: ['id'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({ id: CORE_FORWARD_ID_SCHEMA }),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: {
-      method: 'DELETE',
-      path: '/api/nodes/forward/:id',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['nodes.forward_stop'],
       pathValidators: { id: 'forwardId' },
-      bodyMode: 'none',
     },
     cli: {
       command: ['nodes', 'forward-stop'],

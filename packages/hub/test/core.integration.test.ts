@@ -20,7 +20,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { after, before, describe, test } from 'node:test'
+import { afterAll, beforeAll, describe, test } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import { runCli } from '../../cli/src/index.js'
 import { createProfileFileHost } from '@helmx/platform/testing'
@@ -242,9 +242,9 @@ function captureStep(): FauxResponseStep {
   return (context) => recordCapturedRequest(context)
 }
 
-describe('core integration', { concurrency: 3, timeout: 60_000 }, () => {
-describe('shared mainEnv', { concurrency: false, timeout: 60_000 }, () => {
-before(async () => {
+describe('core integration', { concurrent: true }, () => {
+describe('shared mainEnv', { sequential: true }, () => {
+beforeAll(async () => {
   mainEnv = await openHubHttpEnv({
     prefix: 'helmx-core-main-',
     swallowCloseError: true,
@@ -252,13 +252,13 @@ before(async () => {
   dbPath = join(mainEnv.dataDir, 'state.sqlite')
   const runtime = mainEnv.kernel as unknown as { setHubUrl?: (url: string) => void }
   runtime.setHubUrl?.(mainEnv.hubUrl)
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await mainEnv?.close()
-}, { timeout: 60_000 })
+})
 
-test('核心协同 1：mentions/memory 默认装配、SYSTEM/MEMORY 段落注入、update_memory 跨回合持久化及 subagent parentToolCallId 广播', { timeout: 60_000 }, async () => {
+test('核心协同 1：mentions/memory 默认装配、SYSTEM/MEMORY 段落注入、update_memory 跨回合持久化及 subagent parentToolCallId 广播', async () => {
   const { kernel, faux } = mainEnv
   const host = kernel.plugins
 
@@ -332,7 +332,7 @@ test('核心协同 1：mentions/memory 默认装配、SYSTEM/MEMORY 段落注入
   }
 })
 
-test('profile.changed 端到端：HTTP/CLI 写入 Profile 经真实装配广播事件（Web 端 refreshAssets 的服务端依据）', { timeout: 60_000 }, async () => {
+test('profile.changed 端到端：HTTP/CLI 写入 Profile 经真实装配广播事件（Web 端 refreshAssets 的服务端依据）', async () => {
   const { kernel, call } = mainEnv
   const frames: Array<{ profile?: { id: string; name?: string }; removed?: boolean }> = []
   const off = kernel.events.subscribe((frame) => {
@@ -364,7 +364,7 @@ test('profile.changed 端到端：HTTP/CLI 写入 Profile 经真实装配广播�
   }
 })
 
-test('核心协同 2：load_skill 读取与路径防护、Profile skills 白名单/空数组禁用、托管技能随插件启停同步', { timeout: 60_000 }, async () => {
+test('核心协同 2：load_skill 读取与路径防护、Profile skills 白名单/空数组禁用、托管技能随插件启停同步', async () => {
   const { kernel, faux, dataDir } = mainEnv
   const host = kernel.plugins
 
@@ -462,7 +462,7 @@ test('核心协同 2：load_skill 读取与路径防护、Profile skills 白名�
   assert.equal(capturedRequests[0]!.systemSections.find((s) => s.includes('<available_skills>')), undefined)
 })
 
-test('核心协同 3：SecretStash 跨层零泄漏（SQLite/模型请求/SSE/JSON 值级脱敏）与 ctx.action/ctx.tool Schema 校验及在途 409', { timeout: 60_000 }, async () => {
+test('核心协同 3：SecretStash 跨层零泄漏（SQLite/模型请求/SSE/JSON 值级脱敏）与 ctx.action/ctx.tool Schema 校验及在途 409', async () => {
   const { kernel, faux } = mainEnv
   const host = kernel.plugins
 
@@ -547,7 +547,7 @@ test('核心协同 3：SecretStash 跨层零泄漏（SQLite/模型请求/SSE/JSO
   await host.disable('test:core-probe')
 })
 
-test('核心闭环 1 & 2：受管 bash HELMX_TOKEN 免磁盘登录直连 CLI 且全链路（CLI/模型/SSE/SQLite/工具回传）脱敏不回显', { timeout: 60_000 }, async (t) => {
+test('核心闭环 1 & 2：受管 bash HELMX_TOKEN 免磁盘登录直连 CLI 且全链路（CLI/模型/SSE/SQLite/工具回传）脱敏不回显', async (t) => {
   const { kernel, faux, hubUrl, token: userToken } = mainEnv
   const managedToken = (kernel as unknown as { toolDeps?: { processToken?: () => string } }).toolDeps!.processToken!()
   assert.notEqual(kernel.services.stash.redact(managedToken), managedToken)
@@ -602,7 +602,7 @@ test('核心闭环 1 & 2：受管 bash HELMX_TOKEN 免磁盘登录直连 CLI 且
   assert.ok(/id\\?"?\s*:\s*1\b/.test(toolCtx))
 })
 
-test('核心闭环 3 & 4：CLI --meta -> turn_settled、游标分页、SSE 增量（entry/live/plugin.changed/workflow.updated/doc.updated）、manageConversation 与 scope', { timeout: 60_000 }, async (t) => {
+test('核心闭环 3 & 4：CLI --meta -> turn_settled、游标分页、SSE 增量（entry/live/plugin.changed/workflow.updated/doc.updated）、manageConversation 与 scope', async (t) => {
   const { kernel, faux, hubUrl, token } = mainEnv
   const host = kernel.plugins
 
@@ -756,7 +756,7 @@ test('核心闭环 3 & 4：CLI --meta -> turn_settled、游标分页、SSE 增�
   assert.equal((await mainEnv.call('DELETE', `/api/conversations/${managedConv.id}`)).status, 200)
 })
 
-test('核心闭环 5：agent_spawn 外部后端 handled 接管（onResolved / onGateResult 真实元数据、Gate 恰好一次、journal 重放与缺报 gate_result_missing 拒绝）', { timeout: 60_000 }, async () => {
+test('核心闭环 5：agent_spawn 外部后端 handled 接管（onResolved / onGateResult 真实元数据、Gate 恰好一次、journal 重放与缺报 gate_result_missing 拒绝）', async () => {
   const { kernel, dataDir } = mainEnv
   const runWorkflow = (req: Record<string, unknown>) =>
     kernel.plugins.invokeAction('builtin:workflow', 'run', req) as Promise<{ run: import('@helmx/plugins/contracts').WorkflowRunSummary }>
@@ -860,7 +860,7 @@ test('核心闭环 5：agent_spawn 外部后端 handled 接管（onResolved / on
   }
 })
 
-test('核心 HTTP / CLI 动作与流式检查（复用 mainEnv）：202/?wait=1、动作校验、出站脱敏、SSE snapshot、公开路由与 --current', { timeout: 60_000 }, async (t) => {
+test('核心 HTTP / CLI 动作与流式检查（复用 mainEnv）：202/?wait=1、动作校验、出站脱敏、SSE snapshot、公开路由与 --current', async (t) => {
   const { kernel, faux, hubUrl, token, dataDir, call } = mainEnv
   const SECRET_TRICKY = ['quote"', 'line'].join('\n')
   const probeState = { secret: SECRET_TRICKY, placeholder: '' }
@@ -961,7 +961,7 @@ test('核心 HTTP / CLI 动作与流式检查（复用 mainEnv）：202/?wait=1�
 // 独立 HTTP + CLI 真实鉴权闭环（覆盖匿名 401、scrypt setup/login、cli-token、真实子进程 CLI 与删除初始会话）
 // ---------------------------------------------------------------------------
 
-test('HTTP 与 CLI 真实鉴权往返闭环：setup/login、cli-token、真实子进程 CLI 与删除初始会话后工作流路由', { timeout: 60_000 }, async (t) => {
+test('HTTP 与 CLI 真实鉴权往返闭环：setup/login、cli-token、真实子进程 CLI 与删除初始会话后工作流路由', async (t) => {
   const dataDir = join(useTempDir(t, 'helmx-core-http-cli-'), 'hub')
   const { app, kernel } = await createHubTestApp({ dataDir, cwd: dataDir })
 
@@ -1042,7 +1042,7 @@ test('HTTP 与 CLI 真实鉴权往返闭环：setup/login、cli-token、真实�
 // 独立跨重启持久闭环（受管技能防篡改覆盖、会话历史与 SSE seq 保持、双 Profile 隔离与 PATCH 切换）
 // ---------------------------------------------------------------------------
 
-test('跨重启持久闭环：helmx-cli 受管技能篡改恢复与只读门禁、会话历史与 SSE seq 保持、双 Profile 隔离与 PATCH 切换', { timeout: 60_000 }, async (t) => {
+test('跨重启持久闭环：helmx-cli 受管技能篡改恢复与只读门禁、会话历史与 SSE seq 保持、双 Profile 隔离与 PATCH 切换', async (t) => {
   const dataDir = join(useTempDir(t, 'helmx-core-restart-'), 'hub')
   writeProfile(dataDir, 'researcher', {
     system: '# Researcher System\nyou is research member. unique mark record ALIGN-SYS-RESEARCHER.',

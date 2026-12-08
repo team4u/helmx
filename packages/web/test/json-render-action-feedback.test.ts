@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { mkdirSync } from 'node:fs'
@@ -74,7 +74,7 @@ const fixtures: Array<{ name: string; spec: Record<string, unknown> }> = [
 ]
 
 for (const { name, spec } of fixtures) {
-  test(`${name} 请求在途时禁用并显示旋转加载，优先于前次成功态`, { timeout: 60_000 }, () => {
+  test(`${name} 请求在途时禁用并显示旋转加载，优先于前次成功态`, () => {
     const html = render(spec, true, true)
     assert.match(html, /disabled=""/)
     assert.match(html, /aria-busy="true"/)
@@ -83,7 +83,7 @@ for (const { name, spec } of fixtures) {
     assert.doesNotMatch(html, /Submitted/)
   })
 
-  test(`${name} 请求成功后显示确认图标且可再次操作`, { timeout: 60_000 }, () => {
+  test(`${name} 请求成功后显示确认图标且可再次操作`, () => {
     const html = render(spec, false, true)
     assert.match(html, /lucide-check/)
     assert.doesNotMatch(html, /disabled=""/)
@@ -92,7 +92,7 @@ for (const { name, spec } of fixtures) {
   })
 }
 
-test('zh-CN locale：TextInput 与 SchemaForm 在途与成功按钮文案切为中文', { timeout: 60_000 }, () => {
+test('zh-CN locale：TextInput 与 SchemaForm 在途与成功按钮文案切为中文', () => {
   for (const name of ['TextInput', 'SchemaForm']) {
     const spec = fixtures.find((f) => f.name === name)!.spec
     assert.match(render(spec, true, true, 'zh-CN'), /提交中/)

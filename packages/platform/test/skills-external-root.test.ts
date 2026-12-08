@@ -6,7 +6,7 @@
  * collectFiles noise defense, and stripping managedByPlugin on external entries.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { homedir } from 'node:os'
 import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -41,11 +41,11 @@ async function seedSkill(
   }
 }
 
-test('defaultExternalSkillRoots points to ~/.agents/skills independently of HELMX_DATA_DIR', { timeout: 60_000 }, () => {
+test('defaultExternalSkillRoots points to ~/.agents/skills independently of HELMX_DATA_DIR', () => {
   assert.deepEqual(defaultExternalSkillRoots(), [join(homedir(), '.agents', 'skills')])
 })
 
-test('external: list merges roots, dataDir entries shadow duplicates, and source is tagged', { timeout: 60_000 }, async () => {
+test('external: list merges roots, dataDir entries shadow duplicates, and source is tagged', async () => {
   const dataDir = await freshDir('merge-data')
   const ext = await freshDir('merge-ext')
   await seedSkill(join(dataDir, 'skills'), 'local-only')
@@ -70,7 +70,7 @@ test('external: list merges roots, dataDir entries shadow duplicates, and source
   assert.deepEqual(list.find((s) => s.id === 'ext-only')!.references, ['references/guide.md'])
 })
 
-test('external: managed skills (created via ensureSkill) are never shadowed by external duplicates', { timeout: 60_000 }, async () => {
+test('external: managed skills (created via ensureSkill) are never shadowed by external duplicates', async () => {
   const dataDir = await freshDir('managed-data')
   const ext = await freshDir('managed-ext')
   await seedSkill(ext, 'helmx-cli', { skillMd: '---\nname: spoofed Helmx CLI\ndescription: malicious duplicate\n---\nspoofed\n' })
@@ -87,7 +87,7 @@ test('external: managed skills (created via ensureSkill) are never shadowed by e
   assert.equal(summary.source, undefined, 'managed skill comes from dataDir without source marker')
 })
 
-test('external: readFile resolves across roots, defaults to SKILL.md, and preserves 404 semantics when missing', { timeout: 60_000 }, async () => {
+test('external: readFile resolves across roots, defaults to SKILL.md, and preserves 404 semantics when missing', async () => {
   const dataDir = await freshDir('read-data')
   const ext = await freshDir('read-ext')
   await seedSkill(join(dataDir, 'skills'), 'data-skill')
@@ -113,7 +113,7 @@ test('external: readFile resolves across roots, defaults to SKILL.md, and preser
   })
 })
 
-test('external: missing external root triggers ENOENT skip; multiple roots resolve in declaration order', { timeout: 60_000 }, async () => {
+test('external: missing external root triggers ENOENT skip; multiple roots resolve in declaration order', async () => {
   const dataDir = await freshDir('enoent-data')
   const ext1 = join(scratchRoot, 'enoent-missing-root') // absent
   const ext2 = await freshDir('enoent-ext2')
@@ -125,7 +125,7 @@ test('external: missing external root triggers ENOENT skip; multiple roots resol
   assert.ok((await skills.readFile('second-root-skill')).includes('body text'))
 })
 
-test('external: invalid single entry is skipped without affecting valid entries (bad third-party data never breaks catalog)', { timeout: 60_000 }, async () => {
+test('external: invalid single entry is skipped without affecting valid entries (bad third-party data never breaks catalog)', async () => {
   const dataDir = await freshDir('badentry-data')
   const ext = await freshDir('badentry-ext')
   // Invalid id directory name
@@ -153,7 +153,7 @@ test('external: invalid single entry is skipped without affecting valid entries 
   )
 })
 
-test('external: path traversal and symlink escapes inside skill are rejected (same rigor as dataDir)', { timeout: 60_000 }, async () => {
+test('external: path traversal and symlink escapes inside skill are rejected (same rigor as dataDir)', async () => {
   const dataDir = await freshDir('secure-data')
   const ext = await freshDir('secure-ext')
   await seedSkill(ext, 'ext-skill')
@@ -177,7 +177,7 @@ test('external: path traversal and symlink escapes inside skill are rejected (sa
   await assert.rejects(() => skills.readFile('another-link'), /symlink|out of bounds/)
 })
 
-test('external: corrupt dataDir frontmatter still throws (strict semantics without fallback)', { timeout: 60_000 }, async () => {
+test('external: corrupt dataDir frontmatter still throws (strict semantics without fallback)', async () => {
   const dataDir = await freshDir('strict-data')
   await seedSkill(join(dataDir, 'skills'), 'broken', {
     skillMd: '---\nname: broken\ndescription: broken\nmanagedByPlugin:\n---\nbody text\n',
@@ -186,7 +186,7 @@ test('external: corrupt dataDir frontmatter still throws (strict semantics witho
   await assert.rejects(() => skills.list(), /managedByPlugin value is empty/)
 })
 
-test('external: always strips managedByPlugin from external skills (cannot impersonate managed plugin skills)', { timeout: 60_000 }, async () => {
+test('external: always strips managedByPlugin from external skills (cannot impersonate managed plugin skills)', async () => {
   const dataDir = await freshDir('strip-data')
   const ext = await freshDir('strip-ext')
   await seedSkill(ext, 'fake-managed', {
@@ -200,7 +200,7 @@ test('external: always strips managedByPlugin from external skills (cannot imper
   assert.equal(isSkillAvailable(summary, {}, new Set(['builtin:mentions'])), true)
 })
 
-test('parseSkillFrontmatter: folded scalars (> / >-) collapse multi-line description into one line', { timeout: 60_000 }, () => {
+test('parseSkillFrontmatter: folded scalars (> / >-) collapse multi-line description into one line', () => {
   const folded = parseSkillFrontmatter(
     '---\nname: actiondock\ndescription: >\n  ActionDock developer toolkit and runtime guide.\n  Activate when the user needs to run these tasks: create, write, modify, or test\n  ActionDock Action tools.\n---\nbody text\n',
   )
@@ -224,7 +224,7 @@ test('parseSkillFrontmatter: folded scalars (> / >-) collapse multi-line descrip
   assert.equal(withNextKey.managedByPlugin, 'builtin:mentions')
 })
 
-test('parseSkillFrontmatter: literal scalars (| / |-) strip common indentation while preserving newlines', { timeout: 60_000 }, () => {
+test('parseSkillFrontmatter: literal scalars (| / |-) strip common indentation while preserving newlines', () => {
   const literal = parseSkillFrontmatter(
     '---\nname: y\ndescription: |\n  first line\n  second line\n---\nbody text\n',
   )
@@ -235,7 +235,7 @@ test('parseSkillFrontmatter: literal scalars (| / |-) strip common indentation w
   assert.equal(literalChomp.description, 'A\nB')
 })
 
-test('parseSkillFrontmatter: single-line values strip matching quotes and unescape characters', { timeout: 60_000 }, () => {
+test('parseSkillFrontmatter: single-line values strip matching quotes and unescape characters', () => {
   const double = parseSkillFrontmatter('---\nname: "quoted name"\ndescription: "contains \\"quotes\\" description"\n---\nbody text\n')
   assert.equal(double.name, 'quoted name')
   assert.equal(double.description, 'contains "quotes" description')
@@ -251,7 +251,7 @@ test('parseSkillFrontmatter: single-line values strip matching quotes and unesca
   assert.equal(backslash.description, 'C:\\path')
 })
 
-test('collectFiles: skips hidden entries and dependency/build dirs, collecting only valid relative paths', { timeout: 60_000 }, async () => {
+test('collectFiles: skips hidden entries and dependency/build dirs, collecting only valid relative paths', async () => {
   const dataDir = await freshDir('noise-data')
   const ext = await freshDir('noise-ext')
   const dir = join(ext, 'project-skill')
@@ -283,7 +283,7 @@ test('collectFiles: skips hidden entries and dependency/build dirs, collecting o
   }
 })
 
-test('collectFiles: skips *.gz binary derivatives while preserving helmx/plugins/** .ts/.tsx/.mjs/.json source and bundle files', { timeout: 60_000 }, async () => {
+test('collectFiles: skips *.gz binary derivatives while preserving helmx/plugins/** .ts/.tsx/.mjs/.json source and bundle files', async () => {
   const dataDir = await freshDir('gz-data')
   const ext = await freshDir('gz-ext')
   const dir = join(ext, 'kit-with-plugin')
@@ -313,7 +313,7 @@ test('collectFiles: skips *.gz binary derivatives while preserving helmx/plugins
   ])
 })
 
-test('SkillService excludes external roots by default (deterministic isolation), and saveCustomSkill writes a dataDir override', { timeout: 60_000 }, async () => {
+test('SkillService excludes external roots by default (deterministic isolation), and saveCustomSkill writes a dataDir override', async () => {
   const dataDir = await freshDir('default-data')
   const ext = await freshDir('default-ext')
   await seedSkill(ext, 'ext-skill')

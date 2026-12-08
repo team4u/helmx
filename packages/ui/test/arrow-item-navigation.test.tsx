@@ -11,7 +11,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -20,7 +20,6 @@ import { CardGrid, Dialog, DialogContent, DialogPortal, DialogTitle, SelectCard,
 import { applyRovingTabIndex, resolveGridNavigationNeighbor } from '../src/primitives/use-arrow-item-navigation.js'
 
 const e = React.createElement
-const TIMEOUT = { timeout: 60_000 } as const
 
 let container: HTMLDivElement | null = null
 let root: Root | null = null
@@ -35,7 +34,7 @@ afterEach(() => {
   container?.remove()
   container = null
   resetHappyDom()
-}, TIMEOUT)
+})
 
 function mount(node: React.ReactElement): HTMLDivElement {
   ensureHappyDom()
@@ -84,7 +83,7 @@ function RovingList({ items, orientation = 'vertical' }: RovingListProps): React
 
 const rect = (left: number, top: number, width = 100, height = 40) => ({ left, top, width, height })
 
-test('useArrowItemNavigation: vertical roving walks DOM order, clamps at the ends, jumps with Home/End and skips disabled rows', TIMEOUT, () => {
+test('useArrowItemNavigation: vertical roving walks DOM order, clamps at the ends, jumps with Home/End and skips disabled rows', () => {
   const host = mount(
     e(RovingList, {
       items: [
@@ -147,7 +146,7 @@ test('useArrowItemNavigation: vertical roving walks DOM order, clamps at the end
   assert.ok(document.activeElement === a, 'no wrap at the start')
 })
 
-test('useArrowItemNavigation: grid mode picks the spatially nearest item for all four arrows', TIMEOUT, () => {
+test('useArrowItemNavigation: grid mode picks the spatially nearest item for all four arrows', () => {
   const host = mount(
     e(RovingList, {
       orientation: 'grid',
@@ -190,7 +189,7 @@ test('useArrowItemNavigation: grid mode picks the spatially nearest item for all
   assert.ok(neighbour === br)
 })
 
-test('applyRovingTabIndex: preferred wins, then aria-current, then the previous stop, then the first item', TIMEOUT, () => {
+test('applyRovingTabIndex: preferred wins, then aria-current, then the previous stop, then the first item', () => {
   const host = mount(
     e('div', null, [
       e('button', { className: 'i', 'aria-current': 'page' }, 'x'),
@@ -210,7 +209,7 @@ test('applyRovingTabIndex: preferred wins, then aria-current, then the previous 
   assert.ok(applyRovingTabIndex([]) === null)
 })
 
-test('CardGrid: SelectCard triggers rove with all four arrow keys out of the box', TIMEOUT, () => {
+test('CardGrid: SelectCard triggers rove with all four arrow keys out of the box', () => {
   const host = mount(
     e(
       CardGrid,
@@ -238,7 +237,7 @@ test('CardGrid: SelectCard triggers rove with all four arrow keys out of the box
   assert.ok(triggers.every((trigger) => trigger.tabIndex === 0), 'grid roving is additive: Tab order stays untouched')
 })
 
-test('DialogContent: closing a trigger-less dialog returns focus to the previously focused element unless prevented', TIMEOUT, async () => {
+test('DialogContent: closing a trigger-less dialog returns focus to the previously focused element unless prevented', async () => {
   const controls = {
     open: false,
     onCloseAutoFocus: undefined as ((event: Event) => void) | undefined,

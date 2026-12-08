@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import {
   fauxAssistantMessage,
   fauxToolCall,
@@ -39,7 +39,7 @@ let rootDir: string
 let gitTemplate: GitTemplate
 let sharedEnv: Awaited<ReturnType<typeof openMinimalRuntime>>
 
-before(async () => {
+beforeAll(async () => {
   savedHelmxModel = process.env['HELMX_MODEL']
   delete process.env['HELMX_MODEL']
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-plugin-subagent-fork-'))
@@ -58,15 +58,15 @@ before(async () => {
       },
     },
   )
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await sharedEnv?.close().catch(() => {})
   if (savedHelmxModel === undefined) delete process.env['HELMX_MODEL']
   else process.env['HELMX_MODEL'] = savedHelmxModel
   gitTemplate.cleanup()
   rmSync(rootDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 function makeGitRepo(repoDir: string): string {
   return gitTemplate.cloneTo(repoDir)
@@ -116,8 +116,8 @@ function findToolResultByCallId(
   throw new Error(`未找到 toolCallId=${toolCallId} 的工具结果`)
 }
 
-describe('subagent fork 与 Git Worktree 集成（最小 3-plugin 内核端到端）', { timeout: 60_000 }, () => {
-  it('fork + isolation: worktree + gate 继承非默认 Profile 上下文，可用 conversationId 续接；fork+resume 报错', { timeout: 60_000 }, async () => {
+describe('subagent fork 与 Git Worktree 集成（最小 3-plugin 内核端到端）', () => {
+  it('fork + isolation: worktree + gate 继承非默认 Profile 上下文，可用 conversationId 续接；fork+resume 报错', async () => {
     const dir = join(rootDir, 'wt-fork-resume')
     const repo = makeGitRepo(join(dir, 'repo'))
     const { kernel, faux } = sharedEnv
@@ -306,7 +306,7 @@ describe('subagent fork 与 Git Worktree 集成（最小 3-plugin 内核端到�
     assert.equal(kernel.conversations.listConversations({ parentConversationId: parent.id }).length, 1)
   })
 
-  it('人类会话默认后台（省略 background）subagent({ fork: true })：立即返回后台句柄，结算后 steer 汇报并可 resume', { timeout: 60_000 }, async () => {
+  it('人类会话默认后台（省略 background）subagent({ fork: true })：立即返回后台句柄，结算后 steer 汇报并可 resume', async () => {
     const { kernel, faux } = sharedEnv
     const bgParent = await kernel.conversations.createConversation({ title: 'bg-default-fork', cwd: rootDir })
     const cid = bgParent.id

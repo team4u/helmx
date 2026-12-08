@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { createHelmx } from '../../hub/src/app.js'
 import { startHub } from '@helmx/hub-http'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -83,7 +83,7 @@ async function gatewayFixture() {
   }
 }
 
-test('Magpie 默认启用：启动即注册 provider、actions 与 settings.panel / commandPalette UI，且与 KernelRuntimeOptions.providers 共存', { timeout: 60_000 }, async () => {
+test('Magpie 默认启用：启动即注册 provider、actions 与 settings.panel / commandPalette UI，且与 KernelRuntimeOptions.providers 共存', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-magpie-default-'))
   const faux = makeFauxProvider()
   const app = await createHelmx({
@@ -122,7 +122,7 @@ test('Magpie 默认启用：启动即注册 provider、actions 与 settings.pane
   }
 })
 
-test('Magpie 经真实组合层默认启用→配置切换→刷新/HTTP/CLI→缓存重启→停用→重启用；密钥不出站', { timeout: 60_000 }, async () => {
+test('Magpie 经真实组合层默认启用→配置切换→刷新/HTTP/CLI→缓存重启→停用→重启用；密钥不出站', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-magpie-app-'))
   const gateway = await gatewayFixture()
   const gateway2 = await gatewayFixture()

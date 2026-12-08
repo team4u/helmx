@@ -29,7 +29,7 @@
  */
 
 import { strict as assert } from 'node:assert'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { join } from 'node:path'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
@@ -86,17 +86,15 @@ function trackerOf(kernel: KernelRuntime): TrackerInternals {
   }
 }
 
-const timeout = { timeout: 60_000 } as const
-
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-tracker-')
-}, timeout)
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, timeout)
+})
 
 async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()
@@ -126,8 +124,8 @@ function collectSettled(kernel: KernelRuntime): TurnSettledPayload[] {
   return settled
 }
 
-describe('input uniqueness and no resurrection of history', { timeout: 60_000 }, () => {
-  it('abort after completed turns: aborted payload includes only current run input, never historical trigger inputs', timeout, async () => {
+describe('input uniqueness and no resurrection of history', () => {
+  it('abort after completed turns: aborted payload includes only current run input, never historical trigger inputs', async () => {
     const kernel = await openRuntime(join(root, 'abort-current-only'))
     try {
       const settled = collectSettled(kernel)
@@ -186,7 +184,7 @@ describe('input uniqueness and no resurrection of history', { timeout: 60_000 },
     }
   })
 
-  it('historical helmx.input never resurrects on subsequent scans: trackedInputs returns to zero after several turns', timeout, async () => {
+  it('historical helmx.input never resurrects on subsequent scans: trackedInputs returns to zero after several turns', async () => {
     const kernel = await openRuntime(join(root, 'no-resurrect'))
     try {
       kernel.__faux.setResponses([
@@ -209,7 +207,7 @@ describe('input uniqueness and no resurrection of history', { timeout: 60_000 },
     }
   })
 
-  it('followUp queued while busy: every input settles exactly once, never duplicated or dropped', timeout, async () => {
+  it('followUp queued while busy: every input settles exactly once, never duplicated or dropped', async () => {
     const kernel = await openRuntime(join(root, 'followup-unique'))
     const releaseFirst = deferred()
     try {
@@ -247,8 +245,8 @@ describe('input uniqueness and no resurrection of history', { timeout: 60_000 },
   })
 })
 
-describe('duplicate requestId submission and restart recovery', { timeout: 60_000 }, () => {
-  it('second submission with same requestId (SDK per-conversation dedup): rebuilds cleanly with zero duplicates in trackedInputs', timeout, async () => {
+describe('duplicate requestId submission and restart recovery', () => {
+  it('second submission with same requestId (SDK per-conversation dedup): rebuilds cleanly with zero duplicates in trackedInputs', async () => {
     const kernel = await openRuntime(join(root, 'dup-request-id'))
     try {
       // Two requestIds differing only in case (guards against legacy 32-bit hash collisions like 'Aa'/'BB').
@@ -274,7 +272,7 @@ describe('duplicate requestId submission and restart recovery', { timeout: 60_00
     }
   })
 
-  it('restart recovery mid-run: reconciles missing origin/meta via authoritative mapping without losing settlement', timeout, async () => {
+  it('restart recovery mid-run: reconciles missing origin/meta via authoritative mapping without losing settlement', async () => {
     // Drive real Harness + ConversationTracker directly (cannot use KernelRuntime: runtime.close
     // explicitly aborts in-flight conversations, preventing a crash-mid-run restart setup).
     const dir = join(root, 'restart-active-run')
@@ -399,7 +397,7 @@ describe('duplicate requestId submission and restart recovery', { timeout: 60_00
     }
   })
 
-  it('idle submission settling immediately on completion/failure: binds later than run start snapshot yet still includes input once with no leftover index (SDK ordering lock)', timeout, async () => {
+  it('idle submission settling immediately on completion/failure: binds later than run start snapshot yet still includes input once with no leftover index (SDK ordering lock)', async () => {
     // Timing fact (verified in real pi-durable 1.5.0): the run-start observer advance fires synchronously
     // before submit resolves (so markConsumed skips because index isn't registered yet);
     // bindSubmission runs in submit continuation microtasks ahead of the generation task committing
@@ -517,7 +515,7 @@ describe('duplicate requestId submission and restart recovery', { timeout: 60_00
     await runCase('fail', fauxAssistantMessage('x', { errorMessage: 'boom', stopReason: 'error' }), 'failed')
   })
 
-  it('in-flight async adoptInitial never repopulates maps after stopObserving', timeout, async () => {
+  it('in-flight async adoptInitial never repopulates maps after stopObserving', async () => {
     const kernel = await openRuntime(join(root, 'stop-no-ghost'))
     const gate = deferred()
     try {
@@ -553,8 +551,8 @@ describe('duplicate requestId submission and restart recovery', { timeout: 60_00
   })
 })
 
-describe('settledRuns capacity eviction and stopObserving cleanup', { timeout: 60_000 }, () => {
-  it('late settlement failure after stopObserving does not resurrect counters, errors, or observe tokens', timeout, async () => {
+describe('settledRuns capacity eviction and stopObserving cleanup', () => {
+  it('late settlement failure after stopObserving does not resurrect counters, errors, or observe tokens', async () => {
     const kernel = await openRuntime(join(root, 'late-settlement'))
     try {
       const conv = await kernel.conversations.createConversation({})
@@ -582,7 +580,7 @@ describe('settledRuns capacity eviction and stopObserving cleanup', { timeout: 6
     }
   })
 
-  it('evicts oldest runKeys synchronously from settledRuns when single-conversation settledRunOrder exceeds 64', timeout, async () => {
+  it('evicts oldest runKeys synchronously from settledRuns when single-conversation settledRunOrder exceeds 64', async () => {
     const kernel = await openRuntime(join(root, 'cap-1'))
     try {
       const tracker = trackerOf(kernel)
@@ -610,7 +608,7 @@ describe('settledRuns capacity eviction and stopObserving cleanup', { timeout: 6
     }
   })
 
-  it('deleteConversation (stopObserving) cleans up all in-memory mirror state for the conversation', timeout, async () => {
+  it('deleteConversation (stopObserving) cleans up all in-memory mirror state for the conversation', async () => {
     const kernel = await openRuntime(join(root, 'stop-1'))
     try {
       const tracker = trackerOf(kernel)
@@ -635,7 +633,7 @@ describe('settledRuns capacity eviction and stopObserving cleanup', { timeout: 6
     }
   })
 
-  it('creating and deleting 50 conversations repeatedly leaves zero residual keys across tracker Maps', timeout, async () => {
+  it('creating and deleting 50 conversations repeatedly leaves zero residual keys across tracker Maps', async () => {
     const kernel = await openRuntime(join(root, 'stop-50'))
     try {
       const tracker = trackerOf(kernel)

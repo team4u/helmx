@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { PluginUiContribution } from '@helmx/protocol'
@@ -25,9 +25,9 @@ const harness = createShortcutsAppHarness(createRoot, App)
 describe('helmx-store-shortcuts-e2e', () => {
   afterEach(() => {
     harness.cleanup()
-  }, { timeout: 60_000 })
+  })
 
-  test('App end-to-end: Mod+Shift+O on multi-profile standby toggles profile picker, navigates with arrows/Enter, migrates draft, and replaces history', { timeout: 60_000 }, async () => {
+  test('App end-to-end: Mod+Shift+O on multi-profile standby toggles profile picker, navigates with arrows/Enter, migrates draft, and replaces history', async () => {
     await harness.mountApp(
       '#/a/assistant',
       () =>
@@ -95,7 +95,7 @@ describe('helmx-store-shortcuts-e2e', () => {
     assert.ok(document.activeElement === coderEditor, 'focus lands in coder standby composer')
   })
 
-  test('App end-to-end: Mod+I, New Topic focus, Chinese IME keyCode 229 and Ctrl+; across primary/split/drawer/standby (shared App)', { timeout: 60_000 }, async () => {
+  test('App end-to-end: Mod+I, New Topic focus, Chinese IME keyCode 229 and Ctrl+; across primary/split/drawer/standby (shared App)', async () => {
     const imeUi: PluginUiContribution[] = [
       {
         pluginId: 'ext:plan-like',
@@ -392,7 +392,7 @@ describe('helmx-store-shortcuts-e2e', () => {
     })
   })
 
-  test('App end-to-end: Alt+ArrowDown / Alt+ArrowUp walk the sidebar working set into the composer, rows rove with arrows and Mod+Enter opens the split', { timeout: 60_000 }, async () => {
+  test('App end-to-end: Alt+ArrowDown / Alt+ArrowUp walk the sidebar working set into the composer, rows rove with arrows and Mod+Enter opens the split', async () => {
     await harness.mountApp(
       '#/c/2',
       () =>

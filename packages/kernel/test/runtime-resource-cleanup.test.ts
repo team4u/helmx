@@ -12,7 +12,7 @@
 
 import { strict as assert } from 'node:assert'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { join } from 'node:path'
 import { HelmxError } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/index.js'
@@ -22,17 +22,15 @@ import { cleanupDir, deferred, makeFauxModels, makeTempDir, sleep } from './help
 
 type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 
-const timeout = { timeout: 60_000 } as const
-
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-resclean-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
 async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxHandle; __fabric: EnvFabric }> {
   const { models, faux } = makeFauxModels()
@@ -55,8 +53,8 @@ async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxH
   return Object.assign(runtime, { __faux: faux, __fabric: createdFabric })
 }
 
-describe('diagnostics.collect external aggregation (replaces watchdogTick transform expansion)', { timeout: 60_000 }, () => {
-  it('facts appended by collection listeners appear in the final collection (awaited)', timeout, async () => {
+describe('diagnostics.collect external aggregation (replaces watchdogTick transform expansion)', () => {
+  it('facts appended by collection listeners appear in the final collection (awaited)', async () => {
     const kernel = await openRuntime(join(root, 'tick-1'))
     try {
       await kernel.plugins.register({
@@ -87,7 +85,7 @@ describe('diagnostics.collect external aggregation (replaces watchdogTick transf
     }
   })
 
-  it('emitHostEvent completes cleanly with no listeners (empty collection without error)', timeout, async () => {
+  it('emitHostEvent completes cleanly with no listeners (empty collection without error)', async () => {
     const kernel = await openRuntime(join(root, 'tick-2'))
     try {
       const collected: { probes: unknown[] } = { probes: [] }
@@ -99,8 +97,8 @@ describe('diagnostics.collect external aggregation (replaces watchdogTick transf
   })
 })
 
-describe('EnvFabric.evictConversation', { timeout: 60_000 }, () => {
-  it('clears cached target instances for the conversation (envForTarget allocates a fresh instance)', timeout, async () => {
+describe('EnvFabric.evictConversation', () => {
+  it('clears cached target instances for the conversation (envForTarget allocates a fresh instance)', async () => {
     const fabric = createEnvFabric({
       envOptions: () => ({ HELMX_CONVERSATION_ID: '42' }),
     })
@@ -124,7 +122,7 @@ describe('EnvFabric.evictConversation', { timeout: 60_000 }, () => {
     }
   })
 
-  it('evicts target cache strictly by conversation: shrinks bases count while preserving others; un-scoped targets bypass cache', timeout, async () => {
+  it('evicts target cache strictly by conversation: shrinks bases count while preserving others; un-scoped targets bypass cache', async () => {
     const fabric = createEnvFabric({})
     try {
       assert.equal(fabric.debugBaseCount(), 0)
@@ -158,7 +156,7 @@ describe('EnvFabric.evictConversation', { timeout: 60_000 }, () => {
     }
   })
 
-  it('eviction does not kill in-flight commands: exec on evicted instance still finishes normally', timeout, async () => {
+  it('eviction does not kill in-flight commands: exec on evicted instance still finishes normally', async () => {
     const fabric = createEnvFabric({})
     try {
       const scoped = fabric.execution.envForTarget({ conversationId: 50, nodeId: 'local', cwd: root })
@@ -172,7 +170,7 @@ describe('EnvFabric.evictConversation', { timeout: 60_000 }, () => {
     }
   })
 
-  it('deleteConversation triggers evictConversation cleanly via runtime wiring', timeout, async () => {
+  it('deleteConversation triggers evictConversation cleanly via runtime wiring', async () => {
     const kernel = await openRuntime(join(root, 'evict-1'))
     try {
       const conv = await kernel.conversations.createConversation({})
@@ -192,7 +190,7 @@ describe('EnvFabric.evictConversation', { timeout: 60_000 }, () => {
       await kernel.close()
     }
   })
-  it('updateConversation changing cwd/nodeId releases stale target cache without affecting other conversations', timeout, async () => {
+  it('updateConversation changing cwd/nodeId releases stale target cache without affecting other conversations', async () => {
     const kernel = await openRuntime(join(root, 'evict-2'))
     try {
       const conv = await kernel.conversations.createConversation({})
@@ -224,8 +222,8 @@ describe('EnvFabric.evictConversation', { timeout: 60_000 }, () => {
   })
 })
 
-describe('KernelRuntime.close single-flight semantics (B3)', { timeout: 60_000 }, () => {
-  it('concurrent close() callers all wait for teardown completion and do not double-run teardown', timeout, async () => {
+describe('KernelRuntime.close single-flight semantics (B3)', () => {
+  it('concurrent close() callers all wait for teardown completion and do not double-run teardown', async () => {
     const kernel = await openRuntime(join(root, 'close-concurrent-ok'))
     const stopEntered = deferred<void>()
     const releaseStop = deferred<void>()
@@ -264,7 +262,7 @@ describe('KernelRuntime.close single-flight semantics (B3)', { timeout: 60_000 }
     assert.equal(stopCalls, 1, 'teardown must run exactly once across concurrent and subsequent close() calls')
   })
 
-  it('concurrent close() callers both observe rejection when teardown fails', timeout, async () => {
+  it('concurrent close() callers both observe rejection when teardown fails', async () => {
     const kernel = await openRuntime(join(root, 'close-concurrent-fail'))
     const stopEntered = deferred<void>()
     const releaseStop = deferred<void>()
@@ -306,8 +304,8 @@ describe('KernelRuntime.close single-flight semantics (B3)', { timeout: 60_000 }
   })
 })
 
-describe('KernelRuntime bootstrap & open failure cleanup (B4)', { timeout: 60_000 }, () => {
-  it('bootstrap failure after SQLite open (corrupt providers.json / credentials.json) closes SQLite cleanly without handle leaks', timeout, async () => {
+describe('KernelRuntime bootstrap & open failure cleanup (B4)', () => {
+  it('bootstrap failure after SQLite open (corrupt providers.json / credentials.json) closes SQLite cleanly without handle leaks', async () => {
     for (const [slug, fileName] of [
       ['boot-corrupt-providers', 'providers.json'],
       ['boot-corrupt-credentials', 'credentials.json'],
@@ -337,7 +335,7 @@ describe('KernelRuntime bootstrap & open failure cleanup (B4)', { timeout: 60_00
     }
   })
 
-  it('KernelRuntime.open() closes bootstrapped harness, store, and database if construction throws before runtime exists', timeout, async () => {
+  it('KernelRuntime.open() closes bootstrapped harness, store, and database if construction throws before runtime exists', async () => {
     const dir = join(root, 'open-ctor-fail')
     const prevGrace = process.env['HELMX_NODE_JOIN_GRACE_MS']
     process.env['HELMX_NODE_JOIN_GRACE_MS'] = 'not-an-integer'

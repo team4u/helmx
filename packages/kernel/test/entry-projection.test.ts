@@ -9,7 +9,7 @@
  * - pageVisibleEntries: treats pi.system as invisible inside paging loop so limit counts visible items.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { ConversationEntry } from '@helmx/protocol'
 import {
   ARTIFACT_SPILL_PREVIEW_EXEMPT_MAX_CHARS,
@@ -38,14 +38,14 @@ function toolResultEntry(text: string, extra: Record<string, unknown> = {}): Con
   }
 }
 
-test('filters pi.system and passes other kinds through intact', { timeout: 60_000 }, () => {
+test('filters pi.system and passes other kinds through intact', () => {
   const system: ConversationEntry = { id: '1', kind: 'pi.system', data: { pos: 1 } }
   assert.equal(projectDetailEntry(system), undefined)
   const input: ConversationEntry = { id: '2', kind: 'helmx.input', data: { id: 'i', text: 'hi' } }
   assert.deepEqual(projectDetailEntry(input), input)
 })
 
-test('signature stripping: deep-removes thinkingSignature/textSignature/thoughtSignature while keeping everything else', { timeout: 60_000 }, () => {
+test('signature stripping: deep-removes thinkingSignature/textSignature/thoughtSignature while keeping everything else', () => {
   const entry: ConversationEntry = {
     id: '3',
     kind: 'pi.assistant',
@@ -76,12 +76,12 @@ test('signature stripping: deep-removes thinkingSignature/textSignature/thoughtS
   assert.equal((content[2] as { name?: string }).name, 'bash')
 })
 
-test('stripEntrySignatures returns original object with zero copy when no signatures exist', { timeout: 60_000 }, () => {
+test('stripEntrySignatures returns original object with zero copy when no signatures exist', () => {
   const entry: ConversationEntry = { id: '1', kind: 'pi.assistant', model: [{ role: 'assistant' }] }
   assert.equal(stripEntrySignatures(entry), entry)
 })
 
-test('truncates oversized plaintext: keeps head/tail, adds message-level markers, preserves trailing excerpt', { timeout: 60_000 }, () => {
+test('truncates oversized plaintext: keeps head/tail, adds message-level markers, preserves trailing excerpt', () => {
   const head = 'H'.repeat(TOOL_RESULT_HEAD_CHARS)
   const mid = 'M'.repeat(3000)
   const tail = 'T'.repeat(200)
@@ -102,7 +102,7 @@ test('truncates oversized plaintext: keeps head/tail, adds message-level markers
   assert.equal((small!.model![0] as Record<string, unknown>)['truncated'], undefined)
 })
 
-test('exempts short spill preview (<= 6 KiB) while truncating oversized bash 50 KiB spill tails and preserving [Artifact] marker', { timeout: 60_000 }, () => {
+test('exempts short spill preview (<= 6 KiB) while truncating oversized bash 50 KiB spill tails and preserving [Artifact] marker', () => {
   const spillText =
     `${'S'.repeat(4200)}\n\n...[output truncated; full result of 50000 bytes written to artifact]...\n\n` +
     `--- trailing summary ---\n${'E'.repeat(200)}\n\n` +
@@ -124,7 +124,7 @@ test('exempts short spill preview (<= 6 KiB) while truncating oversized bash 50 
   assert.ok(bashOut.includes(bashMarker), 'tail window must preserve trailing [Artifact] marker verbatim')
 })
 
-test('projectCompactDetailEntry: keeps timing/usage/tool names/[Artifact] markers while stripping thinking, details, and long bodies without mutating input', { timeout: 60_000 }, () => {
+test('projectCompactDetailEntry: keeps timing/usage/tool names/[Artifact] markers while stripping thinking, details, and long bodies without mutating input', () => {
   assert.equal(projectCompactDetailEntry({ id: '1', kind: 'pi.system', data: {} }), undefined)
 
   const longInput: ConversationEntry = {
@@ -197,7 +197,7 @@ test('projectCompactDetailEntry: keeps timing/usage/tool names/[Artifact] marker
   assert.ok(tOut.length < 500)
 })
 
-test('still truncates plaintext content even when details exist (passes details through intact)', { timeout: 60_000 }, () => {
+test('still truncates plaintext content even when details exist (passes details through intact)', () => {
   const text = `${'H'.repeat(TOOL_RESULT_HEAD_CHARS)}${'M'.repeat(2000)}${'T'.repeat(TOOL_RESULT_TAIL_CHARS)}`
   const entry = toolResultEntry(text, { details: { ui: 'meta', thinkingSignature: 'business-value' }, durationMs: 12 })
   const projected = projectDetailEntry(entry)!
@@ -208,7 +208,7 @@ test('still truncates plaintext content even when details exist (passes details 
   assert.equal(msg['durationMs'], 12)
 })
 
-test('exempts parseable JSON envelopes (subagent/SubagentWorkflow structured results)', { timeout: 60_000 }, () => {
+test('exempts parseable JSON envelopes (subagent/SubagentWorkflow structured results)', () => {
   const json = JSON.stringify({ ok: true, runId: 'r1', result: 'x'.repeat(4000) })
   const projected = projectDetailEntry(toolResultEntry(json))!
   const msg = projected.model![0] as Record<string, unknown>
@@ -224,7 +224,7 @@ test('exempts parseable JSON envelopes (subagent/SubagentWorkflow structured res
   assert.equal((truncated.model![0] as Record<string, unknown>)['truncated'], true)
 })
 
-test('string content vs non-plaintext content: truncates strings, leaves non-plaintext untouched', { timeout: 60_000 }, () => {
+test('string content vs non-plaintext content: truncates strings, leaves non-plaintext untouched', () => {
   const entry: ConversationEntry = {
     id: '6',
     kind: 'pi.tool-result',
@@ -257,7 +257,7 @@ test('string content vs non-plaintext content: truncates strings, leaves non-pla
   assert.deepEqual(binMsg['content'], [{ type: 'text', text: '[image: image/png]' }])
 })
 
-test('pageVisibleEntries: hides pi.system inside paging loop so limit counts visible entries', { timeout: 60_000 }, async () => {
+test('pageVisibleEntries: hides pi.system inside paging loop so limit counts visible entries', async () => {
   // Descending source entries: 9=pi.system, 8=visible, 7=pi.system, 6=visible, 5=visible, 4=pi.system, 3=visible.
   const items = [
     { id: 9, kind: 'pi.system' },

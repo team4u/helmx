@@ -15,7 +15,7 @@
  *
  * runner: tsx --test; every test requires explicit timeout: 60_000 to guard against deadlocks.
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import {
@@ -316,11 +316,11 @@ function makeHost(): PluginHost {
 beforeEach(async () => {
   dataDir = await makeTempDir('helmx-plugin-stop-host-')
   backend = new StopWindowBackend()
-}, { timeout: 60_000 })
+})
 
 afterEach(async () => {
   await cleanupDir(dataDir)
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // 1+2. Disable stop window: cleanup subset passes through / new work rejected
@@ -367,7 +367,7 @@ function probePlugin(
   }
 }
 
-test('disable stop window allows cleanup subset (reads / cancels / IPC cleanup / final events) to forward to backend', { timeout: 60_000 }, async () => {
+test('disable stop window allows cleanup subset (reads / cancels / IPC cleanup / final events) to forward to backend', async () => {
   const captured: { handles?: ProbeHandles } = {}
   const ok: string[] = []
   const def = probePlugin(
@@ -417,7 +417,7 @@ test('disable stop window allows cleanup subset (reads / cancels / IPC cleanup /
   await host.dispose()
 })
 
-test('dispose stop window permits cleanup subset (including final doc writes and events) even after disposed is set', { timeout: 60_000 }, async () => {
+test('dispose stop window permits cleanup subset (including final doc writes and events) even after disposed is set', async () => {
   const seen: string[] = []
   const def: PluginDefinition = {
     id: 'test:stop-dispose',
@@ -475,7 +475,7 @@ test('dispose stop window permits cleanup subset (including final doc writes and
   assert.equal(backend.openedTunnels[0]?.destroyed, true, 'teardown must destroy any stop-window tunnel left open')
 })
 
-test('stop window blocks new work (spawn/submit(+guarded)/createConversation/dispatchTrigger/createAsk/execEnv/reset+compact/artifacts/search/models/completeText/withFileLock) with zero backend calls', { timeout: 60_000 }, async () => {
+test('stop window blocks new work (spawn/submit(+guarded)/createConversation/dispatchTrigger/createAsk/execEnv/reset+compact/artifacts/search/models/completeText/withFileLock) with zero backend calls', async () => {
   const expected: string[] = []
   const def: PluginDefinition = {
     id: 'test:stop-reject',
@@ -570,7 +570,7 @@ test('stop window blocks new work (spawn/submit(+guarded)/createConversation/dis
   await host.dispose()
 })
 
-test('stop window closes after stop returns: any old ctx call (including cleanup subset) rejects uniformly', { timeout: 60_000 }, async () => {
+test('stop window closes after stop returns: any old ctx call (including cleanup subset) rejects uniformly', async () => {
   const captured: { handles?: ProbeHandles } = {}
   const def = probePlugin('test:stop-after', [], captured)
   const host = makeHost()
@@ -594,7 +594,7 @@ test('stop window closes after stop returns: any old ctx call (including cleanup
   await host.dispose()
 })
 
-test('epoch isolation: after re-enable old ctx rejects, new ctx works, and old close never interferes with new cycle', { timeout: 60_000 }, async () => {
+test('epoch isolation: after re-enable old ctx rejects, new ctx works, and old close never interferes with new cycle', async () => {
   const captured: { handles?: ProbeHandles } = {}
   const def = probePlugin('test:stop-epoch', [], captured)
   const host = makeHost()
@@ -614,7 +614,7 @@ test('epoch isolation: after re-enable old ctx rejects, new ctx works, and old c
   await host.dispose()
 })
 
-test('cleanup I/O failures thrown inside stop preserve original error in stop diagnostics without swallowing', { timeout: 60_000 }, async () => {
+test('cleanup I/O failures thrown inside stop preserve original error in stop diagnostics without swallowing', async () => {
   const ioError = new HelmxError('node_unreachable', 'node remote-9 failed to connect', 502)
   const def: PluginDefinition = {
     id: 'test:stop-io',
@@ -652,7 +652,7 @@ test('cleanup I/O failures thrown inside stop preserve original error in stop di
   await host.dispose()
 })
 
-test('PluginHost.stop() closes business host context after stopWindow and supports start()->stop()->start() & stop()->dispose()', { timeout: 60_000 }, async () => {
+test('PluginHost.stop() closes business host context after stopWindow and supports start()->stop()->start() & stop()->dispose()', async () => {
   let lifecycleCount = 0
   let stopWindowAllowed = false
   let stopWindowBlocked = false

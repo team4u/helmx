@@ -30,7 +30,7 @@ import './helpers/register-happy-dom.js'
 import * as React from 'react'
 
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { act } from 'react'
 import * as ReactDOMClient from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
@@ -90,7 +90,7 @@ function makePort(handle: CatalogHandle, extra?: Partial<PluginClientHostPort>):
 // 1. Manifest lock + pure helpers
 // ---------------------------------------------------------------------------
 
-test('model picker symbols are in the protocol manifest and really exported (bidirectional lock)', { timeout: 60_000 }, () => {
+test('model picker symbols are in the protocol manifest and really exported (bidirectional lock)', () => {
   for (const name of ['useHostModels', 'ModelPickerControl', 'formatModelShortName', 'resolveEffectiveThinkingLevel', 'usePanelShortcut']) {
     assert.ok(
       (PLUGIN_CLIENT_SHARED_EXPORTS as readonly string[]).includes(name),
@@ -100,7 +100,7 @@ test('model picker symbols are in the protocol manifest and really exported (bid
   }
 })
 
-test('formatModelShortName / formatModelRowDisplay: nested route prefixes move to the source line', { timeout: 60_000 }, () => {
+test('formatModelShortName / formatModelRowDisplay: nested route prefixes move to the source line', () => {
   assert.equal(formatModelShortName, protocolFormatModelShortName, 'model-picker must re-export canonical @helmx/protocol formatModelShortName')
   assert.equal(formatModelShortName('anthropic/claude-3-7-sonnet'), 'claude-3-7-sonnet')
   assert.equal(formatModelShortName('magpie/auto/glm-5.3'), 'glm-5.3')
@@ -118,7 +118,7 @@ test('formatModelShortName / formatModelRowDisplay: nested route prefixes move t
   })
 })
 
-test('resolveEffectiveThinkingLevel / index stepping / copy interpolation semantics', { timeout: 60_000 }, () => {
+test('resolveEffectiveThinkingLevel / index stepping / copy interpolation semantics', () => {
   assert.equal(resolveEffectiveThinkingLevel(['off', 'low', 'high'], 'high'), 'high')
   // Kernel parity (pi-ai clampThinkingLevel): an unsupported level clamps to the nearest supported
   // one, searching upward first then downward, so the display never shows a level that does not run.
@@ -159,7 +159,7 @@ const TIER_CATALOG: HostModelsSlice = {
   modelThinkingLevels: { 'faux/sol': 'xhigh', 'faux/omni': 'high' },
 }
 
-test('resolveDefaultChainThinkingLevel: conversation chain = tier preset > per-model default > configured level, kernel-clamped', { timeout: 60_000 }, () => {
+test('resolveDefaultChainThinkingLevel: conversation chain = tier preset > per-model default > configured level, kernel-clamped', () => {
   // Tier with preset: the per-model default and the configured level never mask the preset.
   assert.equal(resolveDefaultChainThinkingLevel(TIER_CATALOG, 'tier/scout', 'high'), 'max')
   // Unsupported preset converges the way the kernel clamps it (upward first, then downward).
@@ -189,7 +189,7 @@ test('resolveDefaultChainThinkingLevel: conversation chain = tier preset > per-m
   )
 })
 
-test('resolveDefaultChainThinkingLevel: compaction chain = configured compaction level > tier preset > per-model default', { timeout: 60_000 }, () => {
+test('resolveDefaultChainThinkingLevel: compaction chain = configured compaction level > tier preset > per-model default', () => {
   // An explicit compaction level wins over both the tier preset and the per-model default.
   assert.equal(resolveDefaultChainThinkingLevel(TIER_CATALOG, 'tier/scout', 'high', 'compaction'), 'high')
   assert.equal(resolveDefaultChainThinkingLevel(TIER_CATALOG, 'faux/sol', 'high', 'compaction'), 'high')
@@ -200,7 +200,7 @@ test('resolveDefaultChainThinkingLevel: compaction chain = configured compaction
   assert.equal(resolveDefaultChainThinkingLevel({ ...TIER_CATALOG, modelThinkingLevels: {} }, 'faux/sol', '', 'compaction'), '')
 })
 
-test('resolveDefaultChainThinkingLevel: tier chain = explicit tier preset > per-model default, kernel-clamped', { timeout: 60_000 }, () => {
+test('resolveDefaultChainThinkingLevel: tier chain = explicit tier preset > per-model default, kernel-clamped', () => {
   // Explicit tier level (including explicit 'off') wins over per-model default.
   assert.equal(resolveDefaultChainThinkingLevel(TIER_CATALOG, 'faux/sol', 'high', 'tier'), 'high')
   assert.equal(resolveDefaultChainThinkingLevel(TIER_CATALOG, 'faux/omni', 'off', 'tier'), 'off')
@@ -259,7 +259,7 @@ async function renderTriggerText(
   }
 }
 
-test('tier-aware trigger: shows the caller-resolved level and falls back to the tier preset when empty, kernel-clamped', { timeout: 60_000 }, async () => {
+test('tier-aware trigger: shows the caller-resolved level and falls back to the tier preset when empty, kernel-clamped', async () => {
   // Hosts pass the chain result (here: a draft override outranking the preset).
   const override = await renderTriggerText({ effectiveModel: 'tier/scout', activeThinkingLevel: 'xhigh' })
   try {
@@ -298,7 +298,7 @@ test('tier-aware trigger: shows the caller-resolved level and falls back to the 
   }
 })
 
-test('tier rows badge the kernel-clamped preset level', { timeout: 60_000 }, async () => {
+test('tier rows badge the kernel-clamped preset level', async () => {
   const slice: HostModelsSlice = {
     ...TIER_CATALOG,
     models: [
@@ -357,7 +357,7 @@ test('tier rows badge the kernel-clamped preset level', { timeout: 60_000 }, asy
   }
 })
 
-test('effectiveTierRef highlights the tier row while the trigger shows the resolved concrete model', { timeout: 60_000 }, async () => {
+test('effectiveTierRef highlights the tier row while the trigger shows the resolved concrete model', async () => {
   const slice: HostModelsSlice = {
     ...TIER_CATALOG,
     modelTiers: [
@@ -415,7 +415,7 @@ test('effectiveTierRef highlights the tier row while the trigger shows the resol
 // 2. SSR + handle-driven rendering
 // ---------------------------------------------------------------------------
 
-test('SSR: trigger renders the effective model short name; the catalog slice stays undefined server-side (honest)', { timeout: 60_000 }, () => {
+test('SSR: trigger renders the effective model short name; the catalog slice stays undefined server-side (honest)', () => {
   const handle: CatalogHandle = { slice: { models: CATALOG_MODELS }, listeners: new Set() }
   const html = renderToString(
     e(PluginClientHostContext.Provider, { value: makePort(handle) },
@@ -437,7 +437,7 @@ test('SSR: trigger renders the effective model short name; the catalog slice sta
   assert.doesNotMatch(html, /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u, 'zero emoji in the shared control')
 })
 
-test('churn isolation: stable host port re-renders useHostModels only on real catalog revisions', { timeout: 60_000 }, async () => {
+test('churn isolation: stable host port re-renders useHostModels only on real catalog revisions', async () => {
   const handle: CatalogHandle = { slice: undefined, listeners: new Set() }
   const port = makePort(handle)
 
@@ -501,7 +501,7 @@ test('churn isolation: stable host port re-renders useHostModels only on real ca
   container.remove()
 })
 
-test('undefined slice (capability absent / first load in flight) renders the explicit unavailable state', { timeout: 60_000 }, () => {
+test('undefined slice (capability absent / first load in flight) renders the explicit unavailable state', () => {
   const handle: CatalogHandle = { slice: undefined, listeners: new Set() }
   const html = renderToString(
     e(PluginClientHostContext.Provider, { value: makePort(handle) },
@@ -519,7 +519,7 @@ test('undefined slice (capability absent / first load in flight) renders the exp
   assert.match(DEFAULT_MODEL_PICKER_COPY.catalogUnavailable, /unavailable/i, 'SDK default copy carries an explicit unavailable state')
 })
 
-test('copy is prop-driven: overrides replace English defaults verbatim (zero locale context reads)', { timeout: 60_000 }, () => {
+test('copy is prop-driven: overrides replace English defaults verbatim (zero locale context reads)', () => {
   const handle: CatalogHandle = { slice: { models: CATALOG_MODELS }, listeners: new Set() }
   const html = renderToString(
     e(PluginClientHostContext.Provider, { value: makePort(handle) },
@@ -537,7 +537,7 @@ test('copy is prop-driven: overrides replace English defaults verbatim (zero loc
   assert.match(html, /跟随默认模型/)
 })
 
-test('empty loaded catalog (models: []) displays emptyCatalog copy and optional Models Center CTA instead of noMatches', { timeout: 60_000 }, async () => {
+test('empty loaded catalog (models: []) displays emptyCatalog copy and optional Models Center CTA instead of noMatches', async () => {
   const handle: CatalogHandle = { slice: { models: [] }, listeners: new Set() }
   let openedModels = 0
   const container = document.createElement('div')
@@ -589,7 +589,7 @@ test('empty loaded catalog (models: []) displays emptyCatalog copy and optional 
   }
 })
 
-test('populated catalog renders single-row header, current-row data attribute, and footer navHint without header kbd-hint', { timeout: 60_000 }, async () => {
+test('populated catalog renders single-row header, current-row data attribute, and footer navHint without header kbd-hint', async () => {
   const handle: CatalogHandle = { slice: { models: CATALOG_MODELS }, listeners: new Set() }
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -636,7 +636,7 @@ test('populated catalog renders single-row header, current-row data attribute, a
   }
 })
 
-test('refreshCatalog aborts state updates and notices cleanly when unmounted mid-flight', { timeout: 60_000 }, async () => {
+test('refreshCatalog aborts state updates and notices cleanly when unmounted mid-flight', async () => {
   const handle: CatalogHandle = { slice: { models: CATALOG_MODELS }, listeners: new Set() }
   let resolveRefresh: ((value: { errors: Record<string, string> }) => void) | undefined
   const notices: Array<{ message: string; tone: string }> = []
@@ -704,7 +704,7 @@ test('refreshCatalog aborts state updates and notices cleanly when unmounted mid
   }
 })
 
-test('ModelPickerControl nextTurnMode: toggles one-turn tab, stages badge + quick clear, disables on busy, and supports initialMode', { timeout: 60_000 }, async () => {
+test('ModelPickerControl nextTurnMode: toggles one-turn tab, stages badge + quick clear, disables on busy, and supports initialMode', async () => {
   const slice: HostModelsSlice = {
     models: CATALOG_MODELS,
     modelTiers: [
@@ -912,7 +912,7 @@ test('ModelPickerControl nextTurnMode: toggles one-turn tab, stages badge + quic
   }
 })
 
-test('ModelPickerControl SSR: variant="field" renders standard 32px/28px bordered form trigger wired to FieldContext', { timeout: 60_000 }, async () => {
+test('ModelPickerControl SSR: variant="field" renders standard 32px/28px bordered form trigger wired to FieldContext', async () => {
   const { Field } = await import('@helmx/ui')
   const handle: CatalogHandle = {
     slice: { models: CATALOG_MODELS },

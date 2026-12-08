@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 const ROOT_CONVERSATION_ID = 1 as const // 初始会话 id（SDK 保留 #1 承载；普通会话语义）
 import {
   formatLocationHash,
@@ -20,22 +20,22 @@ const baseState = (target: ResolvedTarget): WorkspaceLocationState => ({
 // 1. formatLocationHash 序列化契约
 // ---------------------------------------------------------------------------
 
-test('formatLocationHash: 插件中心基础路由输出 #/settings/plugins', { timeout: 60_000 }, () => {
+test('formatLocationHash: 插件中心基础路由输出 #/settings/plugins', () => {
   assert.equal(formatLocationHash(baseState({ kind: 'plugins' })), '#/settings/plugins')
 })
 
-test('formatLocationHash: 携带选中插件时输出 #/settings/plugins/<pluginId>（冒号路径段保持可读）', { timeout: 60_000 }, () => {
+test('formatLocationHash: 携带选中插件时输出 #/settings/plugins/<pluginId>（冒号路径段保持可读）', () => {
   assert.equal(formatLocationHash(baseState({ kind: 'plugins', pluginId: 'builtin:workflow' })), '#/settings/plugins/builtin:workflow')
 })
 
-test('formatLocationHash: 空或空白 pluginId 视为无选中插件，输出 #/settings/plugins', { timeout: 60_000 }, () => {
+test('formatLocationHash: 空或空白 pluginId 视为无选中插件，输出 #/settings/plugins', () => {
   assert.equal(
     formatLocationHash(baseState({ kind: 'plugins', pluginId: '' })),
     '#/settings/plugins',
   )
 })
 
-test('formatLocationHash: 插件中心作为主屏时与右舞台激活帧、弹窗正交组合', { timeout: 60_000 }, () => {
+test('formatLocationHash: 插件中心作为主屏时与右舞台激活帧、弹窗正交组合', () => {
   const state: WorkspaceLocationState = {
     primaryTarget: { kind: 'plugins', pluginId: 'builtin:herdr' },
     rightFrame: { kind: 'conversation', conversationId: 11 },
@@ -53,7 +53,7 @@ test('formatLocationHash: 插件中心作为主屏时与右舞台激活帧、弹
 // 2. parseLocationHash 反向解析契约
 // ---------------------------------------------------------------------------
 
-test('parseLocationHash: #/settings/plugins 正确还原为 plugins 目标', { timeout: 60_000 }, () => {
+test('parseLocationHash: #/settings/plugins 正确还原为 plugins 目标', () => {
   const parsed = parseLocationHash('#/settings/plugins')
   assert.deepEqual(parsed.primaryTarget, { kind: 'plugins' })
   assert.equal(parsed.rightFrame, null)
@@ -63,7 +63,7 @@ test('parseLocationHash: #/settings/plugins 正确还原为 plugins 目标', { t
   assert.deepEqual(parsedSlash.primaryTarget, { kind: 'plugins' })
 })
 
-test('parseLocationHash: #/settings/plugins/<pluginId> 正确还原携带 pluginId 的目标', { timeout: 60_000 }, () => {
+test('parseLocationHash: #/settings/plugins/<pluginId> 正确还原携带 pluginId 的目标', () => {
   const parsed = parseLocationHash('#/settings/plugins/builtin:workflow')
   assert.deepEqual(parsed.primaryTarget, { kind: 'plugins', pluginId: 'builtin:workflow' })
 
@@ -72,7 +72,7 @@ test('parseLocationHash: #/settings/plugins/<pluginId> 正确还原携带 plugin
   assert.deepEqual(parsedColon.primaryTarget, { kind: 'plugins', pluginId: 'builtin:workflow' })
 })
 
-test('roundtrip: plugins 目标双向编解码往返无损', { timeout: 60_000 }, () => {
+test('roundtrip: plugins 目标双向编解码往返无损', () => {
   const states: WorkspaceLocationState[] = [
     baseState({ kind: 'plugins' }),
     baseState({ kind: 'plugins', pluginId: 'builtin:workflow' }),
@@ -103,7 +103,7 @@ test('roundtrip: plugins 目标双向编解码往返无损', { timeout: 60_000 }
 // 3. 目标比较 (isSameResolvedTarget) 与目标字符串解析 (resolveTargetString)
 // ---------------------------------------------------------------------------
 
-test('isSameResolvedTarget: plugins 目标精确比较', { timeout: 60_000 }, () => {
+test('isSameResolvedTarget: plugins 目标精确比较', () => {
   assert.equal(
     isSameResolvedTarget({ kind: 'plugins' }, { kind: 'plugins' }),
     true,
@@ -138,7 +138,7 @@ test('isSameResolvedTarget: plugins 目标精确比较', { timeout: 60_000 }, ()
   )
 })
 
-test('resolveTargetString: 支持 plugins 与 plugins:<pluginId> 声明式目标', { timeout: 60_000 }, () => {
+test('resolveTargetString: 支持 plugins 与 plugins:<pluginId> 声明式目标', () => {
   assert.deepEqual(resolveTargetString('plugins', []), { kind: 'plugins' })
   assert.deepEqual(resolveTargetString('plugins:', []), { kind: 'plugins' })
   assert.deepEqual(resolveTargetString('plugins:builtin:workflow', []), {
@@ -151,7 +151,7 @@ test('resolveTargetString: 支持 plugins 与 plugins:<pluginId> 声明式目标
 // 4. 历史栈策略 (shouldPushLocationHistory)
 // ---------------------------------------------------------------------------
 
-test('shouldPushLocationHistory: 跨视图切换进出插件中心走 push', { timeout: 60_000 }, () => {
+test('shouldPushLocationHistory: 跨视图切换进出插件中心走 push', () => {
   const convState = baseState({ kind: 'conversation', conversationId: 1 })
   const pluginsState = baseState({ kind: 'plugins' })
   const pluginDetailState = baseState({ kind: 'plugins', pluginId: 'builtin:workflow' })
@@ -164,7 +164,7 @@ test('shouldPushLocationHistory: 跨视图切换进出插件中心走 push', { t
   assert.equal(shouldPushLocationHistory(convState, pluginDetailState), true)
 })
 
-test('shouldPushLocationHistory: 插件中心列表打开抽屉走 push，抽屉内切换或关闭走 replace', { timeout: 60_000 }, () => {
+test('shouldPushLocationHistory: 插件中心列表打开抽屉走 push，抽屉内切换或关闭走 replace', () => {
   const pluginsState = baseState({ kind: 'plugins' })
   const detailA = baseState({ kind: 'plugins', pluginId: 'builtin:workflow' })
   const detailB = baseState({ kind: 'plugins', pluginId: 'builtin:herdr' })
@@ -179,7 +179,7 @@ test('shouldPushLocationHistory: 插件中心列表打开抽屉走 push，抽屉
   assert.equal(shouldPushLocationHistory(detailA, pluginsState), false)
 })
 
-test('shouldPushLocationHistory: 插件中心主屏下打开弹窗、工作台或右舞台均正确走 push', { timeout: 60_000 }, () => {
+test('shouldPushLocationHistory: 插件中心主屏下打开弹窗、工作台或右舞台均正确走 push', () => {
   const pluginsState = baseState({ kind: 'plugins' })
   const drawerOpenState = baseState({ kind: 'plugins', pluginId: 'builtin:workflow' })
 
@@ -223,7 +223,7 @@ test('shouldPushLocationHistory: 插件中心主屏下打开弹窗、工作台�
 // 5. 浏览器前进/后退/replace 序列一致性仿真
 // ---------------------------------------------------------------------------
 
-test('浏览器前进/后退/replace 序列一致性验证', { timeout: 60_000 }, () => {
+test('浏览器前进/后退/replace 序列一致性验证', () => {
   const history: string[] = []
   let currentIndex = -1
 
@@ -301,7 +301,7 @@ test('浏览器前进/后退/replace 序列一致性验证', { timeout: 60_000 }
 // 6. Core 内核能力页签、Owner 抽屉与 Action 详情 Hash 契约
 // ---------------------------------------------------------------------------
 
-test('core tab Hash 编解码、resolveTargetString 与历史栈策略', { timeout: 60_000 }, () => {
+test('core tab Hash 编解码、resolveTargetString 与历史栈策略', () => {
   // 序列化（plugins 默认 tab 不序列化；core 为保留段）
   assert.equal(formatLocationHash(baseState({ kind: 'plugins', tab: 'plugins' })), '#/settings/plugins')
   assert.equal(formatLocationHash(baseState({ kind: 'plugins', tab: 'core' })), '#/settings/plugins/core')

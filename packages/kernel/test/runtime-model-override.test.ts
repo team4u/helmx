@@ -4,7 +4,7 @@
  * overrides across real `KernelRuntime`, SQLite, `pi-durable`, `HookBridge`, and `faux` providers.
  */
 import assert from 'node:assert/strict'
-import { after, before, describe, it, type TestContext } from 'node:test'
+import { afterAll, beforeAll, describe, it, type TestContext } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { createModels, createProvider } from '@earendil-works/pi-ai/models'
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
@@ -19,11 +19,11 @@ import { registerClosableTempDir } from '@helmx/test-kit/node'
 import { createEnvFabric } from '@helmx/envfabric'
 
 let savedModel: string | undefined
-before(() => {
+beforeAll(() => {
   savedModel = process.env['HELMX_MODEL']
   delete process.env['HELMX_MODEL']
 })
-after(() => {
+afterAll(() => {
   if (savedModel === undefined) delete process.env['HELMX_MODEL']
   else process.env['HELMX_MODEL'] = savedModel
 })
@@ -86,10 +86,10 @@ async function openFixture(t: TestContext, dir?: string) {
     model: 'faux/base',
     models: models as never,
   })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await kernel.close()
     if (ownDir) await cleanupDir(dataDir)
-  }, { timeout: 60_000 })
+  })
 
   await kernel.models.setDefaultModel('faux/base', 'low')
   await kernel.models.setDisabledModels('faux', ['disabled-one'])
@@ -108,8 +108,8 @@ async function openFixture(t: TestContext, dir?: string) {
   return { kernel, core, dataDir }
 }
 
-describe('transient setConversationRuntimeModel & one-turn submitInput overrides', { timeout: 60_000 }, () => {
-  it('setConversationRuntimeModel switches concrete & tier targets symmetrically without mutating overrides or stateChangeSeq', { timeout: 60_000 }, async (t) => {
+describe('transient setConversationRuntimeModel & one-turn submitInput overrides', () => {
+  it('setConversationRuntimeModel switches concrete & tier targets symmetrically without mutating overrides or stateChangeSeq', async (t) => {
     const { kernel } = await openFixture(t)
     const conv = await kernel.conversations.createConversation({
       title: 'runtime-switch',
@@ -204,7 +204,7 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
     assert.equal(agentAfterReset.thinkingLevel, 'medium')
   })
 
-  it('POST /api/conversations/:id/input one-turn tier override survives tool rounds and resets before queued followUp turn starts', { timeout: 60_000 }, async (t) => {
+  it('POST /api/conversations/:id/input one-turn tier override survives tool rounds and resets before queued followUp turn starts', async (t) => {
     const { kernel, core } = await openFixture(t)
     const conv = await kernel.conversations.createConversation({ title: 'one-turn-tool-round' })
     const seqBefore = kernel.conversations.getConversation(conv.id).stateChangeSeq
@@ -297,7 +297,7 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
     assert.equal(agent.thinkingLevel, 'low')
   })
 
-  it('supports thinkingLevel-only one-turn override, pre-hook busy/validation guards, hook block safety, rollback, and abort/failure reset', { timeout: 60_000 }, async (t) => {
+  it('supports thinkingLevel-only one-turn override, pre-hook busy/validation guards, hook block safety, rollback, and abort/failure reset', async (t) => {
     const { kernel, core } = await openFixture(t)
     const conv = await kernel.conversations.createConversation({ title: 'one-turn-guards' })
 
@@ -455,7 +455,7 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
     assert.equal(kernel.conversations.getConversation(conv.id).model, 'faux/base')
   })
 
-  it('cold restart re-aligns idle conversations whose transient SDK runtime override was not persisted', { timeout: 60_000 }, async (t) => {
+  it('cold restart re-aligns idle conversations whose transient SDK runtime override was not persisted', async (t) => {
     // One hook: close the reopened runtime before removing its dir (Windows EBUSY on open SQLite handles;
     // a failing after hook makes node:test skip the remaining hooks and leak fs.watch handles).
     let reopened: KernelRuntime | undefined
@@ -503,15 +503,15 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
   })
 })
 
-describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart alignment', { timeout: 60_000 }, () => {
-  it('freezes tier/<id> on explicit conversation/child/helmx/fork writes while propagating Profile effectiveModelRef', { timeout: 60_000 }, async (t) => {
+describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart alignment', () => {
+  it('freezes tier/<id> on explicit conversation/child/helmx/fork writes while propagating Profile effectiveModelRef', async (t) => {
     const dir = await makeTempDir('helmx-effective-ref-')
     const { models, core } = buildFauxCatalog()
     const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir: dir, cwd: dir, model: 'faux/base', models: models as never })
-    t.after(async () => {
+    t.onTestFinished(async () => {
       await kernel.close()
       await cleanupDir(dir)
-    }, { timeout: 60_000 })
+    })
 
     await kernel.plugins.register({
       id: 'test:plain-tiers',
@@ -608,7 +608,7 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
         upserts.push(frame.event.conversation)
       }
     })
-    t.after(unsub, { timeout: 60_000 })
+    t.onTestFinished(unsub)
 
     await kernel.services.profiles.save({ id: 'tier-prof', name: 'Tier Profile', model: 'tier/plain' })
     await kernel.conversations.alignProfileConversations('tier-prof')
@@ -625,7 +625,7 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
     assert.equal(upserts.at(-1)?.effectiveModelRef, undefined)
   })
 
-  it('repopulates effectiveModelRef on cold restart without bumping stateChangeSeq when model matches SDK', { timeout: 60_000 }, async (t) => {
+  it('repopulates effectiveModelRef on cold restart without bumping stateChangeSeq when model matches SDK', async (t) => {
     // One hook: close the reopened runtime before removing its dir (Windows EBUSY on open SQLite handles;
     // a failing after hook makes node:test skip the remaining hooks and leak fs.watch handles).
     let reopened: KernelRuntime | undefined
@@ -679,7 +679,7 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
     assert.equal(recoveredProfile.stateChangeSeq, profileSeq)
   })
 
-  it('tier/model alignment, runtime model switches, and metadata PATCH preserve updatedAt without polluting trigger routing', { timeout: 60_000 }, async (t) => {
+  it('tier/model alignment, runtime model switches, and metadata PATCH preserve updatedAt without polluting trigger routing', async (t) => {
     const { kernel, core } = await openFixture(t)
     const store = (kernel as unknown as {
       store: { getConv(id: number): Record<string, unknown> | undefined; upsertConv(meta: Record<string, unknown>): void }
@@ -797,7 +797,7 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
     assert.ok(kernel.conversations.getConversation(oldConv.id).updatedAt > 5_000)
   })
 
-  it('cold restart defers alignment for unmounted plugin providers without ping-ponging stateChangeSeq or superseding pending AskDoc', { timeout: 60_000 }, async (t) => {
+  it('cold restart defers alignment for unmounted plugin providers without ping-ponging stateChangeSeq or superseding pending AskDoc', async (t) => {
     let activeKernel: KernelRuntime | undefined
     const dir = await registerClosableTempDir(t, 'helmx-cold-provider-align-', async () => {
       await activeKernel?.close()
@@ -915,7 +915,7 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
     assert.equal(settledAsk.status, 'answered', 'pending AskDoc must remain answerable instead of falsely superseded')
   })
 
-  it('submitInput with modelScope: session persists override, clears runtime override, preserves CAS, and rolls back on failure', { timeout: 60_000 }, async (t) => {
+  it('submitInput with modelScope: session persists override, clears runtime override, preserves CAS, and rolls back on failure', async (t) => {
     const { kernel, core } = await openFixture(t)
     const observedModels: string[] = []
     let blockNextInput = false

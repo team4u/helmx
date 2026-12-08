@@ -11,7 +11,7 @@
  *
  * runner: tsx --test；每项显式 timeout: 60_000 防死锁；命令加总超时。
  */
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { mkdtempSync, rmSync, readFileSync, statSync, existsSync } from 'node:fs'
@@ -80,13 +80,13 @@ async function makeEnv(): Promise<TestEnv> {
 
 let sharedEnv!: TestEnv
 
-before(async () => {
+beforeAll(async () => {
   sharedEnv = await makeEnv()
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await sharedEnv?.close()
-}, { timeout: 60_000 })
+})
 
 /** 组合层默认注册并启用插件。 */
 function requireTriggersRegistered(env: TestEnv): void {
@@ -160,7 +160,7 @@ function signedHeaders(
 // 1. 注册 / 启停 / 动作清单契约
 // ---------------------------------------------------------------------------
 
-test('triggers1: createHelmx 默认启用注册；动作、路由、UI 与公开 doc 就绪', { timeout: 60_000 }, async () => {
+test('triggers1: createHelmx 默认启用注册；动作、路由、UI 与公开 doc 就绪', async () => {
   const env = sharedEnv
   requireTriggersRegistered(env)
   const host = env.app.kernel.plugins
@@ -178,7 +178,7 @@ test('triggers1: createHelmx 默认启用注册；动作、路由、UI 与公开
   assert.deepEqual(listed, { jobs: [] })
 })
 
-test('triggers2: 九个动作注册、schema 边界与 cli.command 声明', { timeout: 60_000 }, async () => {
+test('triggers2: 九个动作注册、schema 边界与 cli.command 声明', async () => {
   const env = sharedEnv
   requireTriggersRegistered(env)
     const host = env.app.kernel.plugins
@@ -238,7 +238,7 @@ test('triggers2: 九个动作注册、schema 边界与 cli.command 声明', { ti
     )
 })
 
-test('triggers3: cron CRUD 契约——默认值、重复创建拒绝、list/delete/trigger 形状', { timeout: 60_000 }, async () => {
+test('triggers3: cron CRUD 契约——默认值、重复创建拒绝、list/delete/trigger 形状', async () => {
   const env = sharedEnv
   requireTriggersRegistered(env)
     const host = env.app.kernel.plugins
@@ -315,7 +315,7 @@ test('triggers3: cron CRUD 契约——默认值、重复创建拒绝、list/del
 // 2. cron_trigger 手动触发进入真实 trigger 管道（origin trigger + defang）
 // ---------------------------------------------------------------------------
 
-test('triggers4: cron_trigger 默认 isolated 自动化会话——不污染 #1、ownedBy=helmx、origin=trigger、defang 防逃逸', { timeout: 60_000 }, async () => {
+test('triggers4: cron_trigger 默认 isolated 自动化会话——不污染 #1、ownedBy=helmx、origin=trigger、defang 防逃逸', async () => {
   const env = sharedEnv
   requireTriggersRegistered(env)
     const kernel = env.app.kernel
@@ -368,7 +368,7 @@ test('triggers4: cron_trigger 默认 isolated 自动化会话——不污染 #1�
     )
 })
 
-test('triggers5: cron 目标路由——显式会话直投 / dedicated 复用专属 helmx 会话 / isolated keepLast 结算后自动淘汰', { timeout: 60_000 }, async () => {
+test('triggers5: cron 目标路由——显式会话直投 / dedicated 复用专属 helmx 会话 / isolated keepLast 结算后自动淘汰', async () => {
   const env = sharedEnv
   requireTriggersRegistered(env)
     const kernel = env.app.kernel
@@ -448,7 +448,7 @@ test('triggers5: cron 目标路由——显式会话直投 / dedicated 复用专
 // 3. webhook：创建/验签/UTF8/raw 字节/404/401/重启
 // ---------------------------------------------------------------------------
 
-test('triggers6: webhook CRUD——元数据不含 secret、重复拒绝、公开 doc hasSecret', { timeout: 60_000 }, async () => {
+test('triggers6: webhook CRUD——元数据不含 secret、重复拒绝、公开 doc hasSecret', async () => {
   const env = sharedEnv
   requireTriggersRegistered(env)
     const host = env.app.kernel.plugins
@@ -509,7 +509,7 @@ test('triggers6: webhook CRUD——元数据不含 secret、重复拒绝、公�
     assert.deepEqual(after.webhooks, [])
 })
 
-test('triggers7: webhook HTTP 验签——raw 精确字节、成功 202、无签名/错签/未知端点均统一 401 unauthorized', { timeout: 60_000 }, async () => {
+test('triggers7: webhook HTTP 验签——raw 精确字节、成功 202、无签名/错签/未知端点均统一 401 unauthorized', async () => {
   const env = sharedEnv
   requireTriggersRegistered(env)
     const kernel = env.app.kernel
@@ -554,7 +554,7 @@ test('triggers7: webhook HTTP 验签——raw 精确字节、成功 202、无签
     assert.deepEqual(ghost.body, badSig.body, '未知端点与已知端点错签的 401 响应体必须完全不可区分')
 })
 
-test('triggers8: webhook defang 注入防护与 UTF-8 边界', { timeout: 60_000 }, async () => {
+test('triggers8: webhook defang 注入防护与 UTF-8 边界', async () => {
   const env = sharedEnv
   requireTriggersRegistered(env)
     const kernel = env.app.kernel
@@ -579,7 +579,7 @@ test('triggers8: webhook defang 注入防护与 UTF-8 边界', { timeout: 60_000
     assert.match(json, /webhook:evil/)
 })
 
-test('triggers9: secret 落 credentials.json 0600、不进 docs/SQLite、删除只删本 hook', { timeout: 60_000 }, async () => {
+test('triggers9: secret 落 credentials.json 0600、不进 docs/SQLite、删除只删本 hook', async () => {
   const env = sharedEnv
   requireTriggersRegistered(env)
     const kernel = env.app.kernel
@@ -630,7 +630,7 @@ test('triggers9: secret 落 credentials.json 0600、不进 docs/SQLite、删除�
     })
 })
 
-test('triggers10: 重启后签名仍生效（secret 从 credentials.json 恢复）；GET 配置不泄漏动态 secret', { timeout: 60_000 }, async (t) => {
+test('triggers10: 重启后签名仍生效（secret 从 credentials.json 恢复）；GET 配置不泄漏动态 secret', async (t) => {
   const dataDir = useTempDir(t, 'helmx-triggers-restart-')
   const SECRET = 'whsec_restart_roundtrip'
   // 第一进程：启用 + 建 webhook（secret 落 credentials.json）
@@ -704,7 +704,7 @@ test('triggers10: 重启后签名仍生效（secret 从 credentials.json 恢复�
 // 4. 停用与清理
 // ---------------------------------------------------------------------------
 
-test('triggers11: disable 后路由撤下、动作拒绝；doc 404', { timeout: 60_000 }, async () => {
+test('triggers11: disable 后路由撤下、动作拒绝；doc 404', async () => {
   const env = sharedEnv
   requireTriggersRegistered(env)
   await env.app.kernel.plugins.invokeAction(TRIGGERS, 'webhook_create', { id: 'bye', secret: 'whsec_bye' })
@@ -742,7 +742,7 @@ test('triggers11: disable 后路由撤下、动作拒绝；doc 404', { timeout: 
 // 12. UI 贡献：client 单轨声明
 // ---------------------------------------------------------------------------
 
-test('triggers12: UI 贡献——管理视图与设置面板为 client 单轨', { timeout: 60_000 }, async () => {
+test('triggers12: UI 贡献——管理视图与设置面板为 client 单轨', async () => {
   const env = sharedEnv
   const ui = env.app.kernel.plugins.listUi().filter((u) => u.pluginId === TRIGGERS)
   const surfaces = ui.map((u) => u.surface).sort()
@@ -773,7 +773,7 @@ test('triggers12: UI 贡献——管理视图与设置面板为 client 单轨', 
 // 13. Delivery 单元边界：Profile 查询期间 runtime closing
 // ---------------------------------------------------------------------------
 
-test('triggers13: Profile 查询期间进入关闭状态时，不再向会话投递触发输入', { timeout: 60_000 }, async () => {
+test('triggers13: Profile 查询期间进入关闭状态时，不再向会话投递触发输入', async () => {
   let resolveProfile!: (value: { id: string }) => void
   const profile = new Promise<{ id: string }>((resolve) => { resolveProfile = resolve })
   let closing = false
@@ -803,7 +803,7 @@ test('triggers13: Profile 查询期间进入关闭状态时，不再向会话投
 // 14. Delivery 并发单飞：同一 dedicated 触发器只建一个专属 helmx 会话
 // ---------------------------------------------------------------------------
 
-test('triggers14: dedicated 并发触发单飞创建一个 helmx 会话；失败清缓存可重试；成功后复用', { timeout: 60_000 }, async () => {
+test('triggers14: dedicated 并发触发单飞创建一个 helmx 会话；失败清缓存可重试；成功后复用', async () => {
   const conversations: ConversationSummary[] = []
   const targets: Array<number | undefined> = []
   let creations = 0

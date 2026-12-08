@@ -15,7 +15,7 @@
  *   composerCompleter 声明进入 listUi 且停用即消失。
  * runner: tsx --test；每项 timeout: 60_000。
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -268,7 +268,7 @@ async function seedProfile(
 // 纯函数：SYSTEM.md 摘要提取
 // ---------------------------------------------------------------------------
 
-test('extractSystemSummary：跳过 frontmatter / 代码块 / 标题，取首个自然段', { timeout: 60_000 }, () => {
+test('extractSystemSummary：跳过 frontmatter / 代码块 / 标题，取首个自然段', () => {
   const md = [
     '---',
     'name: 秘密元数据',
@@ -287,7 +287,7 @@ test('extractSystemSummary：跳过 frontmatter / 代码块 / 标题，取首个
   assert.ok(!summary!.includes('角色标题'), '标题行不进入摘要')
 })
 
-test('extractSystemSummary：围栏代码块与列表/引用/HTML 行跳过', { timeout: 60_000 }, () => {
+test('extractSystemSummary：围栏代码块与列表/引用/HTML 行跳过', () => {
   const md = [
     '```yaml',
     '# 代码内的伪标题',
@@ -302,14 +302,14 @@ test('extractSystemSummary：围栏代码块与列表/引用/HTML 行跳过', { 
   assert.equal(extractSystemSummary(md), '真正的自然段在这里。')
 })
 
-test('extractSystemSummary：无自然段返回 undefined（不伪造）', { timeout: 60_000 }, () => {
+test('extractSystemSummary：无自然段返回 undefined（不伪造）', () => {
   assert.equal(extractSystemSummary('# 只有标题\n\n---\nfrontmatter 未闭合也安全'), undefined)
   assert.equal(extractSystemSummary(''), undefined)
   assert.equal(extractSystemSummary('   \n\n'), undefined)
   assert.equal(extractSystemSummary('```\nall code\n```'), undefined)
 })
 
-test('extractSystemSummary 与 truncateCodePoints：100 码点截断（代理对计 1）', { timeout: 60_000 }, () => {
+test('extractSystemSummary 与 truncateCodePoints：100 码点截断（代理对计 1）', () => {
   const long = '首段 ' + '字'.repeat(200)
   const summary = extractSystemSummary(long)!
   assert.ok([...summary].length <= PROFILE_SUMMARY_MAX_CODEPOINTS)
@@ -323,7 +323,7 @@ test('extractSystemSummary 与 truncateCodePoints：100 码点截断（代理对
 // 纯函数：目录排除规则与渲染
 // ---------------------------------------------------------------------------
 
-test('isCollaborationCandidate：排除自身与托管插件停用 Profile', { timeout: 60_000 }, () => {
+test('isCollaborationCandidate：排除自身与托管插件停用 Profile', () => {
   const base = { id: 'coder', name: 'Coder' } as Profile
   assert.equal(isCollaborationCandidate({ ...base, id: 'assistant' }, 'assistant', new Set()), false, '排除自身')
   assert.equal(
@@ -339,7 +339,7 @@ test('isCollaborationCandidate：排除自身与托管插件停用 Profile', { t
   assert.equal(isCollaborationCandidate(base, 'assistant', new Set()), true, '普通 Profile 通过')
 })
 
-test('toCatalogEntry 与 describePosition 继承语义', { timeout: 60_000 }, () => {
+test('toCatalogEntry 与 describePosition 继承语义', () => {
   const native = toCatalogEntry({ id: 'coder', name: 'Coder' } as Profile)
   assert.equal(describePosition(native), undefined, '无显式配置 → 继承（不谎报 local）')
 
@@ -363,7 +363,7 @@ test('toCatalogEntry 与 describePosition 继承语义', { timeout: 60_000 }, ()
   )
 })
 
-test('renderProfileCatalogSection：动态字段 XML 转义与边界指引', { timeout: 60_000 }, () => {
+test('renderProfileCatalogSection：动态字段 XML 转义与边界指引', () => {
   const section = renderProfileCatalogSection(
     [
       { id: 'coder', name: 'C&A<>"', summary: '专&注<迁移>' },
@@ -389,7 +389,7 @@ test('renderProfileCatalogSection：动态字段 XML 转义与边界指引', { t
 // 集成：before_turn 目录注入
 // ---------------------------------------------------------------------------
 
-test('before_turn：顶层 + 有派工工具时注入 mentions.catalog；候选实时重读', { timeout: 60_000 }, async () => {
+test('before_turn：顶层 + 有派工工具时注入 mentions.catalog；候选实时重读', async () => {
   const env = await makeEnv([createWorkflowPlugin()], true)
   try {
     await seedProfile(env.profiles, env.dataDir, { id: 'coder', name: '编码专家' }, '# Coder\n\n擅长重构与测试。')
@@ -421,7 +421,7 @@ test('before_turn：顶层 + 有派工工具时注入 mentions.catalog；候选�
   }
 })
 
-test('before_turn：子会话不再一刀切排除；无派工工具不注入（workflow 停用 / 工具被剥离）', { timeout: 60_000 }, async () => {
+test('before_turn：子会话不再一刀切排除；无派工工具不注入（workflow 停用 / 工具被剥离）', async () => {
   const env = await makeEnv([createWorkflowPlugin()], true)
   try {
     await seedProfile(env.profiles, env.dataDir, { id: 'coder', name: '编码' })
@@ -495,7 +495,7 @@ function sectionsOf(result: { action: string; value?: unknown }, turn: TurnLike)
   return result.action === 'transform' ? (result.value as TurnLike).sections : turn.sections
 }
 
-test('before_turn：托管插件停用隐藏其 Profile', { timeout: 60_000 }, async () => {
+test('before_turn：托管插件停用隐藏其 Profile', async () => {
   const managedPlugin = makeManagedPlugin('test:rt')
   const env = await makeEnv([managedPlugin, createWorkflowPlugin()], true)
   try {
@@ -529,7 +529,7 @@ test('before_turn：托管插件停用隐藏其 Profile', { timeout: 60_000 }, a
   }
 })
 
-test('before_turn：候选 SYSTEM 缺失不告警不伪造；IO 错误显式上抛（不吞）', { timeout: 60_000 }, async () => {
+test('before_turn：候选 SYSTEM 缺失不告警不伪造；IO 错误显式上抛（不吞）', async () => {
   const env = await makeEnv([createWorkflowPlugin()], true)
   try {
     await seedProfile(env.profiles, env.dataDir, { id: 'coder', name: '编码' })
@@ -569,7 +569,7 @@ test('before_turn：候选 SYSTEM 缺失不告警不伪造；IO 错误显式上�
 // 动作契约：list_mentionable
 // ---------------------------------------------------------------------------
 
-test('list_mentionable：上下文会话为真实身份来源；Workflow 启停实时影响候选', { timeout: 60_000 }, async () => {
+test('list_mentionable：上下文会话为真实身份来源；Workflow 启停实时影响候选', async () => {
   const env = await makeEnv([createWorkflowPlugin()], true)
   try {
     await seedProfile(env.profiles, env.dataDir, { id: 'coder', name: '编码专家' })
@@ -620,7 +620,7 @@ test('list_mentionable：上下文会话为真实身份来源；Workflow 启停�
   }
 })
 
-test('list_mentionable：输出 schema 严格（label/hint/insertText/icon 契约）与 query 过滤', { timeout: 60_000 }, async () => {
+test('list_mentionable：输出 schema 严格（label/hint/insertText/icon 契约）与 query 过滤', async () => {
   const env = await makeEnv([createWorkflowPlugin()], true)
   try {
     await seedProfile(env.profiles, env.dataDir, { id: 'coder', name: '编码专家' }, '# C\n数据库迁移专家。')
@@ -652,7 +652,7 @@ test('list_mentionable：输出 schema 严格（label/hint/insertText/icon 契�
   }
 })
 
-test('list_mentionable：幂等只读（补全源绑定契约）且无副作用', { timeout: 60_000 }, async () => {
+test('list_mentionable：幂等只读（补全源绑定契约）且无副作用', async () => {
   const env = await makeEnv([createWorkflowPlugin()], true)
   try {
     await seedProfile(env.profiles, env.dataDir, { id: 'coder', name: '编码' })
@@ -673,7 +673,7 @@ test('list_mentionable：幂等只读（补全源绑定契约）且无副作用'
 // UI 贡献：composerCompleter 声明与生命周期
 // ---------------------------------------------------------------------------
 
-test('composerCompleter：@ 触发 action 源声明进入 listUi（角色与工作区文件），停用后完整移除，重启用恢复', { timeout: 60_000 }, async () => {
+test('composerCompleter：@ 触发 action 源声明进入 listUi（角色与工作区文件），停用后完整移除，重启用恢复', async () => {
   const env = await makeEnv()
   try {
     const completers = env.host
@@ -730,7 +730,7 @@ test('composerCompleter：@ 触发 action 源声明进入 listUi（角色与工�
 // 兼容回归：不覆盖已有 sections 且陈旧 mentions.catalog 自动清理
 // ---------------------------------------------------------------------------
 
-test('回归：不覆盖 profile.system 等既有段落；陈旧 mentions.catalog 在失去派工工具后被剥离', { timeout: 60_000 }, async () => {
+test('回归：不覆盖 profile.system 等既有段落；陈旧 mentions.catalog 在失去派工工具后被剥离', async () => {
   const env = await makeEnv([createWorkflowPlugin()], true)
   try {
     await seedProfile(env.profiles, env.dataDir, { id: 'coder', name: '编码' }, '# C\n摘要。')
@@ -766,7 +766,7 @@ test('回归：不覆盖 profile.system 等既有段落；陈旧 mentions.catalo
   }
 })
 
-test('list_mentionable：CLI --current 形态（仅上下文会话，input 完全省略目标与 query）', { timeout: 60_000 }, async () => {
+test('list_mentionable：CLI --current 形态（仅上下文会话，input 完全省略目标与 query）', async () => {
   // 动态命令只把 --current 写入外层 body.conversationId（即 PluginActionContext），
   // input 不自动回填；本用例验证该形态下 handler 能从 context 解析且 query 缺省 ''。
   const env = await makeEnv([createWorkflowPlugin()], true)
@@ -786,7 +786,7 @@ test('list_mentionable：CLI --current 形态（仅上下文会话，input 完�
   }
 })
 
-test('list_mentionable：待命草稿态支持显式 profileId（无会话时校验真实角色，有会话上下文时不可伪造）', { timeout: 60_000 }, async () => {
+test('list_mentionable：待命草稿态支持显式 profileId（无会话时校验真实角色，有会话上下文时不可伪造）', async () => {
   const env = await makeEnv([createWorkflowPlugin()], true)
   try {
     await seedProfile(env.profiles, env.dataDir, { id: 'coder', name: '编码专家' }, '# C\n后端开发。')
@@ -830,7 +830,7 @@ test('list_mentionable：待命草稿态支持显式 profileId（无会话时校
   }
 })
 
-test('failed-while-enabled 插件：托管 Profile 与派工能力均不得视为 active', { timeout: 60_000 }, async () => {
+test('failed-while-enabled 插件：托管 Profile 与派工能力均不得视为 active', async () => {
   const basePlugin: PluginDefinition = {
     id: 'dep:base',
     name: 'Base',
@@ -922,7 +922,7 @@ test('failed-while-enabled 插件：托管 Profile 与派工能力均不得视�
   }
 })
 
-test('before_turn 与 list_mentionable：仅启用 Swarm（经 helmx.dispatch-tools 声明 swarm_dispatch_worker、无 workflow）时仍暴露协作目录', { timeout: 60_000 }, async () => {
+test('before_turn 与 list_mentionable：仅启用 Swarm（经 helmx.dispatch-tools 声明 swarm_dispatch_worker、无 workflow）时仍暴露协作目录', async () => {
   const swarmLikePlugin: PluginDefinition = {
     id: 'test:swarm-dispatch',
     name: 'Swarm Dispatch Fixture',
@@ -970,7 +970,7 @@ test('before_turn 与 list_mentionable：仅启用 Swarm（经 helmx.dispatch-to
   }
 })
 
-test('before_turn 与 list_mentionable：任意第三方插件通过 helmx.dispatch-tools 声明自定义派工工具即解锁协作目录（零硬编码）', { timeout: 60_000 }, async () => {
+test('before_turn 与 list_mentionable：任意第三方插件通过 helmx.dispatch-tools 声明自定义派工工具即解锁协作目录（零硬编码）', async () => {
   const customDispatchPlugin: PluginDefinition = {
     id: 'ext:custom-dispatcher',
     name: 'Custom Dispatcher',
@@ -1025,7 +1025,7 @@ test('before_turn 与 list_mentionable：任意第三方插件通过 helmx.dispa
 // Workspace Local File `@` completion: pure helpers, scanner, cache & action
 // ---------------------------------------------------------------------------
 
-test('workspace-files 纯函数：路径规范化、图标判定、忽略目录与排序规则', { timeout: 60_000 }, () => {
+test('workspace-files 纯函数：路径规范化、图标判定、忽略目录与排序规则', () => {
   assert.equal(normalizeWorkspaceRelPath('src\\mentions\\catalog.ts'), 'src/mentions/catalog.ts')
   assert.equal(normalizeWorkspaceRelPath('/packages//plugins/src/mentions.ts'), 'packages/plugins/src/mentions.ts')
   assert.equal(posixBasename('packages/plugins/src/mentions.ts'), 'mentions.ts')
@@ -1121,7 +1121,7 @@ test('workspace-files 纯函数：路径规范化、图标判定、忽略目录�
   })
 })
 
-test('createWorkspaceFileCache：TTL 命中/过期、容量淘汰与清空', { timeout: 60_000 }, () => {
+test('createWorkspaceFileCache：TTL 命中/过期、容量淘汰与清空', () => {
   let clock = 1000
   const cache = createWorkspaceFileCache({ ttlMs: 3000, maxEntries: 2, now: () => clock })
   cache.set('local', '/a', ['README.md'])
@@ -1143,7 +1143,7 @@ test('createWorkspaceFileCache：TTL 命中/过期、容量淘汰与清空', { t
   assert.equal(cache.get('local', '/b'), undefined)
 })
 
-test('list_workspace_files：本地真实目录扫描、忽略目录、短缓存与上下文解析优先级', { timeout: 60_000 }, async () => {
+test('list_workspace_files：本地真实目录扫描、忽略目录、短缓存与上下文解析优先级', async () => {
   const workspaceA = mkdtempSync(join(tmpdir(), 'helmx-mentions-ws-a-'))
   const workspaceB = mkdtempSync(join(tmpdir(), 'helmx-mentions-ws-b-'))
   try {
@@ -1307,7 +1307,7 @@ test('list_workspace_files：本地真实目录扫描、忽略目录、短缓存
   }
 })
 
-test('list_workspace_files：远端节点诚实性（离线报 409 node_offline 绝不回退本机；在线单次 scanNodeTree 支持 Windows 路径规范化）', { timeout: 60_000 }, async () => {
+test('list_workspace_files：远端节点诚实性（离线报 409 node_offline 绝不回退本机；在线单次 scanNodeTree 支持 Windows 路径规范化）', async () => {
   const scanCalls: Array<{ nodeId: string; cwd: string }> = []
   const env = await makeEnv([], false, {
     onlineNodes: new Set(['remote-win']),

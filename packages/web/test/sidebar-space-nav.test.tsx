@@ -13,7 +13,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -200,9 +200,9 @@ function resetLocation(hash: string): void {
 
 // ---------------------------------------------------------------------------
 
-test('空间导航：深链恢复、固定标签跨空间切回精准恢复、后退/前进还原、地址栏始终无 sidebar 参数', { timeout: 60_000 }, async (t) => {
+test('空间导航：深链恢复、固定标签跨空间切回精准恢复、后退/前进还原、地址栏始终无 sidebar 参数', async (t) => {
   stubFetch()
-  t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
+  t.onTestFinished(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
   // 1) conversation 深链：刷新 / 复制链接直达，主屏恢复该会话；固定该标签以便跨空间保留
   resetLocation('#/c/1')
   const app = mountApp()
@@ -296,9 +296,9 @@ test('空间导航：深链恢复、固定标签跨空间切回精准恢复、�
   }
 })
 
-test('工作区标签 MRU 空间切换：固定标签跨空间精准恢复、显式关闭后不再复活、未固定预览被顶替后落回默认页', { timeout: 60_000 }, async (t) => {
+test('工作区标签 MRU 空间切换：固定标签跨空间精准恢复、显式关闭后不再复活、未固定预览被顶替后落回默认页', async (t) => {
   stubFetch()
-  t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
+  t.onTestFinished(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
   resetLocation('#/c/1')
   const app = mountApp()
   const snap = (): ProbeSnapshot => {
@@ -407,9 +407,9 @@ test('工作区标签 MRU 空间切换：固定标签跨空间精准恢复、显
   }
 })
 
-test('总览属于对话空间一级目的地：固定总览标签跨空间切回精准恢复，同空间点「对话」原地保持不变', { timeout: 60_000 }, async (t) => {
+test('总览属于对话空间一级目的地：固定总览标签跨空间切回精准恢复，同空间点「对话」原地保持不变', async (t) => {
   stubFetch()
-  t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
+  t.onTestFinished(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
   // 1) 刷新直达 #/overview：同空间点「对话」为 no-op；固定后切去设置再点「对话」恢复 #/overview
   resetLocation('#/overview')
   const app = mountApp()
@@ -493,7 +493,7 @@ test('总览属于对话空间一级目的地：固定总览标签跨空间切�
   }
 })
 
-test('quickEntry 独立入口与视图空间严格隔离：固定标签跨空间恢复，预览被顶替或关闭后落回干净基页', { timeout: 60_000 }, async (t) => {
+test('quickEntry 独立入口与视图空间严格隔离：固定标签跨空间恢复，预览被顶替或关闭后落回干净基页', async (t) => {
   const quickEntrySnapshot = {
     ...snapshotPayload,
     ui: [
@@ -504,7 +504,7 @@ test('quickEntry 独立入口与视图空间严格隔离：固定标签跨空间
     ],
   }
   stubFetch(quickEntrySnapshot)
-  t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
+  t.onTestFinished(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
 
   // 1) 固定打开 detail，再固定打开 quickEntry（含 sp.path 参数）-> 点 views 仍恢复 detail，不互相污染
   resetLocation('#/c/1')

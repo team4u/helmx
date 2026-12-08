@@ -17,7 +17,7 @@
  *
  * runner: tsx --test; explicit timeout: 60_000 per test to guard against deadlocks.
  */
-import test, { beforeEach, afterEach } from 'node:test';
+import { test, beforeEach, afterEach } from 'vitest';
 import assert from 'node:assert/strict';
 import { writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -168,17 +168,17 @@ beforeEach(async () => {
   dataDir = await makeTempDir('helmx-plugin-races-test-');
   docs = new MemoryDocStore();
   events = [];
-}, { timeout: 60_000 });
+});
 
 afterEach(async () => {
   await cleanupDir(dataDir);
-}, { timeout: 60_000 });
+});
 
 // ---------------------------------------------------------------------------
 // 1. enable commit point occurs after toggle persistence succeeds
 // ---------------------------------------------------------------------------
 
-test('enable persistence window: service already started while actions reject, hooks stay inactive, and UI stays hidden until commit', { timeout: 60_000 }, async () => {
+test('enable persistence window: service already started while actions reject, hooks stay inactive, and UI stays hidden until commit', async () => {
   const store = new GatedStore();
   const host = makeHost(store);
   const marks: string[] = [];
@@ -222,7 +222,7 @@ test('enable persistence window: service already started while actions reject, h
   assert.equal(store.enabled.get('builtin:herdr'), true);
 });
 
-test('enable persistence failure: stays unavailable in window, rolls back cleanly with zero active tasks, preserves schema, and retries cleanly', { timeout: 60_000 }, async () => {
+test('enable persistence failure: stays unavailable in window, rolls back cleanly with zero active tasks, preserves schema, and retries cleanly', async () => {
   const store = new GatedStore();
   const host = makeHost(store);
   const marks: string[] = [];
@@ -275,7 +275,7 @@ test('enable persistence failure: stays unavailable in window, rolls back cleanl
 // 2. register resolves persisted toggle before acquiring any assets: zero leftovers if getter fails
 // ---------------------------------------------------------------------------
 
-test('getEnabled throws: register leaves zero leftovers (registry / dataDir / hooks / managed assets) and preserves original error', { timeout: 60_000 }, async () => {
+test('getEnabled throws: register leaves zero leftovers (registry / dataDir / hooks / managed assets) and preserves original error', async () => {
   const host = makeHost({
     get() {
       return {};
@@ -315,7 +315,7 @@ test('getEnabled throws: register leaves zero leftovers (registry / dataDir / ho
   assert.equal(ok.list().find((p) => p.id === 'p:healthy')!.enabled, false);
 });
 
-test('getEnabled returns non-boolean value: rejected explicitly (no truthy coercion) with zero leftovers', { timeout: 60_000 }, async () => {
+test('getEnabled returns non-boolean value: rejected explicitly (no truthy coercion) with zero leftovers', async () => {
   const host = makeHost({
     get() {
       return {};
@@ -360,7 +360,7 @@ function makeRealStore(config: JsonConfigFile, credentials: CredentialService): 
   return new HelmxPluginConfigStore({ config, secrets: credentials });
 }
 
-test('setEnabled during concurrent updates to auth/other keys never overwrites them with stale snapshots (deterministic injection)', { timeout: 60_000 }, async () => {
+test('setEnabled during concurrent updates to auth/other keys never overwrites them with stale snapshots (deterministic injection)', async () => {
   const credDir = join(dataDir, 'cred');
   mkdirSync(credDir, { recursive: true });
   const cfg = new InterposingConfigFile(join(dataDir, 'config.json'));
@@ -383,7 +383,7 @@ test('setEnabled during concurrent updates to auth/other keys never overwrites t
   assert.equal(store.getEnabled('builtin:herdr'), false);
 });
 
-test('two stores concurrently updating different pluginEnabled keys preserve both writes (deterministic injection)', { timeout: 60_000 }, async () => {
+test('two stores concurrently updating different pluginEnabled keys preserve both writes (deterministic injection)', async () => {
   const credDir = join(dataDir, 'cred');
   mkdirSync(credDir, { recursive: true });
   const cfgA = new InterposingConfigFile(join(dataDir, 'config.json'));
@@ -405,7 +405,7 @@ test('two stores concurrently updating different pluginEnabled keys preserve bot
   assert.equal(storeB.getEnabled('p:b'), false);
 });
 
-test('plugin config write preserves intervening external updates and updates only this plugin nested key', { timeout: 60_000 }, async () => {
+test('plugin config write preserves intervening external updates and updates only this plugin nested key', async () => {
   const credDir = join(dataDir, 'cred');
   mkdirSync(credDir, { recursive: true });
   const cfg = new InterposingConfigFile(join(dataDir, 'config.json'));
@@ -427,7 +427,7 @@ test('plugin config write preserves intervening external updates and updates onl
   assert.deepEqual(store.get('p:other'), { keep: 1 });
 });
 
-test('writing when pluginEnabled is corrupt throws config_corrupt explicitly, never rebuilds with {}, and keeps cache unchanged', { timeout: 60_000 }, async () => {
+test('writing when pluginEnabled is corrupt throws config_corrupt explicitly, never rebuilds with {}, and keeps cache unchanged', async () => {
   const credDir = join(dataDir, 'cred');
   mkdirSync(credDir, { recursive: true });
   const configPath = join(dataDir, 'config.json');
@@ -448,7 +448,7 @@ test('writing when pluginEnabled is corrupt throws config_corrupt explicitly, ne
   assert.equal(raw['pluginEnabled'], 'nope');
 });
 
-test('writing when plugins field is corrupt throws config_corrupt explicitly without silent rebuild', { timeout: 60_000 }, async () => {
+test('writing when plugins field is corrupt throws config_corrupt explicitly without silent rebuild', async () => {
   const credDir = join(dataDir, 'cred');
   mkdirSync(credDir, { recursive: true });
   const configPath = join(dataDir, 'config.json');
@@ -464,7 +464,7 @@ test('writing when plugins field is corrupt throws config_corrupt explicitly wit
   assert.equal(raw['plugins'], 'corrupt', 'corrupt content preserved as-is');
 });
 
-test('concurrent host.setConfig writes share instance serialization without clobbering or materializing defaults', { timeout: 60_000 }, async () => {
+test('concurrent host.setConfig writes share instance serialization without clobbering or materializing defaults', async () => {
   const credDir = join(dataDir, 'cred-concurrent');
   mkdirSync(credDir, { recursive: true });
   const cfg = new InterposingConfigFile(join(dataDir, 'config.json'));
@@ -546,7 +546,7 @@ test('concurrent host.setConfig writes share instance serialization without clob
 // 4. Disable gate TOCTOU & plugin_in_use recovery
 // ---------------------------------------------------------------------------
 
-test('disable gate TOCTOU: task entering during inUse collection window is caught 409 by second gate', { timeout: 60_000 }, async () => {
+test('disable gate TOCTOU: task entering during inUse collection window is caught 409 by second gate', async () => {
   const host = makeHost();
   try {
     let releaseInUse!: () => void;
@@ -599,7 +599,7 @@ test('disable gate TOCTOU: task entering during inUse collection window is caugh
   }
 });
 
-test('disable gate plugin_in_use rejection leaves state enabled+idle so subsequent calls work', { timeout: 60_000 }, async () => {
+test('disable gate plugin_in_use rejection leaves state enabled+idle so subsequent calls work', async () => {
   const host = makeHost();
   try {
     await host.register({
@@ -642,7 +642,7 @@ test('disable gate plugin_in_use rejection leaves state enabled+idle so subseque
 // 5. Startup barrier RW gate & single-flight retry
 // ---------------------------------------------------------------------------
 
-test('concurrent register(enabled) during barrier starts its service without being skipped (gate waits for barrier)', { timeout: 60_000 }, async () => {
+test('concurrent register(enabled) during barrier starts its service without being skipped (gate waits for barrier)', async () => {
   const host = makeHost({ deferServices: true });
   try {
     const marks: string[] = [];
@@ -683,7 +683,7 @@ test('concurrent register(enabled) during barrier starts its service without bei
   }
 });
 
-test('concurrent disable during barrier never resurrects service (stop runs after barrier start)', { timeout: 60_000 }, async () => {
+test('concurrent disable during barrier never resurrects service (stop runs after barrier start)', async () => {
   const host = makeHost({ deferServices: true });
   try {
     const marks: string[] = [];
@@ -713,7 +713,7 @@ test('concurrent disable during barrier never resurrects service (stop runs afte
   }
 });
 
-test('stop() during barrier waits for barrier completion before stopping instead of returning early', { timeout: 60_000 }, async () => {
+test('stop() during barrier waits for barrier completion before stopping instead of returning early', async () => {
   const host = makeHost({ deferServices: true });
   try {
     const marks: string[] = [];
@@ -742,7 +742,7 @@ test('stop() during barrier waits for barrier completion before stopping instead
   }
 });
 
-test('start() single-flight failure clears cached rejection so retries succeed', { timeout: 60_000 }, async () => {
+test('start() single-flight failure clears cached rejection so retries succeed', async () => {
   const host = makeHost({ deferServices: true });
   try {
     const marks: string[] = [];
@@ -782,7 +782,7 @@ function spawnPayload(prompt = 'run task') {
   return { parentConversationId: 1, prompt };
 }
 
-test('hook gate: failed-while-enabled plugin skips regular and agent_spawn around hooks without affecting active peers, and resumes after recovery', { timeout: 60_000 }, async () => {
+test('hook gate: failed-while-enabled plugin skips regular and agent_spawn around hooks without affecting active peers, and resumes after recovery', async () => {
   const host = makeHost();
   try {
     const marks: string[] = [];
@@ -864,7 +864,7 @@ test('hook gate: failed-while-enabled plugin skips regular and agent_spawn aroun
   }
 });
 
-test('hook gate: in-flight hooks keep owned live-task protection when dependent fails, block new hook dispatches, and deactivating window excludes hooks', { timeout: 60_000 }, async () => {
+test('hook gate: in-flight hooks keep owned live-task protection when dependent fails, block new hook dispatches, and deactivating window excludes hooks', async () => {
   const host = makeHost();
   try {
     const inputEntered = deferred<void>();
@@ -965,7 +965,7 @@ test('hook gate: in-flight hooks keep owned live-task protection when dependent 
   }
 });
 
-test('A5-1: unregister rejects plugin_in_use by default, supports force on active resource usages, and never forces liveTasks', { timeout: 60_000 }, async () => {
+test('A5-1: unregister rejects plugin_in_use by default, supports force on active resource usages, and never forces liveTasks', async () => {
   const host = makeHost();
   try {
     const hookEntered = deferred<void>();
@@ -1051,7 +1051,7 @@ test('A5-1: unregister rejects plugin_in_use by default, supports force on activ
   }
 });
 
-test('rollbackIsolatedPlugin flips phase to deactivating synchronously before awaiting teardown stop', { timeout: 60_000 }, async () => {
+test('rollbackIsolatedPlugin flips phase to deactivating synchronously before awaiting teardown stop', async () => {
   const host = makeHost();
   const stopEntered = deferred<void>();
   const stopRelease = deferred<void>();

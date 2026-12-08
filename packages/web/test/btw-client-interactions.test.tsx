@@ -14,7 +14,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
-import { before, describe, test } from 'node:test'
+import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type {
@@ -64,14 +64,13 @@ let rawModule: Record<string, unknown>
 let BtwDockTray: BtwDockTrayComponent
 
 describe('btw-client-interactions', () => {
-  before(
+  beforeAll(
     async () => {
       mountPluginNamespaceGlobals({ ...HelmxPluginClient })
       const mod = await importCompiledPluginClient(BTW_PLUGIN_ID, BTW_CLIENT_ROOT, 'index.tsx')
       rawModule = mod
       BtwDockTray = mod['BtwDockTray'] as BtwDockTrayComponent
     },
-    { timeout: 60_000 },
   )
 
   interface ActionCallRecord {
@@ -322,13 +321,13 @@ describe('btw-client-interactions', () => {
     }
   }
 
-  test('Fast Refresh exports and zero Emoji (CSS hover gating is owned by pnpm check:hygiene)', { timeout: 60_000 }, () => {
+  test('Fast Refresh exports and zero Emoji (CSS hover gating is owned by pnpm check:hygiene)', () => {
     const exports = Object.keys(rawModule).filter((k) => k !== '__esModule' && k !== '__helmxClientCss')
     assert.deepEqual(exports.sort(), ['BtwDockTray'])
     assert.equal(EMOJI_RE.test(JSON.stringify(BTW_COPY)), false)
   })
 
-  test('Parent /btw command: /btw <q> opens right-stage drawer; bare /btw re-opens existing or yields to host prefill', { timeout: 60_000 }, async () => {
+  test('Parent /btw command: /btw <q> opens right-stage drawer; bare /btw re-opens existing or yields to host prefill', async () => {
     const { ctx: noConvCtx } = makeSpyCtx({ conversationId: undefined })
     const noConv = await mountTray(noConvCtx, {})
     assert.equal(noConv.host.innerHTML, '')
@@ -392,7 +391,7 @@ describe('btw-client-interactions', () => {
     await mounted.unmount()
   })
 
-  test('Parent DockTray attention gating: 0px when idle+read, visible on working/unread/error with open/stop/dismiss', { timeout: 60_000 }, async () => {
+  test('Parent DockTray attention gating: 0px when idle+read, visible on working/unread/error with open/stop/dismiss', async () => {
     const { ctx, actionCalls, openedDrawers } = makeSpyCtx({ conversationId: 10 }, 88)
     const mounted = await mountTray(ctx, { conversation: makeConv(10), composer: makeComposer() })
 
@@ -477,7 +476,7 @@ describe('btw-client-interactions', () => {
     await mounted.unmount()
   })
 
-  test('#btw self-branch: renders 28px strip with Save as chat & Discard, supports read-only copy and /btw replace', { timeout: 60_000 }, async () => {
+  test('#btw self-branch: renders 28px strip with Save as chat & Discard, supports read-only copy and /btw replace', async () => {
     const { ctx, actionCalls, openedDrawers } = makeSpyCtx({ conversationId: 88, locale: 'zh-CN' }, 99)
     const composer = makeComposer('')
     const btwConv = makeConv(88, { ownedBy: 'helmx', tags: [BTW_TAG], status: 'idle' })

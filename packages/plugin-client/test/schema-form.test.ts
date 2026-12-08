@@ -12,7 +12,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import * as ReactDOMClient from 'react-dom/client'
@@ -62,7 +62,7 @@ const ALL_KINDS_SCHEMA = {
   },
 }
 
-test('schema-form exports are locked in PLUGIN_CLIENT_SHARED_EXPORTS and shared with pure entry', { timeout: 60_000 }, () => {
+test('schema-form exports are locked in PLUGIN_CLIENT_SHARED_EXPORTS and shared with pure entry', () => {
   const runtimeSymbols = [
     'SchemaForm',
     'SCHEMA_FORM_ENUM_UNSET_VALUE',
@@ -98,7 +98,7 @@ test('schema-form exports are locked in PLUGIN_CLIENT_SHARED_EXPORTS and shared 
   }
 })
 
-test('extractSchemaFormFields: classifies all 13 kinds and honestly rejects invalid schemas and prototype keys', { timeout: 60_000 }, () => {
+test('extractSchemaFormFields: classifies all 13 kinds and honestly rejects invalid schemas and prototype keys', () => {
   const extracted = SDK.extractSchemaFormFields(ALL_KINDS_SCHEMA)
   assert.equal(extracted.supported, true)
   assert.deepEqual(
@@ -158,7 +158,7 @@ test('extractSchemaFormFields: classifies all 13 kinds and honestly rejects inva
   )
 })
 
-test('buildSchemaFormInitialValues & validateAndBuildSchemaFormPayload: defaults, initialValues, bilingual validation, and typed payload', { timeout: 60_000 }, () => {
+test('buildSchemaFormInitialValues & validateAndBuildSchemaFormPayload: defaults, initialValues, bilingual validation, and typed payload', () => {
   const { fields } = SDK.extractSchemaFormFields(ALL_KINDS_SCHEMA)
 
   const defaults = SDK.buildSchemaFormInitialValues(fields)
@@ -280,7 +280,7 @@ test('buildSchemaFormInitialValues & validateAndBuildSchemaFormPayload: defaults
   }
 })
 
-test('SchemaForm: SSR safe outside host provider and DOM interactive with errors, disabled, and browseNodeId', { timeout: 60_000 }, async () => {
+test('SchemaForm: SSR safe outside host provider and DOM interactive with errors, disabled, and browseNodeId', async () => {
   const { fields } = SDK.extractSchemaFormFields(ALL_KINDS_SCHEMA)
   const initialValues = SDK.buildSchemaFormInitialValues(fields)
 

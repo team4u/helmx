@@ -15,7 +15,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -28,8 +28,6 @@ import {
   useKeepAliveCleanup,
 } from '../src/index.js'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 ensureHappyDom()
 
@@ -56,10 +54,10 @@ afterEach(() => {
     entry.host.remove()
   }
   resetHappyDom()
-}, TIMEOUT)
+})
 
 describe('KeepAliveBoundary & hooks', () => {
-  test('registers KeepAliveBoundary, useKeepAliveBoundary, and useKeepAliveCleanup in UI_SHARED_EXPORTS and keeps context internal', TIMEOUT, () => {
+  test('registers KeepAliveBoundary, useKeepAliveBoundary, and useKeepAliveCleanup in UI_SHARED_EXPORTS and keeps context internal', () => {
     const shared = UI_SHARED_EXPORTS as readonly string[]
     for (const symbol of ['KeepAliveBoundary', 'useKeepAliveBoundary', 'useKeepAliveCleanup'] as const) {
       assert.ok(shared.includes(symbol), `UI_SHARED_EXPORTS must include ${symbol}`)
@@ -69,7 +67,7 @@ describe('KeepAliveBoundary & hooks', () => {
     assert.equal('KeepAliveBoundaryContext' in HelmxUi, false)
   })
 
-  test('renders safely via SSR renderToString', TIMEOUT, () => {
+  test('renders safely via SSR renderToString', () => {
     function Child() {
       const boundary = useKeepAliveBoundary()
       useKeepAliveCleanup(() => {})
@@ -93,7 +91,7 @@ describe('KeepAliveBoundary & hooks', () => {
     assert.equal(htmlHidden.includes('hidden:false'), false)
   })
 
-  test('preserves imperative resources across repeated hide -> show cycles and uses latest cleanup closure on unmount', TIMEOUT, () => {
+  test('preserves imperative resources across repeated hide -> show cycles and uses latest cleanup closure on unmount', () => {
     const events: string[] = []
     const hiddenObservations: boolean[] = []
 
@@ -168,7 +166,7 @@ describe('KeepAliveBoundary & hooks', () => {
     assert.deepEqual(events, ['cleanup:v3'])
   })
 
-  test('invokes cleanup immediately when a child unmounts while visible and does not double-run on boundary unmount', TIMEOUT, () => {
+  test('invokes cleanup immediately when a child unmounts while visible and does not double-run on boundary unmount', () => {
     const events: string[] = []
     let setShowChildFn!: (show: boolean) => void
 
@@ -204,7 +202,7 @@ describe('KeepAliveBoundary & hooks', () => {
     assert.deepEqual(events, ['cleanup:ephemeral', 'cleanup:keeper'])
   })
 
-  test('sweeps children that unmounted while hidden on wake without disturbing surviving siblings (and isolates throwing cleanups)', TIMEOUT, () => {
+  test('sweeps children that unmounted while hidden on wake without disturbing surviving siblings (and isolates throwing cleanups)', () => {
     const events: string[] = []
     let setActiveFn!: (active: boolean) => void
     let setShowDeadFn!: (show: boolean) => void
@@ -277,7 +275,7 @@ describe('KeepAliveBoundary & hooks', () => {
     assert.deepEqual(events, ['cleanup:throwing-dead', 'cleanup:healthy-dead', 'cleanup:survivor'])
   })
 
-  test('unmounting KeepAliveBoundary while hidden runs every remaining cleanup deterministically with error isolation', TIMEOUT, () => {
+  test('unmounting KeepAliveBoundary while hidden runs every remaining cleanup deterministically with error isolation', () => {
     const events: string[] = []
     let setActiveFn!: (active: boolean) => void
     let setMountedFn!: (mounted: boolean) => void
@@ -320,7 +318,7 @@ describe('KeepAliveBoundary & hooks', () => {
     assert.deepEqual(events, ['cleanup:first', 'cleanup:second', 'cleanup:third'])
   })
 
-  test('useKeepAliveCleanup works cleanly without an enclosing KeepAliveBoundary', TIMEOUT, () => {
+  test('useKeepAliveCleanup works cleanly without an enclosing KeepAliveBoundary', () => {
     const events: string[] = []
     let observedBoundary: ReturnType<typeof useKeepAliveBoundary> = undefined as never
     let setVersionFn!: (v: number) => void
@@ -357,7 +355,7 @@ describe('KeepAliveBoundary & hooks', () => {
     assert.deepEqual(events, ['standalone:v2'])
   })
 
-  test('handles React StrictMode double-invoke cleanly across mount, hide -> show, and hidden unmount', TIMEOUT, () => {
+  test('handles React StrictMode double-invoke cleanly across mount, hide -> show, and hidden unmount', () => {
     let cleanupCalls = 0
     let setActiveFn!: (active: boolean) => void
     let setMountedFn!: (mounted: boolean) => void
@@ -404,7 +402,7 @@ describe('KeepAliveBoundary & hooks', () => {
     assert.equal(cleanupCalls, baselineCleanups + 1)
   })
 
-  test('composes nested KeepAliveBoundary instances cleanly when outer hides and unmounts while hidden', TIMEOUT, () => {
+  test('composes nested KeepAliveBoundary instances cleanly when outer hides and unmounts while hidden', () => {
     const events: string[] = []
     let setOuterActiveFn!: (active: boolean) => void
     let setOuterMountedFn!: (mounted: boolean) => void

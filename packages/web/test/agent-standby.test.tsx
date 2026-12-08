@@ -8,7 +8,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import { act } from 'react'
 import { ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { findVisibleComposerEditor, waitForComposerEditor } from './helpers/composer-editor-harness.js'
@@ -41,9 +41,9 @@ function navigateHash(hash: string): void {
 describe('agent-standby', () => {
   afterEach(() => {
     resetStandbyHarness(false)
-  }, { timeout: 60_000 })
+  })
 
-  test('deep-linked standby pane: renders intro and input with zero POST create throughout', { timeout: 60_000 }, async () => {
+  test('deep-linked standby pane: renders intro and input with zero POST create throughout', async () => {
     await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     assert.ok(document.querySelector('.agent-standby-pane'), 'the main stage renders the standby pane')
     assert.ok(document.body.textContent?.includes('Send the first message to start a new topic'), 'shows the start-a-new-topic intro')
@@ -52,7 +52,7 @@ describe('agent-standby', () => {
     assert.equal(state.createCalls.length, 0, 'visiting the standby pane must not pre-create a conversation')
   })
 
-  test('sidebar new-topic entry: multi-profile dropdown enters standby without pre-creating; standby highlights the new-topic row', { timeout: 60_000 }, async () => {
+  test('sidebar new-topic entry: multi-profile dropdown enters standby without pre-creating; standby highlights the new-topic row', async () => {
     await mountStandbyApp('#/c/1')
     const newTopicTrigger = document.querySelector<HTMLButtonElement>('.sidebar-new-topic-btn')
     assert.ok(newTopicTrigger, 'sidebar renders the permanent New topic entry')
@@ -78,7 +78,7 @@ describe('agent-standby', () => {
     assert.equal(state.createCalls.length, 0)
   })
 
-  test('first-send chain: Enter creates and submits, double-click dedupes, success replaces into the real conversation', { timeout: 60_000 }, async () => {
+  test('first-send chain: Enter creates and submits, double-click dedupes, success replaces into the real conversation', async () => {
     const replaces: string[] = []
     const originalPush = history.pushState.bind(history)
     const originalReplace = history.replaceState.bind(history)
@@ -112,7 +112,7 @@ describe('agent-standby', () => {
     }
   })
 
-  test('create failure: draft and attachments preserved, explicit error, retry succeeds', { timeout: 60_000 }, async () => {
+  test('create failure: draft and attachments preserved, explicit error, retry succeeds', async () => {
     state.createFailures = 1
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     const input = textarea(MAIN_LABEL)
@@ -132,7 +132,7 @@ describe('agent-standby', () => {
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
   })
 
-  test('submit failure after create: keeps the real conversation id; retry never re-creates', { timeout: 60_000 }, async () => {
+  test('submit failure after create: keeps the real conversation id; retry never re-creates', async () => {
     state.submitFailures = 1
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     const input = textarea(MAIN_LABEL)
@@ -152,7 +152,7 @@ describe('agent-standby', () => {
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
   })
 
-  test('attachments: staged locally only before send; the first send follows create -> upload -> submit order', { timeout: 60_000 }, async () => {
+  test('attachments: staged locally only before send; the first send follows create -> upload -> submit order', async () => {
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     const input = textarea(MAIN_LABEL)
     const box = document.querySelector<HTMLElement>('.agent-standby-pane .composer-box')
@@ -173,7 +173,7 @@ describe('agent-standby', () => {
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
   })
 
-  test('starter: prefills an empty draft; never overwrites a non-empty one and notifies', { timeout: 60_000 }, async () => {
+  test('starter: prefills an empty draft; never overwrites a non-empty one and notifies', async () => {
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     const starterBtn = document.querySelector<HTMLButtonElement>('button.timeline-starter-btn')
     assert.ok(starterBtn, 'the starter button exists')
@@ -188,7 +188,7 @@ describe('agent-standby', () => {
     assert.ok(hasNotice(store, 'Handle the current draft'), 'an explicit notice is given')
   })
 
-  test('URL environment inheritance: the standby target carries remote node and directory; create passes them faithfully', { timeout: 60_000 }, async () => {
+  test('URL environment inheritance: the standby target carries remote node and directory; create passes them faithfully', async () => {
     await mountStandbyPane({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
     const cwdInput = document.querySelector<HTMLInputElement>('input[aria-label="New conversation working directory"]')
     assert.ok(cwdInput, 'the environment bar enters customized mode')
@@ -204,7 +204,7 @@ describe('agent-standby', () => {
     }, 'the inherited remote coordinates ride with create; never silently falling back to local')
   })
 
-  test('primary/split draft isolation: two standby drafts in one browser never cross-talk', { timeout: 60_000 }, async () => {
+  test('primary/split draft isolation: two standby drafts in one browser never cross-talk', async () => {
     await mountStandbyPane(
       { kind: 'agent', profileId: 'assistant' },
       { rightTarget: { kind: 'agent', profileId: 'coder' } },
@@ -218,7 +218,7 @@ describe('agent-standby', () => {
     assert.equal(readInputText(textarea('Type the first message to 编码专员')), '', 'the split draft is unaffected by the primary panel')
   })
 
-  test('switching away mid-wait: success never hijacks navigation; a notice announces the new conversation instead', { timeout: 60_000 }, async () => {
+  test('switching away mid-wait: success never hijacks navigation; a notice announces the new conversation instead', async () => {
     state.createGate = makeGate()
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     const input = textarea(MAIN_LABEL)
@@ -239,7 +239,7 @@ describe('agent-standby', () => {
     assert.ok(hasNotice(store, 'Sent and conversation created'), 'a clickable notice is given')
   })
 
-  test('new-topic button: enters standby inheriting the remote environment, pre-creating nothing', { timeout: 60_000 }, async () => {
+  test('new-topic button: enters standby inheriting the remote environment, pre-creating nothing', async () => {
     await mountStandbyApp('#/c/3')
     clickButton('button[title^="Start a new topic under the current agent"]')
     await settle()
@@ -249,14 +249,14 @@ describe('agent-standby', () => {
     assert.equal(cwdInput?.value, '/remote/work', 'the standby environment bar inherited the remote directory')
   })
 
-  test('unavailable states shown honestly: plugin-disabled profile', { timeout: 60_000 }, async () => {
+  test('unavailable states shown honestly: plugin-disabled profile', async () => {
     await mountStandbyPane({ kind: 'agent', profileId: 'managed' })
     assert.ok(document.body.textContent?.includes('This profile does not support manual new conversations'), 'a profile managed by a disabled plugin reports explicit unavailability')
     assert.equal(document.querySelectorAll('textarea.composer-textarea[data-composer-draft-managed="true"]').length, 0, 'no draft input renders')
     assert.equal(state.createCalls.length, 0)
   })
 
-  test('assets not loaded never mis-judged as missing: explicit loading state', { timeout: 60_000 }, async () => {
+  test('assets not loaded never mis-judged as missing: explicit loading state', async () => {
     state.assetsGate = makeGate()
     const store = await mountStandbyPane(
       { kind: 'agent', profileId: 'assistant' },
@@ -274,7 +274,7 @@ describe('agent-standby', () => {
     assert.ok(textarea(MAIN_LABEL), 'the input renders once assets are ready')
   })
 
-  test('model & thinking level: the model rides with create; the thinking level patches after creation', { timeout: 60_000 }, async () => {
+  test('model & thinking level: the model rides with create; the thinking level patches after creation', async () => {
     await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     clickButton('button.composer-model-button')
     const popover = document.body.querySelector<HTMLElement>('.composer-model-popover')
@@ -299,7 +299,7 @@ describe('agent-standby', () => {
     assert.equal(state.submitCalls.length, 1)
   })
 
-  test('right-stage standby first send: the primary conversation stays untouched; the new conversation lands on the right stage only', { timeout: 60_000 }, async () => {
+  test('right-stage standby first send: the primary conversation stays untouched; the new conversation lands on the right stage only', async () => {
     await mountStandbyApp('#/c/1?right=a/assistant')
     assert.ok(document.body.textContent?.includes('会话 1'), 'the primary panel keeps the original conversation')
     const input = textarea(MAIN_LABEL)
@@ -314,7 +314,7 @@ describe('agent-standby', () => {
     assert.ok(rightPanes.length > 0 && rightPanes[0]!.textContent?.includes('会话 9'), 'the right pane renders the new conversation')
   })
 
-  test('model selection restores defaults: after an explicit pick you can still return to the profile default; create carries no model', { timeout: 60_000 }, async () => {
+  test('model selection restores defaults: after an explicit pick you can still return to the profile default; create carries no model', async () => {
     await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     clickButton('button.composer-model-button')
     const popover = document.body.querySelector<HTMLElement>('.composer-model-popover')
@@ -342,7 +342,7 @@ describe('agent-standby', () => {
     assert.deepEqual(state.createCalls[0], { profileId: 'assistant' }, 'after restoring defaults, create carries no model')
   })
 
-  test('sidebar conversation row vs standby state: entering a conversation lights the working-set row; entering standby lights the new-topic row and survives SSE updates', { timeout: 60_000 }, async () => {
+  test('sidebar conversation row vs standby state: entering a conversation lights the working-set row; entering standby lights the new-topic row and survives SSE updates', async () => {
     state.conversations.push(summary(5, { profileId: 'coder' }))
     await mountStandbyApp('#/c/1')
 
@@ -376,7 +376,7 @@ describe('agent-standby', () => {
     assert.ok(document.querySelector('.sidebar-new-topic-btn')?.className.includes('is-active'), 'after live updates the standby highlight persists')
   })
 
-  test('profile asset load failure: explicit error and retry; never fakes success with a done signal', { timeout: 60_000 }, async () => {
+  test('profile asset load failure: explicit error and retry; never fakes success with a done signal', async () => {
     state.profilesFail = true
     await mountStandbyPane(
       { kind: 'agent', profileId: 'assistant' },
@@ -395,7 +395,7 @@ describe('agent-standby', () => {
     assert.ok(textarea(MAIN_LABEL), 'the input renders after a successful retry')
   })
 
-  test('zero available models on standby shows onboarding CTA opening Models Center in right split on wide viewport', { timeout: 60_000 }, async () => {
+  test('zero available models on standby shows onboarding CTA opening Models Center in right split on wide viewport', async () => {
     state.modelsOverride = { models: [], thinkingLevels: {} }
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     const ctaBanner = document.querySelector('.agent-standby-pane .callout-warn')
@@ -410,7 +410,7 @@ describe('agent-standby', () => {
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
   })
 
-  test('standby one-turn override: stages nextTurnMode, supports clear, and sends { model, thinkingLevel } on first submit while keeping baseline on create/patch', { timeout: 60_000 }, async () => {
+  test('standby one-turn override: stages nextTurnMode, supports clear, and sends { model, thinkingLevel } on first submit while keeping baseline on create/patch', async () => {
     state.modelsOverride = {
       models: [
         { provider: 'faux', modelId: 'glm-4.6', available: true },

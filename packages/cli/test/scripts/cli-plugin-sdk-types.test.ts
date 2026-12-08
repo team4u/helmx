@@ -5,7 +5,7 @@
  * Lives under `cli/test/scripts` (integration tier) so heavyweight TypeScript typechecking does not
  * block `pnpm test:unit`, while still running on every `pnpm test:all` / `pnpm verify` / `pnpm check:changed`.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { cpSync, existsSync, realpathSync } from 'node:fs'

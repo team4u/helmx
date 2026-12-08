@@ -4,7 +4,7 @@
  * 2) 启动单真源收敛：WAL 尾行截断回滚、孤儿/错配标签收敛、孤儿 Swarm Worktree 清理（不越权）；
  * 3) runtime.started 对账：inflightWakeup 未提交死锁恢复、漏收 turn_settled 哑巴续催与异常自动 blocker。
  */
-import { after, describe, test } from 'node:test'
+import { afterAll, describe, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -45,15 +45,15 @@ import {
 } from '../src/swarm.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
-describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 4, timeout: 60_000 }, () => {
+describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true }, () => {
   const gitTemplate = createGitTemplate()
-  after(() => gitTemplate.cleanup(), { timeout: 60_000 })
+  afterAll(() => gitTemplate.cleanup())
 
   // ---------------------------------------------------------------------------
   // int8: replay:'safe' 工具在 tool_result 强杀窗口下的端到端去重重放（dispatch_worker 与 board_post）
   // ---------------------------------------------------------------------------
 
-  test('swarm-int8: SIGKILL before toolResult commit replays swarm_dispatch_worker and swarm_board_post idempotently with replay=safe', { timeout: 60_000 }, async (t) => {
+  test('swarm-int8: SIGKILL before toolResult commit replays swarm_dispatch_worker and swarm_board_post idempotently with replay=safe', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-replay-both-')
     const dataDir = join(root, 'data')
     const repoDir = join(root, 'repo')
@@ -281,7 +281,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 4, t
   // int9 + int10: 启动单真源收敛 + runtime.started 对账（合用单次重启闭环）
   // ---------------------------------------------------------------------------
 
-  test('swarm-int9+10: boot reconciliation rolls back WAL, converges tags/orphan worktree holds, wakes uncommitted inflightWakeup, nudges silent-exit, and posts blocker for errored member', { timeout: 60_000 }, async (t) => {
+  test('swarm-int9+10: boot reconciliation rolls back WAL, converges tags/orphan worktree holds, wakes uncommitted inflightWakeup, nudges silent-exit, and posts blocker for errored member', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-boot-reconcile-')
     const env1 = await openSwarmEnv(root, gitTemplate)
     // int9 state
@@ -696,7 +696,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 4, t
   // int11: pi_submissions status='unanswered' 恢复 — 不误标 notified/read、:r1 绕开去重真正重投、耗尽可见失败且零死循环
   // ---------------------------------------------------------------------------
 
-  test('swarm-int11: unanswered pi_submissions do not mark seq notified/read, retry with distinct :r1 requestId, and stop with visible blocker/notification on exhaustion without hot-looping', { timeout: 60_000 }, async (t) => {
+  test('swarm-int11: unanswered pi_submissions do not mark seq notified/read, retry with distinct :r1 requestId, and stop with visible blocker/notification on exhaustion without hot-looping', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-unanswered-int-')
     const env1 = await openSwarmEnv(root, gitTemplate)
     let groupId = ''
@@ -1067,7 +1067,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 4, t
   // int12: 启动恢复拓扑顺序 — 即使 builtin:swarm 先于 workflow/worktree 注册，reconcileAfter 仍保证严格顺序且 start 期不提前触发 worktree/submitInput
   // ---------------------------------------------------------------------------
 
-  test('swarm-int12: swarm-core reconcileAfter orders reconciliation strictly after workflow and worktree regardless of plugin registration order', { timeout: 60_000 }, async (t) => {
+  test('swarm-int12: swarm-core reconcileAfter orders reconciliation strictly after workflow and worktree regardless of plugin registration order', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-reconcile-order-')
     const env1 = await openSwarmEnv(root, gitTemplate)
     let orphanWtId = ''
@@ -1168,7 +1168,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 4, t
     }
   })
 
-  test('swarm-int24: restart after abort_worker keeps paused wakeup disarmed, and crash-window recovery classifies settled error/aborted turn before pendingWakeupSeq', { timeout: 60_000 }, async (t) => {
+  test('swarm-int24: restart after abort_worker keeps paused wakeup disarmed, and crash-window recovery classifies settled error/aborted turn before pendingWakeupSeq', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-abort-recover-')
     const env1 = await openSwarmEnv(root, gitTemplate)
     let groupAId = ''

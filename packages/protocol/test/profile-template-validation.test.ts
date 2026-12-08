@@ -5,7 +5,7 @@
  * template id diagnostic must be derived from the pattern rather than a hand-copied regex.
  */
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import * as browserEntry from '../src/browser.js'
 import {
   HelmxError,
@@ -19,9 +19,7 @@ import {
   validatePromptTemplate,
 } from '../src/index.js'
 
-const TIMEOUT = { timeout: 60_000 } as const
-
-test('thinking levels: profiles, starters and templates accept exactly MODEL_THINKING_LEVELS', TIMEOUT, () => {
+test('thinking levels: profiles, starters and templates accept exactly MODEL_THINKING_LEVELS', () => {
   assert.ok(MODEL_THINKING_LEVELS.length > 0)
   const unknown = `${MODEL_THINKING_LEVELS.at(-1)}-plus`
   const expectedList = MODEL_THINKING_LEVELS.join(' | ')
@@ -49,14 +47,14 @@ test('thinking levels: profiles, starters and templates accept exactly MODEL_THI
   }
 })
 
-test('codePointLength: one canonical helper on both protocol entries', TIMEOUT, () => {
+test('codePointLength: one canonical helper on both protocol entries', () => {
   assert.ok(browserEntry.codePointLength === codePointLength)
   assert.equal(codePointLength(''), 0)
   assert.equal(codePointLength('ab'), 2)
   assert.equal(codePointLength('😀ab'), 3)
 })
 
-test('assertTemplateId: 400 validation_error with a diagnostic derived from TEMPLATE_ID_PATTERN', TIMEOUT, () => {
+test('assertTemplateId: 400 validation_error with a diagnostic derived from TEMPLATE_ID_PATTERN', () => {
   assert.doesNotThrow(() => assertTemplateId('code-review'))
   assert.doesNotThrow(() => assertTemplateId('a'))
 

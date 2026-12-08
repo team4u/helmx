@@ -15,7 +15,7 @@
  * - T8: spawned `subagent` reads approved `plan-v1.md` via `read_artifact`; deleting parent cleans KV/sessionDoc/badges.
  */
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { HelmxError } from '@helmx/protocol'
@@ -52,8 +52,6 @@ import {
   type FauxProviderHandle,
 } from './helpers/plugin-test-env.js'
 import { localShellPwd } from './helpers/local-shell-pwd.js'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 interface CapturedTurnRequest {
   modelId: string
@@ -104,7 +102,7 @@ async function openPlanIntegrationEnv(options: {
 
 let sharedEnv!: PlanIntegrationEnv
 
-before(async () => {
+beforeAll(async () => {
   sharedEnv = await openPlanIntegrationEnv({
     models: [
       { id: 'faux-1', name: 'Primary', contextWindow: 100_000 },
@@ -112,11 +110,11 @@ before(async () => {
       { id: 'disabled-target', contextWindow: 100_000 },
     ],
   })
-}, TIMEOUT)
+})
 
-after(async () => {
+afterAll(async () => {
   await sharedEnv?.close()
-}, { timeout: 60_000 })
+})
 
 function captureRequest(
   sink: CapturedTurnRequest[],
@@ -157,7 +155,7 @@ function readPlanBadges(kernel: PlanIntegrationEnv['app']['kernel']): PlanBadges
 // T3 & T4: /plan <task> first turn, strict tool whitelist, normal mode & scope guards
 // ---------------------------------------------------------------------------
 
-test('T3 & T4: /plan <task> first turn transforms input, derives clean title, enforces strict whitelist; normal mode & non-eligible conversations stay isolated', TIMEOUT, async () => {
+test('T3 & T4: /plan <task> first turn transforms input, derives clean title, enforces strict whitelist; normal mode & non-eligible conversations stay isolated', async () => {
   const env = sharedEnv
   const { kernel } = env.app
 
@@ -377,7 +375,7 @@ test('T3 & T4: /plan <task> first turn transforms input, derives clean title, en
 // T5: plan_propose no-draft, revise/cancelled/superseded, approve/handoff/model matrix
 // ---------------------------------------------------------------------------
 
-test('T5: plan_propose outcome matrix (no-draft, revise, cancelled, Composer superseded, approve, approve_handoff, approve_handoff_model)', TIMEOUT, async () => {
+test('T5: plan_propose outcome matrix (no-draft, revise, cancelled, Composer superseded, approve, approve_handoff, approve_handoff_model)', async () => {
   const env = sharedEnv
   const disposeSecret = env.app.kernel.stash.addRedaction('TOP_SECRET_PLAN_KEY')
   try {
@@ -642,7 +640,7 @@ test('T5: plan_propose outcome matrix (no-draft, revise, cancelled, Composer sup
 // T6: Disabled model (409 model_disabled) & missing tier (404 model_tier_not_found)
 // ---------------------------------------------------------------------------
 
-test('T6: approve_handoff with disabled model or missing tier fails honestly, stays planning, and creates no artifact', TIMEOUT, async () => {
+test('T6: approve_handoff with disabled model or missing tier fails honestly, stays planning, and creates no artifact', async () => {
   const env = sharedEnv
   const { kernel } = env.app
   try {
@@ -734,7 +732,7 @@ test('T6: approve_handoff with disabled model or missing tier fails honestly, st
 // T7: Abort, set_mode/toggle cancelAsk, liveTasks 409, restart reconcile(), inUse 409 & --force disable/re-enable
 // ---------------------------------------------------------------------------
 
-test('T7: pending ask abort, set_mode/toggle cancellation, disable 409 gates, restart reconcile(), force-disable & re-enable', TIMEOUT, async () => {
+test('T7: pending ask abort, set_mode/toggle cancellation, disable 409 gates, restart reconcile(), force-disable & re-enable', async () => {
   const dataDir = await makeTempDir('helmx-plan-t7-')
   let activeRuntime: Awaited<ReturnType<typeof openMinimalRuntime>> | undefined
   try {
@@ -922,7 +920,7 @@ test('T7: pending ask abort, set_mode/toggle cancellation, disable 409 gates, re
 // T8: Subagent reads approved plan artifact via read_artifact; parent deletion cleans KV/sessionDoc/badges
 // ---------------------------------------------------------------------------
 
-test('T8: spawned subagent reads approved plan artifact via read_artifact and deleting parent cleans KV, sessionDoc, and badges', TIMEOUT, async () => {
+test('T8: spawned subagent reads approved plan artifact via read_artifact and deleting parent cleans KV, sessionDoc, and badges', async () => {
   const env = sharedEnv
   const { kernel } = env.app
     const parent = await kernel.conversations.createConversation({ title: 'Parent with plan artifact' })
@@ -1005,7 +1003,7 @@ test('T8: spawned subagent reads approved plan artifact via read_artifact and de
 // T9: native bash & read-only run_action, kernel ask_user in plan mode, update_draft before approval, and manual /clear resetConversation
 // ---------------------------------------------------------------------------
 
-test('T9: native bash & read-only run_action work in plan mode, ask_user clarifies without setting awaitingApproval, update_draft edits before approval, and resetConversation clears plan state', TIMEOUT, async () => {
+test('T9: native bash & read-only run_action work in plan mode, ask_user clarifies without setting awaitingApproval, update_draft edits before approval, and resetConversation clears plan state', async () => {
   const env = sharedEnv
   const { kernel } = env.app
     const conv = await kernel.conversations.createConversation({ title: 'T9 Plan Enhancements' })
@@ -1182,7 +1180,7 @@ test('T9: native bash & read-only run_action work in plan mode, ask_user clarifi
 // T9: Managed skill `plan` bootstrap, disable cleanup (zero phantom prompts), and re-enable
 // ---------------------------------------------------------------------------
 
-test('T9: builtin:plan bootstraps managed skill plan and removes it cleanly from <available_skills> and load_skill on disable', TIMEOUT, async () => {
+test('T9: builtin:plan bootstraps managed skill plan and removes it cleanly from <available_skills> and load_skill on disable', async () => {
   const dataDir = await makeTempDir('helmx-plan-skill-')
   const env = await openMinimalRuntime([createPlanPlugin()], { dataDir })
   try {
@@ -1234,7 +1232,7 @@ test('T9: builtin:plan bootstraps managed skill plan and removes it cleanly from
   }
 })
 
-test('T10: idempotent plan_save and anchored previousDraft baseline persist cleanly across propose -> revise -> multi-save -> approve', TIMEOUT, async () => {
+test('T10: idempotent plan_save and anchored previousDraft baseline persist cleanly across propose -> revise -> multi-save -> approve', async () => {
   const env = sharedEnv
   const { kernel } = env.app
     const conv = await kernel.conversations.createConversation({ title: 'T10 Revision Diff' })
@@ -1312,7 +1310,7 @@ test('T10: idempotent plan_save and anchored previousDraft baseline persist clea
     assert.equal(afterApprove.approved?.version, 4)
 })
 
-test('T11: planning mode rejects non-idempotent run_action calls while preserving discover/describe, builtin:plan.get, 8-tool whitelist, and HTTP/CLI mode switches', TIMEOUT, async () => {
+test('T11: planning mode rejects non-idempotent run_action calls while preserving discover/describe, builtin:plan.get, 8-tool whitelist, and HTTP/CLI mode switches', async () => {
   const { kernel } = sharedEnv.app
   assert.equal(PLAN_MODE_TOOL_WHITELIST.size, 8)
   assert.equal(PLAN_MODE_TOOL_WHITELIST.has('run_action'), true)

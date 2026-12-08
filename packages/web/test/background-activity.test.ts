@@ -21,7 +21,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 
@@ -115,7 +115,7 @@ function summarize(input: {
 // Pure layer: in-flight verdict contracts
 // ---------------------------------------------------------------------------
 
-test('per-conversation badges with tone=accent count as in flight and merge footerText; missing footerText still in flight', { timeout: 60_000 }, () => {
+test('per-conversation badges with tone=accent count as in flight and merge footerText; missing footerText still in flight', () => {
   const conversations = [conv({ id: 1, status: 'idle' }), conv({ id: 2, status: 'done' })]
   const index = summarize({
     conversations,
@@ -145,7 +145,7 @@ test('per-conversation badges with tone=accent count as in flight and merge foot
   })
 })
 
-test('neutral history counts and warn failure summaries never misreport as in flight', { timeout: 60_000 }, () => {
+test('neutral history counts and warn failure summaries never misreport as in flight', () => {
   const conversations = [conv({ id: 1 }), conv({ id: 2 }), conv({ id: 3 })]
   const index = summarize({
     conversations,
@@ -159,7 +159,7 @@ test('neutral history counts and warn failure summaries never misreport as in fl
   assert.equal(index.size, 0, 'neutral/warn entries must not light any conversation as in flight')
 })
 
-test('tone=accent with count=0 is still in flight by tone alone (count includes history and never participates)', { timeout: 60_000 }, () => {
+test('tone=accent with count=0 is still in flight by tone alone (count includes history and never participates)', () => {
   const index = summarize({
     conversations: [conv({ id: 1 })],
     pluginDocs: { 'builtin:workflow/run-badges': badgesDoc({ '1': { count: 0, tone: 'accent' } }) },
@@ -167,7 +167,7 @@ test('tone=accent with count=0 is still in flight by tone alone (count includes 
   assert.deepEqual(index.get(1), { active: true, summary: '' })
 })
 
-test('global badges (no byConversationField) drive no per-conversation in-flight state and load no docs', { timeout: 60_000 }, () => {
+test('global badges (no byConversationField) drive no per-conversation in-flight state and load no docs', () => {
   const conversations = [conv({ id: 1 })]
   const contributions = [
     panelContribution({ spec: { badge: { doc: 'global-count', countField: 'total', toneField: 'tone' } } }),
@@ -182,7 +182,7 @@ test('global badges (no byConversationField) drive no per-conversation in-flight
   assert.deepEqual(docs, [])
 })
 
-test('missing plugin contribution (disabled) or unloaded doc zeroes the summary', { timeout: 60_000 }, () => {
+test('missing plugin contribution (disabled) or unloaded doc zeroes the summary', () => {
   const conversations = [conv({ id: 1 })]
   assert.equal(summarize({ contributions: [], conversations }).size, 0)
   assert.equal(summarize({ conversations, pluginDocs: {} }).size, 0)
@@ -193,7 +193,7 @@ test('missing plugin contribution (disabled) or unloaded doc zeroes the summary'
   )
 })
 
-test('conversations missing the scope join no summary and their panels collect no doc references', { timeout: 60_000 }, () => {
+test('conversations missing the scope join no summary and their panels collect no doc references', () => {
   const conversations = [conv({ id: 1, profileId: 'assistant' })]
   const contributions = [
     panelContribution({ spec: { scope: { profileIds: ['superagent'] } } }),
@@ -207,7 +207,7 @@ test('conversations missing the scope join no summary and their panels collect n
   ])
 })
 
-test('multi-panel aggregation: footerText joined after dedup, in-flight unioned', { timeout: 60_000 }, () => {
+test('multi-panel aggregation: footerText joined after dedup, in-flight unioned', () => {
   const conversations = [conv({ id: 1 })]
   const index = summarize({
     contributions: [panelContribution(), panelContribution({ pluginId: 'builtin:other', spec: { id: 'jobs' } })],
@@ -222,7 +222,7 @@ test('multi-panel aggregation: footerText joined after dedup, in-flight unioned'
   assert.deepEqual(index.get(1), { active: true, summary: '2 Running' })
 })
 
-test('contextUsage.compacting=true marks background in flight and merges the compaction summary (dedup-joined with panel badges)', { timeout: 60_000 }, () => {
+test('contextUsage.compacting=true marks background in flight and merges the compaction summary (dedup-joined with panel badges)', () => {
   const conversations = [
     conv({ id: 1, status: 'idle', contextUsage: { tokens: 1200, compacting: true } }),
     conv({ id: 2, status: 'done', contextUsage: { tokens: null, compacting: true } }),
@@ -258,7 +258,7 @@ test('contextUsage.compacting=true marks background in flight and merges the com
 // Pure layer: representative status aggregation, single-light priority and tooltip composition
 // ---------------------------------------------------------------------------
 
-test('standing aggregation priority error > blocked > working > done > idle; ties keep the list head (pinned-first order)', { timeout: 60_000 }, () => {
+test('standing aggregation priority error > blocked > working > done > idle; ties keep the list head (pinned-first order)', () => {
   const conversations = [
     conv({ id: 1, status: 'working', updatedAt: 9000 }),
     conv({ id: 2, status: 'blocked' }),
@@ -287,7 +287,7 @@ test('standing aggregation priority error > blocked > working > done > idle; tie
   assert.equal(resolveStandingStatusIndicator([], new Map()), null)
 })
 
-test('background in flight from a non-primary conversation still surfaces; summaries dedupe across conversations', { timeout: 60_000 }, () => {
+test('background in flight from a non-primary conversation still surfaces; summaries dedupe across conversations', () => {
   const conversations = [
     conv({ id: 1, status: 'idle', updatedAt: 9000 }),
     conv({ id: 2, status: 'idle' }),
@@ -303,7 +303,7 @@ test('background in flight from a non-primary conversation still surfaces; summa
   assert.equal(indicator?.backgroundSummary, '1 Running', 'identical footerText dedupes across conversations')
 })
 
-test('tooltip composition: an exclusive status light states only the main turn; the hollow-ring slot appends base status + background summary', { timeout: 60_000 }, () => {
+test('tooltip composition: an exclusive status light states only the main turn; the hollow-ring slot appends base status + background summary', () => {
   assert.equal(
     backgroundAwareStatusTooltip({ status: 'idle', backgroundActive: false, t: enT }),
     conversationStatusTooltip('idle', undefined, undefined, enT),
@@ -335,7 +335,7 @@ test('tooltip composition: an exclusive status light states only the main turn; 
   )
 })
 
-test('resolveConversationStatusLight & resolveConversationSubtreeBackground unify 5-state + background precedence', { timeout: 60_000 }, () => {
+test('resolveConversationStatusLight & resolveConversationSubtreeBackground unify 5-state + background precedence', () => {
   assert.equal(
     resolveConversationStatusLight({ conv: conv({ id: 1, status: 'error', pendingAskCount: 2 }), t: enT }).tone,
     'failed',
@@ -425,7 +425,6 @@ function renderSidebar(store: HelmxExternalStore): string {
   return renderToString(e(HelmxExternalStoreContext.Provider, { value: store }, e(Sidebar)))
 }
 
-
 /** Strip the ActivityRail SSE status light wrapper so sidebar assertions only observe conversation lights. */
 function sidebarConversationHtml(html: string): string {
   const idx = html.indexOf('class="sidebar-context"')
@@ -441,7 +440,7 @@ function countStatusLights(html: string): number {
   ).length
 }
 
-test('working/blocked/error conversations + background in flight: only the main status light renders, no background class', { timeout: 60_000 }, () => {
+test('working/blocked/error conversations + background in flight: only the main status light renders, no background class', () => {
   for (const [status, dotClass] of [
     ['working', 'status-dot-working'],
     ['blocked', 'status-dot-blocked'],
@@ -475,7 +474,7 @@ test('working/blocked/error conversations + background in flight: only the main 
   }
 })
 
-test('idle conversation + background in flight: only the background hollow ring renders; the tooltip states idle + background summary', { timeout: 60_000 }, () => {
+test('idle conversation + background in flight: only the background hollow ring renders; the tooltip states idle + background summary', () => {
   const store = sidebarStore({
     conversations: [
       conv({ id: 1, title: '主会话', profileId: 'assistant', createdAt: 9000, updatedAt: 9000 }),
@@ -497,7 +496,7 @@ test('idle conversation + background in flight: only the background hollow ring 
   assert.equal(countStatusLights(html), 1, 'the collapsed standing row carries exactly one light')
 })
 
-test('done conversation + background in flight: the green dot yields and only the background hollow ring renders', { timeout: 60_000 }, () => {
+test('done conversation + background in flight: the green dot yields and only the background hollow ring renders', () => {
   const store = sidebarStore({
     conversations: [
       conv({ id: 1, title: '主会话', profileId: 'assistant', status: 'done', createdAt: 9000, updatedAt: 9000 }),
@@ -516,7 +515,7 @@ test('done conversation + background in flight: the green dot yields and only th
   assert.equal(countStatusLights(html), 1, 'the collapsed standing row carries exactly one light')
 })
 
-test('no background work: unread done keeps its green dot; read done and idle render no light', { timeout: 60_000 }, () => {
+test('no background work: unread done keeps its green dot; read done and idle render no light', () => {
   const store = sidebarStore({
     conversations: [
       conv({ id: 1, title: '主会话', profileId: 'assistant', status: 'done', unread: true, createdAt: 9000, updatedAt: 9000 }),
@@ -535,7 +534,7 @@ test('no background work: unread done keeps its green dot; read done and idle re
   assert.equal(countStatusLights(html), 1, 'one light for the unread done conversation, none for idle')
 })
 
-test('working set rows: each root row carries its own single status light (done / background hollow ring / error)', { timeout: 60_000 }, () => {
+test('working set rows: each root row carries its own single status light (done / background hollow ring / error)', () => {
   const store = sidebarStore({
     conversations: [
       conv({ id: 1, title: '主会话', profileId: 'assistant', status: 'done', unread: true, createdAt: 9000, updatedAt: 9000 }),
@@ -557,7 +556,7 @@ test('working set rows: each root row carries its own single status light (done 
   assert.equal((html.match(/status-dot-background/g) ?? []).length, 1)
 })
 
-test('working set root trees: error, blocked and background in-flight each render single-light semantics on their own tree row', { timeout: 60_000 }, () => {
+test('working set root trees: error, blocked and background in-flight each render single-light semantics on their own tree row', () => {
   const store = sidebarStore({
     conversations: [
       conv({ id: 1, title: '出错话题', profileId: 'assistant', status: 'error', lastError: 'model_error: boom', createdAt: 9000, updatedAt: 9000 }),
@@ -585,7 +584,7 @@ test('working set root trees: error, blocked and background in-flight each rende
   assert.equal(countStatusLights(html), 3)
 })
 
-test('plugin disabled (contributions gone) or only neutral history counts left: no in-flight indicator at all', { timeout: 60_000 }, () => {
+test('plugin disabled (contributions gone) or only neutral history counts left: no in-flight indicator at all', () => {
   const conversations = [
     conv({ id: 1, title: '主会话', profileId: 'assistant', createdAt: 9000, updatedAt: 9000 }),
     conv({ id: 50, title: '别处', profileId: 'coder' }),
@@ -618,7 +617,7 @@ function indicatorAfterLabel(row: Element, expectedSelector: string): boolean {
   return slot.querySelector(expectedSelector) !== null
 }
 
-test('trailing status slot: root rows and expanded descendants render status lights in .nav-item-meta .sidebar-status-slot, omit on idle, and preserve in batch mode', { timeout: 60_000 }, async () => {
+test('trailing status slot: root rows and expanded descendants render status lights in .nav-item-meta .sidebar-status-slot, omit on idle, and preserve in batch mode', async () => {
   const store = sidebarStore({
     conversations: [
       conv({ id: 1, title: '当前在跑', profileId: 'assistant', status: 'working', doing: '正在思考方案', createdAt: 9000, updatedAt: 9000 }),
@@ -692,12 +691,11 @@ test('trailing status slot: root rows and expanded descendants render status lig
   }
 })
 
-
 // ---------------------------------------------------------------------------
 // Mount path: badge docs load on demand via the Sidebar effect (pure functions have zero side effects)
 // ---------------------------------------------------------------------------
 
-test('after Sidebar mounts, ensurePluginDoc loads the badge docs of hit panels on demand', { timeout: 60_000 }, async () => {
+test('after Sidebar mounts, ensurePluginDoc loads the badge docs of hit panels on demand', async () => {
   // 真实 ensurePluginDoc 经 pluginsApi.getPublicDoc 拉取；以拦截到的请求 URL 断言按需加载目标。
   const docUrls: string[] = []
   const originalFetch = globalThis.fetch
@@ -737,7 +735,7 @@ test('after Sidebar mounts, ensurePluginDoc loads the badge docs of hit panels o
 // Sidebar rendering and DOM updates: the contextUsage.compacting background hollow ring and single-light semantics
 // ---------------------------------------------------------------------------
 
-test('Sidebar render: idle/done conversations with compacting=true render the background hollow ring, working keeps the main light exclusive, workflow badges dedupe-join', { timeout: 60_000 }, () => {
+test('Sidebar render: idle/done conversations with compacting=true render the background hollow ring, working keeps the main light exclusive, workflow badges dedupe-join', () => {
   // idle + compacting=true -> hollow ring + compaction summary
   const idleHtml = renderSidebar(
     sidebarStore({
@@ -834,7 +832,7 @@ test('Sidebar render: idle/done conversations with compacting=true render the ba
   assert.equal(countStatusLights(combinedHtml), 1)
 })
 
-test('Sidebar DOM update: flipping a conversation compacting false -> true lights the hollow ring immediately (no stale closure)', { timeout: 60_000 }, async () => {
+test('Sidebar DOM update: flipping a conversation compacting false -> true lights the hollow ring immediately (no stale closure)', async () => {
   const convIdle = conv({ id: 1, title: '主会话', profileId: 'assistant', status: 'idle', createdAt: 9000, updatedAt: 9000 })
   const store = sidebarStore({
     conversations: [convIdle, conv({ id: 50, title: '别处', profileId: 'coder' })],
@@ -888,7 +886,7 @@ function findNavRow(html: string, label: string): Element {
   return match
 }
 
-test('ViewNavGroup and SettingsNavGroup split double-open: main/split highlights, focus ticks and .nav-pane-tag (single screen adds no Settings meta)', { timeout: 60_000 }, () => {
+test('ViewNavGroup and SettingsNavGroup split double-open: main/split highlights, focus ticks and .nav-pane-tag (single screen adds no Settings meta)', () => {
   const viewContributions: PluginUiContribution[] = [
     {
       pluginId: 'builtin:herdr',
@@ -996,7 +994,7 @@ test('ViewNavGroup and SettingsNavGroup split double-open: main/split highlights
 // Locale wiring: shell chrome copy follows the active store locale
 // ---------------------------------------------------------------------------
 
-test('zh-CN sidebar render: conversations working set shows Chinese chrome copy and archived footer entry (no archived rows in working set)', { timeout: 60_000 }, () => {
+test('zh-CN sidebar render: conversations working set shows Chinese chrome copy and archived footer entry (no archived rows in working set)', () => {
   const store = sidebarStore({
     locale: 'zh-CN',
     conversations: [
@@ -1013,7 +1011,7 @@ test('zh-CN sidebar render: conversations working set shows Chinese chrome copy 
   assert.ok(!html.includes('By status'), 'no leftover English group-by copy under zh-CN')
 })
 
-test('SidebarConversationList switches copy immediately on setLocale (en -> zh-CN -> en)', { timeout: 60_000 }, async () => {
+test('SidebarConversationList switches copy immediately on setLocale (en -> zh-CN -> en)', async () => {
   const store = sidebarStore({ locale: 'en' })
   function Harness(): React.JSX.Element {
     return e(HelmxExternalStoreContext.Provider, { value: store }, e(Sidebar))
@@ -1044,7 +1042,7 @@ test('SidebarConversationList switches copy immediately on setLocale (en -> zh-C
   }
 })
 
-test('ActivityRail StatusDot renders unified StatusLight with role="img", aria-label, data-tone and tooltip', { timeout: 60_000 }, () => {
+test('ActivityRail StatusDot renders unified StatusLight with role="img", aria-label, data-tone and tooltip', () => {
   const connectedHtml = renderSidebar(sidebarStore({ sseConnected: true, locale: 'en' }))
   const connectedBrand = connectedHtml.match(/<div class="activity-rail-brand"[\s\S]*?<\/div>/)?.[0] ?? ''
   assert.ok(connectedBrand.includes('class="activity-rail-status-light"'), 'wraps StatusLight with positioning class')

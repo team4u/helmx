@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import {
   HelmxError,
   LOCAL_NODE_HOST_HINT,
@@ -14,9 +14,7 @@ import {
 } from '../src/index.js'
 import * as browserEntry from '../src/browser.js'
 
-const TIMEOUT = { timeout: 60_000 } as const
-
-test('protocol utils: browser and root entries expose identical canonical helper instances', TIMEOUT, () => {
+test('protocol utils: browser and root entries expose identical canonical helper instances', () => {
   assert.equal(browserEntry.errorMessageOf, errorMessageOf)
   assert.equal(browserEntry.isRecord, isRecord)
   assert.equal(browserEntry.isJsonObject, isJsonObject)
@@ -27,7 +25,7 @@ test('protocol utils: browser and root entries expose identical canonical helper
   assert.equal(browserEntry.assertDirectoryOnEnv, assertDirectoryOnEnv)
 })
 
-test('errorMessageOf: extracts Error.message, stringifies primitives, and never throws on exotic objects', TIMEOUT, () => {
+test('errorMessageOf: extracts Error.message, stringifies primitives, and never throws on exotic objects', () => {
   assert.equal(errorMessageOf(new Error('boom')), 'boom')
   assert.equal(errorMessageOf(new Error('')), '')
   assert.equal(errorMessageOf(new TypeError('bad type')), 'bad type')
@@ -59,7 +57,7 @@ test('errorMessageOf: extracts Error.message, stringifies primitives, and never 
   assert.equal(errorMessageOf(throwingToString), '[object Object]')
 })
 
-test('isRecord / isJsonObject vs isPlainObject: enforces loose vs strict prototype boundaries', TIMEOUT, () => {
+test('isRecord / isJsonObject vs isPlainObject: enforces loose vs strict prototype boundaries', () => {
   class CustomBox {
     value = 1
   }
@@ -92,7 +90,7 @@ test('isRecord / isJsonObject vs isPlainObject: enforces loose vs strict prototy
   }
 })
 
-test('formatModelShortName: keeps tier/<id>, strips provider/route segments, and handles edge inputs', TIMEOUT, () => {
+test('formatModelShortName: keeps tier/<id>, strips provider/route segments, and handles edge inputs', () => {
   assert.equal(formatModelShortName(undefined), '')
   assert.equal(formatModelShortName(''), '')
   assert.equal(formatModelShortName('   '), '')
@@ -113,7 +111,7 @@ test('formatModelShortName: keeps tier/<id>, strips provider/route segments, and
   assert.equal(formatModelShortName('/'), '/')
 })
 
-test('assertProfileId: guides tier/<id> mistakes to model parameter while preserving illegal profile id diagnostics', TIMEOUT, () => {
+test('assertProfileId: guides tier/<id> mistakes to model parameter while preserving illegal profile id diagnostics', () => {
   assert.doesNotThrow(() => assertProfileId('assistant'))
   assert.doesNotThrow(() => assertProfileId('code-reviewer-2'))
 
@@ -150,7 +148,7 @@ test('assertProfileId: guides tier/<id> mistakes to model parameter while preser
   }
 })
 
-test('cwdNotFoundError and assertDirectoryOnEnv: distinguish directory, symlink target, missing/file, permission, and transport errors', TIMEOUT, async () => {
+test('cwdNotFoundError and assertDirectoryOnEnv: distinguish directory, symlink target, missing/file, permission, and transport errors', async () => {
   const localErr = cwdNotFoundError('local', '/missing/dir')
   assert.equal(localErr.code, 'cwd_not_found')
   assert.equal(localErr.status, 400)

@@ -9,12 +9,12 @@
  *
  * Runner: tsx --test; every test specifies timeout: 60_000 against deadlocks.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import { strict as assert } from 'node:assert'
 
 import { pluginDataDirName } from '../src/plugins/plugin-dir-name.js'
 
-test('built-in plugin id directory name excludes Windows reserved characters', { timeout: 60_000 }, () => {
+test('built-in plugin id directory name excludes Windows reserved characters', () => {
   assert.equal(pluginDataDirName('builtin:mentions'), 'builtin%3Amentions')
   assert.equal(pluginDataDirName('builtin:workflow'), 'builtin%3Aworkflow')
   // Directory names must never contain : / \ etc. invalid characters (Windows filename hard rule).
@@ -26,13 +26,13 @@ test('built-in plugin id directory name excludes Windows reserved characters', {
   assert.equal(names.size, 3)
 })
 
-test('external plugin IDs without colons return verbatim (preserving ctx.dataDir directory convention)', { timeout: 60_000 }, () => {
+test('external plugin IDs without colons return verbatim (preserving ctx.dataDir directory convention)', () => {
   for (const id of ['demo-external', 'my.plugin-1', 'Some_Plugin']) {
     assert.equal(pluginDataDirName(id), id)
   }
 })
 
-test('any ID containing a colon must never pass through unescaped (general Windows rule)', { timeout: 60_000 }, () => {
+test('any ID containing a colon must never pass through unescaped (general Windows rule)', () => {
   for (const id of ['test:probe', 'remote:stub-node', 'builtin:herdr']) {
     assert.doesNotMatch(pluginDataDirName(id), /:/, `${id} directory name still contains a colon`)
   }

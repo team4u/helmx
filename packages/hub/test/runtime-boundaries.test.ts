@@ -3,19 +3,19 @@ import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/u
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import { openHubTestEnv, type HubTestEnv } from './helpers/hub-test-env.js'
 import { handleApi } from '@helmx/hub-http'
 
 let fixture: HubTestEnv
 
-before(async () => {
+beforeAll(async () => {
   fixture = await openHubTestEnv({ prefix: 'helmx-runtime-boundary-' })
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await fixture?.close().catch(() => {})
-}, { timeout: 60_000 })
+})
 
 function collectStrings(value: unknown): string[] {
   if (typeof value === 'string') return [value]
@@ -24,7 +24,7 @@ function collectStrings(value: unknown): string[] {
   return []
 }
 
-test('真实组合：插件对象工具输出、全局机密脱敏与超长输出 Spill 共用最终边界', { timeout: 60_000 }, async () => {
+test('真实组合：插件对象工具输出、全局机密脱敏与超长输出 Spill 共用最终边界', async () => {
   const { kernel } = fixture
   const conv = await kernel.conversations.createConversation({ title: 'boundary-results' })
   const secret = ['example"quoted', 'next line'].join('\n')
@@ -63,7 +63,7 @@ test('真实组合：插件对象工具输出、全局机密脱敏与超长输�
   }
 })
 
-test('真实组合：before_turn 可筛选内核工具，并应用消息与系统段落改写', { timeout: 60_000 }, async () => {
+test('真实组合：before_turn 可筛选内核工具，并应用消息与系统段落改写', async () => {
   const { kernel } = fixture
   const conv = await kernel.conversations.createConversation({ title: 'boundary-turn' })
   let sawKernelTool = false
@@ -102,7 +102,7 @@ test('真实组合：before_turn 可筛选内核工具，并应用消息与系�
   }
 })
 
-test('真实组合：关闭时停止释放插件服务并结束仍连接的 SSE 读取', { timeout: 60_000 }, async () => {
+test('真实组合：关闭时停止释放插件服务并结束仍连接的 SSE 读取', async () => {
   let stopped = false
   await fixture.kernel.plugins.register({
     id: 'boundary:service',

@@ -19,7 +19,7 @@
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   COMPOSER_DOCK_SLOT,
   HelmxError,
@@ -64,7 +64,6 @@ import {
   makeTempDir,
 } from './helpers/plugin-test-env.js'
 
-const TIMEOUT = { timeout: 60_000 } as const
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u
 const HAN_RE = /[\u4e00-\u9fff]/
 
@@ -253,7 +252,7 @@ async function openStepsHarness(options: {
   }
 }
 
-test('contracts & pure helpers: normalizeStepItems, bounds, redaction, and presentationMeta validation', TIMEOUT, () => {
+test('contracts & pure helpers: normalizeStepItems, bounds, redaction, and presentationMeta validation', () => {
   assert.equal(STEPS_MAX_ITEMS, 12)
   assert.equal(STEPS_TITLE_MAX_CHARS, 120)
 
@@ -334,7 +333,7 @@ test('contracts & pure helpers: normalizeStepItems, bounds, redaction, and prese
   assert.equal(EMOJI_RE.test(formatStepsToolOutput(meta)), false)
 })
 
-test('registration & manifest: bilingual UI copy, English tool schemas, replay=safe, dock slot & toolView', TIMEOUT, async () => {
+test('registration & manifest: bilingual UI copy, English tool schemas, replay=safe, dock slot & toolView', async () => {
   const h = await openStepsHarness()
   try {
     const manifest = h.host.getManifest(STEPS_PLUGIN_ID)
@@ -365,7 +364,7 @@ test('registration & manifest: bilingual UI copy, English tool schemas, replay=s
   }
 })
 
-test('update_steps tool, actions (get/clear/dismiss), redaction, and ineligible conversation guards', TIMEOUT, async () => {
+test('update_steps tool, actions (get/clear/dismiss), redaction, and ineligible conversation guards', async () => {
   let clock = 1_700_000_000_000
   const childConv = makeConversationSummary({ id: 2, parentConversationId: 1 })
   const agentConv = makeConversationSummary({ id: 3, ownedBy: 'helmx' })
@@ -478,7 +477,7 @@ test('update_steps tool, actions (get/clear/dismiss), redaction, and ineligible 
   }
 })
 
-test('lifecycle convergence: turn_settled, human input auto-clear, pi.reset, multi-page rewind recovery, delete & hydrate', TIMEOUT, async () => {
+test('lifecycle convergence: turn_settled, human input auto-clear, pi.reset, multi-page rewind recovery, delete & hydrate', async () => {
   const sharedKv = new MemoryKvStore()
   const h = await openStepsHarness({ kvStore: sharedKv })
   try {
@@ -672,7 +671,7 @@ test('lifecycle convergence: turn_settled, human input auto-clear, pi.reset, mul
   }
 })
 
-test('KV hydrate ignores corrupt records and missing conversations', TIMEOUT, async () => {
+test('KV hydrate ignores corrupt records and missing conversations', async () => {
   const sharedKv = new MemoryKvStore()
   sharedKv.setParsed(STEPS_PLUGIN_ID, STEPS_KV_NAMESPACE, 'not-a-number', { steps: [{ title: 'x', status: 'done' }] })
   sharedKv.setParsed<StepsConversationRecord>(STEPS_PLUGIN_ID, STEPS_KV_NAMESPACE, '999', {
@@ -690,7 +689,7 @@ test('KV hydrate ignores corrupt records and missing conversations', TIMEOUT, as
   }
 })
 
-test('helmx.rewind scans past 5 history pages without truncation and terminates on cyclic cursors', TIMEOUT, async () => {
+test('helmx.rewind scans past 5 history pages without truncation and terminates on cyclic cursors', async () => {
   const h = await openStepsHarness()
   try {
     await h.host.executeTool(

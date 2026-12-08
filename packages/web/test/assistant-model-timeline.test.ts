@@ -12,7 +12,7 @@
  * - live / rewind 不产生假边界；busy 回合不展示模型标签。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
@@ -110,7 +110,7 @@ function collectTraces(turn: AssistantTurn): TraceShape[] {
 // 1. 身份解析与标签纯函数
 // ---------------------------------------------------------------------------
 
-test('parseAssistantModelIdentity：合法形状解析身份；thinkingLevel 空串视为缺省', { timeout: 60_000 }, () => {
+test('parseAssistantModelIdentity：合法形状解析身份；thinkingLevel 空串视为缺省', () => {
   const entry = modelAssistantEntry('1', 'faux', 'glm-4.7', [{ type: 'text', text: '回答' }], { thinkingLevel: 'high' })
   assert.deepEqual(parseAssistantModelIdentity(entry), { provider: 'faux', model: 'glm-4.7', thinkingLevel: 'high' })
 
@@ -121,7 +121,7 @@ test('parseAssistantModelIdentity：合法形状解析身份；thinkingLevel 空
   assert.deepEqual(parseAssistantModelIdentity(emptyLevel), { provider: 'faux', model: 'glm-4.7' })
 })
 
-test('parseAssistantModelIdentity：身份不完整/非法返回 undefined，绝不伪造', { timeout: 60_000 }, () => {
+test('parseAssistantModelIdentity：身份不完整/非法返回 undefined，绝不伪造', () => {
   // provider / model 缺失或空白
   assert.equal(parseAssistantModelIdentity(modelAssistantEntry('1', '', 'glm-4.7', [])), undefined)
   assert.equal(parseAssistantModelIdentity(modelAssistantEntry('2', 'faux', '  ', [])), undefined)
@@ -142,7 +142,7 @@ test('parseAssistantModelIdentity：身份不完整/非法返回 undefined，绝
   assert.equal(parseAssistantModelIdentity(toolResultEntry('7', 'c1', 'ok')), undefined)
 })
 
-test('模型标签：短标签取 model 末段，完整标签 provider/model（+ 思考档位）', { timeout: 60_000 }, () => {
+test('模型标签：短标签取 model 末段，完整标签 provider/model（+ 思考档位）', () => {
   const id: AssistantModelIdentity = { provider: 'faux', model: 'glm-4.7', thinkingLevel: 'high' }
   assert.equal(assistantModelShortLabel(id), 'glm-4.7')
   assert.equal(assistantModelFullLabel(id, enT), 'faux/glm-4.7 · thinking high')
@@ -151,7 +151,7 @@ test('模型标签：短标签取 model 末段，完整标签 provider/model（+
   assert.equal(assistantModelShortLabel({ provider: 'p', model: 'vendor/glm-4.7' }), 'glm-4.7')
 })
 
-test('sameAssistantModelIdentity：只比较 provider+model；thinkingLevel 不参与', { timeout: 60_000 }, () => {
+test('sameAssistantModelIdentity：只比较 provider+model；thinkingLevel 不参与', () => {
   const a: AssistantModelIdentity = { provider: 'faux', model: 'glm-4.7' }
   assert.ok(sameAssistantModelIdentity(a, { provider: 'faux', model: 'glm-4.7' }))
   assert.ok(sameAssistantModelIdentity(a, { provider: 'faux', model: 'glm-4.7', thinkingLevel: 'low' }))
@@ -164,7 +164,7 @@ test('sameAssistantModelIdentity：只比较 provider+model；thinkingLevel 不�
 // 2. 回合拆分（模型层；thinkingLevel 不拆分）
 // ---------------------------------------------------------------------------
 
-test('同模型不同 thinkingLevel：仍是一个回合、无模型边界，且不伪造单一档位', { timeout: 60_000 }, () => {
+test('同模型不同 thinkingLevel：仍是一个回合、无模型边界，且不伪造单一档位', () => {
   const items = buildTimelineItems([
     modelAssistantEntry('1', 'faux', 'glm-4.7', [
       { type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pwd' } },
@@ -179,7 +179,7 @@ test('同模型不同 thinkingLevel：仍是一个回合、无模型边界，且
   assert.deepEqual(boundaryKeys(items), [])
 })
 
-test('同模型同 thinkingLevel：归并一个回合，完整标签保留档位', { timeout: 60_000 }, () => {
+test('同模型同 thinkingLevel：归并一个回合，完整标签保留档位', () => {
   const items = buildTimelineItems([
     modelAssistantEntry('1', 'faux', 'glm-4.7', [{ type: 'text', text: '第一段' }], { thinkingLevel: 'high' }),
     modelAssistantEntry('2', 'faux', 'glm-4.7', [{ type: 'text', text: '第二段' }], { thinkingLevel: 'high' }),
@@ -189,7 +189,7 @@ test('同模型同 thinkingLevel：归并一个回合，完整标签保留档位
   assert.deepEqual(turns[0]!.model, { provider: 'faux', model: 'glm-4.7', thinkingLevel: 'high' })
 })
 
-test('已知 A 后混入未知 entry：回合不拆分、整体不贴模型标签、无边界（不把未知内容伪装成 A）', { timeout: 60_000 }, () => {
+test('已知 A 后混入未知 entry：回合不拆分、整体不贴模型标签、无边界（不把未知内容伪装成 A）', () => {
   // A 可信 -> 不可信 entry -> 再来一个可信 A：污染持续，不因后续同模型 entry 恢复标签
   const items = buildTimelineItems([
     modelAssistantEntry('1', 'faux', 'glm-4.7', [{ type: 'text', text: '可信段' }], { thinkingLevel: 'high' }),
@@ -203,7 +203,7 @@ test('已知 A 后混入未知 entry：回合不拆分、整体不贴模型标�
   assert.deepEqual(boundaryKeys(items), [])
 })
 
-test('污染回合后遇明确不同模型 entry：重新开回合并带新标签；前一回合无标签故无边界', { timeout: 60_000 }, () => {
+test('污染回合后遇明确不同模型 entry：重新开回合并带新标签；前一回合无标签故无边界', () => {
   const items = buildTimelineItems([
     modelAssistantEntry('1', 'faux', 'glm-4.6', [{ type: 'text', text: 'A 可信段' }]),
     legacyAssistantEntry('2', [{ type: 'text', text: '未知模型段' }]),
@@ -219,7 +219,7 @@ test('污染回合后遇明确不同模型 entry：重新开回合并带新标�
   assert.deepEqual(boundaryKeys(items), [])
 })
 
-test('先未知后已知：不比较、不拆分、不贴标签（基准从未建立，后续不同模型也不比较）', { timeout: 60_000 }, () => {
+test('先未知后已知：不比较、不拆分、不贴标签（基准从未建立，后续不同模型也不比较）', () => {
   const items = buildTimelineItems([
     legacyAssistantEntry('1', [{ type: 'text', text: '未知模型段' }]),
     modelAssistantEntry('2', 'faux', 'glm-4.6', [{ type: 'text', text: 'A 段' }]),
@@ -231,7 +231,7 @@ test('先未知后已知：不比较、不拆分、不贴标签（基准从未�
   assert.deepEqual(boundaryKeys(items), [])
 })
 
-test('相邻 assistant entry 模型不同：拆分为两个回合，各自携带实际模型', { timeout: 60_000 }, () => {
+test('相邻 assistant entry 模型不同：拆分为两个回合，各自携带实际模型', () => {
   const items = buildTimelineItems([
     modelAssistantEntry('1', 'faux', 'glm-4.6', [{ type: 'text', text: 'A 的回答' }]),
     modelAssistantEntry('2', 'faux', 'glm-4.7', [{ type: 'text', text: 'B 的回答' }]),
@@ -246,7 +246,7 @@ test('相邻 assistant entry 模型不同：拆分为两个回合，各自携带
   assert.deepEqual(buildAssistantModelBoundaries(items).get(turns[1]!.key), { provider: 'faux', model: 'glm-4.7' })
 })
 
-test('同一工具回合 A→B：按新模型 entry 拆分，tool-result 仍与 A 回合配对', { timeout: 60_000 }, () => {
+test('同一工具回合 A→B：按新模型 entry 拆分，tool-result 仍与 A 回合配对', () => {
   const items = buildTimelineItems([
     modelAssistantEntry('1', 'faux', 'glm-4.6', [
       { type: 'text', text: '先查一下' },
@@ -271,7 +271,7 @@ test('同一工具回合 A→B：按新模型 entry 拆分，tool-result 仍与 
   assert.deepEqual(boundaryKeys(items), [turns[1]!.key])
 })
 
-test('A→B→C 三段模型：拆分为三个回合，前两个新模型回合各产生一处边界', { timeout: 60_000 }, () => {
+test('A→B→C 三段模型：拆分为三个回合，前两个新模型回合各产生一处边界', () => {
   const items = buildTimelineItems([
     modelAssistantEntry('1', 'faux', 'm-a', [{ type: 'text', text: 'A' }]),
     modelAssistantEntry('2', 'faux', 'm-b', [{ type: 'text', text: 'B' }]),
@@ -286,7 +286,7 @@ test('A→B→C 三段模型：拆分为三个回合，前两个新模型回合�
   assert.deepEqual(boundaryKeys(items), [turns[1]!.key, turns[2]!.key])
 })
 
-test('正常对话 assistant-human-assistant：跨 human 输入回看，A→B 仍渲染边界', { timeout: 60_000 }, () => {
+test('正常对话 assistant-human-assistant：跨 human 输入回看，A→B 仍渲染边界', () => {
   const items = buildTimelineItems([
     humanInputEntry('1', '第一问'),
     modelAssistantEntry('2', 'faux', 'glm-4.6', [{ type: 'text', text: 'A 的回答' }]),
@@ -302,7 +302,7 @@ test('正常对话 assistant-human-assistant：跨 human 输入回看，A→B �
   )
 })
 
-test('同模型跨 human 输入的正常对话：不产生边界（回归）', { timeout: 60_000 }, () => {
+test('同模型跨 human 输入的正常对话：不产生边界（回归）', () => {
   const items = buildTimelineItems([
     humanInputEntry('1', '第一问'),
     modelAssistantEntry('2', 'faux', 'glm-4.7', [{ type: 'text', text: 'A' }]),
@@ -313,7 +313,7 @@ test('同模型跨 human 输入的正常对话：不产生边界（回归）', {
   assert.deepEqual(boundaryKeys(items), [])
 })
 
-test('reset / compaction 上下文边界停止回看：边界后的首个新模型回合无边界', { timeout: 60_000 }, () => {
+test('reset / compaction 上下文边界停止回看：边界后的首个新模型回合无边界', () => {
   const items = buildTimelineItems([
     humanInputEntry('1', '问'),
     modelAssistantEntry('2', 'faux', 'glm-4.6', [{ type: 'text', text: '旧上下文回答' }]),
@@ -326,7 +326,7 @@ test('reset / compaction 上下文边界停止回看：边界后的首个新模�
   assert.deepEqual(boundaryKeys(items), [], '上下文分割线之前的模型历史不与当前回合比较')
 })
 
-test('身份不完整/非法：不拆分、不贴标签、不与已知模型比较产生边界', { timeout: 60_000 }, () => {
+test('身份不完整/非法：不拆分、不贴标签、不与已知模型比较产生边界', () => {
   // 首个 assistant 身份非法：后续合法身份既不拆分也不冒充
   const items = buildTimelineItems([
     legacyAssistantEntry('1', [{ type: 'text', text: '旧格式回答' }]),
@@ -364,7 +364,7 @@ test('身份不完整/非法：不拆分、不贴标签、不与已知模型比�
 // 3. live / rewind 不产生假边界
 // ---------------------------------------------------------------------------
 
-test('live 合并：流式内容并入当前回合，不产生假模型边界', { timeout: 60_000 }, () => {
+test('live 合并：流式内容并入当前回合，不产生假模型边界', () => {
   // 纯 live（尚无任何 assistant entry）：不标模型
   const pureLive = buildTimelineItems([], {
     live: { conversationId: 1, text: '流式回答', tools: [], updatedAt: 5 },
@@ -384,7 +384,7 @@ test('live 合并：流式内容并入当前回合，不产生假模型边界', 
   assert.deepEqual(boundaryKeys(items), [], '首个（唯一）回合无边界')
 })
 
-test('live 合并落在拆分后的新模型回合（最后回合）上', { timeout: 60_000 }, () => {
+test('live 合并落在拆分后的新模型回合（最后回合）上', () => {
   const items = buildTimelineItems(
     [
       modelAssistantEntry('1', 'faux', 'glm-4.6', [{ type: 'text', text: 'A' }]),
@@ -401,7 +401,7 @@ test('live 合并落在拆分后的新模型回合（最后回合）上', { time
   assert.deepEqual(boundaryKeys(items), [turns[1]!.key])
 })
 
-test('rewind 覆盖的新模型 entry 不产生边界（被覆盖历史不参与派生）', { timeout: 60_000 }, () => {
+test('rewind 覆盖的新模型 entry 不产生边界（被覆盖历史不参与派生）', () => {
   const items = buildTimelineItems([
     modelAssistantEntry('1', 'faux', 'glm-4.6', [{ type: 'text', text: '保留的回答' }]),
     modelAssistantEntry('2', 'faux', 'glm-4.7', [{ type: 'text', text: '被覆盖的回答' }]),
@@ -452,7 +452,7 @@ function renderTimeline(entries: ConversationEntry[], conv: ConversationSummary,
   )
 }
 
-test('ConversationTimeline：assistant-human-assistant 的 A→B 渲染边界与各块标签', { timeout: 60_000 }, () => {
+test('ConversationTimeline：assistant-human-assistant 的 A→B 渲染边界与各块标签', () => {
   const conv = makeSummary(1, 'idle')
   const entries: ConversationEntry[] = [
     humanInputEntry('1', '第一问'),
@@ -478,7 +478,7 @@ test('ConversationTimeline：assistant-human-assistant 的 A→B 渲染边界与
   assert.doesNotMatch(html, /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u)
 })
 
-test('ConversationTimeline：同模型不同 thinkingLevel 不渲染边界；回合内档位混合时 title 不伪造单一档位', { timeout: 60_000 }, () => {
+test('ConversationTimeline：同模型不同 thinkingLevel 不渲染边界；回合内档位混合时 title 不伪造单一档位', () => {
   // 跨 human 的两个回合各自档位一致：无边界，各自如实展示自己的档位
   const twoTurns = renderTimeline(
     [
@@ -507,7 +507,7 @@ test('ConversationTimeline：同模型不同 thinkingLevel 不渲染边界；回
   assert.ok(!mixedTurn.includes('思考'), '回合内档位不一致时完整标签不出现任何单一档位')
 })
 
-test('ConversationTimeline：身份缺失不渲染边界与标签；busy 回合不展示模型标签', { timeout: 60_000 }, () => {
+test('ConversationTimeline：身份缺失不渲染边界与标签；busy 回合不展示模型标签', () => {
   // 旧格式（无 provider/model）：无边界、无标签
   const idle = renderTimeline(
     [

@@ -5,7 +5,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { createHubTestApp, openHubHttpEnv, useTempDir, type HubTestApp } from './helpers/hub-test-env.js'
 
 function initialConvOf(app: HubTestApp) {
@@ -16,7 +16,7 @@ function initialConvOf(app: HubTestApp) {
   return conv
 }
 
-test('删除初始人类会话成功且重启不复活，零会话下仍可新建', { timeout: 60_000 }, async (t) => {
+test('删除初始人类会话成功且重启不复活，零会话下仍可新建', async (t) => {
   const dir = join(useTempDir(t, 'helmx-initial-del-'), 'restart')
   const first = await createHubTestApp({ dataDir: dir, cwd: dir })
   const initial = initialConvOf(first.app)
@@ -38,7 +38,7 @@ test('删除初始人类会话成功且重启不复活，零会话下仍可新�
   }
 })
 
-test('HTTP 删除、受管保护与触发器路由契约（无显式目标投递 / 全删空按需新建 / 失效显式目标 404 不静默改投）', { timeout: 60_000 }, async () => {
+test('HTTP 删除、受管保护与触发器路由契约（无显式目标投递 / 全删空按需新建 / 失效显式目标 404 不静默改投）', async () => {
   const env = await openHubHttpEnv({ prefix: 'helmx-initial-http-' })
   try {
     const initial = initialConvOf(env.app)

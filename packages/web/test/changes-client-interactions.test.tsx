@@ -16,7 +16,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, describe, test } from 'node:test'
+import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -39,7 +39,6 @@ const e = React.createElement
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 ;(globalThis as Record<string, unknown>).React = React
 
-const TIMEOUT = { timeout: 60_000 } as const
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
 interface ChangesClientComponents {
@@ -515,8 +514,8 @@ function handleSampleAction(pluginId: string, actionId: string, input: Record<st
   return {}
 }
 
-describe('changes-client-interactions', { timeout: 60_000 }, () => {
-  before(async () => {
+describe('changes-client-interactions', () => {
+  beforeAll(async () => {
     mountSharedPluginNamespaces({ realHooks: true })
     const [screenMod, wbMod, slotsMod] = await Promise.all([
       importBuiltinClientModule('builtin:changes', 'screen.tsx'),
@@ -528,9 +527,9 @@ describe('changes-client-interactions', { timeout: 60_000 }, () => {
       ChangesWorkbenchPanel: wbMod['ChangesWorkbenchPanel'] as ChangesClientComponents['ChangesWorkbenchPanel'],
       SwarmWorktreeActionsSlot: slotsMod['SwarmWorktreeActionsSlot'] as ChangesClientComponents['SwarmWorktreeActionsSlot'],
     }
-  }, TIMEOUT)
+  })
 
-  test('ChangesInspectorScreen：作用域严格收敛、无参数空态不盲猜、URL sp.file 窄屏导航、Commit 下拉框与换行切换', TIMEOUT, async () => {
+  test('ChangesInspectorScreen：作用域严格收敛、无参数空态不盲猜、URL sp.file 窄屏导航、Commit 下拉框与换行切换', async () => {
     // 1. No URL params and no ctx.conversationId -> renders empty state instead of guessing a conversation
     const emptyHarness = createChangesHarness({
       conversations: [makeConv(1), makeConv(2, { title: 'Other conv', cwd: '/repo/other' })],
@@ -700,7 +699,7 @@ describe('changes-client-interactions', { timeout: 60_000 }, () => {
     }
   })
 
-  test('ChangesInspectorScreen：文件数 >= 8 时展示搜索框并实时筛选', TIMEOUT, async () => {
+  test('ChangesInspectorScreen：文件数 >= 8 时展示搜索框并实时筛选', async () => {
     const eightFiles = Array.from({ length: 8 }, (_, idx) => ({
       path: `src/file-${idx + 1}.ts`,
       status: 'M' as const,
@@ -731,7 +730,7 @@ describe('changes-client-interactions', { timeout: 60_000 }, () => {
     }
   })
 
-  test('ChangesWorkbenchPanel & SwarmWorktreeActionsSlot：统一 MasterDetail 自适应舞台、本会话收敛、无嵌套分屏与工作台切签', TIMEOUT, async () => {
+  test('ChangesWorkbenchPanel & SwarmWorktreeActionsSlot：统一 MasterDetail 自适应舞台、本会话收敛、无嵌套分屏与工作台切签', async () => {
     const conv = makeConv(1)
 
     // 1. Clean working tree with NO worktrees: hides target selector, and `Inspect recent commits` switches in place

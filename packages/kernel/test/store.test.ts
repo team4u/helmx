@@ -11,7 +11,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { FTS_SCHEMA_VERSION, FTS_SCHEMA_VERSION_KEY, openHelmxDatabase, type HelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore, summaryOf, type ConvMeta } from '../src/runtime/store.js'
@@ -112,16 +112,16 @@ function conv(id: number, overrides: Partial<ConvMeta> = {}): ConvMeta {
 /** Fixed parent tool call ID used for link table tests. */
 const parentToolId = 'call-tool-3001'
 
-describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () => {
+describe('HelmxStore durability layer (real SQLite)', () => {
   let dir: string
-  before(async () => {
+  beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), 'helmx-store-suite-'))
-  }, { timeout: 60_000 })
-  after(async () => {
+  })
+  afterAll(async () => {
     await rm(dir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
-  it('flushPublic awaits real drain: writes are immediately readable in a reopened store', { timeout: 60_000 }, async () => {
+  it('flushPublic awaits real drain: writes are immediately readable in a reopened store', async () => {
     const base = await mkdtemp(join(dir, 'drain-'))
     const { store, database } = await openStoreAt(base)
     store.upsertConv(conv(7, { title: 'drain-me' }))
@@ -135,7 +135,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     await rm(base, { recursive: true, force: true })
   })
 
-  it('deleteGlobalPluginDocs: exact prefix purge (colon-bearing IDs and kernel keys untouched, no restart resurrection)', { timeout: 60_000 }, async () => {
+  it('deleteGlobalPluginDocs: exact prefix purge (colon-bearing IDs and kernel keys untouched, no restart resurrection)', async () => {
     const base = await mkdtemp(join(dir, 'purge-doc-'))
     const { store, database } = await openStoreAt(base)
     // Simulate createGlobalDocumentStore layout: global docs stored under __global with name = `${pluginId}:${doc}`
@@ -169,7 +169,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     await rm(base, { recursive: true, force: true })
   })
 
-  it('deletePluginSessionDocs: deletes all session docs for plugin (others preserved, no resurrection)', { timeout: 60_000 }, async () => {
+  it('deletePluginSessionDocs: deletes all session docs for plugin (others preserved, no resurrection)', async () => {
     const base = await mkdtemp(join(dir, 'purge-session-'))
     const { store, database } = await openStoreAt(base)
     store.putPluginSessionDoc('foo', 'runs', 1, '{"a":1}')
@@ -195,7 +195,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     await rm(base, { recursive: true, force: true })
   })
 
-  it('SQL failure: flushPublic throws explicitly (never fakes success) and subsequent writes reject', { timeout: 60_000 }, async () => {
+  it('SQL failure: flushPublic throws explicitly (never fakes success) and subsequent writes reject', async () => {
     const base = await mkdtemp(join(dir, 'fail-'))
     const { store, database } = await openStoreAt(base)
     const fixture = attachFaults(database)
@@ -223,7 +223,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     await rm(base, { recursive: true, force: true })
   })
 
-  it('close awaits in-flight flush completion (tail chain drops no writes)', { timeout: 60_000 }, async () => {
+  it('close awaits in-flight flush completion (tail chain drops no writes)', async () => {
     const base = await mkdtemp(join(dir, 'close-'))
     const { store, database } = await openStoreAt(base)
     store.upsertConv(conv(10))
@@ -240,7 +240,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     await rm(base, { recursive: true, force: true })
   })
 
-  it('Ask terminal state restart consistency: settled status/spec/result never revert to pending', { timeout: 60_000 }, async () => {
+  it('Ask terminal state restart consistency: settled status/spec/result never revert to pending', async () => {
     const base = await mkdtemp(join(dir, 'ask-'))
     const { store, database } = await openStoreAt(base)
     store.putAsk({
@@ -279,7 +279,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     await rm(base, { recursive: true, force: true })
   })
 
-  it('FTS: repeated entry indexing dedups to one row; title updates refresh all rows; search pre-flushes', { timeout: 60_000 }, async () => {
+  it('FTS: repeated entry indexing dedups to one row; title updates refresh all rows; search pre-flushes', async () => {
     const base = await mkdtemp(join(dir, 'fts-'))
     const { store, database } = await openStoreAt(base)
     store.upsertConv(conv(5, { title: 'old-title' }))
@@ -307,7 +307,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     await rm(base, { recursive: true, force: true })
   })
 
-  it('upsertConv title change updates helmx_conversations and helmx_conversation_fts in the same transaction (FTS failure rolls back main table)', { timeout: 60_000 }, async () => {
+  it('upsertConv title change updates helmx_conversations and helmx_conversation_fts in the same transaction (FTS failure rolls back main table)', async () => {
     const base = await mkdtemp(join(dir, 'fts-title-tx-'))
     const { store, database } = await openStoreAt(base)
     try {
@@ -340,7 +340,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     }
   })
 
-  it('FTS atomic rebuild: failure rolls back preserving previous index (never fakes success)', { timeout: 60_000 }, async () => {
+  it('FTS atomic rebuild: failure rolls back preserving previous index (never fakes success)', async () => {
     const base = await mkdtemp(join(dir, 'rebuild-'))
     const { store, database } = await openStoreAt(base)
     store.indexFts(6, 1, 't', 'original content')
@@ -362,9 +362,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     await rm(base, { recursive: true, force: true })
   })
 
-  it('delete conversation: does not resurrect on restart (atomic tombstone + row cleanup), no leftover asks/artifacts', {
-    timeout: 60_000,
-  }, async () => {
+  it('delete conversation: does not resurrect on restart (atomic tombstone + row cleanup), no leftover asks/artifacts', async () => {
     const base = await mkdtemp(join(dir, 'del-'))
     const { store, database } = await openStoreAt(base)
     store.upsertConv(conv(11, { title: 'to-delete' }))
@@ -406,7 +404,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     await rm(base, { recursive: true, force: true })
   })
 
-  it('event sequence monotonicity: rejects negative/non-integer values and never regresses high watermark', { timeout: 60_000 }, async () => {
+  it('event sequence monotonicity: rejects negative/non-integer values and never regresses high watermark', async () => {
     const { store, database, dir: d } = await openStore()
     try {
       store.setEventSeq(10)
@@ -426,7 +424,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     }
   })
 
-  it('returned objects are cloned: external mutations do not corrupt mirror or queued SQL', { timeout: 60_000 }, async () => {
+  it('returned objects are cloned: external mutations do not corrupt mirror or queued SQL', async () => {
     const base = await mkdtemp(join(dir, 'clone-'))
     const { store, database } = await openStoreAt(base)
     store.upsertConv(conv(12, { tags: ['orig'] }))
@@ -449,7 +447,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     await rm(base, { recursive: true, force: true })
   })
 
-  it('putPluginDoc rejects invalid JSON explicitly; load fails explicitly on corrupted JSON', { timeout: 60_000 }, async () => {
+  it('putPluginDoc rejects invalid JSON explicitly; load fails explicitly on corrupted JSON', async () => {
     const base = await mkdtemp(join(dir, 'json-'))
     const { store, database } = await openStoreAt(base)
     assert.throws(() => store.putPluginDoc('p', 'bad', '{not-json'), HelmxError)
@@ -471,7 +469,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     await rm(base, { recursive: true, force: true })
   })
 
-  it('load fails explicitly with store_data_corrupted on structurally invalid persisted JSON/enums; write boundaries reject bad shapes', { timeout: 60_000 }, async () => {
+  it('load fails explicitly with store_data_corrupted on structurally invalid persisted JSON/enums; write boundaries reject bad shapes', async () => {
     const cases: Array<{ name: string; sql: string }> = [
       {
         name: 'conversations.tags = null',
@@ -618,7 +616,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     }
   })
 
-  it('database.close is idempotent: repeated close never throws', { timeout: 60_000 }, async () => {
+  it('database.close is idempotent: repeated close never throws', async () => {
     const base = await mkdtemp(join(dir, 'idem-'))
     const { database } = await openStoreAt(base)
     await database.close()
@@ -626,9 +624,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     await rm(base, { recursive: true, force: true })
   })
 
-  it('parentToolCallId column on helmx_conversations: read/write/clear/delete persist cleanly without separate link table', {
-    timeout: 60_000,
-  }, async () => {
+  it('parentToolCallId column on helmx_conversations: read/write/clear/delete persist cleanly without separate link table', async () => {
     const base = await mkdtemp(join(dir, 'link-'))
     const { store, database } = await openStoreAt(base)
     const linkTable = await database.db.get(
@@ -672,7 +668,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     await rm(base, { recursive: true, force: true })
   })
 
-  it('helmx_artifacts persists and restores kinds; invalid kinds fail at write and load boundaries', { timeout: 60_000 }, async () => {
+  it('helmx_artifacts persists and restores kinds; invalid kinds fail at write and load boundaries', async () => {
     const base = await mkdtemp(join(dir, 'art-kind-'))
     const { store, database } = await openStoreAt(base)
     store.putArtifact({
@@ -751,7 +747,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     await rm(base, { recursive: true, force: true })
   })
 
-  it('FTS Chinese trigram, <3-char short queries, mixed AND, cross-column AND, and injection safety', { timeout: 60_000 }, async () => {
+  it('FTS Chinese trigram, <3-char short queries, mixed AND, cross-column AND, and injection safety', async () => {
     const base = await mkdtemp(join(dir, 'fts-cn-'))
     const { store, database } = await openStoreAt(base)
     try {
@@ -866,7 +862,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     }
   })
 
-  it('FTS relevance ranking, per-conversation cap, title return, and safe highlight invariants', { timeout: 60_000 }, async () => {
+  it('FTS relevance ranking, per-conversation cap, title return, and safe highlight invariants', async () => {
     const base = await mkdtemp(join(dir, 'fts-rank-'))
     const { store, database } = await openStoreAt(base)
     try {
@@ -972,7 +968,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     }
   })
 
-  it('FTS metadata filtering (profileId, ownedBy, topLevelOnly, limit) works for trigram/short/mixed queries without breaking standalone FTS rows', { timeout: 60_000 }, async () => {
+  it('FTS metadata filtering (profileId, ownedBy, topLevelOnly, limit) works for trigram/short/mixed queries without breaking standalone FTS rows', async () => {
     const base = await mkdtemp(join(dir, 'fts-filter-'))
     const { store, database } = await openStoreAt(base)
     try {
@@ -1099,7 +1095,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     }
   })
 
-  it('FTS missing derived table recreate, crash-safe pending rebuild flag, and steady-state zero-rebuild', { timeout: 60_000 }, async () => {
+  it('FTS missing derived table recreate, crash-safe pending rebuild flag, and steady-state zero-rebuild', async () => {
     const base = await mkdtemp(join(dir, 'fts-ddl-'))
     try {
       // Fresh DB starts at latest FTS version with trigram DDL and needsFtsRebuild = false.
@@ -1154,7 +1150,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     }
   })
 
-  it('FTS rebuildFts preserves concurrent writes, title updates, deletions, and serializes overlapping calls', { timeout: 60_000 }, async () => {
+  it('FTS rebuildFts preserves concurrent writes, title updates, deletions, and serializes overlapping calls', async () => {
     const base = await mkdtemp(join(dir, 'fts-race-'))
     const { store, database } = await openStoreAt(base)
     try {
@@ -1230,7 +1226,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     }
   })
 
-  it('persists runDurationMs and runStartedAt across SQLite reload and derives earliestPendingAskCreatedAt in memory', { timeout: 60_000 }, async () => {
+  it('persists runDurationMs and runStartedAt across SQLite reload and derives earliestPendingAskCreatedAt in memory', async () => {
     const base = await mkdtemp(join(dir, 'timing-'))
     const { store, database } = await openStoreAt(base)
     try {
@@ -1344,7 +1340,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     }
   })
 
-  it('FTS v4 helmx_fts_map handles point index/title/remove/delete without full scan and coalesces setEventSeq bursts in-queue', { timeout: 60_000 }, async () => {
+  it('FTS v4 helmx_fts_map handles point index/title/remove/delete without full scan and coalesces setEventSeq bursts in-queue', async () => {
     assert.equal(FTS_SCHEMA_VERSION, 4)
     const { store, database, dir } = await openStore()
     try {
@@ -1418,7 +1414,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     }
   })
 
-  it('FTS v3 legacy schema (helmx_fts_map.entry_id TEXT) upgrades cleanly to v4 INTEGER and rejects legacy string rows', { timeout: 60_000 }, async () => {
+  it('FTS v3 legacy schema (helmx_fts_map.entry_id TEXT) upgrades cleanly to v4 INTEGER and rejects legacy string rows', async () => {
     const base = await mkdtemp(join(dir, 'fts-v3-upgrade-'))
     try {
       // Seed a DB, then downgrade helmx_fts_map & helmx_seq to simulate an on-disk v3 database.
@@ -1511,7 +1507,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     }
   })
 
-  it('SqliteMirrorQueue preserves FIFO, fail-closed latch, throwing onError isolation, and close() drain; ask-repo validators reject bad shapes', { timeout: 60_000 }, async () => {
+  it('SqliteMirrorQueue preserves FIFO, fail-closed latch, throwing onError isolation, and close() drain; ask-repo validators reject bad shapes', async () => {
     const base = await mkdtemp(join(dir, 'queue-'))
     const database = await openHelmxDatabase(base)
     try {

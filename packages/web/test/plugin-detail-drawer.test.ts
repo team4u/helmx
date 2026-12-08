@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import React, { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { PluginSummary } from '@helmx/protocol'
@@ -23,7 +23,7 @@ const { PluginDetailDrawer, PluginConfigForm } = await import('../src/plugins/Pl
 
 afterEach(() => {
   resetHappyDom()
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // 辅助工具与 Mock 插件数据
@@ -57,7 +57,7 @@ function typeIntoInput(input: HTMLInputElement, text: string): void {
 // 1. SSR 渲染测试：抽屉元信息、能力清单透视与 0 Emoji 铁律
 // ---------------------------------------------------------------------------
 
-test('PluginDetailDrawer：SSR 渲染包含抽屉主体、详细元信息与能力清单（Tools / Actions / Hooks）', { timeout: 60_000 }, () => {
+test('PluginDetailDrawer：SSR 渲染包含抽屉主体、详细元信息与能力清单（Tools / Actions / Hooks）', () => {
   const plugin = makePlugin({
     id: 'builtin:workflow',
     name: '工作流引擎',
@@ -104,7 +104,7 @@ test('PluginDetailDrawer：SSR 渲染包含抽屉主体、详细元信息与能�
   assert.doesNotMatch(html, /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u)
 })
 
-test('PluginDetailDrawer：当 open=false 时不渲染抽屉内容', { timeout: 60_000 }, () => {
+test('PluginDetailDrawer：当 open=false 时不渲染抽屉内容', () => {
   const plugin = makePlugin()
 
   const html = renderToString(
@@ -126,7 +126,7 @@ test('PluginDetailDrawer：当 open=false 时不渲染抽屉内容', { timeout: 
 // 2. DOM 交互测试：关闭按钮与 Escape 退出
 // ---------------------------------------------------------------------------
 
-test('PluginDetailDrawer：点击关闭按钮与按下 Escape 键触发 onClose 回调', { timeout: 60_000 }, async () => {
+test('PluginDetailDrawer：点击关闭按钮与按下 Escape 键触发 onClose 回调', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -174,7 +174,7 @@ test('PluginDetailDrawer：点击关闭按钮与按下 Escape 键触发 onClose 
 // 3. 启停控制测试：点击切换启停与 409 在途任务处理
 // ---------------------------------------------------------------------------
 
-test('PluginDetailDrawer：启停按钮响应用户操作并调用 onToggleEnabled', { timeout: 60_000 }, async () => {
+test('PluginDetailDrawer：启停按钮响应用户操作并调用 onToggleEnabled', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -257,7 +257,7 @@ test('PluginDetailDrawer：启停按钮响应用户操作并调用 onToggleEnabl
 // 4. 配置表单动态加载与保存测试
 // ---------------------------------------------------------------------------
 
-test('PluginDetailDrawer：根据 Schema 动态加载与渲染 PluginConfigForm，支持表单保存', { timeout: 60_000 }, async () => {
+test('PluginDetailDrawer：根据 Schema 动态加载与渲染 PluginConfigForm，支持表单保存', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -358,7 +358,7 @@ test('PluginDetailDrawer：根据 Schema 动态加载与渲染 PluginConfigForm�
 // 5. 并发代数请求守卫测试：快速切换插件时废弃迟到的旧响应
 // ---------------------------------------------------------------------------
 
-test('PluginDetailDrawer：快速切换插件时防并发竞争（configGeneration），迟到的旧响应不覆盖新插件视图', { timeout: 60_000 }, async () => {
+test('PluginDetailDrawer：快速切换插件时防并发竞争（configGeneration），迟到的旧响应不覆盖新插件视图', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -447,7 +447,7 @@ test('PluginDetailDrawer：快速切换插件时防并发竞争（configGenerati
 // 6. 自定义扩展面板挂载测试（settingsPanels -> PluginUiView）
 // ---------------------------------------------------------------------------
 
-test('PluginDetailDrawer：当 store 中存在 settingsPanels 扩展时正确挂载自定义设置面板', { timeout: 60_000 }, async () => {
+test('PluginDetailDrawer：当 store 中存在 settingsPanels 扩展时正确挂载自定义设置面板', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -509,7 +509,7 @@ test('PluginDetailDrawer：当 store 中存在 settingsPanels 扩展时正确挂
 // 7. 故障态（failed）展示：异常徽章与结构化诊断框
 // ---------------------------------------------------------------------------
 
-test('PluginDetailDrawer：status === failed 时状态栏显示异常徽章与错误诊断详情', { timeout: 60_000 }, () => {
+test('PluginDetailDrawer：status === failed 时状态栏显示异常徽章与错误诊断详情', () => {
   const plugin = makePlugin({
     id: 'external:broken',
     name: '损坏插件',
@@ -547,7 +547,7 @@ test('PluginDetailDrawer：status === failed 时状态栏显示异常徽章与�
   assert.doesNotMatch(html, /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u)
 })
 
-test('PluginDetailDrawer：正常插件不渲染诊断框与异常徽章', { timeout: 60_000 }, () => {
+test('PluginDetailDrawer：正常插件不渲染诊断框与异常徽章', () => {
   const html = renderToString(
     e(PluginDetailDrawer, {
       plugin: makePlugin({ enabled: true, status: 'active' }),
@@ -564,7 +564,7 @@ test('PluginDetailDrawer：正常插件不渲染诊断框与异常徽章', { tim
   assert.doesNotMatch(html, /<span>Error<\/span>/)
 })
 
-test('PluginDetailDrawer：enabled === true 且 status === failed 时优先展示异常徽章与诊断，并提供停用按钮恢复路径', { timeout: 60_000 }, () => {
+test('PluginDetailDrawer：enabled === true 且 status === failed 时优先展示异常徽章与诊断，并提供停用按钮恢复路径', () => {
   const plugin = makePlugin({
     id: 'ext:dep-broken',
     name: '依赖故障插件',
@@ -603,7 +603,7 @@ test('PluginDetailDrawer：enabled === true 且 status === failed 时优先展�
 // 8. 409 plugin_in_use 占用确认与强制停用
 // ---------------------------------------------------------------------------
 
-test('PluginDetailDrawer：停用遇 409 plugin_in_use 时展示占用清单并支持强制停用', { timeout: 60_000 }, async () => {
+test('PluginDetailDrawer：停用遇 409 plugin_in_use 时展示占用清单并支持强制停用', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -701,7 +701,7 @@ test('PluginDetailDrawer：停用遇 409 plugin_in_use 时展示占用清单并�
   }
 })
 
-test('PluginDetailDrawer：409 plugin_has_live_tasks 仍保持硬阻断提示且不提供强制跳过', { timeout: 60_000 }, async () => {
+test('PluginDetailDrawer：409 plugin_has_live_tasks 仍保持硬阻断提示且不提供强制跳过', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -755,7 +755,7 @@ test('PluginDetailDrawer：409 plugin_has_live_tasks 仍保持硬阻断提示且
 // 9. 配置表单字段来源标识（sources）与单字段重置
 // ---------------------------------------------------------------------------
 
-test('canResetConfigField / buildResetFieldPayload：来源与 secret 掩码裁决纯函数', { timeout: 60_000 }, () => {
+test('canResetConfigField / buildResetFieldPayload：来源与 secret 掩码裁决纯函数', () => {
   const stringSchema = { type: 'string' as const, label: '端点' }
   const secretSchema = { type: 'string' as const, label: '密钥', secret: true }
 
@@ -775,7 +775,7 @@ test('canResetConfigField / buildResetFieldPayload：来源与 secret 掩码裁�
   assert.deepEqual(buildResetFieldPayload('apiKey'), { apiKey: null })
 })
 
-test('PluginConfigForm：按 sources 渲染已配置/默认标识与单字段重置按钮', { timeout: 60_000 }, async () => {
+test('PluginConfigForm：按 sources 渲染已配置/默认标识与单字段重置按钮', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -854,7 +854,7 @@ test('PluginConfigForm：按 sources 渲染已配置/默认标识与单字段重
   }
 })
 
-test('PluginConfigForm：必填且无 default 的字段不渲染重置按钮', { timeout: 60_000 }, async () => {
+test('PluginConfigForm：必填且无 default 的字段不渲染重置按钮', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -890,7 +890,7 @@ test('PluginConfigForm：必填且无 default 的字段不渲染重置按钮', {
   }
 })
 
-test('PluginDetailDrawer：标题与 ID 靠左对齐，零图标渲染，右上角关闭按钮具备独立类名', { timeout: 60_000 }, () => {
+test('PluginDetailDrawer：标题与 ID 靠左对齐，零图标渲染，右上角关闭按钮具备独立类名', () => {
   const plugin = makePlugin({
     id: 'custom:unspecified-icon',
     name: '自定义扩展插件',
@@ -918,7 +918,7 @@ test('PluginDetailDrawer：标题与 ID 靠左对齐，零图标渲染，右上�
   assert.match(html, /btn-icon-sm/)
 })
 
-test('PluginDetailDrawer：「右屏打开」按钮具备窄屏隐藏类与文案', { timeout: 60_000 }, () => {
+test('PluginDetailDrawer：「右屏打开」按钮具备窄屏隐藏类与文案', () => {
   const store = makeTestStore({
     uiContributions: [
       { pluginId: 'custom:demo', surface: 'screen', spec: { id: 'main', label: '主视图', title: '主视图', client: { module: 'index.tsx', export: 'Main' } } },
@@ -942,7 +942,7 @@ test('PluginDetailDrawer：「右屏打开」按钮具备窄屏隐藏类与文�
   assert.match(html, /Open in split/)
 })
 
-test('PluginConfigForm：长标签与「默认 / 已配置」徽章防拆字碰撞结构与 CSS 契约', { timeout: 60_000 }, () => {
+test('PluginConfigForm：长标签与「默认 / 已配置」徽章防拆字碰撞结构与 CSS 契约', () => {
   const html = renderToString(
     e(PluginConfigForm, {
       pluginId: 'builtin:herdr',
@@ -971,7 +971,7 @@ test('PluginConfigForm：长标签与「默认 / 已配置」徽章防拆字碰�
   assert.match(html, /badge badge-neutral plugin-config-source-tag"[^>]*><span>Configured<\/span><\/span>/)
 })
 
-test('PluginConfigForm：字段 label/description 属 LocalizedText，按 locale 解析后渲染', { timeout: 60_000 }, () => {
+test('PluginConfigForm：字段 label/description 属 LocalizedText，按 locale 解析后渲染', () => {
   const config: PluginConfigResponse = {
     values: {},
     schema: {
@@ -991,7 +991,7 @@ test('PluginConfigForm：字段 label/description 属 LocalizedText，按 locale
   assert.ok(!enHtml.includes('接口密钥'), 'en 下不得渲染 zh-CN 字段名')
 })
 
-test('PluginDetailDrawer & PluginConfigForm：zh-CN locale 渲染中文状态、能力清单、诊断与配置表单文案', { timeout: 60_000 }, () => {
+test('PluginDetailDrawer & PluginConfigForm：zh-CN locale 渲染中文状态、能力清单、诊断与配置表单文案', () => {
   const failedPlugin = makePlugin({
     id: 'external:broken',
     name: { en: 'Broken Plugin', 'zh-CN': '损坏插件' },
@@ -1063,7 +1063,7 @@ test('PluginDetailDrawer & PluginConfigForm：zh-CN locale 渲染中文状态、
   assert.match(configHtml, /开启/)
 })
 
-test('PluginConfigForm：format="model" 渲染宿主模型目录 Select 下拉，过滤不可用/禁用项并提交所选模型 ID', { timeout: 60_000 }, async () => {
+test('PluginConfigForm：format="model" 渲染宿主模型目录 Select 下拉，过滤不可用/禁用项并提交所选模型 ID', async () => {
   const store = makeTestStore({
     models: [
       { id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', label: 'GPT-5', available: true, thinkingLevels: ['off'] },
@@ -1157,7 +1157,7 @@ test('PluginConfigForm：format="model" 渲染宿主模型目录 Select 下拉�
   }
 })
 
-test('PluginConfigForm：format="node"/"profile" 渲染宿主节点与 Profile 目录 Select，离线/缺失引用如实标注并提交所选 ID', { timeout: 60_000 }, async () => {
+test('PluginConfigForm：format="node"/"profile" 渲染宿主节点与 Profile 目录 Select，离线/缺失引用如实标注并提交所选 ID', async () => {
   const store = makeTestStore({
     nodes: [
       { id: 'local', kind: 'local', online: true },
@@ -1267,7 +1267,7 @@ test('PluginConfigForm：format="node"/"profile" 渲染宿主节点与 Profile �
   }
 })
 
-test('PluginConfigForm：支持 string[]（自由多行与 enum MultiSelect）及 enum Select 渲染与提交', { timeout: 60_000 }, async () => {
+test('PluginConfigForm：支持 string[]（自由多行与 enum MultiSelect）及 enum Select 渲染与提交', async () => {
   const savedPayloads: Array<Record<string, unknown>> = []
   const originalSetConfig = pluginsApi.setConfig
   pluginsApi.setConfig = async (_id, values) => {
@@ -1367,7 +1367,7 @@ test('PluginConfigForm：支持 string[]（自由多行与 enum MultiSelect）�
   }
 })
 
-test('PluginDetailDrawer：切换插件清空占用确认与错误、丢弃迟到 409，并固定原目标 pluginId 执行强制停用', { timeout: 60_000 }, async () => {
+test('PluginDetailDrawer：切换插件清空占用确认与错误、丢弃迟到 409，并固定原目标 pluginId 执行强制停用', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -1492,7 +1492,7 @@ test('PluginDetailDrawer：切换插件清空占用确认与错误、丢弃迟�
   }
 })
 
-test('PluginConfigForm：保存、重置与清除密钥均推送统一悬浮通知且不改写按钮为 Saved', { timeout: 60_000 }, async () => {
+test('PluginConfigForm：保存、重置与清除密钥均推送统一悬浮通知且不改写按钮为 Saved', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -1570,7 +1570,7 @@ test('PluginConfigForm：保存、重置与清除密钥均推送统一悬浮通�
   }
 })
 
-test('PluginConfigForm：format: directory / file 渲染选择框、透传 placeholder 与 local browse，并提交纯字符串路径', { timeout: 60_000 }, async () => {
+test('PluginConfigForm：format: directory / file 渲染选择框、透传 placeholder 与 local browse，并提交纯字符串路径', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)

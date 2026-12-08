@@ -15,7 +15,7 @@
  */
 
 import { strict as assert } from 'node:assert'
-import { after, describe, it } from 'node:test'
+import { afterAll, describe, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,8 +23,6 @@ import { HelmxError, type AgentSpawnRequest, type ConversationSummary } from '@h
 import { parseWorkflowSpawnMeta } from '../src/contracts.js'
 import type { AgentNamespacedMeta } from '@helmx/protocol'
 import { createMemoryKvStore, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
-
-const timeout = { timeout: 60_000 } as const
 
 // ---------------------------------------------------------------------------
 // 确定性 fixtures
@@ -174,9 +172,9 @@ async function until(predicate: () => boolean, what: string, maxMs = 5_000): Pro
 
 describe('WorkflowService 级联取消', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-cascade-'))
-  after(() => rmSync(dataDir, { recursive: true, force: true }))
+  afterAll(() => rmSync(dataDir, { recursive: true, force: true }))
 
-  it('多级后台级联：abort(runId) 连同后代 run 与子会话一起取消，兄弟不牵连', timeout, async () => {
+  it('多级后台级联：abort(runId) 连同后代 run 与子会话一起取消，兄弟不牵连', async () => {
     const host = makeHost()
     host.conversations.set(1, conv(1))
     host.conversations.set(11, conv(11, 1))
@@ -210,7 +208,7 @@ describe('WorkflowService 级联取消', () => {
     await service.close()
   })
 
-  it('cancelRunsUnderConversation：会话子树内全部 run 取消，无关会话不受影响', timeout, async () => {
+  it('cancelRunsUnderConversation：会话子树内全部 run 取消，无关会话不受影响', async () => {
     const host = makeHost()
     host.conversations.set(1, conv(1))
     host.conversations.set(11, conv(11, 1))
@@ -237,7 +235,7 @@ describe('WorkflowService 级联取消', () => {
     await service.close()
   })
 
-  it('取消窗口防新任务：边界内会话拒绝新 run 与新后台子代理，窗口解除后恢复', timeout, async () => {
+  it('取消窗口防新任务：边界内会话拒绝新 run 与新后台子代理，窗口解除后恢复', async () => {
     const host = makeHost()
     host.conversations.set(1, conv(1))
     host.conversations.set(11, conv(11, 1))
@@ -274,7 +272,7 @@ describe('WorkflowService 级联取消', () => {
     await service.close()
   })
 
-  it('human 红线：守卫端口拒绝时 run 仍确定结算 aborted，无普通中止回退', timeout, async () => {
+  it('human 红线：守卫端口拒绝时 run 仍确定结算 aborted，无普通中止回退', async () => {
     const host = makeHost()
     host.conversations.set(1, conv(1))
     host.conversations.set(11, conv(11, 1))
@@ -297,7 +295,7 @@ describe('WorkflowService 级联取消', () => {
     await service.close()
   })
 
-  it('迟到 onResolved 补杀：abort 后才回传的子会话在登记点立即守卫中止', timeout, async () => {
+  it('迟到 onResolved 补杀：abort 后才回传的子会话在登记点立即守卫中止', async () => {
     const host = makeHost()
     host.conversations.set(1, conv(1))
     host.conversations.set(11, conv(11, 1))
@@ -327,7 +325,7 @@ describe('WorkflowService 级联取消', () => {
     await service.close()
   })
 
-  it('纯同步子代理取消：SubagentWorkflow 的 agent 子会话经守卫中止，run aborted', timeout, async () => {
+  it('纯同步子代理取消：SubagentWorkflow 的 agent 子会话经守卫中止，run aborted', async () => {
     const host = makeHost()
     host.conversations.set(1, conv(1))
     host.conversations.set(31, conv(31, 1))
@@ -358,7 +356,7 @@ describe('WorkflowService 级联取消', () => {
     await service.close()
   })
 
-  it('后台子代理建连前中止标记 nonResumableCode=missing_execution_handle，建连后中止标记 resumable=true', timeout, async () => {
+  it('后台子代理建连前中止标记 nonResumableCode=missing_execution_handle，建连后中止标记 resumable=true', async () => {
     const host = makeHost()
     host.conversations.set(1, conv(1))
     host.conversations.set(41, conv(41, 1))
@@ -392,7 +390,7 @@ describe('WorkflowService 级联取消', () => {
     await service.close()
   })
 
-  it('resume 显式授权透传：agent({ resume, maxSubagentDepth }) 原样到达 spawn 请求', timeout, async () => {
+  it('resume 显式授权透传：agent({ resume, maxSubagentDepth }) 原样到达 spawn 请求', async () => {
     const host = makeHost()
     host.conversations.set(1, conv(1))
     host.conversations.set(51, conv(51, 1))

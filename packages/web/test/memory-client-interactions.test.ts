@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, before, test } from 'node:test'
+import { describe, beforeAll, test } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import * as React from 'react'
 import type { PluginClientContext as ClientContext, ProfileDetailSlotProps } from '@helmx/protocol'
@@ -15,13 +15,12 @@ const e = React.createElement
 let MemorySection: React.ComponentType<ProfileDetailSlotProps>
 describe("memory-client-interactions", () => {
 
-
-  before(async () => {
+  beforeAll(async () => {
     mountPluginNamespaceGlobals(HelmxPluginClient)
     const clientRoot = fileURLToPath(new URL('../../plugins/src/memory/client', import.meta.url))
     const compiled = await importCompiledPluginClient('builtin:memory', clientRoot, 'index.tsx')
     MemorySection = compiled.ProfileMemorySection as React.ComponentType<ProfileDetailSlotProps>
-  }, { timeout: 60_000 })
+  })
 
   interface MemoryResult { profileId: string; enabled: boolean; content: string; initialized: boolean }
   function memory(profileId: string, content: string, enabled = true): MemoryResult {
@@ -158,7 +157,7 @@ describe("memory-client-interactions", () => {
   }
 
   // 编译与真实 React hooks/effects/DOM 事件全走生产组件；只控制动作 Promise 的完成时序。
-  test('A 保存的 set 未完成时切 B：旧成功不会再 get A，也不会把 A 草稿写 B', { timeout: 60_000 }, async () => {
+  test('A 保存的 set 未完成时切 B：旧成功不会再 get A，也不会把 A 草稿写 B', async () => {
     const setA = deferred<unknown>()
     const calls: ActionCall[] = []
     const action: ClientContext['callAction'] = async (name, input) => {
@@ -188,7 +187,7 @@ describe("memory-client-interactions", () => {
     } finally { ui.unmount() }
   })
 
-  test('A 保存后 get A 在途时切 B：旧内容与 finally 不覆盖 B 的加载请求', { timeout: 60_000 }, async () => {
+  test('A 保存后 get A 在途时切 B：旧内容与 finally 不覆盖 B 的加载请求', async () => {
     const refreshA = deferred<MemoryResult>()
     const loadB = deferred<MemoryResult>()
     let getsA = 0
@@ -216,7 +215,7 @@ describe("memory-client-interactions", () => {
     } finally { ui.unmount() }
   })
 
-  test('A toggle 中切 B：旧 configure 完成后不再 load A、不作废 B 请求', { timeout: 60_000 }, async () => {
+  test('A toggle 中切 B：旧 configure 完成后不再 load A、不作废 B 请求', async () => {
     const configureA = deferred<unknown>()
     const loadB = deferred<MemoryResult>()
     const calls: ActionCall[] = []
@@ -241,7 +240,7 @@ describe("memory-client-interactions", () => {
     } finally { ui.unmount() }
   })
 
-  test('configure 已开启但后续 get 失败时显示未知状态，不沿用已关闭的旧状态', { timeout: 60_000 }, async () => {
+  test('configure 已开启但后续 get 失败时显示未知状态，不沿用已关闭的旧状态', async () => {
     let getCount = 0
     const ui = await mount(async (name) => {
       if (name === 'get') {
@@ -260,7 +259,7 @@ describe("memory-client-interactions", () => {
     } finally { ui.unmount() }
   })
 
-  test('A toggle 晚失败与保存后卸载不污染当前视图，也不发起卸载后的刷新', { timeout: 60_000 }, async () => {
+  test('A toggle 晚失败与保存后卸载不污染当前视图，也不发起卸载后的刷新', async () => {
     const configureA = deferred<unknown>()
     const action: ClientContext['callAction'] = async (name, input) => {
       const id = String((input as { profileId: string }).profileId)
@@ -291,7 +290,7 @@ describe("memory-client-interactions", () => {
     assert.deepEqual(calls, ['get', 'dream_status', 'set'], '卸载使保存结果失效，不应再 get 或 setState')
   })
 
-  test('保存期间续打保留：仅 submittedText 写盘，fresh 只更新已保存基线', { timeout: 60_000 }, async () => {
+  test('保存期间续打保留：仅 submittedText 写盘，fresh 只更新已保存基线', async () => {
     const fresh = deferred<MemoryResult>()
     let gets = 0
     const submitted: unknown[] = []
@@ -313,7 +312,7 @@ describe("memory-client-interactions", () => {
     } finally { ui.unmount() }
   })
 
-  test('宿主 ctx 重建不重置草稿，后续保存使用最新动作委托', { timeout: 60_000 }, async () => {
+  test('宿主 ctx 重建不重置草稿，后续保存使用最新动作委托', async () => {
     const firstCalls: string[] = []
     const nextCalls: string[] = []
     const initial: ClientContext['callAction'] = async (name) => {
@@ -336,7 +335,7 @@ describe("memory-client-interactions", () => {
     } finally { ui.unmount() }
   })
 
-  test('晚失败与卸载均使旧请求失效，get 失败不显示为已关闭', { timeout: 60_000 }, async () => {
+  test('晚失败与卸载均使旧请求失效，get 失败不显示为已关闭', async () => {
     const saveA = deferred<unknown>()
     const loadB = deferred<MemoryResult>()
     const action: ClientContext['callAction'] = async (name, input) => {
@@ -370,7 +369,7 @@ describe("memory-client-interactions", () => {
   // Dream（每日自动整理）客户端行为
   // ---------------------------------------------------------------------------
 
-  test('dream 整理成功后：干净编辑区展示新正文、状态刷新、保存不误判 dirty', { timeout: 60_000 }, async () => {
+  test('dream 整理成功后：干净编辑区展示新正文、状态刷新、保存不误判 dirty', async () => {
     let gets = 0
     let statusCalls = 0
     const action: ClientContext['callAction'] = async (name, input) => {
@@ -392,7 +391,7 @@ describe("memory-client-interactions", () => {
     } finally { ui.unmount() }
   })
 
-  test('dream 整理应用时未保存草稿被保留，并警示保存会覆盖整理结果', { timeout: 60_000 }, async () => {
+  test('dream 整理应用时未保存草稿被保留，并警示保存会覆盖整理结果', async () => {
     let gets = 0
     const action: ClientContext['callAction'] = async (name, input) => {
       const id = String((input as { profileId: string }).profileId)
@@ -417,7 +416,7 @@ describe("memory-client-interactions", () => {
     } finally { ui.unmount() }
   })
 
-  test('dream_status 读取失败：失败文案与可用的手动运行控件一致，运行后恢复', { timeout: 60_000 }, async () => {
+  test('dream_status 读取失败：失败文案与可用的手动运行控件一致，运行后恢复', async () => {
     let statusFails = true
     let gets = 0
     const action: ClientContext['callAction'] = async (name, input) => {
@@ -443,7 +442,7 @@ describe("memory-client-interactions", () => {
     } finally { ui.unmount() }
   })
 
-  test('Profile 切换后旧 Profile 迟到的 get / dream_status 响应不得污染新 Profile', { timeout: 60_000 }, async () => {
+  test('Profile 切换后旧 Profile 迟到的 get / dream_status 响应不得污染新 Profile', async () => {
     const lateGet = deferred<unknown>()
     const lateStatus = deferred<unknown>()
     const action: ClientContext['callAction'] = async (name, input) => {
@@ -467,7 +466,7 @@ describe("memory-client-interactions", () => {
     } finally { ui.unmount() }
   })
 
-  test('dream 状态行展示 lastRun 时间、失败短诊断与下次运行时间', { timeout: 60_000 }, async () => {
+  test('dream 状态行展示 lastRun 时间、失败短诊断与下次运行时间', async () => {
     const lastRunAt = 1_899_999_000_000
     const longError = `dream_model_failed: ${'x'.repeat(300)}`
     const action: ClientContext['callAction'] = async (name, input) => {
@@ -495,7 +494,7 @@ describe("memory-client-interactions", () => {
     } finally { ui.unmount() }
   })
 
-  test('dream_status 载荷畸形：诚实报错、整节不崩溃、手动运行仍可用', { timeout: 60_000 }, async () => {
+  test('dream_status 载荷畸形：诚实报错、整节不崩溃、手动运行仍可用', async () => {
     const action: ClientContext['callAction'] = async (name, input) => {
       const id = String((input as { profileId: string }).profileId)
       if (name === 'get') return memory(id, '原文')
@@ -513,7 +512,7 @@ describe("memory-client-interactions", () => {
     } finally { ui.unmount() }
   })
 
-  test('dream 运行/刷新期间阻止 Save 与 Switch 分叉，textarea 仍可形成草稿；反向亦然', { timeout: 60_000 }, async () => {
+  test('dream 运行/刷新期间阻止 Save 与 Switch 分叉，textarea 仍可形成草稿；反向亦然', async () => {
     const dreamGate = deferred<unknown>()
     const action: ClientContext['callAction'] = async (name, input) => {
       const id = String((input as { profileId: string }).profileId)
@@ -539,7 +538,7 @@ describe("memory-client-interactions", () => {
     } finally { ui.unmount() }
   })
 
-  test('Save 在途时不得开整理（双向互斥）', { timeout: 60_000 }, async () => {
+  test('Save 在途时不得开整理（双向互斥）', async () => {
     const setGate = deferred<unknown>()
     const action: ClientContext['callAction'] = async (name, input) => {
       const id = String((input as { profileId: string }).profileId)
@@ -558,7 +557,7 @@ describe("memory-client-interactions", () => {
     } finally { ui.unmount() }
   })
 
-  test('整理后正文刷新失败：显式告警与重试，成功后编辑区追上新正文', { timeout: 60_000 }, async () => {
+  test('整理后正文刷新失败：显式告警与重试，成功后编辑区追上新正文', async () => {
     let gets = 0
     const action: ClientContext['callAction'] = async (name, input) => {
       const id = String((input as { profileId: string }).profileId)
@@ -588,7 +587,7 @@ describe("memory-client-interactions", () => {
     } finally { ui.unmount() }
   })
 
-  test('dream 自动整理开关切换推送暂停/恢复悬浮通知', { timeout: 60_000 }, async () => {
+  test('dream 自动整理开关切换推送暂停/恢复悬浮通知', async () => {
     let autoEnabled = true
     const action: ClientContext['callAction'] = async (name, input) => {
       const id = String((input as { profileId?: string }).profileId ?? 'a')
@@ -614,7 +613,7 @@ describe("memory-client-interactions", () => {
     } finally { ui.unmount() }
   })
 
-  test('分层主题记忆：切换目标保持各自未保存草稿、新建主题与 ConfirmDialog 删除主题', { timeout: 60_000 }, async () => {
+  test('分层主题记忆：切换目标保持各自未保存草稿、新建主题与 ConfirmDialog 删除主题', async () => {
     const topicsStore = new Map<string, { description: string; content: string }>([
       ['ports', { description: 'Service ports', content: '# Ports\n- Hub 3202' }],
     ])

@@ -5,7 +5,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -34,7 +34,7 @@ const e = React.createElement
 // 1. 宿主派发：matchMeta.renderer 精确接管
 // ---------------------------------------------------------------------------
 
-test('宿主派发: renderer 标记的 helmx.input 接管为插件卡，未标记输入不受影响', { timeout: 60_000 }, () => {
+test('宿主派发: renderer 标记的 helmx.input 接管为插件卡，未标记输入不受影响', () => {
   const sampleUi: PluginUiContribution[] = [
     {
       pluginId: 'sample:report',
@@ -78,7 +78,7 @@ test('宿主派发: renderer 标记的 helmx.input 接管为插件卡，未标�
 // 2. 排队中的非人类长文本通用折叠（HumanMessage）
 // ---------------------------------------------------------------------------
 
-test('queuedAgentTextCollapse: 阈值判定与预览截断', { timeout: 60_000 }, () => {
+test('queuedAgentTextCollapse: 阈值判定与预览截断', () => {
   assert.equal(queuedAgentTextCollapse('短文本').collapsed, false)
   assert.equal(queuedAgentTextCollapse('a'.repeat(600)).collapsed, false, '不超 600 字符不折叠')
   const long = queuedAgentTextCollapse(`引导语\n${'a'.repeat(700)}`)
@@ -128,7 +128,7 @@ async function mountTimeline(
   }
 }
 
-test('HumanMessage: 排队 agent 长文折叠可展开收起，复制入口保留；human 不折叠', { timeout: 60_000 }, async () => {
+test('HumanMessage: 排队 agent 长文折叠可展开收起，复制入口保留；human 不折叠', async () => {
   const reportText = `后台子代理任务已结算。\n${JSON.stringify({ runId: 'wf_q', status: 'completed', result: 'x'.repeat(700), otherRunningTasks: [] })}`
   const live: ConversationLive = {
     conversationId: 1,
@@ -184,7 +184,7 @@ test('HumanMessage: 排队 agent 长文折叠可展开收起，复制入口保�
   unmount()
 })
 
-test('HumanMessage: 所有来源和模式的待处理卡片在折叠、展开时使用统一灰色样式', { timeout: 60_000 }, async () => {
+test('HumanMessage: 所有来源和模式的待处理卡片在折叠、展开时使用统一灰色样式', async () => {
   const style = document.createElement('style')
   style.textContent = readHostStyles()
   document.head.appendChild(style)
@@ -253,7 +253,7 @@ test('HumanMessage: 所有来源和模式的待处理卡片在折叠、展开时
   }
 })
 
-test('ConversationTimeline: 暂停态点击丢弃仅调 withdraw 不进编辑；点击立即发送调用 continue', { timeout: 60_000 }, async () => {
+test('ConversationTimeline: 暂停态点击丢弃仅调 withdraw 不进编辑；点击立即发送调用 continue', async () => {
   const { conversationsApi } = await import('../src/lib/api.js')
   const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
   const originalWithdraw = conversationsApi.withdraw
@@ -353,7 +353,7 @@ test('ConversationTimeline: 暂停态点击丢弃仅调 withdraw 不进编辑；
   }
 })
 
-test('coalesceAdjacent: 相邻同类插件卡合并为一个卡片，不跨助手回合合并，并聚合大纲搜索文本与解除 containment', { timeout: 60_000 }, () => {
+test('coalesceAdjacent: 相邻同类插件卡合并为一个卡片，不跨助手回合合并，并聚合大纲搜索文本与解除 containment', () => {
   const sampleUi: PluginUiContribution[] = [
     {
       pluginId: 'ext:reports',
@@ -432,7 +432,7 @@ test('coalesceAdjacent: 相邻同类插件卡合并为一个卡片，不跨助�
   assert.notEqual(clsWhenReleasedEmpty, '')
 })
 
-test('HumanMessage & ConversationTimeline: 运行中 followUp + origin=agent 渲染立即冲刷按钮，且 human/agent 排队均支持编辑与丢弃', { timeout: 60_000 }, async () => {
+test('HumanMessage & ConversationTimeline: 运行中 followUp + origin=agent 渲染立即冲刷按钮，且 human/agent 排队均支持编辑与丢弃', async () => {
   const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
   const { conversationsApi } = await import('../src/lib/api.js')
   const originalPromote = conversationsApi.promote
@@ -529,7 +529,7 @@ test('HumanMessage & ConversationTimeline: 运行中 followUp + origin=agent 渲
   }
 })
 
-test('queuedInputs 携带 meta.renderer 时渲染为插件卡：支持 steer/followUp、立即冲刷、暂停横幅、containment 豁免、无闪烁转正与不提前合并', { timeout: 60_000 }, async () => {
+test('queuedInputs 携带 meta.renderer 时渲染为插件卡：支持 steer/followUp、立即冲刷、暂停横幅、containment 豁免、无闪烁转正与不提前合并', async () => {
   const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
   const { conversationsApi } = await import('../src/lib/api.js')
   const originalPromote = conversationsApi.promote

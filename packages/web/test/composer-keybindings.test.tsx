@@ -22,7 +22,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { jsonResponse } from '@helmx/test-kit'
 import { ensureHappyDom, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
@@ -70,12 +70,11 @@ const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.
 const e = React.createElement
 describe("composer-keybindings", () => {
 
-
   // ---------------------------------------------------------------------------
   // 1. Pure-logic tests: keybindings-model
   // ---------------------------------------------------------------------------
 
-  test('keybindings-model: strict one-shortcut-per-function matching for Up and Enter', { timeout: 60_000 }, () => {
+  test('keybindings-model: strict one-shortcut-per-function matching for Up and Enter', () => {
     const base = { key: '', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false }
 
     assert.equal(isPlainArrowUpEvent({ ...base, key: 'ArrowUp' }), true)
@@ -89,7 +88,7 @@ describe("composer-keybindings", () => {
     assert.equal(isComposerSubmitEnterEvent({ key: 'Enter', shiftKey: false, altKey: true }), false, 'Alt+Enter alias forbidden')
   })
 
-  test('keybindings-model: canRecallOnArrowUp passes only for an empty draft on the first line', { timeout: 60_000 }, () => {
+  test('keybindings-model: canRecallOnArrowUp passes only for an empty draft on the first line', () => {
     assert.equal(isCaretAtFirstLine('', 0), true)
     assert.equal(isCaretAtFirstLine('hello', 3), true)
     assert.equal(isCaretAtFirstLine('line1\nline2', 6), false)
@@ -99,7 +98,7 @@ describe("composer-keybindings", () => {
     assert.equal(canRecallOnArrowUp('\nsecond', 1), false)
   })
 
-  test('keybindings-model: latestRecallableQueuedInput skips trigger and takes the newest human or agent queued input', { timeout: 60_000 }, () => {
+  test('keybindings-model: latestRecallableQueuedInput skips trigger and takes the newest human or agent queued input', () => {
     const q = (id: string, sub: string, origin: QueuedConversationInput['origin'], createdAt: number): QueuedConversationInput => ({
       id, submissionId: sub, text: `msg-${id}`, mode: 'followUp', origin, createdAt,
     })
@@ -133,13 +132,13 @@ describe("composer-keybindings", () => {
     assert.equal(tiePicked?.id, 'a2')
   })
 
-  test('keybindings-model: an unsupported thinking level clamps to the nearest supported level like the kernel', { timeout: 60_000 }, () => {
+  test('keybindings-model: an unsupported thinking level clamps to the nearest supported level like the kernel', () => {
     assert.equal(resolveEffectiveThinkingLevel(['minimal', 'high'], 'max'), 'high')
     assert.equal(resolveEffectiveThinkingLevel(['off', 'low'], 'xhigh'), 'low')
     assert.equal(resolveEffectiveThinkingLevel(['minimal', 'high'], ''), '')
   })
 
-  test('keybindings-model: initialModelActiveIndex / stepActiveIndex', { timeout: 60_000 }, () => {
+  test('keybindings-model: initialModelActiveIndex / stepActiveIndex', () => {
     const items = [{ id: 'a/1' }, { id: 'b/2' }, { id: 'c/3' }]
     assert.equal(initialModelActiveIndex(items, ''), -1)
     assert.equal(initialModelActiveIndex(items, '   '), -1)
@@ -177,7 +176,7 @@ describe("composer-keybindings", () => {
     conversationsApi.abort = originalAbort
     window.matchMedia = originalMatchMedia
     resetStandbyDrafts()
-  }, { timeout: 60_000 })
+  })
 
   function makeConv(overrides: Partial<ConversationSummary> = {}): ConversationSummary {
     return {
@@ -245,7 +244,7 @@ describe("composer-keybindings", () => {
   // 2. Ctrl+L cross-component wiring + search autoFocus + keyboard picking + Esc focus return
   // ---------------------------------------------------------------------------
 
-  test('Ctrl+L: precisely toggles the ModelPicker per data-helmx-panel in split view, auto-focuses search and supports ↑↓Enter picking', { timeout: 60_000 }, async () => {
+  test('Ctrl+L: precisely toggles the ModelPicker per data-helmx-panel in split view, auto-focuses search and supports ↑↓Enter picking', async () => {
     const patched: Array<{ id: number; body: Record<string, unknown> }> = []
     conversationsApi.patch = (async (id, body) => {
       patched.push({ id, body: body as Record<string, unknown> })
@@ -430,7 +429,7 @@ describe("composer-keybindings", () => {
   // 3. Native reverse focus navigation
   // ---------------------------------------------------------------------------
 
-  test('Shift+Tab leaves the browser default available in the conversation composer', { timeout: 60_000 }, async () => {
+  test('Shift+Tab leaves the browser default available in the conversation composer', async () => {
     const patched: Array<Record<string, unknown>> = []
     conversationsApi.patch = (async (_id, body) => {
       patched.push(body as Record<string, unknown>)
@@ -454,7 +453,7 @@ describe("composer-keybindings", () => {
   // 4. ↑ prefers withdrawing the newest recallable (human/agent) queued input -> falls back to history editing
   // ---------------------------------------------------------------------------
 
-  test('↑ (empty draft, first line): withdraws the newest human or agent queued input and prefills, without the history-rollback banner', { timeout: 60_000 }, async () => {
+  test('↑ (empty draft, first line): withdraws the newest human or agent queued input and prefills, without the history-rollback banner', async () => {
     const withdrawCalls: Array<{ id: number; subId: string | number }> = []
     conversationsApi.withdraw = (async (id, subId) => {
       withdrawCalls.push({ id, subId })
@@ -562,7 +561,7 @@ describe("composer-keybindings", () => {
     assert.equal(readComposerText(ta), 'agent 后台指令', 'queued agent input is withdrawn and prefilled on ↑')
   })
 
-  test('↑ (no recallable queued input): falls back to editing the previous historical human message', { timeout: 60_000 }, async () => {
+  test('↑ (no recallable queued input): falls back to editing the previous historical human message', async () => {
     const conv = makeConv({ id: 8, status: 'idle' })
     const detail: ConversationDetail = {
       ...conv,
@@ -598,7 +597,7 @@ describe("composer-keybindings", () => {
   // 5. Esc layering (popover -> cancel edit mode -> bubble to the outer double-Esc)
   // ---------------------------------------------------------------------------
 
-  test('Esc layering: closing the slash popover and cancelling history editing both stopPropagation; only idle without popovers bubbles outward', { timeout: 60_000 }, async () => {
+  test('Esc layering: closing the slash popover and cancelling history editing both stopPropagation; only idle without popovers bubbles outward', async () => {
     const conv = makeConv({ id: 9, status: 'working' })
     const detail: ConversationDetail = {
       ...conv,
@@ -654,7 +653,7 @@ describe("composer-keybindings", () => {
   // 6. COMPOSER_DOCK_SLOT renders directly above <AskDock /> and stays visible on both form factors
   // ---------------------------------------------------------------------------
 
-  test('COMPOSER_DOCK_SLOT: renders directly above AskDock receiving ComposerScopeProps; mobile never tucks it into the more menu', { timeout: 60_000 }, async () => {
+  test('COMPOSER_DOCK_SLOT: renders directly above AskDock receiving ComposerScopeProps; mobile never tucks it into the more menu', async () => {
     stubMatchMedia(true) // simulate a mobile viewport
     function DockProbe(props: ComposerScopeProps) {
       const ctx = usePluginContext()
@@ -708,7 +707,7 @@ describe("composer-keybindings", () => {
   // 7. Unified busy controls (.composer-busy-actions) across desktop and mobile
   // ---------------------------------------------------------------------------
 
-  test('ComposerSendControls: busy with input uniformly renders .composer-busy-actions (standalone Stop + split Steer button + 2-item dropdown) across mobile and desktop', { timeout: 60_000 }, async () => {
+  test('ComposerSendControls: busy with input uniformly renders .composer-busy-actions (standalone Stop + split Steer button + 2-item dropdown) across mobile and desktop', async () => {
     const sent: Array<string | undefined> = []
     let aborted = 0
     const send = async (mode?: 'steer' | 'followUp' | 'reject') => {
@@ -783,7 +782,7 @@ describe("composer-keybindings", () => {
   // 8. Standby pane: default model inheritance, native Shift+Tab, Ctrl+L and static '/' skill completion
   // ---------------------------------------------------------------------------
 
-  test('Standby pane: inherits the global default model glm-5.3·max; leaves Shift+Tab to the browser and supports Ctrl+L and static /skill completion', { timeout: 60_000 }, async () => {
+  test('Standby pane: inherits the global default model glm-5.3·max; leaves Shift+Tab to the browser and supports Ctrl+L and static /skill completion', async () => {
     // Pure-function checks
     assert.equal(resolveStandbyEffectiveModel(undefined, undefined, 'magpie/auto/glm-5.3'), 'magpie/auto/glm-5.3')
     assert.equal(resolveStandbyEffectiveModel(undefined, 'p/m1', 'magpie/auto/glm-5.3'), 'p/m1')
@@ -916,7 +915,7 @@ describe("composer-keybindings", () => {
     }
   })
 
-  test('Composer submit keys: Enter steer, Ctrl/Cmd+Enter followUp, Shift+Enter newline, Alt+Enter alias forbidden', { timeout: 60_000 }, async () => {
+  test('Composer submit keys: Enter steer, Ctrl/Cmd+Enter followUp, Shift+Enter newline, Alt+Enter alias forbidden', async () => {
     const submitted: Array<Record<string, unknown>> = []
     conversationsApi.submitInput = (async (_id, payload) => {
       submitted.push(payload as unknown as Record<string, unknown>)
@@ -957,7 +956,7 @@ describe("composer-keybindings", () => {
     assert.equal(submitted.at(-1)?.whenBusy, 'followUp')
   })
 
-  test('CompletionPopover: Esc closes the completion popover and stopPropagation keeps it from the outer layer', { timeout: 60_000 }, async () => {
+  test('CompletionPopover: Esc closes the completion popover and stopPropagation keeps it from the outer layer', async () => {
     const conv = makeConv({ id: 21, status: 'working' })
     const store = makeTestStore({
       conversations: [conv],
@@ -990,7 +989,7 @@ describe("composer-keybindings", () => {
     }
   })
 
-  test('ModelPickerControl filters unavailable and disabled models at runtime; the refresh button triggers /api/models/refresh and refreshAssets', { timeout: 60_000 }, async () => {
+  test('ModelPickerControl filters unavailable and disabled models at runtime; the refresh button triggers /api/models/refresh and refreshAssets', async () => {
     const { ModelPickerControl } = await import('@helmx/plugin-client')
     const originalFetch = globalThis.fetch
     let refreshPostCount = 0
@@ -1060,7 +1059,7 @@ describe("composer-keybindings", () => {
     }
   })
 
-  test('zh-CN locale: AgentStandbyPane renders the Chinese catalog copy', { timeout: 60_000 }, async () => {
+  test('zh-CN locale: AgentStandbyPane renders the Chinese catalog copy', async () => {
     const originalFetchC = globalThis.fetch
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       if (String(input) === '/api/models/default') {
@@ -1129,7 +1128,7 @@ describe("composer-keybindings", () => {
     globalThis.fetch = originalFetchC
   })
 
-  test('zh-CN locale: ComposerSendControls unified busy controls render the Chinese copy', { timeout: 60_000 }, async () => {
+  test('zh-CN locale: ComposerSendControls unified busy controls render the Chinese copy', async () => {
     const sent: Array<string | undefined> = []
     let aborted = 0
     const send = async (mode?: 'steer' | 'followUp' | 'reject') => { sent.push(mode) }

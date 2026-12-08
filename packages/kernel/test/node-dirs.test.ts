@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { lstat, mkdir, opendir, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, parse } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { DirReader, ExecutionEnv, FileInfo, Result } from '@earendil-works/pi-durable/env'
 import { FileError, err, ok } from '@earendil-works/pi-durable/env'
 import { HelmxError } from '@helmx/protocol'
@@ -43,11 +43,11 @@ function makeStubEnvFabric(opts: {
   } as unknown as ExecutionTargetPort
 }
 
-test('listNodeDirectories (local): lists subdirectories, follows dir symlinks, filters files/broken symlinks, sorts naturally', { timeout: 60_000 }, async (t) => {
+test('listNodeDirectories (local): lists subdirectories, follows dir symlinks, filters files/broken symlinks, sorts naturally', async (t) => {
   const root = await makeTempDir('helmx-node-dirs-')
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await rm(root, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   const work = join(root, 'work')
   const targetDir = join(root, 'linked-target')
@@ -141,11 +141,11 @@ test('listNodeDirectories (local): lists subdirectories, follows dir symlinks, f
   }
 })
 
-test('listNodeDirectories (local): entries whose lstat fails (Windows C:\\DumpStack.log.tmp EINVAL, permission denied) are skipped instead of failing the listing', { timeout: 60_000 }, async (t) => {
+test('listNodeDirectories (local): entries whose lstat fails (Windows C:\\DumpStack.log.tmp EINVAL, permission denied) are skipped instead of failing the listing', async (t) => {
   const root = await makeTempDir('helmx-node-dirs-')
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await rm(root, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   const work = join(root, 'work')
   for (const name of ['dir-a', 'dir-b', 'locked-dir']) {
@@ -202,7 +202,7 @@ test('listNodeDirectories (local): entries whose lstat fails (Windows C:\\DumpSt
   )
 })
 
-test('listNodeDirectories (remote): unknown 404, offline 409 without local fallback, win32 roots, and truncation', { timeout: 60_000 }, async () => {
+test('listNodeDirectories (remote): unknown 404, offline 409 without local fallback, win32 roots, and truncation', async () => {
   let envForCalled = false
   const offlineFabric = makeStubEnvFabric({
     online: false,
@@ -327,11 +327,11 @@ test('listNodeDirectories (remote): unknown 404, offline 409 without local fallb
   assert.equal(truncatedRes.entries.length, 1000)
 })
 
-test('listNodeDirectories (includeFiles): lists directories before files, follows file/dir symlinks, skips broken symlinks, and preserves dirs across 1000+ files', { timeout: 60_000 }, async (t) => {
+test('listNodeDirectories (includeFiles): lists directories before files, follows file/dir symlinks, skips broken symlinks, and preserves dirs across 1000+ files', async (t) => {
   const root = await makeTempDir('helmx-node-files-')
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await rm(root, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   const work = join(root, 'work')
   const targetDir = join(root, 'target-dir')
@@ -425,7 +425,7 @@ test('listNodeDirectories (includeFiles): lists directories before files, follow
   )
 })
 
-test('HTTP GET /api/nodes/:id/dirs: routes, validates nodeId & path, and returns 501 when unimplemented', { timeout: 60_000 }, async () => {
+test('HTTP GET /api/nodes/:id/dirs: routes, validates nodeId & path, and returns 501 when unimplemented', async () => {
   const calls: Array<{ nodeId: string; path?: string; includeFiles?: boolean }> = []
   const makeStubKernel = (withHandler: boolean): CoreRoutesTarget =>
     ({

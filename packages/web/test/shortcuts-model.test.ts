@@ -2,7 +2,7 @@
  * Pure unit tests for `shortcuts-model` & `panel-focus` (runs in `pure` pool).
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { ConversationSummary, PluginSummary, Profile } from '@helmx/protocol'
 import {
   activeTargetForPanel,
@@ -55,7 +55,7 @@ function makeConversation(
   }
 }
 
-test('shortcuts-model pure functions: split focus, status checks, key matchers and catalog contracts', { timeout: 60_000 }, () => {
+test('shortcuts-model pure functions: split focus, status checks, key matchers and catalog contracts', () => {
   assert.equal(SIDEBAR_COLLAPSED_STORAGE_KEY, 'helmx:sidebar-collapsed')
   assert.equal(ESC_ABORT_WINDOW_MS, 1500)
 

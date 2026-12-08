@@ -8,7 +8,7 @@
  * handshake, `abort` RPC cancelling connect, banner first-packet preservation, large
  * payloads, and `end` flushing complete responses.
  */
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import net from 'node:net';
@@ -63,7 +63,7 @@ async function startBannerEchoServer(banner: string): Promise<{
   };
 }
 
-test('nodeTunnelOpen validates parameters strictly (unknown fields, invalid tunnelId/port/host)', { timeout: 60_000 }, async () => {
+test('nodeTunnelOpen validates parameters strictly (unknown fields, invalid tunnelId/port/host)', async () => {
   const dir = await tempDir('helmx-node-tunnel-');
   const server = createNodeEnvRpcServer({ defaultCwd: dir, openTunnelStream: async () => new PassThrough() });
   try {
@@ -105,7 +105,7 @@ test('nodeTunnelOpen validates parameters strictly (unknown fields, invalid tunn
   }
 });
 
-test('nodeTunnelOpen normalizes port refusal to connect_failed without fabricating a tunnel', { timeout: 60_000 }, async () => {
+test('nodeTunnelOpen normalizes port refusal to connect_failed without fabricating a tunnel', async () => {
   const dir = await tempDir('helmx-node-tunnel-');
   // Claim a port then immediately close it so loopback connect fails with ECONNREFUSED.
   const probe = await startBannerEchoServer('x');
@@ -126,7 +126,7 @@ test('nodeTunnelOpen normalizes port refusal to connect_failed without fabricati
   }
 });
 
-test('nodeTunnelOpen preserves initial banner sent before handshake completes (pause/pipe buffering)', { timeout: 60_000 }, async () => {
+test('nodeTunnelOpen preserves initial banner sent before handshake completes (pause/pipe buffering)', async () => {
   const dir = await tempDir('helmx-node-tunnel-');
   const banner = 'HELLO-BANNER\r\n';
   const srv = await startBannerEchoServer(banner);
@@ -183,7 +183,7 @@ test('nodeTunnelOpen preserves initial banner sent before handshake completes (p
   }
 });
 
-test('nodeTunnelOpen transfers large payloads bidirectionally across the tunnel', { timeout: 60_000 }, async () => {
+test('nodeTunnelOpen transfers large payloads bidirectionally across the tunnel', async () => {
   const dir = await tempDir('helmx-node-tunnel-');
   const srv = await startBannerEchoServer('');
   const pending: Array<Promise<DuplexType>> = [];
@@ -230,7 +230,7 @@ test('nodeTunnelOpen transfers large payloads bidirectionally across the tunnel'
   }
 });
 
-test('nodeTunnelOpen flushes complete response under normal end semantics without premature destroy', { timeout: 60_000 }, async () => {
+test('nodeTunnelOpen flushes complete response under normal end semantics without premature destroy', async () => {
   const dir = await tempDir('helmx-node-tunnel-');
   // Server writes a large response and calls end(); ensures piped end path flushes completely.
   const response = 'R'.repeat(2 * 1024 * 1024);
@@ -280,7 +280,7 @@ test('nodeTunnelOpen flushes complete response under normal end semantics withou
   }
 });
 
-test('nodeTunnelOpen settles immediately on dispose during handshake without waiting for timeoutMs', { timeout: 60_000 }, async () => {
+test('nodeTunnelOpen settles immediately on dispose during handshake without waiting for timeoutMs', async () => {
   const dir = await tempDir('helmx-node-tunnel-');
   const srv = await startBannerEchoServer('');
   let resolveStream: ((stream: DuplexType) => void) | undefined;
@@ -320,7 +320,7 @@ test('nodeTunnelOpen settles immediately on dispose during handshake without wai
   }
 });
 
-test('nodeTunnelAbort cancels handshake connect immediately and aborts signal without waiting for timeout', { timeout: 60_000 }, async () => {
+test('nodeTunnelAbort cancels handshake connect immediately and aborts signal without waiting for timeout', async () => {
   const dir = await tempDir('helmx-node-tunnel-');
   const srv = await startBannerEchoServer('');
   const streamSignals: AbortSignal[] = [];
@@ -354,7 +354,7 @@ test('nodeTunnelAbort cancels handshake connect immediately and aborts signal wi
   }
 });
 
-test('nodeTunnelOpen returns structured error if target service disconnects during handshake', { timeout: 60_000 }, async () => {
+test('nodeTunnelOpen returns structured error if target service disconnects during handshake', async () => {
   const dir = await tempDir('helmx-node-tunnel-');
   const srv = await startBannerEchoServer('');
   const server = createNodeEnvRpcServer({
@@ -384,7 +384,7 @@ test('nodeTunnelOpen returns structured error if target service disconnects duri
   }
 });
 
-test('nodeTunnelOpen rejects new tunnels while draining and destroys all on dispose', { timeout: 60_000 }, async () => {
+test('nodeTunnelOpen rejects new tunnels while draining and destroys all on dispose', async () => {
   const dir = await tempDir('helmx-node-tunnel-');
   const srv = await startBannerEchoServer('');
   const streams: PassThrough[] = [];
@@ -423,7 +423,7 @@ test('nodeTunnelOpen rejects new tunnels while draining and destroys all on disp
   }
 });
 
-test('nodeTunnelOpen passes through explicit host (resolves localhost to connect to target service)', { timeout: 60_000 }, async () => {
+test('nodeTunnelOpen passes through explicit host (resolves localhost to connect to target service)', async () => {
   const dir = await tempDir('helmx-node-tunnel-');
   const srv = await startBannerEchoServer('HOST-BANNER\r\n');
   const pending: Array<Promise<DuplexType>> = [];
@@ -466,7 +466,7 @@ test('nodeTunnelOpen passes through explicit host (resolves localhost to connect
   }
 });
 
-test('nodeTunnelOpen normalizes host connect failures to connect_failed including target host:port', { timeout: 60_000 }, async () => {
+test('nodeTunnelOpen normalizes host connect failures to connect_failed including target host:port', async () => {
   const dir = await tempDir('helmx-node-tunnel-');
   // Claim a port then immediately close it so loopback connect fails with ECONNREFUSED.
   const probe = await startBannerEchoServer('x');
@@ -489,7 +489,7 @@ test('nodeTunnelOpen normalizes host connect failures to connect_failed includin
   }
 });
 
-test('openNodeTunnelStream fails fast on pre-aborted signal, re-checks generation on ok frame, and decodes Buffer[]/ArrayBuffer frames', { timeout: 60_000 }, async (t) => {
+test('openNodeTunnelStream fails fast on pre-aborted signal, re-checks generation on ok frame, and decodes Buffer[]/ArrayBuffer frames', async (t) => {
   // 1. decodeWsRawData handles string, Buffer, Buffer[], and ArrayBuffer safely and enforces maxBytes.
   assert.equal(decodeWsRawData([Buffer.from('{"type":'), Buffer.from('"ok"}')]), '{"type":"ok"}');
   const ab = new TextEncoder().encode('{"type":"ok"}').buffer;
@@ -504,9 +504,9 @@ test('openNodeTunnelStream fails fast on pre-aborted signal, re-checks generatio
   let active = true;
   let sendOkOnConnect = true;
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await new Promise<void>((resolve) => wss.close(() => resolve()));
-  }, { timeout: 60_000 });
+  });
   await new Promise<void>((resolve) => wss.once('listening', resolve));
   const port = (wss.address() as net.AddressInfo).port;
   const tunnelWsUrl = `ws://127.0.0.1:${port}`;

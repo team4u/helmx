@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import test, { describe } from 'node:test'
+import { test, describe } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -15,7 +15,7 @@ const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { makeTestStore } = await import('./helpers/store.js')
 type HelmxExternalStore = import('../src/lib/helmx-store.js').HelmxExternalStore
 
-describe('artifact-link 纯函数解析与 URL 转换', { timeout: 60_000 }, () => {
+describe('artifact-link 纯函数解析与 URL 转换', () => {
   test('parseArtifactUrl：识别 artifact:<id> 合法形态', () => {
     assert.equal(parseArtifactUrl('artifact:art_123'), 'art_123')
     assert.equal(parseArtifactUrl('artifact:8f806786-2425-4dc5-aad0-98f55015384b'), '8f806786-2425-4dc5-aad0-98f55015384b')
@@ -46,7 +46,7 @@ describe('artifact-link 纯函数解析与 URL 转换', { timeout: 60_000 }, () 
   })
 })
 
-describe('MarkdownView 产物内联渲染', { timeout: 60_000 }, () => {
+describe('MarkdownView 产物内联渲染', () => {
   function makeMockStore(activeModalFn?: (modal: unknown) => void): HelmxExternalStore {
     const store = makeTestStore({})
     if (activeModalFn !== undefined) {
@@ -106,7 +106,7 @@ describe('MarkdownView 产物内联渲染', { timeout: 60_000 }, () => {
     assert.match(html, /架构图/)
   })
 
-  test('MarkdownView：危险协议链接与未知 scheme 渲染为惰性 <span> 且图片不渲染 <img>', { timeout: 60_000 }, () => {
+  test('MarkdownView：危险协议链接与未知 scheme 渲染为惰性 <span> 且图片不渲染 <img>', () => {
     const store = makeMockStore()
     const html = renderToString(
       React.createElement(
@@ -137,7 +137,7 @@ describe('MarkdownView 产物内联渲染', { timeout: 60_000 }, () => {
     assert.match(html, /Bad/)
   })
 
-  test('MarkdownView：# 锚点链接不带 target="_blank" 并支持 onLinkClick 拦截', { timeout: 60_000 }, () => {
+  test('MarkdownView：# 锚点链接不带 target="_blank" 并支持 onLinkClick 拦截', () => {
     const store = makeMockStore()
     const clicked: Array<{ href: string; defaultPrevented: boolean }> = []
     const host = document.createElement('div')
@@ -204,7 +204,7 @@ describe('MarkdownView 产物内联渲染', { timeout: 60_000 }, () => {
     }
   })
 
-  test('MarkdownView：无 onLinkClick 时点击 GFM 脚注等 # 锚点阻止污染 Hash 路由并在当前正文容器内就近滚动', { timeout: 60_000 }, () => {
+  test('MarkdownView：无 onLinkClick 时点击 GFM 脚注等 # 锚点阻止污染 Hash 路由并在当前正文容器内就近滚动', () => {
     const store = makeMockStore()
     const host = document.createElement('div')
     document.body.appendChild(host)
@@ -271,7 +271,7 @@ describe('MarkdownView 产物内联渲染', { timeout: 60_000 }, () => {
     }
   })
 
-  test('MarkdownView：标题自动生成确定性 slug id，文内 #锚点 链接就近滚动至当前正文对应标题', { timeout: 60_000 }, () => {
+  test('MarkdownView：标题自动生成确定性 slug id，文内 #锚点 链接就近滚动至当前正文对应标题', () => {
     const store = makeTestStore()
     const host = document.createElement('div')
     document.body.appendChild(host)

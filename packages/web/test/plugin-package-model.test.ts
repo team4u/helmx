@@ -8,7 +8,7 @@
  * 4. HTTP 错误诊断文案（409 在途任务、普通错误、非 Error 值）。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { PluginDoctorReport, PluginPackageSource, PluginSummary, PluginUpdateResult } from '@helmx/protocol'
 import {
   buildDoctorCheckItems,
@@ -35,7 +35,7 @@ const enT = createWebTranslator('en')
 // 1. 安装来源识别
 // ---------------------------------------------------------------------------
 
-test('detectPluginSourceKind：npm 说明符识别（scoped / 范围 / 精确版本）', { timeout: 60_000 }, () => {
+test('detectPluginSourceKind：npm 说明符识别（scoped / 范围 / 精确版本）', () => {
   assert.deepEqual(detectPluginSourceKind('npm:@scope/pkg@1.0.0', enT), { kind: 'npm', label: 'npm package' })
   assert.deepEqual(detectPluginSourceKind('npm:helmx-plugin-foo@^1.2.0', enT), { kind: 'npm', label: 'npm package' })
   assert.deepEqual(detectPluginSourceKind('  npm:plain-pkg  ', enT), { kind: 'npm', label: 'npm package' })
@@ -44,7 +44,7 @@ test('detectPluginSourceKind：npm 说明符识别（scoped / 范围 / 精确版
   assert.equal(isNpmSource('npmx:pkg'), false, '前缀必须精确为 npm:')
 })
 
-test('detectPluginSourceKind：git 来源识别（git repo/ref 与 HTTPS Git URL）', { timeout: 60_000 }, () => {
+test('detectPluginSourceKind：git 来源识别（git repo/ref 与 HTTPS Git URL）', () => {
   assert.deepEqual(detectPluginSourceKind('git:https://github.com/user/repo.git@dev', enT), { kind: 'git', label: 'Git repository' })
   assert.deepEqual(detectPluginSourceKind('https://github.com/user/helmx-plugin-foo.git', enT), { kind: 'git', label: 'Git repository' })
   assert.deepEqual(detectPluginSourceKind('https://github.com/user/repo', enT), { kind: 'git', label: 'Git repository' })
@@ -54,7 +54,7 @@ test('detectPluginSourceKind：git 来源识别（git repo/ref 与 HTTPS Git URL
   assert.equal(isGitSource('https://example.com/just-a-page'), true, 'HTTPS Git URL 可省略 .git 与 ref，由服务端校验仓库')
 })
 
-test('detectPluginSourceKind：本地路径识别（POSIX 绝对 / Windows / UNC / 相对）', { timeout: 60_000 }, () => {
+test('detectPluginSourceKind：本地路径识别（POSIX 绝对 / Windows / UNC / 相对）', () => {
   assert.deepEqual(detectPluginSourceKind('/root/plugins/foo', enT), { kind: 'local', label: 'Local path' })
   assert.deepEqual(detectPluginSourceKind('C:\\plugins\\foo', enT), { kind: 'local', label: 'Local path' })
   assert.deepEqual(detectPluginSourceKind('./relative/plugin', enT), { kind: 'local', label: 'Local path' })
@@ -62,12 +62,12 @@ test('detectPluginSourceKind：本地路径识别（POSIX 绝对 / Windows / UNC
   assert.equal(isLocalSource('plugins/foo'), false, '裸相对名不识别（避免误判普通 npm 包名）')
 })
 
-test('detectPluginSourceKind：空串与未识别输入', { timeout: 60_000 }, () => {
+test('detectPluginSourceKind：空串与未识别输入', () => {
   assert.deepEqual(detectPluginSourceKind('', enT), { kind: 'unknown', label: '' })
   assert.deepEqual(detectPluginSourceKind('not-a-source', enT), { kind: 'unknown', label: 'Unrecognized' })
 })
 
-test('isInstallSourceSubmittable：仅三类已识别来源可提交', { timeout: 60_000 }, () => {
+test('isInstallSourceSubmittable：仅三类已识别来源可提交', () => {
   assert.equal(isInstallSourceSubmittable('npm:pkg@1.0.0'), true)
   assert.equal(isInstallSourceSubmittable('git:https://x.git@main'), true)
   assert.equal(isInstallSourceSubmittable('/abs/path'), true)
@@ -88,7 +88,7 @@ const gitSource: PluginPackageSource = {
 }
 const localSource: PluginPackageSource = { kind: 'local', raw: '/abs/path', path: '/abs/path' }
 
-test('pluginSourceBadgeLabel / pluginSourceDisplayText：徽章短标签与原文回显', { timeout: 60_000 }, () => {
+test('pluginSourceBadgeLabel / pluginSourceDisplayText：徽章短标签与原文回显', () => {
   assert.equal(pluginSourceBadgeLabel(npmSource, enT), 'npm')
   assert.equal(pluginSourceBadgeLabel(gitSource, enT), 'git')
   assert.equal(pluginSourceBadgeLabel(localSource, enT), 'Local')
@@ -96,7 +96,7 @@ test('pluginSourceBadgeLabel / pluginSourceDisplayText：徽章短标签与原�
   assert.equal(pluginSourceDisplayText(gitSource), 'git:https://github.com/u/r.git@dev')
 })
 
-test('formatInstalledAt：合法 epoch 毫秒返回本地时间串，非法值回退空串', { timeout: 60_000 }, () => {
+test('formatInstalledAt：合法 epoch 毫秒返回本地时间串，非法值回退空串', () => {
   assert.equal(formatInstalledAt(0), '')
   assert.equal(formatInstalledAt(Number.NaN), '')
   assert.equal(formatInstalledAt(-5), '')
@@ -120,7 +120,7 @@ const doctorReport: PluginDoctorReport = {
   ],
 }
 
-test('buildDoctorCheckItems：逐项条目化并保持服务端顺序', { timeout: 60_000 }, () => {
+test('buildDoctorCheckItems：逐项条目化并保持服务端顺序', () => {
   const items = buildDoctorCheckItems(doctorReport)
   assert.equal(items.length, 3)
   assert.deepEqual(
@@ -137,7 +137,7 @@ test('buildDoctorCheckItems：逐项条目化并保持服务端顺序', { timeou
 // 4. HTTP 错误诊断文案
 // ---------------------------------------------------------------------------
 
-test('pluginPackageErrorText：409 在途任务给出明确指引', { timeout: 60_000 }, () => {
+test('pluginPackageErrorText：409 在途任务给出明确指引', () => {
   const err = new ApiClientError('plugin_has_live_tasks', 'Plugin has live tasks', 409)
   const text = pluginPackageErrorText(err, 'Uninstall', enT)
   assert.match(text, /Uninstall failed/)
@@ -145,7 +145,7 @@ test('pluginPackageErrorText：409 在途任务给出明确指引', { timeout: 6
   assert.match(text, /live tasks/)
 })
 
-test('pluginPackageErrorText：普通错误与非 Error 值如实回显', { timeout: 60_000 }, () => {
+test('pluginPackageErrorText：普通错误与非 Error 值如实回显', () => {
   assert.match(pluginPackageErrorText(new Error('boom'), 'Update', enT), /Update failed: boom/)
   assert.match(pluginPackageErrorText('strange', 'Install', enT), /Install failed/)
 })
@@ -154,7 +154,7 @@ test('pluginPackageErrorText：普通错误与非 Error 值如实回显', { time
 // 5. 安装失败时的 doctor 报告提取（真实 Hub 错误形状）
 // ---------------------------------------------------------------------------
 
-test('extractDoctorReport：从 ApiClientError.details.report 提取真实 Hub 422 形状报告', { timeout: 60_000 }, () => {
+test('extractDoctorReport：从 ApiClientError.details.report 提取真实 Hub 422 形状报告', () => {
   // 真实 Hub：HelmxError('plugin_package_doctor_failed', …, 422, { source, staging, report })
   // 经 HTTP 错误信封 { error: { code, message, details } } 到达 ApiClientError.details.report
   const err = new ApiClientError(
@@ -182,7 +182,7 @@ test('extractDoctorReport：从 ApiClientError.details.report 提取真实 Hub 4
   assert.equal(report.checks[1]?.error?.code, 'entry_missing')
 })
 
-test('extractDoctorReport：旧挂载位置 details.doctor 与 err.doctor 一概不认，返回 null', { timeout: 60_000 }, () => {
+test('extractDoctorReport：旧挂载位置 details.doctor 与 err.doctor 一概不认，返回 null', () => {
   const valid = { dir: '/p', ok: true, checks: [{ id: 'manifest', label: '清单检查' }] }
   // 旧测试形状把报告挂在 details.doctor 或 err.doctor——生产路径只认 details.report
   assert.equal(extractDoctorReport(new ApiClientError('x', 'x', 422, { doctor: valid })), null)
@@ -190,7 +190,7 @@ test('extractDoctorReport：旧挂载位置 details.doctor 与 err.doctor 一概
   assert.equal(extractDoctorReport({ details: { doctor: valid } } as unknown), null)
 })
 
-test('extractDoctorReport：形状不合法时返回 null，绝不伪造', { timeout: 60_000 }, () => {
+test('extractDoctorReport：形状不合法时返回 null，绝不伪造', () => {
   // 缺 dir / ok 非布尔 / checks 非数组 / error 缺 code —— 全部拒绝
   assert.equal(extractDoctorReport(new ApiClientError('x', 'x', 422, { report: { ok: false } })), null)
   assert.equal(
@@ -217,7 +217,7 @@ test('extractDoctorReport：形状不合法时返回 null，绝不伪造', { tim
   assert.equal(extractDoctorReport(new ApiClientError('x', 'x', 422, { report: [1, 2] })), null)
 })
 
-test('plugin-package-model：zh-CN 翻译器生成中文来源标签与包错误提示', { timeout: 60_000 }, () => {
+test('plugin-package-model：zh-CN 翻译器生成中文来源标签与包错误提示', () => {
   const zh = createWebTranslator('zh-CN')
 
   assert.deepEqual(detectPluginSourceKind('npm:pkg@1.0.0', zh), { kind: 'npm', label: 'npm 包' })
@@ -232,7 +232,7 @@ test('plugin-package-model：zh-CN 翻译器生成中文来源标签与包错误
   assert.equal(pluginPackageErrorText('raw', '安装', zh), '安装失败')
 })
 
-test('listManagedPlugins / formatUpdateResultDetail / formatBatchUpdateSummary：筛选受管插件并生成双语更新摘要', { timeout: 60_000 }, () => {
+test('listManagedPlugins / formatUpdateResultDetail / formatBatchUpdateSummary：筛选受管插件并生成双语更新摘要', () => {
   const en = createWebTranslator('en')
   const zh = createWebTranslator('zh-CN')
   const managedSummary: PluginSummary = {

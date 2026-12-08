@@ -1,21 +1,19 @@
 /**
  * Unit tests for the test worker runtime: scripts/lib/safe-test-assert.mjs (raw-value
  * comparison before sanitizing deep diffs), scripts/lib/test-runtime.mjs (suite timeouts,
- * worker env, tsx loader args, diagnostics), scripts/lib/process-supervisor.mjs (signal
+ * worker env, Vitest CLI resolution, diagnostics), scripts/lib/process-supervisor.mjs (signal
  * mapping, group liveness, drain watcher, tree termination, parent-death watchdog) and
  * scripts/lib/test-tiers.mjs (suite tier metadata).
  *
  * Split out of build-runner.test.ts so the suite scheduler can run it in parallel.
- *
- * Runner: node:test; every test sets an explicit timeout: 60_000.
  */
-import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { test } from 'vitest'
 import {
   buildTestWorkerEnv,
   createDiagLogger,
@@ -23,7 +21,7 @@ import {
   formatDiag,
   parseSuiteTimeoutMs,
   pnpmFallbackNodePath,
-  resolveTsxDirectRunnerArgs,
+  resolveVitestCli,
   SIGNAL_EXIT_CODES,
   suiteTimeoutMs,
 } from '../../../../scripts/lib/test-runtime.mjs'
@@ -46,7 +44,7 @@ import {
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..')
 
-test('safe-test-assert: compares raw values before sanitizing (no false passes on deep/Date/Map/Set/long-array diffs) and wraps notDeepEqual/notDeepStrictEqual', { timeout: 60_000 }, async () => {
+test('safe-test-assert: compares raw values before sanitizing (no false passes on deep/Date/Map/Set/long-array diffs) and wraps notDeepEqual/notDeepStrictEqual', async () => {
   const preloadUrl = pathToFileURL(path.join(repoRoot, 'scripts', 'lib', 'safe-test-assert.mjs')).href
   await import(preloadUrl)
   const looseAssert: typeof import('node:assert') = (await import('node:assert')).default
@@ -254,7 +252,7 @@ test('safe-test-assert: compares raw values before sanitizing (no false passes o
   assert.ok(elapsedMs < 500, `safe-test-assert deep regression checks took ${elapsedMs.toFixed(1)}ms (>500ms)`)
 })
 
-test('test-runtime: suiteTimeoutMs, pnpmFallbackNodePath, buildTestWorkerEnv, SIGNAL_EXIT_CODES, and formatDiag preserve all runner contracts', { timeout: 60_000 }, () => {
+test('test-runtime: suiteTimeoutMs, pnpmFallbackNodePath, resolveVitestCli, buildTestWorkerEnv, SIGNAL_EXIT_CODES, and formatDiag preserve all runner contracts', () => {
   assert.equal(SIGNAL_EXIT_CODES, SUPERVISOR_SIGNAL_EXIT_CODES)
   assert.deepEqual(SIGNAL_EXIT_CODES, { SIGHUP: 129, SIGINT: 130, SIGQUIT: 131, SIGTERM: 143 })
 
@@ -311,50 +309,44 @@ test('test-runtime: suiteTimeoutMs, pnpmFallbackNodePath, buildTestWorkerEnv, SI
     rmSync(emptyDir, { recursive: true, force: true })
   }
 
-  // buildTestWorkerEnv: never injects HELMX_* vars, preserves caller overrides, layers preload flags idempotently
+  // buildTestWorkerEnv: never injects HELMX_* vars, preserves caller overrides, sets VITEST_FORCE_ISOLATE on demand
   const baseEnv: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? '', NODE_PATH: '/custom/node_path' }
-  const nodeEnv = buildTestWorkerEnv({ repoRoot, baseEnv, enableDomPreload: false })
+  const nodeEnv = buildTestWorkerEnv({ repoRoot, baseEnv, forceIsolate: false })
   assert.deepEqual(
     Object.keys(nodeEnv).filter((k) => k.startsWith('HELMX_')),
     [],
     'buildTestWorkerEnv must never inject HELMX_* environment variables',
   )
-  assert.equal(nodeEnv.TSX_TSCONFIG_PATH, path.join(repoRoot, 'tsconfig.dev.json'))
   assert.equal(nodeEnv.NODE_COMPILE_CACHE, path.join(repoRoot, 'node_modules', '.cache', 'v8-compile-cache'))
   assert.ok(nodeEnv.NODE_PATH?.endsWith(`${path.delimiter}/custom/node_path`))
   assert.ok(nodeEnv.NODE_OPTIONS?.includes('--max-old-space-size=1536'))
-  assert.ok(nodeEnv.NODE_OPTIONS?.includes('safe-test-assert.mjs'))
-  assert.equal(nodeEnv.NODE_OPTIONS?.includes('dom-shard-preload.mjs'), false)
+  assert.equal(nodeEnv.VITEST_FORCE_ISOLATE, undefined)
 
-  const domEnv = buildTestWorkerEnv({
+  const isoEnv = buildTestWorkerEnv({
     repoRoot,
     baseEnv: {
-      TSX_TSCONFIG_PATH: '/custom/tsconfig.json',
       NODE_COMPILE_CACHE: '/custom/cache',
       NODE_OPTIONS: '--max-old-space-size=2048 --trace-warnings',
     },
-    enableDomPreload: true,
+    forceIsolate: true,
   })
-  assert.equal(domEnv.TSX_TSCONFIG_PATH, '/custom/tsconfig.json')
-  assert.equal(domEnv.NODE_COMPILE_CACHE, '/custom/cache')
-  assert.ok(domEnv.NODE_OPTIONS?.includes('--max-old-space-size=2048'))
-  assert.equal(domEnv.NODE_OPTIONS?.includes('--max-old-space-size=1536'), false)
-  assert.ok(domEnv.NODE_OPTIONS?.includes('safe-test-assert.mjs'))
-  assert.ok(domEnv.NODE_OPTIONS?.includes('dom-shard-preload.mjs'))
+  assert.equal(isoEnv.NODE_COMPILE_CACHE, '/custom/cache')
+  assert.ok(isoEnv.NODE_OPTIONS?.includes('--max-old-space-size=2048'))
+  assert.equal(isoEnv.NODE_OPTIONS?.includes('--max-old-space-size=1536'), false)
+  assert.equal(isoEnv.VITEST_FORCE_ISOLATE, '1')
 
-  // Re-running buildTestWorkerEnv on an already-prepared env does not duplicate --import flags
-  const twiceEnv = buildTestWorkerEnv({ repoRoot, baseEnv: domEnv, enableDomPreload: true })
-  assert.equal(twiceEnv.NODE_OPTIONS, domEnv.NODE_OPTIONS)
+  // Re-running buildTestWorkerEnv on an already-prepared env does not duplicate flags or NODE_PATH
+  const twiceEnv = buildTestWorkerEnv({ repoRoot, baseEnv: isoEnv, forceIsolate: true })
+  assert.equal(twiceEnv.NODE_OPTIONS, isoEnv.NODE_OPTIONS)
+  assert.equal(twiceEnv.NODE_PATH, isoEnv.NODE_PATH)
 
-  // Direct tsx loader args
-  const tsxArgs = resolveTsxDirectRunnerArgs(repoRoot)
-  assert.equal(tsxArgs.length, 4)
-  assert.equal(tsxArgs[0], '--require')
-  assert.equal(tsxArgs[2], '--import')
-  assert.ok(tsxArgs[3]?.startsWith('file://'))
+  // Local Vitest CLI entry point resolution
+  const vitestCli = resolveVitestCli(repoRoot)
+  assert.ok(existsSync(vitestCli), `resolved vitest CLI must exist: ${vitestCli}`)
+  assert.match(vitestCli, /vitest\.(mjs|js)$/)
 })
 
-test('process-supervisor: signal mapping, group liveness, drain watcher, tree termination, and parent-death watchdog protocol', { timeout: 60_000 }, async () => {
+test('process-supervisor: signal mapping, group liveness, drain watcher, tree termination, and parent-death watchdog protocol', async () => {
   assert.equal(signalToExitCode('SIGHUP'), 129)
   assert.equal(signalToExitCode('SIGINT'), 130)
   assert.equal(signalToExitCode('SIGQUIT'), 131)
@@ -484,7 +476,7 @@ test('process-supervisor: signal mapping, group liveness, drain watcher, tree te
   }
 })
 
-test('test-tiers: single tier metadata module exports frozen disjoint suites and derived PACKAGE_TIERS', { timeout: 60_000 }, () => {
+test('test-tiers: single tier metadata module exports frozen disjoint suites and derived PACKAGE_TIERS', () => {
   assert.ok(Object.isFrozen(SUITES))
   assert.ok(Object.isFrozen(SUITES.unit))
   assert.ok(Object.isFrozen(SUITES.integration))

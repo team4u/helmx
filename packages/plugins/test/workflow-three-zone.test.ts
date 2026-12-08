@@ -12,7 +12,7 @@
  *    - 全表面零 Emoji 约束。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { ConversationLive } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import {
@@ -31,7 +31,7 @@ const WorkflowActiveTray = mod['WorkflowActiveTray'] as React.ComponentType<Reco
 const SubagentToolView = mod['SubagentToolView'] as React.ComponentType<Record<string, unknown>>
 const WorkflowWorkbenchPanel = mod['WorkflowWorkbenchPanel'] as React.ComponentType<Record<string, unknown>>
 
-test('WorkflowActiveTray：无在途归零 0px，在途展示 DockTray 并支持展开/导航与收敛消失（行内零中止按钮防误触）', { timeout: 60_000 }, async () => {
+test('WorkflowActiveTray：无在途归零 0px，在途展示 DockTray 并支持展开/导航与收敛消失（行内零中止按钮防误触）', async () => {
   const runningSub: WorkflowRunSummary = {
     id: 'wf_tray_sub_11',
     name: 'subagent',
@@ -113,7 +113,7 @@ test('WorkflowActiveTray：无在途归零 0px，在途展示 DockTray 并支持
   }
 })
 
-test('WorkflowActiveTray：子树 live bash 命令透传、审批优先于 working 命令、settled 父展示子孙 live 且零 detail 拉取', { timeout: 60_000 }, () => {
+test('WorkflowActiveTray：子树 live bash 命令透传、审批优先于 working 命令、settled 父展示子孙 live 且零 detail 拉取', () => {
   const rootConv = makeConvSummary(1, { ownedBy: 'human' })
   const deployLive: ConversationLive = {
     conversationId: 11,
@@ -212,7 +212,7 @@ test('WorkflowActiveTray：子树 live bash 命令透传、审批优先于 worki
   }
 })
 
-test('WorkflowActiveTray：无 #ID 噪音、常显耗时与 warn 提示、并发顺序按 ID 固定不跳动', { timeout: 60_000 }, () => {
+test('WorkflowActiveTray：无 #ID 噪音、常显耗时与 warn 提示、并发顺序按 ID 固定不跳动', () => {
   const T0 = 1_700_000_000_000
   const NOW = T0 + 45_000
   const rootConv = makeConvSummary(1, { ownedBy: 'human' })
@@ -304,7 +304,7 @@ test('WorkflowActiveTray：无 #ID 噪音、常显耗时与 warn 提示、并发
   }
 })
 
-test('SubagentToolView 后台句柄禁暴露 ~34ms、无导航目标行不可点；WorkflowWorkbenchPanel 聚焦 runId 高亮', { timeout: 60_000 }, () => {
+test('SubagentToolView 后台句柄禁暴露 ~34ms、无导航目标行不可点；WorkflowWorkbenchPanel 聚焦 runId 高亮', () => {
   const rootConv = makeConvSummary(1, { ownedBy: 'human' })
   const h = createWorkflowHostHarness({
     conversationId: 1,

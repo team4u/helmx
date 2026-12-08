@@ -2,7 +2,7 @@
  * Independent review regression tests for `env-rpc-server`: reproduces real edge defects
  * cleanly without duplicating main unit tests (each test documents the specific bug covered).
  */
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -23,7 +23,7 @@ const waitFor = (condition: () => boolean | Promise<boolean>, timeoutMs: number,
 // 1. envFlushFile (required protocol primitive): real file / missing / post-dispose
 // ---------------------------------------------------------------------------
 
-test('envFlushFile returns ok for real file, not_found when missing, and aborted after dispose', { timeout: 60_000 }, async () => {
+test('envFlushFile returns ok for real file, not_found when missing, and aborted after dispose', async () => {
   const dir = await tempDir('flush-');
   const server = createNodeEnvRpcServer({ defaultCwd: dir });
   try {
@@ -56,7 +56,7 @@ test('envFlushFile returns ok for real file, not_found when missing, and aborted
 // 1b. envFlushDir (pi-durable 1.8 `ExecutionEnv.flushDir` primitive): real dir / file / missing / post-dispose
 // ---------------------------------------------------------------------------
 
-test('envFlushDir returns ok for real directory, not_directory for a file, not_found when missing, and aborted after dispose', { timeout: 60_000 }, async () => {
+test('envFlushDir returns ok for real directory, not_directory for a file, not_found when missing, and aborted after dispose', async () => {
   const dir = await tempDir('flushdir-');
   const server = createNodeEnvRpcServer({ defaultCwd: dir });
   try {
@@ -85,7 +85,7 @@ test('envFlushDir returns ok for real directory, not_directory for a file, not_f
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('dispose is terminal: file RPCs return structured aborted without recreating env or readers', { timeout: 60_000 }, async () => {
+test('dispose is terminal: file RPCs return structured aborted without recreating env or readers', async () => {
   const dir = await tempDir('dispose-final-');
   await fs.writeFile(path.join(dir, 'a.txt'), 'x');
   const server = createNodeEnvRpcServer({ defaultCwd: dir });
@@ -104,7 +104,7 @@ test('dispose is terminal: file RPCs return structured aborted without recreatin
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('boundary wrapper turns null inputs and unknown readers into structured errors without throwing', { timeout: 60_000 }, async () => {
+test('boundary wrapper turns null inputs and unknown readers into structured errors without throwing', async () => {
   const dir = await tempDir('guard-');
   const server = createNodeEnvRpcServer({ defaultCwd: dir });
   try {
@@ -129,7 +129,7 @@ test('boundary wrapper turns null inputs and unknown readers into structured err
 // 2. envExec strips host HELMX_TOKEN without mutating global process.env (verified via real subprocess)
 // ---------------------------------------------------------------------------
 
-test('envExec never leaks host HELMX_TOKEN into children while honoring managed input.env injections', { timeout: 60_000 }, async (t) => {
+test('envExec never leaks host HELMX_TOKEN into children while honoring managed input.env injections', async (t) => {
   // Simulate a daemon host carrying HELMX_TOKEN via per-key assignment (restored via t.after).
   // Upstream NodeExecutionEnv inherits process.env by default, so this proves stripping works
   // genuinely when HELMX_TOKEN is present rather than passing only by deleting global env vars.
@@ -141,7 +141,7 @@ test('envExec never leaks host HELMX_TOKEN into children while honoring managed 
   const PROBE = 'NODE_TEST_HOST_BASELINE_PROBE';
   const prevProbe = process.env[PROBE];
   process.env[PROBE] = 'host-baseline-must-not-leak';
-  t.after(() => {
+  t.onTestFinished(() => {
     if (prevToken === undefined) delete process.env.HELMX_TOKEN;
     else process.env.HELMX_TOKEN = prevToken;
     if (prevProbe === undefined) delete process.env[PROBE];
@@ -153,10 +153,10 @@ test('envExec never leaks host HELMX_TOKEN into children while honoring managed 
     defaultCwd: dir,
     shellEnv: { HELMX_HUB_URL: 'http://hub:3202', HELMX_DATA_DIR: dir },
   });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server.dispose();
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
 
   // 1) Default (inheritEnv omitted): host token must be stripped while base env inherits
   await server.envExec({
@@ -218,7 +218,7 @@ test('envExec never leaks host HELMX_TOKEN into children while honoring managed 
 // 3. Output chunking: UTF-16 surrogate pairs (emoji) never split across chunks; cap=1 avoids infinite loop
 // ---------------------------------------------------------------------------
 
-test('onExecOutput chunking preserves surrogate pairs across chunk boundaries', { timeout: 60_000 }, async (t) => {
+test('onExecOutput chunking preserves surrogate pairs across chunk boundaries', async (t) => {
   const dir = await tempDir('surrogate-');
   const chunks: string[] = [];
   // Odd small chunk cap + emoji (2 code units) + ASCII forces cuts right between high/low surrogates
@@ -229,10 +229,10 @@ test('onExecOutput chunking preserves surrogate pairs across chunk boundaries', 
     maxOutputChunkChars: CHUNK,
     onExecOutput: (e) => chunks.push(e.text),
   });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server.dispose();
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
 
   const emoji = '😀'; // U+1F600: high surrogate + low surrogate
   const payload = `AB${emoji}CD${emoji}E${emoji}FG${emoji}H`;
@@ -252,7 +252,7 @@ test('onExecOutput chunking preserves surrogate pairs across chunk boundaries', 
   assert.ok(hasBackoff, 'at least one chunk backed off by one code unit at surrogate boundary');
 });
 
-test('maxOutputChunkChars=1 with emoji advances every step and finishes without infinite loop', { timeout: 60_000 }, async (t) => {
+test('maxOutputChunkChars=1 with emoji advances every step and finishes without infinite loop', async (t) => {
   const dir = await tempDir('chunk1-');
   const chunks: string[] = [];
   const server = createNodeEnvRpcServer({
@@ -260,10 +260,10 @@ test('maxOutputChunkChars=1 with emoji advances every step and finishes without 
     maxOutputChunkChars: 1,
     onExecOutput: (e) => chunks.push(e.text),
   });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server.dispose();
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
 
   // Pre-fix bug: safeChunkEnd(text, offset=0, limit=1) backed off to 0 at leading emoji -> end===offset infinite loop.
   const emoji = '🚀';
@@ -284,7 +284,7 @@ test('maxOutputChunkChars=1 with emoji advances every step and finishes without 
 // 4. onExecOutput callback error: cancels child immediately with callback_error
 // ---------------------------------------------------------------------------
 
-test('onExecOutput callback throwing kills process tree immediately with callback_error', { timeout: 60_000 }, async (t) => {
+test('onExecOutput callback throwing kills process tree immediately with callback_error', async (t) => {
   const dir = await tempDir('cb-err-');
   // Long-lived descendant below the shell (bash -> node parent -> node grandchild) holding the inherited
   // stdout open, the former `sleep 55`. Its real OS pid is reported on stdout before the sink throws, so
@@ -308,10 +308,10 @@ test('onExecOutput callback throwing kills process tree immediately with callbac
       throw new Error('sink exploded');
     },
   });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server.dispose();
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
 
   // Pre-fix double bug: 1) swallowed callback exceptions let child run until timeout;
   // 2) cancelling inside callback left SDK promise unsettled — race fallback forces callback_error.
@@ -338,13 +338,13 @@ test('onExecOutput callback throwing kills process tree immediately with callbac
 // 5. base64 boundary validation: reject invalid characters instead of permissive Node parsing
 // ---------------------------------------------------------------------------
 
-test('envWriteFile base64 strict validation rejects illegal characters explicitly as invalid', { timeout: 60_000 }, async (t) => {
+test('envWriteFile base64 strict validation rejects illegal characters explicitly as invalid', async (t) => {
   const dir = await tempDir('b64-');
   const server = createNodeEnvRpcServer({ defaultCwd: dir });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server.dispose();
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
 
   // Node Buffer.from(x, 'base64') silently ignores '!' etc. — must reject explicitly
   const bad = await server.envWriteFile({ path: 'x.bin', content: 'QQ!Q', encoding: 'base64' });
@@ -372,17 +372,17 @@ test('envWriteFile base64 strict validation rejects illegal characters explicitl
 //    and rejected duplicate calls must not evict live commands from dispose wait set
 // ---------------------------------------------------------------------------
 
-test('envExec explicitly rejects duplicate in-flight execId', { timeout: 60_000 }, async (t) => {
+test('envExec explicitly rejects duplicate in-flight execId', async (t) => {
   const dir = await tempDir('dup-');
   const started = deferred<void>();
   const server = createNodeEnvRpcServer({
     defaultCwd: dir,
     onExecOutput: (e) => { if (e.execId === 'dup' && e.text.includes('READY')) started.resolve(); },
   });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server.dispose();
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
 
   const slow = server.envExec({ execId: 'dup', command: 'echo READY && sleep 5', timeout: 30 });
   await withTimeout(started.promise, 5_000, 'dup exec did not start');
@@ -398,17 +398,17 @@ test('envExec explicitly rejects duplicate in-flight execId', { timeout: 60_000 
   assert.equal(server.getActiveExecCount(), 0);
 });
 
-test('dispose tracks draining waiters per call so rejected duplicate execId never evicts live commands', { timeout: 60_000 }, async (t) => {
+test('dispose tracks draining waiters per call so rejected duplicate execId never evicts live commands', async (t) => {
   const dir = await tempDir('drain-set-');
   const started = deferred<void>();
   const server = createNodeEnvRpcServer({
     defaultCwd: dir,
     onExecOutput: (e) => { if (e.execId === 'd' && e.text.includes('READY')) started.resolve(); },
   });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server.dispose();
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
 
   // Pre-fix bug: Map<execId, Promise> let rejected second call overwrite first promise and remove it
   // from dispose wait set upon early settlement. Switching to Set<Promise> tracks each call independently.
@@ -428,17 +428,17 @@ test('dispose tracks draining waiters per call so rejected duplicate execId neve
 // 7. dispose & upgrade draining for exec and TCP tunnels
 // ---------------------------------------------------------------------------
 
-test('dispose waits for active exec calls to settle with zero active entries on return', { timeout: 60_000 }, async (t) => {
+test('dispose waits for active exec calls to settle with zero active entries on return', async (t) => {
   const dir = await tempDir('drain-');
   const started = deferred<void>();
   const server = createNodeEnvRpcServer({
     defaultCwd: dir,
     onExecOutput: (e) => { if (e.execId === 'd1' && e.text.includes('READY')) started.resolve(); },
   });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server.dispose();
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
 
   const slow = server.envExec({ execId: 'd1', command: 'echo READY && sleep 3', timeout: 60 });
   await withTimeout(started.promise, 5_000, 'drain exec did not start');
@@ -450,7 +450,7 @@ test('dispose waits for active exec calls to settle with zero active entries on 
   assert.equal(!r.ok && r.error.code, 'aborted');
 });
 
-test('upgrade draining covers TCP tunnels: rejects new tunnels while active tunnel continues and cleans up on dispose', { timeout: 60_000 }, async (t) => {
+test('upgrade draining covers TCP tunnels: rejects new tunnels while active tunnel continues and cleans up on dispose', async (t) => {
   const dir = await tempDir('drain-tcp-');
   const sockets = new Set<net.Socket>();
   const echoServer = net.createServer((socket) => {
@@ -464,10 +464,10 @@ test('upgrade draining covers TCP tunnels: rejects new tunnels while active tunn
     echoServer.listen(0, '127.0.0.1', resolve);
   });
   const port = (echoServer.address() as net.AddressInfo).port;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     for (const s of sockets) s.destroy();
     await new Promise<void>((resolve) => echoServer.close(() => resolve()));
-  }, { timeout: 60_000 });
+  });
   const streams: PassThrough[] = [];
   const server = createNodeEnvRpcServer({
     defaultCwd: dir,
@@ -477,10 +477,10 @@ test('upgrade draining covers TCP tunnels: rejects new tunnels while active tunn
       return s;
     },
   });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server.dispose();
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
 
   const active = await server.nodeTunnelOpen({ tunnelId: 'tcp-live', host: '127.0.0.1', port });
   assert.equal(active.ok, true);
@@ -503,13 +503,13 @@ test('upgrade draining covers TCP tunnels: rejects new tunnels while active tunn
   for (const s of streams) assert.equal(s.destroyed, true);
 });
 
-test('envCleanup rejects explicitly when draining or disposed (process-tree cwd cleanup)', { timeout: 60_000 }, async (t) => {
+test('envCleanup rejects explicitly when draining or disposed (process-tree cwd cleanup)', async (t) => {
   const dir = await tempDir('cleanup-guard-');
   const server = createNodeEnvRpcServer({ defaultCwd: dir });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server.dispose().catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
 
   server.setDraining(true);
   await assert.rejects(
@@ -533,7 +533,7 @@ test('envCleanup rejects explicitly when draining or disposed (process-tree cwd 
 // 13. birpc events adapter: on/off pairs wrapper references (cleanly removes listeners on $close)
 // ---------------------------------------------------------------------------
 
-test('birpc events adapter: off detaches exact wrapped listener independently per route', { timeout: 60_000 }, async () => {
+test('birpc events adapter: off detaches exact wrapped listener independently per route', async () => {
   const { EventEmitter } = await import('node:events');
   const { createSocketBirpcEvents } = await import('../src/daemon/birpc-events.js');
   const socket = new EventEmitter();
@@ -578,7 +578,7 @@ test('birpc events adapter: off detaches exact wrapped listener independently pe
   assert.equal(socket.listenerCount('message'), 0);
 });
 
-test('envFor LRU eviction never orphans envs with active runners from envCleanup/dispose, and envListFiles validates input', { timeout: 60_000 }, async (t) => {
+test('envFor LRU eviction never orphans envs with active runners from envCleanup/dispose, and envListFiles validates input', async (t) => {
   const dir = await tempDir('lru-active-');
   const busyDir = path.join(dir, 'busy');
   const otherA = path.join(dir, 'a');
@@ -593,10 +593,10 @@ test('envFor LRU eviction never orphans envs with active runners from envCleanup
     maxCachedEnvs: 2,
     onExecOutput: (e) => { if (e.execId === 'lru-busy' && e.text.includes('READY')) started.resolve(); },
   });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server.dispose().catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
 
   // Start a long-running exec in `busyDir` and then touch two other cwds beyond maxCachedEnvs=2.
   const slow = server.envExec({ execId: 'lru-busy', command: 'echo READY && sleep 30', cwd: busyDir, timeout: 60 });
@@ -629,7 +629,7 @@ test('envFor LRU eviction never orphans envs with active runners from envCleanup
   assert.equal(!badAppend.ok && badAppend.error.code, 'invalid');
 });
 
-test('reader registry closeAll settles all readers via Promise.allSettled even when a close throws', { timeout: 60_000 }, async () => {
+test('reader registry closeAll settles all readers via Promise.allSettled even when a close throws', async () => {
   const { createReaderRegistry } = await import('../src/daemon/env-rpc-readers.js');
   const registry = createReaderRegistry({ maxOpenReaders: 8, readerIdleTtlMs: 60_000, isDisposed: () => false });
   const closed: string[] = [];

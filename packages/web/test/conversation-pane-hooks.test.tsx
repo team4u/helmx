@@ -7,7 +7,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
@@ -114,7 +114,7 @@ afterEach(() => {
   resetHappyDom()
 })
 
-test('useConversationPaneOutline：关闭时不建节点、打开后构建并计数人类轮数；跳转 tick 递增；close 清空滚动与锚点；无更早历史时 loadEarlier 空操作', { timeout: 60_000 }, () => {
+test('useConversationPaneOutline：关闭时不建节点、打开后构建并计数人类轮数；跳转 tick 递增；close 清空滚动与锚点；无更早历史时 loadEarlier 空操作', () => {
   const h = mountHarness(conv(1))
   try {
     const o = h.outline()
@@ -142,7 +142,7 @@ test('useConversationPaneOutline：关闭时不建节点、打开后构建并计
   }
 })
 
-test('useConversationPaneActions：saveTitle 空 / 同名不发请求，改名成功与失败分别推送 info / error 通知', { timeout: 60_000 }, async () => {
+test('useConversationPaneActions：saveTitle 空 / 同名不发请求，改名成功与失败分别推送 info / error 通知', async () => {
   const api = stubApi()
   const h = mountHarness(conv(1, '旧标题'))
   try {
@@ -168,7 +168,7 @@ test('useConversationPaneActions：saveTitle 空 / 同名不发请求，改名�
   }
 })
 
-test('useConversationPaneActions：resetContext 与 deleteConversation 走对应 API；删除失败推送 error 通知', { timeout: 60_000 }, async () => {
+test('useConversationPaneActions：resetContext 与 deleteConversation 走对应 API；删除失败推送 error 通知', async () => {
   const api = stubApi({ removeError: new Error('denied') })
   const h = mountHarness(conv(1))
   try {
@@ -185,7 +185,7 @@ test('useConversationPaneActions：resetContext 与 deleteConversation 走对应
   }
 })
 
-test('ConversationPaneActions：点击重命名关闭更多菜单时不把焦点抢回更多按钮，保留重命名输入框焦点', { timeout: 60_000 }, async () => {
+test('ConversationPaneActions：点击重命名关闭更多菜单时不把焦点抢回更多按钮，保留重命名输入框焦点', async () => {
   const { ConversationPaneActions } = await import('../src/conversation/conversation-pane/ConversationPaneActions.js')
   const { HostStoreProviders } = await import('./helpers/host-store.js')
   const store = makeTestStore({ conversations: [conv(1, '原标题')] })

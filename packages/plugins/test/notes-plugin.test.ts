@@ -20,7 +20,7 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, symlink, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
@@ -111,9 +111,7 @@ import {
   waitFor,
 } from './helpers/plugin-test-env.js'
 
-const TIMEOUT = { timeout: 60_000 } as const
-
-test('frontmatter parser: parses double-quoted/unquoted colons, inline & multiline Chinese tags, and trailing raw record without throwing', TIMEOUT, () => {
+test('frontmatter parser: parses double-quoted/unquoted colons, inline & multiline Chinese tags, and trailing raw record without throwing', () => {
   const richNote = [
     '---',
     'title: "架构评审: Helmx \"微内核\" 边界"',
@@ -200,7 +198,7 @@ test('frontmatter parser: parses double-quoted/unquoted colons, inline & multili
   ])
 })
 
-test('normalizeNoteTitleSource: frontmatter title is the single title source (drop only the first exactly-equal H1, preserve everything else byte-for-byte)', TIMEOUT, () => {
+test('normalizeNoteTitleSource: frontmatter title is the single title source (drop only the first exactly-equal H1, preserve everything else byte-for-byte)', () => {
   // 1) Same-title leading H1 is dropped together with its trailing blank line
   const dup = '---\ntitle: "架构评审"\ntags: ["架构"]\n---\n\n# 架构评审\n\n正文第一段。\n\n# 架构评审\n'
   assert.equal(
@@ -255,7 +253,7 @@ test('normalizeNoteTitleSource: frontmatter title is the single title source (dr
   assert.equal(normalizeNoteTitleSource('---\ntitle: "x"\n---\n\n# x'), '---\ntitle: "x"\n---\n\n')
 })
 
-test('normalizeNoteRelPath & default assets: validates paths, starter labels <= 24 code points, and SYSTEM.md summary <= 100 code points', TIMEOUT, () => {
+test('normalizeNoteRelPath & default assets: validates paths, starter labels <= 24 code points, and SYSTEM.md summary <= 100 code points', () => {
   assert.equal(normalizeNoteRelPath('inbox/2026-04/note.md'), 'inbox/2026-04/note.md')
   assert.equal(normalizeNoteRelPath('topics/Architecture.MD'), 'topics/Architecture.MD')
 
@@ -319,7 +317,7 @@ test('normalizeNoteRelPath & default assets: validates paths, starter labels <= 
   assert.equal(summary.endsWith('…'), false, 'SYSTEM.md first paragraph should fit without truncation')
 })
 
-test('bootstrap & lifecycle: isolates default Vault in dataDir, registers managed profile/skill, preserves user edits across restart, and blocks custom notes preemption', TIMEOUT, async () => {
+test('bootstrap & lifecycle: isolates default Vault in dataDir, registers managed profile/skill, preserves user edits across restart, and blocks custom notes preemption', async () => {
   const dataDir = await makeTempDir('helmx-notes-bootstrap-')
   const expectedVaultDir = path.join(dataDir, 'notes')
   try {
@@ -438,7 +436,7 @@ test('bootstrap & lifecycle: isolates default Vault in dataDir, registers manage
   }
 })
 
-test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remote-node honesty', TIMEOUT, async () => {
+test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remote-node honesty', async () => {
   const outsideDir = await makeTempDir('helmx-notes-outside-')
   const rt = await openMinimalRuntime([createNotesPlugin()], { prefix: 'helmx-notes-vault-' })
   try {
@@ -891,7 +889,7 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
   }
 })
 
-test('onTurnSettled & two-phase disable guard: bumps meta.rev only for notes turns, blocks working disable (liveTasks), and gates idle conversations via inUse', TIMEOUT, async () => {
+test('onTurnSettled & two-phase disable guard: bumps meta.rev only for notes turns, blocks working disable (liveTasks), and gates idle conversations via inUse', async () => {
   const rt = await openMinimalRuntime([createNotesPlugin()], { prefix: 'helmx-notes-guards-' })
   try {
     const readRev = (): number =>
@@ -982,7 +980,7 @@ const PNG_1X1_BYTES = new Uint8Array([
   0x42, 0x60, 0x82,
 ])
 
-test('attachments HTTP routes & actions: enforces Bearer auth, uploads/downloads with ETag/304 & XSS-safe headers, guards 20 MiB cap & remote-node 501, and supports list/import/delete', TIMEOUT, async () => {
+test('attachments HTTP routes & actions: enforces Bearer auth, uploads/downloads with ETag/304 & XSS-safe headers, guards 20 MiB cap & remote-node 501, and supports list/import/delete', async () => {
   const outsideDir = await makeTempDir('helmx-notes-asset-import-')
   const rt = await openMinimalRuntime([createNotesPlugin()], { prefix: 'helmx-notes-assets-http-' })
   try {
@@ -1250,7 +1248,7 @@ test('attachments HTTP routes & actions: enforces Bearer auth, uploads/downloads
   }
 })
 
-test('multi-vault: non-intrusive mount, overlap guard, equal-footing CRUD/assets, ignore dirs, restrictToCwd guard, complete_notes, and context-resolver', TIMEOUT, async () => {
+test('multi-vault: non-intrusive mount, overlap guard, equal-footing CRUD/assets, ignore dirs, restrictToCwd guard, complete_notes, and context-resolver', async () => {
   const extRoot = await makeTempDir('helmx-notes-ext-root-')
   const workVaultDir = path.join(extRoot, 'Work Docs')
   const secondWorkDir = path.join(extRoot, 'other', 'Work Docs')
@@ -1614,7 +1612,7 @@ test('multi-vault: non-intrusive mount, overlap guard, equal-footing CRUD/assets
 
 const execFileAsync = promisify(execFile)
 
-test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs, /capture, Git history/CAS restore, and AI selection rewrite', TIMEOUT, async () => {
+test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs, /capture, Git history/CAS restore, and AI selection rewrite', async () => {
   const extVaultDir = await makeTempDir('helmx-notes-hub-ext-')
   const rt = await openMinimalRuntime([createNotesPlugin()], {
     prefix: 'helmx-notes-hub-wire-',
@@ -2119,7 +2117,7 @@ function createSimulatedRemoteFabricFactory(specs: SimulatedRemoteNodeSpec[]) {
   }
 }
 
-test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git history, Windows remote path, overlap rules, offline 0ms 409 node_offline, FTS5 preservation, reconnect auto-sync, and non-blocking remote boot', TIMEOUT, async () => {
+test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git history, Windows remote path, overlap rules, offline 0ms 409 node_offline, FTS5 preservation, reconnect auto-sync, and non-blocking remote boot', async () => {
   const root = await makeTempDir('helmx-notes-remote-e2e-')
   const dataDir = path.join(root, 'data')
   const remotePosixVault = path.join(root, 'remote-posix-vault')
@@ -2525,7 +2523,7 @@ test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git histor
   }
 })
 
-test('agent parity & explicit Profile.restrictToCwd guard: unrestricted notes assistant mounts cross-node vaults while sandboxed profile blocks cross-node & out-of-cwd with 403 path_outside_workspace', TIMEOUT, async () => {
+test('agent parity & explicit Profile.restrictToCwd guard: unrestricted notes assistant mounts cross-node vaults while sandboxed profile blocks cross-node & out-of-cwd with 403 path_outside_workspace', async () => {
   const root = await makeTempDir('helmx-notes-parity-')
   const dataDir = path.join(root, 'data')
   const sandboxCwd = path.join(root, 'sandbox')
@@ -2626,7 +2624,7 @@ test('agent parity & explicit Profile.restrictToCwd guard: unrestricted notes as
   }
 })
 
-test('vault-level .md-only autoCommit: default always on, external opt-in/off/cancel/unlink, parent-repo guard, update_vault validation, and history metadata', TIMEOUT, async () => {
+test('vault-level .md-only autoCommit: default always on, external opt-in/off/cancel/unlink, parent-repo guard, update_vault validation, and history metadata', async () => {
   const extVaultDir = await makeTempDir('helmx-notes-autocommit-ext-')
   const extVault2Dir = await makeTempDir('helmx-notes-autocommit-ext2-')
   const parentRepoRoot = await makeTempDir('helmx-notes-autocommit-parent-')
@@ -2893,7 +2891,7 @@ test('vault-level .md-only autoCommit: default always on, external opt-in/off/ca
   }
 })
 
-test('AI-native capture_conversation & rewrite_selection: explicit 409 model_not_configured without silent fallback', TIMEOUT, async () => {
+test('AI-native capture_conversation & rewrite_selection: explicit 409 model_not_configured without silent fallback', async () => {
   // Explicit 409 model_not_configured when NO model is configured (no silent deterministic fallback!)
   const noModelDir = await makeTempDir('helmx-notes-no-model-')
   let seededConvId = 0
@@ -2937,7 +2935,7 @@ test('AI-native capture_conversation & rewrite_selection: explicit 409 model_not
   }
 })
 
-test('builtin:notes.read pagination, verbatim roundtrip invariant, empty file, out-of-range, and validation', TIMEOUT, async () => {
+test('builtin:notes.read pagination, verbatim roundtrip invariant, empty file, out-of-range, and validation', async () => {
   const rt = await openMinimalRuntime([createNotesPlugin()], { prefix: 'helmx-notes-read-page-' })
   try {
     const vaultDir = path.join(rt.dataDir, 'notes')
@@ -3044,7 +3042,7 @@ test('builtin:notes.read pagination, verbatim roundtrip invariant, empty file, o
   }
 })
 
-test('@ note context references: line-aligned truncation, bounded H1-H3 remaining outline, short note no comment, honest #L contextHint, and oversized #L truncation', TIMEOUT, async () => {
+test('@ note context references: line-aligned truncation, bounded H1-H3 remaining outline, short note no comment, honest #L contextHint, and oversized #L truncation', async () => {
   const rt = await openMinimalRuntime([createNotesPlugin()], { prefix: 'helmx-notes-ctx-opt-' })
   const capturedPrompts: string[] = []
   rt.faux.setResponses([
@@ -3231,7 +3229,7 @@ test('@ note context references: line-aligned truncation, bounded H1-H3 remainin
   }
 })
 
-test('builtin:notes.grep: literal single/multi-keyword search, case sensitivity, 1-based frontmatter line numbers, context lines, redaction, caps, and validation', TIMEOUT, async () => {
+test('builtin:notes.grep: literal single/multi-keyword search, case sensitivity, 1-based frontmatter line numbers, context lines, redaction, caps, and validation', async () => {
   const rt = await openMinimalRuntime([createNotesPlugin()], { prefix: 'helmx-notes-grep-' })
   try {
     const secret = 'sk-notes-grep-secret-999'
@@ -3355,7 +3353,7 @@ test('builtin:notes.grep: literal single/multi-keyword search, case sensitivity,
   }
 })
 
-test('builtin:notes.edit: single/batch atomic replace, 0/multi-hit line diagnostics, 3-segment raw-record append, BOM/CRLF preservation, CAS retry, pipeline, and Plan Mode guard', TIMEOUT, async () => {
+test('builtin:notes.edit: single/batch atomic replace, 0/multi-hit line diagnostics, 3-segment raw-record append, BOM/CRLF preservation, CAS retry, pipeline, and Plan Mode guard', async () => {
   const rt = await openMinimalRuntime([createNotesPlugin(), createPlanPlugin()], { prefix: 'helmx-notes-edit-' })
   try {
     const secret = 'sk-notes-edit-secret-777'

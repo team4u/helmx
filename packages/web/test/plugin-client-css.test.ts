@@ -9,7 +9,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import React, { act } from 'react'
 import { compilePluginClientModule, scopePluginCss } from '@helmx/plugin-build'
 import { useTempDir } from '@helmx/test-kit/node'
@@ -36,20 +36,18 @@ const { PluginUiView } = await import('../src/ui/PluginUiView.js')
 const { CodeBlockRenderer } = await import('../src/conversation/CodeBlockRenderer.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 
-
 const originalFetch = globalThis.fetch
 const originalCreateObjectURL = URL.createObjectURL
 const originalRevokeObjectURL = URL.revokeObjectURL
 const CSS_PLUGIN_SELECTOR = 'style[data-helmx-plugin-css-plugin]'
 describe("plugin-client-css", () => {
 
-
   afterEach(() => {
     globalThis.fetch = originalFetch
     URL.createObjectURL = originalCreateObjectURL
     URL.revokeObjectURL = originalRevokeObjectURL
     resetPluginClientCache()
-  }, { timeout: 60_000 })
+  })
 
   /** node 环境无 Blob URL 模块加载：转独一 data URL，保证模块按次真实求值（含重试）。 */
   let moduleSeq = 0
@@ -112,7 +110,7 @@ describe("plugin-client-css", () => {
     )
   }
 
-  test('样式装载成功：单入口单 style 节点，属性齐全，原样挂载预作用域化样式文本', { timeout: 60_000 }, async () => {
+  test('样式装载成功：单入口单 style 节点，属性齐全，原样挂载预作用域化样式文本', async () => {
     installDataUrlModuleServing()
     const scopedCss = scopePluginCss('.a { color: red }', 'p')
     serveModule(`${cssExport(scopedCss)}${PANEL_EXPORT}`, 'h1')
@@ -130,7 +128,7 @@ describe("plugin-client-css", () => {
     assert.equal(getCachedClientComponent('p', 'index.tsx', 'Panel'), loaded.module.Panel)
   })
 
-  test('同 hash 并发与缓存命中：单次 import 去重、同一节点复用不闪烁不累积', { timeout: 60_000 }, async () => {
+  test('同 hash 并发与缓存命中：单次 import 去重、同一节点复用不闪烁不累积', async () => {
     installDataUrlModuleServing()
     serveModule(`${cssExport('.a { color: red }')}${PANEL_EXPORT}`, 'h1')
     objectUrlCalls = 0
@@ -149,7 +147,7 @@ describe("plugin-client-css", () => {
     assert.equal(allPluginStyles().length, 1)
   })
 
-  test('同入口换 hash 原位更新；无样式导出与空字符串均移除旧样式', { timeout: 60_000 }, async () => {
+  test('同入口换 hash 原位更新；无样式导出与空字符串均移除旧样式', async () => {
     installDataUrlModuleServing()
     serveModule(`${cssExport('.v1 { color: red }')}${PANEL_EXPORT}`, 'h1')
     await loadPluginClientModule('p', 'index.tsx')
@@ -179,7 +177,7 @@ describe("plugin-client-css", () => {
     assert.equal(allPluginStyles().length, 0)
   })
 
-  test('停用仅回收目标插件样式；重新启用后同 hash 重新装载', { timeout: 60_000 }, async () => {
+  test('停用仅回收目标插件样式；重新启用后同 hash 重新装载', async () => {
     installDataUrlModuleServing()
     serveModule(`${cssExport('.a { color: red }')}${PANEL_EXPORT}`, 'h1')
     await loadPluginClientModule('p', 'index.tsx')
@@ -200,7 +198,7 @@ describe("plugin-client-css", () => {
     assert.equal(allPluginStyles().length, 0, 'reset（登出/快照重建）必须回收全部插件样式')
   })
 
-  test('确定性 gate：import 在途时停用或 reset，放行后显式失效且零样式残留', { timeout: 60_000 }, async () => {
+  test('确定性 gate：import 在途时停用或 reset，放行后显式失效且零样式残留', async () => {
     for (const [label, invalidate] of [
       ['停用', () => evictPluginClientCache('p')],
       ['reset', () => resetPluginClientCache()],
@@ -218,7 +216,7 @@ describe("plugin-client-css", () => {
     }
   })
 
-  test('旧 epoch 在途 import 完成不得改写或重建新 epoch 已装载的样式', { timeout: 60_000 }, async () => {
+  test('旧 epoch 在途 import 完成不得改写或重建新 epoch 已装载的样式', async () => {
     installDataUrlModuleServing()
     // 场景一：新 epoch 换新 hash 已装样式，旧 epoch 同入口迟到完成
     serveModule(`${GATED}${cssExport('.old { color: red }')}${PANEL_EXPORT}`, 'h1')
@@ -249,7 +247,7 @@ describe("plugin-client-css", () => {
     assert.equal(allPluginStyles().length, 0, '失效旧 import 不得按同 hash 重新创建已回收的样式')
   })
 
-  test('import 抛错不装样式；同 hash 修复后可重试并装载', { timeout: 60_000 }, async () => {
+  test('import 抛错不装样式；同 hash 修复后可重试并装载', async () => {
     installDataUrlModuleServing()
     serveModule(`throw new Error('模块求值失败')\n${cssExport('.never { color: red }')}`, 'same')
     await assert.rejects(
@@ -264,7 +262,7 @@ describe("plugin-client-css", () => {
     assert.equal(pluginStyle('p', 'index.tsx')?.textContent, '.fixed { color: green }', '同 hash 重试成功后正常装载')
   })
 
-  test('保留导出非字符串属非法契约：显式报错、不装样式、缓存可重试', { timeout: 60_000 }, async () => {
+  test('保留导出非字符串属非法契约：显式报错、不装样式、缓存可重试', async () => {
     installDataUrlModuleServing()
     serveModule(`export const __helmxClientCss = 42\n${PANEL_EXPORT}`, 'h1')
     await assert.rejects(
@@ -281,7 +279,7 @@ describe("plugin-client-css", () => {
     assert.equal(pluginStyle('p', 'index.tsx')?.textContent, '.ok { color: red }')
   })
 
-  test('requireClientExport 的可用导出清单隐藏保留 CSS 字段', { timeout: 60_000 }, () => {
+  test('requireClientExport 的可用导出清单隐藏保留 CSS 字段', () => {
     const module = { Panel() {}, __helmxClientCss: '.a { color: red }' }
     assert.equal(requireClientExport('p', 'index.tsx', 'Panel', module), module.Panel)
     assert.throws(
@@ -290,7 +288,7 @@ describe("plugin-client-css", () => {
     )
   })
 
-  test('seedPluginClientModule 遵循同一样式契约：装载、按新种子更新、非法类型显式报错', { timeout: 60_000 }, () => {
+  test('seedPluginClientModule 遵循同一样式契约：装载、按新种子更新、非法类型显式报错', () => {
     const panel = () => null
     seedPluginClientModule('p', 'index.tsx', { Panel: panel, __helmxClientCss: '.seed1 { color: red }' })
     assert.equal(pluginStyle('p', 'index.tsx')?.textContent, '.seed1 { color: red }')
@@ -314,7 +312,7 @@ describe("plugin-client-css", () => {
     assert.equal(getCachedClientComponent('p', 'other.tsx', 'Panel'), undefined, '非法 seed 不得写入缓存')
   })
 
-  test('缓存失效通知：仅 evict/reset 触发，正常 load/seed 不通知；revision 稳定且只随失效变化', { timeout: 60_000 }, async () => {
+  test('缓存失效通知：仅 evict/reset 触发，正常 load/seed 不通知；revision 稳定且只随失效变化', async () => {
     installDataUrlModuleServing()
     const notified: string[] = []
     const unsubscribe = subscribePluginClientCacheInvalidation(() => notified.push('tick'))
@@ -342,7 +340,7 @@ describe("plugin-client-css", () => {
     assert.equal(notified.length, 2, '退订后不得再收到通知')
   })
 
-  test('生产宿主样式作用域隔离：PluginUiView 与 CodeBlockRenderer 挂 <PluginScope>，SDK Portal 自动带 data-plugin-id 且跨插件/宿主零串扰', { timeout: 60_000 }, async () => {
+  test('生产宿主样式作用域隔离：PluginUiView 与 CodeBlockRenderer 挂 <PluginScope>，SDK Portal 自动带 data-plugin-id 且跨插件/宿主零串扰', async () => {
     const AlphaPanel = () =>
       React.createElement(
         React.Fragment,
@@ -465,7 +463,7 @@ describe("plugin-client-css", () => {
     }
   })
 
-  test('端到端构建期作用域化：compilePluginClientModule 产出预作用域化 __helmxClientCss，loader 直接挂载并隔离宿主与插件 DOM', { timeout: 60_000 }, async (t) => {
+  test('端到端构建期作用域化：compilePluginClientModule 产出预作用域化 __helmxClientCss，loader 直接挂载并隔离宿主与插件 DOM', async (t) => {
     mountSharedPluginNamespaces({ realHooks: true })
     const workDir = useTempDir(t, 'helmx-web-css-e2e-')
     const clientRoot = join(workDir, 'client')

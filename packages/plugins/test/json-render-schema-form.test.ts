@@ -15,7 +15,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ensureHappyDom } from '@helmx/test-kit/dom'
 import type { PluginClientHostPort } from '@helmx/plugin-client'
@@ -136,7 +136,7 @@ function makeHostPort(listCalls: Array<{ nodeId: string; path?: string; includeF
   } as unknown as PluginClientHostPort
 }
 
-test('evaluator & spec-action: $form paths preserve raw types, interpolate strings, and block prototype keys', { timeout: 60_000 }, () => {
+test('evaluator & spec-action: $form paths preserve raw types, interpolate strings, and block prototype keys', () => {
   const scope: EvalScope = {
     $form: { env: 'prod', retries: 3, dryRun: false, scopes: ['lint', 'test'], 'target-dir': '/srv/app' },
     $value: { env: 'prod', retries: 3, dryRun: false, scopes: ['lint', 'test'], 'target-dir': '/srv/app' },
@@ -188,16 +188,16 @@ test('evaluator & spec-action: $form paths preserve raw types, interpolate strin
   }
 })
 
-test('SchemaForm: validation blocks invalid submit, highlights errors, and dispatches $form / $value on valid submit', { timeout: 60_000 }, async (t) => {
+test('SchemaForm: validation blocks invalid submit, highlights errors, and dispatches $form / $value on valid submit', async (t) => {
   const listCalls: Array<{ nodeId: string; path?: string; includeFiles?: boolean }> = []
   const port = makeHostPort(listCalls)
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
-  t.after(async () => {
+  t.onTestFinished(async () => {
     React.act(() => root.unmount())
     container.remove()
-  }, { timeout: 60_000 })
+  })
 
   const dispatched: Array<{ rawAction: unknown; scope: EvalScope; pendingKey: string }> = []
   const spec = normalizeSpec({
@@ -378,14 +378,14 @@ test('SchemaForm: validation blocks invalid submit, highlights errors, and dispa
   assert.equal(tagInput.value, '')
 })
 
-test('SchemaForm: invalid / non-object / empty-field schemas render explicit error callout (en & zh-CN) and stay hook-safe on dynamic load', { timeout: 60_000 }, async (t) => {
+test('SchemaForm: invalid / non-object / empty-field schemas render explicit error callout (en & zh-CN) and stay hook-safe on dynamic load', async (t) => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
-  t.after(async () => {
+  t.onTestFinished(async () => {
     React.act(() => root.unmount())
     container.remove()
-  }, { timeout: 60_000 })
+  })
 
   const badSpecs: Array<{ schema: unknown; expectEn: RegExp; expectZh: RegExp }> = [
     { schema: undefined, expectEn: /type: &quot;object&quot;/, expectZh: /type 必须为 &quot;object&quot;/ },
@@ -474,7 +474,7 @@ test('SchemaForm: invalid / non-object / empty-field schemas render explicit err
   })
 })
 
-test('JsonRenderCodeBlock: end-to-end SchemaForm submission via helmx:action and helmx:send', { timeout: 60_000 }, async (t) => {
+test('JsonRenderCodeBlock: end-to-end SchemaForm submission via helmx:action and helmx:send', async (t) => {
   const compiledEntry = await compilePluginClientModule(
     'builtin:json-render',
     resolve(here, '../src/json-render/client'),
@@ -513,10 +513,10 @@ test('JsonRenderCodeBlock: end-to-end SchemaForm submission via helmx:action and
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
-  t.after(async () => {
+  t.onTestFinished(async () => {
     React.act(() => root.unmount())
     container.remove()
-  }, { timeout: 60_000 })
+  })
 
   const actionSpecJson = JSON.stringify({
     component: 'SchemaForm',
@@ -604,7 +604,7 @@ test('JsonRenderCodeBlock: end-to-end SchemaForm submission via helmx:action and
   assert.deepEqual(inputsLog, [{ conversationId: 19, text: 'Inspect branch main' }])
 })
 
-test('JsonRenderCodeBlock: chrome="embedded" omits outer fallback shell and readOnlyPreview blocks mutations', { timeout: 60_000 }, async (t) => {
+test('JsonRenderCodeBlock: chrome="embedded" omits outer fallback shell and readOnlyPreview blocks mutations', async (t) => {
   const compiledEntry = await compilePluginClientModule(
     'builtin:json-render',
     resolve(here, '../src/json-render/client'),
@@ -649,10 +649,10 @@ test('JsonRenderCodeBlock: chrome="embedded" omits outer fallback shell and read
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
-  t.after(async () => {
+  t.onTestFinished(async () => {
     React.act(() => root.unmount())
     container.remove()
-  }, { timeout: 60_000 })
+  })
 
   // 1) Invalid/incomplete JSON in embedded mode omits outer .code-block-wrap / .code-block-header.
   await React.act(async () => {

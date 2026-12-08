@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   atomicWriteJson,
   controlEndpoint,
@@ -46,7 +46,7 @@ function pipedStdin(text: string): StdinSource {
   return { isTTY: false, readAll: () => Promise.resolve(text) }
 }
 
-test('helmx status offline: prints local Hub snapshot and hint instead of bare unreachable error, and rejects extra flags', { timeout: 60_000 }, async (t) => {
+test('helmx status offline: prints local Hub snapshot and hint instead of bare unreachable error, and rejects extra flags', async (t) => {
   const dir = useTempDir(t, 'helmx-status-offline-')
   const installRoot = path.join(dir, 'hub-install')
   const dataDir = path.join(dir, 'data')
@@ -76,7 +76,7 @@ test('helmx status offline: prints local Hub snapshot and hint instead of bare u
   assert.equal(parseCliError(badFlag).code, 'unknown_flag')
 })
 
-test('resolveCliServiceEntry resolves bundled/dist index.js and rejects unbuilt source with missing_build', { timeout: 60_000 }, async (t) => {
+test('resolveCliServiceEntry resolves bundled/dist index.js and rejects unbuilt source with missing_build', async (t) => {
   const dir = useTempDir(t, 'helmx-service-entry-')
 
   // Single-file bundled npm artifact (`index.js`) returns itself.
@@ -107,7 +107,7 @@ test('resolveCliServiceEntry resolves bundled/dist index.js and rejects unbuilt 
   )
 })
 
-test('helmx doctor: read-only diagnostics cover healthy, unconfigured, missing default model, offline node, and unreachable Hub', { timeout: 60_000 }, async (t) => {
+test('helmx doctor: read-only diagnostics cover healthy, unconfigured, missing default model, offline node, and unreachable Hub', async (t) => {
   const dir = useTempDir(t, 'helmx-doctor-test-')
   const installRoot = path.join(dir, 'absent-install')
   const dataDir = path.join(dir, 'data')
@@ -163,7 +163,7 @@ test('helmx doctor: read-only diagnostics cover healthy, unconfigured, missing d
   assert.match(downRes.out, /helmx start/)
 })
 
-test('secret hygiene: login, setup, and credentials set support masked TTY prompt and piped stdin without argv secrets', { timeout: 60_000 }, async (t) => {
+test('secret hygiene: login, setup, and credentials set support masked TTY prompt and piped stdin without argv secrets', async (t) => {
   const dir = useTempDir(t, 'helmx-secret-prompt-')
   const hub = await startMockHub(
     {
@@ -204,7 +204,7 @@ test('secret hygiene: login, setup, and credentials set support masked TTY promp
   assert.equal(parseCliError(empty).code, 'missing_required_flag')
 })
 
-test('help overhaul and human error diagnostics: offline group help, schema flag descriptions, missing-subcommand hints, structured stderr', { timeout: 60_000 }, async (t) => {
+test('help overhaul and human error diagnostics: offline group help, schema flag descriptions, missing-subcommand hints, structured stderr', async (t) => {
   const dir = useTempDir(t, 'helmx-help-diag-')
   const offlineEnv = makeCliEnv('http://127.0.0.1:1', dir, { HELMX_TOKEN: 'tok' })
 
@@ -282,7 +282,7 @@ test('help overhaul and human error diagnostics: offline group help, schema flag
   assert.equal(errHub.hits.filter((h) => h.path === '/api/actions').length, hitsBefore + 1, 'must fetch /api/actions only once')
 })
 
-test('C9 behavioral fixes: ask --node, positional + --current rejection, and curated human tables', { timeout: 60_000 }, async (t) => {
+test('C9 behavioral fixes: ask --node, positional + --current rejection, and curated human tables', async (t) => {
   const dir = useTempDir(t, 'helmx-c9-fixes-')
   const hub = await startMockHub(
     {
@@ -338,7 +338,7 @@ test('C9 behavioral fixes: ask --node, positional + --current rejection, and cur
   assert.match(nodesHuman.out, /load 1\.25 \| mem 24G\/32G \| disk 400G\/500G/)
 })
 
-test('helmx service install/uninstall seamlessly takes over detached Hub, skips missing root, and surfaces linger/start warnings', { timeout: 60_000 }, async (t) => {
+test('helmx service install/uninstall seamlessly takes over detached Hub, skips missing root, and surfaces linger/start warnings', async (t) => {
   const dir = useTempDir(t, 'helmx-hub-service-')
   const home = path.join(dir, 'home')
   const dataDir = path.join(dir, 'data')
@@ -464,7 +464,7 @@ test('helmx service install/uninstall seamlessly takes over detached Hub, skips 
     },
   })
   await server.listening
-  t.after(() => server.close(), { timeout: 60_000 })
+  t.onTestFinished(() => server.close())
   const startedAt = new Date().toISOString()
   await writeHubPidRecord(launcherRoot, {
     pid: 999_991,
@@ -514,7 +514,7 @@ test('helmx service install/uninstall seamlessly takes over detached Hub, skips 
     },
   })
   await orphanServer.listening
-  t.after(() => orphanServer.close(), { timeout: 60_000 })
+  t.onTestFinished(() => orphanServer.close())
   await writeHubPidRecord(launcherRoot, {
     pid: 999_992,
     launchId: 'launch-2',

@@ -6,7 +6,7 @@
  * 2) /skill:swarm 激活闭环（自动建组与同回合解锁、幂等复用、成员/子会话拦截、非匹配直通）；
  * 3) 外部 runtime 与非法 nodeId 拒绝、扁平 forkFrom、skills 白名单门禁、有界索引懒加载与工具结构化信封。
  */
-import { after, before, describe, test } from 'node:test'
+import { afterAll, beforeAll, describe, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -48,25 +48,25 @@ import {
 } from '../src/swarm.js'
 import { swarmToolPresentationMetaSchema } from '../src/swarm/action-schemas.js'
 
-describe('builtin:swarm lifecycle, activation & index governance', { concurrency: 2, timeout: 60_000 }, () => {
+describe('builtin:swarm lifecycle, activation & index governance', { concurrent: true }, () => {
   const gitTemplate = createGitTemplate()
-  after(() => gitTemplate.cleanup(), { timeout: 60_000 })
+  afterAll(() => gitTemplate.cleanup())
 
-  describe('shared lifecycle runtime', { concurrency: false, timeout: 60_000 }, () => {
+  describe('shared lifecycle runtime', { sequential: true }, () => {
     let sharedRoot = ''
     let sharedEnv: SwarmTestEnv | undefined
 
-    before(async () => {
+    beforeAll(async () => {
       sharedRoot = mkdtempSync(join(tmpdir(), 'helmx-swarm-lifecycle-shared-'))
       sharedEnv = await openSwarmEnv(sharedRoot, gitTemplate)
-    }, { timeout: 60_000 })
+    })
 
-    after(async () => {
+    afterAll(async () => {
       await sharedEnv?.close().catch(() => {})
       if (sharedRoot) rmSync(sharedRoot, { recursive: true, force: true })
-    }, { timeout: 60_000 })
+    })
 
-  test('swarm-int10: list_groups manifest (idempotent, hidden from tools/prompt, unscoped) and cross-conversation run_action listing & filtering', { timeout: 60_000 }, async () => {
+  test('swarm-int10: list_groups manifest (idempotent, hidden from tools/prompt, unscoped) and cross-conversation run_action listing & filtering', async () => {
     const env = sharedEnv!
     try {
       const { kernel } = env.app
@@ -227,7 +227,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
     }
   })
 
-  test('swarm-int5: /skill:swarm activation loop (task auto-create + same-turn tools, empty/idempotent reuse, worker/child block, non-matching passthrough)', { timeout: 60_000 }, async () => {
+  test('swarm-int5: /skill:swarm activation loop (task auto-create + same-turn tools, empty/idempotent reuse, worker/child block, non-matching passthrough)', async () => {
     const env = sharedEnv!
     const createdGroups: Array<{ groupId: string; coordId: number }> = []
     try {
@@ -419,7 +419,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
     }
   })
 
-  test('swarm-int13: concurrent dispatch_worker in one group enforces name uniqueness & maxWorkersPerGroup without global serialization', { timeout: 60_000 }, async () => {
+  test('swarm-int13: concurrent dispatch_worker in one group enforces name uniqueness & maxWorkersPerGroup without global serialization', async () => {
     const env = sharedEnv!
     try {
       const { kernel } = env.app
@@ -468,7 +468,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
     }
   })
 
-  test('swarm-int22: active coordinator single-track guard rejects same-turn concurrent subagent & direct workflow.run without orphan worktrees, then restores tools on close_group', { timeout: 60_000 }, async () => {
+  test('swarm-int22: active coordinator single-track guard rejects same-turn concurrent subagent & direct workflow.run without orphan worktrees, then restores tools on close_group', async () => {
     const env = sharedEnv!
     let groupId: string | undefined
     let coordId: number | undefined
@@ -577,7 +577,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
     }
   })
 
-  test('swarm-int16: all 11 swarm_* tools emit bounded presentationMeta alongside full structuredOutput, and compiled SwarmToolView reads presentationMeta directly', { timeout: 60_000 }, async (t) => {
+  test('swarm-int16: all 11 swarm_* tools emit bounded presentationMeta alongside full structuredOutput, and compiled SwarmToolView reads presentationMeta directly', async (t) => {
     const env = sharedEnv!
     try {
       const kernel = env.app.kernel
@@ -785,7 +785,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
     assert.doesNotMatch(bundle.code, /SwarmWorkbenchPanel/, 'conversation entrypoint must not bundle SwarmWorkbenchPanel')
   })
 
-  test('swarm-int17: dynamic nodeId dispatch on online remote node (inherit), peer forkFrom, explicit local override, offline 409, missing cwd 400, and restrictToCwd 403', { timeout: 60_000 }, async (t) => {
+  test('swarm-int17: dynamic nodeId dispatch on online remote node (inherit), peer forkFrom, explicit local override, offline 409, missing cwd 400, and restrictToCwd 403', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-dyn-node-')
     const env = sharedEnv!
     const remoteWorkDir = join(root, 'remote-workspace')
@@ -1070,7 +1070,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
     }
   })
 
-  test('swarm-int6: archive_worker and close_group solidify member runDurationMs and turnCount into meta.json and preserve history after conversation deletion', { timeout: 60_000 }, async () => {
+  test('swarm-int6: archive_worker and close_group solidify member runDurationMs and turnCount into meta.json and preserve history after conversation deletion', async () => {
     const env = sharedEnv!
     try {
       const { kernel } = env.app
@@ -1196,7 +1196,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
     }
   })
 
-  test('swarm-int12: external runtime & nodeId rejection, flat forkFrom, skill whitelist gating, bounded index lazy load & prompt metadata', { timeout: 60_000 }, async () => {
+  test('swarm-int12: external runtime & nodeId rejection, flat forkFrom, skill whitelist gating, bounded index lazy load & prompt metadata', async () => {
     const env = sharedEnv!
     try {
       const { kernel } = env.app
@@ -1408,7 +1408,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
   })
   })
 
-  test('swarm-int1: default-enabled zero-resident boot, idle workflow-disable freedom, swarm skill lifecycle, same-turn tool unlock, byte-constant <active_swarm_group>, and inUse guard', { timeout: 60_000 }, async (t) => {
+  test('swarm-int1: default-enabled zero-resident boot, idle workflow-disable freedom, swarm skill lifecycle, same-turn tool unlock, byte-constant <active_swarm_group>, and inUse guard', async (t) => {
     const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-int-'), gitTemplate, { fullHub: true })
     try {
       const { kernel } = env.app

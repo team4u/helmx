@@ -11,7 +11,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { EDIT_TOOL_RESULT_SCHEMA, validateOrThrow, type EditToolResult } from '@helmx/protocol'
 import { ArtifactService, InMemoryArtifactRepository, SecretStash, ensureDataDir } from '../src/services/index.js'
 import { createEditTool } from '../src/runtime/tools.js'
@@ -27,15 +27,15 @@ import { createEnvFabric } from '@helmx/envfabric'
 
 let rootDir: string
 
-before(async () => {
+beforeAll(async () => {
   // Realpath the temp root: on Windows `os.tmpdir()` may carry an 8.3 short name (RUNNER~1) while the product
   // resolves existing files through `realpath` (long name); expectations must compare canonical paths.
   rootDir = realpathSync.native(await makeTempDir('helmx-edit-engine-'))
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(rootDir)
-}, { timeout: 60_000 })
+})
 
 async function makeDepsWithArtifacts(
   dir: string,
@@ -92,8 +92,8 @@ function makeApi(cwd: string, conversationId = 1) {
   } as never
 }
 
-describe('edit-engine: argument normalization & validation', { timeout: 60_000 }, () => {
-  it('repairs stringified edits JSON and single-object edits while rejecting invalid or mixed shapes', { timeout: 60_000 }, () => {
+describe('edit-engine: argument normalization & validation', () => {
+  it('repairs stringified edits JSON and single-object edits while rejecting invalid or mixed shapes', () => {
     const fromJson = extractEditOperations({
       path: 'a.ts',
       edits: JSON.stringify([{ oldText: 'a', newText: 'b' }]),
@@ -128,8 +128,8 @@ describe('edit-engine: argument normalization & validation', { timeout: 60_000 }
   })
 })
 
-describe('edit-engine: BOM, CRLF/mixed line endings, fuzzy fallback, and diagnostics', { timeout: 60_000 }, () => {
-  it('preserves UTF-8 BOM and untouched lines mixed LF/CRLF/CR endings', { timeout: 60_000 }, () => {
+describe('edit-engine: BOM, CRLF/mixed line endings, fuzzy fallback, and diagnostics', () => {
+  it('preserves UTF-8 BOM and untouched lines mixed LF/CRLF/CR endings', () => {
     const raw = '\uFEFFfirst\r\nsecond\nthird\rfourth\r\n'
     const res = applyEditOperations(
       raw,
@@ -155,7 +155,7 @@ describe('edit-engine: BOM, CRLF/mixed line endings, fuzzy fallback, and diagnos
     }
   })
 
-  it('per-item fuzzy fallback preserves untouched lines and exact-matched sibling edits', { timeout: 60_000 }, () => {
+  it('per-item fuzzy fallback preserves untouched lines and exact-matched sibling edits', () => {
     const raw = 'const a = “hi”  \nconst b = 1\nconst c = 2  \n'
     const res = applyEditOperations(
       raw,
@@ -173,7 +173,7 @@ describe('edit-engine: BOM, CRLF/mixed line endings, fuzzy fallback, and diagnos
     }
   })
 
-  it('replaceAll enforces identifier-boundary isolation unless allowEmbeddedMatch is true', { timeout: 60_000 }, () => {
+  it('replaceAll enforces identifier-boundary isolation unless allowEmbeddedMatch is true', () => {
     const raw = 'const x: Context = createContext()\nconst y: Context = defaultContext()\n'
     const blocked = applyEditOperations(
       raw,
@@ -216,7 +216,7 @@ describe('edit-engine: BOM, CRLF/mixed line endings, fuzzy fallback, and diagnos
     }
   })
 
-  it('rejects overlapping edits in edits[] without modifying content', { timeout: 60_000 }, () => {
+  it('rejects overlapping edits in edits[] without modifying content', () => {
     const raw = 'alpha beta gamma\n'
     const res = applyEditOperations(
       raw,
@@ -231,7 +231,7 @@ describe('edit-engine: BOM, CRLF/mixed line endings, fuzzy fallback, and diagnos
     if (!res.ok) assert.ok(res.error.includes('overlap'))
   })
 
-  it('emits redacted line/col near-miss hints when not found and line context snippets when ambiguous', { timeout: 60_000 }, () => {
+  it('emits redacted line/col near-miss hints when not found and line context snippets when ambiguous', () => {
     const secret = 'tok-edit-diag-999'
     const redact = (t: string) => t.replaceAll(secret, '[REDACTED]')
 
@@ -267,8 +267,8 @@ describe('edit-engine: BOM, CRLF/mixed line endings, fuzzy fallback, and diagnos
   })
 })
 
-describe('createEditTool: end-to-end atomic edits[], CRLF, and schema output', { timeout: 60_000 }, () => {
-  it('applies batched multi-hunk edits[] atomically on CRLF file and produces schema-valid merged EditToolResult', { timeout: 60_000 }, async () => {
+describe('createEditTool: end-to-end atomic edits[], CRLF, and schema output', () => {
+  it('applies batched multi-hunk edits[] atomically on CRLF file and produces schema-valid merged EditToolResult', async () => {
     const dir = join(rootDir, 'batch-crlf')
     const deps = await makeDeps(dir)
     const lines = Array.from({ length: 40 }, (_, i) => `line-${i + 1}`)
@@ -306,8 +306,8 @@ describe('createEditTool: end-to-end atomic edits[], CRLF, and schema output', {
   })
 })
 
-describe('createEditTool: artifact registration, error boundaries, remote node, and deletion', { timeout: 60_000 }, () => {
-  it('local edit with artifact: true preserves BOM/CRLF, registers artifact, and passes EDIT_TOOL_RESULT_SCHEMA', { timeout: 60_000 }, async () => {
+describe('createEditTool: artifact registration, error boundaries, remote node, and deletion', () => {
+  it('local edit with artifact: true preserves BOM/CRLF, registers artifact, and passes EDIT_TOOL_RESULT_SCHEMA', async () => {
     const dir = join(rootDir, 'local-art-true')
     const { deps, artifacts } = await makeDepsWithArtifacts(dir)
     mkdirSync(join(dir, 'reports'), { recursive: true })
@@ -351,7 +351,7 @@ describe('createEditTool: artifact registration, error boundaries, remote node, 
     assert.equal(await artifacts.readContent(structured.artifactId!), disk)
   })
 
-  it('local edit with artifact: false or omitted does not register artifact or emit artifactId', { timeout: 60_000 }, async () => {
+  it('local edit with artifact: false or omitted does not register artifact or emit artifactId', async () => {
     const dir = join(rootDir, 'local-art-off')
     const { deps, artifacts } = await makeDepsWithArtifacts(dir)
     const file = join(dir, 'plain.txt')
@@ -388,7 +388,7 @@ describe('createEditTool: artifact registration, error boundaries, remote node, 
     assert.equal((await artifacts.list(12)).length, 0)
   })
 
-  it('edit with artifact: true fails before IO when deps.artifacts.writeUploaded is undefined', { timeout: 60_000 }, async () => {
+  it('edit with artifact: true fails before IO when deps.artifacts.writeUploaded is undefined', async () => {
     const dir = join(rootDir, 'no-write-uploaded')
     mkdirSync(dir, { recursive: true })
     await ensureDataDir(dir)
@@ -425,7 +425,7 @@ describe('createEditTool: artifact registration, error boundaries, remote node, 
     assert.equal(readFileSync(file, 'utf8'), 'keep-me\n')
   })
 
-  it('edit with artifact: true redacts secret and reports disk update when writeUploaded throws', { timeout: 60_000 }, async () => {
+  it('edit with artifact: true redacts secret and reports disk update when writeUploaded throws', async () => {
     const dir = join(rootDir, 'art-throw')
     const stash = new SecretStash()
     const secret = 'sk-edit-art-err-secret-777'
@@ -456,7 +456,7 @@ describe('createEditTool: artifact registration, error boundaries, remote node, 
     assert.equal(readFileSync(file, 'utf8'), 'after\n')
   })
 
-  it('remote node edit with artifact: true updates remote file and registers conversation artifact', { timeout: 60_000 }, async () => {
+  it('remote node edit with artifact: true updates remote file and registers conversation artifact', async () => {
     const dir = join(rootDir, 'remote-art-true')
     const stash = new SecretStash()
     const { deps: baseDeps, artifacts } = await makeDepsWithArtifacts(dir, stash)
@@ -532,7 +532,7 @@ describe('createEditTool: artifact registration, error boundaries, remote node, 
     assert.equal(await artifacts.readContent(structured.artifactId!), 'remote-new\n')
   })
 
-  it('deletes matched text cleanly when newText is empty string and produces schema-valid diff', { timeout: 60_000 }, async () => {
+  it('deletes matched text cleanly when newText is empty string and produces schema-valid diff', async () => {
     const dir = join(rootDir, 'delete-empty-new')
     const deps = await makeDeps(dir)
     const file = join(dir, 'delete.txt')
@@ -554,7 +554,7 @@ describe('createEditTool: artifact registration, error boundaries, remote node, 
     assert.ok(structured.diff.rows.some((r) => r.kind === 'remove' && r.text === 'remove-this'))
   })
 
-  it('fuzzy matching preserves inline suffix/trailing spaces on single line and handles cross-newline & trailing blank line', { timeout: 60_000 }, () => {
+  it('fuzzy matching preserves inline suffix/trailing spaces on single line and handles cross-newline & trailing blank line', () => {
     // 1. Same-line trailing suffix/whitespace must NOT be overwritten when matching trimmed prefix.
     const sameLine = 'const greeting = “hi”  \t\nkeep();\n'
     const r1 = applyEditOperations(
@@ -595,7 +595,7 @@ describe('createEditTool: artifact registration, error boundaries, remote node, 
     }
   })
 
-  it('fuzzy replaceAll counts each same-line hit accurately and protects multi-char NFKC expansion boundaries', { timeout: 60_000 }, () => {
+  it('fuzzy replaceAll counts each same-line hit accurately and protects multi-char NFKC expansion boundaries', () => {
     // 1. Multiple fuzzy hits on one line must all be replaced and counted accurately.
     const multiSameLine = 'let s = “a” + “a”\n'
     const r1 = applyEditOperations(
@@ -649,7 +649,7 @@ describe('createEditTool: artifact registration, error boundaries, remote node, 
     }
   })
 
-  it('non-replaceAll rejects overlapping ambiguity by stepping scan index by 1 (both exact and fuzzy)', { timeout: 60_000 }, () => {
+  it('non-replaceAll rejects overlapping ambiguity by stepping scan index by 1 (both exact and fuzzy)', () => {
     const exactOverlap = applyEditOperations(
       'aaa\n',
       [{ oldText: 'aa', newText: 'bb', replaceAll: false, allowEmbeddedMatch: false }],
@@ -685,7 +685,7 @@ describe('createEditTool: artifact registration, error boundaries, remote node, 
     }
   })
 
-  it('edit rejects invalid UTF-8 bytes strictly on both local and remote nodes without corrupting files', { timeout: 60_000 }, async () => {
+  it('edit rejects invalid UTF-8 bytes strictly on both local and remote nodes without corrupting files', async () => {
     const dir = join(rootDir, 'strict-utf8')
     const deps = await makeDeps(dir)
     const badPath = join(dir, 'corrupt.bin')

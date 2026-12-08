@@ -7,7 +7,7 @@
  * Mock boundary: `t.mock.method` injects errno per call (same style as credentials lock tests);
  * `process.platform` is temporarily overridden via `Object.defineProperty` and restored in finally.
  */
-import test from 'node:test'
+import { test, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -33,12 +33,12 @@ async function assertNoWriteLeftovers(dir: string): Promise<void> {
   assert.deepEqual(leftovers, [])
 }
 
-test('Windows rename transient contention (alternating EPERM/EACCES) backs off and succeeds without leaving tmp files', { timeout: 60_000 }, async (t) => {
+test('Windows rename transient contention (alternating EPERM/EACCES) backs off and succeeds without leaving tmp files', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-rename-retry-')
   const restorePlatform = fakeWin32Platform()
   const rename = fsp.rename.bind(fsp)
   let occupied = 0
-  const stub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+  const stub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
     // First two attempts hit transient reader locks (distinct errno codes); third attempt succeeds
     if (occupied < 2) {
       occupied += 1
@@ -55,18 +55,18 @@ test('Windows rename transient contention (alternating EPERM/EACCES) backs off a
     await updateCliCredentials(dir, { hubUrl: 'http://127.0.0.1:2', token: 'tok-new' })
     const saved = JSON.parse(await fsp.readFile(path.join(dir, 'cli-token'), 'utf8')) as Record<string, string>
     assert.deepEqual(saved, { hubUrl: 'http://127.0.0.1:2', token: 'tok-new' })
-    assert.equal(stub.mock.callCount(), 3, 'transient contention should back off and succeed on third attempt')
+    assert.equal(stub.mock.calls.length, 3, 'transient contention should back off and succeed on third attempt')
     await assertNoWriteLeftovers(dir)
   } finally {
-    stub.mock.restore()
+    stub.mockRestore()
     restorePlatform()
   }
 })
 
-test('Windows rename persistent EPERM: bounded backoff exhausts, throws credentials_write_failed, preserves old value, cleans tmp', { timeout: 60_000 }, async (t) => {
+test('Windows rename persistent EPERM: bounded backoff exhausts, throws credentials_write_failed, preserves old value, cleans tmp', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-rename-busy-')
   const restorePlatform = fakeWin32Platform()
-  const stub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+  const stub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
     void args
     throw errnoError('EPERM')
   })
@@ -85,9 +85,9 @@ test('Windows rename persistent EPERM: bounded backoff exhausts, throws credenti
     const waited = Date.now() - startedAt
     assert.ok(waited >= 1_400, `expected ~1.5s backoff before failing, waited ${waited}ms`)
     assert.ok(waited < 10_000, `backoff must converge within seconds, waited ${waited}ms`)
-    assert.ok(stub.mock.callCount() >= 20, `expected continuous retries until exhausted, got ${stub.mock.callCount()}`)
+    assert.ok(stub.mock.calls.length >= 20, `expected continuous retries until exhausted, got ${stub.mock.calls.length}`)
   } finally {
-    stub.mock.restore()
+    stub.mockRestore()
     restorePlatform()
   }
 })

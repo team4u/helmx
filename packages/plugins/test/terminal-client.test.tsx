@@ -12,7 +12,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -142,7 +142,6 @@ import type { WebSocketLike } from '../src/terminal/client/ws-client.ts'
 import type { XtermAddonConstructors } from '../src/terminal/client/xterm-manager.ts'
 import { buildHydrationSnapshotPayload } from '../src/terminal/actor.js'
 
-const TIMEOUT = { timeout: 60_000 } as const
 const PLUGINS_PKG_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const TERMINAL_CLIENT_ROOT = join(PLUGINS_PKG_ROOT, 'src', 'terminal', 'client')
 const EMOJI_RE =
@@ -823,9 +822,9 @@ describe('builtin:terminal client frontend', () => {
   afterEach(async () => {
     resetWebglLeaseRegistryForTest()
     resetHappyDom({ react: React })
-  }, TIMEOUT)
+  })
 
-  test('plugin-build bundles screen, workbench, and slots with @xterm/* devDeps and scoped local CSS', TIMEOUT, async () => {
+  test('plugin-build bundles screen, workbench, and slots with @xterm/* devDeps and scoped local CSS', async () => {
     const outDir = await mkdtemp(join(tmpdir(), 'helmx-term-build-'))
     try {
       const built = await buildPluginClientBundleDir({
@@ -864,7 +863,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('TerminalWsClient exchanges Bearer ticket, authenticates first frame, locks input while reconnecting, triggers resync on seq gap, and backs off reconnects', TIMEOUT, async () => {
+  test('TerminalWsClient exchanges Bearer ticket, authenticates first frame, locks input while reconnecting, triggers resync on seq gap, and backs off reconnects', async () => {
     const sockets: FakeWebSocket[] = []
     const fetchCalls: Array<{ url: string; init?: RequestInit }> = []
     const phases: string[] = []
@@ -978,7 +977,7 @@ describe('builtin:terminal client frontend', () => {
     client.dispose()
   })
 
-  test('TerminalWsClient sends periodic ping/pong heartbeats, reconnects on heartbeat timeout, and never triggers false resync on hydration seq sync', TIMEOUT, async () => {
+  test('TerminalWsClient sends periodic ping/pong heartbeats, reconnects on heartbeat timeout, and never triggers false resync on hydration seq sync', async () => {
     const sockets: FakeWebSocket[] = []
     const resyncEvents: Array<{ expected: number; received: number }> = []
 
@@ -1044,7 +1043,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('XtermManager enforces single WebGL lease, guards 0x0 ResizeObserver on hidden Activity, and syncs Quiet Surface theme', TIMEOUT, async () => {
+  test('XtermManager enforces single WebGL lease, guards 0x0 ResizeObserver on hidden Activity, and syncs Quiet Surface theme', async () => {
     const { ctors, tracker } = createFakeXtermCtors()
     const resizeEventsA: Array<{ cols: number; rows: number }> = []
     let roCallback: ((entries: Array<{ contentRect: { width: number; height: number } }>) => void) | null = null
@@ -1197,7 +1196,7 @@ describe('builtin:terminal client frontend', () => {
     elC.remove()
   })
 
-  test('TerminalViewport renders node-restarting banner, search bar, TextSelectionOverlay with Ask Helmx, and MobileControls + VirtualKeyboard', TIMEOUT, async () => {
+  test('TerminalViewport renders node-restarting banner, search bar, TextSelectionOverlay with Ask Helmx, and MobileControls + VirtualKeyboard', async () => {
     const sockets: FakeWebSocket[] = []
     const { ctors, tracker } = createFakeXtermCtors()
     const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
@@ -1405,7 +1404,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('TerminalViewport enforces native keyboard mutual exclusion for mobile SendBox, VirtualKeyboard, selectMode, and inactive state', TIMEOUT, async () => {
+  test('TerminalViewport enforces native keyboard mutual exclusion for mobile SendBox, VirtualKeyboard, selectMode, and inactive state', async () => {
     const sockets: FakeWebSocket[] = []
     const { ctors, tracker } = createFakeXtermCtors()
     const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
@@ -1609,7 +1608,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('CreateTerminalDrawer & PresetManagerDrawer use Radix Select + DirectoryInput and run probe/create/preset CRUD', TIMEOUT, async () => {
+  test('CreateTerminalDrawer & PresetManagerDrawer use Radix Select + DirectoryInput and run probe/create/preset CRUD', async () => {
     const harness = createHarness({ locale: 'zh-CN' })
     const createdIds: string[] = []
     const presets = parsePresetsDoc({
@@ -1729,7 +1728,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('TerminalWorkspaceScreen, TerminalWorkbenchPanel, NodeTerminalsSection, and TerminalSettingsPanel render cleanly and uphold all UI invariants', TIMEOUT, async () => {
+  test('TerminalWorkspaceScreen, TerminalWorkbenchPanel, NodeTerminalsSection, and TerminalSettingsPanel render cleanly and uphold all UI invariants', async () => {
     const { ctors } = createFakeXtermCtors()
     const sessionsDoc = {
       items: [
@@ -1926,7 +1925,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('resolveTerminalStatusPresentation aligns with ConversationStatusLight and TerminalViewport shows ZERO idle dot or running badge', TIMEOUT, async () => {
+  test('resolveTerminalStatusPresentation aligns with ConversationStatusLight and TerminalViewport shows ZERO idle dot or running badge', async () => {
     const baseIdle = {
       processState: 'running' as const,
       agentSignal: { kind: 'unknown' as const, source: 'none' as const, confidence: 'low' as const, updatedAt: 0 },
@@ -2047,7 +2046,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('CreateTerminalDrawer hides Model field for shell, loads preset_models & passes model for agy, and refreshes models on click', TIMEOUT, async () => {
+  test('CreateTerminalDrawer hides Model field for shell, loads preset_models & passes model for agy, and refreshes models on click', async () => {
     const harness = createHarness({ locale: 'zh-CN' })
     const presets = parsePresetsDoc({ items: [] })
 
@@ -2125,7 +2124,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('CreateTerminalDrawer & PresetManagerDrawer parse KEY=VALUE env text into create/preset_save payloads, reject malformed lines without submitting, and keep private preset env blank', TIMEOUT, async () => {
+  test('CreateTerminalDrawer & PresetManagerDrawer parse KEY=VALUE env text into create/preset_save payloads, reject malformed lines without submitting, and keep private preset env blank', async () => {
     const harness = createHarness({ locale: 'zh-CN' })
     const presets = parsePresetsDoc({
       items: [
@@ -2309,7 +2308,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('PresetManagerDrawer back-fills static models as `id | label` lines after Default Model, submits parsed models in typed order, and blocks saving on an empty-id line with a line-numbered error', TIMEOUT, async () => {
+  test('PresetManagerDrawer back-fills static models as `id | label` lines after Default Model, submits parsed models in typed order, and blocks saving on an empty-id line with a line-numbered error', async () => {
     const harness = createHarness({ locale: 'zh-CN' })
     const presets = parsePresetsDoc({
       items: [
@@ -2424,7 +2423,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('extractTerminalUrls stitches soft-wrapped multi-line URLs and UrlExtractorDrawer gates Port Forward on active plugin and remote node', TIMEOUT, async () => {
+  test('extractTerminalUrls stitches soft-wrapped multi-line URLs and UrlExtractorDrawer gates Port Forward on active plugin and remote node', async () => {
     const fakeBufferTerm = {
       buffer: {
         active: {
@@ -2555,7 +2554,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('XtermManager.setFitFrozen freezes resize emissions and flushes on unfreeze; setTheme calls public clearTextureAtlas and refreshCanvas', TIMEOUT, async () => {
+  test('XtermManager.setFitFrozen freezes resize emissions and flushes on unfreeze; setTheme calls public clearTextureAtlas and refreshCanvas', async () => {
     const { ctors, tracker } = createFakeXtermCtors()
     const resizeEvents: Array<{ cols: number; rows: number }> = []
 
@@ -2606,7 +2605,7 @@ describe('builtin:terminal client frontend', () => {
     el.remove()
   })
 
-  test('copy-on-select respects >4px drag threshold, copyTextPreservingFocus restores activeElement, OSC 52 rejects read queries, and mobile viewport pan translates GPU canvas', TIMEOUT, async () => {
+  test('copy-on-select respects >4px drag threshold, copyTextPreservingFocus restores activeElement, OSC 52 rejects read queries, and mobile viewport pan translates GPU canvas', async () => {
     ensureHappyDom({ react: React })
 
     // 1. copyTextPreservingFocus fallback restores document.activeElement
@@ -2700,7 +2699,7 @@ describe('builtin:terminal client frontend', () => {
     panEl.remove()
   })
 
-  test('TerminalWorkspaceScreen hides builtin:changes split button cleanly when builtin:changes is disabled', TIMEOUT, async () => {
+  test('TerminalWorkspaceScreen hides builtin:changes split button cleanly when builtin:changes is disabled', async () => {
     const { ctors } = createFakeXtermCtors()
     const harness = createHarness({
       locale: 'zh-CN',
@@ -2745,7 +2744,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('TerminalWorkspaceScreen renders single unified 46px topbar (no .term-viewport-bar, no node·cwd in .pane-actions), floating desktop SendBox, ... menu actions, typed Screen tabStatusTone, and mobile-only New Terminal as the first ... menu item', TIMEOUT, async () => {
+  test('TerminalWorkspaceScreen renders single unified 46px topbar (no .term-viewport-bar, no node·cwd in .pane-actions), floating desktop SendBox, ... menu actions, typed Screen tabStatusTone, and mobile-only New Terminal as the first ... menu item', async () => {
     const { ctors } = createFakeXtermCtors()
     const tabMetaUpdates: ScreenTabMetaUpdate[] = []
     const harness = createHarness({
@@ -2929,7 +2928,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('buildXtermTheme supports Quiet Paper Light Mode (#f4f4f6) and Dracula Dark Mode (#1e1e1e), follows host theme by default, and allows Light/Dark override via ... menu & settings', TIMEOUT, async () => {
+  test('buildXtermTheme supports Quiet Paper Light Mode (#f4f4f6) and Dracula Dark Mode (#1e1e1e), follows host theme by default, and allows Light/Dark override via ... menu & settings', async () => {
     const parseHexRgb = (hex: string | undefined): [number, number, number] => {
       assert.ok(typeof hex === 'string' && /^#[0-9a-f]{6}$/i.test(hex), `expected 6-digit hex, got ${String(hex)}`)
       return [
@@ -3142,7 +3141,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('XtermManager holds mobile same-width height-only ResizeObserver events for 180ms, debounces remote resizes, keeps single-lease WebGL warm across non-terminal switches until preempted, and sets rescaleOverlappingGlyphs', TIMEOUT, async () => {
+  test('XtermManager holds mobile same-width height-only ResizeObserver events for 180ms, debounces remote resizes, keeps single-lease WebGL warm across non-terminal switches until preempted, and sets rescaleOverlappingGlyphs', async () => {
     assert.equal(MOBILE_HEIGHT_SETTLE_MS, 180)
     assert.equal(REMOTE_REPORT_DEBOUNCE_MS, 150)
 
@@ -3296,7 +3295,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('proposeExactDimensions computes full-bleed cols/rows using public DOM metrics with mobile 0px vs desktop 4px scrollbar width and headless fallback', TIMEOUT, async () => {
+  test('proposeExactDimensions computes full-bleed cols/rows using public DOM metrics with mobile 0px vs desktop 4px scrollbar width and headless fallback', async () => {
     ensureHappyDom({ react: React })
     const container = document.createElement('div')
     const screen = document.createElement('div')
@@ -3393,7 +3392,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('attachTouchInertiaScroll triggers 320ms long-press drag-selection (mousedown/mousemove/mouseup), vibrates 40ms, auto-copies selection without clearing it, suppresses ghost-click touchend, and cancels when moved >8px', TIMEOUT, async () => {
+  test('attachTouchInertiaScroll triggers 320ms long-press drag-selection (mousedown/mousemove/mouseup), vibrates 40ms, auto-copies selection without clearing it, suppresses ghost-click touchend, and cancels when moved >8px', async () => {
     ensureHappyDom({ react: React })
     const container = document.createElement('div')
     const screen = document.createElement('div')
@@ -3549,7 +3548,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('mobile TUI touch-selection captures touchmove before .xterm-screen, enforces force-selection modifiers, locks textarea before mousedown, dispatches deterministically on .xterm-screen, and deduplicates touch copy', TIMEOUT, async () => {
+  test('mobile TUI touch-selection captures touchmove before .xterm-screen, enforces force-selection modifiers, locks textarea before mousedown, dispatches deterministically on .xterm-screen, and deduplicates touch copy', async () => {
     ensureHappyDom({ react: React })
 
     const makeTouchEvent = (
@@ -3957,7 +3956,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('TerminalViewport shows mobile link confirmation pill (Open/Copy/Port Forward/Dismiss), scroll-to-bottom unread line counter, and TextSelectionOverlay Extract Links button', TIMEOUT, async () => {
+  test('TerminalViewport shows mobile link confirmation pill (Open/Copy/Port Forward/Dismiss), scroll-to-bottom unread line counter, and TextSelectionOverlay Extract Links button', async () => {
     ensureHappyDom({ react: React })
     const origInnerWidth = window.innerWidth
     const origMatchMedia = window.matchMedia
@@ -4144,7 +4143,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('TerminalOverviewStage hydrates via list action, sorts by max(recentOpenedAt, lastActivityAt, createdAt), prevents duplicate SearchBox when sidebarHosted, and supports SelectCard actions & click-to-open', TIMEOUT, async () => {
+  test('TerminalOverviewStage hydrates via list action, sorts by max(recentOpenedAt, lastActivityAt, createdAt), prevents duplicate SearchBox when sidebarHosted, and supports SelectCard actions & click-to-open', async () => {
     const { ctors } = createFakeXtermCtors()
     const sessionsDoc = {
       items: [
@@ -4383,7 +4382,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('TerminalWorkspaceScreen integrates shortcuts popover, overview/active management menus, right-side drawers, and 3-modifier xterm onData passthrough', TIMEOUT, async () => {
+  test('TerminalWorkspaceScreen integrates shortcuts popover, overview/active management menus, right-side drawers, and 3-modifier xterm onData passthrough', async () => {
     const { ctors, tracker } = createFakeXtermCtors()
     const sockets: FakeWebSocket[] = []
 
@@ -4657,7 +4656,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('XtermManager.applyReset keeps cursor at (1, 1) before snapshot, guards pre-fit dimensions, and preserves baseY === 0 with buildHydrationSnapshotPayload even when cursorY = 20', TIMEOUT, async () => {
+  test('XtermManager.applyReset keeps cursor at (1, 1) before snapshot, guards pre-fit dimensions, and preserves baseY === 0 with buildHydrationSnapshotPayload even when cursorY = 20', async () => {
     const { ctors, tracker } = createFakeXtermCtors()
     const mgr = new XtermManager({
       leaseId: 'reset-order-test',
@@ -4805,7 +4804,7 @@ describe('builtin:terminal client frontend', () => {
     realMgr.dispose()
   })
 
-  test('TerminalWsClient sends fitted cols/rows in channel ticket scope while keeping WS first auth frame strictly ticket-only', TIMEOUT, async () => {
+  test('TerminalWsClient sends fitted cols/rows in channel ticket scope while keeping WS first auth frame strictly ticket-only', async () => {
     const sockets: FakeWebSocket[] = []
     const ticketBodies: unknown[] = []
     const fakeFetch: typeof fetch = async (_input, init) => {
@@ -4852,7 +4851,7 @@ describe('builtin:terminal client frontend', () => {
     client.dispose()
   })
 
-  test('natural 1:1 touch scroll physics: normal buffer emits exact pixel deltas with sub-pixel accumulation, mouse-reporting TUI emits uncapped 20px steps batched in one synthetic dispatch', TIMEOUT, async () => {
+  test('natural 1:1 touch scroll physics: normal buffer emits exact pixel deltas with sub-pixel accumulation, mouse-reporting TUI emits uncapped 20px steps batched in one synthetic dispatch', async () => {
     ensureHappyDom({ react: React })
 
     assert.equal(TUI_MOUSE_WHEEL_STEP_PX, 20)
@@ -5001,7 +5000,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('computeFlickVelocity scans backwards for true release velocity, stays uncapped for fast flicks, and cancels hold-still ghost flings', TIMEOUT, () => {
+  test('computeFlickVelocity scans backwards for true release velocity, stays uncapped for fast flicks, and cancels hold-still ghost flings', () => {
     // Distinguishes slow (0.5), medium (2.0), fast (5.0), and very fast (12.5) flicks linearly
     assert.equal(
       computeFlickVelocity(
@@ -5175,7 +5174,7 @@ describe('builtin:terminal client frontend', () => {
     )
   })
 
-  test('combineConsecutiveFlickVelocity stacks 0.75x residual momentum on same-direction flicks within 350ms and attachTouchInertiaScroll chains rapid flicks', TIMEOUT, () => {
+  test('combineConsecutiveFlickVelocity stacks 0.75x residual momentum on same-direction flicks within 350ms and attachTouchInertiaScroll chains rapid flicks', () => {
     ensureHappyDom({ react: React })
 
     // Pure helper unit assertions
@@ -5284,7 +5283,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('TerminalViewport coalesces multi-click mobile touch synthetic wheel batches into ONE WebSocket data frame', TIMEOUT, async () => {
+  test('TerminalViewport coalesces multi-click mobile touch synthetic wheel batches into ONE WebSocket data frame', async () => {
     ensureHappyDom({ react: React })
     const harness = createHarness({ locale: 'en', theme: 'dark' })
     const { ctors, tracker } = createFakeXtermCtors()
@@ -5388,7 +5387,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('synthesizeTerminalList prefers live SSE summary discrete status over stale runtimeById snapshots', TIMEOUT, async () => {
+  test('synthesizeTerminalList prefers live SSE summary discrete status over stale runtimeById snapshots', async () => {
     const { synthesizeTerminalList } = await import('../src/terminal/client/types.ts')
     const sessions = [
       {
@@ -5481,7 +5480,7 @@ describe('builtin:terminal client frontend', () => {
     assert.equal(list3[0]!.unreadAttention, true)
   })
 
-  test('TerminalViewport inside KeepAliveBoundary preserves live xterm/WS runtime across active true->false->true with zero reconnect, zero reset, zero SIGWINCH, zero redundant atlas clear, exact focus sync, and bottom-pinning on wake', TIMEOUT, async () => {
+  test('TerminalViewport inside KeepAliveBoundary preserves live xterm/WS runtime across active true->false->true with zero reconnect, zero reset, zero SIGWINCH, zero redundant atlas clear, exact focus sync, and bottom-pinning on wake', async () => {
     const sockets: FakeWebSocket[] = []
     let ticketRequests = 0
     const { ctors, tracker } = createFakeXtermCtors()
@@ -5739,7 +5738,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('TerminalViewport rendered outside any KeepAliveBoundary disposes WS and XtermManager immediately on unmount', TIMEOUT, async () => {
+  test('TerminalViewport rendered outside any KeepAliveBoundary disposes WS and XtermManager immediately on unmount', async () => {
     const sockets: FakeWebSocket[] = []
     const { ctors, tracker } = createFakeXtermCtors()
     const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
@@ -5802,7 +5801,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('simultaneous non-compact TerminalViewport instances for the same terminalId isolate WebGL leases across handoff, hide, and unmount', TIMEOUT, async () => {
+  test('simultaneous non-compact TerminalViewport instances for the same terminalId isolate WebGL leases across handoff, hide, and unmount', async () => {
     resetWebglLeaseRegistryForTest()
     const sockets: FakeWebSocket[] = []
     let ticketSeq = 0
@@ -5941,7 +5940,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('TerminalSidebar marks terminal switch and create triggers with data-sidebar-nav-close="true" (leaving group collapse open) and closes mobile sidebar after confirming terminal close', TIMEOUT, async () => {
+  test('TerminalSidebar marks terminal switch and create triggers with data-sidebar-nav-close="true" (leaving group collapse open) and closes mobile sidebar after confirming terminal close', async () => {
     const { ctors } = createFakeXtermCtors()
     let mobileCloseCalls = 0
     const harness = createHarness({
@@ -6080,7 +6079,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('Mobile SendBox auto-focuses only on explicit keybar toggle, never when switching terminals or waking a kept-alive tab', TIMEOUT, async () => {
+  test('Mobile SendBox auto-focuses only on explicit keybar toggle, never when switching terminals or waking a kept-alive tab', async () => {
     const { ctors } = createFakeXtermCtors()
     const harness = createHarness({
       locale: 'en',
@@ -6256,7 +6255,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('SendBox @ mentions render through the shared Radix Popover surface and keep textarea focus, keyboard and Escape ownership', TIMEOUT, async () => {
+  test('SendBox @ mentions render through the shared Radix Popover surface and keep textarea focus, keyboard and Escape ownership', async () => {
     let closeCalls = 0
     const sent: string[] = []
     let resolveMention: () => void = () => {}
@@ -6418,7 +6417,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('createTerminalKeyEventHandler preserves PTY Ctrl+F/K/- across macOS and Linux/Windows while firing workspace chords', TIMEOUT, () => {
+  test('createTerminalKeyEventHandler preserves PTY Ctrl+F/K/- across macOS and Linux/Windows while firing workspace chords', () => {
     let searchCalls = 0
     let zoomDirs: string[] = []
     let sendBoxCalls = 0
@@ -6554,7 +6553,7 @@ describe('builtin:terminal client frontend', () => {
     assert.equal(sendBoxCalls, 2)
   })
 
-  test('TerminalOverviewStage filters by status, restarts exited cards, and triggers prune_exited; sidebar exposes Overview entry and collapsed attention light', TIMEOUT, async () => {
+  test('TerminalOverviewStage filters by status, restarts exited cards, and triggers prune_exited; sidebar exposes Overview entry and collapsed attention light', async () => {
     const actionCalls: Array<{ id: string; input: unknown }> = []
     const sessions = [
       {
@@ -6740,7 +6739,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('XtermManager preserves bottom-pinning and mid-history position across Activity wake, ResizeObserver 0x0 unhide, and terminal.onScroll without synthetic scrollLines nudges', TIMEOUT, async () => {
+  test('XtermManager preserves bottom-pinning and mid-history position across Activity wake, ResizeObserver 0x0 unhide, and terminal.onScroll without synthetic scrollLines nudges', async () => {
     const { ctors, tracker } = createFakeXtermCtors()
     const scrollbackEvents: Array<{ scrolledUp: boolean; newLines: number }> = []
     const scrollPosEvents: boolean[] = []
@@ -6856,7 +6855,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('PC terminal screen auto-focuses xterm on activate while mobile stays unfocused, workbench avoids passive focus theft, and ... menu stepper adjusts font size without closing', TIMEOUT, async () => {
+  test('PC terminal screen auto-focuses xterm on activate while mobile stays unfocused, workbench avoids passive focus theft, and ... menu stepper adjusts font size without closing', async () => {
     ensureHappyDom({ react: React })
     const origMatchMedia = window.matchMedia
     let mobileViewport = false
@@ -7122,7 +7121,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('image paste helpers disambiguate rich-text copies, reject SVG, and quote paths only when needed', TIMEOUT, () => {
+  test('image paste helpers disambiguate rich-text copies, reject SVG, and quote paths only when needed', () => {
     const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'screenshot.png', {
       type: 'image/png',
     })
@@ -7169,7 +7168,7 @@ describe('builtin:terminal client frontend', () => {
     )
   })
 
-  test('createTerminalKeyEventHandler routes agent Ctrl+V without breaking shell Ctrl+V and upgrades Shift+V for images', TIMEOUT, async () => {
+  test('createTerminalKeyEventHandler routes agent Ctrl+V without breaking shell Ctrl+V and upgrades Shift+V for images', async () => {
     const fakeTerm = { hasSelection: () => false, getSelection: () => '', clearSelection: () => {} } as never
     const pastedImages: File[][] = []
     const pastedTexts: string[] = []
@@ -7242,7 +7241,7 @@ describe('builtin:terminal client frontend', () => {
     assert.deepEqual(pastedTexts, ['hello'])
   })
 
-  test('XtermManager capture-phase paste intercepts images before xterm bubble stopPropagation and SendBox inserts uploaded paths at caret', TIMEOUT, async () => {
+  test('XtermManager capture-phase paste intercepts images before xterm bubble stopPropagation and SendBox inserts uploaded paths at caret', async () => {
     const fake = createFakeXtermCtors()
     const capturedImages: File[][] = []
     const mgr = new XtermManager({
@@ -7341,7 +7340,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('TerminalWsClient wakes from long mobile backoff on visibility/online/pageshow, guards burst in-flight connects, defers hidden KeepAlive wake, and fast-probes half-open sockets', TIMEOUT, async () => {
+  test('TerminalWsClient wakes from long mobile backoff on visibility/online/pageshow, guards burst in-flight connects, defers hidden KeepAlive wake, and fast-probes half-open sockets', async () => {
     const activeSockets: FakeWebSocket[] = []
     let activeTicketCalls = 0
     let pendingTicketGate: Promise<void> | null = null
@@ -7458,7 +7457,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('TerminalViewport hides transient reconnect pill within grace window, reveals immediately on blocked input, preserves SendBox textarea focus, escalates after 3 failures, and dismisses exited pill', TIMEOUT, async () => {
+  test('TerminalViewport hides transient reconnect pill within grace window, reveals immediately on blocked input, preserves SendBox textarea focus, escalates after 3 failures, and dismisses exited pill', async () => {
     const sockets: FakeWebSocket[] = []
     const { ctors, tracker } = createFakeXtermCtors()
     const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
@@ -7661,7 +7660,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('TerminalViewport performs atomic hydration on reset+snapshot+ready and repaints canvas on document visibilitychange hidden -> visible', TIMEOUT, async () => {
+  test('TerminalViewport performs atomic hydration on reset+snapshot+ready and repaints canvas on document visibilitychange hidden -> visible', async () => {
     const sockets: FakeWebSocket[] = []
     const { ctors, tracker } = createFakeXtermCtors()
     const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
@@ -7781,7 +7780,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('captureHydrationScrollAnchor & resolveHydrationScrollAnchorLine preserve exact scrolled-up reading line across appended output, top roll-off, repeated lines, and fallback', TIMEOUT, () => {
+  test('captureHydrationScrollAnchor & resolveHydrationScrollAnchorLine preserve exact scrolled-up reading line across appended output, top roll-off, repeated lines, and fallback', () => {
     const makeBuf = (lines: string[], baseY: number, viewportY: number, type: 'normal' | 'alternate' = 'normal') => ({
       type,
       baseY,
@@ -7858,7 +7857,7 @@ describe('builtin:terminal client frontend', () => {
     )
   })
 
-  test('XtermManager preserves scrolled-up reading position across silent WS reconnect hydration (appended output, top roll-off, double reset, alternate/clear, and user cancel)', TIMEOUT, async () => {
+  test('XtermManager preserves scrolled-up reading position across silent WS reconnect hydration (appended output, top roll-off, double reset, alternate/clear, and user cancel)', async () => {
     const scrollbackEvents: Array<{ scrolledUp: boolean; newLines: number }> = []
     const container = document.createElement('div')
     document.body.appendChild(container)
@@ -8045,7 +8044,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('CreateTerminalDrawer skips stale-node probe on open, discards late stale probe responses on node switch, and sends refresh:true on reprobe', TIMEOUT, async () => {
+  test('CreateTerminalDrawer skips stale-node probe on open, discards late stale probe responses on node switch, and sends refresh:true on reprobe', async () => {
     const presets = parsePresetsDoc({ items: [] })
     let resolveSlowLocalProbe!: (value: unknown) => void
     const probeCalls: Array<{ nodeId?: string; refresh?: boolean }> = []
@@ -8297,7 +8296,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('Switching continuously across terminals keeps adaptive warm WebGL leases (desktop 12 / mobile 6) with preserveDrawingBuffer=true and zero rebuilds/atlas clears', TIMEOUT, async () => {
+  test('Switching continuously across terminals keeps adaptive warm WebGL leases (desktop 12 / mobile 6) with preserveDrawingBuffer=true and zero rebuilds/atlas clears', async () => {
     assert.equal(DEFAULT_DESKTOP_MAX_WEBGL_LEASES, 12)
     assert.equal(DEFAULT_MOBILE_MAX_WEBGL_LEASES, 6)
     assert.equal(getMaxWebglLeases(false), 12)
@@ -8422,7 +8421,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('TerminalViewport synchronously locks height and freezes fit across repeated Shortcuts, VirtualKeyboard, and SendBox toggles on desktop and mobile with zero tmux resizes', TIMEOUT, async () => {
+  test('TerminalViewport synchronously locks height and freezes fit across repeated Shortcuts, VirtualKeyboard, and SendBox toggles on desktop and mobile with zero tmux resizes', async () => {
     const { ctors, tracker } = createFakeXtermCtors()
     const sockets: FakeWebSocket[] = []
     const wsOptionsOverride: Partial<TerminalWsClientOptions> = {
@@ -8669,7 +8668,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('XtermManager fitIfVisible resizes directly via proposeDimensions without FitAddon.fit destructive clear and skips no-op dimension proposals', TIMEOUT, async () => {
+  test('XtermManager fitIfVisible resizes directly via proposeDimensions without FitAddon.fit destructive clear and skips no-op dimension proposals', async () => {
     const { ctors, tracker } = createFakeXtermCtors()
     let proposed = { cols: 100, rows: 30 }
     class ProposingFitAddon {

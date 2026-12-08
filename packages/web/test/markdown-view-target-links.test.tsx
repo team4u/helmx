@@ -17,7 +17,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import test, { afterEach, describe } from 'node:test'
+import { test, afterEach, describe } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -33,7 +33,6 @@ const { disposeTestStores, makeTestStore } = await import('./helpers/store.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 
 const e = React.createElement
-const TIMEOUT = { timeout: 60_000 } as const
 
 function resetBody(): void {
   for (const node of [...document.body.children]) {
@@ -105,13 +104,13 @@ function makeNotesEnabledCatalog(): {
   return { plugins, uiContributions }
 }
 
-describe('MarkdownView declarative navigation target links', TIMEOUT, () => {
+describe('MarkdownView declarative navigation target links', () => {
   afterEach(() => {
     disposeTestStores()
     resetBody()
-  }, { timeout: 60_000 })
+  })
 
-  test('renders cross-node screen deep link as canonical hash <a>, routes left-click to split and Mod+Click to primary tab', TIMEOUT, () => {
+  test('renders cross-node screen deep link as canonical hash <a>, routes left-click to split and Mod+Click to primary tab', () => {
     resetBody()
     const { plugins, uiContributions } = makeNotesEnabledCatalog()
     const store = makeTestStore({
@@ -171,7 +170,7 @@ describe('MarkdownView declarative navigation target links', TIMEOUT, () => {
     }
   })
 
-  test('invokes external onLinkClick before default openTarget so Notes Reader cross-vault links can take over cleanly', TIMEOUT, () => {
+  test('invokes external onLinkClick before default openTarget so Notes Reader cross-vault links can take over cleanly', () => {
     resetBody()
     const interceptedHrefs: string[] = []
     const { plugins, uiContributions } = makeNotesEnabledCatalog()
@@ -211,7 +210,7 @@ describe('MarkdownView declarative navigation target links', TIMEOUT, () => {
     }
   })
 
-  test('honestly degrades screen targets of disabled or missing plugins once plugin catalog is loaded', TIMEOUT, () => {
+  test('honestly degrades screen targets of disabled or missing plugins once plugin catalog is loaded', () => {
     resetBody()
     const store = makeTestStore({
       plugins: [
@@ -248,7 +247,7 @@ describe('MarkdownView declarative navigation target links', TIMEOUT, () => {
     }
   })
 
-  test('renders conversation:<id> and agent:<profileId> as clickable hash links and conversation:profile:* as button without bogus hash', TIMEOUT, () => {
+  test('renders conversation:<id> and agent:<profileId> as clickable hash links and conversation:profile:* as button without bogus hash', () => {
     resetBody()
     const notesConv: ConversationSummary = {
       id: 42,
@@ -312,7 +311,7 @@ describe('MarkdownView declarative navigation target links', TIMEOUT, () => {
     }
   })
 
-  test('continues to reject unsafe protocols, malformed targets, and prototype-pollution query keys', TIMEOUT, () => {
+  test('continues to reject unsafe protocols, malformed targets, and prototype-pollution query keys', () => {
     resetBody()
     const store = makeTestStore()
     const mounted = mount(
@@ -342,7 +341,7 @@ describe('MarkdownView declarative navigation target links', TIMEOUT, () => {
     }
   })
 
-  test('keeps completed prefix blocks mounted across streaming updates with target links', TIMEOUT, () => {
+  test('keeps completed prefix blocks mounted across streaming updates with target links', () => {
     resetBody()
     const { plugins, uiContributions } = makeNotesEnabledCatalog()
     const store = makeTestStore({ plugins, uiContributions })

@@ -11,7 +11,7 @@
  */
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import type { Api, AssistantMessage, Model } from '@earendil-works/pi-ai'
 import { createModels, createProvider } from '@earendil-works/pi-ai/models'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
@@ -25,13 +25,13 @@ import { openRuntime } from './helpers/runtime-fixture.js'
 
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-stream-observer-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
 function dummyAssistant(stopReason: AssistantMessage['stopReason'], outputUsage = 0): AssistantMessage {
   return {
@@ -53,8 +53,8 @@ function dummyAssistant(stopReason: AssistantMessage['stopReason'], outputUsage 
   }
 }
 
-describe('countDeltaChars', { timeout: 60_000 }, () => {
-  it('counts ASCII, CJK/fullwidth, mixed text, and JSON deltas accurately', { timeout: 60_000 }, () => {
+describe('countDeltaChars', () => {
+  it('counts ASCII, CJK/fullwidth, mixed text, and JSON deltas accurately', () => {
     assert.deepEqual(countDeltaChars(''), { chars: 0, cjkChars: 0 })
     assert.deepEqual(countDeltaChars('hello world!'), { chars: 12, cjkChars: 0 })
     assert.deepEqual(countDeltaChars('你好世界！'), { chars: 5, cjkChars: 5 })
@@ -63,8 +63,8 @@ describe('countDeltaChars', { timeout: 60_000 }, () => {
   })
 })
 
-describe('ModelStreamObserver + wrapModelsForStreamObservation', { timeout: 60_000 }, () => {
-  it('emits content-free events for thinking, text, and toolCall streams and preserves stream.result()', { timeout: 60_000 }, async () => {
+describe('ModelStreamObserver + wrapModelsForStreamObservation', () => {
+  it('emits content-free events for thinking, text, and toolCall streams and preserves stream.result()', async () => {
     let tick = 100
     const emitted: ConversationStreamEvent[] = []
     const observer = new ModelStreamObserver({
@@ -188,7 +188,7 @@ describe('ModelStreamObserver + wrapModelsForStreamObservation', { timeout: 60_0
     assert.equal(emitted.length, 0)
   })
 
-  it('emits terminal response_end on early loop exit / abort and synchronous open failures', { timeout: 60_000 }, async () => {
+  it('emits terminal response_end on early loop exit / abort and synchronous open failures', async () => {
     const emitted: ConversationStreamEvent[] = []
     const observer = new ModelStreamObserver({
       emit: (ev) => emitted.push(ev),
@@ -232,8 +232,8 @@ describe('ModelStreamObserver + wrapModelsForStreamObservation', { timeout: 60_0
   })
 })
 
-describe('EventHub.dispatchTransientStream', { timeout: 60_000 }, () => {
-  it('delivers internally with seq=0 and zero SSE broadcast, while EventHub.publish rejects conversation.stream', { timeout: 60_000 }, () => {
+describe('EventHub.dispatchTransientStream', () => {
+  it('delivers internally with seq=0 and zero SSE broadcast, while EventHub.publish rejects conversation.stream', () => {
     const hub = new EventHub({
       initialSeq: 0,
       snapshot: () => ({ seq: 0, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [] }),
@@ -268,8 +268,8 @@ describe('EventHub.dispatchTransientStream', { timeout: 60_000 }, () => {
   })
 })
 
-describe('KernelRuntime real conversation.stream integration', { timeout: 60_000 }, () => {
-  it('emits conversation.stream on short non-thinking & toolCall turns, and stays silent during compaction', { timeout: 60_000 }, async () => {
+describe('KernelRuntime real conversation.stream integration', () => {
+  it('emits conversation.stream on short non-thinking & toolCall turns, and stays silent during compaction', async () => {
     const dir = join(root, 'kernel-stream-e2e')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     const streamEvents: ConversationStreamEvent[] = []

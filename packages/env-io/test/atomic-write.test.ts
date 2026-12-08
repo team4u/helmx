@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test'
+import { describe, it, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -29,7 +29,7 @@ async function assertNoTmpLeftovers(dir: string): Promise<void> {
 }
 
 describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + bounded rename retry)', () => {
-  it('atomicWriteFile writes content, defaults to 0600, creates missing directories, and leaves no tmp files', { timeout: 60_000 }, async () => {
+  it('atomicWriteFile writes content, defaults to 0600, creates missing directories, and leaves no tmp files', async () => {
     const dir = makeTempDir()
     try {
       const target = join(dir, 'deep', 'nested', 'target.txt')
@@ -48,7 +48,7 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
     }
   })
 
-  it('atomicWriteFile honors an explicit mode override', { timeout: 60_000 }, async () => {
+  it('atomicWriteFile honors an explicit mode override', async () => {
     const dir = makeTempDir()
     try {
       const target = join(dir, 'shared.txt')
@@ -62,7 +62,7 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
     }
   })
 
-  it('atomicWriteJson persists deterministic 2-space JSON with a trailing newline', { timeout: 60_000 }, async () => {
+  it('atomicWriteJson persists deterministic 2-space JSON with a trailing newline', async () => {
     const dir = makeTempDir()
     try {
       const target = join(dir, 'record.json')
@@ -74,7 +74,7 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
     }
   })
 
-  it('atomicWriteFileSync (compiler hot path) handles strings and binaries with 0600 default and no tmp leftovers', { timeout: 60_000 }, async () => {
+  it('atomicWriteFileSync (compiler hot path) handles strings and binaries with 0600 default and no tmp leftovers', async () => {
     const dir = makeTempDir()
     try {
       const target = join(dir, 'artifact.mjs')
@@ -94,10 +94,10 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
     }
   })
 
-  it('atomicWriteFile retries transient EPERM/EACCES/EBUSY rename locks and commits cleanly', { timeout: 60_000 }, async (t) => {
+  it('atomicWriteFile retries transient EPERM/EACCES/EBUSY rename locks and commits cleanly', async () => {
     const realRename = fsp.rename.bind(fsp)
     let attempts = 0
-    const stub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+    const stub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
       attempts += 1
       if (attempts === 1) throw errnoError('EPERM')
       if (attempts === 2) throw errnoError('EACCES')
@@ -110,21 +110,21 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
       await fsp.writeFile(target, '{"old":true}\n', 'utf8')
       await atomicWriteFile(target, '{"new":true}\n')
       assert.equal(await fsp.readFile(target, 'utf8'), '{"new":true}\n')
-      assert.equal(stub.mock.callCount(), 4)
+      assert.equal(stub.mock.calls.length, 4)
       await assertNoTmpLeftovers(dir)
     } finally {
-      stub.mock.restore()
+      stub.mockRestore()
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
     }
   })
 
-  it('beforeRename final-commit guard runs after every write await and right before the rename: throwing keeps the old target and removes the temp', { timeout: 60_000 }, async (t) => {
+  it('beforeRename final-commit guard runs after every write await and right before the rename: throwing keeps the old target and removes the temp', async () => {
     const realOpen = fsp.open.bind(fsp)
     const events: string[] = []
     // Flip the host into a non-writable state when the temp handle closes — the last await before the rename —
     // so only a checkpoint at the rename itself can observe it.
     let hostClosed = false
-    const openStub = t.mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
+    const openStub = vi.spyOn(fsp, 'open').mockImplementation(async (...args: Parameters<typeof fsp.open>) => {
       const handle = await realOpen(...args)
       const realClose = handle.close.bind(handle)
       handle.close = async () => {
@@ -151,15 +151,15 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
       assert.equal(await fsp.readFile(target, 'utf8'), '{"old":true}\n', 'the old target is untouched')
       await assertNoTmpLeftovers(dir)
     } finally {
-      openStub.mock.restore()
+      openStub.mockRestore()
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
     }
   })
 
-  it('beforeRename is consulted before every transient-lock rename attempt; a late veto after a retried EPERM still commits nothing', { timeout: 60_000 }, async (t) => {
+  it('beforeRename is consulted before every transient-lock rename attempt; a late veto after a retried EPERM still commits nothing', async () => {
     const realRename = fsp.rename.bind(fsp)
     let attempts = 0
-    const renameStub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+    const renameStub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
       attempts += 1
       if (attempts === 1) throw errnoError('EPERM')
       return realRename(...args)
@@ -191,16 +191,16 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
         /vetoed on retry/,
       )
       assert.equal(checks, 2)
-      assert.equal(renameStub.mock.callCount(), 3, 'the vetoed retry attempt never reached fsp.rename')
+      assert.equal(renameStub.mock.calls.length, 3, 'the vetoed retry attempt never reached fsp.rename')
       assert.equal(await fsp.readFile(target, 'utf8'), '{"first":true}\n', 'a vetoed retry leaves the target untouched')
       await assertNoTmpLeftovers(dir)
     } finally {
-      renameStub.mock.restore()
+      renameStub.mockRestore()
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
     }
   })
 
-  it('atomicWriteFileSync honours beforeRename the same way: a throwing guard keeps the target and removes the temp', { timeout: 60_000 }, async () => {
+  it('atomicWriteFileSync honours beforeRename the same way: a throwing guard keeps the target and removes the temp', async () => {
     const dir = makeTempDir()
     try {
       const target = join(dir, 'config.json')
@@ -213,11 +213,11 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
     }
   })
 
-  it('atomicWriteFile bounded exhaustion on persistent EPERM: preserves code, attaches diagnostics, cleans tmp, keeps old value intact', { timeout: 60_000 }, async (t) => {
+  it('atomicWriteFile bounded exhaustion on persistent EPERM: preserves code, attaches diagnostics, cleans tmp, keeps old value intact', async () => {
     assert.equal(RENAME_BUSY_TOTAL_MS, 1_500)
     assert.equal(RENAME_BUSY_INITIAL_POLL_MS, 5)
     assert.equal(RENAME_BUSY_MAX_POLL_MS, 50)
-    const stub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+    const stub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
       void args
       throw errnoError('EPERM', 'EPERM: operation not permitted, rename')
     })
@@ -248,7 +248,7 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
       // attempt at/after the deadline. How many attempts fit depends on the host timer (Node on Windows fires
       // `setTimeout` at ~15ms granularity, so ~7 attempts fit in 80ms versus ~11 on Linux) and on CI load,
       // so the count itself is not a contract; the exhaustion time the retry loop reports is.
-      const calls = stub.mock.callCount()
+      const calls = stub.mock.calls.length
       assert.ok(calls >= 2, `must retry at least once before the budget expires, actual ${calls} calls`)
       const exhausted = /still failed after (\d+) retries \/ (\d+)ms\)$/.exec(failure.message)
       assert.ok(exhausted !== null, `diagnostics must report retries and elapsed time, got: ${failure.message}`)
@@ -257,13 +257,13 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
       assert.equal(await fsp.readFile(target, 'utf8'), '{"stable":true}\n')
       await assertNoTmpLeftovers(dir)
     } finally {
-      stub.mock.restore()
+      stub.mockRestore()
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
     }
   })
 
-  it('atomicWriteFile fails immediately on non-retryable rename errors without retries', { timeout: 60_000 }, async (t) => {
-    const stub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+  it('atomicWriteFile fails immediately on non-retryable rename errors without retries', async () => {
+    const stub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
       void args
       throw errnoError('EXDEV', 'cross-device link not permitted')
     })
@@ -277,18 +277,18 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
           (err as NodeJS.ErrnoException).code === 'EXDEV' &&
           !err.message.includes('still failed after'),
       )
-      assert.equal(stub.mock.callCount(), 1)
+      assert.equal(stub.mock.calls.length, 1)
       await assertNoTmpLeftovers(dir)
     } finally {
-      stub.mock.restore()
+      stub.mockRestore()
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
     }
   })
 
-  it('atomicWriteFileSync retries transient EBUSY via synchronous Atomics.wait backoff and still commits', { timeout: 60_000 }, async (t) => {
+  it('atomicWriteFileSync retries transient EBUSY via synchronous Atomics.wait backoff and still commits', async () => {
     const realRenameSync = fs.renameSync.bind(fs)
     let attempts = 0
-    const stub = t.mock.method(fs, 'renameSync', (...args: Parameters<typeof fs.renameSync>) => {
+    const stub = vi.spyOn(fs, 'renameSync').mockImplementation((...args: Parameters<typeof fs.renameSync>) => {
       attempts += 1
       if (attempts === 1) throw errnoError('EBUSY')
       return realRenameSync(...args)
@@ -298,17 +298,17 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
       const target = join(dir, 'bundle.mjs')
       atomicWriteFileSync(target, 'sync-hot-path')
       assert.equal(await fsp.readFile(target, 'utf8'), 'sync-hot-path')
-      assert.equal(stub.mock.callCount(), 2)
+      assert.equal(stub.mock.calls.length, 2)
       await assertNoTmpLeftovers(dir)
     } finally {
-      stub.mock.restore()
+      stub.mockRestore()
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
     }
   })
 
-  it('atomicWriteFileSync propagates the original error and cleans the temp file on non-retryable failure', { timeout: 60_000 }, async (t) => {
+  it('atomicWriteFileSync propagates the original error and cleans the temp file on non-retryable failure', async () => {
     const boom = errnoError('EIO', 'simulated disk I/O error')
-    const stub = t.mock.method(fs, 'renameSync', (...args: Parameters<typeof fs.renameSync>) => {
+    const stub = vi.spyOn(fs, 'renameSync').mockImplementation((...args: Parameters<typeof fs.renameSync>) => {
       void args
       throw boom
     })
@@ -316,16 +316,16 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
     try {
       const target = join(dir, 'bundle.mjs')
       assert.throws(() => atomicWriteFileSync(target, 'payload'), (err: unknown) => err === boom)
-      assert.equal(stub.mock.callCount(), 1)
+      assert.equal(stub.mock.calls.length, 1)
       assert.equal(fs.existsSync(target), false, 'failed write must not leave a target behind')
       await assertNoTmpLeftovers(dir)
     } finally {
-      stub.mock.restore()
+      stub.mockRestore()
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
     }
   })
 
-  it('mode preserve keeps existing file permissions and uses OS umask for new files, while default stays 0600', { timeout: 60_000 }, async () => {
+  it('mode preserve keeps existing file permissions and uses OS umask for new files, while default stays 0600', async () => {
     const dir = makeTempDir()
     try {
       const existing = join(dir, 'script.sh')
@@ -361,7 +361,7 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
     }
   })
 
-  it('followSymlinks writes through existing and dangling symlinks without replacing the symlink entry', { timeout: 60_000 }, async () => {
+  it('followSymlinks writes through existing and dangling symlinks without replacing the symlink entry', async () => {
     const dir = makeTempDir()
     try {
       const realTarget = join(dir, 'real-target.txt')

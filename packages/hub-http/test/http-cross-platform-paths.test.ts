@@ -14,7 +14,7 @@
  */
 
 import { strict as assert } from 'node:assert'
-import { after, before, describe, it, test } from 'node:test'
+import { afterAll, beforeAll, describe, it, test } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,23 +27,21 @@ import {
   ValidationError,
 } from '@helmx/kernel'
 
-const timeout = { timeout: 60_000 } as const
-
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'helmx-crosspath-'))
-}, timeout)
+})
 
-after(async () => {
+afterAll(async () => {
   rmSync(root, { recursive: true, force: true })
-}, timeout)
+})
 
 // ---------------------------------------------------------------------------
 // 1. Conversation cwd cross-platform absolute paths (parseConversationInit / parseConversationPatch)
 // ---------------------------------------------------------------------------
 
-describe('conversation cwd cross-platform absolute path validation', { timeout: 60_000 }, () => {
+describe('conversation cwd cross-platform absolute path validation', () => {
   const valid: Array<[string, string]> = [
     ['POSIX root', '/'],
     ['POSIX absolute', '/srv/work/helmx'],
@@ -62,27 +60,27 @@ describe('conversation cwd cross-platform absolute path validation', { timeout: 
   ]
 
   for (const [why, cwd] of valid) {
-    it(`init cwd allows ${why} (${JSON.stringify(cwd)})`, timeout, () => {
+    it(`init cwd allows ${why} (${JSON.stringify(cwd)})`, () => {
       const init = parseConversationInit({ cwd })
       assert.equal(init.cwd, cwd)
     })
-    it(`patch cwd allows ${why} (${JSON.stringify(cwd)})`, timeout, () => {
+    it(`patch cwd allows ${why} (${JSON.stringify(cwd)})`, () => {
       const patch = parseConversationPatch({ cwd })
       assert.equal(patch.cwd, cwd)
     })
   }
 
   for (const [why, cwd] of invalid) {
-    it(`init cwd rejects ${why} (${JSON.stringify(cwd)})`, timeout, () => {
+    it(`init cwd rejects ${why} (${JSON.stringify(cwd)})`, () => {
       assert.throws(() => parseConversationInit({ cwd }), ValidationError)
     })
-    it(`patch cwd rejects ${why} (${JSON.stringify(cwd)})`, timeout, () => {
+    it(`patch cwd rejects ${why} (${JSON.stringify(cwd)})`, () => {
       assert.throws(() => parseConversationPatch({ cwd }), ValidationError)
     })
   }
 })
 
-test('validateProfileInput and parseProfileBody reject unknown fields like runtime', timeout, () => {
+test('validateProfileInput and parseProfileBody reject unknown fields like runtime', () => {
   assert.throws(
     () => validateProfileInput({ id: 'ws-bad', runtime: { kind: 'docker', agent: 'codex' } } as never),
     /unknown field 'runtime'/i,

@@ -4,7 +4,7 @@
  * headers (`x-artifact-filename` URL encoding, `x-artifact-mime-type`), binary body byte fidelity,
  * --json output, and error envelopes.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -19,7 +19,7 @@ import {
 // artifacts put
 // ---------------------------------------------------------------------------
 
-test('artifacts put: binary stream upload (octet-stream + encoded filename + byte fidelity)', { timeout: 60_000 }, async (t) => {
+test('artifacts put: binary stream upload (octet-stream + encoded filename + byte fidelity)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-attach-')
   const file = path.join(dir, 'data report.md')
   const content = Buffer.from('# title\ncontent line', 'utf8')
@@ -46,7 +46,7 @@ test('artifacts put: binary stream upload (octet-stream + encoded filename + byt
   assert.deepEqual([...hit.rawBody!], [...content])
 })
 
-test('artifacts put: human output includes [Artifact] id=<id> name=<name> matching timeline detection', { timeout: 60_000 }, async (t) => {
+test('artifacts put: human output includes [Artifact] id=<id> name=<name> matching timeline detection', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-attach-')
   const file = path.join(dir, 'output.png')
   await fsp.writeFile(file, 'image-binary')
@@ -64,7 +64,7 @@ test('artifacts put: human output includes [Artifact] id=<id> name=<name> matchi
   assert.ok(r.out.includes('[Artifact] id=art-img-99 name=output.png\n'))
 })
 
-test('artifacts put: --name and --mime-type overrides; --current target conversation', { timeout: 60_000 }, async (t) => {
+test('artifacts put: --name and --mime-type overrides; --current target conversation', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-attach-')
   const file = path.join(dir, 'plain.txt')
   await fsp.writeFile(file, 'abc')
@@ -88,7 +88,7 @@ test('artifacts put: --name and --mime-type overrides; --current target conversa
   assert.equal(hit.headers['x-artifact-mime-type'], 'application/x-thing')
 })
 
-test('artifacts put: missing file read_failed; directory read_failed; extra positional args error', { timeout: 60_000 }, async (t) => {
+test('artifacts put: missing file read_failed; directory read_failed; extra positional args error', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-attach-')
   const hub = await startMockHub({}, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir)
@@ -106,7 +106,7 @@ test('artifacts put: missing file read_failed; directory read_failed; extra posi
   assert.ok(extra.err.includes('unexpected positional argument'))
 })
 
-test('artifacts put: Hub 413 artifact_too_large envelope exits non-zero', { timeout: 60_000 }, async (t) => {
+test('artifacts put: Hub 413 artifact_too_large envelope exits non-zero', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-attach-')
   const file = path.join(dir, 'big.bin')
   await fsp.writeFile(file, Buffer.alloc(1024))
@@ -128,7 +128,7 @@ test('artifacts put: Hub 413 artifact_too_large envelope exits non-zero', { time
 // send --attach
 // ---------------------------------------------------------------------------
 
-test('send --attach: comma-separated artifact IDs into body.attachments; empty entries ignored', { timeout: 60_000 }, async (t) => {
+test('send --attach: comma-separated artifact IDs into body.attachments; empty entries ignored', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-attach-')
   const hub = await startMockHub(
     {
@@ -149,7 +149,7 @@ test('send --attach: comma-separated artifact IDs into body.attachments; empty e
   assert.deepEqual(hit2.body, { text: 'without attachment' })
 })
 
-test('send --references & --references-file: forwards JSON array, allows omitted/empty text, and rejects conflicts or non-array', { timeout: 60_000 }, async (t) => {
+test('send --references & --references-file: forwards JSON array, allows omitted/empty text, and rejects conflicts or non-array', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-refs-')
   const hub = await startMockHub(
     {
@@ -201,7 +201,7 @@ test('send --references & --references-file: forwards JSON array, allows omitted
 // send --replace-from / conversations withdraw
 // ---------------------------------------------------------------------------
 
-test('send --replace-from: sends positive integer in body.replaceFromEntryId; rejects invalid values; omitted by default', { timeout: 60_000 }, async (t) => {
+test('send --replace-from: sends positive integer in body.replaceFromEntryId; rejects invalid values; omitted by default', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-attach-')
   const hub = await startMockHub(
     {
@@ -228,7 +228,7 @@ test('send --replace-from: sends positive integer in body.replaceFromEntryId; re
   }
 })
 
-test('conversations withdraw: requires --submission-id in body; supports --current; rejects invalid values', { timeout: 60_000 }, async (t) => {
+test('conversations withdraw: requires --submission-id in body; supports --current; rejects invalid values', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-attach-')
   const hub = await startMockHub(
     {
@@ -267,7 +267,7 @@ test('conversations withdraw: requires --submission-id in body; supports --curre
   }
 })
 
-test('conversations promote: requires --submission-id in body; supports --current; rejects invalid values', { timeout: 60_000 }, async (t) => {
+test('conversations promote: requires --submission-id in body; supports --current; rejects invalid values', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-attach-')
   const hub = await startMockHub(
     {
@@ -307,7 +307,7 @@ test('conversations promote: requires --submission-id in body; supports --curren
 // conversations reset / compact / fork
 // ---------------------------------------------------------------------------
 
-test('conversations reset: sends handoff in body; supports --current; empty body allowed', { timeout: 60_000 }, async (t) => {
+test('conversations reset: sends handoff in body; supports --current; empty body allowed', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-attach-')
   const hub = await startMockHub(
     {
@@ -329,7 +329,7 @@ test('conversations reset: sends handoff in body; supports --current; empty body
   assert.deepEqual(hub.recorded.hits.at(-1)!.body, {})
 })
 
-test('conversations compact: sends instructions in body; supports --current', { timeout: 60_000 }, async (t) => {
+test('conversations compact: sends instructions in body; supports --current', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-attach-')
   const hub = await startMockHub(
     {
@@ -353,7 +353,7 @@ test('conversations compact: sends instructions in body; supports --current', { 
   assert.deepEqual(hub.recorded.hits.at(-1)!.body, {})
 })
 
-test('conversations fork: --entry-id and --title optional; omits entryId when unset; supports --current; rejects invalid --entry-id', { timeout: 60_000 }, async (t) => {
+test('conversations fork: --entry-id and --title optional; omits entryId when unset; supports --current; rejects invalid --entry-id', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-attach-')
   const hub = await startMockHub(
     {
@@ -393,7 +393,7 @@ test('conversations fork: --entry-id and --title optional; omits entryId when un
   }
 })
 
-test('conversations continue: posts to /continue with no body; supports --current, --wait and --json', { timeout: 60_000 }, async (t) => {
+test('conversations continue: posts to /continue with no body; supports --current, --wait and --json', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-attach-')
   const hub = await startMockHub(
     {

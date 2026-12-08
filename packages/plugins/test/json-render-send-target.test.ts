@@ -2,14 +2,14 @@
  * helmx:send 目标解析与非法回退测试（spec-action；自 packages/web/test/queued-pill 迁入）。
  */
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import { parseSendTarget, resolveSpecAction } from '../src/json-render/client/spec-action.js'
 
 // ---------------------------------------------------------------------------
 // 3. resolveSpecAction：默认当前会话与 whenBusy
 // ---------------------------------------------------------------------------
 
-test('parseSendTarget: 仅缺省与显式 current 使用默认会话；空串/空白显式拒绝', { timeout: 60_000 }, () => {
+test('parseSendTarget: 仅缺省与显式 current 使用默认会话；空串/空白显式拒绝', () => {
   // 字段缺省（undefined）或显式 current 才回退默认会话；null 是显式提供的非法值。
   assert.equal(parseSendTarget(undefined, 12), 12)
   assert.equal(parseSendTarget('current', 12), 12)
@@ -32,7 +32,7 @@ test('parseSendTarget: 仅缺省与显式 current 使用默认会话；空串/�
   assert.equal(parseSendTarget(Number.MAX_SAFE_INTEGER, undefined), Number.MAX_SAFE_INTEGER)
 })
 
-test('resolveSpecAction: helmx:send 省略 target 默认当前会话；whenBusy 透传', { timeout: 60_000 }, () => {
+test('resolveSpecAction: helmx:send 省略 target 默认当前会话；whenBusy 透传', () => {
   const omitted = resolveSpecAction({ type: 'helmx:send', text: '巡检一下' }, {}, 33)
   assert.equal(omitted.kind, 'send')
   if (omitted.kind === 'send') {
@@ -92,7 +92,7 @@ test('resolveSpecAction: helmx:send 省略 target 默认当前会话；whenBusy 
   }
 })
 
-test('helmx:send 显式提供 target 求值失败时绝不回退默认会话（浏览器实测回归）', { timeout: 60_000 }, () => {
+test('helmx:send 显式提供 target 求值失败时绝不回退默认会话（浏览器实测回归）', () => {
   // 场景：卡片声明写了 target: '{$data.missing}'，$data 中无该路径，
   // evaluateSpecValue 整串表达式求值出 undefined。旧实现把它当字段省略
   // 回退 defaultConversationId，导致「不可发送」的消息发到了当前 #7。

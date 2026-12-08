@@ -3,7 +3,7 @@
  * can run in `node-shared` while DOM & `__helmx_shared_*` / `mermaid` rendering runs in `dom-shared`.
  */
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -234,7 +234,7 @@ function createComponentHarness<P>(initialProps: P) {
   }
 }
 
-before(async () => {
+beforeAll(async () => {
   ensureHappyDom()
   dataDir = await mkdtemp(join(tmpdir(), 'helmx-plugin-client-dom-'))
   clientRoot = join(dataDir, 'fixture-plugin-src')
@@ -262,13 +262,13 @@ before(async () => {
     pluginHost.getClientModule('builtin:mermaid', 'mermaid-loader.ts'),
     pluginHost.getClientModule('builtin:mermaid', 'MermaidPreviewModal.tsx'),
   ])
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await rm(dataDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
-test('default+named / as 别名 import：共享 shim 生成合法 ESM 绑定（非正则改写）', { timeout: 60_000 }, async () => {
+test('default+named / as 别名 import：共享 shim 生成合法 ESM 绑定（非正则改写）', async () => {
   await writeFile(
     join(clientRoot, 'alias.tsx'),
     [
@@ -319,7 +319,7 @@ test('default+named / as 别名 import：共享 shim 生成合法 ESM 绑定（�
   }
 })
 
-test('端到端执行：编译产物在 Node 环境通过 __helmx_import_chunk 按需加载 mermaid 核心与图表并渲染有效 SVG', { timeout: 60_000 }, async () => {
+test('端到端执行：编译产物在 Node 环境通过 __helmx_import_chunk 按需加载 mermaid 核心与图表并渲染有效 SVG', async () => {
   const g = globalThis as Record<string, unknown>
   const prevImportChunk = g.__helmx_import_chunk
   try {
@@ -368,7 +368,7 @@ test('端到端执行：编译产物在 Node 环境通过 __helmx_import_chunk �
   }
 })
 
-test('MermaidCodeBlock 编译产物交互状态：加载态、chunk 失败后展示可恢复重试并成功恢复及 unmount stale 守卫', { timeout: 60_000 }, async () => {
+test('MermaidCodeBlock 编译产物交互状态：加载态、chunk 失败后展示可恢复重试并成功恢复及 unmount stale 守卫', async () => {
   const result = await pluginHost.getClientModule('builtin:mermaid', 'index.tsx')
   const g = globalThis as Record<string, unknown>
   const prevImportChunk = g.__helmx_import_chunk
@@ -492,7 +492,7 @@ test('MermaidCodeBlock 编译产物交互状态：加载态、chunk 失败后展
   }
 })
 
-test('MermaidPreviewModal 编译产物状态：独立按需加载 mermaid，失败可重试且 unmount 守卫生效', { timeout: 60_000 }, async () => {
+test('MermaidPreviewModal 编译产物状态：独立按需加载 mermaid，失败可重试且 unmount 守卫生效', async () => {
   const g = globalThis as Record<string, unknown>
   const prevImportChunk = g.__helmx_import_chunk
 
@@ -691,7 +691,7 @@ test('MermaidPreviewModal 编译产物状态：独立按需加载 mermaid，失�
   }
 })
 
-test('MermaidCodeBlock chrome="embedded" 省略外层代码块壳并渲染紧凑放大触发器', { timeout: 60_000 }, async () => {
+test('MermaidCodeBlock chrome="embedded" 省略外层代码块壳并渲染紧凑放大触发器', async () => {
   const result = await pluginHost.getClientModule('builtin:mermaid', 'index.tsx')
   const g = globalThis as Record<string, unknown>
   const prevImportChunk = g.__helmx_import_chunk

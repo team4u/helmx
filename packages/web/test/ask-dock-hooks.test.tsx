@@ -8,7 +8,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -78,7 +78,7 @@ afterEach(() => {
   host = undefined
   resetHappyDom()
   globalThis.fetch = originalFetch
-}, { timeout: 60_000 })
+})
 
 function choiceField(name: string, opts: { multiple?: boolean; allowCustom?: boolean } = {}): AskFieldSpec {
   return {
@@ -182,7 +182,7 @@ async function mountAnswers(options: {
 }
 
 describe('useAskCardAnswers', () => {
-  test('applyFieldPatch mirrors the patch into answersRef synchronously and pre-fills defaults', { timeout: 60_000 }, async () => {
+  test('applyFieldPatch mirrors the patch into answersRef synchronously and pre-fills defaults', async () => {
     const probe = await mountAnswers({
       ask: askOf('ask-1', [
         { ...textField('q'), defaultValue: 'prefilled' },
@@ -200,7 +200,7 @@ describe('useAskCardAnswers', () => {
     assert.deepEqual(probe.submits, [], 'a plain patch on a multi-field question never submits')
   })
 
-  test('stepper single-select preset click jumps to the next unanswered step; non-preset patches stay put', { timeout: 60_000 }, async () => {
+  test('stepper single-select preset click jumps to the next unanswered step; non-preset patches stay put', async () => {
     const probe = await mountAnswers({ ask: askOf('ask-2', [choiceField('q'), textField('r')]), isStepper: true })
     act(() => {
       probe.api.applyFieldPatch(0, { q: 'q-a' })
@@ -216,7 +216,7 @@ describe('useAskCardAnswers', () => {
     assert.equal(probe.api.activeStep, 1, 'with every step answered the card stays on the last step')
   })
 
-  test('advanceOrSubmitFromStep walks unanswered steps, submits once complete, and never moves while a request is in flight', { timeout: 60_000 }, async () => {
+  test('advanceOrSubmitFromStep walks unanswered steps, submits once complete, and never moves while a request is in flight', async () => {
     const probe = await mountAnswers({ ask: askOf('ask-3', [choiceField('q'), textField('r')]), isStepper: true })
     act(() => {
       probe.api.applyFieldPatch(0, { q: 'q-a' })
@@ -231,7 +231,7 @@ describe('useAskCardAnswers', () => {
     assert.deepEqual(probe.submits, [{ q: 'q-a', r: 'x' }], 'submits the complete answers')
   })
 
-  test('non-stepper advance focuses the first missing required field instead of submitting', { timeout: 60_000 }, async () => {
+  test('non-stepper advance focuses the first missing required field instead of submitting', async () => {
     const probe = await mountAnswers({ ask: askOf('ask-4', [textField('t1'), textField('t2')]) })
     act(() => {
       probe.api.applyFieldPatch(0, { t1: 'x' })
@@ -246,7 +246,7 @@ describe('useAskCardAnswers', () => {
     assert.deepEqual(probe.submits, [{ t1: 'x', t2: 'y' }], 'Enter on the last field submits via the ref answers')
   })
 
-  test('submitSingleOption picks the option then advances or submits in one go', { timeout: 60_000 }, async () => {
+  test('submitSingleOption picks the option then advances or submits in one go', async () => {
     const probe = await mountAnswers({ ask: askOf('ask-5', [choiceField('q')]) })
     act(() => {
       probe.api.submitSingleOption(0, 'q', 'q-b')
@@ -255,7 +255,7 @@ describe('useAskCardAnswers', () => {
     assert.deepEqual(probe.api.answers, { q: 'q-b' })
   })
 
-  test('single-confirm submits the confirm patch alone; single quick-choice submits only on a preset click', { timeout: 60_000 }, async () => {
+  test('single-confirm submits the confirm patch alone; single quick-choice submits only on a preset click', async () => {
     const confirm = await mountAnswers({
       ask: askOf('ask-6', [{ name: 'c', label: 'c', type: 'confirm' }]),
       isSingleConfirm: true,
@@ -281,7 +281,7 @@ describe('useAskCardAnswers', () => {
     assert.deepEqual(quick.submits, [{ q: 'q-a' }], 'preset click submits immediately')
   })
 
-  test('submitForm is guarded by in-flight requests and missing required fields', { timeout: 60_000 }, async () => {
+  test('submitForm is guarded by in-flight requests and missing required fields', async () => {
     const ask = askOf('ask-8', [textField('t1'), textField('t2')])
     let busy: AnswersProbe = await mountAnswers({ ask })
     act(() => {
@@ -377,7 +377,7 @@ async function mountSubmission(options: { hasNextPendingAsk?: boolean; ask?: Ask
 }
 
 describe('useAskCardSubmission', () => {
-  test('answer posts the payload with the expectedStateSeq CAS watermark, locks while in flight, and returns focus for the last card', { timeout: 60_000 }, async () => {
+  test('answer posts the payload with the expectedStateSeq CAS watermark, locks while in flight, and returns focus for the last card', async () => {
     let release: (() => void) | undefined
     installFetch(() => new Promise<Response>((resolve) => { release = () => resolve(jsonResponse(200, { ok: true })) }))
     const probe = await mountSubmission()
@@ -406,7 +406,7 @@ describe('useAskCardSubmission', () => {
     assert.deepEqual(probe.focusReturns, [1], 'last card hands focus back to the composer')
   })
 
-  test('a rejected retryable 500 request surfaces its message in place, releases the lock, and allows retry', { timeout: 60_000 }, async () => {
+  test('a rejected retryable 500 request surfaces its message in place, releases the lock, and allows retry', async () => {
     installFetch(() => Promise.resolve(jsonResponse(500, { error: { code: 'internal_error', message: 'temporary outage' } })))
     const probe = await mountSubmission()
     probe.formRef.current?.focus()
@@ -424,7 +424,7 @@ describe('useAskCardSubmission', () => {
     assert.equal(posts.length, 2, 'the user can retry')
   })
 
-  test('P1-5：409 ask_state_conflict / ask_already_settled locks submission for that (ask.id, expectedStateSeq), unlocks on seq update, and keeps cancel enabled', { timeout: 60_000 }, async () => {
+  test('P1-5：409 ask_state_conflict / ask_already_settled locks submission for that (ask.id, expectedStateSeq), unlocks on seq update, and keeps cancel enabled', async () => {
     installFetch(() => Promise.resolve(jsonResponse(409, { error: { code: 'ask_state_conflict', message: 'state moved on' } })))
     const probe: SubmissionProbe = {
       api: undefined as unknown as AskCardSubmission,
@@ -478,7 +478,7 @@ describe('useAskCardSubmission', () => {
     assert.deepEqual(posts, [{ url: '/api/asks/ask-lock/cancel', body: {} }])
   })
 
-  test('cancel goes through the cancel endpoint, tracks its own in-flight kind, and clears a previous error', { timeout: 60_000 }, async () => {
+  test('cancel goes through the cancel endpoint, tracks its own in-flight kind, and clears a previous error', async () => {
     installFetch(() => Promise.resolve(jsonResponse(409, { error: { code: 'ask_state_conflict', message: 'state moved on' } })))
     const probe = await mountSubmission()
     await act(async () => {
@@ -500,7 +500,7 @@ describe('useAskCardSubmission', () => {
     assert.deepEqual(probe.focusReturns, [1], 'focus was inside the card, so the last card returns it')
   })
 
-  test('focus is returned only for the last pending card and only when focus is neutral or inside the card', { timeout: 60_000 }, async () => {
+  test('focus is returned only for the last pending card and only when focus is neutral or inside the card', async () => {
     installFetch()
     const stacked = await mountSubmission({ hasNextPendingAsk: true })
     stacked.formRef.current?.focus()

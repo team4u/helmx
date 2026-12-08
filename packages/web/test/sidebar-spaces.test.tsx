@@ -8,7 +8,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import type { ConversationSummary, PluginUiContribution } from '@helmx/protocol'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
@@ -100,7 +100,7 @@ function cleanup(): void {
   document.body.innerHTML = ''
 }
 
-afterEach(cleanup, { timeout: 60_000 })
+afterEach(cleanup)
 
 function render(store: HelmxExternalStore, element: React.ReactElement): void {
   cleanup()
@@ -112,7 +112,7 @@ function render(store: HelmxExternalStore, element: React.ReactElement): void {
   })
 }
 
-test('Sidebar 空间切换：顶栏移除常驻总览按钮，视图/设置空间各自独立渲染且按工作区标签 MRU 恢复已固定总览', { timeout: 60_000 }, async () => {
+test('Sidebar 空间切换：顶栏移除常驻总览按钮，视图/设置空间各自独立渲染且按工作区标签 MRU 恢复已固定总览', async () => {
   const store = makeStore()
   render(store, e(LiveSidebar))
   await act(async () => {})
@@ -147,7 +147,7 @@ test('Sidebar 空间切换：顶栏移除常驻总览按钮，视图/设置空�
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' }, '从视图切回对话空间恢复已打开的总览标签')
 })
 
-test('Sidebar 设置空间：点击设置空间按钮切换列表，点击插件中心调用 openTarget', { timeout: 60_000 }, async () => {
+test('Sidebar 设置空间：点击设置空间按钮切换列表，点击插件中心调用 openTarget', async () => {
   const store = makeStore()
   render(store, e(Sidebar))
   await act(async () => {})
@@ -168,7 +168,7 @@ test('Sidebar 设置空间：点击设置空间按钮切换列表，点击插件
   assert.equal(store.getRightTarget(), null)
 })
 
-test('Sidebar 工作集截断、在场保底、近期排序与全量搜索透传至总览', { timeout: 60_000 }, async () => {
+test('Sidebar 工作集截断、在场保底、近期排序与全量搜索透传至总览', async () => {
   const quietConvs = Array.from({ length: SIDEBAR_RECENT_QUIET_LIMIT + 3 }, (_, idx) => {
     const id = idx + 100
     return conv({
@@ -239,7 +239,7 @@ test('Sidebar 工作集截断、在场保底、近期排序与全量搜索透传
   assert.ok(document.body.querySelector('.sidebar-view-archived-btn') === null, '无已归档会话时不渲染已归档入口')
 })
 
-test('Sidebar 底部已归档会话入口与搜索无未归档命中时的总览下钻兜底', { timeout: 60_000 }, async () => {
+test('Sidebar 底部已归档会话入口与搜索无未归档命中时的总览下钻兜底', async () => {
   const store = makeTestStore({
     locale: 'zh-CN',
     conversations: [
@@ -288,7 +288,7 @@ test('Sidebar 底部已归档会话入口与搜索无未归档命中时的总览
   assert.equal(closeCount, 2)
 })
 
-test('Sidebar 分组栏新话题入口与空态引导：单角色直进待命；多角色下拉不误关移动端抽屉，选角后进待命并关闭', { timeout: 60_000 }, async () => {
+test('Sidebar 分组栏新话题入口与空态引导：单角色直进待命；多角色下拉不误关移动端抽屉，选角后进待命并关闭', async () => {
   // 1) 单角色：直点进待命页并调用 onClose，同时 0 会话空态提供显式新话题引导按钮
   const singleStore = makeTestStore({
     locale: 'zh-CN',
@@ -352,7 +352,7 @@ test('Sidebar 分组栏新话题入口与空态引导：单角色直进待命；
   assert.equal(multiClose, 1)
 })
 
-test('Sidebar 工作集态势分节、分屏焦点、后代展开、搜索防藏匿与移动端防误关', { timeout: 60_000 }, async () => {
+test('Sidebar 工作集态势分节、分屏焦点、后代展开、搜索防藏匿与移动端防误关', async () => {
   const store = makeTestStore({
     locale: 'zh-CN',
     conversations: [
@@ -478,7 +478,7 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、搜索防藏
   assert.ok(!document.body.textContent!.includes('历史安静话题'), '清空搜索后无损恢复原折叠态')
 })
 
-test('Sidebar 会话行全行命中与非模态菜单：点击行外缘/meta 一次直达切换，打开行菜单时点击其他会话一次切换', { timeout: 60_000 }, async () => {
+test('Sidebar 会话行全行命中与非模态菜单：点击行外缘/meta 一次直达切换，打开行菜单时点击其他会话一次切换', async () => {
   const store = makeTestStore({
     conversations: [
       conv({ id: 1, title: '个人助理', profileId: 'assistant', updatedAt: 3000 }),
@@ -527,7 +527,7 @@ test('Sidebar 会话行全行命中与非模态菜单：点击行外缘/meta 一
   assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0)
 })
 
-test('Sidebar Rail 底部语言按钮紧邻主题按钮：三态菜单（auto/en/zh-CN），切换经真实 setLocalePreference 且展示随 locale', { timeout: 60_000 }, async () => {
+test('Sidebar Rail 底部语言按钮紧邻主题按钮：三态菜单（auto/en/zh-CN），切换经真实 setLocalePreference 且展示随 locale', async () => {
   const prefCalls: Array<Parameters<HelmxStoreActions['setLocalePreference']>[0]> = []
   const store = makeTestStore({
     conversations: [
@@ -600,7 +600,7 @@ test('Sidebar Rail 底部语言按钮紧邻主题按钮：三态菜单（auto/en
   assert.equal(store.getPrefsSlice().localePreference, 'auto')
 })
 
-test('CommandPaletteModal 与 ScreenHost 双语本地化及语言循环命令（Auto -> English -> 简体中文）', { timeout: 60_000 }, async () => {
+test('CommandPaletteModal 与 ScreenHost 双语本地化及语言循环命令（Auto -> English -> 简体中文）', async () => {
   const prefCalls: string[] = []
   const spyLocalePreference = (store: HelmxExternalStore): void => {
     const real = store.actions.setLocalePreference
@@ -638,7 +638,7 @@ test('CommandPaletteModal 与 ScreenHost 双语本地化及语言循环命令（
   assert.ok(document.body.textContent?.includes('未找到视图 ext:missing/overview'))
 })
 
-test('Sidebar 工作集分组切换（按状态 / 按角色 / 按节点）：还原智能体空站位与独立近期上限、持久化及移动端防误关', { timeout: 60_000 }, async () => {
+test('Sidebar 工作集分组切换（按状态 / 按角色 / 按节点）：还原智能体空站位与独立近期上限、持久化及移动端防误关', async () => {
   window.localStorage.removeItem(SIDEBAR_GROUP_BY_STORAGE_KEY)
   try {
     // coder 有 7 条安静会话（高于单组上限 5），assistant 有 1 条较老安静会话，researcher 为 0 会话可见角色
@@ -810,7 +810,7 @@ function installSidebarBatchFetchStub(): {
   }
 }
 
-test('Sidebar 批量管理：开关切换、单选/全选/清空、折叠收敛、搜索全选与移动端防误关', { timeout: 60_000 }, async () => {
+test('Sidebar 批量管理：开关切换、单选/全选/清空、折叠收敛、搜索全选与移动端防误关', async () => {
   window.localStorage.removeItem(SIDEBAR_GROUP_BY_STORAGE_KEY)
   const quietConvs = Array.from({ length: SIDEBAR_RECENT_QUIET_LIMIT + 2 }, (_, idx) => {
     const id = idx + 100
@@ -992,7 +992,7 @@ test('Sidebar 批量管理：开关切换、单选/全选/清空、折叠收敛�
   }
 })
 
-test('Sidebar 批量管理：全选归档与确认删除请求、通知及自动退出批量模式', { timeout: 60_000 }, async () => {
+test('Sidebar 批量管理：全选归档与确认删除请求、通知及自动退出批量模式', async () => {
   window.localStorage.removeItem(SIDEBAR_GROUP_BY_STORAGE_KEY)
   const stub = installSidebarBatchFetchStub()
   const store = makeTestStore({

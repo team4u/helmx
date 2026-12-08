@@ -4,7 +4,7 @@
  * reference handling (`timeline-helpers.ts`, `timeline-model.ts`, `outline-model.ts`).
  */
 import assert from 'node:assert/strict'
-import { describe, test } from 'node:test'
+import { describe, test } from 'vitest'
 import {
   CORE_WORKSPACE_REF_PROVIDER,
   MAX_CONTEXT_REFERENCES_PER_INPUT,
@@ -37,7 +37,7 @@ import {
 const enT = createWebTranslator('en')
 
 describe('context-references', () => {
-  test('normalizeContextReference validates required/optional fields and rejects control chars or overflows', { timeout: 60_000 }, () => {
+  test('normalizeContextReference validates required/optional fields and rejects control chars or overflows', () => {
     assert.deepEqual(
       normalizeContextReference({
         provider: '  core:workspace  ',
@@ -87,7 +87,7 @@ describe('context-references', () => {
     assert.equal(normalizeContextReference({ provider: 'p', id: 'a', label: 'A', target: 'bad\ttarget' }), null)
   })
 
-  test('mergeContextReferences deduplicates by provider+id, isolates providers, and enforces max cap', { timeout: 60_000 }, () => {
+  test('mergeContextReferences deduplicates by provider+id, isolates providers, and enforces max cap', () => {
     const wsRef: ContextReference = {
       provider: CORE_WORKSPACE_REF_PROVIDER,
       id: 'README.md',
@@ -133,7 +133,7 @@ describe('context-references', () => {
     assert.equal(capped.references.length, MAX_CONTEXT_REFERENCES_PER_INPUT)
   })
 
-  test('contextReferenceTooltip and parseWorkspaceReferenceTarget handle line ranges cleanly', { timeout: 60_000 }, () => {
+  test('contextReferenceTooltip and parseWorkspaceReferenceTarget handle line ranges cleanly', () => {
     assert.equal(
       contextReferenceTooltip({ id: 'src/a.ts', label: 'a.ts', hint: 'src/a.ts' }),
       'a.ts — src/a.ts',
@@ -165,7 +165,7 @@ describe('context-references', () => {
 })
 
 describe('grouped @ completion model', () => {
-  test('validateCompletionItem validates optional reference strictly', { timeout: 60_000 }, () => {
+  test('validateCompletionItem validates optional reference strictly', () => {
     const valid = validateCompletionItem({
       id: 'README.md',
       label: 'README.md',
@@ -192,7 +192,7 @@ describe('grouped @ completion model', () => {
     assert.equal(invalidRef, null, 'item with invalid reference is dropped')
   })
 
-  test('selectVisibleCompletionGroups applies balanced per-group quota on empty query and full filtering on non-empty query', { timeout: 60_000 }, () => {
+  test('selectVisibleCompletionGroups applies balanced per-group quota on empty query and full filtering on non-empty query', () => {
     const makeItems = (prefix: string, count: number) =>
       Array.from({ length: count }, (_, i) => ({
         id: `${prefix}-${i}`,
@@ -247,7 +247,7 @@ describe('grouped @ completion model', () => {
 })
 
 describe('timeline & outline reference propagation', () => {
-  test('parseHelmxInputData, buildTimelineItems, lastEditableHumanInput, and outline handle reference-only inputs', { timeout: 60_000 }, () => {
+  test('parseHelmxInputData, buildTimelineItems, lastEditableHumanInput, and outline handle reference-only inputs', () => {
     const ref: ContextReference = {
       provider: CORE_WORKSPACE_REF_PROVIDER,
       id: 'docs/plan.md#L1-L20',

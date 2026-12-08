@@ -18,7 +18,7 @@
  * injected I/O unit tests in `packages/env-io/test/path-usage.test.ts`.
  */
 
-import { describe, it, before, after } from 'node:test'
+import { describe, it, beforeAll, afterAll } from 'vitest'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdirSync, symlinkSync, openSync, closeSync, writeFileSync } from 'node:fs'
@@ -30,15 +30,15 @@ import { LocalExecutionEnv } from '../src/daemon/local-env.js'
 let rootDir: string
 let server: NodeEnvRpcServer
 
-before(async () => {
+beforeAll(async () => {
   rootDir = await makeTempDir('helmx-node-pathusage-')
   server = createNodeEnvRpcServer({ defaultCwd: rootDir })
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await server.dispose().catch(() => undefined)
   await cleanupDir(rootDir)
-}, { timeout: 60_000 })
+})
 
 /** Spawn a long-lived child with `target` as cwd (only for real occupancy testing). */
 function holdProcess(target: string): { pid: number; stop: () => Promise<void> } {
@@ -55,8 +55,8 @@ function holdProcess(target: string): { pid: number; stop: () => Promise<void> }
   }
 }
 
-describe('envPathUsage: real /proc', { timeout: 60_000 }, () => {
-  it('child process cwd match: hits pid/path and clears after exit (without assuming root completeness)', { timeout: 60_000 }, async () => {
+describe('envPathUsage: real /proc', () => {
+  it('child process cwd match: hits pid/path and clears after exit (without assuming root completeness)', async () => {
     const target = join(rootDir, 'wt-a')
     mkdirSync(target, { recursive: true })
     if (process.platform !== 'linux') {
@@ -95,7 +95,7 @@ describe('envPathUsage: real /proc', { timeout: 60_000 }, () => {
     assert.equal(after.value.processes.some((p) => p.pid === holder.pid), false, 'exited process must not linger in results')
   })
 
-  it('open fd held by current process matches target tree files (source=fd)', { timeout: 60_000 }, async () => {
+  it('open fd held by current process matches target tree files (source=fd)', async () => {
     const target = join(rootDir, 'wt-b')
     mkdirSync(target, { recursive: true })
     if (process.platform !== 'linux') {
@@ -121,8 +121,8 @@ describe('envPathUsage: real /proc', { timeout: 60_000 }, () => {
   })
 })
 
-describe('envPathUsage: fixture procRoot and boundaries', { timeout: 60_000 }, () => {
-  it('synthetic /proc tree (symlink cwd/fd): hits target and enforces path segment boundaries (/a != /ab)', { timeout: 60_000 }, async () => {
+describe('envPathUsage: fixture procRoot and boundaries', () => {
+  it('synthetic /proc tree (symlink cwd/fd): hits target and enforces path segment boundaries (/a != /ab)', async () => {
     // The fixture models Linux `/proc` (absolute POSIX symlink targets); on other platforms the scanner
     // is gated by the real platform and must reject explicitly instead of scanning the fixture.
     if (process.platform !== 'linux') {
@@ -169,7 +169,7 @@ describe('envPathUsage: fixture procRoot and boundaries', { timeout: 60_000 }, (
     }
   })
 
-  it('platform override darwin/win32 explicitly returns not_supported', { timeout: 60_000 }, async () => {
+  it('platform override darwin/win32 explicitly returns not_supported', async () => {
     for (const platform of ['darwin', 'win32']) {
       const s = createNodeEnvRpcServer({ defaultCwd: rootDir, pathUsage: { platform: () => platform } })
       try {
@@ -184,7 +184,7 @@ describe('envPathUsage: fixture procRoot and boundaries', { timeout: 60_000 }, (
     }
   })
 
-  it('strict input validation: unknown fields / non-object / relative path / NUL -> invalid', { timeout: 60_000 }, async () => {
+  it('strict input validation: unknown fields / non-object / relative path / NUL -> invalid', async () => {
     const cases: unknown[] = [
       null,
       'x',
@@ -202,7 +202,7 @@ describe('envPathUsage: fixture procRoot and boundaries', { timeout: 60_000 }, (
   })
 })
 
-describe('managed env var stripping (HELMX_TOKEN / HELMX_EXECUTION_SCOPE)', { timeout: 60_000 }, () => {
+describe('managed env var stripping (HELMX_TOKEN / HELMX_EXECUTION_SCOPE)', () => {
   /** Probe child process env using Node itself (shell-independent, cross-platform). */
   const probeEnvCommand = (): string[] => [
     process.execPath,
@@ -210,7 +210,7 @@ describe('managed env var stripping (HELMX_TOKEN / HELMX_EXECUTION_SCOPE)', { ti
     "console.log(JSON.stringify({t: process.env.HELMX_TOKEN ?? '', s: process.env.HELMX_EXECUTION_SCOPE ?? ''}))",
   ]
 
-  it('envExec strips daemon host managed env vars while applying explicit caller injections', { timeout: 60_000 }, async () => {
+  it('envExec strips daemon host managed env vars while applying explicit caller injections', async () => {
     const prevToken = process.env.HELMX_TOKEN
     const prevScope = process.env.HELMX_EXECUTION_SCOPE
     process.env.HELMX_TOKEN = 'daemon-own-secret'
@@ -257,7 +257,7 @@ describe('managed env var stripping (HELMX_TOKEN / HELMX_EXECUTION_SCOPE)', { ti
     }
   })
 
-  it('direct LocalExecutionEnv.exec (inheritEnv enabled by default) also strips managed vars from baseline', { timeout: 60_000 }, async () => {
+  it('direct LocalExecutionEnv.exec (inheritEnv enabled by default) also strips managed vars from baseline', async () => {
     const prevToken = process.env.HELMX_TOKEN
     const prevScope = process.env.HELMX_EXECUTION_SCOPE
     process.env.HELMX_TOKEN = 'daemon-own-secret'

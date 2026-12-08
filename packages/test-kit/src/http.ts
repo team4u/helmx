@@ -204,7 +204,7 @@ export async function startMockHub(
   }
 
   if (options.autoRegisterCleanup) {
-    options.autoRegisterCleanup.after(close)
+    options.autoRegisterCleanup.onTestFinished(close)
   }
 
   return {

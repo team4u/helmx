@@ -5,7 +5,7 @@
  * paths, methods, request bodies, exit code semantics, and --json / human-readable output.
  * Every test specifies an explicit timeout: 60_000.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -64,7 +64,7 @@ const NODE_LIST = [
 // 1. nodes list / issue / remove
 // ---------------------------------------------------------------------------
 
-test('nodes list: GET /api/nodes; --json raw array, human-readable tabular output', { timeout: 60_000 }, async (t) => {
+test('nodes list: GET /api/nodes; --json raw array, human-readable tabular output', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const hub = await startMockHub({ 'GET /api/nodes': () => ({ body: NODE_LIST }) }, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir)
@@ -84,7 +84,7 @@ test('nodes list: GET /api/nodes; --json raw array, human-readable tabular outpu
   assert.match(human.out, /platform/)
 })
 
-test('nodes list --json: passes through node health snapshots (local and online BYOM; no health key when offline)', { timeout: 60_000 }, async (t) => {
+test('nodes list --json: passes through node health snapshots (local and online BYOM; no health key when offline)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const hub = await startMockHub({ 'GET /api/nodes': () => ({ body: NODE_LIST }) }, { autoRegisterCleanup: t })
   const r = await runCliCaptured(['nodes', 'list', '--json'], makeCliEnv(hub.url, dir))
@@ -103,7 +103,7 @@ test('nodes list --json: passes through node health snapshots (local and online 
   assert.equal('health' in offline, false)
 })
 
-test('nodes issue: POST /api/nodes/issue {nodeId}; --json prints full object, human mode renders connectGuide', { timeout: 60_000 }, async (t) => {
+test('nodes issue: POST /api/nodes/issue {nodeId}; --json prints full object, human mode renders connectGuide', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const issued = {
     nodeId: 'dev-1',
@@ -160,7 +160,7 @@ test('nodes issue: POST /api/nodes/issue {nodeId}; --json prints full object, hu
   assert.equal(parseCliError(missing).code, 'missing_id')
 })
 
-test('nodes issue with hubAccess: chooses reachable primary URL, lists alternative IPs/hostname, and suppresses false loopback warning', { timeout: 60_000 }, async (t) => {
+test('nodes issue with hubAccess: chooses reachable primary URL, lists alternative IPs/hostname, and suppresses false loopback warning', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-access-')
   const wildcardIssued = {
     nodeId: 'gpu-1',
@@ -247,7 +247,7 @@ test('nodes issue with hubAccess: chooses reachable primary URL, lists alternati
   assert.match(loopbackHuman.out, /loopback address/i)
 })
 
-test('nodes endpoints: GET /api/nodes/endpoints outputs listen summary and endpoint table', { timeout: 60_000 }, async (t) => {
+test('nodes endpoints: GET /api/nodes/endpoints outputs listen summary and endpoint table', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-endpoints-')
   const info = {
     listenHost: '0.0.0.0',
@@ -278,7 +278,7 @@ test('nodes endpoints: GET /api/nodes/endpoints outputs listen summary and endpo
   assert.equal(parseCliError(badExtra).code, 'unexpected_positional')
 })
 
-test('nodes dirs: GET /api/nodes/:id/dirs lists subdirectories in JSON and human formats', { timeout: 60_000 }, async (t) => {
+test('nodes dirs: GET /api/nodes/:id/dirs lists subdirectories in JSON and human formats', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-dirs-')
   const listing = {
     nodeId: 'local',
@@ -312,7 +312,7 @@ test('nodes dirs: GET /api/nodes/:id/dirs lists subdirectories in JSON and human
   assert.match(human.out, /link-dir\/ @/)
 })
 
-test('nodes dirs --include-files: forwards includeFiles=true and omits trailing slash for file entries', { timeout: 60_000 }, async (t) => {
+test('nodes dirs --include-files: forwards includeFiles=true and omits trailing slash for file entries', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-dirs-files-')
   const listing = {
     nodeId: 'local',
@@ -357,7 +357,7 @@ test('nodes dirs --include-files: forwards includeFiles=true and omits trailing 
   assert.match(emptyHuman.out, /\(empty\)/)
 })
 
-test('commandsFromOperations: deduplicates extraFlags overrides, applies help-only flagHelp, interpolates queryAliases, and supports coercePositionals', { timeout: 60_000 }, async (t) => {
+test('commandsFromOperations: deduplicates extraFlags overrides, applies help-only flagHelp, interpolates queryAliases, and supports coercePositionals', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-from-ops-')
   const ops = [
     {
@@ -476,7 +476,7 @@ test('commandsFromOperations: deduplicates extraFlags overrides, applies help-on
   )
 })
 
-test('nodes remove: DELETE /api/nodes/:id; rejects extra positional arguments', { timeout: 60_000 }, async (t) => {
+test('nodes remove: DELETE /api/nodes/:id; rejects extra positional arguments', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const hub = await startMockHub({ 'DELETE /api/nodes/gpu-box': () => ({ status: 204 }) }, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir)
@@ -496,7 +496,7 @@ test('nodes remove: DELETE /api/nodes/:id; rejects extra positional arguments', 
 // 2. env exec
 // ---------------------------------------------------------------------------
 
-test('env exec: maps --node/--cwd/--timeout/--current to body; exits 0 on success', { timeout: 60_000 }, async (t) => {
+test('env exec: maps --node/--cwd/--timeout/--current to body; exits 0 on success', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const hub = await startMockHub(
     {
@@ -526,7 +526,7 @@ test('env exec: maps --node/--cwd/--timeout/--current to body; exits 0 on succes
   assert.deepEqual(JSON.parse(json.out), { ok: true, exitCode: 0, output: '3 passed\n', timedOut: false })
 })
 
-test('env exec: failed command (exitCode !== 0) propagates non-zero exit code; timeout / ok=false also fail', { timeout: 60_000 }, async (t) => {
+test('env exec: failed command (exitCode !== 0) propagates non-zero exit code; timeout / ok=false also fail', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const hub = await startMockHub(
     {
@@ -559,7 +559,7 @@ test('env exec: failed command (exitCode !== 0) propagates non-zero exit code; t
   assert.equal(ok.code, 0)
 })
 
-test('env exec: passes through single command string (with spaces); rejects missing command or invalid timeout', { timeout: 60_000 }, async (t) => {
+test('env exec: passes through single command string (with spaces); rejects missing command or invalid timeout', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const hub = await startMockHub(
     {
@@ -600,7 +600,7 @@ test('env exec: passes through single command string (with spaces); rejects miss
   assert.equal((hub.hits.filter((h) => h.path === '/api/env/exec').at(-1)?.body as { timeoutMs?: number }).timeoutMs, 1800000)
 })
 
-test('env exec --current: omits nodeId when --node is unset so Hub resolves the conversation binding', { timeout: 60_000 }, async (t) => {
+test('env exec --current: omits nodeId when --node is unset so Hub resolves the conversation binding', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const hub = await startMockHub(
     {
@@ -629,7 +629,7 @@ test('env exec --current: omits nodeId when --node is unset so Hub resolves the 
   assert.deepEqual(hub.hits.at(-1)?.body, { command: ['ls'] })
 })
 
-test('env exec --stream: consumes NDJSON chunk by chunk without buffering the full response; propagates exitCode on failure', { timeout: 60_000 }, async (t) => {
+test('env exec --stream: consumes NDJSON chunk by chunk without buffering the full response; propagates exitCode on failure', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   // Stream multiple chunks over the socket to verify the CLI does not wait for the entire response before printing
   const hub = await startMockHub(
@@ -673,7 +673,7 @@ test('env exec --stream: consumes NDJSON chunk by chunk without buffering the fu
   assert.match(failed.err, /exitCode=3/)
 })
 
-test('env exec --stream --json: emits one JSON line per frame including terminal exit frame', { timeout: 60_000 }, async (t) => {
+test('env exec --stream --json: emits one JSON line per frame including terminal exit frame', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const hub = await startMockHub(
     {
@@ -698,7 +698,7 @@ test('env exec --stream --json: emits one JSON line per frame including terminal
   assert.equal((hub.hits.find((h) => h.path === '/api/env/exec')?.body as { stream?: boolean }).stream, true)
 })
 
-test('env exec -- boundary, boolean help rendering, missing_value for --, and positional boolean grammar preservation', { timeout: 60_000 }, async (t) => {
+test('env exec -- boundary, boolean help rendering, missing_value for --, and positional boolean grammar preservation', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-env-bool-')
   const hub = await startMockHub(
     {
@@ -796,7 +796,7 @@ test('env exec -- boundary, boolean help rendering, missing_value for --, and po
 // 3. conversations create/update --node
 // ---------------------------------------------------------------------------
 
-test('conversations create/update: --node maps to body.nodeId while preserving existing flags', { timeout: 60_000 }, async (t) => {
+test('conversations create/update: --node maps to body.nodeId while preserving existing flags', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const hub = await startMockHub(
     {
@@ -840,7 +840,7 @@ test('conversations create/update: --node maps to body.nodeId while preserving e
 // 4. profiles semantic flags
 // ---------------------------------------------------------------------------
 
-test('profiles create: semantic flags (--name/--model/--node/--cwd) construct Profile directly', { timeout: 60_000 }, async (t) => {
+test('profiles create: semantic flags (--name/--model/--node/--cwd) construct Profile directly', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const hub = await startMockHub({ 'POST /api/profiles': (body) => ({ body }) }, { autoRegisterCleanup: t })
   const r = await runCliCaptured(
@@ -857,7 +857,7 @@ test('profiles create: semantic flags (--name/--model/--node/--cwd) construct Pr
   })
 })
 
-test('profiles create: --system-file reads content into body; semantic flags override matching fields in --input', { timeout: 60_000 }, async (t) => {
+test('profiles create: --system-file reads content into body; semantic flags override matching fields in --input', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const systemFile = path.join(dir, 'SYSTEM.md')
   await fsp.writeFile(systemFile, '# system\nYou are a worker.')
@@ -894,7 +894,7 @@ test('profiles create: --system-file reads content into body; semantic flags ove
   assert.equal(parseCliError(none).code, 'missing_update_fields')
 })
 
-test('profiles update: semantic flags GET existing profile then merge into PUT (prevents dropping fields on full replace)', { timeout: 60_000 }, async (t) => {
+test('profiles update: semantic flags GET existing profile then merge into PUT (prevents dropping fields on full replace)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   // Existing profile config: includes nodeId/cwd/tags/runtime bindings plus full system text
   const existing = {
@@ -950,7 +950,7 @@ test('profiles update: semantic flags GET existing profile then merge into PUT (
   assert.ok(!('system' in lastPut))
 })
 
-test('profiles update: explicit --system enters body; --input and semantic flags merge deterministically', { timeout: 60_000 }, async (t) => {
+test('profiles update: explicit --system enters body; --input and semantic flags merge deterministically', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const existing = {
     id: 'worker',
@@ -1001,7 +1001,7 @@ test('profiles update: explicit --system enters body; --input and semantic flags
   })
 })
 
-test('profiles update --input standalone: full-replace semantics (skips GET); rethrows GET 404 verbatim', { timeout: 60_000 }, async (t) => {
+test('profiles update --input standalone: full-replace semantics (skips GET); rethrows GET 404 verbatim', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const hub = await startMockHub(
     {
@@ -1036,7 +1036,7 @@ test('profiles update --input standalone: full-replace semantics (skips GET); re
 // 5. plugins config --set
 // ---------------------------------------------------------------------------
 
-test('plugins config --set: allows repeated key=value pairs with scalar parsing and overrides matching keys in --input', { timeout: 60_000 }, async (t) => {
+test('plugins config --set: allows repeated key=value pairs with scalar parsing and overrides matching keys in --input', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const hub = await startMockHub(
     {
@@ -1081,7 +1081,7 @@ test('plugins config --set: allows repeated key=value pairs with scalar parsing 
 // 6. api escape hatch
 // ---------------------------------------------------------------------------
 
-test('api GET: case-insensitive method, auto-prepends leading / on path, builds POST body from --field', { timeout: 60_000 }, async (t) => {
+test('api GET: case-insensitive method, auto-prepends leading / on path, builds POST body from --field', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const hub = await startMockHub(
     {
@@ -1115,7 +1115,7 @@ test('api GET: case-insensitive method, auto-prepends leading / on path, builds 
   assert.equal(parseCliError(bad).code, 'invalid_flag_value')
 })
 
-test('api PUT: parses --field scalars (number/boolean/string) and passes through whole --input body', { timeout: 60_000 }, async (t) => {
+test('api PUT: parses --field scalars (number/boolean/string) and passes through whole --input body', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const hub = await startMockHub(
     {
@@ -1142,7 +1142,7 @@ test('api PUT: parses --field scalars (number/boolean/string) and passes through
 // 7. Dynamic-action fault isolation: core commands remain 100% available when /api/actions returns 500
 // ---------------------------------------------------------------------------
 
-test('dynamic-action fault isolation: core commands (nodes/env/plugins) work normally when GET /api/actions returns 500', { timeout: 60_000 }, async (t) => {
+test('dynamic-action fault isolation: core commands (nodes/env/plugins) work normally when GET /api/actions returns 500', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const hub = await startMockHub(
     {
@@ -1188,7 +1188,7 @@ test('dynamic-action fault isolation: core commands (nodes/env/plugins) work nor
   assert.equal(parseCliError(dynamic).code, 'internal_error')
 })
 
-test('env exec --stream: abort propagates immediately — arrived frames consumed, non-zero exit, server detects disconnect immediately', { timeout: 60_000 }, async (t) => {
+test('env exec --stream: abort propagates immediately — arrived frames consumed, non-zero exit, server detects disconnect immediately', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const seenDisconnect = { value: false }
   // NDJSON endpoint stalls after sending one frame; triggers close on abort (verifying CLI closes stream immediately without reading further)
@@ -1223,7 +1223,7 @@ test('env exec --stream: abort propagates immediately — arrived frames consume
   })
 })
 
-test('help text describes nodes/env/api commands; nodes subcommands do not collide with dynamic commands', { timeout: 60_000 }, async (t) => {
+test('help text describes nodes/env/api commands; nodes subcommands do not collide with dynamic commands', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const hub = await startMockHub({ 'GET /api/nodes': () => ({ body: [] }) }, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir)
@@ -1246,7 +1246,7 @@ test('help text describes nodes/env/api commands; nodes subcommands do not colli
 // 8. Static command table uniqueness assertion (prevents future commands from being shadowed by matchCommand)
 // ---------------------------------------------------------------------------
 
-test('static command table: coreCommands paths are unique and prefix-free', { timeout: 60_000 }, () => {
+test('static command table: coreCommands paths are unique and prefix-free', () => {
   const commands = coreCommands() // Validates internally; duplicates or prefix conflicts throw command_table_conflict
   const paths = commands.map((c) => c.path.join(' '))
   assert.equal(new Set(paths).size, paths.length, `duplicate static command path: ${JSON.stringify(paths)}`)
@@ -1284,7 +1284,7 @@ async function releaseLockEventually(lockFile: string, budgetMs = 5_000): Promis
   }
 }
 
-test('cli-token lock: freshly created empty lock file waits during grace window instead of falsely reporting corruption; stale empty lock throws credentials_lock_broken', { timeout: 60_000 }, async (t) => {
+test('cli-token lock: freshly created empty lock file waits during grace window instead of falsely reporting corruption; stale empty lock throws credentials_lock_broken', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const lockFile = path.join(dir, 'cli-token.lock')
   // Scenario 1: simulates legacy fallback where a slow holder creates an empty file first and writes content later:
@@ -1319,7 +1319,7 @@ test('cli-token lock: freshly created empty lock file waits during grace window 
   )
 })
 
-test('cli-token lock: truncated lock content is also protected by grace window and succeeds after holder completes', { timeout: 60_000 }, async (t) => {
+test('cli-token lock: truncated lock content is also protected by grace window and succeeds after holder completes', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-nodes-')
   const lockFile = path.join(dir, 'cli-token.lock')
   // Truncated content (first token is non-PID) + slow holder completing full owner line within grace window before releasing
